@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Clock</title>
+<!-- Shown inside the simulator. Every frame it draws the current time (ms, 24 bits, Gray code)
+     as full-height black and white stripes, so a viewer can read the time back out of the stream. -->
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style>
+<canvas id="c" width="26" height="1"></canvas>
+<script>
+const c = document.getElementById('c'), g = c.getContext('2d');
+c.style.imageRendering = 'pixelated';
+function draw() {
+  const t = Date.now() & 0xffffff, gray = t ^ (t >> 1);
+  // stripe 0 white and stripe 25 black frame the code; 1..24 are the bits, high bit first
+  g.fillStyle = '#fff'; g.fillRect(0, 0, 1, 1);
+  for (let i = 0; i < 24; i++) { g.fillStyle = (gray >> (23 - i)) & 1 ? '#fff' : '#000'; g.fillRect(1 + i, 0, 1, 1); }
+  g.fillStyle = '#000'; g.fillRect(25, 0, 1, 1);
+  requestAnimationFrame(draw);
+}
+draw();
+</script>

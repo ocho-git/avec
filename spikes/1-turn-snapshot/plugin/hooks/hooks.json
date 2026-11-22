@@ -1,0 +1,14 @@
+{
+  "description": "Post turn boundaries and file edits to the local daemon on 127.0.0.1",
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "http", "url": "http://127.0.0.1:4517/hook", "timeout": 5 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Edit|Write", "hooks": [{ "type": "http", "url": "http://127.0.0.1:4517/hook", "timeout": 5 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "http", "url": "http://127.0.0.1:4517/hook", "timeout": 10 }] }
+    ]
+  }
+}

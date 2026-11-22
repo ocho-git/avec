@@ -1,0 +1,13 @@
+{
+  // Spike 4: a Worker in front of serve-sim, reaching the Mac through a Tunnel (Workers VPC).
+  "name": "avec-spike-sim",
+  "account_id": "b958c4f995680c03f4e57f951a55107b",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "vpc_services": [
+    { "binding": "SIM", "service_id": "01a20528-d9f9-7ca3-9abc-c436395028b7", "remote": true }
+  ]
+}

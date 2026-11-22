@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flow stills</title>
+<style>
+  :root { color-scheme: light dark; --line: #d2d2d7; --dim: #6e6e73; --hit: #0a84ff; }
+  body { font: 15px/1.5 -apple-system, system-ui; margin: 0; padding: 24px; display: flex; gap: 32px; align-items: flex-start; flex-wrap: wrap; }
+  nav { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+  nav button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: none; color: inherit; cursor: pointer; }
+  nav button[aria-pressed=true] { background: CanvasText; color: Canvas; border-color: CanvasText; }
+  #stage { position: relative; width: 360px; border-radius: 28px; overflow: hidden; box-shadow: 0 0 0 1px var(--line); }
+  #stage img { display: block; width: 100%; }
+  .r { position: absolute; box-sizing: border-box; cursor: pointer; border-radius: 4px; }
+  .r:hover { outline: 2px solid var(--hit); background: color-mix(in srgb, var(--hit) 14%, transparent); }
+  .r.on { outline: 2px solid var(--hit); background: color-mix(in srgb, var(--hit) 22%, transparent); }
+  body.show .r { outline: 1px dashed color-mix(in srgb, var(--hit) 55%, transparent); }
+  body.show .r.id { outline-style: solid; }
+  aside { width: 340px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 12px; }
+  dl { display: grid; grid-template-columns: 90px 1fr; gap: 6px 12px; margin: 0; }
+  dt { color: var(--dim); } dd { margin: 0; overflow-wrap: anywhere; }
+  code { font: 12px ui-monospace, monospace; }
+  .m { color: var(--dim); font-size: 13px; }
+  label { display: block; margin: 12px 0; }
+</style>
+<div>
+  <nav id="tabs"></nav>
+  <div id="stage"></div>
+</div>
+<aside>
+  <h1 id="title">Click an element</h1>
+  <dl id="info"></dl>
+  <label><input type="checkbox" id="show"> Show all regions</label>
+  <p class="m" id="meta"></p>
+</aside>
+<script type="module">
+const flow = await (await fetch('../out/flow/flow.json')).json();
+const $ = (id) => document.getElementById(id);
+const stage = $('stage'), tabs = $('tabs');
+$('show').onchange = (e) => document.body.classList.toggle('show', e.target.checked);
+
+function show(step) {
+  [...tabs.children].forEach((b, i) => b.setAttribute('aria-pressed', i === step.n));
+  const W = step.screen.width, H = step.screen.height, k = stage.clientWidth / W;
+  stage.innerHTML = `<img src="../out/flow/${step.image}" alt="${step.name}">`;
+  // Keep what is on screen, clip to the screen, and put small regions above large ones.
+  const els = step.elements
+    .map((e) => {
+      const x0 = Math.max(0, e.frame.x), y0 = Math.max(0, e.frame.y);
+      const x1 = Math.min(W, e.frame.x + e.frame.width), y1 = Math.min(H, e.frame.y + e.frame.height);
+      return { ...e, x0, y0, w: x1 - x0, h: y1 - y0 };
+    })
+    .filter((e) => e.w > 1 && e.h > 1 && !(e.w >= W && e.h >= H))
+    .sort((a, b) => b.w * b.h - a.w * a.h);
+  for (const e of els) {
+    const d = document.createElement('div');
+    d.className = 'r' + (e.id ? ' id' : '');
+    Object.assign(d.style, { left: e.x0 * k + 'px', top: e.y0 * k + 'px', width: e.w * k + 'px', height: e.h * k + 'px' });
+    d.onclick = () => {
+      stage.querySelector('.on')?.classList.remove('on'); d.classList.add('on');
+      $('title').textContent = e.label || e.id || e.type;
+      const f = e.frame, r = (n) => Math.round(n);
+      const rows = [['Kind', e.type], ['Identifier', e.id ? `<code>${e.id}</code>` : '<span class="m">none</span>'],
+        ['Label', e.label ?? '<span class="m">none</span>'], ['Value', e.value ?? '<span class="m">none</span>'],
+        ['Frame', `<code>${r(f.x)}, ${r(f.y)} · ${r(f.width)} × ${r(f.height)} pt</code>`], ['Step', `${step.n}: ${step.name}`]];
+      $('info').innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+    };
+    stage.append(d);
+  }
+  const ids = els.filter((e) => e.id).length;
+  $('meta').textContent = `${els.length} regions on screen, ${ids} with an identifier. Reached by: ${step.action}. Screenshot ${step.shotMs} ms, tree ${step.treeMs} ms.`;
+}
+flow.steps.forEach((s) => { const b = document.createElement('button'); b.textContent = s.name; b.onclick = () => show(s); tabs.append(b); });
+const img = new Image(); img.src = '../out/flow/' + flow.steps[0].image; await img.decode().catch(() => {});
+show(flow.steps[0]);
+</script>

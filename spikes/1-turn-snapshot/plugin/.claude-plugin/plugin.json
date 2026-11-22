@@ -1,0 +1,5 @@
+{
+  "name": "avec-spike",
+  "version": "0.0.1",
+  "description": "Spike 1: report each finished turn to the local daemon."
+}

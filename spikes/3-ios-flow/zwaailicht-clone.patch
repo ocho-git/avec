@@ -1,0 +1,284 @@
+diff --git a/ios/PreviewHost/PreviewHostApp.swift b/ios/PreviewHost/PreviewHostApp.swift
+new file mode 100644
+index 0000000..a2affd2
+--- /dev/null
++++ b/ios/PreviewHost/PreviewHostApp.swift
+@@ -0,0 +1,73 @@
++// Spike 6: opens one #Preview of the app, live and interactive, from a link.
++//   previewhost://open?file=Zwaailicht/SpikePreviews.swift&line=38
++// The target compiles the app's own sources (minus its @main) so the previews are in this binary;
++// SnapshotPreviewsCore finds them at runtime.
++import SnapshotPreviewsCore
++import SwiftUI
++
++@main
++struct PreviewHostApp: App {
++    @State private var request = PreviewRequest.fromLaunchArguments()
++
++    var body: some Scene {
++        WindowGroup {
++            HostView(request: request)
++                .onOpenURL { url in request = PreviewRequest(url: url) }
++        }
++    }
++}
++
++struct PreviewRequest: Hashable {
++    let file: String
++    let line: Int?
++
++    init?(url: URL) {
++        guard url.scheme == "previewhost", url.host == "open",
++              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
++              let file = items.first(where: { $0.name == "file" })?.value else { return nil }
++        self.file = file
++        self.line = items.first(where: { $0.name == "line" })?.value.flatMap(Int.init)
++    }
++
++    /// Cold launch without a link: `simctl launch <udid> dev.avec.previewhost -previewFile X -previewLine N`.
++    static func fromLaunchArguments() -> PreviewRequest? {
++        guard let file = UserDefaults.standard.string(forKey: "previewFile") else { return nil }
++        var parts = URLComponents(string: "previewhost://open")!
++        parts.queryItems = [URLQueryItem(name: "file", value: file),
++                            URLQueryItem(name: "line", value: UserDefaults.standard.string(forKey: "previewLine"))]
++        return parts.url.flatMap(PreviewRequest.init)
++    }
++}
++
++struct HostView: View {
++    let request: PreviewRequest?
++    @State private var all: [PreviewType] = []
++
++    var body: some View {
++        Group {
++            if let request {
++                if let preview = resolve(request) {
++                    AnyView(preview.view()).id(request)
++                } else {
++                    ContentUnavailableView("No preview here", systemImage: "questionmark.square.dashed",
++                                           description: Text("\(request.file)\(request.line.map { ":\($0)" } ?? "")"))
++                }
++            } else {
++                List(all) { type in
++                    Text("\(type.fileID ?? type.typeName):\(type.line ?? 0)  \(type.previews.first?.displayName ?? "")")
++                        .font(.footnote.monospaced())
++                }
++            }
++        }
++        .task { all = FindPreviews.findPreviews() }
++    }
++
++    /// The preview that starts at the line, or else the last one that starts above it,
++    /// so a link to any line inside a preview's body opens that preview.
++    private func resolve(_ request: PreviewRequest) -> SnapshotPreviewsCore.Preview? {
++        let inFile = FindPreviews.findPreviews().filter { $0.fileID == request.file }
++        guard let line = request.line else { return inFile.first?.previews.first }
++        let above = inFile.filter { ($0.line ?? 0) <= line }.max { ($0.line ?? 0) < ($1.line ?? 0) }
++        return (above ?? inFile.first)?.previews.first
++    }
++}
+diff --git a/ios/Zwaailicht/SpikePreviews.swift b/ios/Zwaailicht/SpikePreviews.swift
+new file mode 100644
+index 0000000..2639884
+--- /dev/null
++++ b/ios/Zwaailicht/SpikePreviews.swift
+@@ -0,0 +1,71 @@
++// Added by the Avec spike in this throwaway clone only. The real app has no previews yet.
++#if DEBUG
++import SwiftUI
++
++extension Incident {
++    static let sample = Incident(
++        id: "sample-1", service: .fire, services: [.fire, .ambulance, .police],
++        category: "Brand", subtype: "Woningbrand", summary: "Brand in een woning, bewoners zijn buiten",
++        size: .large, priority: 1, status: .scaledUp,
++        lat: 52.3731, lon: 4.8922, precision: .street, street: "Prinsengracht", city: "Amsterdam",
++        safetyRegion: "Amsterdam-Amstelland", estimated: false, units: 5,
++        startedAt: .now.addingTimeInterval(-900), updatedAt: .now.addingTimeInterval(-120), clearedAt: nil,
++        reports: [
++            Report(source: "p2000", service: .fire, category: "Brand", subtype: "Woningbrand", summary: "P 1 Woningbrand Prinsengracht Amsterdam",
++                   details: ["Middelbrand"], urgency: nil, callSigns: ["13-3131", "13-3151"], direct: false, priority: 1, units: 3,
++                   at: .now.addingTimeInterval(-900)),
++            Report(source: "p2000", service: .ambulance, category: "Ambulance", subtype: nil, summary: "A1 Prinsengracht Amsterdam",
++                   details: [], urgency: "A1", callSigns: ["13-112"], direct: true, priority: 1, units: 1,
++                   at: .now.addingTimeInterval(-600)),
++        ],
++        news: [NewsLink(publisher: "AT5", title: "Brand in grachtenpand snel onder controle", url: URL(string: "https://example.com")!, publishedAt: .now.addingTimeInterval(-300))]
++    )
++}
++
++private struct PreviewEnvironment: ViewModifier {
++    func body(content: Content) -> some View {
++        content
++            .environment(IncidentStore())
++            .environment(LocationModel())
++            .environment(PlacesModel())
++            .environment(\.locale, Locale(identifier: "nl_NL"))
++            .fontDesign(.rounded)
++    }
++}
++
++#Preview("Incident detail") {
++    NavigationStack { IncidentDetail(incident: .sample, showsMap: false) }
++        .modifier(PreviewEnvironment())
++}
++
++#Preview("Menu") {
++    NavigationStack { MenuView() }
++        .modifier(PreviewEnvironment())
++}
++
++#Preview("Vehicle tile") {
++    VehicleTile(incident: .sample, size: 96).padding(40)
++}
++
++#Preview("Alert row") {
++    AlertRow(alert: Alert(id: "a1", kind: "amber", title: "Meisje (9) vermist", description: "Voor het laatst gezien in Utrecht, draagt een rode jas.", readMore: nil, image: nil))
++        .padding()
++}
++
++// Checks whether Liquid Glass shows up in snapshot stills.
++#Preview("Glass check") {
++    ZStack {
++        // High-contrast stripes under the glass, so refraction is easy to see or miss.
++        HStack(spacing: 0) {
++            ForEach(0..<14, id: \.self) { index in (index.isMultiple(of: 2) ? Color.black : Color.yellow) }
++        }
++        .ignoresSafeArea()
++        VStack(spacing: 24) {
++            Text("Glass label").font(.headline).padding(.horizontal, 24).padding(.vertical, 14).glassEffect()
++            Button("Glass button") {}.buttonStyle(.glass)
++            Button("Prominent glass") {}.buttonStyle(.glassProminent)
++            Image(systemName: "location").font(.title2).frame(width: 56, height: 56).glassEffect(.regular.interactive(), in: .circle)
++        }
++    }
++}
++#endif
+diff --git a/ios/Zwaailicht/Views/NearbySheet.swift b/ios/Zwaailicht/Views/NearbySheet.swift
+index 4a13f14..8c7eae4 100644
+--- a/ios/Zwaailicht/Views/NearbySheet.swift
++++ b/ios/Zwaailicht/Views/NearbySheet.swift
+@@ -121,6 +121,7 @@ struct NearbySheet: View {
+                         .contentShape(.rect)
+                 }
+                 .buttonStyle(.plain)
++                .accessibilityIdentifier("NearbySheet.incidentRow.\(entry.incident.id)")
+                 .overlay(alignment: .bottom) {
+                     // Separators start where the text does, as in a list.
+                     if index < entries.count - 1 {
+@@ -170,6 +171,7 @@ struct NearbySheet: View {
+             .buttonStyle(FlatControl())
+             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { menuCentre = $0 }
+             .accessibilityLabel(search.isActive ? "Terug" : "Menu")
++            .accessibilityIdentifier("NearbySheet.menuButton")
+             HStack(spacing: Theme.Spacing.s) {
+                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                 TextField("Zoek een adres", text: Binding(get: { search.query }, set: { search.query = $0 }),
+@@ -185,6 +187,7 @@ struct NearbySheet: View {
+                     .textInputAutocapitalization(.words)
+                     .autocorrectionDisabled()
+                     .onSubmit { if let first = search.results.first { pick(first) } }
++                    .accessibilityIdentifier("NearbySheet.searchField")
+                 if !search.query.isEmpty {
+                     Button { search.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                         .buttonStyle(.plain)
+@@ -203,6 +206,7 @@ struct NearbySheet: View {
+                 }
+                 .buttonStyle(FlatControl())
+                 .accessibilityLabel("Mijn locatie")
++                .accessibilityIdentifier("NearbySheet.locateButton")
+                 .transition(.scale.combined(with: .opacity))
+             }
+         }
+diff --git a/ios/Zwaailicht/Views/SheetHeader.swift b/ios/Zwaailicht/Views/SheetHeader.swift
+index 873d667..349f4f3 100644
+--- a/ios/Zwaailicht/Views/SheetHeader.swift
++++ b/ios/Zwaailicht/Views/SheetHeader.swift
+@@ -30,6 +30,7 @@ struct SheetHeader<Center: View>: View {
+             }
+             .buttonStyle(FlatControl())
+             .accessibilityLabel("Terug")
++            .accessibilityIdentifier("SheetHeader.backButton")
+             Spacer(minLength: 0)
+             center
+             Spacer(minLength: 0)
+diff --git a/ios/ZwaailichtSnapshots/PreviewSnapshots.swift b/ios/ZwaailichtSnapshots/PreviewSnapshots.swift
+new file mode 100644
+index 0000000..333887d
+--- /dev/null
++++ b/ios/ZwaailichtSnapshots/PreviewSnapshots.swift
+@@ -0,0 +1,4 @@
++import SnapshottingTests
++
++// No test functions: one is added at runtime per discovered preview.
++final class PreviewSnapshots: SnapshotTest {}
+diff --git a/ios/project.yml b/ios/project.yml
+index 4ca8292..a46ef90 100644
+--- a/ios/project.yml
++++ b/ios/project.yml
+@@ -9,6 +9,10 @@ settings:
+     SWIFT_VERSION: "6.0"
+     MARKETING_VERSION: "0.1.0"
+     CURRENT_PROJECT_VERSION: "1"
++packages:
++  SnapshotPreviews:
++    url: https://github.com/getsentry/SnapshotPreviews
++    exactVersion: 0.20.0
+ targets:
+   Zwaailicht:
+     type: application
+@@ -29,3 +33,54 @@ targets:
+         TARGETED_DEVICE_FAMILY: "1"
+         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
++  ZwaailichtSnapshots:
++    type: bundle.unit-test
++    platform: iOS
++    sources: [ZwaailichtSnapshots]
++    dependencies:
++      - target: Zwaailicht
++      - package: SnapshotPreviews
++        product: SnapshottingTests
++    settings:
++      base:
++        GENERATE_INFOPLIST_FILE: YES
++        PRODUCT_BUNDLE_IDENTIFIER: com.ocho.zwaailicht.snapshots
++        DEVELOPMENT_TEAM: 659XU82KVD
++  PreviewHost:
++    type: application
++    platform: iOS
++    sources:
++      - path: Zwaailicht
++        excludes: [ZwaailichtApp.swift, Zwaailicht.entitlements]
++      - path: PreviewHost
++    dependencies:
++      - package: SnapshotPreviews
++        product: SnapshotPreviewsCore
++    info:
++      path: PreviewHost/Info.plist
++      properties:
++        CFBundleDisplayName: Previews
++        UILaunchScreen: {}
++        NSLocationWhenInUseUsageDescription: Toont incidenten bij jou in de buurt.
++        CFBundleURLTypes:
++          - CFBundleURLName: dev.avec.previewhost
++            CFBundleURLSchemes: [previewhost]
++    settings:
++      base:
++        PRODUCT_BUNDLE_IDENTIFIER: dev.avec.previewhost
++        # Same module name as the app, so file IDs in links read "Zwaailicht/File.swift".
++        PRODUCT_MODULE_NAME: Zwaailicht
++        TARGETED_DEVICE_FAMILY: "1"
++        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
++schemes:
++  Zwaailicht:
++    build:
++      targets:
++        Zwaailicht: all
++        ZwaailichtSnapshots: [test]
++    test:
++      targets: [ZwaailichtSnapshots]
++  PreviewHost:
++    build:
++      targets:
++        PreviewHost: all

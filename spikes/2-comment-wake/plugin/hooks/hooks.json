@@ -1,0 +1,16 @@
+{
+  "description": "Deliver canvas comments: at prompt time, and by waking an idle session",
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "http", "url": "http://127.0.0.1:4518/hook", "timeout": 5 }] }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "http", "url": "http://127.0.0.1:4518/hook", "timeout": 5 },
+          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/wait.mjs\"", "asyncRewake": true, "timeout": 3600 }
+        ]
+      }
+    ]
+  }
+}

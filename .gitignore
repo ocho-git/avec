@@ -11,3 +11,5 @@ spikes/**/*.log
 spikes/**/data/
 .env
 *.pem
+.claude/settings.local.json
+spikes/**/.token

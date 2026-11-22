@@ -9,8 +9,9 @@ A self-run, multiplayer canvas where every git branch of an app is a living lane
 ## Where things stand
 
 - **Planning is finished.** Every open choice in the plan has been decided.
-- **Nothing is built.** No code, no installs, no accounts created.
-- **This folder holds documents only.** It is not a git repository yet.
+- **The six spikes have been run** (22 November 2026). Results are in `docs/spikes/`, throwaway code in `spikes/`. Five pass and one is partial (see "Spike results").
+- **Nothing of the product is built.**
+- **This folder is a git repository**, private at `github.com/ocho-git/avec`. Only the planning documents are committed so far.
 - **Domains:** Jip is registering `avec.dev` and `avec.sh` himself. `avec.sh` was confirmed free two ways. `avec.dev` showed no registry record on one lookup only.
 - **Names that are taken:** the npm package `avec` and the GitHub account `avec`. A package and organisation name still has to be chosen (see "Open items").
 
@@ -53,6 +54,31 @@ Each spike proves one risky piece on its own, with throwaway code. Record the re
 | 5 | Pull the build | Build zwaailicht for the simulator on one Mac, zip the `.app`, install it on a second Mac with `simctl install`, launch with a link | The app runs on the second Mac with no build there; note what state is missing |
 | 6 | One preview, live from a link | A small host app on SnapshotPreviews' public core that opens `previewhost://open?file=...&line=...` | One zwaailicht preview opens interactively from a link |
 
+## Spike results
+
+| # | Spike | Result | File |
+| --- | --- | --- | --- |
+| 1 | Turn-end snapshot becomes a version | Pass | `docs/spikes/1-turn-snapshot.md` |
+| 2 | A comment wakes a session | Pass, terminal and desktop app | `docs/spikes/2-comment-wake.md` |
+| 3 | iOS flow walk gives a still with pinned regions | Pass, after adding previews and identifiers to a clone | `docs/spikes/3-ios-flow.md` |
+| 4 | Simulator stream through a Tunnel | Pass: delay measured through Cloudflare, and a friend in Rotterdam drove the simulator from his phone. Access is not set up | `docs/spikes/4-serve-sim.md` |
+| 5 | Pull the build | Partial: works on a second simulator, no second Mac tried | `docs/spikes/5-pull-build.md` |
+| 6 | One preview, live from a link | Pass | `docs/spikes/6-preview-host.md` |
+
+Screenshots from the runs are in `docs/spikes/img/`. The full-size captures stay in each spike's `out/` folder, which git ignores.
+
+What the spikes change in the plan:
+
+- **Turn hooks are plain `http` hooks, not `async`.** `async` exists only on `command` hooks and is killed when a headless run exits. A blocking hook costs about 0.3 s per turn.
+- **Versions are git trees taken through a private index**, kept on `refs/avec/versions/N`. This captures untracked files, which `git stash create` does not.
+- **A real app starts with no previews and no identifiers.** zwaailicht had neither. Writing previews (with sample data) and an identifier convention is the agent's first job on a new app, before any still can be rendered or pinned.
+- **serve-sim 0.1.49 has no `ax`, `tap @eN` or `settle` commands.** The accessibility tree is an HTTP endpoint, the tree is flat and includes off-screen elements, and taps needed `serve-sim repair-input` once on Xcode 27.1.
+- **"Launch with a link" goes through the daemon**, not the app: zwaailicht has no URL scheme. For the preview host, use launch arguments for cold starts; a link from Safari raises an "Open in…?" prompt.
+- **The preview host compiles the app's sources into itself.** It is a second target in the app's project, not a separate app.
+- **Project-level hooks reach every session open on the folder, immediately.** A second desktop session joined in without a restart. Hooks need to be scoped per session.
+- **A Worker reaches the Mac through Workers VPC and a Tunnel, with no DNS record.** Stream and WebSocket input both pass. This is how Cloudflare sits in the middle. Access still has to be set up in the dashboard; this Mac's wrangler login cannot do it.
+- **Through Cloudflare the stream is fast on average and bursty.** Median 53 ms against 36 ms on localhost, but the 90th percentile is 113 ms against 37 ms.
+
 Worth adding if time allows:
 
 - Two people's agent logins on one Mac (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
@@ -62,18 +88,28 @@ After the spikes, follow the build order in `docs/PLAN.md`. Steps 2 to 7 togethe
 
 ## Estimates and untested claims
 
-Do not rely on these until a spike confirms them.
+Checked by a spike on 22 November 2026:
 
-- Stream delay of 60 to 150 ms through a Tunnel.
-- Hot reload at 1 to 3 seconds; rebuild and relaunch at 10 to 30 seconds.
-- Pulling a simulator build onto another Mac works as described.
-- A comment can wake an idle session in the desktop app (it does in the terminal, per Twombly's plugin).
+- **Confirmed:** a comment wakes an idle session, in the terminal and in the desktop app (about 20 ms to the turn starting in both; spike 2). Installing the hooks as a plugin from the desktop app's menu was not tried; they were loaded from project settings.
+- **Confirmed on the simulator:** glass effects render in snapshot stills, on iOS 27.0. The tint over dark content and the colour saturation differ a little from live (spike 3). Not checked on iOS 26.x or a real device.
+- **Confirmed in part:** pulling a simulator build works on a second simulator of a different model and iOS version (link to running app in 0.7 to 0.9 s). A second Mac was not tried (spike 5).
+- **Measured, replaces the estimate of 60 to 150 ms:** stream delay at 58 fps is 36 ms median on localhost (37 ms at the 90th percentile) and 53 ms median through a Worker and Tunnel (113 ms at the 90th percentile, 140 ms at the 99th). The viewer was on the same network as the Mac, with the edge in Amsterdam; a second network was not tried (spike 4).
+- **Confirmed:** Workers VPC carries serve-sim's WebSocket input (spike 4).
+- **Measured, low end holds:** a clean build of zwaailicht takes 11 s; install and relaunch under 1 s (spike 5). Not measured on a large app.
+- **Changed:** first boot of a new simulator took 57 s here (during a build), against 21 s in the research note. Plan for 20 to 60 s.
+
+Still open. Do not rely on these until measured:
+
+- Stream delay for a viewer on another network or far from the Mac.
+- Cloudflare Access in front of the stream.
+- Hot reload at 1 to 3 seconds.
+- Pulling a simulator build onto a second Mac.
 - Two agent logins can coexist on one Mac.
 - Universal links behave in TestFlight builds.
 - Codex hooks fire when Codex is driven through its app server.
 - TestFlight screenshots can be matched to screens by time.
-- Glass effects render in snapshot stills on iOS 26 and later.
 - Email sending and receiving on Cloudflare (not researched at all).
+- How long an `asyncRewake` hook may run (3600 s is set; about a minute was observed).
 - Simulator memory and timing were measured on an M4 Max.
 
 ## Testbeds
@@ -81,11 +117,14 @@ Do not rely on these until a spike confirms them.
 - **iOS:** zwaailicht, at `/Users/jipvandervelde/Developer/zwaailicht`.
 - **Web:** the sudokuadaycom website, at `/Users/jipvandervelde/Documents/GitHub/sudokuadaycom` (confirmed by Jip; not the `sudokuaday.com` folder beside it).
 
+Spikes work on throwaway clones under `spikes/<n>/testbed`, never on these folders.
+
 ## Open items for Jip
 
-- A package name and a GitHub organisation, since `avec` is taken on both.
+- A package name. The spikes use the placeholder `avec-spike`; the repository lives under the `ocho-git` organisation.
 - Whether to rename the living plan document, whose title still says "Shared agent canvas".
-- Whether this folder should become a git repository now.
+- Spike 4: turn on Access for the Worker `avec-spike-sim`, and change the stream token now that a link has been shared. Or delete the Worker, Tunnel and VPC service if the spike is done (commands in `docs/spikes/4-serve-sim.md`).
+- Spike 5: a second Mac, when one is at hand.
 
 ## Things learned the hard way in planning
 
