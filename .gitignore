@@ -1,0 +1,13 @@
+.DS_Store
+node_modules/
+# spike scratch: clones of testbeds, build output, captures
+spikes/**/testbed/
+spikes/**/build/
+spikes/**/DerivedData/
+spikes/**/.build/
+spikes/**/out/
+spikes/**/*.zip
+spikes/**/*.log
+spikes/**/data/
+.env
+*.pem
