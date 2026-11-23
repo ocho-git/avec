@@ -4074,8 +4074,9 @@ button:disabled {
   background: none;
   color: var(--dim);
   font: inherit;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   -webkit-touch-callout: none;
@@ -4654,4 +4655,10 @@ button:disabled {
 
 .sim-foot[data-line] .sim-status {
   opacity: 1;
+}
+
+/* The control button, while you are in control: the accent, with a white pointer. */
+.sim-controls .tool-group .icon-button[aria-pressed='true'] {
+  background: var(--accent);
+  color: #fff;
 }
