@@ -2,6 +2,7 @@
 // linking a Mac. Web-standard requests and responses only, so it is tested in Node with the real directory.
 import type { Person } from './core.ts';
 import type { Directory } from './directory.ts';
+import { joinHuddle, type HuddleConfig } from './huddle.ts';
 import { readSession, signSession, verifyIdToken, type Jwk } from './identity.ts';
 
 export interface ApiDeps {
@@ -14,6 +15,8 @@ export interface ApiDeps {
   sessionSecret: string;
   /** False only in local development, where the page is not on https. */
   secure: boolean;
+  /** Set when the huddle is set up on this deployment. */
+  huddle?: HuddleConfig;
   now?: () => number;
 }
 
@@ -108,11 +111,17 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
     return json(200, {});
   }
 
-  const canvas = /^(GET|POST) \/api\/c\/([A-Za-z0-9_-]{1,64})\/(members|invites|settings)$/.exec(route);
+  const canvas = /^(GET|POST) \/api\/c\/([A-Za-z0-9_-]{1,64})\/(members|invites|settings|huddle)$/.exec(route);
   if (canvas) {
     const [, method, canvasId, what] = canvas;
     if (!(await deps.dir.role(canvasId!, me.id))) return refuse(404, 'No such canvas.'); // Not "forbidden": whether it exists is not theirs to know.
     if (method === 'GET' && what === 'members') return json(200, { members: await deps.dir.members(canvasId!) });
+    // Joining the canvas's huddle: a pass for this person, for this canvas's meeting only.
+    if (method === 'POST' && what === 'huddle') {
+      if (!deps.huddle) return refuse(503, 'The huddle is not set up yet.');
+      const pass = await joinHuddle(deps.dir, deps.huddle, canvasId!, me);
+      return typeof pass === 'string' ? refuse(502, pass) : json(200, pass);
+    }
     // How this person wants to hear about this canvas: an email for what stays unseen, for everything, or never.
     if (method === 'GET' && what === 'settings') return json(200, { email: await deps.dir.emailMode(canvasId!, me.id) });
     if (method === 'POST' && what === 'settings') {

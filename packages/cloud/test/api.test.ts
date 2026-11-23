@@ -11,7 +11,7 @@ const origin = 'https://avec.dev';
 /** The API over a real directory on SQLite, with a signing key of our own standing in for Google's. */
 async function world() {
   const db = new DatabaseSync(':memory:');
-  db.exec(readFileSync(new URL('../migrations/0001_people.sql', import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     first: async <T>(text: string, ...params: (string | number | null)[]) => { const row = db.prepare(text).get(...params); return row && ({ ...row } as T); },
@@ -96,4 +96,32 @@ test('linking a Mac through the API', async () => {
   assert.equal((await jip('GET', '/api/me')).body.hosts.length, 1);
   assert.equal((await jip('DELETE', `/api/hosts/${linked.body.host}`)).status, 200);
   assert.equal(await w.deps.dir.hostByToken(linked.body.token), undefined, 'unlinked');
+});
+
+test('the huddle: one meeting per canvas, a pass per person, and only for people on the canvas', async () => {
+  const w = await world();
+  const calls: { path: string; body: any; auth: string | null }[] = [];
+  w.deps.huddle = {
+    accountId: 'acct', appId: 'app', token: 'api-token', preset: 'group_call_host',
+    fetcher: (async (input: string, init: RequestInit) => {
+      const path = input.split('/realtime/kit/app')[1]!;
+      calls.push({ path, body: JSON.parse(String(init.body)), auth: new Headers(init.headers).get('authorization') });
+      return Response.json(path === '/meetings' ? { success: true, data: { id: `meeting-${calls.length}` } } : { success: true, data: { token: `pass-for-${JSON.parse(String(init.body)).custom_participant_id}` } });
+    }) as unknown as typeof fetch,
+  };
+  const jip = w.browser(), stranger = w.browser();
+  const me = (await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') })).body.person;
+  await stranger('POST', '/api/session', { idToken: await w.token('uid-mallory', 'mallory@example.com') });
+  const canvas = (await jip('POST', '/api/canvases', { name: 'zwaailicht' })).body;
+
+  const first = await jip('POST', `/api/c/${canvas.id}/huddle`, {});
+  assert.deepEqual(first.body, { token: `pass-for-${me.id}` });
+  await jip('POST', `/api/c/${canvas.id}/huddle`, {});
+  assert.deepEqual(calls.map((c) => c.path), ['/meetings', '/meetings/meeting-1/participants', '/meetings/meeting-1/participants'], 'the meeting is made once');
+  assert.deepEqual(calls[1]!.body, { name: me.name, preset_name: 'group_call_host', custom_participant_id: me.id });
+  assert.equal(calls[0]!.auth, 'Bearer api-token');
+  assert.ok(!JSON.stringify(first.body).includes('api-token'), 'the API token never reaches a browser');
+  assert.equal((await stranger('POST', `/api/c/${canvas.id}/huddle`, {})).status, 404, 'not for someone who is not on the canvas');
+  delete w.deps.huddle;
+  assert.equal((await jip('POST', `/api/c/${canvas.id}/huddle`, {})).status, 503);
 });

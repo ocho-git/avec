@@ -16,6 +16,11 @@ export interface Env {
   ASSETS: Fetcher;
   DB: D1Database;
   FIREBASE_PROJECT?: string;
+  /** The huddle: the RealtimeKit app, the preset people join with, and the API token (a secret). */
+  REALTIME_ACCOUNT?: string;
+  REALTIME_APP?: string;
+  REALTIME_PRESET?: string;
+  REALTIME_TOKEN?: string;
   /** Where the canvas lives, for links in emails. */
   ORIGIN?: string;
   EMAIL?: { send(message: { to: string; from: { email: string; name: string }; subject: string; text: string; html: string }): Promise<unknown> };
@@ -40,7 +45,8 @@ const keys = googleKeys();
 export const directory = (env: Env): Directory => new Directory(d1(env.DB));
 
 export function apiDeps(env: Env): ApiDeps {
-  return { dir: new Directory(d1(env.DB)), keys, projectId: env.FIREBASE_PROJECT ?? '', sessionSecret: env.SESSION_SECRET ?? '', secure: env.DEV !== '1' };
+  const huddle = env.REALTIME_ACCOUNT && env.REALTIME_APP && env.REALTIME_TOKEN ? { accountId: env.REALTIME_ACCOUNT, appId: env.REALTIME_APP, token: env.REALTIME_TOKEN, preset: env.REALTIME_PRESET ?? 'group_call_host' } : undefined;
+  return { dir: new Directory(d1(env.DB)), keys, projectId: env.FIREBASE_PROJECT ?? '', sessionSecret: env.SESSION_SECRET ?? '', secure: env.DEV !== '1', ...(huddle ? { huddle } : {}) };
 }
 
 const devPerson = (raw: string | null | undefined): Person | undefined => {

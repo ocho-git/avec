@@ -75,6 +75,17 @@ export class Directory {
     return rows.map((row) => ({ person: { kind: 'person', id: row.id, name: row.name }, ...(row.email ? { email: row.email } : {}), mode: row.mode ?? 'smart' }));
   }
 
+  /** The canvas's huddle meeting, once one has been made. */
+  async meeting(canvasId: string): Promise<string | undefined> {
+    return (await this.#sql.first<{ meeting: string | null }>('select meeting from canvases where id = ?', canvasId))?.meeting ?? undefined;
+  }
+
+  /** Keeps a meeting for the canvas unless it already has one. Returns the one it has now. */
+  async keepMeeting(canvasId: string, meeting: string): Promise<string> {
+    await this.#sql.run('update canvases set meeting = ? where id = ? and meeting is null', meeting, canvasId);
+    return (await this.meeting(canvasId)) ?? meeting;
+  }
+
   async canvasName(canvasId: string): Promise<string | undefined> {
     return (await this.#sql.first<{ name: string }>('select name from canvases where id = ?', canvasId))?.name;
   }
