@@ -3579,3 +3579,56 @@ button:disabled {
   font: inherit;
   font-size: 12px;
 }
+
+/* The shared simulator: decoded pictures on a canvas, your own touch at once, and who is driving. */
+.sim-screen .sim-picture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 160ms var(--ease);
+  pointer-events: none;
+}
+
+.sim-screen[data-in] .sim-picture {
+  opacity: 1;
+}
+
+.sim-screen:not([data-driving]) {
+  cursor: default;
+}
+
+.sim-touch {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.35);
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.18);
+  pointer-events: none;
+}
+
+.sim-seat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 12px 8px calc(var(--r) * 0.5 + 8px);
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.sim-seat-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sim-seat[data-me] .sim-seat-text {
+  color: var(--text);
+}
+

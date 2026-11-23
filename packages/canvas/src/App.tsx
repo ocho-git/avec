@@ -25,6 +25,7 @@ import { isSeen, pingsFor } from '@avec/protocol';
 import { Faces, useFollow, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
 import { ChatField } from './ui/ChatField.tsx';
+import { SharedSimPanel } from './ui/SharedSimPanel.tsx';
 import { whereIsLog } from './store/where.ts';
 import { RoomGate } from './ui/account/Account.tsx';
 import { PeoplePanel } from './ui/account/PeoplePanel.tsx';
@@ -517,6 +518,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // The simulator panel: floats over everything, where this viewer left it. Only when talking to a daemon.
   // The simulator lives with the daemon on this Mac; a shared canvas (the room) has none yet.
   const simBase = source === 'daemon' ? imageBase : null;
+  // On a shared canvas: the simulator of the lane's Mac, watched through the room, while that Mac is online.
+  const sharedHost = source === 'room' && lane?.host && online?.includes(lane.host) ? lane.host : null;
+  const canSim = simBase !== null || sharedHost !== null;
   const [sim, setSim] = useState<SimPlace | undefined>(saved.sim);
   const [opening, setOpening] = useState<string | null>(null);
   const [simPoke, setSimPoke] = useState(0);
@@ -852,7 +856,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           setChatAt({ ...cursorPage.current });
           break;
         case 'KeyS':
-          if (simBase === null) return;
+          if (!canSim) return;
           showSim(!sim?.open);
           break;
         case 'Backspace':
@@ -875,7 +879,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, sheet, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage]);
+  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, sheet, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim]);
 
 
   // What the open panel belongs to: it floats 20 px right of that (a still, a picture, a drawing, a spot), never
@@ -1053,7 +1057,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                   <PeopleIcon />
                 </button>
               )}
-              {simBase !== null && (
+              {canSim && (
                 <button type="button" className="icon-button" aria-pressed={sim?.open === true} onClick={() => showSim(!sim?.open)} aria-label="Simulator" title="Simulator, live  S">
                   <PhoneIcon />
                 </button>
@@ -1213,6 +1217,18 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         />
       )}
       {room && status === 'failed' && <RoomGate api={roomApi} />}
+      {room && lane?.host && sim?.open && (
+        <SharedSimPanel
+          canvasId={canvasId}
+          host={lane.host}
+          online={sharedHost !== null}
+          owner={ownerName(state, lane, viewer)}
+          mayDrive={mayPrompt(state, lane, viewer) && viewer.me !== null}
+          place={sim}
+          onPlace={placeSim}
+          onClose={() => showSim(false)}
+        />
+      )}
       {simBase !== null && sim?.open && (
         <SimPanel
           base={simBase}
