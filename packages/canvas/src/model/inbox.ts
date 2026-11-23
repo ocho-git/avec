@@ -1,5 +1,5 @@
 // The Comments panel: every thread in a lane, newest activity first, with what is new to this viewer. Pure.
-import { commentsOf, type Actor, type Anchor, type CanvasState, type Id, type ScreenMap } from '@avec/protocol';
+import { commentsOf, type Actor, type Anchor, type CanvasState, type Id, type Ping, type ScreenMap } from '@avec/protocol';
 import { agentName, agentState, agentStateLine, nobodyListening, threadAgent, type AgentState } from './threads.ts';
 import { laneOffline, requestLine, requestState, type Viewer } from './asks.ts';
 
@@ -103,4 +103,26 @@ export function filterRows(rows: readonly ThreadRow[], filter: InboxFilter): Thr
     case 'resolved':
       return rows.filter((r) => r.state === 'resolved');
   }
+}
+
+/**
+ * What in the comments needs this viewer, by thread: the protocol's pings for them (so the list matches what the
+ * room emails about). A request to allow stays until it is answered, opened or not; a tag or a reply until the
+ * thread has been opened since. One per thread, the most urgent; among equals the newest.
+ */
+export function needsYou(pings: readonly { ping: Ping; seen: boolean }[]): Map<Id, Ping> {
+  const out = new Map<Id, Ping>();
+  for (const { ping, seen } of pings) {
+    if (seen && ping.kind !== 'asked') continue;
+    const had = out.get(ping.threadId);
+    const urgent = (p: Ping) => (p.kind === 'asked' ? 1 : 0);
+    if (!had || urgent(ping) > urgent(had) || (urgent(ping) === urgent(had) && ping.at > had.at)) out.set(ping.threadId, ping);
+  }
+  return out;
+}
+
+/** Threads that need this viewer, most urgent first: waiting for their say-so, then new for them, newest first in each. */
+export function needRows(rows: readonly ThreadRow[], needs: ReadonlyMap<Id, Ping>): ThreadRow[] {
+  const rank = (r: ThreadRow) => (needs.get(r.threadId)?.kind === 'asked' ? 0 : 1);
+  return rows.filter((r) => needs.has(r.threadId)).sort((a, b) => rank(a) - rank(b) || needs.get(b.threadId)!.at - needs.get(a.threadId)!.at);
 }

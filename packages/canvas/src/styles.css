@@ -2025,6 +2025,11 @@ button:disabled {
   box-shadow: 0 0 0 1.5px var(--surface);
 }
 
+/* Someone waits for your say-so. */
+.bar-badge[data-urgent] {
+  background: var(--red);
+}
+
 /* Docked panels: fixed homes over the canvas, under the bar. */
 .dock {
   position: absolute;
@@ -2274,6 +2279,32 @@ button:disabled {
 .inbox-row[data-selected]::before,
 .inbox-row[data-selected] + * {
   border-color: transparent;
+}
+
+/* Why a thread needs you, above it: who, and what. A request waiting for your say-so is marked in red. */
+.inbox-need {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.inbox-need[data-urgent] {
+  color: var(--red);
+}
+
+.inbox-row[data-urgent]::after {
+  background: var(--red);
+}
+
+.inbox-row[data-urgent] {
+  background: color-mix(in srgb, var(--red) 7%, transparent);
+}
+
+.inbox-needs + section {
+  margin-top: 8px;
 }
 
 /* New since this viewer looked: a dot at the start. */
@@ -4604,4 +4635,8 @@ button:disabled {
   .sim-status {
     transition: none;
   }
+}
+
+.bar-panels .icon-button[aria-pressed='true'] .bar-badge[data-urgent] {
+  color: var(--red);
 }

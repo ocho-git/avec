@@ -9,7 +9,7 @@ import { layouts, VIEWS, type BuiltView, type Layout } from './layout/index.ts';
 import { anchorStroke, INK, INK_WIDTH, inkOnFrame, placeStrokes, sameDrawing, strokeBox, strokesToShow, type InkPoint } from './model/ink.ts';
 import { pictureProblem, placePicture } from './model/pictures.ts';
 import { frameMatches, linkHash, parseLink, type CanvasLink } from './model/link.ts';
-import { filterRows, threadRows, type InboxFilter } from './model/inbox.ts';
+import { needsYou, threadRows, type InboxFilter } from './model/inbox.ts';
 import { outline as outlineOf, type OutlineRow } from './model/outline.ts';
 import { loadPlace, savePlace, type Panels } from './model/place.ts';
 import { changedSinceLook, createSeenStore } from './model/seen.ts';
@@ -19,10 +19,9 @@ import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
 import type { CanvasStore } from './store/store.ts';
 import { CommentsPanel } from './ui/CommentsPanel.tsx';
-import { BellIcon, ChevronDown, CloseIcon, CommentsIcon, PeopleIcon, PhoneIcon, SidebarIcon } from './ui/icons.tsx';
+import { ChevronDown, CloseIcon, CommentsIcon, PeopleIcon, PhoneIcon, SidebarIcon } from './ui/icons.tsx';
 import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
-import { NoticesPanel } from './ui/NoticesPanel.tsx';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
 import { isSeen, pingsFor } from '@avec/protocol';
@@ -104,8 +103,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // Panels over the canvas, each toggled from the bar and by a key. All closed on a first visit.
   const [panels, setPanels] = useState<Panels>(saved.panels ?? { navigator: false, comments: false, versions: false });
   // A shared canvas's people: on the right, in place of the comments.
-  // The right side holds one of: comments (a saved panel), people, or the requests that wait on me.
-  const [side, setSide] = useState<'people' | 'requests' | 'share' | null>(null);
+  // The right side holds one of: comments (a saved panel, with what needs me at its top), people, or sharing.
+  const [side, setSide] = useState<'people' | 'share' | null>(null);
   // How wide the right panel is: pulled by its left edge, kept in this browser.
   const [railPulled, setRailW] = useState(loadRailWidth);
   const leftRail = useRef<HTMLElement>(null);
@@ -219,7 +218,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const panelOpen = selection !== null;
   // Page pixels the docked panels take: the left one (screens, or the versions) and the right one.
   // The right side holds one tab at a time: comments, what is for me, people, or the simulator.
-  const rightTab: 'comments' | 'requests' | 'people' | 'share' | 'simulator' | null = side ?? (panels.comments ? 'comments' : sim?.open === true ? 'simulator' : null);
+  const rightTab: 'comments' | 'people' | 'share' | 'simulator' | null = side ?? (panels.comments ? 'comments' : sim?.open === true ? 'simulator' : null);
   const dock = useMemo(() => ({
     left: panels.navigator && !narrow ? 344 : 0,
     right: rightTab !== null && !narrow ? railW + 24 : 0,
@@ -621,7 +620,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     });
     if (narrow) setSelection(null);
   }, [narrow, remember, showSim]);
-  const toggleSide = useCallback((which: 'people' | 'requests' | 'share') => {
+  const toggleSide = useCallback((which: 'people' | 'share') => {
     showSim(false);
     setSide((now) => {
       if (now !== which) setPanels((p) => (narrow ? { navigator: false, comments: false, versions: false } : { ...p, comments: false }));
@@ -808,7 +807,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [state, rev, meWho, viewer],
   );
-  const unseenCount = useMemo(() => myPings.filter((p) => !p.seen).length, [myPings]);
+  // What needs me, by thread, shown at the top of Comments. Its count is the Comments tab's badge.
+  const needs = useMemo(() => needsYou(myPings), [myPings]);
+  const urgent = useMemo(() => [...needs.values()].some((p) => p.kind === 'asked'), [needs]);
 
   // Seen: a thread open in front of me, in a tab I can see, with something newer than my last look. Once per change.
   const seenSent = useRef(new Map<string, number>());
@@ -858,7 +859,12 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   }, [myPings, meWho, ready]);
   const rows = useMemo(() => (laneId ? threadRows(state, laneId, seen, listening, viewer) : []), [state, rev, laneId, seenRev, listening, viewer]);
   /* eslint-enable react-hooks/exhaustive-deps */
-  const newThreads = useMemo(() => filterRows(rows, 'new').length, [rows]);
+  /* eslint-disable react-hooks/exhaustive-deps */
+  const needed = useMemo(() => {
+    const lanes = new Set([...needs.keys()].map((id) => state.threads[id]?.anchor.laneId).filter((l): l is Id => l !== undefined));
+    return [...lanes].flatMap((l) => threadRows(state, l, seen, listening, viewer)).filter((r) => needs.has(r.threadId));
+  }, [state, rev, needs, seenRev, listening, viewer]);
+  /* eslint-enable react-hooks/exhaustive-deps */
 
   // An open thread is read: its comments, and those that arrive while it is open, are seen.
   useEffect(() => {
@@ -1208,25 +1214,11 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         <header className="rail-head">
           {(!empty || (room && status === 'ready')) && (
             <div className="bar-panels" role="group" aria-label="Panels">
-              {meWho && (
-                <button
-                  type="button"
-                  className="icon-button bar-comments"
-                  aria-pressed={side === 'requests'}
-                  onClick={() => toggleSide('requests')}
-                  aria-label={unseenCount ? `For you, ${unseenCount} new` : 'For you'}
-                  title="For you: tags, replies, requests to allow"
-                >
-                  <BellIcon />
-                  <span className="tab-label" aria-hidden="true"><span><span>For you</span></span></span>
-                  {unseenCount > 0 && <span className="bar-badge">{unseenCount}</span>}
-                </button>
-              )}
               {!empty && (
-                <button type="button" className="icon-button bar-comments" aria-pressed={panels.comments} onClick={() => togglePanel('comments')} aria-label={newThreads ? `Comments, ${newThreads} new` : 'Comments'} title="Comments  ]">
+                <button type="button" className="icon-button bar-comments" aria-pressed={panels.comments} onClick={() => togglePanel('comments')} aria-label={needs.size ? `Comments, ${needs.size} for you` : 'Comments'} title="Comments  ]">
                   <CommentsIcon />
                   <span className="tab-label" aria-hidden="true"><span><span>Comments</span></span></span>
-                  {newThreads > 0 && <span className="bar-badge">{newThreads}</span>}
+                  {needs.size > 0 && <span className="bar-badge" data-urgent={urgent || undefined}>{needs.size}</span>}
                 </button>
               )}
               {room && (
@@ -1273,9 +1265,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         </header>
         {rightNow === 'people' && room && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onProfile={profileSaved} />}
         {rightNow === 'share' && <SharePane />}
-        {rightNow === 'requests' && <NoticesPanel pings={myPings} now={now} onOpen={openThreadFromList} />}
         {rightNow === 'comments' && !empty && (
-          <CommentsPanel rows={rows} filter={inboxFilter} onFilter={setInboxFilter} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
+          <CommentsPanel rows={rows} needs={needs} needed={needed} filter={inboxFilter} onFilter={setInboxFilter} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
         )}
         {rightNow === 'simulator' && room && lane?.host && (
           <SharedSimPanel
