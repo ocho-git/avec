@@ -19,6 +19,9 @@ import { AskIcon, ChevronDown, CommentsIcon, PeopleIcon, PhoneIcon, SidebarIcon,
 import { RoomApi, type Me, type Member } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, ownsAnyLane, personName, requestState, waitingOnMe, type Viewer } from './model/asks.ts';
 import { RequestsPanel } from './ui/RequestsPanel.tsx';
+import { Faces, useFollow, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
+import { colourFor, type Selected } from './model/presence.ts';
+import { ChatField } from './ui/ChatField.tsx';
 import { whereIsLog } from './store/where.ts';
 import { RoomGate } from './ui/account/Account.tsx';
 import { PeoplePanel } from './ui/account/PeoplePanel.tsx';
@@ -646,6 +649,24 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   }, [raised, you, propose, say]);
   const running = useMemo(() => (source === 'daemon' ? othersRunning(state, viewer) : []), [state, rev, source, viewer]);
 
+  // Other people on a shared canvas: what we send of ourselves, who is here, what they selected, following one.
+  const hub = store.presence;
+  const mySelected = useMemo<Selected | null>(() => {
+    if (selection?.kind === 'frame') return { kind: 'frame', id: selection.frameId };
+    if (selection?.kind === 'thread') return { kind: 'thread', id: selection.threadId };
+    if (selection?.kind === 'media') return { kind: 'media', id: selection.mediaId };
+    return null;
+  }, [selection]);
+  const { onCursor, setChat, cursorPage } = usePresenceSend({ store, controller, on: room && ready, view, selection: mySelected });
+  const people = usePeople(hub);
+  const peerMarks = usePeerMarks(hub);
+  const onFollowView = useCallback((v: string) => {
+    if ((VIEW_IDS as readonly string[]).includes(v)) switchView(v as BuiltView);
+  }, [switchView]);
+  const { following, follow: followPerson } = useFollow({ hub, controller, view, onView: onFollowView });
+  const hereIds = useMemo(() => new Set(people.map((p) => p.person.id)), [people]);
+  const [chatAt, setChatAt] = useState<{ x: number; y: number } | null>(null);
+
   // Requests across the canvas that wait on my answer, and whether I own a Mac here at all (only then the button).
   const waiting = useMemo(() => waitingOnMe(state, viewer), [state, rev, viewer]);
   const ownerHere = useMemo(() => ownsAnyLane(state, viewer), [state, rev, viewer]);
@@ -763,6 +784,11 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         case 'KeyP':
           setTool((on) => (on === 'pen' ? 'select' : 'pen'));
           break;
+        case 'Slash':
+          // Cursor chat: a short line beside our cursor for the others on this canvas.
+          if (!room || !cursorPage.current || command || e.shiftKey) return;
+          setChatAt({ ...cursorPage.current });
+          break;
         case 'KeyS':
           if (simBase === null) return;
           showSim(!sim?.open);
@@ -787,7 +813,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, sheet, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim]);
+  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, sheet, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage]);
 
 
   // What the open panel belongs to: it floats 20 px right of that (a still, a picture, a drawing, a spot), never
@@ -880,6 +906,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       style={{ '--dock-left': `${dock.left}px`, '--dock-right': `${dock.right}px`, '--dock-bottom': `${dock.bottom}px` } as React.CSSProperties}
     >
       <Surface
+        presence={hub}
+        onCursor={room ? onCursor : undefined}
+        peerMarks={room ? peerMarks : undefined}
         layout={layout}
         viewKey={viewKey}
         savedViewport={saved.viewports[viewKey]}
@@ -931,6 +960,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           <span className="bar-note" role="status">
             {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
           </span>
+          {room && !narrow && <Faces people={people} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
           {(!empty || (room && status === 'ready')) && (
             <div className="bar-panels" role="group" aria-label="Panels">
               {!empty && (
@@ -1014,7 +1044,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       {!empty && panels.navigator && (
         <Navigator outline={outline} selectedFrameId={selectedFrame?.frame.id} onGo={goToRow} liveFor={liveFor} onClose={() => togglePanel('navigator')} />
       )}
-      {room && peopleOpen && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} onClose={() => setSide(null)} />}
+      {room && peopleOpen && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onClose={() => setSide(null)} />}
       {side === 'requests' && <RequestsPanel state={state} waiting={waiting} now={now} onOpen={openThreadFromList} onClose={() => setSide(null)} />}
       {!empty && panels.comments && (
         <CommentsPanel
@@ -1099,6 +1129,26 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
             </div>
           ))}
         </div>
+      )}
+      {following && (
+        <>
+          <div className="following-frame" style={{ '--c': colourFor(following.personId) } as React.CSSProperties} aria-hidden="true" />
+          <div className="following" style={{ '--c': colourFor(following.personId) } as React.CSSProperties} role="status">
+            <span>Following {following.name}</span>
+            <button type="button" className="text-button" onClick={() => followPerson(null)}>
+              Stop
+            </button>
+          </div>
+        </>
+      )}
+      {chatAt && (
+        <ChatField
+          at={chatAt}
+          onChange={setChat}
+          onClose={() => {
+            setChatAt(null);
+          }}
+        />
       )}
       {room && status === 'failed' && <RoomGate api={roomApi} />}
       {simBase !== null && sim?.open && (

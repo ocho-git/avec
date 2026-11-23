@@ -1,6 +1,6 @@
 // Where log entries come from. The store does not care which: a fixture file in development,
 // the daemon's WebSocket in private mode, the shared room later.
-import type { LogEntry, Op } from '@avec/protocol';
+import type { LogEntry, Op, Presence } from '@avec/protocol';
 
 /** Where the log comes from: a fixture file, the daemon on this Mac, or the shared room. */
 export type SourceName = 'fixture' | 'daemon' | 'room';
@@ -35,7 +35,15 @@ export interface SourceSink {
   hosts?(online: string[] | null): void;
   /** On a Mac's own page, while it shares: which Mac this is in the room, and who owns it there. */
   you?(you: You | null): void;
+  /** Other people on a shared canvas: who is here, where they point, who left; `drop` when the connection went. */
+  people?(event: PeopleEvent): void;
 }
+
+export type PeopleEvent =
+  | { t: 'here'; you: string; people: { conn: string; person: { id: string; name: string } }[] }
+  | { t: 'presence'; conn: string; person: { id: string; name: string }; presence: Presence }
+  | { t: 'left'; conn: string }
+  | { t: 'drop' };
 
 export interface You {
   host: string;
@@ -54,6 +62,8 @@ export interface SourceHandle {
   upload(file: Blob): Promise<UploadResult>;
   /** Asks for an op to be appended. Whoever holds the log decides, and sets the author and time. */
   propose(op: Op): Promise<ProposeResult>;
+  /** Tells others on a shared canvas where we are. False when it could not go (not connected, or not a room). */
+  sendPresence?(presence: Presence): boolean;
 }
 
 export interface LogSource {

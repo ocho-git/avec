@@ -3301,3 +3301,212 @@ button:disabled {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Other people on a shared canvas. Cursors sit in the layer that pans and zooms, and are drawn page-sized. */
+.peer-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  z-index: 30;
+  pointer-events: none;
+  transition: opacity 400ms var(--ease);
+  will-change: transform;
+}
+
+.peer-cursor[data-stale] {
+  opacity: 0;
+}
+
+.peer-cursor-body {
+  position: absolute;
+  left: -1px;
+  top: -1px;
+  transform: scale(var(--inv));
+  transform-origin: 0 0;
+}
+
+.peer-arrow {
+  display: block;
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.25));
+}
+
+.peer-label {
+  position: absolute;
+  left: 13px;
+  top: 15px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.peer-name,
+.peer-chat {
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: var(--c);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
+.peer-chat {
+  max-width: 240px;
+  padding: 4px 9px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  animation: arrive 160ms var(--ease);
+}
+
+/* What someone else selected: a thin outline in their colour. */
+.peer-outline {
+  position: absolute;
+  box-sizing: border-box;
+  border: calc(2px * var(--inv)) solid var(--c);
+  border-radius: calc(4px * var(--inv));
+  pointer-events: none;
+  opacity: 0.9;
+}
+
+.peer-pin-ring {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.peer-pin-ring::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--c);
+  transform-origin: 0 0;
+  transform: scale(var(--inv)) translate(calc(var(--stack) * 24px - 4px), -22px);
+}
+
+/* Who is here: faces in the bar; a click follows them. */
+.faces {
+  display: flex;
+  align-items: center;
+  margin-right: 4px;
+}
+
+.face {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: var(--c);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: 0 0 0 2px var(--surface);
+  transition: transform 120ms var(--ease);
+}
+
+.face:first-child {
+  margin-left: 0;
+}
+
+.face[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--c);
+}
+
+.face:not(.face-more):active {
+  transform: scale(0.94);
+}
+
+.face-more {
+  background: var(--placeholder);
+  color: var(--dim);
+}
+
+/* Following someone: their colour around the page, and one line saying whom. */
+.following-frame {
+  position: absolute;
+  inset: calc(var(--bar) + env(safe-area-inset-top)) 0 0 0;
+  z-index: 14;
+  box-shadow: inset 0 0 0 2px var(--c);
+  pointer-events: none;
+}
+
+.following {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--bar) + env(safe-area-inset-top) + 10px);
+  transform: translateX(-50%);
+  z-index: 16;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 12px;
+  border-radius: 999px;
+  background: var(--c);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  animation: arrive 160ms var(--ease);
+}
+
+.following .text-button {
+  height: 24px;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+}
+
+/* Cursor chat: a short field at the cursor. */
+.chat-field {
+  position: fixed;
+  z-index: 40;
+  width: 220px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--hairline), var(--shadow);
+  font: inherit;
+  font-size: 13px;
+}
+
+.chat-field:focus {
+  outline: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), var(--shadow);
+}
+
+/* Here now, in People. */
+.people-here {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 6px 1px 0;
+  border-radius: 50%;
+  background: var(--green);
+  vertical-align: middle;
+}
+
+/* The label is as wide as what it says, up to a short line: not squeezed to the name's width. */
+.peer-label {
+  width: max-content;
+}
+
+.peer-chat {
+  width: max-content;
+}

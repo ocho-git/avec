@@ -1,7 +1,7 @@
 // The canvas side of the log sync in `@avec/protocol` (wire.ts), against the contract in
 // docs/build/M0-protocol.md: say hello with the last sequence number we have, get `welcome`,
 // then entries in order, first to catch up and then as they happen. Proposals go the same way.
-import { parseServerMessage, type ClientMessage, type Op } from '@avec/protocol';
+import { parseServerMessage, type ClientMessage, type Op, type Presence } from '@avec/protocol';
 import type { LogSource, ProposeResult, SourceHandle, SourceSink, UploadResult } from './source.ts';
 
 export const DAEMON_HTTP = 'http://127.0.0.1:4747';
@@ -112,6 +112,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           // Who is listening is not known again until the daemon says so.
           sink.listening?.(null);
           sink.hosts?.(null);
+          sink.people?.({ t: 'drop' });
           if (stopped) return;
           if (!everWelcomed) {
             sink.status('failed');
@@ -174,6 +175,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             sink.listening?.(message.lanes);
           } else if (message.t === 'hosts') {
             sink.hosts?.(message.online);
+          } else if (message.t === 'here' || message.t === 'presence' || message.t === 'left') {
+            sink.people?.(message);
           } else if (message.t === 'ack') {
             settle(message.id, { ok: true, seq: message.seq });
           } else if (message.t === 'reject') {
@@ -196,6 +199,15 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             socket?.close();
           } catch {
             // Already closed.
+          }
+        },
+        sendPresence(presence: Presence): boolean {
+          if (!live || !socket) return false;
+          try {
+            socket.send(JSON.stringify({ t: 'presence', presence } satisfies ClientMessage));
+            return true;
+          } catch {
+            return false;
           }
         },
         async upload(file: Blob): Promise<UploadResult> {

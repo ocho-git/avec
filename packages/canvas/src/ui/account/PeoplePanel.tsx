@@ -12,6 +12,8 @@ interface PeoplePanelProps {
   /** Goes up when the state changed (it is changed in place). */
   rev: number;
   propose(op: Op): Promise<ProposeResult>;
+  /** People on the canvas right now. */
+  here?: ReadonlySet<string>;
   onClose(): void;
 }
 
@@ -19,7 +21,7 @@ interface PeoplePanelProps {
  * Who is on this shared canvas, and an invite for one more. Sending the email ourselves comes later. A Mac's owner
  * also says, per person, who may prompt the agents on that Mac.
  */
-export function PeoplePanel({ api, canvasId, state, propose, onClose }: PeoplePanelProps) {
+export function PeoplePanel({ api, canvasId, state, propose, here, onClose }: PeoplePanelProps) {
   const [members, setMembers] = useState<Member[] | null>(null);
   const [me, setMe] = useState<Me | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -90,6 +92,7 @@ export function PeoplePanel({ api, canvasId, state, propose, onClose }: PeoplePa
             <li key={m.id}>
               <div className="people-line">
                 <span className="people-name">
+                  {(here?.has(m.id) || me?.person.id === m.id) && <span className="people-here" title="Here now" />}
                   {m.name}
                   {me?.person.id === m.id && <span className="people-you"> (you)</span>}
                 </span>

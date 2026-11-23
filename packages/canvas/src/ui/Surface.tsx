@@ -12,6 +12,9 @@ import type { ViewportController } from '../viewport/controller.ts';
 import { attachInput, type PressHandler } from '../viewport/input.ts';
 import { contains, fitRect, intersects, sameViewport, toPage, toWorld, visibleRect, type Insets, type Point, type Size, type Viewport } from '../viewport/math.ts';
 import { FrameView } from './FrameView.tsx';
+import { Cursors } from './Cursors.tsx';
+import type { PresenceHub } from '../store/presence.ts';
+import type { Selected } from '../model/presence.ts';
 
 export interface Compare {
   frameId: Id;
@@ -55,6 +58,19 @@ interface SurfaceProps {
   onDropFiles(files: File[], at: Point): void;
   /** Frames that were on the page, large enough to read, for a moment. */
   onLooked(frameIds: Id[]): void;
+  /** Other people on a shared canvas: their cursors are drawn here, in this view. */
+  presence?: PresenceHub | undefined;
+  /** Where the mouse is on the surface, in page pixels; null when it left. For sending our cursor. */
+  onCursor?: ((at: Point | null) => void) | undefined;
+  /** What other people have selected, outlined in their colour. */
+  peerMarks?: readonly PeerMark[] | undefined;
+}
+
+export interface PeerMark {
+  conn: string;
+  colour: string;
+  name: string;
+  selected: Selected;
 }
 
 /** Page pixels above a frame that its lines and its screen's name can take. Counts as part of the frame when culling. */
@@ -443,6 +459,7 @@ export function Surface(props: SurfaceProps) {
     const box = hoverBox.current!;
     return attachInput(el, controller, {
       onHover(at) {
+        latest.current.onCursor?.(at);
         const t = latest.current.tool;
         const pin = at && t === 'select' ? pinAt(at) : null;
         setHoverPin(pin?.key ?? null);
@@ -781,6 +798,22 @@ export function Surface(props: SurfaceProps) {
         })}
       </div>
       <div className="layer" ref={overlayLayer}>
+        {props.peerMarks?.map((m) => {
+          const style = (r: { x: number; y: number; width: number; height: number }) => ({ left: r.x, top: r.y, width: r.width, height: r.height, '--c': m.colour }) as CSSProperties;
+          if (m.selected.kind === 'frame') {
+            return layout.frames
+              .filter((p) => p.frame.id === m.selected.id)
+              .map((p) => <div key={`${m.conn}-${p.key}`} className="peer-outline" style={style(p)} title={m.name} />);
+          }
+          if (m.selected.kind === 'media') {
+            const media = props.media.find((x) => x.id === m.selected.id);
+            if (!media) return null;
+            return <div key={m.conn} className="peer-outline" style={style({ x: media.place.x, y: media.place.y, width: media.place.width, height: (media.place.width * media.image.height) / media.image.width })} />;
+          }
+          return shownPins
+            .filter((p) => p.threadId === m.selected.id)
+            .map((p) => <div key={`${m.conn}-${p.key}`} className="peer-pin-ring" style={{ left: p.x, top: p.y, '--stack': p.stack, '--c': m.colour } as CSSProperties} />);
+        })}
         <svg className="ink" width="1" height="1" aria-hidden="true">
           <defs>
             {clips.map(({ id, placed, t }) => (
@@ -845,6 +878,7 @@ export function Surface(props: SurfaceProps) {
           />
         ))}
         {selection?.kind === 'place' && <div className="pin" data-look="draft" style={{ left: selection.x, top: selection.y, '--stack': 0 } as CSSProperties} />}
+        {props.presence && <Cursors hub={props.presence} view={layout.view} />}
       </div>
     </div>
   );

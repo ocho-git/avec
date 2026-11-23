@@ -1,5 +1,6 @@
 // The canvas's copy of the log, replayed into a state. One interface whatever the source.
-import { apply, emptyState, LogGapError, type CanvasState, type LogEntry, type Op } from '@avec/protocol';
+import { apply, emptyState, LogGapError, type CanvasState, type LogEntry, type Op, type Presence } from '@avec/protocol';
+import { PresenceHub } from './presence.ts';
 import type { LogSource, ProposeResult, SourceHandle, SourceName, SourceSink, SourceStatus, UploadResult, You } from './source.ts';
 
 export interface Snapshot {
@@ -26,6 +27,8 @@ export class CanvasStore {
   private readonly listeners = new Set<() => void>();
   private handle: SourceHandle | null = null;
   private stopCurrent: (() => void) | null = null;
+  /** Other people on a shared canvas. Beside the log, never in it. */
+  readonly presence = new PresenceHub();
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -64,6 +67,7 @@ export class CanvasStore {
   /** Starts reading from `source`, dropping whatever was read from another. */
   use(source: LogSource, onStatus?: (status: SourceStatus) => void): void {
     this.stopCurrent?.();
+    this.presence.reset();
     this.state = emptyState();
     this.set({ state: this.state, rev: this.snapshot.rev + 1, source: source.name, status: 'connecting', imageBase: source.imageBase, listening: source.name === 'fixture' ? 'all' : null, online: null, you: null });
     let live = true;
@@ -92,6 +96,13 @@ export class CanvasStore {
         const same = online === null ? now === null : now !== null && now.length === online.length && online.every((h) => now.includes(h));
         if (!same) this.set({ online: online ? [...online] : null });
       },
+      people: (event) => {
+        if (!live) return;
+        if (event.t === 'here') this.presence.here(event.you, event.people);
+        else if (event.t === 'presence') this.presence.presence(event.conn, event.person, event.presence);
+        else if (event.t === 'left') this.presence.left(event.conn);
+        else this.presence.reset();
+      },
       you: (you) => {
         if (!live) return;
         if (JSON.stringify(you) !== JSON.stringify(this.snapshot.you)) this.set({ you });
@@ -119,6 +130,11 @@ export class CanvasStore {
   propose(op: Op): Promise<ProposeResult> {
     if (!this.handle) return Promise.resolve({ ok: false, reason: 'Not connected.' });
     return this.handle.propose(op);
+  }
+
+  /** Tells others on a shared canvas where we are. */
+  sendPresence(presence: Presence): boolean {
+    return this.handle?.sendPresence?.(presence) ?? false;
   }
 
   /** Stores a picture with whoever holds the log. */
