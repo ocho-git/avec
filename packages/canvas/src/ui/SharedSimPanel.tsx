@@ -5,6 +5,7 @@ import type { SimMessage, Touch } from '../model/sim.ts';
 import { driving, emptyStream, type StreamState } from '../model/stream.ts';
 import { canDecode, RoomStream, type StreamStats } from '../store/stream.ts';
 import { HomeIcon } from './icons.tsx';
+import { SimFoot } from './SimFoot.tsx';
 import { BEZEL, DOCK_PAD_X, DOCK_PAD_Y, useDockFit, useSimInput } from './sim-hooks.ts';
 
 interface SharedSimPanelProps {
@@ -186,7 +187,8 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: Shar
 
   return (
     <div className="dock-pane sim-pane" aria-label="Simulator" data-quiet={!decodes || undefined}>
-      <div className="dock-body sim-dock" ref={fit.ref} style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px` }}>
+      <div className="dock-body sim-dock">
+        <div className="sim-stage" ref={fit.ref} style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px 0` }}>
         {!decodes ? (
           <p className="sim-none">This browser cannot show the shared simulator: it has no video decoding (WebCodecs). A recent Chrome, Edge or Safari can.</p>
         ) : (
@@ -201,59 +203,63 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: Shar
             >
               <canvas ref={canvas} className="sim-picture" />
               {touch && touch.type !== 'end' && <span className="sim-touch" style={{ left: `${touch.x * 100}%`, top: `${touch.y * 100}%` }} aria-hidden="true" />}
-              {note && <span className="sim-note">{note}</span>}
               {readout && <Readout stream={stream} />}
             </div>
           </div>
         )}
-      </div>
-      {decodes && (ladder || me) && (
-        <div className="sim-controls">
-        {decodes && ladder && (
-          <div className="sim-rung-wrap">
-            <button
-              type="button"
-              className="sim-rung"
-              data-pinned={pinned !== null || undefined}
-              aria-haspopup="menu"
-              aria-expanded={sizes}
-              title={pinned ? `Showing ${ladder.rung}, chosen by you` : `Showing ${ladder.rung}, chosen automatically`}
-              onPointerDown={() => {
-                pressed.current = false;
-                clearTimeout(press.current);
-                press.current = setTimeout(() => {
-                  pressed.current = true;
-                  setReadout((r) => !r);
-                }, 550);
-              }}
-              onPointerUp={() => clearTimeout(press.current)}
-              onPointerLeave={() => clearTimeout(press.current)}
-              onContextMenu={(e) => e.preventDefault()}
-              onClick={() => {
-                if (pressed.current) return;
-                setSizes((v) => !v);
-              }}
-            >
-              {ladder.rung}
-            </button>
-            {sizes && (
-              <div className="sim-rung-menu" role="menu" onMouseLeave={() => setSizes(false)}>
-                {([null, ...RUNGS] as (Rung | null)[]).map((r) => (
-                  <button key={r ?? 'auto'} type="button" role="menuitemradio" aria-checked={pinned === r} className="sim-rung-row" onClick={() => choose(r)}>
-                    <span>{r ?? 'Automatic'}</span>
-                    <small>{r === null ? 'Sharp as the panel allows, smaller when it lags' : r === '1x' ? 'Lightest' : r === '2x' ? 'Sharp on most screens' : 'Full size, 60 a second'}</small>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-        {me && (
-          <button type="button" className="icon-button" onClick={() => send({ type: 'button', button: 'home' })} aria-label="Home" title="Home">
-            <HomeIcon />
-          </button>
-        )}
         </div>
+      </div>
+      {decodes && (
+        <SimFoot hint={note}>
+          {ladder || me ? (
+          <div className="tool-group">
+          {decodes && ladder && (
+            <div className="sim-rung-wrap">
+              <button
+                type="button"
+                className="sim-rung"
+                data-pinned={pinned !== null || undefined}
+                aria-haspopup="menu"
+                aria-expanded={sizes}
+                title={pinned ? `Showing ${ladder.rung}, chosen by you` : `Showing ${ladder.rung}, chosen automatically`}
+                onPointerDown={() => {
+                  pressed.current = false;
+                  clearTimeout(press.current);
+                  press.current = setTimeout(() => {
+                    pressed.current = true;
+                    setReadout((r) => !r);
+                  }, 550);
+                }}
+                onPointerUp={() => clearTimeout(press.current)}
+                onPointerLeave={() => clearTimeout(press.current)}
+                onContextMenu={(e) => e.preventDefault()}
+                onClick={() => {
+                  if (pressed.current) return;
+                  setSizes((v) => !v);
+                }}
+              >
+                {ladder.rung}
+              </button>
+              {sizes && (
+                <div className="sim-rung-menu" role="menu" onMouseLeave={() => setSizes(false)}>
+                  {([null, ...RUNGS] as (Rung | null)[]).map((r) => (
+                    <button key={r ?? 'auto'} type="button" role="menuitemradio" aria-checked={pinned === r} className="sim-rung-row" onClick={() => choose(r)}>
+                      <span>{r ?? 'Automatic'}</span>
+                      <small>{r === null ? 'Sharp as the panel allows, smaller when it lags' : r === '1x' ? 'Lightest' : r === '2x' ? 'Sharp on most screens' : 'Full size, 60 a second'}</small>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {me && (
+            <button type="button" className="icon-button" onClick={() => send({ type: 'button', button: 'home' })} aria-label="Home" title="Home">
+              <HomeIcon />
+            </button>
+          )}
+          </div>
+          ) : null}
+        </SimFoot>
       )}
       {decodes && (
         <div className="sim-seat" data-me={me || undefined}>

@@ -58,6 +58,12 @@ export function Versions({ versions, picked, now, onPick, state }: VersionsProps
 
   return (
     <div className="dock-pane versions" aria-label="Versions">
+      <header className="dock-head">
+        <div className="dock-title">
+          <h2>Versions</h2>
+          <p className="dock-sub">{versions.length === 1 ? 'One version' : `${versions.length} versions`}</p>
+        </div>
+      </header>
       <div className="dock-body"><ol className="version-list">
         {versions.map((v) => (
           <li key={v.id} data-picked={v.n === shown || undefined}>

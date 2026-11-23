@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { SimMessage } from '../model/sim.ts';
+import { SimFoot } from './SimFoot.tsx';
 import { BEZEL, DOCK_PAD_X, DOCK_PAD_Y, useDockFit, useSimInput } from './sim-hooks.ts';
 export { roomNow } from './sim-hooks.ts';
 import { simInfo, streamUrl, TouchLine, type SimInfo } from '../store/sim.ts';
@@ -114,7 +115,8 @@ export function SimPanel({ base, opening, poke, laneName, onBackToApp, onKeep }:
 
   return (
     <div className="dock-pane sim-pane" aria-label="Simulator" data-busy={busy || undefined} data-quiet={quiet || undefined}>
-      <div className="dock-body sim-dock" ref={fit.ref} style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px` }}>
+      <div className="dock-body sim-dock">
+        <div className="sim-stage" ref={fit.ref} style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px 0` }}>
         {quiet ? (
           <p className="sim-none">
             {/* The daemon puts commands in backticks. */}
@@ -130,25 +132,25 @@ export function SimPanel({ base, opening, poke, laneName, onBackToApp, onKeep }:
               {...screenInput}
             >
               <img ref={img} alt="The simulator, live" draggable={false} onLoad={() => setFrameIn(true)} />
-              {(busy || opening || focused || other) && (
-                <span className="sim-note">{opening ?? (busy ? 'Taking stills' : focused ? 'Typing to the phone · Esc' : `Lane: ${other}`)}</span>
-              )}
             </div>
           </div>
         )}
+        </div>
       </div>
       {info?.kind === 'live' && (
-        <div className="sim-controls">
-          <button type="button" className="icon-button" onClick={onKeep} disabled={busy} aria-label="Keep as a picture" title="Keep what is on screen as a picture">
-            <KeepIcon />
-          </button>
-          <button type="button" className="icon-button" onClick={() => send({ type: 'button', button: 'home' })} disabled={busy} aria-label="Home" title="Home">
-            <HomeIcon />
-          </button>
-          <button type="button" className="icon-button" onClick={onBackToApp} aria-label="Open the app" title="Open the app">
-            <AppIcon />
-          </button>
-        </div>
+        <SimFoot hint={opening ?? (busy ? 'Taking stills' : focused ? 'Typing to the phone · Esc' : other ? `Lane: ${other}` : null)}>
+          <div className="tool-group">
+            <button type="button" className="icon-button" onClick={onKeep} disabled={busy} aria-label="Keep as a picture" title="Keep what is on screen as a picture">
+              <KeepIcon />
+            </button>
+            <button type="button" className="icon-button" onClick={() => send({ type: 'button', button: 'home' })} disabled={busy} aria-label="Home" title="Home">
+              <HomeIcon />
+            </button>
+            <button type="button" className="icon-button" onClick={onBackToApp} aria-label="Open the app" title="Open the app">
+              <AppIcon />
+            </button>
+          </div>
+        </SimFoot>
       )}
     </div>
   );

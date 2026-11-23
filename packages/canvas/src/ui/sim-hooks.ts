@@ -14,7 +14,7 @@ export function roomNow() {
 /**
  * The phone's size in the right panel: as wide as the panel allows (with room at the sides), as tall as the room
  * under the head allows, in the device's own proportions. `ref` goes on the element that holds it, padded by
- * `DOCK_PAD_X` and `DOCK_PAD_Y`. The frame is `BEZEL` thick all round; the numbers returned are for the screen.
+ * `DOCK_PAD_X` at the sides and `DOCK_PAD_Y` at the top (the phone rests on what is below it). The frame is `BEZEL` thick all round; the numbers returned are for the screen.
  */
 export const DOCK_PAD_X = 32;
 export const DOCK_PAD_Y = 12;
@@ -32,7 +32,7 @@ export function useDockFit(screen: { width: number; height: number }) {
     return () => watch.disconnect();
   }, []);
   const ratio = screen.height / screen.width;
-  const width = Math.max(0, Math.min(box.width - DOCK_PAD_X * 2 - BEZEL * 2, (box.height - DOCK_PAD_Y * 2 - BEZEL * 2) / ratio));
+  const width = Math.max(0, Math.min(box.width - DOCK_PAD_X * 2 - BEZEL * 2, (box.height - DOCK_PAD_Y - BEZEL * 2) / ratio));
   return { ref, width: Math.floor(width), height: Math.floor(width * ratio) };
 }
 

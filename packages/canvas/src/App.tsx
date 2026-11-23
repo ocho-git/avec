@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Logo } from './ui/Logo';
+import { SharePane } from './ui/SharePane.tsx';
+import { useRailMotion } from './ui/rail-morph.ts';
 import { clampRailWidth, loadRailWidth, RAIL_DEFAULT, saveRailWidth } from './model/rail.ts';
 import type { Anchor, Frame, Id, Rect, Stroke, Thread } from '@avec/protocol';
 import { frameLines } from './chrome.ts';
@@ -17,7 +19,7 @@ import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
 import type { CanvasStore } from './store/store.ts';
 import { CommentsPanel } from './ui/CommentsPanel.tsx';
-import { BellIcon, ChevronDown, CloseIcon, CommentsIcon, PeopleIcon, PhoneIcon, SidebarIcon, TimelineIcon } from './ui/icons.tsx';
+import { BellIcon, ChevronDown, CloseIcon, CommentsIcon, PeopleIcon, PhoneIcon, SidebarIcon } from './ui/icons.tsx';
 import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { NoticesPanel } from './ui/NoticesPanel.tsx';
@@ -103,10 +105,11 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const [panels, setPanels] = useState<Panels>(saved.panels ?? { navigator: false, comments: false, versions: false });
   // A shared canvas's people: on the right, in place of the comments.
   // The right side holds one of: comments (a saved panel), people, or the requests that wait on me.
-  const [side, setSide] = useState<'people' | 'requests' | null>(null);
+  const [side, setSide] = useState<'people' | 'requests' | 'share' | null>(null);
   // How wide the right panel is: pulled by its left edge, kept in this browser.
   const [railPulled, setRailW] = useState(loadRailWidth);
   const leftRail = useRef<HTMLElement>(null);
+  const rightRail = useRef<HTMLElement>(null);
   // Where the left panel ends, and the page's width: the right panel never comes closer than the gap.
   const [leftEdge, setLeftEdge] = useState(0);
   const [pageW, setPageW] = useState(() => window.innerWidth);
@@ -127,6 +130,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   }, []);
   const railW = clampRailWidth(railPulled, pageW, leftEdge);
   const gripRef = useRef<{ id: number; x: number; w: number } | null>(null);
+  // While the panel's edge is in the hand, what sits beside it follows at once instead of easing.
+  const [pulling, setPulling] = useState(false);
   // The simulator is the last tab of the right panel. Its saved place is from when it floated, and only its `open` is used.
   const [sim, setSim] = useState<SimPlace | undefined>(saved.sim);
   const peopleOpen = side === 'people';
@@ -212,9 +217,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // Page pixels kept clear when fitting: the bar (and the filter row on a phone), the lines above the first row,
   // and the panel when one is open (beside the canvas on a wide page, over its lower half on a phone).
   const panelOpen = selection !== null;
-  // Page pixels the docked panels take: the navigator on the left, comments on the right, versions along the bottom.
-  // The right side holds one tab at a time: comments, what is for me, people, or versions.
-  const rightTab: 'comments' | 'requests' | 'people' | 'versions' | 'simulator' | null = side ?? (panels.comments ? 'comments' : panels.versions ? 'versions' : sim?.open === true ? 'simulator' : null);
+  // Page pixels the docked panels take: the left one (screens, or the versions) and the right one.
+  // The right side holds one tab at a time: comments, what is for me, people, or the simulator.
+  const rightTab: 'comments' | 'requests' | 'people' | 'share' | 'simulator' | null = side ?? (panels.comments ? 'comments' : sim?.open === true ? 'simulator' : null);
   const dock = useMemo(() => ({
     left: panels.navigator && !narrow ? 344 : 0,
     right: rightTab !== null && !narrow ? railW + 24 : 0,
@@ -562,8 +567,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     if (open) {
       setSide(null);
       setPanels((p) => {
-        if (!p.comments && !p.versions && !(narrow && p.navigator)) return p;
-        const next = { ...p, comments: false, versions: false, navigator: narrow ? false : p.navigator };
+        if (!p.comments && !(narrow && p.navigator)) return p;
+        const next = { ...p, comments: false, versions: narrow ? false : p.versions, navigator: narrow ? false : p.navigator };
         remember({ panels: next });
         return next;
       });
@@ -602,22 +607,24 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // Panels. On a phone they are full-height sheets, one at a time, in place of whatever was selected.
   const togglePanel = useCallback((name: keyof Panels) => {
     setPanels((now) => {
-      const on = !now[name];
-      // Comments and versions take the right side in turn, like people and what is for me; on a phone one panel shows at a time.
-      const next = narrow && on
-        ? { navigator: false, comments: false, versions: false, [name]: true }
-        : { ...now, [name]: on, ...(on && name === 'comments' ? { versions: false } : {}), ...(on && name === 'versions' ? { comments: false } : {}) };
+      // The versions are a view of the left panel: asking for them opens it, and asking again goes back to the screens.
+      const on = name === 'versions' ? !(now.navigator && now.versions) : !now[name];
+      const next: Panels = narrow && on
+        ? { navigator: name === 'navigator' || name === 'versions', comments: name === 'comments', versions: name === 'versions' }
+        : name === 'versions'
+          ? { ...now, navigator: on ? true : now.navigator, versions: on }
+          : { ...now, [name]: on, ...(name === 'navigator' && !on ? { versions: false } : {}) };
       remember({ panels: next });
-      if (on && (name === 'comments' || name === 'versions' || narrow)) setSide(null);
-      if (on && (name !== 'navigator' || narrow)) showSim(false);
+      if (on && (name === 'comments' || narrow)) setSide(null);
+      if (on && ((name !== 'navigator' && name !== 'versions') || narrow)) showSim(false);
       return next;
     });
     if (narrow) setSelection(null);
   }, [narrow, remember, showSim]);
-  const toggleSide = useCallback((which: 'people' | 'requests') => {
+  const toggleSide = useCallback((which: 'people' | 'requests' | 'share') => {
     showSim(false);
     setSide((now) => {
-      if (now !== which) setPanels((p) => (narrow ? { navigator: false, comments: false, versions: false } : { ...p, comments: false, versions: false }));
+      if (now !== which) setPanels((p) => (narrow ? { navigator: false, comments: false, versions: false } : { ...p, comments: false }));
       return now === which ? null : which;
     });
     if (narrow) setSelection(null);
@@ -1040,6 +1047,12 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     : '';
   const empty = frames.length === 0;
   const leftOpen = !empty && panels.navigator;
+  // The panels stay drawn open while they shrink shut, showing what they showed.
+  const leftShown = useRailMotion(leftRail, leftOpen);
+  const rightLast = useRef(rightTab);
+  if (rightTab !== null) rightLast.current = rightTab;
+  const rightShown = useRailMotion(rightRail, rightTab !== null);
+  const rightNow = rightTab ?? (rightShown ? rightLast.current : null);
   const openCount = threads.filter((t) => t.status === 'open').length;
   const shownVersion = picked ?? newest;
   const toolHint = tool === 'note' && !selection ? 'Click empty space to leave a note' : tool === 'pen' ? (narrow ? 'Draw with one finger, then say what it is about' : 'Draw on a still, then say what it is about') : null;
@@ -1083,6 +1096,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     <div
       className="app"
       data-narrow={narrow || undefined}
+      data-pulling={pulling || undefined}
       style={{ '--dock-left': `${dock.left}px`, '--dock-right': `${dock.right}px`, '--dock-bottom': `${dock.bottom}px`, '--rail-w-right': `${railW}px` } as React.CSSProperties}
     >
       <Surface
@@ -1116,7 +1130,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         onDropFiles={addPictures}
         onLooked={onLooked}
       />
-      <aside ref={leftRail} className="dock rail rail-left" data-open={leftOpen} aria-label="Canvas">
+      <aside ref={leftRail} className="dock rail rail-left" data-open={leftShown} aria-label="Canvas">
         <header className="rail-head">
           {!empty && (
             <button type="button" className="icon-button" aria-expanded={panels.navigator} onClick={() => togglePanel('navigator')} aria-label="Navigator" title="Navigator  [">
@@ -1126,13 +1140,13 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           <Logo />
           <span className="bar-title">{lane?.title ?? 'Avec'}</span>
           {shownVersion !== undefined && (
-            <button type="button" className="bar-version" aria-expanded={rightTab === 'versions'} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title="Versions  V">
+            <button type="button" className="bar-version" aria-expanded={leftOpen && panels.versions} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title="Versions  V">
               v{shownVersion}
               <ChevronDown />
             </button>
           )}
         </header>
-        {leftOpen && (
+        {leftShown && (
           <>
             {lane && (
               <p className="rail-sub">
@@ -1140,16 +1154,22 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                 {laneOffline(lane, viewer) && <span className="bar-offline" title="Its last stills stay. Requests for its agent wait until it is back."> · {ownerName(state, lane, viewer)}’s Mac is offline</span>}
               </p>
             )}
-            <div className="rail-controls">
-              {views}
-              {filters}
-            </div>
-            <Navigator outline={outline} selectedFrameId={selectedFrame?.frame.id} onGo={goToRow} liveFor={liveFor} />
+            {panels.versions ? (
+              <Versions versions={versions} picked={picked} now={now} onPick={(n) => setAsOf(n)} state={state} />
+            ) : (
+              <>
+                <div className="rail-controls">
+                  {views}
+                  {filters}
+                </div>
+                <Navigator outline={outline} selectedFrameId={selectedFrame?.frame.id} onGo={goToRow} liveFor={liveFor} />
+              </>
+            )}
           </>
         )}
       </aside>
-      <aside className="dock rail rail-right" data-open={rightTab !== null} aria-label="Panels">
-        {rightTab !== null && !narrow && (
+      <aside ref={rightRail} className="dock rail rail-right" data-open={rightShown} aria-label="Panels">
+        {rightShown && !narrow && (
           <div
             className="rail-grip"
             role="separator"
@@ -1161,6 +1181,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
               e.preventDefault();
               e.currentTarget.setPointerCapture(e.pointerId);
               gripRef.current = { id: e.pointerId, x: e.clientX, w: railW };
+              setPulling(true);
             }}
             onPointerMove={(e) => {
               const g = gripRef.current;
@@ -1171,10 +1192,12 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
               const g = gripRef.current;
               if (!g || g.id !== e.pointerId) return;
               gripRef.current = null;
+              setPulling(false);
               saveRailWidth(railPulled);
             }}
             onPointerCancel={() => {
               gripRef.current = null;
+              setPulling(false);
             }}
             onDoubleClick={() => {
               setRailW(RAIL_DEFAULT);
@@ -1183,26 +1206,6 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           />
         )}
         <header className="rail-head">
-          <span className="bar-note" role="status">
-            {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
-          </span>
-          {room && (
-            <HuddleControls
-              state={hs}
-              options={huddleOptions}
-              onJoin={() => void huddle.join(roomApi, canvasId)}
-              onLeave={() => void huddle.leave()}
-              onMute={(m) => void huddle.setMuted(m)}
-              onCamera={(on) => void huddle.setCamera(on)}
-              onShare={(on) => void huddle.setSharing(on)}
-              onSameRoom={(on) => huddle.setSameRoom(on)}
-              onOptions={chooseHuddleOptions}
-              compact={narrow}
-              others={huddlePeople.map((p) => p.name)}
-              onFloat={canFloat() ? () => void float() : undefined}
-            />
-          )}
-          {room && !narrow && <Faces speaking={hs.speaking} inHuddle={inHuddleIds} people={people.filter((p) => p.person.id !== viewer.me)} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
           {(!empty || (room && status === 'ready')) && (
             <div className="bar-panels" role="group" aria-label="Panels">
               {meWho && (
@@ -1215,45 +1218,66 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                   title="For you: tags, replies, requests to allow"
                 >
                   <BellIcon />
-                  {rightTab === 'requests' && <span>For you</span>}
+                  <span className="tab-label" aria-hidden="true"><span><span>For you</span></span></span>
                   {unseenCount > 0 && <span className="bar-badge">{unseenCount}</span>}
                 </button>
               )}
               {!empty && (
                 <button type="button" className="icon-button bar-comments" aria-pressed={panels.comments} onClick={() => togglePanel('comments')} aria-label={newThreads ? `Comments, ${newThreads} new` : 'Comments'} title="Comments  ]">
                   <CommentsIcon />
-                  {rightTab === 'comments' && <span>Comments</span>}
+                  <span className="tab-label" aria-hidden="true"><span><span>Comments</span></span></span>
                   {newThreads > 0 && <span className="bar-badge">{newThreads}</span>}
-                </button>
-              )}
-              {!empty && (
-                <button type="button" className="icon-button" aria-pressed={panels.versions} onClick={() => togglePanel('versions')} aria-label="Versions" title="Versions  V">
-                  <TimelineIcon />
-                  {rightTab === 'versions' && <span>Versions</span>}
                 </button>
               )}
               {room && (
                 <button type="button" className="icon-button" aria-pressed={peopleOpen} onClick={togglePeople} aria-label="People" title="People and invites">
                   <PeopleIcon />
-                  {rightTab === 'people' && <span>People</span>}
+                  <span className="tab-label" aria-hidden="true"><span><span>People</span></span></span>
                 </button>
               )}
               {canSim && (
                 <button type="button" className="icon-button" aria-pressed={rightTab === 'simulator'} onClick={() => showSim(!sim?.open)} aria-label="Simulator" title="Simulator, live  S">
                   <PhoneIcon />
-                  {rightTab === 'simulator' && <span>Simulator</span>}
+                  <span className="tab-label" aria-hidden="true"><span><span>Simulator</span></span></span>
                 </button>
               )}
             </div>
           )}
+          <div className="rail-trail">
+            <span className="bar-note" role="status">
+              {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
+            </span>
+            {room && (
+              <HuddleControls
+                state={hs}
+                options={huddleOptions}
+                onJoin={() => void huddle.join(roomApi, canvasId)}
+                onLeave={() => void huddle.leave()}
+                onMute={(m) => void huddle.setMuted(m)}
+                onCamera={(on) => void huddle.setCamera(on)}
+                onShare={(on) => void huddle.setSharing(on)}
+                onSameRoom={(on) => huddle.setSameRoom(on)}
+                onOptions={chooseHuddleOptions}
+                compact={narrow}
+                others={huddlePeople.map((p) => p.name)}
+                onFloat={canFloat() ? () => void float() : undefined}
+              />
+            )}
+            {room && !narrow && <Faces speaking={hs.speaking} inHuddle={inHuddleIds} people={people.filter((p) => p.person.id !== viewer.me)} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
+            {!room && source === 'daemon' && (
+              <button type="button" className="text-button rail-share" aria-pressed={side === 'share'} onClick={() => toggleSide('share')} title="Share this canvas with friends">
+                Share
+              </button>
+            )}
+          </div>
         </header>
-        {rightTab === 'people' && room && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onProfile={profileSaved} />}
-        {rightTab === 'requests' && <NoticesPanel pings={myPings} now={now} onOpen={openThreadFromList} />}
-        {rightTab === 'comments' && !empty && (
+        {rightNow === 'people' && room && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onProfile={profileSaved} />}
+        {rightNow === 'share' && <SharePane />}
+        {rightNow === 'requests' && <NoticesPanel pings={myPings} now={now} onOpen={openThreadFromList} />}
+        {rightNow === 'comments' && !empty && (
           <CommentsPanel rows={rows} filter={inboxFilter} onFilter={setInboxFilter} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
         )}
-        {rightTab === 'versions' && !empty && <Versions versions={versions} picked={picked} now={now} onPick={(n) => setAsOf(n)} state={state} />}
-        {rightTab === 'simulator' && room && lane?.host && (
+        {rightNow === 'simulator' && room && lane?.host && (
           <SharedSimPanel
             canvasId={canvasId}
             host={lane.host}
@@ -1262,7 +1286,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
             mayDrive={mayPrompt(state, lane, viewer) && viewer.me !== null}
           />
         )}
-        {rightTab === 'simulator' && simBase !== null && (
+        {rightNow === 'simulator' && simBase !== null && (
           <SimPanel
             base={simBase}
             opening={opening}
