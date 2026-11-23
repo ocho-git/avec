@@ -34,11 +34,18 @@
 
 Token checking is tested with a signing key of our own in place of Google's (wrong project, wrong issuer, run out, from the future, changed after signing, unsigned, another key).
 
+## Set up since (23 November 2026)
+
+- **Firebase, project `avec-cli`:** a web app named "Avec" is registered; Google and email/password sign-in are on (`packages/cloud/firebase.json`, deployed with `firebase deploy --only auth`). Its public config is in `packages/canvas/src/auth/config.ts`.
+- **Cloudflare, Ocho account:** R2 is enabled and the bucket `avec-images` exists; the D1 database `avec` exists with its tables; `wrangler.jsonc` names both and routes `avec.dev`. A dry run of the deploy passes. **Not deployed yet.**
+- **The Firebase command line fails to sign in under Node 26** (it sends the one-time code twice). It works under Node 20: `PATH="/opt/homebrew/opt/node@20/bin:$PATH" firebase …`.
+- **Changing the database id in the config gives local development a new, empty database.** Run `npx wrangler d1 migrations apply avec --local` again, and restart `wrangler dev` after any config change (it answers 500 to sockets until then).
+
 ## Still to do for M2
 
-1. **Firebase.** Its command-line sign-in on this Mac has run out (`firebase projects:list` answers 401). Jip runs `firebase login --reauth`; then: register the web app in project `avec-cli`, turn on Google and email-link sign-in, read out the web config.
-2. **The canvas** (canvas session): the sign-in screen, the list of canvases and "new canvas", people and invites, the page that agrees to a Mac (`/link?code=…`), the page an invite opens (`/join/<code>`).
-3. **Deploy** to the Ocho Cloudflare account on `avec.dev`: create the D1 database and the R2 bucket, set `SESSION_SECRET`, apply the migration, route the domain. Ask Jip first if any of it costs money.
+1. **Two switches only the Firebase console has** (Jip): Authentication, Sign-in method, Email/Password: turn on "Email link (passwordless sign-in)". Authentication, Settings, Authorized domains: add `avec.dev`.
+2. **The canvas** (canvas session, in progress): the sign-in screen, the list of canvases, people and invites, the page that agrees to a Mac, the page an invite opens.
+3. **Deploy:** `wrangler deploy`, then `wrangler secret put SESSION_SECRET`. Then `avec share` against `avec.dev`.
 4. A friend on another network opens an invite. Then delete spike 4's Worker, Tunnel and VPC service.
 
 ## Decisions made here
