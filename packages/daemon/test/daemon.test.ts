@@ -570,3 +570,54 @@ test('a canvas is told where an agent is listening, and when it stops', async ()
   assert.deepEqual(c.listening, [[], [lane.id], []]);
   c.close();
 });
+
+test('someone else\'s comment reaches the agent only with the owner\'s grant or approval', async () => {
+  const c = await canvas();
+  const anna = { kind: 'person', id: 'p_anna', name: 'Anna' } as const;
+  const jip = { kind: 'person', id: 'p_jip', name: 'Jip' } as const; // The owner, as the shared canvas knows them.
+  daemon.lanes.here = { host: 'host_mac', owners: new Set([daemon.me.id, 'p_jip']) };
+  let roomSeq = daemon.store.roomHead;
+  /** A comment made in the shared room, copied down to this Mac. */
+  const fromRoom = (who: typeof anna | typeof jip, id: string, text: string) =>
+    daemon.store.copyDown({
+      seq: ++roomSeq, at: Date.now(), actor: who,
+      op: { type: 'thread.opened', thread: { id: `th_perm${id}`, anchor: { laneId: lane.id, screenId: 'IncidentDetail' }, status: 'open', createdAt: Date.now() }, comment: { id: `c_perm${id}`, threadId: `th_perm${id}`, author: who, text, mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } },
+    });
+  const waiting = () => daemon.lanes.waitingFor(lane.id).map((w) => w.id).filter((id) => id.startsWith('c_perm'));
+
+  fromRoom(anna, 'anna01', '@claude make the header pink');
+  assert.deepEqual(waiting(), [], 'held back: Anna may not prompt this Mac\'s agents');
+  const context = (await (await fetch(`${base}/tools/context?thread=th_permanna01`)).json()) as { comments: { text: string }[] };
+  assert.deepEqual(context.comments, [], 'and the agent is not shown it either');
+
+  // A grant or an approval that did not come from the owner changes nothing, even once it is in this log.
+  daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: anna, op: { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 } });
+  daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: anna, op: { type: 'comment.answered', commentId: 'c_permanna01', answer: 'approved' } });
+  assert.deepEqual(waiting(), []);
+
+  // The owner's own comment on the shared canvas goes straight through.
+  fromRoom(jip, 'jipp01', '@claude tidy the footer');
+  assert.deepEqual(waiting(), ['c_permjipp01']);
+  await hook('UserPromptSubmit', 's2');
+  await hook('Stop', 's2');
+
+  // The owner approves Anna's comment on the Mac's own page: an idle session is woken with it.
+  const waiter = fetch(`${base}/wait?session=s2`);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal((await c.propose({ type: 'comment.answered', commentId: 'c_permanna01', answer: 'approved' })).t, 'ack');
+  const woken = await waiter;
+  assert.equal(woken.status, 200);
+  assert.match(await woken.text(), /make the header pink/);
+
+  // Granted level 2 by the owner from the shared canvas, Anna's next comment needs no approval.
+  fromRoom(anna, 'anna02', '@claude and round the corners');
+  assert.deepEqual(waiting(), []);
+  daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: jip, op: { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 } });
+  assert.deepEqual(waiting(), ['c_permanna02']);
+  // And the owner takes it away again on the Mac's own page.
+  assert.equal((await c.propose({ type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 1 })).t, 'ack');
+  assert.deepEqual(waiting(), []);
+  assert.equal((await c.propose({ type: 'grant.changed', host: 'host_other', person: 'p_anna', level: 2 })).t, 'reject', 'not for a Mac that is not this one');
+  daemon.lanes.here = { owners: new Set([daemon.me.id]) };
+  c.close();
+});

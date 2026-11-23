@@ -21,6 +21,7 @@ test('a host forwards its lane, a person comments, and each is sent what the oth
   seq = 0;
   const room = new Room('c1', storage());
   assert.deepEqual(room.hostHello('host_mac', 0), [{ t: 'welcome', canvasId: 'c1', head: 0, logId: 'log-1', yours: 0 }]);
+  assert.deepEqual(room.hostHello('host_mac', 0, jip)[0], { t: 'welcome', canvasId: 'c1', head: 0, logId: 'log-1', yours: 0, you: { host: 'host_mac', owner: { id: 'p_jip', name: 'Jip' } } }, 'a Mac is told who the room takes it for');
 
   const first = [own({ type: 'lane.registered', lane }), own({ type: 'version.created', version: { id: 'v_1', laneId: 'lane_zw', n: 1, kind: 'commit', tree: 't', files: [], summary: 'First', createdAt: 0 } })];
   const forwarded = room.forward('host_mac', jip, first);

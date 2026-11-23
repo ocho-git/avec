@@ -1,6 +1,6 @@
 // Everything that happens on a canvas is one of these, appended to one log per canvas.
 // The local daemon holds the log in private mode; the shared room will hold the same log later.
-import type { Actor, Comment, Frame, Id, Lane, Media, Stroke, Thread, Time, Version } from './records.ts';
+import type { Actor, Comment, Frame, Id, Lane, Level, Media, Stroke, Thread, Time, Version } from './records.ts';
 import type { ScreenMap } from './map.ts';
 
 export type Op =
@@ -28,6 +28,13 @@ export type Op =
    * `released: true` takes the thread back for people; `false` hands it to the agent again.
    */
   | { type: 'thread.released'; threadId: Id; released: boolean }
+  /** A Mac's owner sets what one person may do on that Mac. */
+  | { type: 'grant.changed'; host: Id; person: Id; level: Level }
+  /**
+   * A comment asked an agent for something, from someone who may not prompt it. The Mac's owner answers:
+   * approved, and it reaches the agent as written; rejected, and it never does.
+   */
+  | { type: 'comment.answered'; commentId: Id; answer: 'approved' | 'rejected' }
   // Pen
   | { type: 'stroke.added'; stroke: Stroke }
   | { type: 'stroke.removed'; strokeId: Id }
@@ -60,6 +67,8 @@ const personOps: ReadonlySet<OpType> = new Set([
   'thread.resolved',
   'thread.reopened',
   'thread.released',
+  'grant.changed',
+  'comment.answered',
   'stroke.added',
   'stroke.removed',
   'media.added',

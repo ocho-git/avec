@@ -64,6 +64,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const lanes = new Lanes(store);
   lanes.endStaleTurns();
   const me = localPerson();
+  // On this Mac's own page its owner is `me`. Once shared, the room has told us who that is there too.
+  const known = (() => {
+    try {
+      return JSON.parse(store.meta('identity') ?? 'null') as { host: string; owner: { id: string } } | null;
+    } catch {
+      return null;
+    }
+  })();
+  lanes.here = known ? { host: known.host, owners: new Set([me.id, known.owner.id]) } : { owners: new Set([me.id]) };
   const devOrigins = options.devOrigins ?? ['http://127.0.0.1:5173', 'http://localhost:5173'];
   const simulators = new Map<string, Simulator>();
   const canvasDir = options.canvasDir ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'canvas', 'dist');
@@ -347,7 +356,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (!message) return;
       if (message.t === 'hello') {
         unsubscribe?.();
-        send({ t: 'welcome', canvasId: 'local', head: store.state.seq, logId: store.logId });
+        // When this Mac shares its canvas, its own page is told which Mac it is there and who its owner is.
+        let you: { host: string; owner: { id: string; name: string } } | undefined;
+        try {
+          you = JSON.parse(store.meta('identity') ?? 'null') ?? undefined;
+        } catch {
+          you = undefined;
+        }
+        send({ t: 'welcome', canvasId: 'local', head: store.state.seq, logId: store.logId, ...(you && share ? { you } : {}) });
         const missed = store.since(message.since);
         if (missed.length) send({ t: 'entries', entries: missed });
         unsubscribe = store.subscribe((entry: LogEntry) => send({ t: 'entries', entries: [entry] }));
@@ -358,7 +374,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return;
       }
       if (message.t !== 'propose') return; // A host's messages are for the room, not for a daemon.
-      const op = admit(message.op, store.state, me, (hash) => store.imagePath(hash) !== undefined);
+      const op = admit(message.op, store.state, me, (hash) => store.imagePath(hash) !== undefined, Date.now(), lanes.here);
       if (typeof op === 'string') return void send({ t: 'reject', id: message.id, reason: op });
       send({ t: 'ack', id: message.id, seq: store.append(me, op).seq });
     });
@@ -377,7 +393,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   // A shared canvas: follow the local log up to its room, and bring others' entries down.
   const shareConfig = options.share ?? readShareConfig(store.dir);
-  const share = shareConfig ? new Share(store, lanes, shareConfig) : undefined;
+  const share = shareConfig ? new Share(store, lanes, shareConfig, me.id) : undefined;
   share?.start();
 
   return {

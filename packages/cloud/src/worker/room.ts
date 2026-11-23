@@ -107,6 +107,23 @@ export class CanvasRoom extends DurableObject<Env> {
     }
   }
 
+  /** The Macs with a connection that has said hello. */
+  #online(except?: WebSocket): string[] {
+    const hosts = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const attached = ws === except ? null : (ws.deserializeAttachment() as Attached | null);
+      if (attached?.ready && attached.who.kind === 'host') hosts.add(attached.who.host);
+    }
+    return [...hosts].sort();
+  }
+
+  #tellOnline(except?: WebSocket): void {
+    const message: ServerMessage = { t: 'hosts', online: this.#online(except) };
+    for (const ws of this.ctx.getWebSockets('person')) {
+      if ((ws.deserializeAttachment() as Attached | null)?.ready) this.#send(ws, message);
+    }
+  }
+
   #tellListening(room: Room): void {
     const message: ServerMessage = { t: 'listening', lanes: room.listening() };
     for (const ws of this.ctx.getWebSockets('person')) {
@@ -126,6 +143,7 @@ export class CanvasRoom extends DurableObject<Env> {
       if (message.t === 'hello') {
         ws.serializeAttachment({ ...attached, ready: true } satisfies Attached);
         for (const answer of room.hello(message.since)) this.#send(ws, answer);
+        this.#send(ws, { t: 'hosts', online: this.#online() });
       } else if (message.t === 'propose') {
         // A pasted picture is uploaded first; the op only names it. Look before admitting.
         const op = message.op as { type?: string; media?: { image?: { hash?: unknown } } };
@@ -140,7 +158,8 @@ export class CanvasRoom extends DurableObject<Env> {
 
     if (message.t === 'host') {
       ws.serializeAttachment({ ...attached, ready: true } satisfies Attached);
-      for (const answer of room.hostHello(who.host, message.have)) this.#send(ws, answer);
+      for (const answer of room.hostHello(who.host, message.have, who.owner)) this.#send(ws, answer);
+      this.#tellOnline();
     } else if (message.t === 'forward') {
       const { reply, appended, refused } = room.forward(who.host, who.owner, message.entries);
       for (const no of refused) console.warn(`canvas ${attached.canvasId}: refused entry ${no.seq} from ${who.host}: ${no.reason}`);
@@ -167,6 +186,7 @@ export class CanvasRoom extends DurableObject<Env> {
     const host = attached.who.host;
     const others = this.ctx.getWebSockets(`host:${host}`).filter((other) => other !== ws);
     const room = this.#get(attached.canvasId);
+    this.#tellOnline(ws);
     const still = others.map((other) => (other.deserializeAttachment() as Attached | null)?.listening).find((lanes) => lanes);
     if (room.setListening(host, still)) this.#tellListening(room);
   }

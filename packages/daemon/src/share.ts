@@ -65,10 +65,14 @@ export class Share {
   /** How many of this log's entries go up in one message. */
   batch = 50;
 
-  constructor(store: Store, lanes: Lanes, config: ShareConfig) {
+  #localOwner: string;
+
+  /** `localOwner` is the id this Mac's own page gives its owner. */
+  constructor(store: Store, lanes: Lanes, config: ShareConfig, localOwner = 'p_local') {
     this.#store = store;
     this.#lanes = lanes;
     this.config = config;
+    this.#localOwner = localOwner;
   }
 
   get status(): ShareStatus {
@@ -132,6 +136,12 @@ export class Share {
       if (message.t === 'welcome') {
         // A different room than last time: say hello again, having nothing of it yet.
         if (message.logId && this.#store.enterRoom(message.logId)) return void ws.send(JSON.stringify({ t: 'host', canvasId, have: 0 } satisfies ClientMessage));
+        // Which Mac the room takes this for, and who its owner is there. Remembered, so the owner's own
+        // comments on the shared canvas are known as theirs even after a restart with no network.
+        if (message.you) {
+          this.#store.setMeta('identity', JSON.stringify(message.you));
+          this.#lanes.here = { host: message.you.host, owners: new Set([this.#localOwner, message.you.owner.id]) };
+        }
         this.#sent = message.yours ?? 0;
         this.#welcomed = true;
         this.#retry = 1000;

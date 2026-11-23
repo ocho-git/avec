@@ -69,10 +69,10 @@ export class Room {
   }
 
   /** A host's daemon says hello: how much of its own log is here, and everything from others after what it has. */
-  hostHello(host: Id, have: number): ServerMessage[] {
+  hostHello(host: Id, have: number, owner?: Person): ServerMessage[] {
     const missed = this.#for({ kind: 'host', host, owner: { kind: 'person', id: '', name: '' } }, this.#entries.slice(Math.max(0, have)));
     return [
-      { t: 'welcome', canvasId: this.canvasId, head: this.head, logId: this.#storage.logId(), yours: this.#marks.get(host) ?? 0 },
+      { t: 'welcome', canvasId: this.canvasId, head: this.head, logId: this.#storage.logId(), yours: this.#marks.get(host) ?? 0, ...(owner ? { you: { host, owner: { id: owner.id, name: owner.name } } } : {}) },
       ...(missed.length ? [{ t: 'entries', entries: missed } satisfies ServerMessage] : []),
     ];
   }

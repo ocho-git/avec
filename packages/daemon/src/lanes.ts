@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import sharp from 'sharp';
 import {
-  capReply, commentsOf, taggedAgents,
-  type Actor, type AgentKind, type Comment, type ElementRegion, type Frame, type Id, type Lane, type LogEntry, type ReplyStatus, type Thread,
+  capReply, commentsOf, mayReachAgent, taggedAgents,
+  type Actor, type AgentKind, type Comment, type ElementRegion, type Frame, type Here, type Id, type Lane, type LogEntry, type ReplyStatus, type Thread,
 } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
 import { currentBranch, diffTrees, headSubject, keepTree, repoRoot, snapshot } from './git.ts';
@@ -60,6 +60,13 @@ export class Lanes {
   #listeners = new Set<(lanes: Id[]) => void>();
   /** Per lane: the text of the map file as last read, so it is logged and checked only when it changes. */
   #mapText = new Map<Id, string>();
+
+  /**
+   * Which Mac this is and who owns it, as far as this daemon knows. It decides whose comments may reach an
+   * agent here: the owner's always, anyone else's only with the owner's grant or approval. This Mac enforces
+   * that itself; it does not take the room's word for it.
+   */
+  here: Here = {};
 
   constructor(store: Store) {
     this.store = store;
@@ -240,6 +247,12 @@ export class Lanes {
       const laneId = this.store.state.threads[op.threadId]?.anchor.laneId;
       if (laneId) this.#flush(laneId);
     }
+    // The owner approved a waiting comment, or let someone prompt: what was held back may go now.
+    if (op.type === 'comment.answered') {
+      const laneId = this.store.state.threads[this.store.state.comments[op.commentId]?.threadId ?? '']?.anchor.laneId;
+      if (laneId) this.#flush(laneId);
+    }
+    if (op.type === 'grant.changed') for (const laneId of new Set([...this.#sessions.values()].map((session) => session.laneId))) this.#flush(laneId);
   }
 
   /** True when a person wrote the comment and tagged the lane's agent in it. */
@@ -268,6 +281,8 @@ export class Lanes {
           unanswered = [];
           assigned = true;
         } else if (comment.author.kind === 'person') {
+          // From someone who may not prompt this Mac's agents: it stays with people until the owner approves it.
+          if (mayReachAgent(state, comment, this.here) !== 'yes') continue;
           const tagged = this.#isForAgent(comment);
           assigned ||= tagged;
           // A released thread is between people again: only a comment that tags the agent reaches it.
@@ -434,7 +449,8 @@ export class Lanes {
       element: thread.anchor.element,
       sourceFile: frame?.sourceFile,
       sourceLine: frame?.sourceLine,
-      comments: commentsOf(state, threadId).map((c) => ({
+      // The agent is shown only what may reach it. A comment still waiting for the owner is not in its context.
+      comments: commentsOf(state, threadId).filter((c) => mayReachAgent(state, c, this.here) === 'yes').map((c) => ({
         from: c.author.kind === 'person' ? c.author.name : c.author.kind === 'agent' ? `${c.author.agent} (agent)` : 'system',
         untrusted: c.author.kind === 'person',
         text: c.text,

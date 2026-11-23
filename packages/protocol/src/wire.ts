@@ -21,9 +21,12 @@ export type ServerMessage =
   /**
    * `logId` names this log. It stays the same for the log's whole life and differs for any other log,
    * so a canvas that reconnects can tell when the log it was holding has been replaced, and start over.
-   * To a host, `yours` is the number, in that host's own log, of its last entry the room already holds.
+   * To a host, `yours` is the number, in that host's own log, of its last entry the room already holds,
+   * and `you` says which Mac the room takes it for and who its owner is.
    */
-  | { t: 'welcome'; canvasId: string; head: number; logId?: string; yours?: number }
+  | { t: 'welcome'; canvasId: string; head: number; logId?: string; yours?: number; you?: { host: string; owner: { id: string; name: string } } }
+  /** Not part of the log: the Macs that are connected right now. A lane on a Mac that is not listed is offline. */
+  | { t: 'hosts'; online: string[] }
   /** To a host: the room now holds this host's entries up to that number of the host's own log. */
   | { t: 'forwarded'; upTo: number }
   /** Entries in order. Sent after `welcome` to catch up, then as they happen. */
@@ -76,12 +79,15 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   if (typeof m !== 'object' || m === null) return null;
   const o = m as Record<string, unknown>;
   if (o.t === 'welcome' && typeof o.canvasId === 'string' && Number.isInteger(o.head)) {
-    return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}) };
+    const you = o.you as { host?: unknown; owner?: { id?: unknown; name?: unknown } } | undefined;
+    const known = you && typeof you.host === 'string' && typeof you.owner?.id === 'string' && typeof you.owner.name === 'string' ? { you: { host: you.host, owner: { id: you.owner.id, name: you.owner.name } } } : {};
+    return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}), ...known };
   }
   if (o.t === 'entries' && Array.isArray(o.entries) && o.entries.every((e) => typeof e === 'object' && e !== null && Number.isInteger((e as { seq?: unknown }).seq))) {
     return { t: 'entries', entries: o.entries as LogEntry[] };
   }
   if (o.t === 'forwarded' && Number.isInteger(o.upTo)) return { t: 'forwarded', upTo: o.upTo as number };
+  if (o.t === 'hosts' && Array.isArray(o.online) && o.online.every((h) => typeof h === 'string')) return { t: 'hosts', online: o.online as string[] };
   if (o.t === 'ack' && typeof o.id === 'string' && Number.isInteger(o.seq)) return { t: 'ack', id: o.id, seq: o.seq as number };
   if (o.t === 'reject' && typeof o.id === 'string' && typeof o.reason === 'string') return { t: 'reject', id: o.id, reason: o.reason };
   if (o.t === 'listening' && Array.isArray(o.lanes) && o.lanes.every((l) => typeof l === 'string')) return { t: 'listening', lanes: o.lanes as string[] };

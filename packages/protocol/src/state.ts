@@ -2,7 +2,7 @@
 // no clock, no random ids. Two replays of the same log give the same state.
 import type { ScreenMap } from './map.ts';
 import type { LogEntry } from './ops.ts';
-import { subjectKey, type Comment, type Frame, type Id, type Lane, type Media, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
+import { subjectKey, type Comment, type Frame, type Id, type Lane, type Level, type Media, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
 
 export interface CanvasState {
   /** Sequence number of the last entry applied. */
@@ -22,6 +22,10 @@ export interface CanvasState {
   threadComments: Record<Id, Id[]>;
   /** Tagged comments that have reached an agent: comment id to when and which session. */
   delivered: Record<Id, { at: Time; sessionId: string }>;
+  /** Per Mac, per person: what its owner lets them do there. Nobody listed means level 1. */
+  grants: Record<Id, Record<Id, { level: Level; by: Id; at: Time }>>;
+  /** The owner's answer to a comment that asked an agent for something without the right to. */
+  answers: Record<Id, { answer: 'approved' | 'rejected'; by: Id; at: Time }>;
   strokes: Record<Id, Stroke>;
   media: Record<Id, Media>;
   turns: Record<Id, Turn>;
@@ -34,7 +38,7 @@ export interface CanvasState {
 export function emptyState(): CanvasState {
   return {
     seq: 0, lanes: {}, versions: {}, laneVersions: {}, maps: {}, frames: {}, current: {},
-    threads: {}, comments: {}, threadComments: {}, delivered: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {},
+    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {},
   };
 }
 
@@ -142,6 +146,17 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
         thread.agentReleased = op.released;
         thread.releasedAt = entry.at;
       }
+      break;
+    }
+    // Both can be set in two places at once (the shared canvas and the Mac's own page): the later one wins.
+    case 'grant.changed': {
+      const known = state.grants[op.host]?.[op.person];
+      if (!known || entry.at >= known.at) (state.grants[op.host] ??= {})[op.person] = { level: op.level, by: entry.actor.kind === 'person' ? entry.actor.id : '', at: entry.at };
+      break;
+    }
+    case 'comment.answered': {
+      const known = state.answers[op.commentId];
+      if (!known || entry.at >= known.at) state.answers[op.commentId] = { answer: op.answer, by: entry.actor.kind === 'person' ? entry.actor.id : '', at: entry.at };
       break;
     }
     case 'stroke.added':

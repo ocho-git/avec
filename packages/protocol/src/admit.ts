@@ -3,13 +3,14 @@
 import { mayPropose, type Op } from './ops.ts';
 import type { Actor, Anchor } from './records.ts';
 import type { CanvasState } from './state.ts';
+import { ownsLane, type Here } from './permissions.ts';
 import { parseMentions } from './text.ts';
 
 /**
  * Checks an op proposed by a canvas and rebuilds it from the parts a person may set.
  * The author, the time and the tags are ours to decide, never the sender's. Returns the op to append, or why not.
  */
-export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (hash: string) => boolean = () => false, now: number = Date.now()): Op | string {
+export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (hash: string) => boolean = () => false, now: number = Date.now(), here: Here = {}): Op | string {
   if (!mayPropose(proposed)) return 'A canvas cannot send this.';
   const idOk = (id: unknown): id is string => typeof id === 'string' && /^[a-z]{1,8}_[A-Za-z0-9]{6,40}$/.test(id);
   const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() && value.length <= 4000 ? value.trim() : undefined);
@@ -42,6 +43,22 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       return state.threads[proposed.threadId] ? { type: proposed.type, threadId: proposed.threadId } : 'There is no such thread.';
     case 'thread.released':
       return state.threads[proposed.threadId] ? { type: 'thread.released', threadId: proposed.threadId, released: proposed.released === true } : 'There is no such thread.';
+    case 'grant.changed': {
+      // Only a Mac's owner says what others may do on it.
+      const owns = me.kind === 'person' && typeof proposed.host === 'string' && (proposed.host === here.host ? (here.owners?.has(me.id) ?? false) : Object.values(state.lanes).some((lane) => lane.host === proposed.host && lane.owner === me.id));
+      if (!owns) return 'Only the owner of that Mac can change who may use it.';
+      if (typeof proposed.person !== 'string' || proposed.person.length < 3 || proposed.person.length > 60) return 'No such person.';
+      if (proposed.level !== 1 && proposed.level !== 2 && proposed.level !== 3) return 'A level is 1, 2 or 3.';
+      return { type: 'grant.changed', host: proposed.host, person: proposed.person, level: proposed.level };
+    }
+    case 'comment.answered': {
+      const comment = state.comments[proposed.commentId];
+      const lane = state.lanes[state.threads[comment?.threadId ?? '']?.anchor.laneId ?? ''];
+      if (!comment || !lane) return 'There is no such comment.';
+      if (me.kind !== 'person' || !ownsLane(lane, me.id, here)) return 'Only the owner of that Mac can answer this.';
+      if (proposed.answer !== 'approved' && proposed.answer !== 'rejected') return 'The answer is approved or rejected.';
+      return { type: 'comment.answered', commentId: proposed.commentId, answer: proposed.answer };
+    }
     case 'stroke.added': {
       const s = proposed.stroke;
       const anchor = anchorOf(s?.anchor, state);

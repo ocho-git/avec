@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { admit, apply, emptyState, fromHost, levelOn, mayReachAgent, type Actor, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
+
+type Person = Actor & { kind: 'person' };
+const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
+const anna: Person = { kind: 'person', id: 'p_anna', name: 'Anna' };
+const bo: Person = { kind: 'person', id: 'p_bo', name: 'Bo' };
+
+/** A room with Jip's lane on Jip's Mac, as the room holds it. */
+function room() {
+  const state = emptyState();
+  let at = 1000;
+  const add = (actor: Actor, op: Op) => apply(state, { seq: state.seq + 1, at: ++at, actor, op });
+  const lane: Lane = { id: 'lane_zw', title: 'zwaailicht', platform: 'ios', repoRoot: 'zwaailicht', branch: 'main', owner: 'p_jip', host: 'host_mac', createdAt: 0 };
+  add({ kind: 'system' }, { type: 'lane.registered', lane });
+  /** As the room does it: admitted for who is signed in, then appended. */
+  const propose = (who: Person, op: Op): string | undefined => {
+    const admitted = admit(op, state, who, () => false, ++at);
+    if (typeof admitted === 'string') return admitted;
+    add(who, admitted);
+    return undefined;
+  };
+  const say = (who: Person, id: string, text: string) => {
+    const refused = propose(who, { type: 'thread.opened', thread: { id: `th_${id}`, anchor: { laneId: 'lane_zw', screenId: 'Menu' }, status: 'open', createdAt: 0 }, comment: { id: `c_${id}`, threadId: `th_${id}`, author: who, text, mentions: [], createdAt: 0 } });
+    assert.equal(refused, undefined);
+    return state.comments[`c_${id}`]!;
+  };
+  return { state, propose, say, lane };
+}
+
+test('the owner may prompt; others wait for the owner, until granted or answered', () => {
+  const { state, propose, say } = room();
+  assert.equal(mayReachAgent(state, say(jip, 'jipp001', '@claude tidy this')), 'yes');
+  const asked = say(anna, 'anna001', '@claude make it pink');
+  assert.equal(mayReachAgent(state, asked), 'waiting');
+  assert.equal(levelOn(state, state.lanes['lane_zw'], 'p_anna'), 1);
+
+  // Anna cannot approve her own request, nor can Bo; Jip can.
+  assert.match(propose(anna, { type: 'comment.answered', commentId: asked.id, answer: 'approved' })!, /Only the owner/);
+  assert.match(propose(bo, { type: 'comment.answered', commentId: asked.id, answer: 'approved' })!, /Only the owner/);
+  assert.equal(mayReachAgent(state, asked), 'waiting');
+  assert.equal(propose(jip, { type: 'comment.answered', commentId: asked.id, answer: 'approved' }), undefined);
+  assert.equal(mayReachAgent(state, asked), 'yes');
+
+  const again = say(anna, 'anna002', '@claude and bigger');
+  assert.equal(mayReachAgent(state, again), 'waiting', 'one approval is for one comment');
+  assert.equal(propose(jip, { type: 'comment.answered', commentId: again.id, answer: 'rejected' }), undefined);
+  assert.equal(mayReachAgent(state, again), 'rejected');
+
+  // Granted level 2, Anna's comments go straight through. Bo's still wait.
+  assert.match(propose(anna, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 })!, /Only the owner/, 'nobody grants themselves');
+  assert.equal(propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 }), undefined);
+  assert.equal(mayReachAgent(state, say(anna, 'anna003', '@claude thanks')), 'yes');
+  assert.equal(mayReachAgent(state, say(bo, 'bobo001', '@claude me too')), 'waiting');
+  assert.match(propose(jip, { type: 'grant.changed', host: 'host_other', person: 'p_anna', level: 2 })!, /Only the owner/, 'not on a Mac that is not his');
+  assert.match(propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 4 as 3 })!, /1, 2 or 3/, 'approving tool use is never granted');
+
+  // Taken away again.
+  assert.equal(propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 1 }), undefined);
+  assert.equal(mayReachAgent(state, say(anna, 'anna004', '@claude one more')), 'waiting');
+});
+
+test('an answer that did not come from the owner counts for nothing, even if it is in the log', () => {
+  const { state, say } = room();
+  const asked = say(anna, 'anna001', '@claude make it pink');
+  // Put straight into the log, past the check: the second lock still holds.
+  apply(state, { seq: state.seq + 1, at: 9000, actor: anna, op: { type: 'comment.answered', commentId: asked.id, answer: 'approved' } });
+  assert.equal(mayReachAgent(state, asked), 'waiting');
+});
+
+test('on the Mac itself: its owner goes by two names, and its own lanes carry no host', () => {
+  // The Mac's own log: the lane as it was born there, the owner's comments from the shared canvas copied down.
+  const state: CanvasState = emptyState();
+  let at = 1000;
+  const add = (actor: Actor, op: Op, room?: number): LogEntry => { const e = { seq: state.seq + 1, at: ++at, actor, op, ...(room ? { room } : {}) }; apply(state, e); return e; };
+  const local: Person = { kind: 'person', id: 'p_local', name: 'jip' };
+  add({ kind: 'system' }, { type: 'lane.registered', lane: { id: 'lane_zw', title: 'zwaailicht', platform: 'ios', repoRoot: '/Users/jip/zw', branch: 'main', owner: 'p_local', createdAt: 0 } });
+  const comment = (who: Person, id: string): Op => ({ type: 'thread.opened', thread: { id: `th_${id}`, anchor: { laneId: 'lane_zw' }, status: 'open', createdAt: at }, comment: { id: `c_${id}`, threadId: `th_${id}`, author: who, text: '@claude hi', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: at } });
+  add(local, comment(local, 'local01'));
+  add(jip, comment(jip, 'jipp001'), 7);
+  add(anna, comment(anna, 'anna001'), 8);
+  const here = { host: 'host_mac', owners: new Set(['p_local', 'p_jip']) };
+  assert.equal(mayReachAgent(state, state.comments['c_local01']!, here), 'yes', 'written on the Mac\'s own page');
+  assert.equal(mayReachAgent(state, state.comments['c_jipp001']!, here), 'yes', 'written by the owner on the shared canvas');
+  assert.equal(mayReachAgent(state, state.comments['c_anna001']!, here), 'waiting');
+  assert.equal(mayReachAgent(state, state.comments['c_jipp001']!), 'waiting', 'a Mac that does not know who owns it lets nobody else through');
+
+  // The owner answers and grants on the Mac's own page; the daemon admits it knowing which Mac this is.
+  assert.equal(typeof admit({ type: 'comment.answered', commentId: 'c_anna001', answer: 'approved' }, state, local, () => false, ++at, here), 'object');
+  assert.equal(typeof admit({ type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 }, state, local, () => false, ++at, here), 'object');
+  assert.equal(typeof admit({ type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 }, state, local, () => false, ++at), 'string', 'not without knowing which Mac this is');
+  add(local, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 });
+  assert.equal(mayReachAgent(state, state.comments['c_anna001']!, here), 'yes');
+});
+
+test('a Mac forwards its owner\'s grants and answers for itself only', () => {
+  const { state, say } = room();
+  const asked = say(anna, 'anna001', '@claude make it pink');
+  const entry = (op: Op): LogEntry => ({ seq: 5, at: 5000, actor: { kind: 'person', id: 'p_local', name: 'jip' }, op });
+  assert.equal(typeof fromHost(entry({ type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 }), state, 'host_mac', jip), 'object');
+  assert.equal(typeof fromHost(entry({ type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 }), state, 'host_annas', anna), 'string', 'another Mac cannot grant on this one');
+  assert.equal(typeof fromHost(entry({ type: 'comment.answered', commentId: asked.id, answer: 'approved' }), state, 'host_annas', anna), 'string', 'nor answer for it');
+  const answered = fromHost(entry({ type: 'comment.answered', commentId: asked.id, answer: 'approved' }), state, 'host_mac', jip);
+  assert.ok(typeof answered === 'object');
+  assert.deepEqual(answered.actor, jip, 'and it is written as the Mac\'s owner');
+});

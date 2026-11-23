@@ -148,6 +148,13 @@ export interface Anchor {
 
 export type ViewMode = 'grid' | 'flows' | 'map' | 'play';
 
+/**
+ * What a person may do on one Mac, granted by that Mac's owner. 1: comment, pin and draw (everyone on the canvas).
+ * 2: prompt its agents. 3: start processes on it. Approving an agent's tool use is the owner's alone and is
+ * never granted.
+ */
+export type Level = 1 | 2 | 3;
+
 export type Mention = { kind: 'agent'; agent: AgentKind } | { kind: 'person'; handle: string };
 
 export type ReplyStatus = 'done' | 'partly' | 'not_done' | 'question';

@@ -60,6 +60,15 @@ export class Store {
     return this.#add({ seq: this.state.seq + 1, at: entry.at, actor: entry.actor, op: entry.op, room: entry.seq });
   }
 
+  /** A small thing remembered beside the log, such as which Mac the room takes this one for. */
+  meta(key: string): string | undefined {
+    return (this.#db.prepare('select value from meta where key = ?').get(key) as { value: string } | undefined)?.value;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.#db.prepare('insert into meta (key, value) values (?, ?) on conflict (key) do update set value = excluded.value').run(key, value);
+  }
+
   #setRoomHead(seq: number): void {
     this.#roomHead = seq;
     this.#db.prepare("insert into meta (key, value) values ('roomHead', ?) on conflict (key) do update set value = excluded.value").run(String(seq));

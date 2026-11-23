@@ -84,6 +84,13 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'thread.reopened':
     case 'thread.released':
       return state.threads[op.threadId] ? accept(op) : 'There is no such thread.';
+    // The owner, on the Mac's own page: who may use this Mac, and answers to requests on its lanes.
+    case 'grant.changed':
+      return op.host === host ? accept(op) : 'Only the owner of that Mac can change who may use it.';
+    case 'comment.answered': {
+      const thread = state.threads[state.comments[op.commentId]?.threadId ?? ''];
+      return thread && mine(thread.anchor.laneId) ? accept(op) : 'Not a comment for a lane of this Mac.';
+    }
     case 'stroke.added': {
       if (state.strokes[op.stroke.id]) return 'Bad or reused id.';
       return accept({ ...op, stroke: { ...op.stroke, author: owner } });

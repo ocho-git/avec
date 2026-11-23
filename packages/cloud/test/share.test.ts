@@ -28,8 +28,8 @@ const until = async (what: () => boolean, message: string) => {
   assert.ok(what(), message);
 };
 /** A person does something in the room, as the Durable Object would handle it. */
-const person = (op: Op) => {
-  const { reply, entry } = room.propose(anna, 'p', op, () => false);
+const person = (op: Op, who: Person = anna) => {
+  const { reply, entry } = room.propose(who, 'p', op, () => false);
   assert.equal(reply.t, 'ack', JSON.stringify(reply));
   for (const ws of hosts) ws.send(JSON.stringify(room.deliver({ kind: 'host', host: 'host_mac', owner: jip }, [entry!])));
 };
@@ -58,7 +58,7 @@ before(async () => {
       ws.on('message', (raw) => {
         if (String(raw) === 'ping') return void ws.send('pong');
         const message = parseClientMessage(String(raw));
-        if (message?.t === 'host') for (const answer of room.hostHello('host_mac', message.have)) ws.send(JSON.stringify(answer));
+        if (message?.t === 'host') for (const answer of room.hostHello('host_mac', message.have, jip)) ws.send(JSON.stringify(answer));
         else if (message?.t === 'forward') ws.send(JSON.stringify(room.forward('host_mac', jip, message.entries).reply));
         else if (message?.t === 'listening') room.setListening('host_mac', message.lanes);
       });
@@ -90,6 +90,7 @@ test('the Mac\'s log goes up with its pictures first, and a comment made in the 
 
   const share = new Share(store, lanes, config);
   share.start();
+  try {
   await until(() => room.head === 3, 'the three entries reach the room');
   assert.deepEqual([...pictures.keys()].sort(), [still.hash, `${still.hash}@160`, `${still.hash}@320`, `${still.hash}@640`].sort(), 'full size and the narrower copies');
   assert.equal(room.state.lanes['lane_zw']!.repoRoot, 'zwaailicht', 'no path leaves the Mac');
@@ -100,9 +101,17 @@ test('the Mac\'s log goes up with its pictures first, and a comment made in the 
   await until(() => store.state.comments['c_anna001'] !== undefined, 'the comment comes down');
   assert.deepEqual(store.state.comments['c_anna001']!.author, anna);
   assert.equal(store.roomHead, 4);
-  assert.equal(lanes.waitingFor('lane_zw').length, 1, 'and is waiting for the lane\'s agent, like one made on the Mac');
   assert.equal(room.head, 4, 'it is not sent back up');
-  share.stop();
+  // Anna may not prompt this Mac's agents, so her comment is held. The owner's own, made in the room, is not:
+  // the room told this Mac who its owner is there.
+  assert.deepEqual(lanes.here.host, 'host_mac');
+  assert.equal(lanes.waitingFor('lane_zw').length, 0, 'held for the owner');
+  person(comment('jipp001', '@claude tidy the footer'), jip);
+  await until(() => store.state.comments['c_jipp001'] !== undefined, 'the owner\'s comment comes down');
+  assert.deepEqual(lanes.waitingFor('lane_zw').map((c) => c.id), ['c_jipp001'], 'and waits for the agent, like one made on the Mac');
+  } finally {
+    share.stop();
+  }
 });
 
 test('after time apart both sides catch up, and nothing arrives twice', async () => {
@@ -115,17 +124,20 @@ test('after time apart both sides catch up, and nothing arrives twice', async ()
 
   const share = new Share(new Store(home), lanes, config); // A fresh daemon over the same folder.
   share.start();
-  await until(() => room.head === 7 && share.status.have === 5, 'both sides have everything');
-  share.stop();
+  try {
+    await until(() => room.head === 8 && share.status.have === 6, 'both sides have everything');
+  } finally {
+    share.stop();
+  }
   assert.equal(pictures.size, before, 'no picture is sent again');
-  assert.deepEqual(kept.map((e) => e.op.type), ['lane.registered', 'version.created', 'frame.captured', 'thread.opened', 'thread.opened', 'turn.started', 'turn.ended']);
-  assert.deepEqual(kept.filter((e) => e.origin).map((e) => e.origin!.seq), [1, 2, 3, 5, 6], 'the Mac\'s own entries, by its own numbers; its number 4 was Anna\'s comment');
-  assert.ok(local < 7);
+  assert.deepEqual(kept.map((e) => e.op.type), ['lane.registered', 'version.created', 'frame.captured', 'thread.opened', 'thread.opened', 'thread.opened', 'turn.started', 'turn.ended']);
+  assert.deepEqual(kept.filter((e) => e.origin).map((e) => e.origin!.seq), [1, 2, 3, 6, 7], 'the Mac\'s own entries, by its own numbers; its numbers 4 and 5 were comments from the room');
+  assert.ok(local < 8);
 });
 
 test('a Mac that moves to another room starts from nothing there', async () => {
   const fresh = new Store(home);
-  assert.equal(fresh.roomHead, 5, 'what it had of the first room');
+  assert.equal(fresh.roomHead, 6, 'what it had of the first room');
   assert.equal(fresh.enterRoom('log-1'), false, 'the same room: carry on');
   assert.equal(fresh.enterRoom('log-2'), true);
   assert.equal(fresh.roomHead, 0);
