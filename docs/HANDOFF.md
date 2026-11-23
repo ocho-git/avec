@@ -10,8 +10,9 @@ A self-run, multiplayer canvas where every git branch of an app is a living lane
 
 - **Planning is finished.** Every open choice in the plan has been decided.
 - **The six spikes have been run** (22 November 2026). Results are in `docs/spikes/`, throwaway code in `spikes/`. Five pass and one is partial (see "Spike results").
-- **Nothing of the product is built.**
-- **This folder is a git repository**, private at `github.com/ocho-git/avec`. Only the planning documents are committed so far.
+- **Step 2 of the build order, the local canvas, is built and works end to end** on zwaailicht (23 November 2026). One note per milestone is in `docs/build/`; start with `M5-comments.md` for the whole loop. Steps 3 onward are not started.
+- **This folder is a git repository**, private at `github.com/ocho-git/avec`.
+- **zwaailicht has a branch for this**, `avec/canvas`, in its own worktree at `/Users/jipvandervelde/Developer/zwaailicht-avec`: previews, identifiers, the screen map, the preview host and a fixable clock. Not pushed.
 - **Domains:** Jip is registering `avec.dev` and `avec.sh` himself. `avec.sh` was confirmed free two ways. `avec.dev` showed no registry record on one lookup only.
 - **Names that are taken:** the npm package `avec` and the GitHub account `avec`. A package and organisation name still has to be chosen (see "Open items").
 
@@ -85,6 +86,31 @@ Worth adding if time allows:
 - Hot reload with InjectionNext on edits made by an agent, timed.
 
 After the spikes, follow the build order in `docs/PLAN.md`. Steps 2 to 7 together are the first version to show people.
+
+## Step 2: what was built
+
+Code is in `packages/` (protocol, daemon, canvas, plugin, cli). How to run it is in `README.md`.
+
+| Milestone | Note |
+| --- | --- |
+| Protocol: one log of ops per canvas | `docs/build/M0-protocol.md` |
+| Daemon, plugin, the `avec` command | `docs/build/M1-daemon-plugin.md` |
+| Stills from previews and flows | `docs/build/M3-stills.md` |
+| Before and after per version | `docs/build/M4-before-after.md` |
+| Pins, comments and replies | `docs/build/M5-comments.md` |
+| Flows view, pen and pictures | `docs/build/M6-flows-pen.md` |
+
+The canvas itself (M2 and the canvas halves of M4 to M6) has no note of its own; its files are listed in M4, M5 and M6.
+
+What step 2 changed in the plan:
+
+- **Preview stills go through the preview host, not SnapshotPreviews**, because only the host gives an accessibility tree to pin comments to. Stills are one screen tall for now.
+- **An app needs one clock that can be fixed**, or its preview stills change with the time of day and every screen that shows a time looks changed.
+- **Flow stills on a live app are never steady.** They are shown as "re-captured", not "changed". A sample-data mode in the app would fix it; not built.
+- **Pictures for the agent live inside the lane's folder** (`.avec/context/`). Anywhere else, a woken session stalls at a permission prompt.
+- **The idle waiter must step aside in one-shot runs**, or `claude -p` never exits.
+
+Loose ends before step 3: `avec` installing the plugin, scrolling in flows, a simulator per lane made by the daemon, the sample-data mode.
 
 ## Estimates and untested claims
 
