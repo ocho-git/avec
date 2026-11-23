@@ -103,3 +103,14 @@ test('colours, faces, selections and following someone', () => {
   assert.ok(ease(0, 10, 16) > 0 && ease(0, 10, 16) < 10);
   assert.equal(ease(9.97, 10, 16), 10, 'settles');
 });
+
+test('an arrival names the connection that came; a departure one that is gone (only arrivals hear from us again)', () => {
+  const hub = new PresenceHub(() => 0);
+  hub.here('c_me', []);
+  const seen: { conn: string | undefined; known: boolean }[] = [];
+  hub.subscribe((change, conn) => change === 'people' && seen.push({ conn, known: conn !== undefined && hub.peers.has(conn) }));
+  hub.presence('c1', { id: 'p_anna', name: 'Anna' }, {});
+  hub.presence('c1', { id: 'p_anna', name: 'Anna' }, { huddle: true });
+  hub.left('c1');
+  assert.deepEqual(seen, [{ conn: 'c1', known: true }, { conn: 'c1', known: false }]);
+});

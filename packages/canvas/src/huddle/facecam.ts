@@ -1,7 +1,7 @@
 // The camera as a face bubble: the face is found in the picture, the box smoothed, and only a small square around
 // it is drawn to a canvas and sent, so no room is ever shown. Without a detector, or without a face, the centre
 // square is sent instead of nothing.
-import { faceSquare, smoothBox, type Box } from '../model/huddle.ts';
+import { easeBox, faceSquare, nextGoal, type Box } from '../model/huddle.ts';
 
 /** Loaded only when the camera is turned on. Pinned: the detector's code, and Google's own face model. */
 const WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.2/wasm';
@@ -9,6 +9,10 @@ const MODEL = 'https://storage.googleapis.com/mediapipe-models/face_detector/bla
 /** The square sent, in pixels, and how often a face is looked for. */
 const SIDE = 288;
 const DETECT_MS = 125;
+/** How the crop follows: briskly toward a face that moved, slowly back to the centre when the face is lost. */
+const FOLLOW_MS = 220;
+const LOST_AFTER_MS = 1200;
+const DRIFT_MS = 1600;
 
 export interface FaceCam {
   /** The cropped face, to publish. */
@@ -51,24 +55,37 @@ export async function startFaceCam(): Promise<FaceCam> {
     else detector = d;
   });
 
+  // The detector names the face 8 times a second; the crop moves every drawn frame toward it, so it glides.
+  let goal: Box | null = null;
   let shown: Box | null = null;
   let lastDetect = 0;
+  let lastSeen = -Infinity;
+  let lastFrame = performance.now();
   let frame = 0;
   const draw = () => {
     if (stopped) return;
     const now = performance.now();
+    const dt = Math.min(100, now - lastFrame);
+    lastFrame = now;
     const size = { width: video.videoWidth, height: video.videoHeight };
     if (detector && now - lastDetect >= DETECT_MS && size.width > 0) {
       lastDetect = now;
       try {
         const box = detector.detectForVideo(video, now).detections[0]?.boundingBox;
-        if (box) shown = smoothBox(shown, { x: box.originX, y: box.originY, width: box.width, height: box.height });
+        if (box) {
+          lastSeen = now;
+          goal = nextGoal(goal, faceSquare({ x: box.originX, y: box.originY, width: box.width, height: box.height }, size));
+        }
       } catch {
         detector = null;
       }
     }
     if (size.width > 0) {
-      const crop = faceSquare(shown, size);
+      // Lost for a moment: hold where it was; lost for longer (or no detector): drift slowly to the centre.
+      const lost = now - lastSeen > LOST_AFTER_MS;
+      if (lost || !goal) goal = faceSquare(null, size);
+      shown = shown ? easeBox(shown, goal, dt, lost ? DRIFT_MS : FOLLOW_MS) : goal;
+      const crop = shown;
       // Mirrored, as people expect to see themselves; the others see the same, which reads as natural for a face.
       ctx.save();
       ctx.translate(SIDE, 0);

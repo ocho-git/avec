@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { HuddlePerson, HuddleState } from '../huddle/huddle.ts';
-import { screenPlace, type Box } from '../model/huddle.ts';
+import { keepInside } from '../model/huddle.ts';
 import { colourFor, initials } from '../model/presence.ts';
 
 /** A media track on a <video> element. */
@@ -37,7 +37,7 @@ export interface HuddleOptions {
  * The huddle in the bar: one quiet "Join" until someone joins; then mute, camera, share, a few options, and leave.
  * Nothing is asked of the microphone or camera before Join.
  */
-export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCamera, onShare, onSameRoom, onOptions, onFloat, onGoToScreen, compact = false }: {
+export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCamera, onShare, onSameRoom, onOptions, onFloat, compact = false, others: inside = [] }: {
   state: HuddleState;
   options: HuddleOptions;
   onJoin(): void;
@@ -49,17 +49,26 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
   onOptions(o: HuddleOptions): void;
   /** Present where the browser can float a strip of faces outside the tab. */
   onFloat?: (() => void) | undefined;
-  /** Takes the view to a shared screen on the canvas (index in the order they are shown). */
-  onGoToScreen(index: number): void;
   /** A phone's bar: mute, and everything else in the menu. */
   compact?: boolean;
+  /** Who else on the canvas is in the huddle now, for the Join button. */
+  others?: readonly string[];
 }) {
   const [menu, setMenu] = useState(false);
   if (state.status !== 'joined') {
     return (
-      <button type="button" className="huddle-join" data-compact={compact || undefined} onClick={onJoin} disabled={state.status === 'joining'} aria-label="Join the huddle" title="Join the huddle: voice with the people on this canvas">
+      <button
+        type="button"
+        className="huddle-join"
+        data-compact={compact || undefined}
+        data-active={inside.length > 0 || undefined}
+        onClick={onJoin}
+        disabled={state.status === 'joining'}
+        aria-label={inside.length ? `Join the huddle with ${inside.join(', ')}` : 'Join the huddle'}
+        title={inside.length ? `In the huddle: ${inside.join(', ')}. Join them.` : 'Join the huddle: voice with the people on this canvas'}
+      >
         <HeadphonesIcon />
-        {!compact && <span>{state.status === 'joining' ? 'Joining' : 'Huddle'}</span>}
+        {!compact && <span>{state.status === 'joining' ? 'Joining' : inside.length ? `Huddle · ${inside.length}` : 'Huddle'}</span>}
       </button>
     );
   }
@@ -96,11 +105,6 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
         <HeadphonesIcon />
         {others.length === 0 ? '1' : state.people.length}
       </span>
-      {state.people.filter((p) => p.screen).map((p, i) => (
-        <button key={p.peerId} type="button" className="icon-button huddle-go" onClick={() => onGoToScreen(i)} aria-label={p.self ? 'Go to your shared screen' : `Go to ${p.name}’s screen`} title={p.self ? 'Your shared screen, on the canvas' : `${p.name}’s screen, on the canvas`}>
-          <GoScreenIcon />
-        </button>
-      ))}
       <button type="button" className="icon-button" aria-pressed={state.muted} onClick={() => onMute(!state.muted)} aria-label={state.muted ? 'Unmute' : 'Mute'} title={state.muted ? 'Unmute' : 'Mute'}>
         {state.muted ? <MicOffIcon /> : <MicIcon />}
       </button>
@@ -149,67 +153,221 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
   );
 }
 
-const CLUSTER_KEY = 'avec.huddle.cluster.v1';
+const CLUSTER_KEY = 'avec.huddle.cluster.v3';
+/** Faces in the cluster, in page pixels: the smallest that still reads as a face, the largest that is not a call. */
+export const FACE_MIN = 32;
+export const FACE_MAX = 112;
+const FACE_DEFAULT = 48;
 
-/** Faces in a small docked cluster the person can drag anywhere; remembered per browser. */
+interface ClusterPlace {
+  /** Top left, in page pixels; null until someone drags it (then it sits top centre, under the bar). */
+  at: { x: number; y: number } | null;
+  size: number;
+  /** A column of faces instead of a row. */
+  column: boolean;
+}
+
+function loadCluster(): ClusterPlace {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CLUSTER_KEY) ?? 'null') as Partial<ClusterPlace> | null;
+    const size = typeof saved?.size === 'number' && Number.isFinite(saved.size) ? Math.min(FACE_MAX, Math.max(FACE_MIN, saved.size)) : FACE_DEFAULT;
+    const at = saved?.at && Number.isFinite(saved.at.x) && Number.isFinite(saved.at.y) ? saved.at : null;
+    return { at, size, column: saved?.column === true };
+  } catch {
+    return { at: null, size: FACE_DEFAULT, column: false };
+  }
+}
+
+/** The part of the window the floating things may use: below the bar, clear of docked panels, a little in from the edges. */
+export function floatRoom(): { left: number; top: number; right: number; bottom: number } {
+  const app = document.querySelector('.app');
+  const dock = (name: string) => (app ? parseFloat(getComputedStyle(app).getPropertyValue(name)) || 0 : 0);
+  const barBottom = document.querySelector('.bar')?.getBoundingClientRect().bottom ?? 44;
+  return { left: 8 + dock('--dock-left'), top: barBottom + 6, right: window.innerWidth - 8 - dock('--dock-right'), bottom: window.innerHeight - 8 - dock('--dock-bottom') };
+}
+
+/** Never over the zoom and drawing tools in the bottom-right corner: a cluster that would cover them sits just above. */
+function clearOfTools(at: { x: number; y: number }, width: number, height: number, room: { top: number }): { x: number; y: number } {
+  const tools = document.querySelector('.tools')?.getBoundingClientRect();
+  if (!tools) return at;
+  const overlaps = at.x < tools.right && at.x + width > tools.left && at.y < tools.bottom && at.y + height > tools.top;
+  return overlaps ? { x: at.x, y: Math.max(room.top, tools.top - height - 8) } : at;
+}
+
+/**
+ * Faces in a small cluster: a row or a column, top centre under the bar until someone drags it, resized by its
+ * corner. Always fully in view: kept inside while dragged or resized, and eased back inside when the window, the
+ * panels or the number of faces change. Place, size and direction are remembered per person in this browser.
+ */
 export function FaceCluster({ state, tint }: { state: HuddleState; tint: boolean }) {
-  const [at, setAt] = useState<{ x: number; y: number }>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(CLUSTER_KEY) ?? 'null') as { x: number; y: number } | null;
-      if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) return saved;
-    } catch {
-      // Not kept.
-    }
-    return { x: 16, y: -96 };
+  const [place, setPlace] = useState<ClusterPlace>(loadCluster);
+  const box = useRef<HTMLDivElement>(null);
+  const grab = useRef<{ id: number; dx: number; dy: number; resize: boolean; from: number; startX: number; startY: number } | null>(null);
+  const [measured, setMeasured] = useState({ width: 0, height: 0 });
+  const [dragging, setDragging] = useState(false);
+  const [, relayout] = useState(0);
+  // Its own size, whenever it changes (a face joins, a size, a direction), and the window's.
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setMeasured({ width: el.offsetWidth, height: el.offsetHeight }));
+    observer.observe(el);
+    const onResize = () => relayout((n) => n + 1);
+    window.addEventListener('resize', onResize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', onResize);
+    };
   });
-  const grab = useRef<{ id: number; dx: number; dy: number } | null>(null);
   const faces = state.people.filter((p) => p.face || !p.self);
   if (faces.length === 0) return null;
-  // Negative y counts from the bottom, so the default sits above the tools whatever the window's height.
-  const top = at.y < 0 ? window.innerHeight + at.y : at.y;
-  const down = (e: ReactPointerEvent<HTMLDivElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const r = e.currentTarget.getBoundingClientRect();
-    grab.current = { id: e.pointerId, dx: e.clientX - r.left, dy: e.clientY - r.top };
-  };
-  const move = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const g = grab.current;
-    if (!g || g.id !== e.pointerId) return;
-    setAt({ x: Math.max(0, Math.min(window.innerWidth - 60, e.clientX - g.dx)), y: Math.max(48, Math.min(window.innerHeight - 60, e.clientY - g.dy)) });
-  };
-  const up = () => {
-    grab.current = null;
+  const room = floatRoom();
+  const width = measured.width || (place.column ? place.size + 12 : faces.length * (place.size + 8) + 4);
+  const height = measured.height || (place.column ? faces.length * (place.size + 8) + 4 : place.size + 12);
+  const wanted = place.at ?? { x: (room.left + room.right - width) / 2, y: room.top + 4 };
+  const { x: left, y: top } = clearOfTools(keepInside({ x: wanted.x, y: wanted.y, width, height }, room), width, height, room);
+  const save = (next: ClusterPlace) => {
     try {
-      localStorage.setItem(CLUSTER_KEY, JSON.stringify(at));
+      localStorage.setItem(CLUSTER_KEY, JSON.stringify(next));
     } catch {
       // Not kept.
     }
   };
+  const down = (resize: boolean) => (e: ReactPointerEvent<HTMLElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    grab.current = { id: e.pointerId, dx: e.clientX - left, dy: e.clientY - top, resize, from: place.size, startX: e.clientX, startY: e.clientY };
+    setDragging(true);
+  };
+  const move = (e: ReactPointerEvent<HTMLElement>) => {
+    const g = grab.current;
+    if (!g || g.id !== e.pointerId) return;
+    if (g.resize) {
+      const along = place.column ? e.clientY - g.startY : e.clientX - g.startX;
+      const across = place.column ? e.clientX - g.startX : e.clientY - g.startY;
+      const grow = Math.max(along / Math.max(1, faces.length), across);
+      // No larger than fits in the room along the cluster.
+      const fits = ((place.column ? room.bottom - room.top : room.right - room.left) - 8) / faces.length - 8;
+      setPlace((p) => ({ ...p, at: { x: left, y: top }, size: Math.round(Math.min(FACE_MAX, fits, Math.max(FACE_MIN, g.from + grow))) }));
+    } else {
+      // Kept inside while dragged: it never goes past an edge, nor over the tools.
+      setPlace((p) => ({ ...p, at: clearOfTools(keepInside({ x: e.clientX - g.dx, y: e.clientY - g.dy, width, height }, room), width, height, room) }));
+    }
+  };
+  const up = (e: ReactPointerEvent<HTMLElement>) => {
+    const g = grab.current;
+    if (!g || g.id !== e.pointerId) return;
+    grab.current = null;
+    setDragging(false);
+    setPlace((p) => {
+      save(p);
+      return p;
+    });
+  };
+  const turn = () =>
+    setPlace((p) => {
+      const next = { ...p, column: !p.column };
+      save(next);
+      return next;
+    });
   return (
-    <div className="face-cluster" data-tint={tint || undefined} style={{ left: at.x, top }} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} aria-label="Faces in the huddle">
+    <div
+      ref={box}
+      className="face-cluster"
+      data-tint={tint || undefined}
+      data-column={place.column || undefined}
+      data-dragging={dragging || undefined}
+      style={{ left, top }}
+      onPointerDown={down(false)}
+      onPointerMove={move}
+      onPointerUp={up}
+      onPointerCancel={up}
+      aria-label="Faces in the huddle"
+    >
       {faces.map((p) => (
-        <Face key={p.peerId} person={p} speaking={state.speaking.has(p.personId)} />
+        <Face key={p.peerId} person={p} speaking={state.speaking.has(p.personId)} size={place.size} />
       ))}
+      <button type="button" className="face-cluster-turn" onClick={turn} aria-label={place.column ? 'Faces in a row' : 'Faces in a column'} title={place.column ? 'Faces in a row' : 'Faces in a column'}>
+        <TurnIcon />
+      </button>
+      <span className="face-cluster-size" onPointerDown={down(true)} onPointerMove={move} onPointerUp={up} onPointerCancel={up} title="Drag to resize the faces" aria-hidden="true" />
     </div>
   );
 }
 
-/** Shared screens on the canvas, in its moving layer, each a frame anyone can point at and draw over. */
-export function SharedScreens({ state, bounds }: { state: HuddleState; bounds: Box }) {
-  const sharing = state.people.filter((p) => p.screen);
+/** A shared screen in the corner: this wide while small; when open, as large as reads well and fits. */
+const PIP_SMALL = 200;
+const PIP_LARGE = 960;
+
+/**
+ * Shared screens as small pictures in the bottom-left corner of the window, fixed to the interface (they do not pan
+ * or zoom with the canvas), stacked when there are several. The one under the pointer grows to a readable size,
+ * anchored to its corner, and shrinks back when the pointer leaves; a tap toggles it on touch; a pin keeps it open.
+ * Always fully in view, small or open. Your own share is not shown back to you.
+ */
+export function ScreenPips({ state }: { state: HuddleState }) {
+  const sharing = state.people.filter((p) => p.screen && !p.self);
+  const [open, setOpen] = useState<string | null>(null);
+  const [pinned, setPinned] = useState<string | null>(null);
+  const [, relayout] = useState(0);
+  useEffect(() => {
+    const onResize = () => relayout((n) => n + 1);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  if (sharing.length === 0) return null;
+  const room = floatRoom();
+  const shown = open ?? pinned;
+  const GAP = 8;
   return (
-    <>
+    <div className="screen-pips" style={{ left: room.left, bottom: window.innerHeight - room.bottom }}>
       {sharing.map((p, i) => {
-        const settings = p.screen!.getSettings();
-        const place = screenPlace(bounds, i, settings.width && settings.height ? settings.width / settings.height : 16 / 10);
+        const s = p.screen!.getSettings();
+        const aspect = s.width && s.height ? s.width / s.height : 16 / 10;
+        const smallH = PIP_SMALL / aspect;
+        // The slots stack upward from the corner; one that opens grows up and to the right from its own slot.
+        const below = sharing.slice(0, i).reduce((sum, q) => {
+          const t = q.screen!.getSettings();
+          return sum + PIP_SMALL / (t.width && t.height ? t.width / t.height : 16 / 10) + GAP;
+        }, 0);
+        const roomW = room.right - room.left;
+        const roomH = room.bottom - room.top - below;
+        const largeW = Math.max(PIP_SMALL, Math.min(PIP_LARGE, roomW, roomH * aspect));
+        const isOpen = shown === p.peerId;
+        const w = isOpen ? largeW : PIP_SMALL;
         return (
-          <div key={p.peerId} className="shared-screen" style={{ left: place.x, top: place.y, width: place.width, height: place.height, '--c': colourFor(p.personId) } as CSSProperties}>
-            <div className="shared-screen-title">{p.self ? 'Your screen' : `${p.name}’s screen`}</div>
+          <div
+            key={p.peerId}
+            className="screen-pip"
+            data-open={isOpen || undefined}
+            style={{ bottom: below, width: w, height: w / aspect, '--c': colourFor(p.personId) } as CSSProperties}
+            onPointerEnter={(e) => e.pointerType !== 'touch' && setOpen(p.peerId)}
+            onPointerLeave={(e) => e.pointerType !== 'touch' && setOpen(null)}
+            onClick={(e) => {
+              if ((e.target as HTMLElement).closest('button')) return;
+              // On touch a tap opens and closes it.
+              if ((e.nativeEvent as PointerEvent).pointerType === 'touch' || !matchMedia('(hover: hover)').matches) setOpen((o) => (o === p.peerId ? null : p.peerId));
+            }}
+          >
             <TrackVideo track={p.screen!} />
+            <span className="screen-pip-name">{p.name.split(' ')[0]}’s screen</span>
+            {isOpen && (
+              <button
+                type="button"
+                className="screen-pip-pin"
+                aria-pressed={pinned === p.peerId}
+                onClick={() => setPinned((x) => (x === p.peerId ? null : p.peerId))}
+                aria-label={pinned === p.peerId ? 'Let it close' : 'Keep it open'}
+                title={pinned === p.peerId ? 'Let it close' : 'Keep it open'}
+              >
+                <PinIcon />
+              </button>
+            )}
           </div>
         );
       })}
-    </>
+    </div>
   );
 }
 
@@ -277,10 +435,14 @@ const ScreenIcon = () => (
     <path d="M5.5 14h5M8 11.25V14" />
   </Svg>
 );
-const GoScreenIcon = () => (
+const TurnIcon = () => (
+  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M2 8.5V3.25A1.25 1.25 0 0 1 3.25 2h5.25M6.75 0.5L8.5 2 6.75 3.5M10 3.5v5.25A1.25 1.25 0 0 1 8.75 10H3.5" />
+  </svg>
+);
+const PinIcon = () => (
   <Svg>
-    <rect x="1.75" y="2.75" width="12.5" height="8.5" rx="1.5" />
-    <path d="M6.5 7h3.5M8.5 5.5L10 7 8.5 8.5" />
+    <path d="M6 2.75h4l-.75 4 2 2H4.75l2-2zM8 8.75v4.5" />
   </Svg>
 );
 const MoreIcon = () => (

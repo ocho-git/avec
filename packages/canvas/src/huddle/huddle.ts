@@ -4,6 +4,7 @@
 import type { RoomApi } from '../auth/api.ts';
 import { speakingNow } from '../model/huddle.ts';
 import { startFaceCam, type FaceCam } from './facecam.ts';
+import { VoiceMeter } from './meter.ts';
 
 export interface HuddlePerson {
   peerId: string;
@@ -48,6 +49,11 @@ export class Huddle {
   #holder: HTMLDivElement | null = null;
   #lastSpoke = new Map<string, number>();
   #speakTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Speaking measured from each voice's own level (the main source); activeSpeaker adds to it. */
+  #meter: VoiceMeter | null = null;
+  #levelSpeaking: ReadonlySet<string> = new Set();
+  /** The last activeSpeaker events, as they came, for checking in a real meeting. */
+  #events: { at: number; payload: unknown }[] = [];
 
   readonly subscribe = (l: () => void) => {
     this.#listeners.add(l);
@@ -68,8 +74,19 @@ export class Huddle {
   async join(api: RoomApi, canvasId: string): Promise<void> {
     if (this.#state.status !== 'idle') return;
     this.#set({ status: 'joining', problem: null });
+    // Made here, in the click that joins, so the browser lets it measure.
+    this.#meter?.stop();
+    this.#meter = new VoiceMeter((speaking) => {
+      this.#levelSpeaking = speaking;
+      this.#speaking();
+    });
+    (window as unknown as { __avecHuddle?: unknown }).__avecHuddle = { check: () => this.check() };
     const pass = await api.huddlePass(canvasId);
-    if (!pass.ok) return this.#set({ status: 'idle', problem: pass.reason });
+    if (!pass.ok) {
+      this.#meter?.stop();
+      this.#meter = null;
+      return this.#set({ status: 'idle', problem: pass.reason });
+    }
     try {
       const { default: RealtimeKitClient } = await import('@cloudflare/realtimekit');
       const meeting = await RealtimeKitClient.init({
@@ -87,13 +104,19 @@ export class Huddle {
       this.#meeting = meeting;
       const joined = meeting.participants.joined as unknown as { on(e: string, f: (...a: unknown[]) => void): void };
       for (const e of ['participantJoined', 'participantLeft', 'audioUpdate', 'videoUpdate', 'screenShareUpdate']) joined.on(e, () => this.#sync());
-      (meeting.participants as unknown as { on(e: string, f: (p: { peerId: string }) => void): void }).on('activeSpeaker', ({ peerId }) => this.#spoke(peerId));
+      (meeting.participants as unknown as { on(e: string, f: (p: { peerId: string }) => void): void }).on('activeSpeaker', (payload) => {
+        this.#events.push({ at: Math.round(performance.now()), payload });
+        if (this.#events.length > 50) this.#events.shift();
+        this.#spoke(payload.peerId);
+      });
       (meeting.self as unknown as { on(e: string, f: () => void): void }).on('screenShareUpdate', () => this.#sync());
       await meeting.join();
       this.#set({ status: 'joined' });
       this.#sync();
     } catch (error) {
       this.#meeting = null;
+      this.#meter?.stop();
+      this.#meter = null;
       this.#set({ status: 'idle', problem: error instanceof Error && /permission|NotAllowed/i.test(error.message) ? 'The microphone was not allowed. Allow it for this page, then join again.' : 'Joining the huddle did not work. Try again.' });
     }
   }
@@ -103,6 +126,9 @@ export class Huddle {
     this.#meeting = null;
     this.#face?.stop();
     this.#face = null;
+    this.#meter?.stop();
+    this.#meter = null;
+    this.#levelSpeaking = new Set();
     for (const a of this.#audio.values()) a.remove();
     this.#audio.clear();
     clearTimeout(this.#speakTimer);
@@ -184,11 +210,12 @@ export class Huddle {
   #speaking(): void {
     const now = performance.now();
     const speaking = speakingNow(this.#lastSpoke, now);
+    for (const id of this.#levelSpeaking) speaking.add(id);
     const same = speaking.size === this.#state.speaking.size && [...speaking].every((s) => this.#state.speaking.has(s));
     if (!same) this.#set({ speaking });
     clearTimeout(this.#speakTimer);
     // While someone is speaking, look again soon to let the ring go; nothing runs once everyone is quiet.
-    if (speaking.size > 0) this.#speakTimer = setTimeout(() => this.#speaking(), 300);
+    if ([...this.#lastSpoke.values()].some((at) => now - at < 900)) this.#speakTimer = setTimeout(() => this.#speaking(), 300);
   }
 
   #people(): HuddlePerson[] {
@@ -234,6 +261,23 @@ export class Huddle {
       el.muted = this.#state.sameRoom;
       void el.play().catch(() => undefined);
     }
+    // Each voice measured: everyone else's, and my own microphone while I am not muted.
+    const self = this.#meeting?.self as unknown as Participant | undefined;
+    const voices = new Map<string, MediaStreamTrack>();
+    for (const p of people) if (p.audio) voices.set(p.personId, p.audio);
+    const me = people.find((p) => p.self);
+    if (me && self?.audioTrack && self.audioEnabled && !this.#state.muted) voices.set(me.personId, self.audioTrack);
+    this.#meter?.set(voices);
     this.#set({ people });
+  }
+
+  /** For checking in a real meeting: who speaks by level and by activeSpeaker, the levels, and the last events. */
+  check(): { levels: Record<string, number>; speaking: string[]; activeSpeakerEvents: { at: number; payload: unknown }[]; people: { personId: string; name: string; audio: boolean; self: boolean }[] } {
+    return {
+      levels: this.#meter?.levels() ?? {},
+      speaking: [...this.#state.speaking],
+      activeSpeakerEvents: this.#events.slice(-10),
+      people: this.#state.people.map((p) => ({ personId: p.personId, name: p.name, audio: p.audio !== null, self: p.self })),
+    };
   }
 }

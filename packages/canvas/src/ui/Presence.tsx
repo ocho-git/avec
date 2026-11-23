@@ -11,7 +11,7 @@ import type { PeerMark } from './Surface.tsx';
  * Sends where we are on a shared canvas: the cursor, what we look at, what we selected, a chat line. Only when one
  * of them changes, at most every 40 ms, and nothing while the page is hidden.
  */
-export function usePresenceSend({ store, controller, on, view, selection }: { store: CanvasStore; controller: ViewportController; on: boolean; view: ViewMode; selection: Selected | null }) {
+export function usePresenceSend({ store, controller, on, view, selection, inHuddle }: { store: CanvasStore; controller: ViewportController; on: boolean; view: ViewMode; selection: Selected | null; inHuddle: boolean }) {
   const sender = useMemo(() => new PresenceSender((p) => store.sendPresence(p)), [store]);
   const page = useRef<Point | null>(null);
   const viewRef = useRef(view);
@@ -41,6 +41,12 @@ export function usePresenceSend({ store, controller, on, view, selection }: { st
     sender.set({ selection: selection ? `${selection.kind}:${selection.id}` : undefined });
   }, [on, sender, selection]);
 
+  // In the huddle: said with our presence, so people not in it see who is.
+  useEffect(() => {
+    if (!on) return;
+    sender.set({ huddle: inHuddle || undefined });
+  }, [on, sender, inHuddle]);
+
   // Another view: the cursor and the viewport are in its layout now.
   useEffect(() => {
     if (!on) return;
@@ -52,12 +58,13 @@ export function usePresenceSend({ store, controller, on, view, selection }: { st
     if (!on) return;
     const onVisibility = () => (document.visibilityState === 'hidden' ? sender.hide() : sender.show());
     document.addEventListener('visibilitychange', onVisibility);
-    // After a reconnect the room knows nothing of us: say it once more.
-    const stop = store.presence.subscribe((change) => {
-      if (change === 'people' && store.presence.you) {
-        sender.forget();
-        sender.set({});
-      }
+    // After a reconnect the room knows nothing of us, and someone who just arrived has not heard from us: say it
+    // once more (not when someone left). Never on a timer.
+    const stop = store.presence.subscribe((change, conn) => {
+      if (change !== 'people' || !store.presence.you) return;
+      if (conn !== undefined && !store.presence.peers.has(conn)) return;
+      sender.forget();
+      sender.set({});
     });
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
@@ -84,6 +91,26 @@ export function usePeople(hub: PresenceHub): Peer[] {
     const refresh = () => {
       const next = hub.people();
       const nextKey = next.map((p) => `${p.person.id}:${p.person.name}:${p.conn}`).join('|');
+      if (nextKey === key) return;
+      key = nextKey;
+      setPeople(next);
+    };
+    refresh();
+    return hub.subscribe(refresh);
+  }, [hub]);
+  return people;
+}
+
+/** Who on the canvas is in the huddle (any of their tabs says so), by person; re-renders when that changes. */
+export function useHuddlePeople(hub: PresenceHub): { id: string; name: string }[] {
+  const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => {
+    let key = '';
+    const refresh = () => {
+      const byId = new Map<string, string>();
+      for (const p of hub.peers.values()) if (p.presence.huddle) byId.set(p.person.id, p.person.name);
+      const next = [...byId].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+      const nextKey = next.map((p) => p.id).join('|');
       if (nextKey === key) return;
       key = nextKey;
       setPeople(next);
@@ -122,8 +149,29 @@ export function useFollow({ hub, controller, view, onView }: { hub: PresenceHub;
   const viewRef = useRef(view);
   viewRef.current = view;
 
+  // Their view arrives 20 to 25 times a second; ours eases toward the latest every frame (middle and zoom, no
+  // overshoot), so following glides instead of stepping. The loop runs only while we are not there yet.
   useEffect(() => {
     if (!following) return;
+    let target: { x: number; y: number; zoom: number } | null = null;
+    let frame = 0;
+    let last = 0;
+    const step = (now: number) => {
+      frame = 0;
+      if (!target) return;
+      const dt = last ? Math.min(64, now - last) : 16;
+      last = now;
+      const size = controller.viewSize;
+      const v = controller.viewport;
+      const cx = (size.width / 2 - v.x) / v.k, cy = (size.height / 2 - v.y) / v.k;
+      const k = 1 - Math.exp(-dt / 110);
+      const nz = Math.abs(target.zoom - v.k) < 0.0005 ? target.zoom : v.k * Math.pow(target.zoom / v.k, k);
+      const nx = Math.abs(target.x - cx) * nz < 0.3 ? target.x : cx + (target.x - cx) * k;
+      const ny = Math.abs(target.y - cy) * nz < 0.3 ? target.y : cy + (target.y - cy) * k;
+      controller.set(viewportFrom({ view: viewRef.current, x: nx, y: ny, zoom: nz }, size));
+      if (nx !== target.x || ny !== target.y || nz !== target.zoom) frame = requestAnimationFrame(step);
+      else last = 0;
+    };
     const go = () => {
       // Their most recently heard connection stands for them.
       const peer = hub.people().find((p) => p.person.id === following.personId);
@@ -137,10 +185,15 @@ export function useFollow({ hub, controller, view, onView }: { hub: PresenceHub;
         onView(v.view);
         return;
       }
-      controller.animateTo(viewportFrom(v, controller.viewSize), 120);
+      target = { x: v.x, y: v.y, zoom: v.zoom };
+      if (!frame) frame = requestAnimationFrame(step);
     };
     go();
-    return hub.subscribe(go);
+    const stop = hub.subscribe(go);
+    return () => {
+      stop();
+      cancelAnimationFrame(frame);
+    };
   }, [following, hub, controller, onView]);
 
   // Our own panning, zooming or Escape lets go.
@@ -170,7 +223,7 @@ export function useFollow({ hub, controller, view, onView }: { hub: PresenceHub;
 }
 
 /** Who is here: a face per person in the bar; a click follows them. */
-export function Faces({ people, following, onFollow, speaking }: { people: readonly Peer[]; following: string | null; onFollow(peer: Peer | null): void; speaking?: ReadonlySet<string> }) {
+export function Faces({ people, following, onFollow, speaking, inHuddle }: { people: readonly Peer[]; following: string | null; onFollow(peer: Peer | null): void; speaking?: ReadonlySet<string>; inHuddle?: ReadonlySet<string> }) {
   if (people.length === 0) return null;
   const shown = people.slice(0, 4);
   const more = people.length - shown.length;
@@ -182,10 +235,11 @@ export function Faces({ people, following, onFollow, speaking }: { people: reado
           type="button"
           className="face"
           data-speaking={speaking?.has(p.person.id) || undefined}
+          data-huddle={inHuddle?.has(p.person.id) || undefined}
           style={{ '--c': colourFor(p.person.id) } as CSSProperties}
           aria-pressed={following === p.person.id}
           onClick={() => onFollow(following === p.person.id ? null : p)}
-          title={following === p.person.id ? `Following ${p.person.name}. Click to stop.` : `${p.person.name}. Click to follow.`}
+          title={`${p.person.name}${inHuddle?.has(p.person.id) ? ', in the huddle' : ''}. ${following === p.person.id ? 'Following; click to stop.' : 'Click to follow.'}`}
         >
           {initials(p.person.name)}
         </button>

@@ -51,12 +51,54 @@ export function speakingNow(lastSpoke: ReadonlyMap<string, number>, now: number,
   return out;
 }
 
+/** Loudness of a block of samples (-1..1): the root of the mean square. */
+export function rms(samples: ArrayLike<number>): number {
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i]! * samples[i]!;
+  return samples.length ? Math.sqrt(sum / samples.length) : 0;
+}
+
+export interface VoiceState {
+  speaking: boolean;
+  /** When the voice was last above the "on" level. */
+  lastLoud: number;
+}
+
 /**
- * Where a shared screen sits on the canvas, the same for everyone: to the right of everything in the view, in its
- * own column, at a readable size. Several share side by side, in the order they started.
+ * Speaking from the level of a voice, measured a dozen times a second: on at once above `on`, and off only after
+ * it has stayed below `off` for `holdMs`, so the ring follows speech without flickering between words.
  */
-export function screenPlace(bounds: Box, index: number, aspect: number, width = 1280, gap = 160): Box {
-  const height = width / (aspect > 0 ? aspect : 16 / 10);
-  const right = bounds.width > 0 ? bounds.x + bounds.width : 0;
-  return { x: right + gap + index * (width + gap), y: bounds.height > 0 ? bounds.y : 0, width, height };
+export function voiceStep(was: VoiceState, level: number, now: number, { on = 0.035, off = 0.018, holdMs = 450 } = {}): VoiceState {
+  if (level >= on) return { speaking: true, lastLoud: now };
+  if (was.speaking && (level >= off || now - was.lastLoud < holdMs)) return { speaking: true, lastLoud: level >= off ? now : was.lastLoud };
+  return { speaking: false, lastLoud: was.lastLoud };
+}
+
+/**
+ * The square the crop is heading for. A new detection replaces it only when the face moved or grew by more than
+ * `deadzone` of the square's side, so a still face gives a still picture.
+ */
+export function nextGoal(goal: Box | null, target: Box, deadzone = 0.05): Box {
+  if (!goal) return target;
+  const side = Math.max(goal.width, 1);
+  const moved = Math.hypot(target.x + target.width / 2 - (goal.x + goal.width / 2), target.y + target.height / 2 - (goal.y + goal.height / 2));
+  const grew = Math.abs(target.width - goal.width);
+  return moved > side * deadzone || grew > side * deadzone ? target : goal;
+}
+
+/**
+ * Moves the shown square toward the goal every drawn frame, as a critically damped ease (no overshoot): position and
+ * size together, so neither jumps nor breathes. `tauMs` is how slowly: about two thirds of the way in that time.
+ */
+export function easeBox(shown: Box, goal: Box, dtMs: number, tauMs: number): Box {
+  const k = 1 - Math.exp(-Math.max(0, dtMs) / Math.max(1, tauMs));
+  const step = (a: number, b: number) => (Math.abs(b - a) < 0.05 ? b : a + (b - a) * k);
+  return { x: step(shown.x, goal.x), y: step(shown.y, goal.y), width: step(shown.width, goal.width), height: step(shown.height, goal.height) };
+}
+
+/** A box kept fully inside a room (all in page pixels): moved, never resized; a box larger than the room keeps its top left inside. */
+export function keepInside(box: Box, room: { left: number; top: number; right: number; bottom: number }): { x: number; y: number } {
+  const x = Math.max(room.left, Math.min(room.right - box.width, box.x));
+  const y = Math.max(room.top, Math.min(room.bottom - box.height, box.y));
+  return { x, y };
 }

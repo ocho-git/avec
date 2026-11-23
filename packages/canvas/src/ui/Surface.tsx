@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { CanvasState, Frame, Id, Lane, Media } from '@avec/protocol';
 import { CHROME_HEIGHT, detailFor, frameLines } from '../chrome.ts';
 import { imageUrl, pickWidth } from '../images.ts';
@@ -68,8 +68,6 @@ interface SurfaceProps {
   speaking?: ReadonlySet<string> | undefined;
   /** Faces to show on cursors, by person id, when someone chose that. */
   cursorFaces?: ReadonlyMap<string, MediaStreamTrack> | undefined;
-  /** More on the canvas, in its layout's units: shared screens. */
-  worldExtra?: ReactNode;
 }
 
 export interface PeerMark {
@@ -788,7 +786,6 @@ export function Surface(props: SurfaceProps) {
             />
           );
         })}
-        {props.worldExtra}
         {media.map((m) => {
           const height = (m.place.width * m.image.height) / m.image.width;
           const width = pickWidth(m.place.width * restK * dpr, m.image);

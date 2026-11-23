@@ -3902,3 +3902,200 @@ button:disabled {
 .float-strip .icon-button {
   margin-left: auto;
 }
+
+/* Speaking: a clear ring in the speaker's colour, on promptly, off a moment after. */
+.huddle-face {
+  transition: box-shadow 260ms var(--ease);
+}
+
+.huddle-face[data-speaking] {
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 5px var(--c), 0 0 14px 2px color-mix(in srgb, var(--c) 55%, transparent);
+  transition-duration: 80ms;
+}
+
+.face {
+  transition: box-shadow 260ms var(--ease), transform 120ms var(--ease);
+}
+
+.face[data-speaking] {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4.5px var(--c), 0 0 10px 1px color-mix(in srgb, var(--c) 50%, transparent);
+  transition-duration: 80ms;
+}
+
+.peer-name {
+  transition: box-shadow 260ms var(--ease);
+}
+
+.peer-cursor[data-speaking] .peer-name {
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4.5px var(--c);
+  transition-duration: 80ms;
+}
+
+/* In the huddle: a small mark on their face in the bar. */
+.face[data-huddle] {
+  position: relative;
+}
+
+.face[data-huddle]::after {
+  content: '';
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+/* A huddle is on: the way in says so, quietly. */
+.huddle-join[data-active] {
+  color: var(--text);
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  box-shadow: none;
+}
+
+/* The corner that resizes the faces. */
+.face-cluster {
+  position: fixed;
+}
+
+.face-cluster-size {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+
+.face-cluster:hover .face-cluster-size {
+  opacity: 1;
+}
+
+.face-cluster-size::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid var(--faint);
+  border-bottom: 1.5px solid var(--faint);
+  border-bottom-right-radius: 3px;
+}
+
+@media (hover: none) {
+  .face-cluster-size {
+    opacity: 1;
+    width: 28px;
+    height: 28px;
+  }
+}
+
+/* A column of faces; easing back into view when the room around it changes (not while dragged). */
+.face-cluster[data-column] {
+  flex-direction: column;
+}
+
+.face-cluster:not([data-dragging]) {
+  transition: left 240ms var(--ease), top 240ms var(--ease);
+}
+
+.face-cluster-turn {
+  position: absolute;
+  right: -4px;
+  top: -4px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--dim);
+  box-shadow: inset 0 0 0 1px var(--hairline), 0 1px 3px rgba(0, 0, 0, 0.12);
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+
+.face-cluster:hover .face-cluster-turn,
+.face-cluster-turn:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .face-cluster-turn {
+    opacity: 1;
+  }
+}
+
+/* A shared screen: a small picture fixed to the bottom-left corner of the window; it grows from that corner on
+   hover (or a tap) and shrinks back. Nothing else moves. */
+.screen-pips {
+  position: fixed;
+  z-index: 17;
+  width: 0;
+  height: 0;
+}
+
+.screen-pip {
+  position: absolute;
+  left: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #000;
+  box-shadow: 0 0 0 1.5px var(--c), var(--shadow);
+  cursor: zoom-in;
+  transition: width 220ms var(--ease), height 220ms var(--ease), box-shadow 220ms var(--ease);
+}
+
+.screen-pip[data-open] {
+  z-index: 1;
+  cursor: default;
+  box-shadow: 0 0 0 2px var(--c), 0 12px 40px rgba(0, 0, 0, 0.28);
+}
+
+.screen-pip video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.screen-pip-name {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  max-width: calc(100% - 12px);
+  padding: 2px 7px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--c);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.screen-pip-pin {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.screen-pip-pin[aria-pressed='true'] {
+  background: var(--c);
+}
