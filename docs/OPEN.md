@@ -7,7 +7,6 @@ What is half done, waiting, unproven or not started. Updated 23 November 2026. K
 | What | Where it stands | Next |
 | --- | --- | --- |
 | Stream sized to the viewer (`docs/build/P1-stream-ladder.md`) | Live on avec.dev: 1x, 2x and 3x, a viewer picks and steps by itself. Tried from one browser on the Mac's own network only | Jip opens the readout on his phone and a second laptop; numbers into the note; tune the thresholds from them |
-| Canvas memory on a phone (shared notes, `canvas-performance.md`) | Page-side fixes are live: pictures sized from the current zoom, 2x at most, a budget, release on leaving. Peak in the audit fell from 847 MB to 143 MB, in headless Chrome | See whether the phone still crashes. Safari's real limit is not known |
 | Tall stills | Still decoded whole (up to 1206 × 6303) to show one screen of them | The daemon and the room crop a band on request (`?w=&y=&h=`); the page asks for the band it shows |
 | Loading a canvas | The whole log arrives as one message and is replayed at once: 1.1 s on a slow phone today, a 4 s freeze at ten times the log | Send in chunks and apply between frames; then current stills first; then keep the log in the browser and ask only for what is new |
 | Regions of old stills | Every superseded still keeps all its regions in memory | Drop them once a newer version of the same state exists; fetch on compare |
@@ -46,6 +45,9 @@ Asked for by Jip, to do after performance:
 - A pass over the UI design, in its own session.
 
 ## Small things noticed
+
+- **Safari and graphics layers (the phone crash, fixed 23 November).** Zooming out killed the page on Jip's iPhone. Not pictures: the page held 26 MB of them. Safari gives every animating element its own layer, drawn at its laid-out size (13 to 30 MB per still at 3x), and stills faded in by the dozen. Stills no longer fade in, nothing on the canvas animates below 30% zoom, and below 30% the canvas is drawn flat. It never reproduced in a simulator or in Chrome. Before adding an animation or `will-change` to anything on the canvas, think of this.
+- A page opened with `?trace` sends a trail of what it holds to the Worker's log (`npx wrangler tail --format json`), for a page that dies on a phone.
 
 - A trained zstd dictionary for tiles might bring them closer to WebP tiles in size. Not measured.
 - `wrangler` says an update is available (4.166 to 4.167).
