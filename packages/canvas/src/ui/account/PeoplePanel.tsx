@@ -2,7 +2,6 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { CanvasState, Op } from '@avec/protocol';
 import type { EmailMode, Me, Member, Profile, RoomApi } from '../../auth/api.ts';
 import type { ProposeResult } from '../../store/source.ts';
-import { CloseIcon } from '../icons.tsx';
 import { signOut } from './Account.tsx';
 import { ProfileSheet } from './ProfileSheet.tsx';
 import { Avatar } from '../People.tsx';
@@ -18,14 +17,13 @@ interface PeoplePanelProps {
   here?: ReadonlySet<string>;
   /** My profile changed: the page shows it everywhere at once. */
   onProfile(p: Profile): void;
-  onClose(): void;
 }
 
 /**
  * Who is on this shared canvas, and an invite for one more. Sending the email ourselves comes later. A Mac's owner
  * also says, per person, who may prompt the agents on that Mac.
  */
-export function PeoplePanel({ api, canvasId, state, propose, here, onProfile, onClose }: PeoplePanelProps) {
+export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: PeoplePanelProps) {
   const [members, setMembers] = useState<Member[] | null>(null);
   const [me, setMe] = useState<Me | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -103,13 +101,12 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile, on
   };
 
   return (
-    <aside className="dock dock-right people" aria-label="People">
-      <header className="dock-head">
-        <h2>{editing ? 'Your profile' : 'People'}</h2>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close people">
-          <CloseIcon />
-        </button>
-      </header>
+    <div className="dock-pane people" aria-label="People">
+      {editing && (
+        <header className="dock-head">
+          <h2>Your profile</h2>
+        </header>
+      )}
       {editing && profile ? (
         <div className="dock-body">
           <ProfileSheet api={api} profile={profile} onSaved={saved} onDone={() => setEditing(false)} />
@@ -226,6 +223,6 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile, on
       </footer>
       </>
       )}
-    </aside>
+    </div>
   );
 }

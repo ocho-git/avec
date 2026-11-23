@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { isRung, rungFor, RUNGS, type Rung } from '@avec/protocol';
 import type { Ladder } from '../model/ladder.ts';
-import { SIM_EDGE, SIM_HEAD, type SimMessage, type SimPlace, type Touch } from '../model/sim.ts';
+import type { SimMessage, Touch } from '../model/sim.ts';
 import { driving, emptyStream, type StreamState } from '../model/stream.ts';
 import { canDecode, RoomStream, type StreamStats } from '../store/stream.ts';
-import { CloseIcon, HomeIcon } from './icons.tsx';
-import { useSimInput, useSimPlace } from './sim-hooks.ts';
+import { HomeIcon } from './icons.tsx';
+import { BEZEL, DOCK_PAD_X, DOCK_PAD_Y, useDockFit, useSimInput } from './sim-hooks.ts';
 
 interface SharedSimPanelProps {
   canvasId: string;
@@ -17,9 +17,6 @@ interface SharedSimPanelProps {
   online: boolean;
   /** Whether I may drive (I may prompt its agents); otherwise the panel says whom to ask. */
   mayDrive: boolean;
-  place: SimPlace;
-  onPlace(place: SimPlace): void;
-  onClose(): void;
 }
 
 const FALLBACK = { width: 402, height: 874 };
@@ -39,10 +36,10 @@ function loadPin(): Rung | null {
 }
 
 /**
- * A Mac's simulator on the shared canvas, through the room: everyone watches, one person drives. The same floating
- * panel as on the Mac's own page; pictures are decoded in the browser and drawn to a canvas.
+ * A Mac's simulator on the shared canvas, through the room: everyone watches, one person drives. The same tab of
+ * the right panel as on the Mac's own page; pictures are decoded in the browser and drawn to a canvas.
  */
-export function SharedSimPanel({ canvasId, host, owner, online, mayDrive, place, onPlace, onClose }: SharedSimPanelProps) {
+export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: SharedSimPanelProps) {
   const [state, setState] = useState<StreamState>(emptyStream);
   const [connected, setConnected] = useState(false);
   const [pictured, setPictured] = useState(false);
@@ -161,8 +158,7 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive, place,
   const [touch, setTouch] = useState<Touch | null>(null);
   const { focused, screen: screenInput } = useSimInput({ send, allowed: me, ready: pictured, onTouch: setTouch });
   const screen = state.screen ?? FALLBACK;
-  const { live, size, head, corner } = useSimPlace(place, screen, onPlace);
-  const screenHeight = size.height - SIM_HEAD - SIM_EDGE * 2;
+  const fit = useDockFit(screen);
 
   const note = !decodes
     ? null
@@ -189,16 +185,30 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive, place,
       : { text: `Ask ${owner} to let you drive`, action: null };
 
   return (
-    <section
-      className="sim"
-      aria-label="Simulator"
-      data-quiet={!decodes || undefined}
-      style={{ left: live.x, top: live.y, width: size.width, '--r': `${Math.round(live.width * 0.135)}px` } as CSSProperties}
-    >
-      <header className="sim-head" {...head}>
-        <div className="sim-title" title={`${owner}’s Mac`}>
-          <h2>Simulator</h2>
-        </div>
+    <div className="dock-pane sim-pane" aria-label="Simulator" data-quiet={!decodes || undefined}>
+      <div className="dock-body sim-dock" ref={fit.ref} style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px` }}>
+        {!decodes ? (
+          <p className="sim-none">This browser cannot show the shared simulator: it has no video decoding (WebCodecs). A recent Chrome, Edge or Safari can.</p>
+        ) : (
+          <div className="sim-device" style={{ width: fit.width + BEZEL * 2, height: fit.height + BEZEL * 2, '--r': `${Math.round(fit.width * 0.135)}px`, '--bezel': `${BEZEL}px` } as CSSProperties}>
+            <div
+              className="sim-screen"
+              style={{ width: fit.width, height: fit.height, '--r': `${Math.round(fit.width * 0.135)}px` } as CSSProperties}
+              data-in={pictured || undefined}
+              data-driving={me || undefined}
+              aria-label={me ? 'The simulator’s screen. Click to type into it; Escape to stop.' : 'The simulator’s screen'}
+              {...screenInput}
+            >
+              <canvas ref={canvas} className="sim-picture" />
+              {touch && touch.type !== 'end' && <span className="sim-touch" style={{ left: `${touch.x * 100}%`, top: `${touch.y * 100}%` }} aria-hidden="true" />}
+              {note && <span className="sim-note">{note}</span>}
+              {readout && <Readout stream={stream} />}
+            </div>
+          </div>
+        )}
+      </div>
+      {decodes && (ladder || me) && (
+        <div className="sim-controls">
         {decodes && ladder && (
           <div className="sim-rung-wrap">
             <button
@@ -243,41 +253,19 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive, place,
             <HomeIcon />
           </button>
         )}
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close the simulator" title="Close  S">
-          <CloseIcon />
-        </button>
-      </header>
-      {!decodes ? (
-        <p className="sim-none">This browser cannot show the shared simulator: it has no video decoding (WebCodecs). A recent Chrome, Edge or Safari can.</p>
-      ) : (
-        <>
-          <div className="sim-body">
-            <div
-              className="sim-screen"
-              style={{ height: screenHeight }}
-              data-in={pictured || undefined}
-              data-driving={me || undefined}
-              aria-label={me ? 'The simulator’s screen. Click to type into it; Escape to stop.' : 'The simulator’s screen'}
-              {...screenInput}
-            >
-              <canvas ref={canvas} className="sim-picture" />
-              {touch && touch.type !== 'end' && <span className="sim-touch" style={{ left: `${touch.x * 100}%`, top: `${touch.y * 100}%` }} aria-hidden="true" />}
-              {note && <span className="sim-note">{note}</span>}
-              {readout && <Readout stream={stream} />}
-            </div>
-            <span className="sim-size" aria-hidden="true" {...corner} />
-          </div>
-          <div className="sim-seat" data-me={me || undefined}>
-            <span className="sim-seat-text">{state.refused && !me ? state.refused : seat.text}</span>
-            {seat.action ? (
-              <button type="button" className="text-button" data-strong={!me || undefined} onClick={seat.action.run} disabled={!state.live}>
-                {seat.action.label}
-              </button>
-            ) : null}
-          </div>
-        </>
+        </div>
       )}
-    </section>
+      {decodes && (
+        <div className="sim-seat" data-me={me || undefined}>
+          <span className="sim-seat-text">{state.refused && !me ? state.refused : seat.text}</span>
+          {seat.action ? (
+            <button type="button" className="text-button" data-strong={!me || undefined} onClick={seat.action.run} disabled={!state.live}>
+              {seat.action.label}
+            </button>
+          ) : null}
+        </div>
+      )}
+    </div>
   );
 }
 

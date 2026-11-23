@@ -1,56 +1,39 @@
 // What the local simulator panel and the shared one have in common: where the panel floats, and touches and keys
 // on its screen. Each panel brings its own way of sending them.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { fitSimPlace, HeldKeys, keyFor, MoveGate, simPanelSize, touchAt, type SimMessage, type SimPlace, type Touch } from '../model/sim.ts';
+import { HeldKeys, keyFor, MoveGate, touchAt, type SimMessage, type Touch } from '../model/sim.ts';
 
 /** The shortest press sent: a quicker click arrives as begin and end at once, and the simulator can miss it. */
 const TAP_MIN_MS = 50;
 
-/** The page area the panel may use: below the bar, inside the window. */
+/** The page area the panel may use: inside the window. (Only the saved place of the old floating panel still asks.) */
 export function roomNow() {
-  // The bar, and on a phone the row of filters under it.
-  const bottoms = ['.bar', '.filter-row'].map((sel) => document.querySelector(sel)?.getBoundingClientRect().bottom ?? 0);
-  const top = Math.max(44, ...bottoms) + 8;
-  return { left: 8, top, width: window.innerWidth - 16, height: window.innerHeight - top - 8 };
+  return { left: 8, top: 52, width: window.innerWidth - 16, height: window.innerHeight - 60 };
 }
 
-/** Moving the panel by its head and sizing it by its corner; the place is saved when the hand lets go. */
-export function useSimPlace(place: SimPlace, screen: { width: number; height: number }, onPlace: (p: SimPlace) => void) {
-  const [live, setLive] = useState(place);
-  const grab = useRef<{ id: number; x: number; y: number; from: SimPlace; resize: boolean } | null>(null);
-  const liveRef = useRef(live);
-  liveRef.current = live;
-  const { width: sw, height: sh } = screen;
+/**
+ * The phone's size in the right panel: as wide as the panel allows (with room at the sides), as tall as the room
+ * under the head allows, in the device's own proportions. `ref` goes on the element that holds it, padded by
+ * `DOCK_PAD_X` and `DOCK_PAD_Y`. The frame is `BEZEL` thick all round; the numbers returned are for the screen.
+ */
+export const DOCK_PAD_X = 32;
+export const DOCK_PAD_Y = 12;
+export const BEZEL = 10;
+export function useDockFit(screen: { width: number; height: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState({ width: 0, height: 0 });
   useLayoutEffect(() => {
-    if (!grab.current) setLive(fitSimPlace(place, { width: sw, height: sh }, roomNow()));
-  }, [place, sw, sh]);
-  useEffect(() => {
-    const onResize = () => setLive((p) => fitSimPlace(p, { width: sw, height: sh }, roomNow()));
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, [sw, sh]);
-
-  const startGrab = (resize: boolean) => (e: ReactPointerEvent<HTMLElement>) => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    grab.current = { id: e.pointerId, x: e.clientX, y: e.clientY, from: live, resize };
-  };
-  const moveGrab = (e: ReactPointerEvent<HTMLElement>) => {
-    const g = grab.current;
-    if (!g || g.id !== e.pointerId) return;
-    const dx = e.clientX - g.x, dy = e.clientY - g.y;
-    const ratio = sh / sw;
-    const next = g.resize ? { ...g.from, width: g.from.width + Math.max(dx, dy / ratio) } : { ...g.from, x: g.from.x + dx, y: g.from.y + dy };
-    setLive(fitSimPlace(next, { width: sw, height: sh }, roomNow()));
-  };
-  const endGrab = useCallback((e: ReactPointerEvent<HTMLElement>) => {
-    const g = grab.current;
-    if (!g || g.id !== e.pointerId) return;
-    grab.current = null;
-    onPlace(liveRef.current);
-  }, [onPlace]);
-  return { live, size: simPanelSize(live, screen), head: { onPointerDown: startGrab(false), onPointerMove: moveGrab, onPointerUp: endGrab, onPointerCancel: endGrab }, corner: { onPointerDown: startGrab(true), onPointerMove: moveGrab, onPointerUp: endGrab, onPointerCancel: endGrab } };
+    const el = ref.current;
+    if (!el) return;
+    const read = () => setBox((b) => (b.width === el.clientWidth && b.height === el.clientHeight ? b : { width: el.clientWidth, height: el.clientHeight }));
+    read();
+    const watch = new ResizeObserver(read);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const ratio = screen.height / screen.width;
+  const width = Math.max(0, Math.min(box.width - DOCK_PAD_X * 2 - BEZEL * 2, (box.height - DOCK_PAD_Y * 2 - BEZEL * 2) / ratio));
+  return { ref, width: Math.floor(width), height: Math.floor(width * ratio) };
 }
 
 /**

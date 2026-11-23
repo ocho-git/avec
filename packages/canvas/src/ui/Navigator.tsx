@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { filterOutline, type Outline, type OutlineRow } from '../model/outline.ts';
-import { CloseIcon, LiveIcon } from './icons.tsx';
+import { LiveIcon } from './icons.tsx';
 
 interface NavigatorProps {
   outline: Outline;
@@ -9,11 +9,10 @@ interface NavigatorProps {
   onGo(row: OutlineRow): void;
   /** Opens a state live in the simulator, for rows that can be. */
   liveFor?: ((row: OutlineRow) => (() => void) | null) | undefined;
-  onClose(): void;
 }
 
 /** The lane as an outline: screens and their states, then flows and their steps. Each row carries what moved. */
-export function Navigator({ outline, selectedFrameId, onGo, liveFor, onClose }: NavigatorProps) {
+export function Navigator({ outline, selectedFrameId, onGo, liveFor }: NavigatorProps) {
   const [query, setQuery] = useState('');
   const list = useRef<HTMLDivElement>(null);
   const screens = useMemo(() => filterOutline(outline.screens, query), [outline, query]);
@@ -74,13 +73,7 @@ export function Navigator({ outline, selectedFrameId, onGo, liveFor, onClose }: 
     );
 
   return (
-    <aside className="dock dock-left" aria-label="Navigator">
-      <header className="dock-head">
-        <h2>Screens and flows</h2>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close the navigator" title="Close  [">
-          <CloseIcon />
-        </button>
-      </header>
+    <div className="dock-pane" aria-label="Navigator">
       <input
         className="dock-filter"
         type="search"
@@ -101,6 +94,6 @@ export function Navigator({ outline, selectedFrameId, onGo, liveFor, onClose }: 
         {section('Flows', flows)}
         {screens.length === 0 && flows.length === 0 && <p className="dock-empty">{query ? 'Nothing matches.' : 'No screens yet.'}</p>}
       </div>
-    </aside>
+    </div>
   );
 }

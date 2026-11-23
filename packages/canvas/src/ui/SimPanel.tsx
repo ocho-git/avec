@@ -1,16 +1,13 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { SIM_EDGE, SIM_HEAD, type SimMessage, type SimPlace } from '../model/sim.ts';
-import { useSimInput, useSimPlace } from './sim-hooks.ts';
+import type { SimMessage } from '../model/sim.ts';
+import { BEZEL, DOCK_PAD_X, DOCK_PAD_Y, useDockFit, useSimInput } from './sim-hooks.ts';
 export { roomNow } from './sim-hooks.ts';
 import { simInfo, streamUrl, TouchLine, type SimInfo } from '../store/sim.ts';
-import { AppIcon, CloseIcon, HomeIcon, KeepIcon } from './icons.tsx';
+import { AppIcon, HomeIcon, KeepIcon } from './icons.tsx';
 
 interface SimPanelProps {
   /** The daemon's address ('' for this page's own), or null when the canvas is not talking to a daemon. */
   base: string | null;
-  place: SimPlace;
-  /** A new place, once a move or resize ends. */
-  onPlace(place: SimPlace): void;
   /** What is being opened in it, while the daemon works on it. */
   opening: string | null;
   /** Changes when something was opened, to ask the daemon again at once. */
@@ -20,17 +17,16 @@ interface SimPanelProps {
   onBackToApp(): void;
   /** Keeps what is on screen now as a picture on the canvas. */
   onKeep(): void;
-  onClose(): void;
 }
 
 const FALLBACK = { width: 402, height: 874 };
 /** How often the panel asks whether the simulator is free, while it is open. */
 const POLL_MS = 4000;
 /**
- * The lane's simulator, live, in a quiet outline: the one panel that floats freely. Press, drag and release on
+ * The lane's simulator, live, in a quiet outline: the a tab of the right panel. Press, drag and release on
  * the picture drive the simulator. Closing it stops the stream.
  */
-export function SimPanel({ base, place, onPlace, opening, poke, laneName, onBackToApp, onKeep, onClose }: SimPanelProps) {
+export function SimPanel({ base, opening, poke, laneName, onBackToApp, onKeep }: SimPanelProps) {
   const [info, setInfo] = useState<SimInfo | null>(null);
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
   const screen = info?.kind === 'live' ? info.screen : FALLBACK;
@@ -60,7 +56,7 @@ export function SimPanel({ base, place, onPlace, opening, poke, laneName, onBack
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, []);
 
-  const { live, size, head, corner } = useSimPlace(place, screen, onPlace);
+  const fit = useDockFit(screen);
 
   // The stream: an image that loads for as long as it has a source. Dropping the source stops the daemon encoding.
   const img = useRef<HTMLImageElement>(null);
@@ -104,7 +100,6 @@ export function SimPanel({ base, place, onPlace, opening, poke, laneName, onBack
   const send = (m: SimMessage) => line.current?.send(m);
   const { focused, screen: screenInput } = useSimInput({ send, allowed: !busy, ready: frameIn });
 
-  const screenHeight = size.height - SIM_HEAD - SIM_EDGE * 2;
   const other = info?.kind === 'live' ? laneName(info.lane) : null;
   const status = base === null
     ? 'Open the canvas from the daemon to see the simulator.'
@@ -118,60 +113,43 @@ export function SimPanel({ base, place, onPlace, opening, poke, laneName, onBack
   const quiet = base === null || info?.kind !== 'live';
 
   return (
-    <section
-      className="sim"
-      aria-label="Simulator"
-      data-busy={busy || undefined}
-      data-quiet={quiet || undefined}
-      style={{ left: live.x, top: live.y, width: size.width, '--r': `${Math.round(live.width * 0.135)}px` } as CSSProperties}
-    >
-      <header className="sim-head" {...head}>
-        <div className="sim-title" title={status}>
-          <h2>Simulator</h2>
-        </div>
-        {info?.kind === 'live' && (
-          <>
-            <button type="button" className="icon-button" onClick={onKeep} disabled={busy} aria-label="Keep as a picture" title="Keep what is on screen as a picture">
-              <KeepIcon />
-            </button>
-            <button type="button" className="icon-button" onClick={() => send({ type: 'button', button: 'home' })} disabled={busy} aria-label="Home" title="Home">
-              <HomeIcon />
-            </button>
-            <button type="button" className="icon-button" onClick={onBackToApp} aria-label="Open the app" title="Open the app">
-              <AppIcon />
-            </button>
-          </>
-        )}
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close the simulator" title="Close  S">
-          <CloseIcon />
-        </button>
-      </header>
-      {quiet ? (
-        <p className="sim-none">
-          {/* The daemon puts commands in backticks. */}
-          {status.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}
-        </p>
-      ) : (
-        <div className="sim-body">
-          <div
-            className="sim-screen"
-            style={{ height: screenHeight }}
-            data-in={frameIn || undefined}
-            aria-label="The simulator's screen. Click to type into it; Escape to stop."
-            {...screenInput}
-          >
-            <img ref={img} alt="The simulator, live" draggable={false} onLoad={() => setFrameIn(true)} />
-            {(busy || opening || focused || other) && (
-              <span className="sim-note">{opening ?? (busy ? 'Taking stills' : focused ? 'Typing to the phone · Esc' : `Lane: ${other}`)}</span>
-            )}
+    <div className="dock-pane sim-pane" aria-label="Simulator" data-busy={busy || undefined} data-quiet={quiet || undefined}>
+      <div className="dock-body sim-dock" ref={fit.ref} style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px` }}>
+        {quiet ? (
+          <p className="sim-none">
+            {/* The daemon puts commands in backticks. */}
+            {status.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}
+          </p>
+        ) : (
+          <div className="sim-device" style={{ width: fit.width + BEZEL * 2, height: fit.height + BEZEL * 2, '--r': `${Math.round(fit.width * 0.135)}px`, '--bezel': `${BEZEL}px` } as CSSProperties}>
+            <div
+              className="sim-screen"
+              style={{ width: fit.width, height: fit.height, '--r': `${Math.round(fit.width * 0.135)}px` } as CSSProperties}
+              data-in={frameIn || undefined}
+              aria-label="The simulator's screen. Click to type into it; Escape to stop."
+              {...screenInput}
+            >
+              <img ref={img} alt="The simulator, live" draggable={false} onLoad={() => setFrameIn(true)} />
+              {(busy || opening || focused || other) && (
+                <span className="sim-note">{opening ?? (busy ? 'Taking stills' : focused ? 'Typing to the phone · Esc' : `Lane: ${other}`)}</span>
+              )}
+            </div>
           </div>
-          <span
-            className="sim-size"
-            aria-hidden="true"
-            {...corner}
-          />
+        )}
+      </div>
+      {info?.kind === 'live' && (
+        <div className="sim-controls">
+          <button type="button" className="icon-button" onClick={onKeep} disabled={busy} aria-label="Keep as a picture" title="Keep what is on screen as a picture">
+            <KeepIcon />
+          </button>
+          <button type="button" className="icon-button" onClick={() => send({ type: 'button', button: 'home' })} disabled={busy} aria-label="Home" title="Home">
+            <HomeIcon />
+          </button>
+          <button type="button" className="icon-button" onClick={onBackToApp} aria-label="Open the app" title="Open the app">
+            <AppIcon />
+          </button>
         </div>
       )}
-    </section>
+    </div>
   );
 }

@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import type { Version } from '@avec/protocol';
+import type { CanvasState, Version } from '@avec/protocol';
 import { timeAgo } from '../model/time.ts';
-import { filesLabel, sourceLabel, statusLabel } from '../model/versions.ts';
-import { CheckIcon, ChevronLeft, CloseIcon } from './icons.tsx';
+import { changedInVersion, filesLabel, sourceLabel, statusLabel } from '../model/versions.ts';
+import { CheckIcon, ChevronLeft } from './icons.tsx';
 
 interface VersionsProps {
   versions: readonly Version[];
@@ -10,11 +10,12 @@ interface VersionsProps {
   picked: number | null;
   now: number;
   onPick(n: number | null): void;
-  onClose(): void;
+  /** For how many screens each version changed. */
+  state: CanvasState;
 }
 
 /** The lane's versions, newest first. Picking one shows the canvas as it was then. Each opens its changed files. */
-export function Versions({ versions, picked, now, onPick, onClose }: VersionsProps) {
+export function Versions({ versions, picked, now, onPick, state }: VersionsProps) {
   const [files, setFiles] = useState<Version | null>(null);
   const newest = versions[0]?.n;
   const shown = picked ?? newest;
@@ -22,23 +23,20 @@ export function Versions({ versions, picked, now, onPick, onClose }: VersionsPro
   if (files) {
     const agent = files.files.filter((f) => f.source === 'tool').length;
     return (
-      <aside className="panel versions" aria-label={`Files changed in v${files.n}`}>
-        <header className="panel-head">
+      <div className="dock-pane versions" aria-label={`Files changed in v${files.n}`}>
+        <header className="dock-head dock-head-back">
           <button type="button" className="icon-button" onClick={() => setFiles(null)} aria-label="Back to versions">
             <ChevronLeft />
           </button>
-          <div className="panel-title">
+          <div className="dock-title">
             <h2>v{files.n} · {filesLabel(files.files.length)}</h2>
-            <p className="panel-sub">{agent === files.files.length ? 'All edited by the agent' : agent === 0 ? 'All found by git' : `${agent} edited by the agent, ${files.files.length - agent} found by git`}</p>
+            <p className="dock-sub">{agent === files.files.length ? 'All edited by the agent' : agent === 0 ? 'All found by git' : `${agent} edited by the agent, ${files.files.length - agent} found by git`}</p>
           </div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
-            <CloseIcon />
-          </button>
         </header>
         {files.files.length === 0 ? (
-          <p className="panel-note">No files changed in this version.</p>
+          <p className="dock-empty">No files changed in this version.</p>
         ) : (
-          <ul className="files">
+          <div className="dock-body"><ul className="files">
             {files.files.map((f) => {
               const slash = f.path.lastIndexOf('/');
               return (
@@ -52,24 +50,15 @@ export function Versions({ versions, picked, now, onPick, onClose }: VersionsPro
                 </li>
               );
             })}
-          </ul>
+          </ul></div>
         )}
-      </aside>
+      </div>
     );
   }
 
   return (
-    <aside className="panel versions" aria-label="Versions">
-      <header className="panel-head">
-        <div className="panel-title">
-          <h2>Versions</h2>
-          <p className="panel-sub">{versions.length === 1 ? 'One version' : `${versions.length} versions`}</p>
-        </div>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
-          <CloseIcon />
-        </button>
-      </header>
-      <ol className="version-list">
+    <div className="dock-pane versions" aria-label="Versions">
+      <div className="dock-body"><ol className="version-list">
         {versions.map((v) => (
           <li key={v.id} data-picked={v.n === shown || undefined}>
             <button type="button" className="version-pick" onClick={() => onPick(v.n === newest ? null : v.n)} aria-pressed={v.n === shown}>
@@ -78,6 +67,7 @@ export function Versions({ versions, picked, now, onPick, onClose }: VersionsPro
               <span className="version-meta">
                 {timeAgo(v.createdAt, now)}
                 {v.n === newest ? ' · Latest' : ''}
+                {(() => { const n = changedInVersion(state, v.id).screens.length; return n > 0 ? ` · ${n} changed` : ''; })()}
               </span>
               <span className="version-check" aria-hidden="true">{v.n === shown && <CheckIcon />}</span>
             </button>
@@ -86,7 +76,7 @@ export function Versions({ versions, picked, now, onPick, onClose }: VersionsPro
             </button>
           </li>
         ))}
-      </ol>
-    </aside>
+      </ol></div>
+    </div>
   );
 }

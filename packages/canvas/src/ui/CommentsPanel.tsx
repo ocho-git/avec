@@ -2,7 +2,6 @@ import { filterRows, type InboxFilter, type ThreadRow } from '../model/inbox.ts'
 import { Avatar, useDirectory } from './People.tsx';
 import { nameNow } from '../model/people.ts';
 import { timeAgo } from '../model/time.ts';
-import { CloseIcon } from './icons.tsx';
 
 interface CommentsPanelProps {
   rows: readonly ThreadRow[];
@@ -12,7 +11,6 @@ interface CommentsPanelProps {
   openThreadId: string | undefined;
   now: number;
   onOpen(threadId: string): void;
-  onClose(): void;
 }
 
 const FILTERS: { id: InboxFilter; label: string }[] = [
@@ -24,18 +22,12 @@ const FILTERS: { id: InboxFilter; label: string }[] = [
 ];
 
 /** Every thread in the lane, newest activity first. A press goes to its still and opens it beside it. */
-export function CommentsPanel({ rows, filter, onFilter, openThreadId, now, onOpen, onClose }: CommentsPanelProps) {
+export function CommentsPanel({ rows, filter, onFilter, openThreadId, now, onOpen }: CommentsPanelProps) {
   const dir = useDirectory();
   const shown = filterRows(rows, filter);
   const count = (f: InboxFilter) => filterRows(rows, f).length;
   return (
-    <aside className="dock dock-right" aria-label="Comments">
-      <header className="dock-head">
-        <h2>Comments</h2>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close comments" title="Close  ]">
-          <CloseIcon />
-        </button>
-      </header>
+    <div className="dock-pane" aria-label="Comments">
       <div className="dock-chips" role="radiogroup" aria-label="Show">
         {FILTERS.map((f) => (
           <button key={f.id} type="button" role="radio" aria-checked={filter === f.id} onClick={() => onFilter(f.id)}>
@@ -77,6 +69,6 @@ export function CommentsPanel({ rows, filter, onFilter, openThreadId, now, onOpe
           </ul>
         )}
       </div>
-    </aside>
+    </div>
   );
 }

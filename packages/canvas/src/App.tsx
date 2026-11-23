@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Logo } from './ui/Logo';
+import { clampRailWidth, loadRailWidth, RAIL_DEFAULT, saveRailWidth } from './model/rail.ts';
 import type { Anchor, Frame, Id, Rect, Stroke, Thread } from '@avec/protocol';
 import { frameLines } from './chrome.ts';
 import { layouts, VIEWS, type BuiltView, type Layout } from './layout/index.ts';
@@ -37,7 +39,6 @@ import { canOpenLive, firstSimPlace, type SimPlace } from './model/sim.ts';
 import { keepStill, openInSim } from './store/sim.ts';
 import { roomNow, SimPanel } from './ui/SimPanel.tsx';
 import { Navigator } from './ui/Navigator.tsx';
-import { VersionStrip } from './ui/VersionStrip.tsx';
 import { Anchored, type PanelTarget } from './ui/Anchored.tsx';
 import { DrawingComposer, drawingAnchor, Inspector, PlaceComposer } from './ui/Inspector.tsx';
 import { MediaPanel } from './ui/MediaPanel.tsx';
@@ -94,7 +95,6 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const [selection, setSelection] = useState<Selection | null>(null);
   const [asOf, setAsOf] = useState<number | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
-  const [sheet, setSheet] = useState<'versions' | null>(null);
   // Stills shown as before and after, by frame id. Each one is turned on and off in its own header.
   const [comparing, setComparing] = useState<ReadonlySet<Id>>(() => new Set());
   const [tool, setTool] = useState<Tool>('select');
@@ -104,6 +104,31 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // A shared canvas's people: on the right, in place of the comments.
   // The right side holds one of: comments (a saved panel), people, or the requests that wait on me.
   const [side, setSide] = useState<'people' | 'requests' | null>(null);
+  // How wide the right panel is: pulled by its left edge, kept in this browser.
+  const [railPulled, setRailW] = useState(loadRailWidth);
+  const leftRail = useRef<HTMLElement>(null);
+  // Where the left panel ends, and the page's width: the right panel never comes closer than the gap.
+  const [leftEdge, setLeftEdge] = useState(0);
+  const [pageW, setPageW] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const el = leftRail.current;
+    const read = () => {
+      setPageW(window.innerWidth);
+      setLeftEdge(el ? Math.round(el.getBoundingClientRect().right) : 0);
+    };
+    read();
+    window.addEventListener('resize', read);
+    const watch = el ? new ResizeObserver(read) : null;
+    if (el) watch?.observe(el);
+    return () => {
+      window.removeEventListener('resize', read);
+      watch?.disconnect();
+    };
+  }, []);
+  const railW = clampRailWidth(railPulled, pageW, leftEdge);
+  const gripRef = useRef<{ id: number; x: number; w: number } | null>(null);
+  // The simulator is the last tab of the right panel. Its saved place is from when it floated, and only its `open` is used.
+  const [sim, setSim] = useState<SimPlace | undefined>(saved.sim);
   const peopleOpen = side === 'people';
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>('open');
   const [toast, setToast] = useState<{ text: string; tone?: 'error' } | null>(null);
@@ -186,18 +211,20 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 
   // Page pixels kept clear when fitting: the bar (and the filter row on a phone), the lines above the first row,
   // and the panel when one is open (beside the canvas on a wide page, over its lower half on a phone).
-  const panelOpen = sheet !== null || selection !== null;
+  const panelOpen = selection !== null;
   // Page pixels the docked panels take: the navigator on the left, comments on the right, versions along the bottom.
+  // The right side holds one tab at a time: comments, what is for me, people, or versions.
+  const rightTab: 'comments' | 'requests' | 'people' | 'versions' | 'simulator' | null = side ?? (panels.comments ? 'comments' : panels.versions ? 'versions' : sim?.open === true ? 'simulator' : null);
   const dock = useMemo(() => ({
-    left: panels.navigator && !narrow ? 280 : 0,
-    right: (panels.comments || side !== null) && !narrow ? 344 : 0,
-    bottom: panels.versions ? (narrow ? 84 : 92) : 0,
-  }), [panels, narrow, side]);
+    left: panels.navigator && !narrow ? 344 : 0,
+    right: rightTab !== null && !narrow ? railW + 24 : 0,
+    bottom: 0,
+  }), [panels.navigator, narrow, rightTab, railW]);
   const insets = useMemo<Insets>(() => {
     const side = narrow ? 16 : 40;
     return {
       // And the "Showing v4 of 6" line, while an older version is shown.
-      top: 44 + (narrow ? 44 : 0) + 68 + (picked !== null ? 44 : 0),
+      top: 44 + 68 + (picked !== null ? 44 : 0),
       right: side + dock.right + (panelOpen && !narrow ? 360 : 0),
       bottom: dock.bottom + (narrow ? (panelOpen ? Math.round(window.innerHeight * 0.55) : 72) : 40),
       left: side + dock.left,
@@ -271,7 +298,6 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     setSelection(next);
     if (next?.kind === 'frame') seen.add([next.frameId]);
     if (next && next.kind !== 'place') setTool('select');
-    if (next) setSheet(null);
   }, [seen]);
 
   const fitAll = useCallback(() => controller.fit(layout.bounds, insets), [controller, layout, insets]);
@@ -310,7 +336,6 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       return { ...now, strokes: [...now.strokes, stroke] };
     });
     setSelection(null);
-    setSheet(null);
   }, [laneId, view, ink, say]);
 
   const undoId = draft?.strokes.at(-1)?.id;
@@ -525,7 +550,6 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // On a shared canvas: the simulator of the lane's Mac, watched through the room, while that Mac is online.
   const sharedHost = source === 'room' && lane?.host && online?.includes(lane.host) ? lane.host : null;
   const canSim = simBase !== null || sharedHost !== null;
-  const [sim, setSim] = useState<SimPlace | undefined>(saved.sim);
   const [opening, setOpening] = useState<string | null>(null);
   const [simPoke, setSimPoke] = useState(0);
   const showSim = useCallback((open: boolean) => {
@@ -534,11 +558,17 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       remember({ sim: next });
       return next;
     });
-  }, [remember]);
-  const placeSim = useCallback((next: SimPlace) => {
-    setSim(next);
-    remember({ sim: next });
-  }, [remember]);
+    // One tab at a time on the right.
+    if (open) {
+      setSide(null);
+      setPanels((p) => {
+        if (!p.comments && !p.versions && !(narrow && p.navigator)) return p;
+        const next = { ...p, comments: false, versions: false, navigator: narrow ? false : p.navigator };
+        remember({ panels: next });
+        return next;
+      });
+    }
+  }, [remember, narrow]);
   /** Opens a state's preview (or the app) live in the simulator and brings the panel forward. */
   const openLive = useCallback(async (what: { screenId: string; stateId?: string | undefined } | { app: true }, label: string) => {
     if (simBase === null) return;
@@ -573,21 +603,25 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const togglePanel = useCallback((name: keyof Panels) => {
     setPanels((now) => {
       const on = !now[name];
-      const next = narrow && on ? { navigator: false, comments: false, versions: false, [name]: true } : { ...now, [name]: on };
+      // Comments and versions take the right side in turn, like people and what is for me; on a phone one panel shows at a time.
+      const next = narrow && on
+        ? { navigator: false, comments: false, versions: false, [name]: true }
+        : { ...now, [name]: on, ...(on && name === 'comments' ? { versions: false } : {}), ...(on && name === 'versions' ? { comments: false } : {}) };
       remember({ panels: next });
-      // People and comments share the right side; on a phone one panel shows at a time.
-      if (on && (name === 'comments' || narrow)) setSide(null);
+      if (on && (name === 'comments' || name === 'versions' || narrow)) setSide(null);
+      if (on && (name !== 'navigator' || narrow)) showSim(false);
       return next;
     });
     if (narrow) setSelection(null);
-  }, [narrow, remember]);
+  }, [narrow, remember, showSim]);
   const toggleSide = useCallback((which: 'people' | 'requests') => {
+    showSim(false);
     setSide((now) => {
-      if (now !== which) setPanels((p) => (narrow ? { navigator: false, comments: false, versions: false } : { ...p, comments: false }));
+      if (now !== which) setPanels((p) => (narrow ? { navigator: false, comments: false, versions: false } : { ...p, comments: false, versions: false }));
       return now === which ? null : which;
     });
     if (narrow) setSelection(null);
-  }, [narrow]);
+  }, [narrow, showSim]);
   const togglePeople = useCallback(() => toggleSide('people'), [toggleSide]);
   // A shared canvas: its room's API, for people and invites, and for saying why it would not open.
   const room = source === 'room';
@@ -945,8 +979,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           break;
         case 'Escape':
           // The panel first (a thread closes and leaves its stills as they are), then before and after.
-          if (sheet) setSheet(null);
-          else if (draft) setDraft(null);
+          if (draft) setDraft(null);
           else if (tool !== 'select') setTool('select');
           else if (selection) setSelection(null);
           else if (comparing.size) setComparing(new Set());
@@ -958,7 +991,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, sheet, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim]);
+  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim]);
 
 
   // What the open panel belongs to: it floats 20 px right of that (a still, a picture, a drawing, a spot), never
@@ -1006,6 +1039,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     ? (map?.screens.find((s) => s.id === selectedFrame.frame.subject.screenId)?.title ?? layout.groups.find((g) => g.id === selectedFrame.groupId)?.title ?? '')
     : '';
   const empty = frames.length === 0;
+  const leftOpen = !empty && panels.navigator;
   const openCount = threads.filter((t) => t.status === 'open').length;
   const shownVersion = picked ?? newest;
   const toolHint = tool === 'note' && !selection ? 'Click empty space to leave a note' : tool === 'pen' ? (narrow ? 'Draw with one finger, then say what it is about' : 'Draw on a still, then say what it is about') : null;
@@ -1023,7 +1057,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       {([
         ['all', 'All', null],
         ['changed', 'Changed', changed.length],
-        ['open', narrow ? 'Open' : 'Open comments', openCount],
+        ['open', 'Open', openCount],
       ] as const).map(([value, label, count]) => (
         <button key={value} type="button" role="radio" aria-checked={filter === value} onClick={() => setFilter(value)}>
           {label}
@@ -1049,7 +1083,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     <div
       className="app"
       data-narrow={narrow || undefined}
-      style={{ '--dock-left': `${dock.left}px`, '--dock-right': `${dock.right}px`, '--dock-bottom': `${dock.bottom}px` } as React.CSSProperties}
+      style={{ '--dock-left': `${dock.left}px`, '--dock-right': `${dock.right}px`, '--dock-bottom': `${dock.bottom}px`, '--rail-w-right': `${railW}px` } as React.CSSProperties}
     >
       <Surface
         presence={hub}
@@ -1082,29 +1116,73 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         onDropFiles={addPictures}
         onLooked={onLooked}
       />
-      <header className="bar">
-        <div className="bar-lane">
-          <span className="bar-title">{lane?.title ?? 'Avec'}</span>
-          {lane && !narrow && <span className="bar-branch">{lane.branch}</span>}
-          {lane && laneOffline(lane, viewer) && (
-            <span className="bar-offline" title="Its last stills stay. Requests for its agent wait until it is back.">
-              {narrow ? 'Mac offline' : `${ownerName(state, lane, viewer)}’s Mac is offline`}
-            </span>
+      <aside ref={leftRail} className="dock rail rail-left" data-open={leftOpen} aria-label="Canvas">
+        <header className="rail-head">
+          {!empty && (
+            <button type="button" className="icon-button" aria-expanded={panels.navigator} onClick={() => togglePanel('navigator')} aria-label="Navigator" title="Navigator  [">
+              <SidebarIcon />
+            </button>
           )}
+          <Logo />
+          <span className="bar-title">{lane?.title ?? 'Avec'}</span>
           {shownVersion !== undefined && (
-            <button type="button" className="bar-version" aria-expanded={sheet === 'versions'} onClick={() => setSheet(sheet === 'versions' ? null : 'versions')} data-past={picked !== null || undefined}>
+            <button type="button" className="bar-version" aria-expanded={rightTab === 'versions'} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title="Versions  V">
               v{shownVersion}
               <ChevronDown />
             </button>
           )}
-        </div>
-        {!narrow && !empty && (
-          <div className="bar-middle">
-            {views}
-            {filters}
-          </div>
+        </header>
+        {leftOpen && (
+          <>
+            {lane && (
+              <p className="rail-sub">
+                {lane.branch}
+                {laneOffline(lane, viewer) && <span className="bar-offline" title="Its last stills stay. Requests for its agent wait until it is back."> · {ownerName(state, lane, viewer)}’s Mac is offline</span>}
+              </p>
+            )}
+            <div className="rail-controls">
+              {views}
+              {filters}
+            </div>
+            <Navigator outline={outline} selectedFrameId={selectedFrame?.frame.id} onGo={goToRow} liveFor={liveFor} />
+          </>
         )}
-        <div className="bar-end">
+      </aside>
+      <aside className="dock rail rail-right" data-open={rightTab !== null} aria-label="Panels">
+        {rightTab !== null && !narrow && (
+          <div
+            className="rail-grip"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize the panel"
+            title="Drag to resize. Double-click to reset."
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.preventDefault();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              gripRef.current = { id: e.pointerId, x: e.clientX, w: railW };
+            }}
+            onPointerMove={(e) => {
+              const g = gripRef.current;
+              if (!g || g.id !== e.pointerId) return;
+              setRailW(clampRailWidth(g.w + (g.x - e.clientX), pageW, leftEdge));
+            }}
+            onPointerUp={(e) => {
+              const g = gripRef.current;
+              if (!g || g.id !== e.pointerId) return;
+              gripRef.current = null;
+              saveRailWidth(railPulled);
+            }}
+            onPointerCancel={() => {
+              gripRef.current = null;
+            }}
+            onDoubleClick={() => {
+              setRailW(RAIL_DEFAULT);
+              saveRailWidth(RAIL_DEFAULT);
+            }}
+          />
+        )}
+        <header className="rail-head">
           <span className="bar-note" role="status">
             {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
           </span>
@@ -1127,16 +1205,6 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           {room && !narrow && <Faces speaking={hs.speaking} inHuddle={inHuddleIds} people={people.filter((p) => p.person.id !== viewer.me)} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
           {(!empty || (room && status === 'ready')) && (
             <div className="bar-panels" role="group" aria-label="Panels">
-              {!empty && (
-                <>
-                  <button type="button" className="icon-button" aria-pressed={panels.navigator} onClick={() => togglePanel('navigator')} aria-label="Navigator" title="Navigator  [">
-                    <SidebarIcon />
-                  </button>
-                  <button type="button" className="icon-button" aria-pressed={panels.versions} onClick={() => togglePanel('versions')} aria-label="Versions" title="Versions  V">
-                    <TimelineIcon />
-                  </button>
-                </>
-              )}
               {meWho && (
                 <button
                   type="button"
@@ -1147,35 +1215,64 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                   title="For you: tags, replies, requests to allow"
                 >
                   <BellIcon />
+                  {rightTab === 'requests' && <span>For you</span>}
                   {unseenCount > 0 && <span className="bar-badge">{unseenCount}</span>}
-                </button>
-              )}
-              {room && (
-                <button type="button" className="icon-button" aria-pressed={peopleOpen} onClick={togglePeople} aria-label="People" title="People and invites">
-                  <PeopleIcon />
-                </button>
-              )}
-              {canSim && (
-                <button type="button" className="icon-button" aria-pressed={sim?.open === true} onClick={() => showSim(!sim?.open)} aria-label="Simulator" title="Simulator, live  S">
-                  <PhoneIcon />
                 </button>
               )}
               {!empty && (
                 <button type="button" className="icon-button bar-comments" aria-pressed={panels.comments} onClick={() => togglePanel('comments')} aria-label={newThreads ? `Comments, ${newThreads} new` : 'Comments'} title="Comments  ]">
                   <CommentsIcon />
+                  {rightTab === 'comments' && <span>Comments</span>}
                   {newThreads > 0 && <span className="bar-badge">{newThreads}</span>}
+                </button>
+              )}
+              {!empty && (
+                <button type="button" className="icon-button" aria-pressed={panels.versions} onClick={() => togglePanel('versions')} aria-label="Versions" title="Versions  V">
+                  <TimelineIcon />
+                  {rightTab === 'versions' && <span>Versions</span>}
+                </button>
+              )}
+              {room && (
+                <button type="button" className="icon-button" aria-pressed={peopleOpen} onClick={togglePeople} aria-label="People" title="People and invites">
+                  <PeopleIcon />
+                  {rightTab === 'people' && <span>People</span>}
+                </button>
+              )}
+              {canSim && (
+                <button type="button" className="icon-button" aria-pressed={rightTab === 'simulator'} onClick={() => showSim(!sim?.open)} aria-label="Simulator" title="Simulator, live  S">
+                  <PhoneIcon />
+                  {rightTab === 'simulator' && <span>Simulator</span>}
                 </button>
               )}
             </div>
           )}
-        </div>
-      </header>
-      {narrow && !empty && (
-        <div className="filter-row">
-          {views}
-          {filters}
-        </div>
-      )}
+        </header>
+        {rightTab === 'people' && room && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onProfile={profileSaved} />}
+        {rightTab === 'requests' && <NoticesPanel pings={myPings} now={now} onOpen={openThreadFromList} />}
+        {rightTab === 'comments' && !empty && (
+          <CommentsPanel rows={rows} filter={inboxFilter} onFilter={setInboxFilter} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
+        )}
+        {rightTab === 'versions' && !empty && <Versions versions={versions} picked={picked} now={now} onPick={(n) => setAsOf(n)} state={state} />}
+        {rightTab === 'simulator' && room && lane?.host && (
+          <SharedSimPanel
+            canvasId={canvasId}
+            host={lane.host}
+            online={sharedHost !== null}
+            owner={ownerName(state, lane, viewer)}
+            mayDrive={mayPrompt(state, lane, viewer) && viewer.me !== null}
+          />
+        )}
+        {rightTab === 'simulator' && simBase !== null && (
+          <SimPanel
+            base={simBase}
+            opening={opening}
+            poke={simPoke}
+            laneName={(id) => (id && id !== laneId ? state.lanes[id]?.title ?? null : null)}
+            onBackToApp={() => void openLive({ app: true }, 'the app')}
+            onKeep={() => void keepFromSim()}
+          />
+        )}
+      </aside>
 
       {picked !== null && newest !== undefined && (
         <div className="past">
@@ -1205,34 +1302,15 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         </div>
       )}
 
-      {!empty && panels.navigator && (
-        <Navigator outline={outline} selectedFrameId={selectedFrame?.frame.id} onGo={goToRow} liveFor={liveFor} onClose={() => togglePanel('navigator')} />
-      )}
-      {room && peopleOpen && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onProfile={profileSaved} onClose={() => setSide(null)} />}
-      {side === 'requests' && <NoticesPanel pings={myPings} now={now} onOpen={openThreadFromList} onClose={() => setSide(null)} />}
-      {!empty && panels.comments && (
-        <CommentsPanel
-          rows={rows}
-          filter={inboxFilter}
-          onFilter={setInboxFilter}
-          openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined}
-          now={now}
-          onOpen={openThreadFromList}
-          onClose={() => togglePanel('comments')}
-        />
-      )}
-      {!empty && panels.versions && <VersionStrip state={state} versions={versions} picked={picked} now={now} onPick={(n) => setAsOf(n)} />}
-      {!empty && !(narrow && (panels.navigator || panels.comments)) && <Tools controller={controller} onFit={fitAll} tool={tool} onTool={setTool} ink={ink} onInk={chooseInk} onUndo={undoId ? undo : undefined} />}
+      {!empty && !(narrow && (panels.navigator || rightTab !== null)) && <Tools controller={controller} onFit={fitAll} tool={tool} onTool={setTool} ink={ink} onInk={chooseInk} onUndo={undoId ? undo : undefined} />}
       {toast ? (
         <div className="hint" data-tone={toast.tone} role={toast.tone === 'error' ? 'alert' : 'status'}>{toast.text}</div>
       ) : hint ? (
         <div className="hint">{hint}</div>
       ) : null}
 
-      {sheet === 'versions' ? (
-        <Versions versions={versions} picked={picked} now={now} onPick={(n) => setAsOf(n)} onClose={() => setSheet(null)} />
-      ) : (
-        <Anchored controller={controller} target={panelTarget} narrow={narrow} top={44 + (narrow ? 44 : 0) + 12 + (picked !== null ? 44 : 0)} reserve={{ right: dock.right, bottom: dock.bottom + (narrow ? 0 : 56) }}>
+      {(
+        <Anchored controller={controller} target={panelTarget} narrow={narrow} top={44 + 12 + (picked !== null ? 44 : 0)} reserve={{ right: dock.right, bottom: dock.bottom + (narrow ? 0 : 56) }}>
           {draft && lane ? (
             <DrawingComposer lane={lane} where={drawingWhere} count={draft.strokes.length} onSend={sendDrawing} onClose={() => setDraft(null)} />
           ) : selectedThread ? (
@@ -1330,31 +1408,6 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         />
       )}
       {room && status === 'failed' && <RoomGate api={roomApi} />}
-      {room && lane?.host && sim?.open && (
-        <SharedSimPanel
-          canvasId={canvasId}
-          host={lane.host}
-          online={sharedHost !== null}
-          owner={ownerName(state, lane, viewer)}
-          mayDrive={mayPrompt(state, lane, viewer) && viewer.me !== null}
-          place={sim}
-          onPlace={placeSim}
-          onClose={() => showSim(false)}
-        />
-      )}
-      {simBase !== null && sim?.open && (
-        <SimPanel
-          base={simBase}
-          place={sim}
-          onPlace={placeSim}
-          opening={opening}
-          poke={simPoke}
-          laneName={(id) => (id && id !== laneId ? state.lanes[id]?.title ?? null : null)}
-          onBackToApp={() => void openLive({ app: true }, 'the app')}
-          onKeep={() => void keepFromSim()}
-          onClose={() => showSim(false)}
-        />
-      )}
     </div>
     </ListeningContext.Provider>
     </PeopleDirectory.Provider>

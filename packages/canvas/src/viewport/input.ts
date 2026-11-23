@@ -259,6 +259,32 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
   }, active);
   el.addEventListener('gestureend', (e) => e.preventDefault(), active);
 
+  // Over a panel the same pinch zooms the canvas, never the page: the panels themselves do not zoom.
+  const onPanel = (e: Event) => !el.contains(e.target as Node);
+  window.addEventListener('wheel', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || !onPanel(e)) return;
+    e.preventDefault();
+    refresh();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? c.viewSize.height : 1;
+    c.zoomBy(at(e), Math.exp(-Math.max(-24, Math.min(24, e.deltaY * unit)) * 0.01));
+  }, active);
+  let panelGestureK = 1;
+  window.addEventListener('gesturestart', (e) => {
+    if (!onPanel(e)) return;
+    e.preventDefault();
+    refresh();
+    panelGestureK = c.viewport.k;
+  }, active);
+  window.addEventListener('gesturechange', (e) => {
+    if (!onPanel(e)) return;
+    e.preventDefault();
+    const g = e as Safari;
+    c.zoomBy(at(g), (panelGestureK * g.scale) / c.viewport.k);
+  }, active);
+  window.addEventListener('gestureend', (e) => {
+    if (onPanel(e)) e.preventDefault();
+  }, active);
+
   const typing = (target: EventTarget | null) =>
     target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
