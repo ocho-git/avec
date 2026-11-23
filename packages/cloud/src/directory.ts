@@ -14,6 +14,15 @@ const random = (length: number, alphabet = letters): string => [...crypto.getRan
 
 const day = 86_400_000;
 
+export interface Profile {
+  id: string;
+  name: string;
+  /** What they are tagged by, when they chose one: `@jip`. */
+  username?: string;
+  /** Where their picture is, under /api/avatars/. */
+  avatar?: string;
+}
+
 export interface Canvas {
   id: string;
   name: string;
@@ -64,15 +73,50 @@ export class Directory {
     return (await this.#sql.first<{ role: 'owner' | 'member' }>('select role from members where canvas = ? and person = ?', canvasId, personId))?.role;
   }
 
-  members(canvasId: string): Promise<{ id: string; name: string; role: 'owner' | 'member' }[]> {
-    return this.#sql.all("select p.id, p.name, m.role from members m join people p on p.id = m.person where m.canvas = ? order by (m.role = 'owner') desc, m.created_at, p.name", canvasId);
+  /** How a person shows up to others. */
+  async profile(id: string): Promise<Profile | undefined> {
+    const row = await this.#sql.first<{ id: string; name: string; username: string | null; avatar: string | null }>('select id, name, username, avatar from people where id = ?', id);
+    return row && { id: row.id, name: row.name, ...(row.username ? { username: row.username } : {}), ...(row.avatar ? { avatar: row.avatar } : {}) };
+  }
+
+  /** Changes a person's name or username. Returns the profile, or why not. */
+  async setProfile(id: string, change: { name?: unknown; username?: unknown }): Promise<Profile | string> {
+    if (change.name !== undefined) {
+      const name = typeof change.name === 'string' ? change.name.replace(/\s+/g, ' ').trim() : '';
+      if (name.length < 1 || name.length > 60) return 'A name is 1 to 60 characters.';
+      await this.#sql.run('update people set name = ? where id = ?', name, id);
+    }
+    if (change.username !== undefined) {
+      const username = typeof change.username === 'string' ? change.username.trim().toLowerCase().replace(/^@/, '') : '';
+      if (username === '') await this.#sql.run('update people set username = null where id = ?', id);
+      else {
+        if (!/^[a-z][a-z0-9_-]{1,29}$/.test(username)) return 'A username is 2 to 30 characters: letters, digits, - and _, starting with a letter.';
+        // These tag an agent, never a person.
+        if (['claude', 'codex', 'agent', 'avec', 'everyone', 'here'].includes(username)) return 'That username is taken.';
+        const taken = await this.#sql.first<{ id: string }>('select id from people where username = ? and id != ?', username, id);
+        if (taken) return 'That username is taken.';
+        await this.#sql.run('update people set username = ? where id = ?', username, id);
+      }
+    }
+    return (await this.profile(id)) ?? 'No such person.';
+  }
+
+  /** Records where a person's picture is kept. Returns the one it replaces, to be removed. */
+  async setAvatar(id: string, key: string | null): Promise<string | undefined> {
+    const before = (await this.profile(id))?.avatar;
+    await this.#sql.run('update people set avatar = ? where id = ?', key, id);
+    return before;
+  }
+
+  members(canvasId: string): Promise<{ id: string; name: string; username: string | null; avatar: string | null; role: 'owner' | 'member' }[]> {
+    return this.#sql.all("select p.id, p.name, p.username, p.avatar, m.role from members m join people p on p.id = m.person where m.canvas = ? order by (m.role = 'owner') desc, m.created_at, p.name", canvasId);
   }
 
   /** Everyone on a canvas with where to write to them and how they want to be told. For the room's emails only. */
-  async recipients(canvasId: string): Promise<{ person: Person; email?: string; mode: 'smart' | 'always' | 'never' }[]> {
-    const rows = await this.#sql.all<{ id: string; name: string; email: string | null; mode: 'smart' | 'always' | 'never' | null }>(
-      'select p.id, p.name, p.email, s.email as mode from members m join people p on p.id = m.person left join settings s on s.person = p.id and s.canvas = m.canvas where m.canvas = ?', canvasId);
-    return rows.map((row) => ({ person: { kind: 'person', id: row.id, name: row.name }, ...(row.email ? { email: row.email } : {}), mode: row.mode ?? 'smart' }));
+  async recipients(canvasId: string): Promise<{ person: Person; username?: string; email?: string; mode: 'smart' | 'always' | 'never' }[]> {
+    const rows = await this.#sql.all<{ id: string; name: string; username: string | null; email: string | null; mode: 'smart' | 'always' | 'never' | null }>(
+      'select p.id, p.name, p.username, p.email, s.email as mode from members m join people p on p.id = m.person left join settings s on s.person = p.id and s.canvas = m.canvas where m.canvas = ?', canvasId);
+    return rows.map((row) => ({ person: { kind: 'person', id: row.id, name: row.name }, ...(row.username ? { username: row.username } : {}), ...(row.email ? { email: row.email } : {}), mode: row.mode ?? 'smart' }));
   }
 
   /** The canvas's huddle meeting, once one has been made. */

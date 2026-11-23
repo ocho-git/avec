@@ -85,7 +85,12 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
   const me = await signedIn(request, deps);
   if (!me) return refuse(401, 'Not signed in.');
 
-  if (route === 'GET /api/me') return json(200, { person: me, canvases: await deps.dir.canvasesOf(me.id), hosts: await deps.dir.hostsOf(me.id) });
+  if (route === 'GET /api/me') return json(200, { person: me, profile: await deps.dir.profile(me.id), canvases: await deps.dir.canvasesOf(me.id), hosts: await deps.dir.hostsOf(me.id) });
+  // How this person shows up to others: their name, and a username to be tagged by.
+  if (route === 'POST /api/me') {
+    const changed = await deps.dir.setProfile(me.id, await body(request));
+    return typeof changed === 'string' ? refuse(400, changed) : json(200, { profile: changed });
+  }
   if (route === 'POST /api/canvases') return json(200, await deps.dir.createCanvas(me, text((await body(request)).name, 80)));
   if (route === 'POST /api/invites/accept') {
     // The address an invite is matched against comes from a fresh sign-in token, not from what we stored.

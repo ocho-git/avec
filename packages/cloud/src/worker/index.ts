@@ -1,7 +1,7 @@
 // The Worker in front of every shared canvas. It decides who a request is from, then hands sockets to the
 // canvas's room and pictures to R2. Everything else is a file of the canvas page.
 import { thumbnailWidths } from '@avec/protocol';
-import { handleApi } from '../api.ts';
+import { handleApi, signedIn } from '../api.ts';
 import { apiDeps, devLogin, identify, type Env } from './auth.ts';
 
 export { CanvasRoom } from './room.ts';
@@ -18,6 +18,38 @@ export default {
     // not the project's Firebase address, and the browser sees one site instead of two.
     if (url.pathname.startsWith('/__/') && env.FIREBASE_PROJECT) {
       return fetch(new Request(new URL(url.pathname + url.search, `https://${env.FIREBASE_PROJECT}.firebaseapp.com`), request));
+    }
+
+    // A person's picture. Kept in the same storage as stills; anyone signed in may see one, since it shows
+    // beside what that person writes on every canvas they are on.
+    if (url.pathname === '/api/me/avatar' || url.pathname.startsWith('/api/avatars/')) {
+      const deps = apiDeps(env);
+      const me = await signedIn(request, deps);
+      if (!me) return text(401, 'Not signed in.');
+      if (url.pathname === '/api/me/avatar') {
+        if (request.headers.get('origin') !== url.origin) return text(403, 'Not allowed from here.');
+        if (request.method === 'DELETE') {
+          const old = await deps.dir.setAvatar(me.id, null);
+          if (old) await env.IMAGES.delete(`avatars/${old}`);
+          return Response.json({ profile: await deps.dir.profile(me.id) });
+        }
+        if (request.method !== 'PUT') return text(405, 'Not allowed.');
+        const type = (request.headers.get('content-type') ?? '').split(';')[0]!;
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        // Told by its first bytes, not by what the request calls it.
+        const kind = bytes[0] === 0x89 && bytes[1] === 0x50 ? 'image/png' : bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg' : bytes[0] === 0x52 && bytes[8] === 0x57 ? 'image/webp' : undefined;
+        if (!kind || bytes.length > 1_000_000) return text(400, type ? 'A picture: PNG, JPEG or WebP, at most 1 MB.' : 'A picture is needed.');
+        const key = `${me.id}-${crypto.randomUUID().slice(0, 8)}`;
+        await env.IMAGES.put(`avatars/${key}`, bytes, { httpMetadata: { contentType: kind } });
+        const old = await deps.dir.setAvatar(me.id, key);
+        if (old) await env.IMAGES.delete(`avatars/${old}`);
+        return Response.json({ profile: await deps.dir.profile(me.id) });
+      }
+      const key = /^\/api\/avatars\/(p_[a-z0-9]+-[a-f0-9]{8})$/.exec(url.pathname)?.[1];
+      const found = key ? await env.IMAGES.get(`avatars/${key}`) : null;
+      if (!found) return text(404, 'No such picture.');
+      // A new picture gets a new address, so this one never changes.
+      return new Response(found.body, { headers: { 'content-type': found.httpMetadata?.contentType ?? 'image/png', 'cache-control': 'private, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' } });
     }
 
     // Signing in, canvases, invites, linking a Mac.

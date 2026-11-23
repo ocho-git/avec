@@ -24,8 +24,9 @@ export function handlesOf(name: string): string[] {
 }
 
 /** Everything in the log that is for this person, newest first, whether they have seen it or not. */
-export function pingsFor(state: CanvasState, me: { id: Id; name: string }, here: Here = {}): Ping[] {
-  const handles = new Set(handlesOf(me.name));
+export function pingsFor(state: CanvasState, me: { id: Id; name: string; username?: string }, here: Here = {}): Ping[] {
+  // A chosen username is what tags them. Without one: their first name, or their whole name run together.
+  const handles = new Set(me.username ? [me.username.toLowerCase()] : handlesOf(me.name));
   const pings: Ping[] = [];
   for (const thread of Object.values(state.threads)) {
     let wroteHere = false;
@@ -49,4 +50,4 @@ export function isSeen(state: CanvasState, personId: Id, ping: Ping): boolean {
   return (state.seen[personId]?.[ping.threadId] ?? 0) >= ping.at;
 }
 
-export const unseenPings = (state: CanvasState, me: { id: Id; name: string }, here: Here = {}): Ping[] => pingsFor(state, me, here).filter((ping) => !isSeen(state, me.id, ping));
+export const unseenPings = (state: CanvasState, me: { id: Id; name: string; username?: string }, here: Here = {}): Ping[] => pingsFor(state, me, here).filter((ping) => !isSeen(state, me.id, ping));

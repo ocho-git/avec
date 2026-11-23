@@ -6,6 +6,7 @@ export type EmailMode = 'smart' | 'always' | 'never';
 
 export interface Recipient {
   person: Person;
+  username?: string;
   email?: string;
   mode: EmailMode;
 }
@@ -28,7 +29,7 @@ export function due(state: CanvasState, people: Recipient[], sent: (key: string)
   for (const to of people) {
     if (!to.email || to.mode === 'never') continue;
     const pings: Ping[] = [];
-    for (const ping of pingsFor(state, to.person)) {
+    for (const ping of pingsFor(state, { ...to.person, ...(to.username ? { username: to.username } : {}) })) {
       if (sent(key(to.person.id, ping))) continue;
       if (now - ping.at > stale) continue; // Old news: an email about last week helps nobody.
       if (to.mode === 'smart' && isSeen(state, to.person.id, ping)) continue;

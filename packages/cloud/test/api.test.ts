@@ -11,7 +11,7 @@ const origin = 'https://avec.dev';
 /** The API over a real directory on SQLite, with a signing key of our own standing in for Google's. */
 async function world() {
   const db = new DatabaseSync(':memory:');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     first: async <T>(text: string, ...params: (string | number | null)[]) => { const row = db.prepare(text).get(...params); return row && ({ ...row } as T); },
@@ -124,4 +124,23 @@ test('the huddle: one meeting per canvas, a pass per person, and only for people
   assert.equal((await stranger('POST', `/api/c/${canvas.id}/huddle`, {})).status, 404, 'not for someone who is not on the canvas');
   delete w.deps.huddle;
   assert.equal((await jip('POST', `/api/c/${canvas.id}/huddle`, {})).status, 503);
+});
+
+test('a person sets how they show up: a name and a username nobody else has', async () => {
+  const w = await world();
+  const jip = w.browser(), anna = w.browser();
+  await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  await anna('POST', '/api/session', { idToken: await w.token('uid-anna', 'anna@example.com') });
+  const canvas = (await jip('POST', '/api/canvases', { name: 'zw' })).body;
+
+  const set = await jip('POST', '/api/me', { name: '  Jip   van der Velde ', username: '@Jip' });
+  assert.deepEqual([set.body.profile.name, set.body.profile.username], ['Jip van der Velde', 'jip']);
+  assert.equal((await jip('GET', '/api/me')).body.person.name, 'Jip van der Velde', 'what he writes from now on carries the new name');
+  assert.equal((await anna('POST', '/api/me', { username: 'jip' })).status, 400, 'taken');
+  assert.equal((await anna('POST', '/api/me', { username: 'claude' })).status, 400, 'an agent\'s tag is nobody\'s username');
+  assert.equal((await anna('POST', '/api/me', { username: 'a b' })).status, 400);
+  assert.equal((await anna('POST', '/api/me', { name: '' })).status, 400);
+  assert.equal((await anna('POST', '/api/me', { username: 'anna' }, 'https://evil.example')).status, 403, 'not from another site');
+  assert.equal((await jip('POST', '/api/me', { username: '' })).body.profile.username, undefined, 'a username can be given up');
+  assert.deepEqual((await jip('GET', `/api/c/${canvas.id}/members`)).body.members.map((m: { name: string }) => m.name), ['Jip van der Velde']);
 });
