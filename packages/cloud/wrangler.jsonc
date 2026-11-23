@@ -24,7 +24,12 @@
   "d1_databases": [{ "binding": "DB", "database_name": "avec", "database_id": "2acae28f-c4a5-4769-b610-8e78bf388146", "migrations_dir": "migrations" }],
   // The Firebase project that sign-ins must be for. The secret that signs sessions is not here: it is set
   // with `wrangler secret put SESSION_SECRET`, and in .dev.vars for local development.
-  "vars": { "FIREBASE_PROJECT": "avec-cli", "ORIGIN": "https://avec.dev" },
+  // The huddle's RealtimeKit app and the preset everyone joins with. Its API token is a secret, set with
+  // `wrangler secret put REALTIME_TOKEN` (a Cloudflare API token with the Realtime permission).
+  "vars": {
+    "FIREBASE_PROJECT": "avec-cli", "ORIGIN": "https://avec.dev",
+    "REALTIME_ACCOUNT": "b958c4f995680c03f4e57f951a55107b", "REALTIME_APP": "bf2794f4-9527-4a3c-92e1-c448ff9d7c5f", "REALTIME_PRESET": "group_call_host"
+  },
   // Notification emails, from notifications@avec.dev.
   "send_email": [{ "name": "EMAIL" }]
 }
