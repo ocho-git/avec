@@ -1,0 +1,173 @@
+// One room per canvas: a Durable Object that keeps the canvas's log in its own SQLite and its people's and
+// hosts' sockets open. The rules are in core.ts; this is only storage and sockets.
+//
+// The room sleeps whenever nobody is sending anything, sockets still open, and costs nothing while it does.
+// So: no timers, nothing kept only in memory that matters, and pings answered without waking up.
+import { DurableObject } from 'cloudflare:workers';
+import { parseClientMessage, type LogEntry, type ServerMessage } from '@avec/protocol';
+import { Room, type RoomStorage, type Who } from '../core.ts';
+import type { Env } from './auth.ts';
+
+/** Kept with each socket, and still there after the room has slept. */
+interface Attached {
+  who: Who;
+  canvasId: string;
+  /** True once it has said hello and is being sent entries. */
+  ready?: boolean;
+  /** On a host's socket: where its agents are listening. */
+  listening?: string[];
+}
+
+interface Row extends Record<string, SqlStorageValue> {
+  seq: number;
+  at: number;
+  actor: string;
+  op: string;
+  origin_host: string | null;
+  origin_seq: number | null;
+}
+
+export class CanvasRoom extends DurableObject<Env> {
+  #room: Room | undefined;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const sql = ctx.storage.sql;
+    sql.exec('create table if not exists log (seq integer primary key, at integer not null, actor text not null, op text not null, origin_host text, origin_seq integer)');
+    sql.exec('create table if not exists meta (key text primary key, value text not null)');
+    // A connection checks it is still alive with "ping". This answers without waking the room.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+
+  /** The room, read from storage when it has just woken. */
+  #get(canvasId: string): Room {
+    if (this.#room) return this.#room;
+    const sql = this.ctx.storage.sql;
+    const storage: RoomStorage = {
+      load: () =>
+        sql.exec<Row>('select seq, at, actor, op, origin_host, origin_seq from log order by seq').toArray().map((row): LogEntry => ({
+          seq: row.seq, at: row.at, actor: JSON.parse(row.actor), op: JSON.parse(row.op),
+          ...(row.origin_host !== null && row.origin_seq !== null ? { origin: { host: row.origin_host, seq: row.origin_seq } } : {}),
+        })),
+      append: (entry) => {
+        sql.exec('insert into log (seq, at, actor, op, origin_host, origin_seq) values (?, ?, ?, ?, ?, ?)', entry.seq, entry.at, JSON.stringify(entry.actor), JSON.stringify(entry.op), entry.origin?.host ?? null, entry.origin?.seq ?? null);
+      },
+      logId: () => {
+        const known = sql.exec<{ value: string }>("select value from meta where key = 'logId'").toArray()[0];
+        if (known) return known.value;
+        const made = crypto.randomUUID();
+        sql.exec("insert into meta (key, value) values ('logId', ?)", made);
+        return made;
+      },
+    };
+    const started = Date.now();
+    const room = new Room(canvasId, storage);
+    // Said once per wake, so sleeping can be seen and the cost of waking measured.
+    console.log(`canvas ${canvasId}: woke with ${room.head} entries in ${Date.now() - started} ms, ${this.ctx.getWebSockets().length} connections open`);
+    // What hosts said about listening is with their sockets, which outlive a sleep.
+    for (const ws of this.ctx.getWebSockets()) {
+      const attached = ws.deserializeAttachment() as Attached | null;
+      if (attached?.who.kind === 'host' && attached.listening) room.setListening(attached.who.host, attached.listening);
+    }
+    this.#room = room;
+    return room;
+  }
+
+  /** The Worker has checked who this is and says so in two headers. Nothing else reaches a room. */
+  override async fetch(request: Request): Promise<Response> {
+    const canvasId = request.headers.get('x-avec-canvas');
+    let who: Who | undefined;
+    try {
+      who = JSON.parse(decodeURIComponent(request.headers.get('x-avec-who') ?? '')) as Who;
+    } catch {
+      // Falls through to the refusal.
+    }
+    if (!canvasId || !who || request.headers.get('upgrade') !== 'websocket') return new Response('Not a room connection.', { status: 400 });
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1], [who.kind === 'host' ? `host:${who.host}` : 'person']);
+    pair[1].serializeAttachment({ who, canvasId } satisfies Attached);
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  #send(ws: WebSocket, message: ServerMessage | undefined): void {
+    if (!message) return;
+    try {
+      ws.send(JSON.stringify(message));
+    } catch {
+      // Gone. Its close handler tidies up.
+    }
+  }
+
+  /** Passes new entries on to everyone who has said hello. A host is not sent its own. */
+  #broadcast(room: Room, entries: LogEntry[]): void {
+    if (!entries.length) return;
+    for (const ws of this.ctx.getWebSockets()) {
+      const attached = ws.deserializeAttachment() as Attached | null;
+      if (attached?.ready) this.#send(ws, room.deliver(attached.who, entries));
+    }
+  }
+
+  #tellListening(room: Room): void {
+    const message: ServerMessage = { t: 'listening', lanes: room.listening() };
+    for (const ws of this.ctx.getWebSockets('person')) {
+      if ((ws.deserializeAttachment() as Attached | null)?.ready) this.#send(ws, message);
+    }
+  }
+
+  override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
+    if (typeof raw !== 'string' || raw.length > 4_000_000) return;
+    const attached = ws.deserializeAttachment() as Attached | null;
+    const message = parseClientMessage(raw);
+    if (!attached || !message) return;
+    const { who } = attached;
+    const room = this.#get(attached.canvasId);
+
+    if (who.kind === 'person') {
+      if (message.t === 'hello') {
+        ws.serializeAttachment({ ...attached, ready: true } satisfies Attached);
+        for (const answer of room.hello(message.since)) this.#send(ws, answer);
+      } else if (message.t === 'propose') {
+        // A pasted picture is uploaded first; the op only names it. Look before admitting.
+        const op = message.op as { type?: string; media?: { image?: { hash?: unknown } } };
+        const hash = op.type === 'media.added' && typeof op.media?.image?.hash === 'string' ? op.media.image.hash : undefined;
+        const stored = hash && /^[0-9a-f]{32}$/.test(hash) ? (await this.env.IMAGES.head(`${attached.canvasId}/${hash}`)) !== null : false;
+        const { reply, entry } = room.propose(who.person, message.id, message.op, () => stored);
+        this.#send(ws, reply);
+        if (entry) this.#broadcast(room, [entry]);
+      }
+      return;
+    }
+
+    if (message.t === 'host') {
+      ws.serializeAttachment({ ...attached, ready: true } satisfies Attached);
+      for (const answer of room.hostHello(who.host, message.have)) this.#send(ws, answer);
+    } else if (message.t === 'forward') {
+      const { reply, appended, refused } = room.forward(who.host, who.owner, message.entries);
+      for (const no of refused) console.warn(`canvas ${attached.canvasId}: refused entry ${no.seq} from ${who.host}: ${no.reason}`);
+      this.#send(ws, reply);
+      this.#broadcast(room, appended);
+    } else if (message.t === 'listening') {
+      ws.serializeAttachment({ ...attached, listening: message.lanes } satisfies Attached);
+      if (room.setListening(who.host, message.lanes)) this.#tellListening(room);
+    }
+  }
+
+  override async webSocketClose(ws: WebSocket): Promise<void> {
+    this.#gone(ws);
+  }
+
+  override async webSocketError(ws: WebSocket): Promise<void> {
+    this.#gone(ws);
+  }
+
+  /** A host that has left is no longer listening, unless another of its connections is still here. */
+  #gone(ws: WebSocket): void {
+    const attached = ws.deserializeAttachment() as Attached | null;
+    if (attached?.who.kind !== 'host') return;
+    const host = attached.who.host;
+    const others = this.ctx.getWebSockets(`host:${host}`).filter((other) => other !== ws);
+    const room = this.#get(attached.canvasId);
+    const still = others.map((other) => (other.deserializeAttachment() as Attached | null)?.listening).find((lanes) => lanes);
+    if (room.setListening(host, still)) this.#tellListening(room);
+  }
+}

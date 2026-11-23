@@ -1,0 +1,63 @@
+// The Worker in front of every shared canvas. It decides who a request is from, then hands sockets to the
+// canvas's room and pictures to R2. Everything else is a file of the canvas page.
+import { thumbnailWidths } from '@avec/protocol';
+import { devLogin, identify, type Env } from './auth.ts';
+
+export { CanvasRoom } from './room.ts';
+
+const text = (status: number, body: string) => new Response(body, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const login = devLogin(url, env);
+    if (login) return login;
+
+    const path = /^\/c\/([A-Za-z0-9_-]{1,64})(\/.*)?$/.exec(url.pathname);
+    if (!path) return env.ASSETS.fetch(request);
+    const canvasId = path[1]!, rest = path[2] ?? '';
+
+    // The log, live: a person's canvas on /sync, a host's daemon on /host.
+    if (rest === '/sync' || rest === '/host') {
+      if (request.headers.get('upgrade') !== 'websocket') return text(426, 'Expected a WebSocket.');
+      // A page elsewhere must not be able to open a socket here with this browser's sign-in.
+      const origin = request.headers.get('origin');
+      if (rest === '/sync' && origin !== url.origin) return text(403, 'Not allowed from here.');
+      const who = await identify(request, env, rest === '/host' ? 'host' : 'person');
+      if (!who) return text(401, 'Not signed in.');
+      const headers = new Headers(request.headers);
+      headers.set('x-avec-who', encodeURIComponent(JSON.stringify(who)));
+      headers.set('x-avec-canvas', canvasId);
+      return env.ROOMS.get(env.ROOMS.idFromName(canvasId)).fetch(new Request(request, { headers }));
+    }
+
+    // Pictures. A host puts them; anyone on the canvas may look.
+    const image = /^\/images\/([0-9a-f]{32})(?:@(\d{2,4}))?$/.exec(rest);
+    if (image) {
+      const hash = image[1]!, width = image[2];
+      if (request.method === 'PUT') {
+        if (!(await identify(request, env, 'host'))) return text(401, 'Not signed in.');
+        if (width && !thumbnailWidths.includes(Number(width) as (typeof thumbnailWidths)[number])) return text(400, 'Not a width we keep.');
+        const size = Number(request.headers.get('content-length'));
+        if (!request.body || !(size > 0) || size > 12_000_000) return text(413, 'A picture can be at most 12 MB.');
+        await env.IMAGES.put(`${canvasId}/${hash}${width ? `@${width}` : ''}`, request.body, { httpMetadata: { contentType: request.headers.get('content-type') ?? 'image/webp' } });
+        return text(200, 'Stored.');
+      }
+      if (request.method !== 'GET' && request.method !== 'HEAD') return text(405, 'Not allowed.');
+      if (!(await identify(request, env, 'person')) && !(await identify(request, env, 'host'))) return text(401, 'Not signed in.');
+      // The narrowest copy at least as wide as asked for, else the full picture.
+      const asked = Number(url.searchParams.get('w')) || undefined;
+      const bucket = width ? Number(width) : asked ? thumbnailWidths.find((w) => w >= asked) : undefined;
+      const key = `${canvasId}/${hash}`;
+      if (request.method === 'HEAD') return (await env.IMAGES.head(bucket && width ? `${key}@${bucket}` : key)) ? text(200, '') : text(404, '');
+      const found = (bucket ? await env.IMAGES.get(`${key}@${bucket}`) : null) ?? (await env.IMAGES.get(key));
+      if (!found) return text(404, 'No such picture.');
+      // Named by what it shows, so it never changes: keep it for good, but only in this person's browser.
+      return new Response(found.body, { headers: { 'content-type': found.httpMetadata?.contentType ?? 'image/webp', 'cache-control': 'private, max-age=31536000, immutable', etag: found.httpEtag } });
+    }
+
+    // Anything else under /c/<canvas> is the page itself.
+    if (request.method !== 'GET') return text(404, 'Not found.');
+    return env.ASSETS.fetch(new Request(new URL('/', url), request));
+  },
+} satisfies ExportedHandler<Env>;

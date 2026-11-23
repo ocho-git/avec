@@ -21,6 +21,12 @@ export class Store {
   #listeners = new Set<(entry: LogEntry) => void>();
   #outbox: LogEntry[] = [];
   #notifying = false;
+  #roomHead = 0;
+
+  /** The room's number of the last entry copied down from it. */
+  get roomHead(): number {
+    return this.#roomHead;
+  }
 
   constructor(dir: string = avecHome()) {
     this.dir = dir;
@@ -29,6 +35,9 @@ export class Store {
     this.#db.exec('pragma journal_mode = wal');
     this.#db.exec('create table if not exists log (seq integer primary key, at integer not null, actor text not null, op text not null)');
     this.#db.exec('create table if not exists meta (key text primary key, value text not null)');
+    // `room`: set on entries that were born in a shared room and copied down, to the room's number for them.
+    if (!(this.#db.prepare('pragma table_info(log)').all() as { name: string }[]).some((column) => column.name === 'room')) this.#db.exec('alter table log add column room integer');
+    this.#roomHead = (this.#db.prepare('select max(room) as head from log').get() as { head: number | null }).head ?? 0;
     const known = this.#db.prepare("select value from meta where key = 'logId'").get() as { value: string } | undefined;
     this.logId = known?.value ?? randomUUID();
     if (!known) this.#db.prepare("insert into meta (key, value) values ('logId', ?)").run(this.logId);
@@ -37,8 +46,22 @@ export class Store {
 
   /** Appends an op and returns its entry. The only way anything gets into the log. */
   append(actor: Actor, op: Op, at: number = Date.now()): LogEntry {
-    const entry: LogEntry = { seq: this.state.seq + 1, at, actor, op };
-    this.#db.prepare('insert into log (seq, at, actor, op) values (?, ?, ?, ?)').run(entry.seq, at, JSON.stringify(actor), JSON.stringify(op));
+    return this.#add({ seq: this.state.seq + 1, at, actor, op });
+  }
+
+  /**
+   * Copies down an entry that was born in a shared room: someone else's comment, another Mac's lane.
+   * It keeps its time and its author and gets this log's next number. One already copied is ignored.
+   */
+  copyDown(entry: LogEntry): LogEntry | undefined {
+    if (entry.seq <= this.#roomHead) return undefined;
+    this.#roomHead = entry.seq;
+    return this.#add({ seq: this.state.seq + 1, at: entry.at, actor: entry.actor, op: entry.op, room: entry.seq });
+  }
+
+  #add(entry: LogEntry): LogEntry {
+    const { at, actor, op } = entry;
+    this.#db.prepare('insert into log (seq, at, actor, op, room) values (?, ?, ?, ?, ?)').run(entry.seq, at, JSON.stringify(actor), JSON.stringify(op), entry.room ?? null);
     // The state keeps and later edits objects from the op, so it gets its own copy.
     apply(this.state, structuredClone(entry));
     // A listener may append in response (a comment arrives, so it is handed to the agent). Listeners must still
@@ -58,9 +81,9 @@ export class Store {
   }
 
   /** Entries after `seq`, in order. */
-  since(seq: number): LogEntry[] {
-    const rows = this.#db.prepare('select seq, at, actor, op from log where seq > ? order by seq').all(seq) as { seq: number; at: number; actor: string; op: string }[];
-    return rows.map((r) => ({ seq: r.seq, at: r.at, actor: JSON.parse(r.actor) as Actor, op: JSON.parse(r.op) as Op }));
+  since(seq: number, limit = -1): LogEntry[] {
+    const rows = this.#db.prepare('select seq, at, actor, op, room from log where seq > ? order by seq limit ?').all(seq, limit) as { seq: number; at: number; actor: string; op: string; room: number | null }[];
+    return rows.map((r) => ({ seq: r.seq, at: r.at, actor: JSON.parse(r.actor) as Actor, op: JSON.parse(r.op) as Op, ...(r.room !== null ? { room: r.room } : {}) }));
   }
 
   subscribe(listener: (entry: LogEntry) => void): () => void {

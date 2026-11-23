@@ -1,0 +1,124 @@
+// The daemon's sharing against the room's rules, over real sockets. The room here is a stand-in for the Durable
+// Object shell: the same core, with Node's server around it.
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import sharp from 'sharp';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { Lanes, Share, Store, type ShareConfig } from '@avec/daemon';
+import { parseClientMessage, type Frame, type Lane, type LogEntry, type Op } from '@avec/protocol';
+import { Room, type Person, type RoomStorage } from '../src/core.ts';
+
+const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
+const anna: Person = { kind: 'person', id: 'p_anna', name: 'Anna' };
+const secret = 'test-secret';
+
+const kept: LogEntry[] = [];
+const storage: RoomStorage = { load: () => kept, append: (entry) => void kept.push(entry), logId: () => 'log-1' };
+const room = new Room('c1', storage);
+const pictures = new Map<string, number>();
+const hosts = new Set<WebSocket>();
+let http: Server, config: ShareConfig, home: string, store: Store, lanes: Lanes;
+
+const until = async (what: () => boolean, message: string) => {
+  for (let i = 0; i < 200 && !what(); i++) await new Promise((r) => setTimeout(r, 25));
+  assert.ok(what(), message);
+};
+/** A person does something in the room, as the Durable Object would handle it. */
+const person = (op: Op) => {
+  const { reply, entry } = room.propose(anna, 'p', op, () => false);
+  assert.equal(reply.t, 'ack', JSON.stringify(reply));
+  for (const ws of hosts) ws.send(JSON.stringify(room.deliver({ kind: 'host', host: 'host_mac', owner: jip }, [entry!])));
+};
+const comment = (id: string, text: string): Op => ({
+  type: 'thread.opened', thread: { id: `th_${id}`, anchor: { laneId: 'lane_zw', screenId: 'Menu' }, status: 'open', createdAt: 0 },
+  comment: { id: `c_${id}`, threadId: `th_${id}`, author: { kind: 'system' }, text, mentions: [], createdAt: 0 },
+});
+
+before(async () => {
+  const allowed = (headers: Record<string, unknown>) => headers.authorization === `Bearer ${secret}`;
+  http = createServer(async (req, res) => {
+    const key = /^\/c\/c1\/images\/([0-9a-f]{32}(?:@\d+)?)$/.exec(req.url ?? '')?.[1];
+    if (!key || !allowed(req.headers)) return void res.writeHead(key ? 401 : 404).end();
+    if (req.method === 'HEAD') return void res.writeHead(pictures.has(key) ? 200 : 404).end();
+    let size = 0;
+    for await (const chunk of req) size += (chunk as Buffer).length;
+    pictures.set(key, size);
+    res.writeHead(200).end();
+  });
+  const sockets = new WebSocketServer({ noServer: true });
+  http.on('upgrade', (req, socket, head) => {
+    if (req.url !== '/c/c1/host' || !allowed(req.headers) || req.headers['x-avec-host'] !== 'host_mac') return void socket.destroy();
+    sockets.handleUpgrade(req, socket, head, (ws) => {
+      hosts.add(ws);
+      ws.on('close', () => hosts.delete(ws));
+      ws.on('message', (raw) => {
+        if (String(raw) === 'ping') return void ws.send('pong');
+        const message = parseClientMessage(String(raw));
+        if (message?.t === 'host') for (const answer of room.hostHello('host_mac', message.have)) ws.send(JSON.stringify(answer));
+        else if (message?.t === 'forward') ws.send(JSON.stringify(room.forward('host_mac', jip, message.entries).reply));
+        else if (message?.t === 'listening') room.setListening('host_mac', message.lanes);
+      });
+    });
+  });
+  await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', () => resolve()));
+  const port = (http.address() as { port: number }).port;
+  config = { url: `http://127.0.0.1:${port}`, canvasId: 'c1', host: 'host_mac', dev: { secret, owner: { id: 'p_jip', name: 'Jip' } } };
+  home = mkdtempSync(join(tmpdir(), 'avec-share-'));
+  store = new Store(home);
+  lanes = new Lanes(store);
+});
+
+after(async () => {
+  store.close();
+  http.closeAllConnections();
+  await new Promise<void>((resolve) => http.close(() => resolve()));
+  rmSync(home, { recursive: true, force: true });
+});
+
+test('the Mac\'s log goes up with its pictures first, and a comment made in the room comes down', async () => {
+  const lane: Lane = { id: 'lane_zw', title: 'zwaailicht', platform: 'ios', repoRoot: '/Users/jip/Developer/zwaailicht', branch: 'main', owner: 'p_local', createdAt: 0 };
+  store.append({ kind: 'system' }, { type: 'lane.registered', lane });
+  store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_1', laneId: 'lane_zw', n: 1, kind: 'commit', tree: 't', files: [], summary: 'First', createdAt: 0 } });
+  const png = await sharp({ create: { width: 900, height: 1800, channels: 3, background: '#bf423c' } }).png().toBuffer();
+  const still = await store.putStill(png);
+  const frame: Frame = { id: 'f_000001', laneId: 'lane_zw', versionId: 'v_1', subject: { screenId: 'Menu', stateId: 'default' }, source: 'preview', title: 'Menu', image: { ...still, scale: 3 }, regions: [], capturedAt: 0 };
+  store.append({ kind: 'system' }, { type: 'frame.captured', frame });
+
+  const share = new Share(store, lanes, config);
+  share.start();
+  await until(() => room.head === 3, 'the three entries reach the room');
+  assert.deepEqual([...pictures.keys()].sort(), [still.hash, `${still.hash}@160`, `${still.hash}@320`, `${still.hash}@640`].sort(), 'full size and the narrower copies');
+  assert.equal(room.state.lanes['lane_zw']!.repoRoot, 'zwaailicht', 'no path leaves the Mac');
+  assert.equal(room.state.lanes['lane_zw']!.owner, 'p_jip');
+  assert.ok(share.status.connected);
+
+  person(comment('anna001', '@claude the title is cramped'));
+  await until(() => store.state.comments['c_anna001'] !== undefined, 'the comment comes down');
+  assert.deepEqual(store.state.comments['c_anna001']!.author, anna);
+  assert.equal(store.roomHead, 4);
+  assert.equal(lanes.waitingFor('lane_zw').length, 1, 'and is waiting for the lane\'s agent, like one made on the Mac');
+  assert.equal(room.head, 4, 'it is not sent back up');
+  share.stop();
+});
+
+test('after time apart both sides catch up, and nothing arrives twice', async () => {
+  // The Mac was closed. Meanwhile: a turn on the Mac, and another comment in the room.
+  store.append({ kind: 'agent', agent: 'claude', laneId: 'lane_zw', sessionId: 's1' }, { type: 'turn.started', turnId: 'turn_0001', laneId: 'lane_zw', sessionId: 's1' });
+  store.append({ kind: 'agent', agent: 'claude', laneId: 'lane_zw', sessionId: 's1' }, { type: 'turn.ended', laneId: 'lane_zw', sessionId: 's1', summary: 'Gave the title room.' });
+  const { entry } = room.propose(anna, 'p', comment('anna002', 'and the icon is off centre'), () => false);
+  assert.ok(entry);
+  const before = pictures.size, local = store.state.seq;
+
+  const share = new Share(new Store(home), lanes, config); // A fresh daemon over the same folder.
+  share.start();
+  await until(() => room.head === 7 && share.status.have === 5, 'both sides have everything');
+  share.stop();
+  assert.equal(pictures.size, before, 'no picture is sent again');
+  assert.deepEqual(kept.map((e) => e.op.type), ['lane.registered', 'version.created', 'frame.captured', 'thread.opened', 'thread.opened', 'turn.started', 'turn.ended']);
+  assert.deepEqual(kept.filter((e) => e.origin).map((e) => e.origin!.seq), [1, 2, 3, 5, 6], 'the Mac\'s own entries, by its own numbers; its number 4 was Anna\'s comment');
+  assert.ok(local < 7);
+});

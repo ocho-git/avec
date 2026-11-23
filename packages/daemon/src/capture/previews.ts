@@ -35,15 +35,25 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
         // The app's counters for this one launch: which code ran to draw this state.
         const counters = coverage && tree ? profile() : undefined;
         await sim.simctlWith(counters?.env ?? {}, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', state.preview.file, '-previewName', state.preview.name, '-avecNow', now);
+        // A newly installed app can take seconds to draw its first screen, and a blank screen holds still just
+        // as well as a finished one. So wait until something with a name is on it.
+        const drawn = Date.now() + 10_000;
+        let empty = !(await sim.tree()).regions.length;
+        while (empty && Date.now() < drawn) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          empty = !(await sim.tree()).regions.length;
+        }
         // The whole screen, scrolled and stitched when its content goes on below the fold.
         const shot = await captureTall(sim, 900);
         const key = subjectKey({ screenId: screen.id, stateId: state.id });
         if (counters && coverage && tree) {
           const ran = await counters.read(coverage.app, lane.repoRoot);
-          if (ran) coverage.records.put(key, tree, ran);
+          // A still with nothing on it is kept, but not believed: no record, so it is taken again next time.
+          if (ran && shot.regions.length) coverage.records.put(key, tree, ran);
           else coverage.records.drop(key);
           counters.done();
         }
+        if (!shot.regions.length) problems.push(`${screen.id}/${state.id}: nothing with a name was on screen after ten seconds. The still may be blank.`);
         if (shot.regions.some((r) => r.identifier === 'AvecPreviewHost.notFound')) {
           coverage?.records.drop(key);
           problems.push(`${screen.id}/${state.id}: there is no preview named "${state.preview.name}" in ${state.preview.file}.`);

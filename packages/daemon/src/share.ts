@@ -1,0 +1,221 @@
+// The Mac's side of a shared canvas. The daemon dials out to the canvas's room and keeps two things going:
+// its own entries go up, with the pictures they name sent first, and everyone else's come down.
+//
+// Nothing here makes the daemon wait. The local log is written first, as always; this follows behind it, and
+// catches up after the Mac has been asleep or offline. Nothing on the Mac listens for the room: it only dials out.
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import sharp from 'sharp';
+import { WebSocket } from 'ws';
+import { forShare, parseServerMessage, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
+import type { Lanes } from './lanes.ts';
+import type { Store } from './store.ts';
+
+export interface ShareConfig {
+  /** Where the rooms are, e.g. `https://avec.dev`. */
+  url: string;
+  canvasId: string;
+  /** This Mac's own name in the room. */
+  host: string;
+  /** Development only, against `wrangler dev` on this machine. Sign-in replaces it. */
+  dev?: { secret: string; owner: { id: string; name: string } };
+}
+
+/** Reads `share.json` from the daemon's folder, when this Mac shares a canvas. */
+export function readShareConfig(home: string): ShareConfig | undefined {
+  const file = join(home, 'share.json');
+  if (!existsSync(file)) return undefined;
+  try {
+    const c = JSON.parse(readFileSync(file, 'utf8')) as ShareConfig;
+    return typeof c.url === 'string' && typeof c.canvasId === 'string' && typeof c.host === 'string' ? c : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface ShareStatus {
+  connected: boolean;
+  /** This log's number of the last own entry sent up. */
+  sent: number;
+  /** The room's number of the last entry copied down. */
+  have: number;
+  /** Pictures sent since the daemon started. */
+  pictures: number;
+  problem?: string;
+}
+
+export class Share {
+  readonly config: ShareConfig;
+  #store: Store;
+  #lanes: Lanes;
+  #ws: WebSocket | undefined;
+  #stopped = false;
+  #sent = 0;
+  #welcomed = false;
+  #pumping = false;
+  #again = false;
+  #retry = 1000;
+  #timers = new Set<NodeJS.Timeout>();
+  #uploaded = new Set<string>();
+  #pictures = 0;
+  #problem: string | undefined;
+  #unsubscribe: (() => void)[] = [];
+  /** How many of this log's entries go up in one message. */
+  batch = 50;
+
+  constructor(store: Store, lanes: Lanes, config: ShareConfig) {
+    this.#store = store;
+    this.#lanes = lanes;
+    this.config = config;
+  }
+
+  get status(): ShareStatus {
+    return { connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHead, pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}) };
+  }
+
+  start(): void {
+    this.#unsubscribe.push(this.#store.subscribe(() => void this.#pump()));
+    this.#unsubscribe.push(this.#lanes.onListening((lanes) => this.#say({ t: 'listening', lanes })));
+    this.#connect();
+  }
+
+  stop(): void {
+    this.#stopped = true;
+    for (const off of this.#unsubscribe) off();
+    for (const timer of this.#timers) clearTimeout(timer);
+    this.#ws?.terminate();
+  }
+
+  #headers(): Record<string, string> {
+    const { dev, host } = this.config;
+    if (!dev) return {};
+    return { authorization: `Bearer ${dev.secret}`, 'x-avec-host': host, 'x-avec-owner': encodeURIComponent(JSON.stringify(dev.owner)) };
+  }
+
+  #later(ms: number, job: () => void): void {
+    const timer = setTimeout(() => {
+      this.#timers.delete(timer);
+      job();
+    }, ms);
+    timer.unref();
+    this.#timers.add(timer);
+  }
+
+  #say(message: ClientMessage): void {
+    if (this.#welcomed && this.#ws?.readyState === WebSocket.OPEN) this.#ws.send(JSON.stringify(message));
+  }
+
+  #connect(): void {
+    if (this.#stopped) return;
+    const { url, canvasId } = this.config;
+    const ws = new WebSocket(`${url.replace(/^http/, 'ws')}/c/${canvasId}/host`, { headers: this.#headers() });
+    this.#ws = ws;
+    this.#welcomed = false;
+    let alive = true;
+    const beat = setInterval(() => {
+      // The room answers "ping" without waking. No answer since the last one means the line is dead.
+      if (!alive) return void ws.terminate();
+      alive = false;
+      if (ws.readyState === WebSocket.OPEN) ws.send('ping');
+    }, 30_000);
+    beat.unref();
+    ws.on('open', () => ws.send(JSON.stringify({ t: 'host', canvasId, have: this.#store.roomHead } satisfies ClientMessage)));
+    ws.on('message', (raw) => {
+      alive = true;
+      const text = String(raw);
+      if (text === 'pong') return;
+      const message = parseServerMessage(text);
+      if (!message) return;
+      if (message.t === 'welcome') {
+        this.#sent = message.yours ?? 0;
+        this.#welcomed = true;
+        this.#retry = 1000;
+        this.#problem = undefined;
+        this.#say({ t: 'listening', lanes: this.#lanes.listening() });
+        void this.#pump();
+      } else if (message.t === 'entries') {
+        // Someone else's comment, another Mac's lane. Copying it down is what wakes this Mac's agent.
+        for (const entry of message.entries) this.#store.copyDown(entry);
+      }
+    });
+    ws.on('unexpected-response', (_request, response) => {
+      this.#problem = response.statusCode === 401 ? 'The room did not accept this Mac. Share the canvas again.' : `The room answered ${response.statusCode}.`;
+      ws.terminate();
+    });
+    ws.on('error', () => undefined); // A close always follows.
+    ws.on('close', () => {
+      clearInterval(beat);
+      if (this.#ws === ws) this.#welcomed = false;
+      if (this.#stopped) return;
+      this.#later(this.#retry, () => this.#connect());
+      this.#retry = Math.min(this.#retry * 2, 30_000);
+    });
+  }
+
+  /** Sends up what the room does not have yet, oldest first, a batch at a time. One run at a time. */
+  async #pump(): Promise<void> {
+    if (this.#pumping) return void (this.#again = true);
+    this.#pumping = true;
+    try {
+      do {
+        this.#again = false;
+        for (;;) {
+          const ws = this.#ws;
+          if (!this.#welcomed || !ws || ws.readyState !== WebSocket.OPEN) return;
+          const next = this.#store.since(this.#sent, this.batch);
+          if (!next.length) break;
+          const entries: LogEntry[] = [];
+          for (const entry of next) {
+            const shared = forShare(entry);
+            if (!shared) continue;
+            await this.#pictures_of(shared);
+            entries.push(shared);
+          }
+          if (this.#ws !== ws || ws.readyState !== WebSocket.OPEN) return; // It dropped while pictures went up: the next welcome says where to resume.
+          if (entries.length) ws.send(JSON.stringify({ t: 'forward', entries } satisfies ClientMessage));
+          this.#sent = next.at(-1)!.seq;
+        }
+      } while (this.#again);
+    } catch (error) {
+      this.#problem = error instanceof Error ? error.message : String(error);
+      this.#later(5000, () => void this.#pump());
+    } finally {
+      this.#pumping = false;
+    }
+  }
+
+  /** Before an entry that names a picture goes up, the picture does: nobody is told about a still they cannot load. */
+  async #pictures_of(entry: LogEntry): Promise<void> {
+    const { op } = entry;
+    if (op.type === 'frame.captured') await this.#upload(op.frame.image.hash);
+    else if (op.type === 'media.added') await this.#upload(op.media.image.hash);
+  }
+
+  /**
+   * Sends one picture: a full-size copy and the narrower ones a canvas asks for. The exact original stays here,
+   * where stills are compared; others get a copy packed for size (docs/research/cost-savings.md).
+   */
+  async #upload(hash: string): Promise<void> {
+    if (this.#uploaded.has(hash)) return;
+    const path = this.#store.imagePath(hash);
+    if (!path) return; // Nothing to send; the entry still goes, and shows as a missing picture.
+    const base = `${this.config.url}/c/${this.config.canvasId}/images/${hash}`;
+    const headers = this.#headers();
+    const there = await fetch(base, { method: 'HEAD', headers });
+    if (there.status === 401) throw new Error('The room did not accept this Mac. Share the canvas again.');
+    if (!there.ok) {
+      const put = async (to: string, bytes: Buffer) => {
+        const response = await fetch(to, { method: 'PUT', headers: { ...headers, 'content-type': 'image/webp', 'content-length': String(bytes.length) }, body: new Uint8Array(bytes) });
+        if (!response.ok) throw new Error(`A picture could not be sent (${response.status}).`);
+      };
+      const width = (await sharp(path).metadata()).width ?? 0;
+      // Narrow copies first, the full one last: its presence is what says "this picture is all here".
+      for (const narrow of thumbnailWidths) {
+        if (narrow < width) await put(`${base}@${narrow}`, await sharp(path).resize({ width: narrow }).webp({ quality: 82, effort: 4 }).toBuffer());
+      }
+      await put(base, await sharp(path).webp({ quality: 90, effort: 4 }).toBuffer());
+      this.#pictures++;
+    }
+    this.#uploaded.add(hash);
+  }
+}

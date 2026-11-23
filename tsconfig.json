@@ -16,5 +16,5 @@
     "types": ["node"]
   },
   "include": ["packages/*/src/**/*.ts", "packages/*/test/**/*.ts"],
-  "exclude": ["packages/canvas"]
+  "exclude": ["packages/canvas", "packages/cloud/src/worker"]
 }

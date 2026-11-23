@@ -20,6 +20,7 @@ import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { Simulator } from './capture/simulator.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
 import { parseInput } from './live.ts';
+import { readShareConfig, Share, type ShareConfig } from './share.ts';
 import { avecHome, Store } from './store.ts';
 
 export { admit } from '@avec/protocol';
@@ -30,6 +31,8 @@ export interface Daemon {
   port: number;
   store: Store;
   lanes: Lanes;
+  /** Set when this Mac shares its canvas with a room. */
+  share?: Share;
   me: Actor & { kind: 'person' };
   close(): Promise<void>;
 }
@@ -41,6 +44,8 @@ export interface DaemonOptions {
   devOrigins?: string[];
   /** Folder of the built canvas app. Defaults to `packages/canvas/dist` beside this package. */
   canvasDir?: string;
+  /** Share the canvas with this room. Defaults to what `share.json` in the home folder says, if it is there. */
+  share?: ShareConfig;
 }
 
 /** The Mac's owner. In private mode there is one person. */
@@ -199,7 +204,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const origin = req.headers.origin;
     if (origin) res.setHeader('access-control-allow-origin', origin);
     try {
-      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length });
+      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(share ? { share: share.status } : {}) });
 
       // The agent's side: hooks, the idle long poll, and the two tools.
       if (req.method === 'POST' && url.pathname === '/hooks') {
@@ -370,10 +375,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const address = http.address();
   if (address && typeof address === 'object') port = address.port; // Port 0 in tests: use what the system gave.
 
+  // A shared canvas: follow the local log up to its room, and bring others' entries down.
+  const shareConfig = options.share ?? readShareConfig(store.dir);
+  const share = shareConfig ? new Share(store, lanes, shareConfig) : undefined;
+  share?.start();
+
   return {
-    port, store, lanes, me,
+    port, store, lanes, me, ...(share ? { share } : {}),
     close: () =>
       new Promise<void>((resolve) => {
+        share?.stop();
         for (const ws of [...sockets.clients, ...touches.clients]) ws.terminate();
         sockets.close();
         touches.close();

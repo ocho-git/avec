@@ -1,0 +1,18 @@
+{
+  // The shared side of Avec: one Worker in front, one room (a Durable Object) per canvas, stills in R2.
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "avec",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  // The built canvas page. The Worker answers /c/… itself; everything else is a file of the page.
+  "assets": {
+    "directory": "../canvas/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/c/*", "/dev/*"]
+  },
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "CanvasRoom" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CanvasRoom"] }],
+  "r2_buckets": [{ "binding": "IMAGES", "bucket_name": "avec-images" }]
+}

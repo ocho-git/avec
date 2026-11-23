@@ -10,4 +10,5 @@ export * from './git.ts';
 export * from './lanes.ts';
 export * from './live.ts';
 export * from './server.ts';
+export * from './share.ts';
 export * from './store.ts';
