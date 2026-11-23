@@ -23,6 +23,8 @@ export interface Lane {
   branch: string;
   /** The person whose Mac hosts the lane. */
   owner: Id;
+  /** That Mac. Set by the room when a canvas is shared; a person may have more than one. */
+  host?: Id;
   agent?: AgentKind;
   createdAt: Time;
 }
@@ -158,6 +160,9 @@ export interface Thread {
   versionId?: Id;
   /** When the thread was last reopened after being resolved. */
   reopenedAt?: Time;
+  /** When `status` and `agentReleased` were last set. A later change wins over an earlier one, whatever order they arrive in. */
+  statusAt?: Time;
+  releasedAt?: Time;
   /**
    * True when someone took the thread back from its agent: replies in it are for people again and no longer
    * reach the agent on their own. A comment that tags the agent still reaches it.

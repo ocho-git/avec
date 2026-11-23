@@ -1,0 +1,105 @@
+// Checks what a canvas proposes. Whoever holds the log runs this: the local daemon in private mode, the room when
+// shared. One rule in both places, so a comment is admitted the same way wherever it arrives.
+import { mayPropose, type Op } from './ops.ts';
+import type { Actor, Anchor } from './records.ts';
+import type { CanvasState } from './state.ts';
+import { parseMentions } from './text.ts';
+
+/**
+ * Checks an op proposed by a canvas and rebuilds it from the parts a person may set.
+ * The author, the time and the tags are ours to decide, never the sender's. Returns the op to append, or why not.
+ */
+export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (hash: string) => boolean = () => false, now: number = Date.now()): Op | string {
+  if (!mayPropose(proposed)) return 'A canvas cannot send this.';
+  const idOk = (id: unknown): id is string => typeof id === 'string' && /^[a-z]{1,8}_[A-Za-z0-9]{6,40}$/.test(id);
+  const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() && value.length <= 4000 ? value.trim() : undefined);
+
+  switch (proposed.type) {
+    case 'thread.opened': {
+      const body = text(proposed.comment?.text);
+      const anchor = anchorOf(proposed.thread?.anchor, state);
+      if (!idOk(proposed.thread?.id) || !idOk(proposed.comment?.id) || state.threads[proposed.thread.id] || state.comments[proposed.comment.id]) return 'Bad or reused id.';
+      if (!body) return 'A comment needs text, at most 4000 characters.';
+      if (!anchor) return 'The comment is not attached to a known lane.';
+      const versionId = state.laneVersions[anchor.laneId]?.at(-1);
+      // Drawings the comment is about: only ones that exist, and not more than a handful.
+      const drawn = Array.isArray(proposed.thread.strokes) ? proposed.thread.strokes.filter((id): id is string => typeof id === 'string' && !!state.strokes[id]).slice(0, 20) : [];
+      return {
+        type: 'thread.opened',
+        thread: { id: proposed.thread.id, anchor, status: 'open', ...(versionId ? { versionId } : {}), ...(drawn.length ? { strokes: drawn } : {}), createdAt: now },
+        comment: { id: proposed.comment.id, threadId: proposed.thread.id, author: me, text: body, mentions: parseMentions(body), createdAt: now },
+      };
+    }
+    case 'comment.added': {
+      const body = text(proposed.comment?.text);
+      if (!idOk(proposed.comment?.id) || state.comments[proposed.comment.id]) return 'Bad or reused id.';
+      if (!state.threads[proposed.comment.threadId]) return 'There is no such thread.';
+      if (!body) return 'A comment needs text, at most 4000 characters.';
+      return { type: 'comment.added', comment: { id: proposed.comment.id, threadId: proposed.comment.threadId, author: me, text: body, mentions: parseMentions(body), createdAt: now } };
+    }
+    case 'thread.resolved':
+    case 'thread.reopened':
+      return state.threads[proposed.threadId] ? { type: proposed.type, threadId: proposed.threadId } : 'There is no such thread.';
+    case 'thread.released':
+      return state.threads[proposed.threadId] ? { type: 'thread.released', threadId: proposed.threadId, released: proposed.released === true } : 'There is no such thread.';
+    case 'stroke.added': {
+      const s = proposed.stroke;
+      const anchor = anchorOf(s?.anchor, state);
+      if (!idOk(s?.id) || state.strokes[s.id]) return 'Bad or reused id.';
+      if (!anchor) return 'The drawing is not attached to a known lane.';
+      if (!Array.isArray(s.points) || s.points.length < 1 || s.points.length > 5000) return 'A drawing needs 1 to 5000 points.';
+      const points = s.points.map((p) => [Number(p?.[0]), Number(p?.[1]), Number(p?.[2] ?? 0.5)] as [number, number, number]);
+      if (points.some((p) => p.some((n) => !Number.isFinite(n)))) return 'A drawing has a point that is not a number.';
+      if (typeof s.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(s.color)) return 'The colour must look like #rrggbb.';
+      const width = Number(s.width);
+      if (!(width >= 0.5 && width <= 40)) return 'The width must be between 0.5 and 40.';
+      return { type: 'stroke.added', stroke: { id: s.id, anchor, points, color: s.color.toLowerCase(), width, author: me, createdAt: now } };
+    }
+    case 'stroke.removed':
+      return state.strokes[proposed.strokeId] ? { type: 'stroke.removed', strokeId: proposed.strokeId } : 'There is no such drawing.';
+    case 'media.added': {
+      const m = proposed.media;
+      if (!idOk(m?.id) || state.media[m.id]) return 'Bad or reused id.';
+      if (typeof m.laneId !== 'string' || !state.lanes[m.laneId]) return 'The picture is not attached to a known lane.';
+      const place = m.place as unknown as Record<string, unknown> | undefined;
+      if (!place || !['grid', 'flows', 'map', 'play'].includes(String(place.view)) || ![place.x, place.y, place.width].every((n) => Number.isFinite(n)) || !((place.width as number) > 0)) return 'The picture needs a place: a view, x, y and a width.';
+      const image = m.image as unknown as Record<string, unknown> | undefined;
+      if (!image || typeof image.hash !== 'string' || !hasImage(image.hash)) return 'Upload the picture first: its hash is not known here.';
+      if (![image.width, image.height, image.scale].every((n) => Number.isFinite(n) && (n as number) > 0)) return 'The picture needs its width, height and scale.';
+      return {
+        type: 'media.added',
+        media: {
+          id: m.id, laneId: m.laneId, place: { view: place.view as 'grid', x: place.x as number, y: place.y as number, width: place.width as number },
+          image: { hash: image.hash, width: image.width as number, height: image.height as number, scale: image.scale as number }, author: me, createdAt: now,
+        },
+      };
+    }
+    case 'media.removed':
+      return state.media[proposed.mediaId] ? { type: 'media.removed', mediaId: proposed.mediaId } : 'There is no such picture.';
+    default:
+      return 'A canvas cannot send this.';
+  }
+}
+
+/** Keeps only the anchor fields we know, and only for a lane that exists. */
+function anchorOf(input: unknown, state: CanvasState): Anchor | undefined {
+  if (typeof input !== 'object' || input === null) return undefined;
+  const a = input as Record<string, unknown>;
+  if (typeof a.laneId !== 'string' || !state.lanes[a.laneId]) return undefined;
+  const short = (v: unknown) => (typeof v === 'string' && v.length > 0 && v.length <= 200 ? v : undefined);
+  const anchor: Anchor = { laneId: a.laneId };
+  const screenId = short(a.screenId), stateId = short(a.stateId), element = short(a.element);
+  if (screenId) anchor.screenId = screenId;
+  if (stateId) anchor.stateId = stateId;
+  if (element) anchor.element = element;
+  const flowId = short(a.flowId);
+  if (flowId && Number.isInteger(a.stepIndex) && (a.stepIndex as number) >= 0) {
+    anchor.flowId = flowId;
+    anchor.stepIndex = a.stepIndex as number;
+  }
+  const place = a.place as Record<string, unknown> | undefined;
+  if (place && ['grid', 'flows', 'map', 'play'].includes(String(place.view)) && Number.isFinite(place.x) && Number.isFinite(place.y)) {
+    anchor.place = { view: place.view as 'grid', x: place.x as number, y: place.y as number };
+  }
+  return anchor;
+}

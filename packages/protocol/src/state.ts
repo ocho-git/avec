@@ -100,30 +100,48 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       state.comments[op.comment.id] = op.comment;
       state.threadComments[op.thread.id] = [op.comment.id];
       break;
-    case 'comment.added':
-      if (!state.threads[op.comment.threadId]) break;
+    case 'comment.added': {
+      if (!state.threads[op.comment.threadId] || state.comments[op.comment.id]) break;
       state.comments[op.comment.id] = op.comment;
-      (state.threadComments[op.comment.threadId] ??= []).push(op.comment.id);
+      // Kept in the order they were written, not the order they arrived: a host's log and the room's log
+      // can see two comments made at the same moment in different orders, and must still agree.
+      const ids = (state.threadComments[op.comment.threadId] ??= []);
+      const before = (id: Id) => {
+        const other = state.comments[id];
+        return !other || other.createdAt < op.comment.createdAt || (other.createdAt === op.comment.createdAt && id < op.comment.id);
+      };
+      let at = ids.length;
+      while (at > 1 && !before(ids[at - 1]!)) at--; // Never ahead of the comment that opened the thread.
+      ids.splice(at, 0, op.comment.id);
       break;
+    }
     case 'comment.delivered':
       state.delivered[op.commentId] = { at: entry.at, sessionId: op.sessionId };
       break;
+    // The latest change wins by its time, not by its place in the log, for the same reason as above.
     case 'thread.resolved': {
       const thread = state.threads[op.threadId];
-      if (thread) thread.status = 'resolved';
+      if (thread && entry.at >= (thread.statusAt ?? 0)) {
+        thread.status = 'resolved';
+        thread.statusAt = entry.at;
+      }
       break;
     }
     case 'thread.reopened': {
       const thread = state.threads[op.threadId];
-      if (thread) {
+      if (thread && entry.at >= (thread.statusAt ?? 0)) {
         thread.status = 'open';
         thread.reopenedAt = entry.at;
+        thread.statusAt = entry.at;
       }
       break;
     }
     case 'thread.released': {
       const thread = state.threads[op.threadId];
-      if (thread) thread.agentReleased = op.released;
+      if (thread && entry.at >= (thread.releasedAt ?? 0)) {
+        thread.agentReleased = op.released;
+        thread.releasedAt = entry.at;
+      }
       break;
     }
     case 'stroke.added':

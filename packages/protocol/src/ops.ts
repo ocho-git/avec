@@ -44,6 +44,13 @@ export interface LogEntry {
   /** Set by whoever holds the log, never taken from the sender's own claim. */
   actor: Actor;
   op: Op;
+  /**
+   * In the room's log: the host this entry was born on, and its number in that host's own log.
+   * A host's entries are born locally and forwarded, so the Mac never waits for the network.
+   */
+  origin?: { host: Id; seq: number };
+  /** In a host's log: the room's number for an entry that was born in the room and copied down. */
+  room?: number;
 }
 
 /** Ops a person's canvas may propose. Everything else comes from the host's daemon. */
