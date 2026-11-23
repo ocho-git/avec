@@ -11,7 +11,7 @@ const text = (status: number, body: string) => new Response(body, { status, head
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const login = devLogin(url, env);
+    const login = await devLogin(url, env);
     if (login) return login;
 
     // Signing in, canvases, invites, linking a Mac.

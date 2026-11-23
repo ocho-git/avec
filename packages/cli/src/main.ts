@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The `avec` command. Run it in an app's checkout: it starts the daemon if needed and makes the checkout a lane.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -78,6 +79,46 @@ try {
       for (const problem of body.problems ?? []) console.log(`Problem: ${problem}`);
       break;
     }
+    case 'share': {
+      // avec share [address]: link this Mac to a shared canvas. Its owner agrees in a signed-in browser;
+      // this Mac is then handed a secret of its own, kept in the daemon's folder and readable only by them.
+      const rooms = (process.argv[3] ?? process.env.AVEC_ROOMS ?? 'https://avec.dev').replace(/\/+$/, '');
+      const ask = async (path: string, sent: unknown) => fetch(`${rooms}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(sent), signal: AbortSignal.timeout(15_000) });
+      const started = await ask('/api/link/start', { name: hostname().replace(/\.local$/, '') });
+      if (!started.ok) throw new Error(`${rooms} did not answer (${started.status}).`);
+      const link = (await started.json()) as { device: string; user: string; url: string; expires: number };
+      console.log(`Open this in a browser where you are signed in, and choose the canvas to share:\n  ${link.url}\nWaiting for you to agree…`);
+      if (!process.env.AVEC_NO_OPEN) spawn('open', [link.url], { stdio: 'ignore', detached: true }).unref();
+      let linked: { host: string; token: string; canvas: string; owner: { name: string } } | undefined;
+      while (!linked && Date.now() < link.expires) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const answer = await ask('/api/link/collect', { device: link.device });
+        if (answer.status === 200) linked = (await answer.json()) as typeof linked;
+        else if (answer.status !== 202) throw new Error('The link ran out or was used. Run `avec share` again.');
+      }
+      if (!linked) throw new Error('Nobody agreed in time. Run `avec share` again.');
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, 'share.json'), JSON.stringify({ url: rooms, canvasId: linked.canvas, host: linked.host, token: linked.token }, null, 2), { mode: 0o600 });
+      chmodSync(join(home, 'share.json'), 0o600);
+      // The daemon reads this when it starts.
+      if (existsSync(pidFile)) {
+        try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGTERM'); } catch { /* Not running. */ }
+        await new Promise((r) => setTimeout(r, 800));
+      }
+      await ensureDaemon();
+      console.log(`This Mac now shares its lanes as ${linked.owner.name}:\n  ${rooms}/c/${linked.canvas}`);
+      break;
+    }
+    case 'unshare': {
+      rmSync(join(home, 'share.json'), { force: true });
+      if (existsSync(pidFile)) {
+        try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGTERM'); } catch { /* Not running. */ }
+        await new Promise((r) => setTimeout(r, 800));
+        await ensureDaemon();
+      }
+      console.log('This Mac no longer shares its lanes. What it already sent stays in the room.');
+      break;
+    }
     case 'status': {
       const state = await health();
       console.log(state ? `Running on ${base}: ${state.lanes} lane${state.lanes === 1 ? '' : 's'}, ${state.seq} log entries. ${state.listening ? 'An agent is listening for comments.' : 'No agent is listening: open Claude Code in the lane to pick up comments.'}` : 'Not running.');
@@ -90,7 +131,7 @@ try {
       break;
     }
     default:
-      console.log('Usage: avec [open | capture <simulator UDID> | status | stop | daemon]\n  open    (default) start the daemon if needed and make this checkout a lane\n  capture build the app, walk the flows of the screen map in that simulator, add the stills\n  status  show whether the daemon runs\n  stop    stop the daemon\n  daemon  run the daemon in the foreground');
+      console.log('Usage: avec [open | capture <simulator UDID> | share [address] | unshare | status | stop | daemon]\n  open    (default) start the daemon if needed and make this checkout a lane\n  capture build the app, walk the flows of the screen map in that simulator, add the stills\n  share   link this Mac to a shared canvas; you agree in a signed-in browser\n  unshare stop sharing from this Mac\n  status  show whether the daemon runs\n  stop    stop the daemon\n  daemon  run the daemon in the foreground');
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

@@ -122,3 +122,13 @@ test('after time apart both sides catch up, and nothing arrives twice', async ()
   assert.deepEqual(kept.filter((e) => e.origin).map((e) => e.origin!.seq), [1, 2, 3, 5, 6], 'the Mac\'s own entries, by its own numbers; its number 4 was Anna\'s comment');
   assert.ok(local < 7);
 });
+
+test('a Mac that moves to another room starts from nothing there', async () => {
+  const fresh = new Store(home);
+  assert.equal(fresh.roomHead, 5, 'what it had of the first room');
+  assert.equal(fresh.enterRoom('log-1'), false, 'the same room: carry on');
+  assert.equal(fresh.enterRoom('log-2'), true);
+  assert.equal(fresh.roomHead, 0);
+  assert.equal(new Store(home).roomHead, 0, 'and that is remembered');
+  assert.ok(fresh.copyDown({ seq: 1, at: 1, actor: anna, op: { type: 'thread.resolved', threadId: 'th_anna001' } }), 'the new room\'s first entry is taken');
+});

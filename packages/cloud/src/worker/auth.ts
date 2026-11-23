@@ -5,10 +5,10 @@
 //
 // Development has its own way in, which works under `wrangler dev` on a developer's own machine and nowhere
 // else: it needs DEV=1, which is set in .dev.vars and never deployed.
-import { cookieOf, signedIn, type ApiDeps } from '../api.ts';
+import { cookieOf, sessionCookie, signedIn, type ApiDeps } from '../api.ts';
 import type { Person, Who } from '../core.ts';
 import { Directory, type Sql } from '../directory.ts';
-import { googleKeys } from '../identity.ts';
+import { googleKeys, signSession } from '../identity.ts';
 
 export interface Env {
   ROOMS: DurableObjectNamespace;
@@ -75,17 +75,24 @@ export async function identify(request: Request, env: Env, as: 'person' | 'host'
   return dev && { kind: 'person', person: dev };
 }
 
-/** Development only: become a named person in this browser. */
-export function devLogin(url: URL, env: Env): Response | undefined {
+/**
+ * Development only: become a named person in this browser, without Firebase. The person is a real one in the
+ * local directory, with a real session, so canvases, invites and linking a Mac can all be tried locally.
+ */
+export async function devLogin(url: URL, env: Env): Promise<Response | undefined> {
   if (env.DEV !== '1' || url.pathname !== '/dev/login') return undefined;
   const name = (url.searchParams.get('name') ?? '').slice(0, 80) || 'Someone';
-  const id = `p_dev${[...name.toLowerCase()].filter((c) => /[a-z0-9]/.test(c)).join('').slice(0, 20) || 'x'}`;
+  const slug = [...name.toLowerCase()].filter((c) => /[a-z0-9]/.test(c)).join('').slice(0, 20) || 'x';
   const to = url.searchParams.get('to') ?? '/';
-  return new Response(null, {
-    status: 302,
-    headers: {
-      location: to.startsWith('/') && !to.startsWith('//') ? to : '/',
-      'set-cookie': `avec_dev=${encodeURIComponent(JSON.stringify({ id, name }))}; Path=/; HttpOnly; SameSite=Lax`,
-    },
-  });
+  const headers = new Headers({ location: to.startsWith('/') && !to.startsWith('//') ? to : '/' });
+  headers.append('set-cookie', `avec_dev=${encodeURIComponent(JSON.stringify({ id: `p_dev${slug}`, name }))}; Path=/; HttpOnly; SameSite=Lax`);
+  const deps = apiDeps(env);
+  if (deps.sessionSecret) {
+    const who = { uid: `dev-${slug}`, email: `${slug}@dev.invalid`, emailVerified: true, name };
+    const person = await deps.dir.signIn(who);
+    const invite = url.searchParams.get('invite');
+    if (invite) await deps.dir.acceptInvite(invite, person, who);
+    headers.append('set-cookie', `${sessionCookie}=${await signSession(person.id, Date.now() + 30 * 86_400_000, deps.sessionSecret)}; Path=/; HttpOnly; SameSite=Lax`);
+  }
+  return new Response(null, { status: 302, headers });
 }

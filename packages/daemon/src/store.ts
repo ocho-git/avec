@@ -37,7 +37,8 @@ export class Store {
     this.#db.exec('create table if not exists meta (key text primary key, value text not null)');
     // `room`: set on entries that were born in a shared room and copied down, to the room's number for them.
     if (!(this.#db.prepare('pragma table_info(log)').all() as { name: string }[]).some((column) => column.name === 'room')) this.#db.exec('alter table log add column room integer');
-    this.#roomHead = (this.#db.prepare('select max(room) as head from log').get() as { head: number | null }).head ?? 0;
+    const head = this.#db.prepare("select value from meta where key = 'roomHead'").get() as { value: string } | undefined;
+    this.#roomHead = head ? Number(head.value) : ((this.#db.prepare('select max(room) as head from log').get() as { head: number | null }).head ?? 0);
     const known = this.#db.prepare("select value from meta where key = 'logId'").get() as { value: string } | undefined;
     this.logId = known?.value ?? randomUUID();
     if (!known) this.#db.prepare("insert into meta (key, value) values ('logId', ?)").run(this.logId);
@@ -55,8 +56,27 @@ export class Store {
    */
   copyDown(entry: LogEntry): LogEntry | undefined {
     if (entry.seq <= this.#roomHead) return undefined;
-    this.#roomHead = entry.seq;
+    this.#setRoomHead(entry.seq);
     return this.#add({ seq: this.state.seq + 1, at: entry.at, actor: entry.actor, op: entry.op, room: entry.seq });
+  }
+
+  #setRoomHead(seq: number): void {
+    this.#roomHead = seq;
+    this.#db.prepare("insert into meta (key, value) values ('roomHead', ?) on conflict (key) do update set value = excluded.value").run(String(seq));
+  }
+
+  /**
+   * Says which room this log is now shared with, by the room's own name for its log. A different room than
+   * last time starts from nothing: what was copied down from the other one stays here, and is not counted.
+   * Returns true when the room is a different one.
+   */
+  enterRoom(logId: string): boolean {
+    const known = this.#db.prepare("select value from meta where key = 'roomLogId'").get() as { value: string } | undefined;
+    if (known?.value === logId) return false;
+    this.#db.prepare("insert into meta (key, value) values ('roomLogId', ?) on conflict (key) do update set value = excluded.value").run(logId);
+    const moved = known !== undefined || this.#roomHead > 0;
+    if (moved) this.#setRoomHead(0);
+    return moved;
   }
 
   #add(entry: LogEntry): LogEntry {

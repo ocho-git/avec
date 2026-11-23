@@ -17,6 +17,8 @@ export interface ShareConfig {
   canvasId: string;
   /** This Mac's own name in the room. */
   host: string;
+  /** This Mac's secret, handed over once when its owner linked it (`avec share`). It never leaves this Mac. */
+  token?: string;
   /** Development only, against `wrangler dev` on this machine. Sign-in replaces it. */
   dev?: { secret: string; owner: { id: string; name: string } };
 }
@@ -87,7 +89,8 @@ export class Share {
   }
 
   #headers(): Record<string, string> {
-    const { dev, host } = this.config;
+    const { dev, host, token } = this.config;
+    if (token) return { authorization: `Bearer ${token}` };
     if (!dev) return {};
     return { authorization: `Bearer ${dev.secret}`, 'x-avec-host': host, 'x-avec-owner': encodeURIComponent(JSON.stringify(dev.owner)) };
   }
@@ -127,6 +130,8 @@ export class Share {
       const message = parseServerMessage(text);
       if (!message) return;
       if (message.t === 'welcome') {
+        // A different room than last time: say hello again, having nothing of it yet.
+        if (message.logId && this.#store.enterRoom(message.logId)) return void ws.send(JSON.stringify({ t: 'host', canvasId, have: 0 } satisfies ClientMessage));
         this.#sent = message.yours ?? 0;
         this.#welcomed = true;
         this.#retry = 1000;
