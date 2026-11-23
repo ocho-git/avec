@@ -13,6 +13,9 @@ export interface Recipient {
 /** How long something may sit unseen before an email goes out. Long enough that someone at the canvas is never emailed. */
 export const unseenFor = 3 * 60_000;
 
+/** Past this age a ping is no longer worth an email. */
+export const stale = 24 * 60 * 60_000;
+
 const key = (personId: string, ping: Ping) => `${personId}:${ping.kind}:${ping.commentId}`;
 
 /**
@@ -27,6 +30,7 @@ export function due(state: CanvasState, people: Recipient[], sent: (key: string)
     const pings: Ping[] = [];
     for (const ping of pingsFor(state, to.person)) {
       if (sent(key(to.person.id, ping))) continue;
+      if (now - ping.at > stale) continue; // Old news: an email about last week helps nobody.
       if (to.mode === 'smart' && isSeen(state, to.person.id, ping)) continue;
       const ripe = to.mode === 'always' ? ping.at : ping.at + unseenFor;
       if (ripe <= now) pings.push(ping);
