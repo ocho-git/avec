@@ -53,6 +53,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'approval.needed':
     case 'turn.ended':
     case 'map.updated':
+    case 'build.published':
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'version.created':
       return mine(op.version.laneId) ? accept(op) : 'Not a lane of this Mac.';

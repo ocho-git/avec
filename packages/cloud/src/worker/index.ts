@@ -58,6 +58,24 @@ export default {
       return env.ROOMS.get(env.ROOMS.idFromName(canvasId)).fetch(new Request(request, { headers }));
     }
 
+    // A lane's app, built for the simulator. Its Mac puts it here; another Mac on the canvas pulls it to run.
+    const build = /^\/builds\/(v_[A-Za-z0-9]{6,40})$/.exec(rest);
+    if (build) {
+      const key = `${canvasId}/builds/${build[1]}.zip`;
+      if (request.method === 'PUT') {
+        if (!(await identify(request, env, 'host', canvasId))) return text(401, 'Not signed in.');
+        const size = Number(request.headers.get('content-length'));
+        if (!request.body || !(size > 0) || size > 90_000_000) return text(413, 'A build can be at most 90 MB.');
+        await env.IMAGES.put(key, request.body, { httpMetadata: { contentType: 'application/zip' } });
+        return text(200, 'Stored.');
+      }
+      if (request.method !== 'GET') return text(405, 'Not allowed.');
+      // Only a Mac pulls a build: it is run there, after that Mac's owner has agreed to it.
+      if (!(await identify(request, env, 'host', canvasId))) return text(401, 'Not signed in.');
+      const found = await env.IMAGES.get(key);
+      return found ? new Response(found.body, { headers: { 'content-type': 'application/zip', 'cache-control': 'private, no-store' } }) : text(404, 'No such build.');
+    }
+
     // Pictures. A host puts them; anyone on the canvas may look.
     const image = /^\/images\/([0-9a-f]{32})(?:@(\d{2,4}))?$/.exec(rest);
     if (image) {

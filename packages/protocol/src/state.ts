@@ -26,6 +26,8 @@ export interface CanvasState {
   grants: Record<Id, Record<Id, { level: Level; by: Id; at: Time }>>;
   /** The owner's answer to a comment that asked an agent for something without the right to. */
   answers: Record<Id, { answer: 'approved' | 'rejected'; by: Id; at: Time }>;
+  /** Per lane: the newest build others can pull. */
+  builds: Record<Id, { versionId: Id; bundleId: string; bytes: number; at: Time }>;
   /** Per person, per thread: when they last looked at it. */
   seen: Record<Id, Record<Id, Time>>;
   strokes: Record<Id, Stroke>;
@@ -40,7 +42,7 @@ export interface CanvasState {
 export function emptyState(): CanvasState {
   return {
     seq: 0, lanes: {}, versions: {}, laneVersions: {}, maps: {}, frames: {}, current: {},
-    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {},
+    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {},
   };
 }
 
@@ -161,6 +163,9 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       if (!known || entry.at >= known.at) state.answers[op.commentId] = { answer: op.answer, by: entry.actor.kind === 'person' ? entry.actor.id : '', at: entry.at };
       break;
     }
+    case 'build.published':
+      state.builds[op.laneId] = { versionId: op.versionId, bundleId: op.bundleId, bytes: op.bytes, at: entry.at };
+      break;
     case 'thread.seen':
       if (entry.actor.kind === 'person') {
         const mine = (state.seen[entry.actor.id] ??= {});

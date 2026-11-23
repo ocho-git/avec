@@ -109,6 +109,32 @@ try {
       console.log(`This Mac now shares its lanes as ${linked.owner.name}:\n  ${rooms}/c/${linked.canvas}`);
       break;
     }
+    case 'pull': {
+      // avec pull [lane] [simulator UDID]: run another lane's newest build in a simulator here, with no build on this Mac.
+      await ensureDaemon();
+      const { builds } = (await (await fetch(`${base}/builds`)).json()) as { builds: { lane: string; title?: string; mine: boolean; trusted: boolean; bytes: number }[] };
+      const others = builds.filter((b) => !b.mine);
+      const wanted = process.argv[3];
+      const pick = wanted ? others.find((b) => b.lane === wanted || b.title === wanted) : others.length === 1 ? others[0] : undefined;
+      if (!pick) {
+        console.log(others.length ? `Which lane?\n${others.map((b) => `  avec pull ${b.title ?? b.lane}`).join('\n')}` : 'No lane on another Mac has a build to pull yet.');
+        break;
+      }
+      let trust = pick.trusted;
+      if (!trust) {
+        // The one question this command asks: it is about running someone else's code here.
+        process.stdout.write(`"${pick.title ?? pick.lane}" was built on another person's Mac. Running it runs their code on this Mac, in the simulator, with no sandbox.\nRun builds from them? [y/N] `);
+        const answer = await new Promise<string>((resolve) => process.stdin.once('data', (d) => resolve(String(d).trim().toLowerCase())));
+        process.stdin.pause();
+        if (answer !== 'y' && answer !== 'yes') { console.log('Not run.'); break; }
+        trust = true;
+      }
+      const res = await fetch(`${base}/pull`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lane: pick.lane, trust, ...(process.argv[4] ? { device: process.argv[4] } : {}) }) });
+      const answer = (await res.json()) as { running?: string; seconds?: number; error?: string };
+      if (!res.ok) throw new Error(answer.error ?? 'The build could not be run.');
+      console.log(`Running ${answer.running} after ${answer.seconds} s.`);
+      break;
+    }
     case 'unshare': {
       rmSync(join(home, 'share.json'), { force: true });
       if (existsSync(pidFile)) {

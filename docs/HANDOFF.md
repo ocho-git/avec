@@ -151,7 +151,7 @@ Spikes work on throwaway clones under `spikes/<n>/testbed`, never on these folde
 
 - A package name. The spikes use the placeholder `avec-spike`; the repository lives under the `ocho-git` organisation.
 - Whether to rename the living plan document, whose title still says "Shared agent canvas".
-- Spike 4: turn on Access for the Worker `avec-spike-sim`, and change the stream token now that a link has been shared. Or delete the Worker, Tunnel and VPC service if the spike is done (commands in `docs/spikes/4-serve-sim.md`).
+- Spike 4's Worker, Tunnel and VPC service were deleted on 23 November 2026, once the shared canvas on `avec.dev` carried the simulator. The old link no longer works.
 - Spike 5: a second Mac, when one is at hand.
 
 ## Things learned the hard way in planning

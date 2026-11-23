@@ -1,7 +1,7 @@
 // The daemon's one local server: hooks and tools for the agent, the log and images for the canvas.
 // Binds to 127.0.0.1 only. Nothing here runs a command for a caller.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { userInfo } from 'node:os';
@@ -80,7 +80,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   // Which simulator each lane captures in, remembered across restarts.
   const settingsFile = join(store.dir, 'settings.json');
-  const settings: { devices: Record<string, string> } = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : { devices: {} };
+  const settings: { devices: Record<string, string>; trusted?: string[] } = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : { devices: {} };
+  /** People whose builds this Mac's owner has agreed to run here. */
+  const trusted: string[] = settings.trusted ?? [];
 
   /** Builds the lane's app, walks the map's flows in the simulator, and logs one still per step. */
   async function capture(lane: Lane, udid: string, files?: ChangedFile[]): Promise<{ frames: number; problems: string[]; buildSeconds?: number; seconds: number }> {
@@ -122,6 +124,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (read.map.flows.length || (was && 'app' in was)) {
       built = await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim));
       flows = await captureFlows(store, lane, read.map, sim, built && { records, app: built.app });
+      // Others on a shared canvas can pull this build and run it in their own simulator.
+      const versionId = store.state.laneVersions[lane.id]?.at(-1);
+      if (built && share && versionId && read.map.app.bundleId) await share.publishBuild(lane.id, versionId, built.app, read.map.app.bundleId).catch((error) => console.error(`${new Date().toISOString()} the build was not published: ${error instanceof Error ? error.message : error}`));
     }
     // The capture borrowed the screen. Put back what someone was looking at, now running the new build.
     if (was) await openLive(lane, sim, was).catch(() => showing.delete(udid));
@@ -251,6 +256,40 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
         lanes.syncVersion(lane); // Commits and hand edits since the last version become a version of their own first.
         return json(res, 200, await capture(lane, udid));
+      }
+
+      // Pulling a build: another lane's app, built on its own Mac, run in a simulator here. That is someone
+      // else's code running on this Mac, so its owner must have said yes to that person once.
+      if (req.method === 'GET' && url.pathname === '/builds') {
+        return json(res, 200, { builds: Object.entries(store.state.builds).map(([laneId, b]) => ({ lane: laneId, title: store.state.lanes[laneId]?.title, owner: store.state.lanes[laneId]?.owner, mine: !store.state.lanes[laneId]?.host || store.state.lanes[laneId]?.host === lanes.here.host, trusted: trusted.includes(store.state.lanes[laneId]?.owner ?? ''), ...b })) });
+      }
+      if (req.method === 'POST' && url.pathname === '/pull') {
+        const body = await readJson(req);
+        if (!share) throw new Error('This Mac is not on a shared canvas. Run `avec share` first.');
+        const lane = store.state.lanes[String(body.lane ?? '')];
+        if (!lane) throw new Error('There is no such lane.');
+        if (!trusted.includes(lane.owner)) {
+          if (body.trust !== true) return json(res, 403, { error: 'This would run code built on another Mac. Say yes to that first.', needsTrust: true });
+          trusted.push(lane.owner);
+          settings.trusted = trusted;
+          writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
+        }
+        const udid = String(body.device ?? Object.values(settings.devices)[0] ?? '');
+        if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to run it in as "device": its UDID.');
+        const sim = simulators.get(udid) ?? new Simulator(udid);
+        simulators.set(udid, sim);
+        const started = Date.now();
+        const fetched = await share.fetchBuild(lane.id);
+        try {
+          await sim.queue.run(async () => {
+            await sim.ready();
+            await sim.install(fetched.app);
+            await sim.launch(fetched.bundleId);
+          });
+        } finally {
+          rmSync(fetched.dir, { recursive: true, force: true });
+        }
+        return json(res, 200, { running: fetched.bundleId, seconds: Math.round((Date.now() - started) / 100) / 10 });
       }
 
       // The lane's simulator, live in the canvas. It is the one captures run in, so while a capture runs it is busy.
@@ -450,7 +489,7 @@ const contentTypes: Record<string, string> = {
 function serveCanvas(dir: string, pathname: string, res: ServerResponse): boolean {
   const index = join(dir, 'index.html');
   if (!existsSync(index)) return false;
-  if (/^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim)(\/|$)/.test(pathname)) return false; // Ours: a miss there is a 404.
+  if (/^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull)(\/|$)/.test(pathname)) return false; // Ours: a miss there is a 404.
   const wanted = normalize(join(dir, decodeURIComponent(pathname)));
   const isFile = wanted.startsWith(dir + '/') && extname(wanted) !== '';
   if (isFile && !existsSync(wanted)) return false; // A missing asset is a 404, not the page.

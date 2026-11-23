@@ -1,7 +1,7 @@
 // The daemon's sharing against the room's rules, over real sockets. The room here is a stand-in for the Durable
 // Object shell: the same core, with Node's server around it.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +20,7 @@ const kept: LogEntry[] = [];
 const storage: RoomStorage = { load: () => kept, append: (entry) => void kept.push(entry), logId: () => 'log-1' };
 const room = new Room('c1', storage);
 const pictures = new Map<string, number>();
+const builds = new Map<string, Buffer>();
 const hosts = new Set<WebSocket>();
 let http: Server, config: ShareConfig, home: string, store: Store, lanes: Lanes;
 
@@ -41,6 +42,18 @@ const comment = (id: string, text: string): Op => ({
 before(async () => {
   const allowed = (headers: Record<string, unknown>) => headers.authorization === `Bearer ${secret}`;
   http = createServer(async (req, res) => {
+    const build = /^\/c\/c1\/builds\/(v_[A-Za-z0-9]+)$/.exec(req.url ?? '')?.[1];
+    if (build) {
+      if (!allowed(req.headers)) return void res.writeHead(401).end();
+      if (req.method === 'PUT') {
+        const parts: Buffer[] = [];
+        for await (const chunk of req) parts.push(chunk as Buffer);
+        builds.set(build, Buffer.concat(parts));
+        return void res.writeHead(200).end();
+      }
+      const zip = builds.get(build);
+      return void (zip ? res.writeHead(200, { 'content-type': 'application/zip' }).end(zip) : res.writeHead(404).end());
+    }
     const key = /^\/c\/c1\/images\/([0-9a-f]{32}(?:@\d+)?)$/.exec(req.url ?? '')?.[1];
     if (!key || !allowed(req.headers)) return void res.writeHead(key ? 401 : 404).end();
     if (req.method === 'HEAD') return void res.writeHead(pictures.has(key) ? 200 : 404).end();
@@ -143,4 +156,35 @@ test('a Mac that moves to another room starts from nothing there', async () => {
   assert.equal(fresh.roomHead, 0);
   assert.equal(new Store(home).roomHead, 0, 'and that is remembered');
   assert.ok(fresh.copyDown({ seq: 1, at: 1, actor: anna, op: { type: 'thread.resolved', threadId: 'th_anna001' } }), 'the new room\'s first entry is taken');
+});
+
+test('a build is published once and comes back whole on another Mac', async () => {
+  // A stand-in for a built app: a folder with a file in it.
+  const app = join(home, 'Zwaailicht.app');
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, 'Info.plist'), '<plist>zwaailicht</plist>');
+  const mine = new Store(home);
+  const share = new Share(mine, lanes, config);
+  share.start();
+  try {
+    await until(() => share.status.connected, 'connected');
+    await share.publishBuild('lane_zw', 'v_1', app, 'com.ocho.zwaailicht');
+    assert.equal(builds.size, 1);
+    assert.equal(mine.state.builds['lane_zw']!.bundleId, 'com.ocho.zwaailicht');
+    await until(() => room.state.builds['lane_zw'] !== undefined, 'the room hears there is a build');
+    await share.publishBuild('lane_zw', 'v_1', app, 'com.ocho.zwaailicht');
+    assert.equal([...mine.since(0)].filter((e) => e.op.type === 'build.published').length, 1, 'the same build is not sent twice');
+
+    const pulled = await share.fetchBuild('lane_zw');
+    try {
+      assert.equal(pulled.bundleId, 'com.ocho.zwaailicht');
+      assert.ok(existsSync(join(pulled.app, 'Info.plist')));
+      assert.equal(readFileSync(join(pulled.app, 'Info.plist'), 'utf8'), '<plist>zwaailicht</plist>');
+    } finally {
+      rmSync(pulled.dir, { recursive: true, force: true });
+    }
+    await assert.rejects(share.fetchBuild('lane_none'), /no build to pull/);
+  } finally {
+    share.stop();
+  }
 });

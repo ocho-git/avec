@@ -3,8 +3,11 @@
 //
 // Nothing here makes the daemon wait. The local log is written first, as always; this follows behind it, and
 // catches up after the Mac has been asleep or offline. Nothing on the Mac listens for the room: it only dials out.
-import { existsSync, readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { WebSocket } from 'ws';
 import { forShare, parseServerMessage, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
@@ -34,6 +37,8 @@ export function readShareConfig(home: string): ShareConfig | undefined {
     return undefined;
   }
 }
+
+const run = promisify(execFile);
 
 export interface ShareStatus {
   connected: boolean;
@@ -165,6 +170,43 @@ export class Share {
       this.#later(this.#retry, () => this.#connect());
       this.#retry = Math.min(this.#retry * 2, 30_000);
     });
+  }
+
+  /**
+   * Puts the lane's app, as just built for the simulator, where other Macs on the canvas can pull it, and says so
+   * in the log. The same build is not sent twice.
+   */
+  async publishBuild(laneId: string, versionId: string, app: string, bundleId: string): Promise<void> {
+    if (this.#store.state.builds[laneId]?.versionId === versionId) return;
+    const dir = mkdtempSync(join(tmpdir(), 'avec-build-'));
+    try {
+      const zip = join(dir, 'app.zip');
+      await run('ditto', ['-c', '-k', '--keepParent', app, zip]);
+      const bytes = readFileSync(zip);
+      const response = await fetch(`${this.config.url}/c/${this.config.canvasId}/builds/${versionId}`, { method: 'PUT', headers: { ...this.#headers(), 'content-type': 'application/zip', 'content-length': String(bytes.length) }, body: new Uint8Array(bytes) });
+      if (!response.ok) throw new Error(`The build could not be sent (${response.status}).`);
+      this.#store.append({ kind: 'system' }, { type: 'build.published', laneId, versionId, bundleId, bytes: bytes.length });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * Fetches another lane's newest build and unpacks it. Returns the folder of the app, to install and run.
+   * Running it is running someone else's code on this Mac: the caller asks this Mac's owner first.
+   */
+  async fetchBuild(laneId: string): Promise<{ app: string; bundleId: string; dir: string }> {
+    const build = this.#store.state.builds[laneId];
+    if (!build) throw new Error('That lane has no build to pull yet. Its Mac publishes one when it next builds.');
+    const response = await fetch(`${this.config.url}/c/${this.config.canvasId}/builds/${build.versionId}`, { headers: this.#headers() });
+    if (!response.ok) throw new Error(`The build could not be fetched (${response.status}).`);
+    const dir = mkdtempSync(join(tmpdir(), 'avec-pull-'));
+    const zip = join(dir, 'app.zip');
+    writeFileSync(zip, Buffer.from(await response.arrayBuffer()));
+    await run('ditto', ['-x', '-k', zip, dir]);
+    const app = readdirSync(dir).find((name) => name.endsWith('.app'));
+    if (!app) throw new Error('The build that came down holds no app.');
+    return { app: join(dir, app), bundleId: build.bundleId, dir };
   }
 
   /** Sends up what the room does not have yet, oldest first, a batch at a time. One run at a time. */

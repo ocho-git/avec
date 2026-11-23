@@ -16,6 +16,8 @@ export type Op =
   | { type: 'version.created'; version: Version }
   | { type: 'map.updated'; laneId: Id; versionId?: Id; map: ScreenMap }
   | { type: 'frame.captured'; frame: Frame }
+  /** The lane's app, built for the simulator at that version, is in the room's storage for others to pull and run. */
+  | { type: 'build.published'; laneId: Id; versionId: Id; bundleId: string; bytes: number }
   // Comments. An agent's reply is a comment with `reply` set.
   | { type: 'thread.opened'; thread: Thread; comment: Comment }
   | { type: 'comment.added'; comment: Comment }
