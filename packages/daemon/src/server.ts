@@ -278,9 +278,11 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (!body) return 'A comment needs text, at most 4000 characters.';
       if (!anchor) return 'The comment is not attached to a known lane.';
       const versionId = state.laneVersions[anchor.laneId]?.at(-1);
+      // Drawings the comment is about: only ones that exist, and not more than a handful.
+      const drawn = Array.isArray(proposed.thread.strokes) ? proposed.thread.strokes.filter((id): id is string => typeof id === 'string' && !!state.strokes[id]).slice(0, 20) : [];
       return {
         type: 'thread.opened',
-        thread: { id: proposed.thread.id, anchor, status: 'open', ...(versionId ? { versionId } : {}), createdAt: now },
+        thread: { id: proposed.thread.id, anchor, status: 'open', ...(versionId ? { versionId } : {}), ...(drawn.length ? { strokes: drawn } : {}), createdAt: now },
         comment: { id: proposed.comment.id, threadId: proposed.thread.id, author: me, text: body, mentions: parseMentions(body), createdAt: now },
       };
     }

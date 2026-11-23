@@ -151,6 +151,11 @@ export interface Thread {
   versionId?: Id;
   /** When the thread was last reopened after being resolved. */
   reopenedAt?: Time;
+  /**
+   * Drawings this thread is about: the person drew on the still, then said something about what they drew.
+   * The thread then points at the drawing, not at one element.
+   */
+  strokes?: Id[];
   createdAt: Time;
 }
 

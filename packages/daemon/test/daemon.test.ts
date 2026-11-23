@@ -434,3 +434,46 @@ test('a log has a name that lasts as long as it does, and no other log shares it
   });
   assert.equal(welcome.t === 'welcome' && welcome.logId, daemon.store.logId);
 });
+
+test('a comment on a drawing tells the agent what was drawn around', async () => {
+  const c = await canvas();
+  // Two strokes around the back button of the still from the earlier test (16, 82, 44 x 44 pt), and one elsewhere.
+  const draw = (id: string, points: [number, number, number][]): Op => ({ type: 'stroke.added', stroke: { id, anchor: { laneId: lane.id, screenId: 'IncidentDetail' }, points, color: '#ff3b30', width: 3, author: { kind: 'system' }, createdAt: 0 } } as Op);
+  const a = fresh('st'), b = fresh('st');
+  await c.propose(draw(a, [[8, 76, 0.5], [70, 76, 0.5], [70, 132, 0.5]]));
+  await c.propose(draw(b, [[70, 132, 0.5], [8, 132, 0.5], [8, 76, 0.5]]));
+  const threadId = fresh('th');
+  const opened = await c.propose({
+    type: 'thread.opened',
+    thread: { id: threadId, anchor: { laneId: lane.id, screenId: 'IncidentDetail' }, status: 'open', strokes: [a, b, 'st_doesnotexist'], createdAt: 0 },
+    comment: { id: fresh('c'), threadId, author: { kind: 'system' }, text: '@claude this is too small', mentions: [], createdAt: 0 },
+  });
+  assert.equal(opened.t, 'ack');
+  assert.deepEqual(daemon.store.state.threads[threadId]!.strokes, [a, b], 'only drawings that exist are kept');
+  const context = (await (await fetch(`${base}/tools/context?thread=${threadId}`)).json()) as { drawnAround: { x: number; y: number; width: number; height: number }; drawnAroundElements: { identifier?: string }[]; drawingCrop: string };
+  assert.deepEqual([context.drawnAround.x, context.drawnAround.y, context.drawnAround.width, context.drawnAround.height], [8, 76, 62, 56]);
+  assert.deepEqual(context.drawnAroundElements.map((e) => e.identifier), ['SheetHeader.backButton']);
+  assert.ok(context.drawingCrop.endsWith(`${threadId}-drawing.png`));
+  const delivered = await hook('UserPromptSubmit', 's2');
+  assert.match(delivered?.hookSpecificOutput?.additionalContext ?? '', /about something they drew on it/);
+  await hook('Stop', 's2');
+  c.close();
+});
+
+test('after a restart, an idle session that is still waiting is recognised from the log', async () => {
+  await hook('UserPromptSubmit', 's-idle');
+  await hook('Stop', 's-idle'); // It has run a turn in the lane and is now idle, its waiter asking.
+  await daemon.close();
+  daemon = await startDaemon({ port: 0, home });
+  daemon.lanes.holdMs = 150;
+  base = `http://127.0.0.1:${daemon.port}`;
+  const waiter = fetch(`${base}/wait?session=s-idle`); // The same waiter, asking again once the daemon is back.
+  await new Promise((r) => setTimeout(r, 30));
+  const c = await canvas();
+  await c.propose(comment('@claude are you still there?', 'th_afterrst1'));
+  const res = await waiter;
+  assert.equal(res.status, 200, 'it is handed the comment, not told to stop');
+  assert.match(await res.text(), /are you still there/);
+  assert.equal((await fetch(`${base}/wait?session=never-seen`)).status, 410, 'a session the log has never seen is still turned away');
+  c.close();
+});

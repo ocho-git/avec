@@ -44,12 +44,21 @@ if (!sessionId) process.exit(0);
 if (isOneShot()) process.exit(0);
 const base = process.env.AVEC_DAEMON || 'http://127.0.0.1:4747';
 
+// The daemon may restart while this session is idle. Keep asking for a couple of minutes before giving up,
+// so a restart does not leave the session deaf to comments until its next turn.
+const patienceMs = 120_000;
+let unreachableSince = 0;
+
 for (;;) {
   let response;
   try {
     response = await fetch(`${base}/wait?session=${encodeURIComponent(sessionId)}`);
+    unreachableSince = 0;
   } catch {
-    process.exit(0);
+    unreachableSince ||= Date.now();
+    if (Date.now() - unreachableSince > patienceMs) process.exit(0);
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    continue;
   }
   if (response.status === 200) {
     process.stderr.write(await response.text());

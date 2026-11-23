@@ -21,6 +21,10 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
     const frames: Id[] = [], problems: string[] = [];
     // A fixed moment for every preview, so sample data that says "15 minutes ago" always shows the same clock time.
     const now = map.app.clock ?? defaultClock;
+    // If the app itself is in front, iOS adds a "back to <app>" link to the status bar of whatever opens next,
+    // and it ends up in the first still. So the app is closed and the home screen brought forward first.
+    if (map.app.bundleId) await sim.simctl('terminate', sim.udid, map.app.bundleId).catch(() => undefined);
+    await sim.simctl('launch', sim.udid, 'com.apple.springboard').catch(() => undefined);
     for (const screen of map.screens) {
       for (const state of screen.states) {
         if (!state.preview) continue;
