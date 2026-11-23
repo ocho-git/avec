@@ -4328,19 +4328,18 @@ button:disabled {
   -webkit-user-select: none;
 }
 
-/* The phone, its buttons and the line under them are one group, centred in the panel for as long as it fits. */
-.sim-pane {
-  justify-content: center;
-}
-
-.sim-pane[data-quiet] {
-  justify-content: flex-start;
-}
-
+/* The phone is centred in what is left above its buttons; the buttons and the line over them sit at the bottom of the panel. */
 .sim-stage {
-  flex: 0 0 auto;
+  flex: 1;
+  min-height: 0;
   display: flex;
+  align-items: center;
   justify-content: center;
+}
+
+.sim-pane[data-quiet] .sim-stage {
+  align-items: flex-start;
+  justify-content: flex-start;
 }
 
 .sim-none {
@@ -4646,4 +4645,13 @@ button:disabled {
 
 .bar-panels .icon-button[aria-pressed='true'] .bar-badge[data-urgent] {
   color: var(--red);
+}
+
+/* The shared simulator keeps its line (who controls it) above the buttons, so the row is taller and they stay full size. */
+.sim-foot[data-line] {
+  height: 100px;
+}
+
+.sim-foot[data-line] .sim-status {
+  opacity: 1;
 }

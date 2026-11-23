@@ -14,14 +14,15 @@ export function roomNow() {
 /**
  * The phone's size in the right panel: as wide as the panel allows (with room at the sides), as tall as the room
  * under the head allows, in the device's own proportions. `ref` goes on the element that holds it, padded by
- * `DOCK_PAD_X` at the sides and `DOCK_PAD_Y` at the top (the phone rests on what is below it). The frame is `BEZEL` thick all round; the numbers returned are for the screen.
+ * `DOCK_PAD_X` at the sides and `DOCK_PAD_Y` above and below. `reserve` is the foot under the stage. The frame is `BEZEL` thick all round; the numbers returned are for the screen.
  */
 export const DOCK_PAD_X = 32;
 export const DOCK_PAD_Y = 12;
 export const BEZEL = 10;
 /** The height under the phone: its buttons and hint, and on the shared simulator the line about who controls it. */
 export const FOOT_H = 82;
-export const SEAT_H = 44;
+/** The same, when the line under the phone stays (the shared simulator says who controls it). */
+export const FOOT_LINE_H = 100;
 export function useDockFit(screen: { width: number; height: number }, reserve = 0) {
   const ref = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
@@ -35,7 +36,7 @@ export function useDockFit(screen: { width: number; height: number }, reserve = 
     return () => watch.disconnect();
   }, []);
   const ratio = screen.height / screen.width;
-  const width = Math.max(0, Math.min(box.width - DOCK_PAD_X * 2 - BEZEL * 2, (box.height - DOCK_PAD_Y - BEZEL * 2 - reserve) / ratio));
+  const width = Math.max(0, Math.min(box.width - DOCK_PAD_X * 2 - BEZEL * 2, (box.height - DOCK_PAD_Y * 2 - BEZEL * 2 - reserve) / ratio));
   return { ref, width: Math.floor(width), height: Math.floor(width * ratio) };
 }
 

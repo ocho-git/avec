@@ -6,7 +6,7 @@ import { driving, emptyStream, type StreamState } from '../model/stream.ts';
 import { canDecode, RoomStream, type StreamStats } from '../store/stream.ts';
 import { ControlIcon, HomeIcon } from './icons.tsx';
 import { SimFoot } from './SimFoot.tsx';
-import { BEZEL, DOCK_PAD_X, DOCK_PAD_Y, FOOT_H, SEAT_H, useDockFit, useSimInput } from './sim-hooks.ts';
+import { BEZEL, DOCK_PAD_X, DOCK_PAD_Y, FOOT_LINE_H, useDockFit, useSimInput } from './sim-hooks.ts';
 
 interface SharedSimPanelProps {
   canvasId: string;
@@ -159,7 +159,7 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: Shar
   const [touch, setTouch] = useState<Touch | null>(null);
   const { focused, screen: screenInput } = useSimInput({ send, allowed: me, ready: pictured, onTouch: setTouch });
   const screen = state.screen ?? FALLBACK;
-  const fit = useDockFit(screen, decodes ? FOOT_H + SEAT_H : 0);
+  const fit = useDockFit(screen, decodes ? FOOT_LINE_H : 0);
 
   const note = !decodes
     ? null
@@ -187,7 +187,7 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: Shar
 
   return (
     <div className="dock-pane sim-pane" ref={fit.ref} aria-label="Simulator" data-quiet={!decodes || undefined}>
-      <div className="sim-stage" style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px 0` }}>
+      <div className="sim-stage" style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px` }}>
         {!decodes ? (
           <p className="sim-none">This browser cannot show the shared simulator: it has no video decoding (WebCodecs). A recent Chrome, Edge or Safari can.</p>
         ) : (
@@ -208,7 +208,7 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: Shar
         )}
       </div>
       {decodes && (
-        <SimFoot hint={note}>
+        <SimFoot hint={note} line={state.refused && !me ? state.refused : seat.text}>
           <div className="tool-group">
           <button
             type="button"
@@ -267,11 +267,6 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: Shar
           )}
           </div>
         </SimFoot>
-      )}
-      {decodes && (
-        <div className="sim-seat" data-me={me || undefined}>
-          <span className="sim-seat-text">{state.refused && !me ? state.refused : seat.text}</span>
-        </div>
       )}
     </div>
   );
