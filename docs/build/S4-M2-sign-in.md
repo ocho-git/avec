@@ -53,3 +53,7 @@ Token checking is tested with a signing key of our own in place of Google's (wro
 - **A Mac is linked to one canvas.** Sharing the same Mac with a second canvas is a second link. Simple, and enough for now.
 - **Invites are matched on a fresh sign-in token**, not on an address we stored earlier.
 - **The development way in stays behind `DEV=1`**, which exists only in `.dev.vars` on a developer's machine.
+
+## The local page goes to the room (24 November 2026)
+
+While a Mac shares its canvas and its room answers, opening `http://127.0.0.1:4747` sends you to the canvas on avec.dev (`roomPage` in `packages/daemon/src/server.ts`). That is where the people are: who is here, cursors, invites, the huddle and the shared simulator. While the room cannot be reached the page stays local, as before. `http://127.0.0.1:4747/?local` always shows the local page, with the exact stills.

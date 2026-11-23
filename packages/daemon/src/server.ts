@@ -389,6 +389,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         res.writeHead(200, { 'content-type': contentTypes[extname(path)] ?? 'application/octet-stream', 'cache-control': 'private, max-age=31536000, immutable' });
         return void res.end(readFileSync(path));
       }
+      // A Mac that shares its canvas: the page is the room's, where the people, their cursors, the huddle and
+      // the shared simulator are. While the room cannot be reached, or with ?local, it stays the page here.
+      const room = req.method === 'GET' ? roomPage(url, share) : undefined;
+      if (room) {
+        res.writeHead(302, { location: room, 'cache-control': 'no-store' });
+        return void res.end();
+      }
       // Everything else is the canvas app itself, when it has been built.
       if (req.method === 'GET' && serveCanvas(canvasDir, url.pathname, res)) return;
       res.writeHead(404).end();
@@ -520,11 +527,21 @@ const contentTypes: Record<string, string> = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.map': 'application/json',
 };
 
+/** The shared canvas's address in its room, when a request for this Mac's page should go there instead. */
+export function roomPage(url: URL, share: Pick<Share, 'config' | 'status'> | undefined): string | undefined {
+  if (!share?.status.connected || url.searchParams.has('local')) return undefined;
+  // The page only: a path that is not a file and not one of ours.
+  if (extname(url.pathname) !== '' || OURS.test(url.pathname)) return undefined;
+  return `${share.config.url.replace(/\/$/, '')}/c/${encodeURIComponent(share.config.canvasId)}`;
+}
+
+const OURS = /^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull|stills|touch)(\/|$)/;
+
 /** Serves a file of the built canvas, or its index for any path that is not a file. False when there is no build. */
 function serveCanvas(dir: string, pathname: string, res: ServerResponse): boolean {
   const index = join(dir, 'index.html');
   if (!existsSync(index)) return false;
-  if (/^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull)(\/|$)/.test(pathname)) return false; // Ours: a miss there is a 404.
+  if (OURS.test(pathname)) return false; // Ours: a miss there is a 404.
   const wanted = normalize(join(dir, decodeURIComponent(pathname)));
   const isFile = wanted.startsWith(dir + '/') && extname(wanted) !== '';
   if (isFile && !existsSync(wanted)) return false; // A missing asset is a 404, not the page.
