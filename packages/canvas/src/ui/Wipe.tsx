@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { Rect } from '@avec/protocol';
 
 /**
@@ -6,8 +7,9 @@ import type { Rect } from '@avec/protocol';
  * show on the after side only, so they never sit over the picture being compared against.
  */
 export function WipeLayers({ before, after, boxes, size, labels, note }: {
-  before: string;
-  after: string;
+  /** A picture's address, or layers already laid out (a tall still's bands and window). */
+  before: string | ReactNode;
+  after: string | ReactNode;
   boxes: readonly Rect[];
   /** The still's size in points. */
   size: { width: number; height: number };
@@ -17,10 +19,8 @@ export function WipeLayers({ before, after, boxes, size, labels, note }: {
 }) {
   return (
     <>
-      <img className="wipe-after" src={after} alt="" draggable={false} decoding="async" />
-      <div className="wipe-before">
-        <img src={before} alt="" draggable={false} decoding="async" />
-      </div>
+      {typeof after === 'string' ? <img className="wipe-after" src={after} alt="" draggable={false} decoding="async" /> : <div className="wipe-after">{after}</div>}
+      <div className="wipe-before">{typeof before === 'string' ? <img src={before} alt="" draggable={false} decoding="async" /> : before}</div>
       {boxes.length > 0 && (
         <svg className="wipe-boxes" viewBox={`0 0 ${size.width} ${size.height}`} preserveAspectRatio="none" aria-hidden="true">
           {boxes.map((b, i) => (

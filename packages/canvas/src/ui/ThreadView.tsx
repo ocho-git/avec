@@ -1,4 +1,5 @@
 import { Fragment, useMemo, useState } from 'react';
+import { authorName, describeAnchor } from '../model/inbox.ts';
 import { commentsOf, type Actor, type Anchor, type CanvasState, type Comment, type Frame, type Op, type ScreenMap, type Thread } from '@avec/protocol';
 import { stillName } from '../chrome.ts';
 import { agentName, agentState, answersReplies, isAgentReply, newId, replyStatusLabel, textParts, threadAgent, type AgentState } from '../model/threads.ts';
@@ -11,11 +12,6 @@ import { CheckIcon, CloseIcon, LinkIcon } from './icons.tsx';
 /** Stills arrive about 20 s after a turn ends. Until this long after the version, say they are coming. */
 const CAPTURE_WAIT_MS = 90_000;
 
-export function authorName(actor: Actor): string {
-  if (actor.kind === 'person') return actor.name;
-  if (actor.kind === 'agent') return agentName(actor.agent);
-  return 'Avec';
-}
 
 /** A reply whose version an earlier reply in the thread already showed: its list would only repeat. */
 function sameVersionAsBefore(state: CanvasState, thread: Thread, comments: readonly Comment[], i: number): boolean {
@@ -38,14 +34,6 @@ function shortState(s: AgentState): string {
   }
 }
 
-export function describeAnchor(anchor: Anchor, map: ScreenMap | undefined, drawing = false): { where: string; what: string } {
-  if (anchor.place && drawing) return { where: 'On the canvas', what: anchor.place.view === 'flows' ? 'Drawing in Flows' : 'Drawing in Grid' };
-  if (anchor.place) return { where: 'On the canvas', what: anchor.place.view === 'flows' ? 'Note in Flows' : 'Note in Grid' };
-  const screen = map?.screens.find((s) => s.id === anchor.screenId);
-  const state = screen?.states.find((s) => s.id === anchor.stateId);
-  const where = [screen?.title ?? anchor.screenId, state && screen && screen.states.length > 1 ? state.title : ''].filter(Boolean).join(' · ');
-  return { where: where || 'Canvas', what: anchor.element ?? (drawing ? 'Drawing' : 'Whole screen') };
-}
 
 export function CommentText({ text }: { text: string }) {
   return (
@@ -262,3 +250,5 @@ function Proof({ state, thread, reply, now, comparing, onShowCompare }: {
     </div>
   );
 }
+
+export { authorName, describeAnchor } from '../model/inbox.ts';

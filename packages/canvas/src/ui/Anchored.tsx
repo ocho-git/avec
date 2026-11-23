@@ -13,14 +13,17 @@ const EDGE = 16;
  * not through React. When there is no room to its right, the canvas eases over once to make room.
  * On a phone it is a bottom sheet instead, and the canvas moves so the thing it is about stays above it.
  */
-export function Anchored({ controller, target, narrow, top, children }: {
+export function Anchored({ controller, target, narrow, top, reserve, children }: {
   controller: ViewportController;
   target: PanelTarget | null;
   narrow: boolean;
   /** Page pixels from the top that the panel stays below (the bar). */
   top: number;
+  /** Page pixels docked panels take on the right and along the bottom: the panel stays clear of them. */
+  reserve: { right: number; bottom: number };
   children: ReactNode;
 }) {
+  const room = () => ({ width: controller.viewSize.width - reserve.right, height: controller.viewSize.height - reserve.bottom });
   const wrap = useRef<HTMLDivElement>(null);
   const latest = useRef(target);
   latest.current = target;
@@ -31,11 +34,11 @@ export function Anchored({ controller, target, narrow, top, children }: {
     const place = () => {
       const t = latest.current;
       if (!t) return;
-      const p = panelPlace(t, controller.viewport, controller.viewSize, { width: el.offsetWidth, height: el.offsetHeight }, top);
+      const p = panelPlace(t, controller.viewport, room(), { width: el.offsetWidth, height: el.offsetHeight }, top);
       el.style.transform = `translate3d(${Math.round(p.left)}px, ${Math.round(p.top)}px, 0)`;
       // The panel is never taller than the room below where it sits.
-      const room = `${Math.max(160, Math.round(controller.viewSize.height - p.top - 16))}px`;
-      if (el.style.getPropertyValue('--room') !== room) el.style.setProperty('--room', room);
+      const space = `${Math.max(160, Math.round(room().height - p.top - 16))}px`;
+      if (el.style.getPropertyValue('--room') !== space) el.style.setProperty('--room', space);
     };
     place();
     const observer = new ResizeObserver(place);
@@ -45,7 +48,7 @@ export function Anchored({ controller, target, narrow, top, children }: {
       stop();
       observer.disconnect();
     };
-  }, [controller, narrow, top, target?.rect.x, target?.rect.y, target?.rect.width, target?.rect.height, target?.focus.y]);
+  }, [controller, narrow, top, reserve.right, reserve.bottom, target?.rect.x, target?.rect.y, target?.rect.width, target?.rect.height, target?.focus.y]);
 
   // Make room once when opened for something new: to the right on a wide page, above the sheet on a phone.
   const key = target?.key;
@@ -54,7 +57,7 @@ export function Anchored({ controller, target, narrow, top, children }: {
     const t = latest.current;
     if (!el || !t) return;
     const v = controller.viewport;
-    const view = controller.viewSize;
+    const view = room();
     if (narrow) {
       const sheet = view.height * 0.62;
       const f = { top: t.focus.y * v.k + v.y, bottom: (t.focus.y + t.focus.height) * v.k + v.y, left: t.focus.x * v.k + v.x, right: (t.focus.x + t.focus.width) * v.k + v.x };
@@ -75,7 +78,7 @@ export function Anchored({ controller, target, narrow, top, children }: {
       if (shift > 0) controller.animateTo({ k: v.k, x: v.x - shift, y: v.y });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, narrow, controller]);
+  }, [key, narrow, controller, reserve.right]);
 
   if (narrow || !target) return <>{children}</>;
   return (

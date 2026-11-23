@@ -1,0 +1,101 @@
+// The Comments panel: every thread in a lane, newest activity first, with what is new to this viewer. Pure.
+import { commentsOf, type Actor, type Anchor, type CanvasState, type Id, type ScreenMap } from '@avec/protocol';
+import { agentName, agentState, agentStateLine, threadAgent, type AgentState } from './threads.ts';
+
+export function authorName(actor: Actor): string {
+  if (actor.kind === 'person') return actor.name;
+  if (actor.kind === 'agent') return agentName(actor.agent);
+  return 'Avec';
+}
+
+/** Where a thread is pinned, in words: the screen and state, then the element, a drawing, or the whole screen. */
+export function describeAnchor(anchor: Anchor, map: ScreenMap | undefined, drawing = false): { where: string; what: string } {
+  if (anchor.place && drawing) return { where: 'On the canvas', what: anchor.place.view === 'flows' ? 'Drawing in Flows' : 'Drawing in Grid' };
+  if (anchor.place) return { where: 'On the canvas', what: anchor.place.view === 'flows' ? 'Note in Flows' : 'Note in Grid' };
+  const screen = map?.screens.find((s) => s.id === anchor.screenId);
+  const state = screen?.states.find((s) => s.id === anchor.stateId);
+  const where = [screen?.title ?? anchor.screenId, state && screen && screen.states.length > 1 ? state.title : ''].filter(Boolean).join(' · ');
+  return { where: where || 'Canvas', what: anchor.element ?? (drawing ? 'A drawing' : 'Whole screen') };
+}
+
+export type RowState = 'note' | 'waiting' | 'working' | 'done' | 'partly' | 'not_done' | 'question' | 'resolved';
+
+export interface ThreadRow {
+  threadId: Id;
+  /** Who started it. */
+  author: string;
+  /** The first line of its first comment. */
+  first: string;
+  where: string;
+  what: string;
+  state: RowState;
+  /** The state in words: "Waiting for Claude", "Done", "Resolved", "Note". */
+  stateText: string;
+  /** The agent the thread belongs to, if a person tagged one. */
+  agent?: string;
+  /** Newest activity: a comment, a hand-over to the agent. */
+  at: number;
+  /** Has a comment this viewer has not seen. */
+  isNew: boolean;
+  /** Comments in it. */
+  count: number;
+}
+
+function rowState(s: AgentState, resolved: boolean): RowState {
+  if (resolved) return 'resolved';
+  return s.kind === 'replied' ? s.status : s.kind;
+}
+
+/** Every thread of a lane, newest activity first. */
+export function threadRows(state: CanvasState, laneId: Id, seen: { has(id: Id): boolean }): ThreadRow[] {
+  const map = state.maps[laneId];
+  const rows: ThreadRow[] = [];
+  for (const thread of Object.values(state.threads)) {
+    if (thread.anchor.laneId !== laneId) continue;
+    const comments = commentsOf(state, thread.id);
+    const first = comments[0];
+    const s = agentState(state, thread.id);
+    const resolved = thread.status === 'resolved';
+    const anchor = describeAnchor(thread.anchor, map, (thread.strokes?.length ?? 0) > 0);
+    let at = thread.createdAt;
+    for (const c of comments) at = Math.max(at, c.createdAt);
+    for (const c of comments) {
+      const d = state.delivered[c.id];
+      if (d) at = Math.max(at, d.at);
+    }
+    if (thread.reopenedAt) at = Math.max(at, thread.reopenedAt);
+    const owner = threadAgent(state, thread.id);
+    const row: ThreadRow = {
+      threadId: thread.id,
+      author: first ? authorName(first.author) : '',
+      first: (first?.text ?? '').split('\n')[0]!.trim(),
+      where: anchor.where,
+      what: anchor.what,
+      state: rowState(s, resolved),
+      stateText: resolved ? 'Resolved' : agentStateLine(s),
+      at,
+      isNew: comments.some((c) => !seen.has(c.id)),
+      count: comments.length,
+    };
+    if (owner) row.agent = agentName(owner);
+    rows.push(row);
+  }
+  return rows.sort((a, b) => b.at - a.at || (a.threadId < b.threadId ? -1 : 1));
+}
+
+export type InboxFilter = 'all' | 'open' | 'agent' | 'new' | 'resolved';
+
+export function filterRows(rows: readonly ThreadRow[], filter: InboxFilter): ThreadRow[] {
+  switch (filter) {
+    case 'all':
+      return [...rows];
+    case 'open':
+      return rows.filter((r) => r.state !== 'resolved');
+    case 'agent':
+      return rows.filter((r) => r.agent !== undefined && r.state !== 'resolved');
+    case 'new':
+      return rows.filter((r) => r.isNew);
+    case 'resolved':
+      return rows.filter((r) => r.state === 'resolved');
+  }
+}

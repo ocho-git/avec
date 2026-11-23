@@ -76,8 +76,15 @@ export interface Layout {
  */
 export type LayoutFn = (input: LayoutInput) => Layout;
 
-/** Size of a frame in points. */
+/** Size of a frame on the canvas, in points. */
 export function frameSize(frame: Frame): { width: number; height: number } {
+  // A tall still (a whole scrolling screen) is laid out at the size of the device's screen.
+  if (frame.viewport && frame.pinned) return { width: frame.viewport.width, height: frame.viewport.height };
+  return pictureSize(frame);
+}
+
+/** Size of a frame's picture in points: taller than the frame for a tall still. */
+export function pictureSize(frame: Frame): { width: number; height: number } {
   const scale = frame.image.scale > 0 ? frame.image.scale : 1;
   return { width: frame.image.width / scale, height: frame.image.height / scale };
 }

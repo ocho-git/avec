@@ -3,6 +3,7 @@ import { subjectKey, type Frame } from '@avec/protocol';
 import type { Detail, FrameLines } from '../chrome.ts';
 import { imageUrl, pickWidth } from '../images.ts';
 import type { PlacedFrame } from '../layout/index.ts';
+import { tallOf, type Tall } from '../model/tall.ts';
 import { changeLabel, changeMarks } from '../model/versions.ts';
 import { WipeLayers } from './Wipe.tsx';
 
@@ -19,6 +20,8 @@ interface FrameViewProps {
   unseen: boolean;
   /** Shown as a wipe against this frame (the same subject, the version before). */
   compareWith?: { frame: Frame; label: string } | undefined;
+  /** How far a tall still's content is scrolled, in points. */
+  scroll?: number;
   /** Makes each copy its own download, so the speed check does not share one decoded image. */
   bust?: string | undefined;
 }
@@ -41,12 +44,22 @@ function CompareGlyph() {
 }
 
 /** One still on the surface, with its lines above it. Positions are in world units; the layer does the zoom. */
-export const FrameView = memo(function FrameView({ placed, lines, detail, devicePixels, imageBase, rounded, selected, unseen, compareWith, bust }: FrameViewProps) {
+export const FrameView = memo(function FrameView({ placed, lines, detail, devicePixels, imageBase, rounded, selected, unseen, compareWith, scroll = 0, bust }: FrameViewProps) {
   const { frame } = placed;
   const src = srcFor(frame, imageBase, devicePixels, bust);
   const change = changeLabel(frame);
   const marks = useMemo(() => changeMarks(frame), [frame]);
   const comparing = compareWith !== undefined;
+  const tall = useMemo(() => tallOf(frame), [frame]);
+  const beforeTall = useMemo(() => (compareWith ? tallOf(compareWith.frame) : null), [compareWith]);
+  // An older still of one screen, against a tall one: laid out with the tall one's bands, so it scrolls along, and
+  // below its end there is nothing to compare.
+  const beforeAs = useMemo((): Tall | null => {
+    if (beforeTall || !tall || !compareWith) return beforeTall;
+    const img = compareWith.frame.image;
+    const imageHeight = (img.height / (img.scale > 0 ? img.scale : 1)) * (tall.width / (img.width / (img.scale > 0 ? img.scale : 1)));
+    return { ...tall, imageHeight, content: Math.max(0, imageHeight - tall.top - tall.bottom), max: Math.max(0, imageHeight - tall.height) };
+  }, [beforeTall, tall, compareWith]);
   // The mark is a control: the surface finds it by `data-key` when it is clicked or tapped.
   const showMark = change && (detail === 'full' || (detail === 'title' && (change.kind === 'changed' || comparing)));
 
@@ -60,22 +73,28 @@ export const FrameView = memo(function FrameView({ placed, lines, detail, device
       data-selected={selected || undefined}
       data-rounded={rounded || undefined}
       data-comparing={comparing || undefined}
-      style={{ left: placed.x, top: placed.y, width: placed.width, height: placed.height, '--w': placed.width } as CSSProperties}
+      data-tall={tall ? true : undefined}
+      style={{ left: placed.x, top: placed.y, width: placed.width, height: placed.height, '--w': placed.width, ...(tall ? { '--scroll': scroll, '--max': tall.max || 1, '--h': placed.height, '--th': Math.max(24, (placed.height * tall.window) / tall.content) } : {}) } as CSSProperties}
     >
       {compareWith ? (
         <div className="frame-still wipe" data-ready>
           <WipeLayers
-            before={srcFor(compareWith.frame, imageBase, devicePixels, bust)}
-            after={src}
-            boxes={marks.boxes}
+            before={beforeAs ? <TallLayers src={srcFor(compareWith.frame, imageBase, devicePixels, bust)} tall={beforeAs} short={!beforeTall} /> : srcFor(compareWith.frame, imageBase, devicePixels, bust)}
+            after={tall ? <TallLayers src={src} tall={tall} boxes={marks.boxes} /> : src}
+            boxes={tall ? [] : marks.boxes}
             size={placed}
             labels={{ before: compareWith.label, after: lines.version || 'Now' }}
-            note={marks.most ? 'Most of the screen moved' : undefined}
+            note={tall && !beforeTall ? `${compareWith.label} was one screen` : marks.most ? 'Most of the screen moved' : undefined}
           />
+        </div>
+      ) : tall ? (
+        <div className="frame-still" data-loaded>
+          <TallLayers src={src} tall={tall} />
         </div>
       ) : (
         <Still src={src} alt={`${lines.title}${lines.state ? `, ${lines.state}` : ''}`} />
       )}
+      {tall && detail !== 'none' && <ScrollBar tall={tall} boxes={marks.most ? [] : marks.boxes} />}
       {detail !== 'none' && (
         <div className="frame-chrome">
           <div className="frame-line">
@@ -147,6 +166,51 @@ function Still({ src, alt }: { src: string; alt: string }) {
     <div className="frame-still" data-loaded={shown !== null || undefined}>
       {under !== null && under !== shown && <img key={under} src={under} alt="" decoding="async" draggable={false} />}
       {shown !== null && <img key={shown} src={shown} alt={alt} decoding="async" draggable={false} data-first={first.current === shown || undefined} />}
+    </div>
+  );
+}
+
+/**
+ * A tall still in its frame: the top band and the bottom band where the screen has them, and the content between,
+ * moved up by `--scroll` (points), which the surface sets. Boxes around changes scroll with the content.
+ */
+function TallLayers({ src, tall, boxes = [], short }: { src: string; tall: Tall; boxes?: readonly { x: number; y: number; width: number; height: number }[]; short?: boolean }) {
+  const img = (offset: number) => (
+    <img src={src} alt="" draggable={false} decoding="async" style={{ top: -offset, height: tall.imageHeight }} />
+  );
+  return (
+    <>
+      {tall.window > 0 && (
+        <div className="tall-window" data-short={short || undefined} style={{ top: tall.top, height: tall.window }}>
+          <div className="tall-scroll">
+            {img(tall.top)}
+            {boxes.length > 0 && (
+              <svg className="wipe-boxes" style={{ top: -tall.top, height: tall.imageHeight }} viewBox={`0 0 ${tall.width} ${tall.imageHeight}`} preserveAspectRatio="none" aria-hidden="true">
+                {boxes.map((b, i) => (
+                  <rect key={i} x={b.x} y={b.y} width={b.width} height={b.height} rx={Math.min(8, b.width / 4, b.height / 4)} vectorEffect="non-scaling-stroke" />
+                ))}
+              </svg>
+            )}
+          </div>
+        </div>
+      )}
+      {tall.top > 0 && <div className="tall-band" style={{ top: 0, height: tall.top }}>{img(0)}</div>}
+      {tall.bottom > 0 && <div className="tall-band" style={{ top: tall.height - tall.bottom, height: tall.bottom }}>{img(tall.imageHeight - tall.bottom)}</div>}
+    </>
+  );
+}
+
+/**
+ * Beside a tall still, outside it so it is not taken for part of the app: how much more there is and how far
+ * along, with a tick wherever something changed.
+ */
+function ScrollBar({ tall, boxes }: { tall: Tall; boxes: readonly { y: number; height: number }[] }) {
+  return (
+    <div className="tall-bar" aria-hidden="true">
+      <span className="tall-thumb" />
+      {boxes.map((b, i) => (
+        <span key={i} className="tall-tick" style={{ top: `${(b.y / tall.imageHeight) * 100}%`, height: `${Math.max(0.5, (b.height / tall.imageHeight) * 100)}%` }} />
+      ))}
     </div>
   );
 }

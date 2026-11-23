@@ -66,6 +66,9 @@ export class Simulator {
   readonly queue = new Queue();
   #repaired = false;
   #input: WebSocket | undefined;
+  #touches: Promise<void> = Promise.resolve();
+  /** The screen's size in points, once it has been read. It does not change for a simulator. */
+  screen: { width: number; height: number } | undefined;
 
   constructor(udid: string, port = 0) {
     this.udid = udid;
@@ -115,6 +118,7 @@ export class Simulator {
     const res = await fetch(`http://127.0.0.1:${this.port}/helper/${this.udid}/ax`, { signal: AbortSignal.timeout(15_000) });
     if (!res.ok) throw new Error(`The accessibility tree could not be read (${res.status}).`);
     const { screen, elements } = namedElements((await res.json()) as AxNode[]);
+    if (screen.width && screen.height) this.screen = screen;
     return { screen, elements, regions: regionsWithin(elements, screen) };
   }
 
@@ -148,11 +152,17 @@ export class Simulator {
    * One touch event, sent straight to serve-sim's input socket for this simulator. `x` and `y` run from 0 to 1.
    * Only touches are ever sent: serve-sim's socket takes other things too, and none of them go through here.
    */
-  async touch(type: 'begin' | 'move' | 'end', x: number, y: number): Promise<void> {
-    const ws = await this.#inputSocket();
-    const clamp = (n: number) => Math.min(1, Math.max(0, n));
-    // serve-sim's framing: one byte for the kind of input (3 is a touch), then the event as JSON.
-    ws.send(Buffer.concat([Buffer.from([3]), Buffer.from(JSON.stringify({ type, x: clamp(x), y: clamp(y) }))]));
+  touch(type: 'begin' | 'move' | 'end', x: number, y: number): Promise<void> {
+    // One after another, in the order they were asked for: a begin and an end that arrive together
+    // must not overtake each other while the socket is still opening.
+    const sent = this.#touches.then(async () => {
+      const ws = await this.#inputSocket();
+      const clamp = (n: number) => Math.min(1, Math.max(0, n));
+      // serve-sim's framing: one byte for the kind of input (3 is a touch), then the event as JSON.
+      ws.send(Buffer.concat([Buffer.from([3]), Buffer.from(JSON.stringify({ type, x: clamp(x), y: clamp(y) }))]));
+    });
+    this.#touches = sent.catch(() => undefined);
+    return sent;
   }
 
   #inputSocket(): Promise<WebSocket> {

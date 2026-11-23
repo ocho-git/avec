@@ -4,6 +4,7 @@ import {
   type AgentKind, type Anchor, type CanvasState, type Comment, type Frame, type Id, type Rect, type ReplyStatus, type Stroke, type Thread,
 } from '@avec/protocol';
 import { strokeBox } from './ink.ts';
+import { pictureBox } from './tall.ts';
 import type { PlacedFrame } from '../layout/types.ts';
 import { visibleRegions, type VisibleRegion } from '../regions.ts';
 
@@ -71,7 +72,7 @@ export const PIN_STACK = 26;
 export function placePins(
   threads: readonly Thread[],
   frames: readonly PlacedFrame[],
-  regionsOf: (p: PlacedFrame) => VisibleRegion[] = (p) => visibleRegions(p.frame.regions, p),
+  regionsOf: (p: PlacedFrame) => VisibleRegion[] = (p) => visibleRegions(p.frame.regions, pictureBox(p)),
   strokes: Readonly<Record<Id, Stroke>> = {},
 ): PinPlace[] {
   const pins: PinPlace[] = [];
@@ -93,7 +94,7 @@ export function placePins(
         continue;
       }
       // An identifier can be on an element the region filter dropped; look in the raw regions too.
-      const region = regionsOf(placed).find((r) => r.identifier === element)?.rect ?? rawRegion(placed.frame, element, placed);
+      const region = regionsOf(placed).find((r) => r.identifier === element)?.rect ?? rawRegion(placed.frame, element, pictureBox(placed));
       if (region) {
         pins.push({
           threadId: thread.id, frameId: placed.frame.id, placedKey: placed.key,

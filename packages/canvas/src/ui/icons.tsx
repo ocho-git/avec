@@ -109,3 +109,54 @@ export const LinkIcon = () => (
     <path d="M9.25 6.75a2.75 2.75 0 0 0-3.9-.1l-2 2a2.75 2.75 0 0 0 3.9 3.9l.75-.75" />
   </Icon>
 );
+
+/** A panel on the left: the navigator. */
+export const SidebarIcon = () => (
+  <Icon>
+    <rect x="2.25" y="3" width="11.5" height="10" rx="2" />
+    <path d="M6.25 3v10" />
+  </Icon>
+);
+
+/** A row of moments: the versions strip. */
+export const TimelineIcon = () => (
+  <Icon>
+    <path d="M2.5 11.5h11" />
+    <circle cx="4.5" cy="11.5" r="1.25" />
+    <circle cx="8" cy="11.5" r="1.25" />
+    <circle cx="11.5" cy="11.5" r="1.25" />
+    <path d="M4.5 9V5.5M8 9V4M11.5 9V6.5" />
+  </Icon>
+);
+
+/** Two speech bubbles: the comments list. */
+export const CommentsIcon = () => (
+  <Icon>
+    <path d="M2.75 10.75V4.5a1.5 1.5 0 0 1 1.5-1.5h5.5a1.5 1.5 0 0 1 1.5 1.5v3.25a1.5 1.5 0 0 1-1.5 1.5H5z" />
+    <path d="M11.25 6h.5a1.5 1.5 0 0 1 1.5 1.5v5.25l-2.25-1.5H8a1.5 1.5 0 0 1-1.5-1.5" />
+  </Icon>
+);
+
+/** A phone: the simulator panel. */
+export const PhoneIcon = () => (
+  <Icon>
+    <rect x="4.25" y="1.75" width="7.5" height="12.5" rx="2" />
+    <path d="M7 12h2" />
+  </Icon>
+);
+
+/** A phone with a play mark: open this screen live in the simulator. */
+export const LiveIcon = () => (
+  <Icon>
+    <rect x="4.25" y="1.75" width="7.5" height="12.5" rx="2" />
+    <path d="M7 6.1v3.8L10 8z" fill="currentColor" strokeWidth="1" />
+  </Icon>
+);
+
+/** Home: back to the app itself. */
+export const HomeIcon = () => (
+  <Icon>
+    <path d="M2.75 7.25L8 2.75l5.25 4.5" />
+    <path d="M4.25 6.25v6.25a.75.75 0 0 0 .75.75h6a.75.75 0 0 0 .75-.75V6.25" />
+  </Icon>
+);

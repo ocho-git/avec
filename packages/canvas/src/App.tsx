@@ -5,18 +5,27 @@ import { layouts, VIEWS, type BuiltView, type Layout } from './layout/index.ts';
 import { anchorStroke, INK, INK_WIDTH, inkOnFrame, placeStrokes, sameDrawing, strokeBox, strokesToShow, type InkPoint } from './model/ink.ts';
 import { pictureProblem, placePicture } from './model/pictures.ts';
 import { frameMatches, linkHash, parseLink, type CanvasLink } from './model/link.ts';
-import { loadPlace, savePlace } from './model/place.ts';
+import { filterRows, threadRows, type InboxFilter } from './model/inbox.ts';
+import { outline as outlineOf, type OutlineRow } from './model/outline.ts';
+import { loadPlace, savePlace, type Panels } from './model/place.ts';
 import { changedSinceLook, createSeenStore } from './model/seen.ts';
 import { agentState, framesWithOpenThreads, lastAgentReply, matchFrame, newId, placePins, threadsOf } from './model/threads.ts';
 import { compareFor, framesAsOf, stillsForReply, versionsOf, versionToShow } from './model/versions.ts';
 import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
 import type { CanvasStore } from './store/store.ts';
-import { ChevronDown } from './ui/icons.tsx';
+import { CommentsPanel } from './ui/CommentsPanel.tsx';
+import { ChevronDown, CommentsIcon, PhoneIcon, SidebarIcon, TimelineIcon } from './ui/icons.tsx';
+import { canOpenLive, firstSimPlace, type SimPlace } from './model/sim.ts';
+import { openInSim } from './store/sim.ts';
+import { roomNow, SimPanel } from './ui/SimPanel.tsx';
+import { Navigator } from './ui/Navigator.tsx';
+import { VersionStrip } from './ui/VersionStrip.tsx';
 import { Anchored, type PanelTarget } from './ui/Anchored.tsx';
 import { DrawingComposer, drawingAnchor, Inspector, PlaceComposer } from './ui/Inspector.tsx';
 import { MediaPanel } from './ui/MediaPanel.tsx';
 import { Surface, type Compare, type Tool } from './ui/Surface.tsx';
+import { pictureBox } from './model/tall.ts';
 import { ThreadView } from './ui/ThreadView.tsx';
 import { Versions } from './ui/Versions.tsx';
 import { Tools } from './ui/ZoomControl.tsx';
@@ -69,6 +78,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const [comparing, setComparing] = useState<ReadonlySet<Id>>(() => new Set());
   const [tool, setTool] = useState<Tool>('select');
   const [ink, setInk] = useState<string>(saved.ink ?? INK[0].color);
+  // Panels over the canvas, each toggled from the bar and by a key. All closed on a first visit.
+  const [panels, setPanels] = useState<Panels>(saved.panels ?? { navigator: false, comments: false, versions: false });
+  const [inboxFilter, setInboxFilter] = useState<InboxFilter>('open');
   const [toast, setToast] = useState<{ text: string; tone?: 'error' } | null>(null);
   // Strokes sent and not yet back in the log, so a stroke never blinks out when the pen lifts.
   // The drawing being made: its strokes stay in this page until it is sent with what it is about.
@@ -109,7 +121,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 
   const pins = useMemo<PinView[]>(() => {
     if (!laneId) return [];
-    const places = placePins(threads.filter((t) => !t.anchor.place), layout.frames, (p) => visibleRegions(p.frame.regions, p, lane?.platform), state.strokes);
+    const places = placePins(threads.filter((t) => !t.anchor.place), layout.frames, (p) => visibleRegions(p.frame.regions, pictureBox(p), lane?.platform), state.strokes);
     const out: PinView[] = places.map((p) => {
       const thread = state.threads[p.threadId]!;
       return { threadId: p.threadId, key: `${p.threadId}@${p.placedKey}`, x: p.x, y: p.y, stack: 0, detached: p.detached, look: lookOf(thread, state), resolved: thread.status === 'resolved', box: p.box };
@@ -150,16 +162,22 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // Page pixels kept clear when fitting: the bar (and the filter row on a phone), the lines above the first row,
   // and the panel when one is open (beside the canvas on a wide page, over its lower half on a phone).
   const panelOpen = sheet !== null || selection !== null;
+  // Page pixels the docked panels take: the navigator on the left, comments on the right, versions along the bottom.
+  const dock = useMemo(() => ({
+    left: panels.navigator && !narrow ? 280 : 0,
+    right: panels.comments && !narrow ? 344 : 0,
+    bottom: panels.versions ? (narrow ? 84 : 92) : 0,
+  }), [panels, narrow]);
   const insets = useMemo<Insets>(() => {
     const side = narrow ? 16 : 40;
     return {
       // And the "Showing v4 of 6" line, while an older version is shown.
       top: 44 + (narrow ? 44 : 0) + 68 + (picked !== null ? 44 : 0),
-      right: side + (panelOpen && !narrow ? 360 : 0),
-      bottom: narrow ? (panelOpen ? Math.round(window.innerHeight * 0.55) : 72) : 40,
-      left: side,
+      right: side + dock.right + (panelOpen && !narrow ? 360 : 0),
+      bottom: dock.bottom + (narrow ? (panelOpen ? Math.round(window.innerHeight * 0.55) : 72) : 40),
+      left: side + dock.left,
     };
-  }, [narrow, panelOpen, picked]);
+  }, [narrow, panelOpen, picked, dock]);
 
   const selectedFrame = selection?.kind === 'frame'
     ? (selection.key ? layout.frames.find((p) => p.key === selection.key) : undefined) ?? layout.frames.find((p) => p.frame.id === selection.frameId)
@@ -257,7 +275,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     if (!laneId || points.length === 0) return;
     const { anchor, points: local } = anchorStroke(points, latestLayout.current.frames, laneId, view);
     const stroke: Stroke = { id: newId('st'), anchor, points: local, color: ink, width: INK_WIDTH, author: { kind: 'system' }, createdAt: 0 };
-    const placedKey = anchor.place ? null : latestLayout.current.frames.find((p) => inkOnFrame(anchor, p.frame) && points.some(([x, y]) => x >= p.x && x <= p.x + p.width && y >= p.y && y <= p.y + p.height))?.key ?? null;
+    const placedKey = anchor.place ? null : latestLayout.current.frames.find((p) => inkOnFrame(anchor, p.frame) && points.some(([x, y]) => x >= p.x && x <= p.x + p.width && y >= p.y && y <= p.y + pictureBox(p).height))?.key ?? null;
     setDraft((now) => {
       if (!now) return { strokes: [stroke], placedKey };
       if (!sameDrawing(now.strokes[0]!.anchor, anchor)) {
@@ -429,7 +447,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       return;
     }
     // Room for the panel that will open beside the still.
-    const room = { ...insets, right: insets.right + (narrow ? 0 : 360) };
+    // (The insets count it already when a panel is open.)
+    const room = { ...insets, right: insets.right + (narrow || panelOpen ? 0 : 360) };
     if (link.kind === 'screen') {
       const placed = layout.frames.find((p) => frameMatches(link.subject, p.frame));
       if (!placed) return done('That screen is not on the canvas any more.');
@@ -469,6 +488,79 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       say(ok ? 'Link copied' : 'Could not copy the link', ok ? undefined : 'error');
     }
   }, [currentLink, say]);
+
+  // The simulator panel: floats over everything, where this viewer left it. Only when talking to a daemon.
+  const simBase = source === 'daemon' ? imageBase : null;
+  const [sim, setSim] = useState<SimPlace | undefined>(saved.sim);
+  const [opening, setOpening] = useState<string | null>(null);
+  const [simPoke, setSimPoke] = useState(0);
+  const showSim = useCallback((open: boolean) => {
+    setSim((now) => {
+      const next = now ? { ...now, open } : { ...firstSimPlace({ width: 402, height: 874 }, roomNow()), open };
+      remember({ sim: next });
+      return next;
+    });
+  }, [remember]);
+  const placeSim = useCallback((next: SimPlace) => {
+    setSim(next);
+    remember({ sim: next });
+  }, [remember]);
+  /** Opens a state's preview (or the app) live in the simulator and brings the panel forward. */
+  const openLive = useCallback(async (what: { screenId: string; stateId?: string | undefined } | { app: true }, label: string) => {
+    if (simBase === null) return;
+    showSim(true);
+    setOpening(`Opening ${label}`);
+    const result = await openInSim(simBase, what);
+    setOpening(null);
+    setSimPoke((n) => n + 1);
+    if (!result.ok) say(result.reason, 'error');
+  }, [simBase, showSim, say]);
+  const liveFor = useCallback((row: OutlineRow) => {
+    const s = row.state;
+    if (simBase === null || !s || !canOpenLive(map, s.screenId, s.stateId)) return null;
+    const title = map?.screens.find((x) => x.id === s.screenId)?.title ?? s.screenId;
+    return () => void openLive(s, `${title} · ${row.title}`);
+  }, [simBase, map, openLive]);
+
+  // Panels. On a phone they are full-height sheets, one at a time, in place of whatever was selected.
+  const togglePanel = useCallback((name: keyof Panels) => {
+    setPanels((now) => {
+      const on = !now[name];
+      const next = narrow && on ? { navigator: false, comments: false, versions: false, [name]: true } : { ...now, [name]: on };
+      remember({ panels: next });
+      return next;
+    });
+    if (narrow) setSelection(null);
+  }, [narrow, remember]);
+
+  /* eslint-disable react-hooks/exhaustive-deps */
+  const outline = useMemo(() => outlineOf(state, map, frames, threads), [state, rev, map, frames, threads]);
+  const rows = useMemo(() => (laneId ? threadRows(state, laneId, seen) : []), [state, rev, laneId, seenRev]);
+  /* eslint-enable react-hooks/exhaustive-deps */
+  const newThreads = useMemo(() => filterRows(rows, 'new').length, [rows]);
+
+  // An open thread is read: its comments, and those that arrive while it is open, are seen.
+  useEffect(() => {
+    if (selection?.kind !== 'thread') return;
+    seen.add(state.threadComments[selection.threadId] ?? []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selection, rev]);
+
+  // Going somewhere from a panel is following a link: the same path selects, fits and opens beside the still.
+  const follow = useCallback((link: CanvasLink) => {
+    incoming.current = picked !== null ? { ...link, version: picked } : link;
+    setLinkSeq((n) => n + 1);
+  }, [picked]);
+  const goToRow = useCallback((row: OutlineRow) => {
+    const frame = row.frameId ? state.frames[row.frameId] : undefined;
+    if (!frame) return;
+    follow({ kind: 'screen', subject: frame.subject });
+    if (narrow) setPanels((p) => ({ ...p, navigator: false }));
+  }, [state, follow, narrow]);
+  const openThreadFromList = useCallback((threadId: Id) => {
+    follow({ kind: 'thread', threadId });
+    if (narrow) setPanels((p) => ({ ...p, comments: false }));
+  }, [follow, narrow]);
 
   // Back from a jump to the still the thread is about.
   const backToThreadStill = useCallback(() => {
@@ -526,6 +618,15 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         case 'ArrowDown':
           controller.panBy(0, -step);
           break;
+        case 'BracketLeft':
+          togglePanel('navigator');
+          break;
+        case 'BracketRight':
+          togglePanel('comments');
+          break;
+        case 'KeyV':
+          togglePanel('versions');
+          break;
         case 'KeyG':
           switchView('grid');
           break;
@@ -542,6 +643,10 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           break;
         case 'KeyP':
           setTool((on) => (on === 'pen' ? 'select' : 'pen'));
+          break;
+        case 'KeyS':
+          if (simBase === null) return;
+          showSim(!sim?.open);
           break;
         case 'Backspace':
         case 'Delete':
@@ -563,7 +668,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, sheet, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare]);
+  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, sheet, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim]);
 
 
   // What the open panel belongs to: it floats 20 px right of that (a still, a picture, a drawing, a spot), never
@@ -628,7 +733,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       {([
         ['all', 'All', null],
         ['changed', 'Changed', changed.length],
-        ['open', 'Open comments', openCount],
+        ['open', narrow ? 'Open' : 'Open comments', openCount],
       ] as const).map(([value, label, count]) => (
         <button key={value} type="button" role="radio" aria-checked={filter === value} onClick={() => setFilter(value)}>
           {label}
@@ -649,7 +754,11 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   );
 
   return (
-    <div className="app" data-narrow={narrow || undefined}>
+    <div
+      className="app"
+      data-narrow={narrow || undefined}
+      style={{ '--dock-left': `${dock.left}px`, '--dock-right': `${dock.right}px`, '--dock-bottom': `${dock.bottom}px` } as React.CSSProperties}
+    >
       <Surface
         layout={layout}
         viewKey={viewKey}
@@ -693,11 +802,37 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
             {filters}
           </div>
         )}
-        <div className="bar-note" role="status">
-          {narrow && !empty ? views : status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source === 'daemon' ? 'Not connected' : source === 'fixture' && !empty ? 'Sample stills' : ''}
+        <div className="bar-end">
+          <span className="bar-note" role="status">
+            {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source === 'daemon' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
+          </span>
+          {!empty && (
+            <div className="bar-panels" role="group" aria-label="Panels">
+              <button type="button" className="icon-button" aria-pressed={panels.navigator} onClick={() => togglePanel('navigator')} aria-label="Navigator" title="Navigator  [">
+                <SidebarIcon />
+              </button>
+              <button type="button" className="icon-button" aria-pressed={panels.versions} onClick={() => togglePanel('versions')} aria-label="Versions" title="Versions  V">
+                <TimelineIcon />
+              </button>
+              {simBase !== null && (
+                <button type="button" className="icon-button" aria-pressed={sim?.open === true} onClick={() => showSim(!sim?.open)} aria-label="Simulator" title="Simulator, live  S">
+                  <PhoneIcon />
+                </button>
+              )}
+              <button type="button" className="icon-button bar-comments" aria-pressed={panels.comments} onClick={() => togglePanel('comments')} aria-label={newThreads ? `Comments, ${newThreads} new` : 'Comments'} title="Comments  ]">
+                <CommentsIcon />
+                {newThreads > 0 && <span className="bar-badge">{newThreads}</span>}
+              </button>
+            </div>
+          )}
         </div>
       </header>
-      {narrow && !empty && <div className="filter-row">{filters}</div>}
+      {narrow && !empty && (
+        <div className="filter-row">
+          {views}
+          {filters}
+        </div>
+      )}
 
       {picked !== null && newest !== undefined && (
         <div className="past">
@@ -725,7 +860,22 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         </div>
       )}
 
-      {!empty && <Tools controller={controller} onFit={fitAll} tool={tool} onTool={setTool} ink={ink} onInk={chooseInk} onUndo={undoId ? undo : undefined} />}
+      {!empty && panels.navigator && (
+        <Navigator outline={outline} selectedFrameId={selectedFrame?.frame.id} onGo={goToRow} liveFor={liveFor} onClose={() => togglePanel('navigator')} />
+      )}
+      {!empty && panels.comments && (
+        <CommentsPanel
+          rows={rows}
+          filter={inboxFilter}
+          onFilter={setInboxFilter}
+          openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined}
+          now={now}
+          onOpen={openThreadFromList}
+          onClose={() => togglePanel('comments')}
+        />
+      )}
+      {!empty && panels.versions && <VersionStrip state={state} versions={versions} picked={picked} now={now} onPick={(n) => setAsOf(n)} />}
+      {!empty && !(narrow && (panels.navigator || panels.comments)) && <Tools controller={controller} onFit={fitAll} tool={tool} onTool={setTool} ink={ink} onInk={chooseInk} onUndo={undoId ? undo : undefined} />}
       {toast ? (
         <div className="hint" data-tone={toast.tone} role={toast.tone === 'error' ? 'alert' : 'status'}>{toast.text}</div>
       ) : hint ? (
@@ -735,7 +885,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       {sheet === 'versions' ? (
         <Versions versions={versions} picked={picked} now={now} onPick={(n) => setAsOf(n)} onClose={() => setSheet(null)} />
       ) : (
-        <Anchored controller={controller} target={panelTarget} narrow={narrow} top={44 + (narrow ? 44 : 0) + 12 + (picked !== null ? 44 : 0)}>
+        <Anchored controller={controller} target={panelTarget} narrow={narrow} top={44 + (narrow ? 44 : 0) + 12 + (picked !== null ? 44 : 0)} reserve={{ right: dock.right, bottom: dock.bottom + (narrow ? 0 : 56) }}>
           {draft && lane ? (
             <DrawingComposer lane={lane} where={drawingWhere} count={draft.strokes.length} onSend={sendDrawing} onClose={() => setDraft(null)} />
           ) : selectedThread ? (
@@ -767,10 +917,27 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
               onOpenThread={(id) => select({ kind: 'thread', threadId: id })}
               propose={propose}
               onCopyLink={copyLink}
+              onOpenLive={
+                simBase !== null && canOpenLive(map, selectedFrame.frame.subject.screenId, selectedFrame.frame.subject.stateId)
+                  ? () => void openLive({ screenId: selectedFrame.frame.subject.screenId, stateId: selectedFrame.frame.subject.stateId }, [screenTitle, frameLines(selectedFrame.frame, map, undefined, screenTitle).title].filter((t, i, all) => t && all.indexOf(t) === i).join(' · '))
+                  : undefined
+              }
               onClose={() => setSelection(null)}
             />
           ) : null}
         </Anchored>
+      )}
+      {simBase !== null && sim?.open && (
+        <SimPanel
+          base={simBase}
+          place={sim}
+          onPlace={placeSim}
+          opening={opening}
+          poke={simPoke}
+          laneName={(id) => (id && id !== laneId ? state.lanes[id]?.title ?? null : null)}
+          onBackToApp={() => void openLive({ app: true }, 'the app')}
+          onClose={() => showSim(false)}
+        />
       )}
     </div>
   );

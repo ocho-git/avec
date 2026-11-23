@@ -29,4 +29,6 @@ export interface PinView {
   resolved: boolean;
   /** The element's box in world units, outlined when the pin is hovered or its thread is open. */
   box?: { x: number; y: number; width: number; height: number } | undefined;
+  /** On a tall still, its element is scrolled out of the window: the pin waits at the window's edge. */
+  offscreen?: 'above' | 'below' | undefined;
 }

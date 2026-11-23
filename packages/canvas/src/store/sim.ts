@@ -1,0 +1,86 @@
+// Talking to the daemon about the lane's simulator: whether there is one, its stream, touches, and opening a
+// state's preview (or the app) in it. All at the daemon's own address.
+import type { Touch } from '../model/sim.ts';
+
+export type SimInfo =
+  | { kind: 'live'; lane: string; busy: boolean; screen: { width: number; height: number } }
+  /** No simulator for the lane yet; the daemon's reason says what to do. */
+  | { kind: 'none'; reason: string }
+  /** The daemon did not answer. */
+  | { kind: 'down' };
+
+export function streamUrl(base: string): string {
+  return `${base}/sim/stream.mjpeg`;
+}
+
+export async function simInfo(base: string, signal?: AbortSignal): Promise<SimInfo> {
+  try {
+    const res = await fetch(`${base}/sim`, { signal: signal ?? null, cache: 'no-store' });
+    const body = (await res.json().catch(() => ({}))) as { lane?: string; busy?: boolean; screen?: { width?: number; height?: number }; error?: string };
+    if (res.status === 404) return { kind: 'none', reason: body.error ?? 'No simulator yet.' };
+    if (!res.ok || !body.screen?.width || !body.screen.height) return { kind: 'down' };
+    return { kind: 'live', lane: body.lane ?? '', busy: body.busy === true, screen: { width: body.screen.width, height: body.screen.height } };
+  } catch {
+    return { kind: 'down' };
+  }
+}
+
+/** Opens a state's preview live, or the app itself. Waits behind a capture, so it can take a while. */
+export async function openInSim(base: string, what: { screenId: string; stateId?: string | undefined } | { app: true }): Promise<{ ok: true } | { ok: false; reason: string }> {
+  try {
+    // Sent as plain text, like a picture upload: a simple request, with no preflight from the dev server's origin.
+    const res = await fetch(`${base}/sim/open`, { method: 'POST', body: JSON.stringify(what) });
+    if (res.ok) return { ok: true };
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, reason: body.error ?? 'The simulator did not open it.' };
+  } catch {
+    return { ok: false, reason: 'The daemon did not answer.' };
+  }
+}
+
+/** The touch socket: opened with the panel, kept while it is open, reopened on the next touch when it drops. */
+export class TouchLine {
+  private ws: WebSocket | null = null;
+  private queue: string[] = [];
+  private closed = false;
+  private readonly base: string;
+  constructor(base: string) {
+    this.base = base;
+  }
+
+  send(touch: Touch): void {
+    if (this.closed) return;
+    const text = JSON.stringify(touch);
+    const ws = this.socket();
+    if (ws.readyState === WebSocket.OPEN) ws.send(text);
+    // A touch made while the line opens goes out once it is open; only the start of a gesture waits that long.
+    else if (this.queue.length < 64) this.queue.push(text);
+  }
+
+  /** Opens the line ahead of the first touch, so a quick tap does not wait on it. */
+  connect(): void {
+    if (!this.closed) this.socket();
+  }
+
+  close(): void {
+    this.closed = true;
+    this.queue = [];
+    this.ws?.close();
+    this.ws = null;
+  }
+
+  private socket(): WebSocket {
+    if (this.ws && this.ws.readyState <= WebSocket.OPEN) return this.ws;
+    const url = this.base ? `${this.base.replace(/^http/, 'ws')}/sim/input` : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/sim/input`;
+    const ws = new WebSocket(url);
+    ws.onopen = () => {
+      for (const text of this.queue) ws.send(text);
+      this.queue = [];
+    };
+    ws.onclose = () => {
+      if (this.ws === ws) this.ws = null;
+    };
+    this.ws = ws;
+    return ws;
+  }
+}

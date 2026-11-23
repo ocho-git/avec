@@ -6,6 +6,7 @@
 // `width` is in page pixels: a stroke looks the same weight at any zoom.
 import type { Anchor, Frame, Id, Stroke, ViewMode } from '@avec/protocol';
 import type { PlacedFrame } from '../layout/types.ts';
+import { pictureBox } from './tall.ts';
 
 /**
  * Whether a stroke with this anchor belongs on this frame: the very same subject. A stroke drawn on a flow step
@@ -133,7 +134,8 @@ export function anchorStroke(
   let most = 0;
   for (const f of frames) {
     let inside = 0;
-    for (const [x, y] of world) if (x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + f.height) inside++;
+    const h = pictureBox(f).height;
+    for (const [x, y] of world) if (x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + h) inside++;
     if (inside > most) {
       most = inside;
       best = f;

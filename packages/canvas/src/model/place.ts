@@ -1,11 +1,22 @@
 // Where this viewer was: which view, and where in each. Kept in this browser; the page works without it.
 import type { Viewport } from '../viewport/math.ts';
+import { parseSimPlace, type SimPlace } from './sim.ts';
+
+export interface Panels {
+  navigator: boolean;
+  comments: boolean;
+  versions: boolean;
+}
 
 export interface SavedPlace {
   view: string;
   /** Per `${laneId}:${view}`. */
   viewports: Record<string, Viewport>;
   ink?: string;
+  /** Which panels this viewer keeps open. All closed on a first visit. */
+  panels?: Panels;
+  /** The simulator panel: whether it is open, where it floats and how large. */
+  sim?: SimPlace;
 }
 
 const KEY = 'avec.place.v1';
@@ -38,6 +49,12 @@ export function parsePlace(raw: string | null, views: readonly string[]): SavedP
       }
     }
     if (typeof data.ink === 'string' && /^#[0-9a-f]{6}$/i.test(data.ink)) place.ink = data.ink;
+    if (data.panels && typeof data.panels === 'object') {
+      const p = data.panels as Partial<Panels>;
+      place.panels = { navigator: p.navigator === true, comments: p.comments === true, versions: p.versions === true };
+    }
+    const sim = parseSimPlace(data.sim);
+    if (sim) place.sim = sim;
   } catch {
     // Unreadable: start fresh.
   }

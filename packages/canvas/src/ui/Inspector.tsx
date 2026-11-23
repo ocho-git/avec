@@ -7,7 +7,7 @@ import { changeLabel } from '../model/versions.ts';
 import { kindName, rectText, regionTitle, type VisibleRegion } from '../regions.ts';
 import type { ProposeResult } from '../store/source.ts';
 import { Composer } from './Composer.tsx';
-import { CloseIcon, LinkIcon } from './icons.tsx';
+import { CloseIcon, LinkIcon, LiveIcon } from './icons.tsx';
 import { CommentText } from './ThreadView.tsx';
 
 interface InspectorProps {
@@ -24,6 +24,8 @@ interface InspectorProps {
   onClose(): void;
   /** Puts a link to this screen on the clipboard. */
   onCopyLink(): void;
+  /** Opens this screen and state live in the simulator, when it can be. */
+  onOpenLive?: (() => void) | undefined;
 }
 
 /**
@@ -31,7 +33,7 @@ interface InspectorProps {
  * element is (kind, identifier, label, frame) is folded away under Details.
  */
 export function Inspector(props: InspectorProps) {
-  const { state, lane, placed, region, screenTitle, lines, threads, onOpenThread, propose, onClose, onCopyLink } = props;
+  const { state, lane, placed, region, screenTitle, lines, threads, onOpenThread, propose, onClose, onCopyLink, onOpenLive } = props;
   const where = [screenTitle, lines.title !== screenTitle ? lines.title : '', lines.state].filter(Boolean).join(' · ');
   const change = changeLabel(placed.frame);
   // Only an element with our own identifier can carry a comment that survives a re-render.
@@ -56,6 +58,11 @@ export function Inspector(props: InspectorProps) {
             {region ? region.identifier ? <code>{region.identifier}</code> : 'No identifier of ours' : change ? change.text : 'Whole screen'}
           </p>
         </div>
+        {onOpenLive && (
+          <button type="button" className="icon-button" onClick={onOpenLive} aria-label="Open live" title="Open live in the simulator">
+            <LiveIcon />
+          </button>
+        )}
         <button type="button" className="icon-button" onClick={onCopyLink} aria-label="Copy a link to this screen" title="Copy a link to this screen">
           <LinkIcon />
         </button>

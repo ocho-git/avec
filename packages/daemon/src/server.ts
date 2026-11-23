@@ -194,7 +194,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const { lane, sim } = live;
         if (req.method === 'GET' && url.pathname === '/sim') {
           await sim.ready();
-          const { screen } = await sim.tree();
+          // Reading the tree takes most of a second, so the size is read once and kept.
+          const screen = sim.screen ?? (await sim.tree()).screen;
           return json(res, 200, { lane: lane.id, busy: sim.queue.busy, screen });
         }
         if (req.method === 'GET' && url.pathname === '/sim/stream.mjpeg') {

@@ -4,7 +4,8 @@ import { CHROME_HEIGHT, detailFor, frameLines } from '../chrome.ts';
 import { imageUrl, pickWidth } from '../images.ts';
 import type { Layout, PlacedFrame } from '../layout/index.ts';
 import { firstLook } from '../layout/view.ts';
-import { INK_WIDTH, polygonPath, smoothStroke, STEADY, strokeOutline, type InkPoint, type PlacedStroke } from '../model/ink.ts';
+import { INK_WIDTH, polygonPath, smoothStroke, STEADY, strokeBox, strokeOutline, type InkPoint, type PlacedStroke } from '../model/ink.ts';
+import { bandOf as tallBand, bandOfRect, clampScroll, pictureBox, scrollToShow, shiftOf, tallOf, toFrame, toPicture, type Tall } from '../model/tall.ts';
 import { regionAt, visibleRegions, type VisibleRegion } from '../regions.ts';
 import type { PinView, Selection } from '../selection.ts';
 import type { ViewportController } from '../viewport/controller.ts';
@@ -69,6 +70,14 @@ const LOOK_MS = 900;
 const bandOf = (k: number) => Math.round(Math.log2(k) * 4);
 
 const regionCache = new WeakMap<Frame, VisibleRegion[]>();
+const tallCache = new WeakMap<Frame, Tall | null>();
+const tallFor = (frame: Frame): Tall | null => {
+  let t = tallCache.get(frame);
+  if (t === undefined) tallCache.set(frame, (t = tallOf(frame)));
+  return t;
+};
+/** The placement a pin or a stroke on a still belongs to: the part of its key after the first `@`. */
+const placedKeyOf = (key: string) => (key.includes('@') ? key.slice(key.indexOf('@') + 1) : null);
 const isPicture = (f: File) => f.type === 'image/png' || f.type === 'image/jpeg';
 
 export function Surface(props: SurfaceProps) {
@@ -92,7 +101,7 @@ export function Surface(props: SurfaceProps) {
     (placed: PlacedFrame): VisibleRegion[] => {
       let regions = regionCache.get(placed.frame);
       if (!regions) {
-        regions = visibleRegions(placed.frame.regions, { width: placed.width, height: placed.height }, platform);
+        regions = visibleRegions(placed.frame.regions, pictureBox(placed), platform);
         regionCache.set(placed.frame, regions);
       }
       return regions;
@@ -101,6 +110,52 @@ export function Surface(props: SurfaceProps) {
   );
 
   const byKey = useMemo(() => new Map(layout.frames.map((p) => [p.key, p])), [layout]);
+
+  // How far each tall still is scrolled, by placement, in points. Written at once to the still's `--scroll`, and to
+  // React once a frame, for the pins, drawings and boxes that follow it.
+  const scrolls = useRef(new Map<string, number>());
+  const [scrollRev, setScrollRev] = useState(0);
+  const scrollFlush = useRef(0);
+  const scrollAnim = useRef(0);
+  const writeScroll = useCallback((key: string, s: number) => {
+    scrolls.current.set(key, s);
+    framesLayer.current?.querySelector<HTMLElement>(`.frame[data-key="${CSS.escape(key)}"]`)?.style.setProperty('--scroll', String(s));
+    if (!scrollFlush.current)
+      scrollFlush.current = requestAnimationFrame(() => {
+        scrollFlush.current = 0;
+        setScrollRev((r) => r + 1);
+      });
+  }, []);
+  const setScroll = useCallback((key: string, s: number) => {
+    cancelAnimationFrame(scrollAnim.current);
+    writeScroll(key, s);
+  }, [writeScroll]);
+  /** Eases a tall still to a scroll: for bringing an element into view, not for following a finger. */
+  const easeScroll = useCallback((key: string, to: number) => {
+    cancelAnimationFrame(scrollAnim.current);
+    const from = scrolls.current.get(key) ?? 0;
+    const start = performance.now();
+    const step = (now: number) => {
+      const u = Math.min(1, (now - start) / 280);
+      writeScroll(key, from + (to - from) * (1 - (1 - u) ** 3));
+      if (u < 1) scrollAnim.current = requestAnimationFrame(step);
+    };
+    scrollAnim.current = requestAnimationFrame(step);
+  }, [writeScroll]);
+  useEffect(() => () => {
+    cancelAnimationFrame(scrollFlush.current);
+    cancelAnimationFrame(scrollAnim.current);
+  }, []);
+  /** The scroll a placement shows at a zoom: none while it is only a thumbnail (its first screen). */
+  const scrollFor = useCallback(
+    (placed: PlacedFrame, atK: number): number => {
+      const t = tallFor(placed.frame);
+      if (!t) return 0;
+      if (detailFor(placed.width * atK, latest.current.layout.headroom * atK) === 'none') return 0;
+      return clampScroll(t, scrolls.current.get(placed.key) ?? 0);
+    },
+    [],
+  );
 
   // Which frames are worth having in the page: those on it, and a margin around it so a pan has them ready.
   const visibleKey = useRef('');
@@ -191,13 +246,23 @@ export function Surface(props: SurfaceProps) {
     cull(v, controller.viewSize);
   }, [layout, viewKey, savedViewport, controller, insets, cull, sized]);
 
+  // The still a drawing is being made on, if any.
+  const draftKey = useRef<string | null>(null);
+  draftKey.current = useMemo(() => {
+    const s = strokes.find((p) => props.draftStrokes.has(p.stroke.id) && p.key.includes('@'));
+    return s ? placedKeyOf(s.key) : null;
+  }, [strokes, props.draftStrokes]);
+
+  // The pins as drawn (moved with a tall still's scroll), for hitting them.
+  const shownRef = useRef<readonly PinView[]>(pins);
+
   // Pins in page pixels, for hitting them with a finger at any zoom.
   const pinAt = useCallback(
     (at: Point): PinView | null => {
       const v = controller.viewport;
       let best: PinView | null = null;
       let bestD = PIN_HIT;
-      for (const pin of latest.current.pins) {
+      for (const pin of shownRef.current) {
         const p = toPage(v, pin);
         // The pin is drawn up and to the right of its spot, 18 px square.
         const d = Math.hypot(at.x - (p.x + 9 + pin.stack * PIN_GAP), at.y - (p.y - 9));
@@ -232,9 +297,11 @@ export function Surface(props: SurfaceProps) {
       const placed = latest.current.layout.frames.find((p) => contains(p, world));
       if (!placed) return null;
       if (latest.current.compares.has(placed.frame.id)) return { placed, region: null };
-      return { placed, region: regionAt(regionsOf(placed), { x: world.x - placed.x, y: world.y - placed.y }) };
+      const t = tallFor(placed.frame);
+      const y = world.y - placed.y;
+      return { placed, region: regionAt(regionsOf(placed), { x: world.x - placed.x, y: t ? toPicture(t, y, scrollFor(placed, controller.viewport.k)) : y }) };
     },
-    [controller, regionsOf],
+    [controller, regionsOf, scrollFor],
   );
 
   /** The compare mark in a still's header under a page point, given a little extra room for a finger. */
@@ -286,6 +353,21 @@ export function Surface(props: SurfaceProps) {
     if (s?.kind !== 'frame') return false;
     return s.key ? s.key === placed.key : s.frameId === placed.frame.id;
   }, []);
+  /** The selected tall still under a page point, when it can scroll there: only it takes a scroll, so panning never gets stuck. */
+  const tallUnder = useCallback(
+    (at: Point): { placed: PlacedFrame; t: Tall } | null => {
+      const world = toWorld(controller.viewport, at);
+      const placed = latest.current.layout.frames.find((p) => contains(p, world));
+      // The selected still, or the one a drawing is being made on (drawing clears the selection).
+      if (!placed || !(isSelected(placed) || placed.key === draftKey.current)) return null;
+      const t = tallFor(placed.frame);
+      if (!t || t.max <= 0) return null;
+      const k = controller.viewport.k;
+      if (detailFor(placed.width * k, latest.current.layout.headroom * k) === 'none') return null;
+      return { placed, t };
+    },
+    [controller, isSelected],
+  );
   const hoveredStill = useRef<HTMLElement | null>(null);
   const markStill = useCallback((key: string | null) => {
     const el = key ? framesLayer.current?.querySelector<HTMLElement>(`.frame[data-key="${CSS.escape(key)}"]`) ?? null : null;
@@ -343,11 +425,17 @@ export function Surface(props: SurfaceProps) {
         end(cancelled) {
           livePath.current?.setAttribute('d', '');
           if (cancelled || world.length === 0) return;
-          latest.current.onStroke(smoothStroke(world, 0.75 / controller.viewport.k));
+          // On a tall still, a stroke is kept in the picture's points: where it was drawn at this scroll.
+          const k = controller.viewport.k;
+          const frames = latest.current.layout.frames;
+          const placed = frames.find((p) => tallFor(p.frame) && contains(p, { x: world[0]![0], y: world[0]![1] }));
+          const t = placed ? tallFor(placed.frame) : null;
+          const points = placed && t ? world.map(([x, y, pr]): InkPoint => [x, placed.y + toPicture(t, y - placed.y, scrollFor(placed, k)), pr]) : world;
+          latest.current.onStroke(smoothStroke(points, 0.75 / k));
         },
       };
     },
-    [controller],
+    [controller, scrollFor],
   );
 
   useEffect(() => {
@@ -381,7 +469,12 @@ export function Surface(props: SurfaceProps) {
           box.hidden = true;
           return;
         }
-        const r = found.region.rect;
+        const tl = tallFor(found.placed.frame);
+        const r = tl ? toFrame(tl, found.region.rect, scrollFor(found.placed, controller.viewport.k)) : found.region.rect;
+        if (!r) {
+          box.hidden = true;
+          return;
+        }
         box.hidden = false;
         box.style.left = `${found.placed.x + r.x}px`;
         box.style.top = `${found.placed.y + r.y}px`;
@@ -392,11 +485,32 @@ export function Surface(props: SurfaceProps) {
         const t = latest.current.tool;
         if (t === 'pen') return drawing(at, pointerType, pressure);
         if (pinAt(at) || markAt(at, pointerType)) return null;
+        const scroller = tallUnder(at);
+        if (scroller && (pointerType === 'mouse' || !latest.current.compares.has(scroller.placed.frame.id))) {
+          // A drag on the selected tall still scrolls it; what is left over at either end, and sideways, pans.
+          const { placed, t } = scroller;
+          let last = at;
+          return {
+            tap: true,
+            move(p) {
+              const k = controller.viewport.k;
+              const dx = p.x - last.x, dy = p.y - last.y;
+              last = p;
+              const s = scrollFor(placed, k);
+              const next = clampScroll(t, s - dy / k);
+              if (next !== s) setScroll(placed.key, next);
+              box.hidden = true;
+              controller.panBy(dx, dy - (s - next) * k);
+            },
+            end() {},
+          };
+        }
         const key = wipeTo(at);
         if (!key) return null;
         showWipe(key);
         // A finger shows the wipe while it presses; lifting it returns to the new version. A mouse stays on hover.
-        return { move: (p) => void wipeTo(p, key), end: () => (pointerType === 'mouse' ? undefined : showWipe(null)) };
+        // A press that does not move is still a click: it selects.
+        return { tap: true, move: (p) => void wipeTo(p, key), end: () => (pointerType === 'mouse' ? undefined : showWipe(null)) };
       },
       onTap(at, pointerType) {
         const { onSelect, tool: t } = latest.current;
@@ -430,6 +544,18 @@ export function Surface(props: SurfaceProps) {
           onSelect({ kind: 'place', x: w.x, y: w.y });
         } else onSelect(null);
       },
+      onWheelScroll(at, dx, dy) {
+        if (Math.abs(dy) <= Math.abs(dx)) return false;
+        const scroller = tallUnder(at);
+        if (!scroller) return false;
+        const k = controller.viewport.k;
+        const s = scrollFor(scroller.placed, k);
+        const next = clampScroll(scroller.t, s + dy / k);
+        if (Math.abs(next - s) < 0.01) return false;
+        setScroll(scroller.placed.key, next);
+        box.hidden = true;
+        return true;
+      },
       onDoubleTap(at) {
         if (latest.current.tool === 'pen' || pinAt(at) || markAt(at)) return;
         const found = hit(at);
@@ -441,7 +567,7 @@ export function Surface(props: SurfaceProps) {
         else controller.animateTo(target);
       },
     });
-  }, [controller, hit, pinAt, markAt, headerAt, isSelected, markStill, mediaAt, wipeTo, showWipe, drawing]);
+  }, [controller, hit, pinAt, markAt, headerAt, isSelected, markStill, mediaAt, wipeTo, showWipe, drawing, tallUnder, scrollFor, setScroll]);
 
   const k = 2 ** (band / 4);
   const headroom = layout.headroom * k;
@@ -460,7 +586,66 @@ export function Surface(props: SurfaceProps) {
   const selectedPlaced = selection?.kind === 'frame' ? (selection.key ? byKey.get(selection.key) : undefined) ?? layout.frames.find((p) => p.frame.id === selection.frameId) : undefined;
   const selectedRegion = selection?.kind === 'frame' ? selection.region : null;
   const openThread = selection?.kind === 'thread' ? selection.threadId : null;
-  const outlined = pins.filter((p) => p.box && (p.key === hoverPin || p.threadId === openThread));
+  const selectedTall = selectedPlaced ? tallFor(selectedPlaced.frame) : null;
+  const selectedBox = selectedPlaced && selectedRegion ? (selectedTall ? toFrame(selectedTall, selectedRegion.rect, scrollFor(selectedPlaced, k)) : selectedRegion.rect) : null;
+  // A clip for each tall still on the page, to keep drawings in its content under its bands.
+  const clips = useMemo(() => {
+    const out: { id: string; placed: PlacedFrame; t: Tall }[] = [];
+    visible.forEach((stale, i) => {
+      const placed = byKey.get(stale.key);
+      const t = placed ? tallFor(placed.frame) : null;
+      if (placed && t) out.push({ id: `tall-clip-${i}`, placed, t });
+    });
+    return out;
+  }, [visible, byKey]);
+  const clipIds = useMemo(() => new Map(clips.map((c) => [c.placed.key, c.id])), [clips]);
+
+  // Pins on a tall still follow its scroll: in a band they stay put, in the content they move with it, and an
+  // element scrolled out of the window leaves its pin waiting at the window's edge. Pins beside the still stay.
+  const shownPins = useMemo(() => {
+    return pins.map((pin): PinView => {
+      const pk = placedKeyOf(pin.key);
+      const placed = pk ? byKey.get(pk) : undefined;
+      const t = placed ? tallFor(placed.frame) : null;
+      if (!placed || !t || pin.x > placed.x + placed.width + 1) return pin;
+      const s = scrollFor(placed, k);
+      const local = pin.y - placed.y;
+      const band = tallBand(t, local);
+      let y = local - shiftOf(t, band, s);
+      const lb = pin.box && toFrame(t, { x: pin.box.x - placed.x, y: pin.box.y - placed.y, width: pin.box.width, height: pin.box.height }, s);
+      let offscreen: 'above' | 'below' | undefined;
+      if (band === 'content') {
+        const lo = t.top, hi = t.height - t.bottom;
+        if (y < lo || y > hi) {
+          if (!lb) offscreen = y < lo ? 'above' : 'below';
+          // The pin is drawn above its spot: at the top edge it is moved down by its own height, to stay in the window.
+          y = y < lo ? lo + 18 / k : hi;
+        }
+      }
+      return { ...pin, y: placed.y + y, box: lb ? { x: placed.x + lb.x, y: placed.y + lb.y, width: lb.width, height: lb.height } : undefined, offscreen };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pins, byKey, scrollFor, k, scrollRev]);
+  shownRef.current = shownPins;
+  const outlined = shownPins.filter((p) => p.box && (p.key === hoverPin || p.threadId === openThread));
+
+  // Opening a thread brings its element into view on a tall still.
+  const threadKey = selection?.kind === 'thread' ? selection.key ?? selection.beside ?? '' : '';
+  useEffect(() => {
+    if (!openThread) return;
+    const mine = latest.current.pins.filter((p) => p.threadId === openThread);
+    const pin = mine.find((p) => p.key === threadKey || placedKeyOf(p.key) === threadKey) ?? mine[0];
+    const pk = pin && placedKeyOf(pin.key);
+    const placed = pk ? byKey.get(pk) : undefined;
+    const t = placed ? tallFor(placed.frame) : null;
+    if (!pin || !placed || !t || pin.x > placed.x + placed.width + 1) return;
+    const r = pin.box
+      ? { x: pin.box.x - placed.x, y: pin.box.y - placed.y, width: pin.box.width, height: pin.box.height }
+      : { x: pin.x - placed.x, y: pin.y - placed.y, width: 1, height: 24 };
+    const s = scrolls.current.get(placed.key) ?? 0;
+    const to = scrollToShow(t, r, s);
+    if (Math.abs(to - s) > 0.5) easeScroll(placed.key, to);
+  }, [openThread, threadKey, byKey, easeScroll]);
 
   // Strokes on frames that are on the page, and strokes in this view's empty space. Outlines follow the zoom band,
   // so a stroke keeps one weight on the page.
@@ -476,9 +661,12 @@ export function Surface(props: SurfaceProps) {
           d = polygonPath(strokeOutline(s.stroke.points as InkPoint[], widthWorld(s)));
           cache.set(id, d);
         }
-        return { key: s.key, id, d, color: s.stroke.color, dx: s.dx, dy: s.dy };
+        const placedKey = placedKeyOf(s.key);
+        const placed = placedKey ? byKey.get(placedKey) : undefined;
+        const box = placed && tallFor(placed.frame) ? strokeBox([s.stroke]) : null;
+        return { key: s.key, id, d, color: s.stroke.color, dx: s.dx, dy: s.dy, placed, box };
       });
-  }, [strokes, visibleKeys, k]);
+  }, [strokes, visibleKeys, k, byKey]);
 
   return (
     <div
@@ -572,6 +760,7 @@ export function Surface(props: SurfaceProps) {
               selected={selectedPlaced?.key === placed.key}
               unseen={unseen.has(placed.frame.id)}
               compareWith={comparing ? { frame: comparing.before, label: comparing.label } : undefined}
+              scroll={tallFor(placed.frame) ? scrolls.current.get(placed.key) ?? 0 : 0}
               bust={copy}
             />
           );
@@ -593,38 +782,61 @@ export function Surface(props: SurfaceProps) {
       </div>
       <div className="layer" ref={overlayLayer}>
         <svg className="ink" width="1" height="1" aria-hidden="true">
-          {inkPaths.map((p) => (
-            <path
-              key={p.key}
-              d={p.d}
-              fill={p.color}
-              data-selected={props.selectedStrokes.has(p.id) || undefined}
-              data-draft={props.draftStrokes.has(p.id) || undefined}
-              transform={p.dx || p.dy ? `translate(${p.dx} ${p.dy})` : undefined}
-            />
-          ))}
+          <defs>
+            {clips.map(({ id, placed, t }) => (
+              <clipPath key={id} id={id} clipPathUnits="userSpaceOnUse">
+                <rect x={placed.x - placed.width} y={placed.y + t.top} width={placed.width * 3} height={t.window} />
+              </clipPath>
+            ))}
+          </defs>
+          {inkPaths.map((p) => {
+            // On a tall still a stroke moves with its band; one in the content is clipped under the bands.
+            const t = p.placed && p.box ? tallFor(p.placed.frame) : null;
+            const band = t && p.box ? bandOfRect(t, p.box) : null;
+            const shift = t && band && p.placed ? shiftOf(t, band, scrollFor(p.placed, k)) : 0;
+            const dy = p.dy - shift;
+            const path = (
+              <path
+                key={p.key}
+                d={p.d}
+                fill={p.color}
+                data-selected={props.selectedStrokes.has(p.id) || undefined}
+                data-draft={props.draftStrokes.has(p.id) || undefined}
+                transform={p.dx || dy ? `translate(${p.dx} ${dy})` : undefined}
+              />
+            );
+            const clip = band === 'content' && p.placed ? clipIds.get(p.placed.key) : undefined;
+            return clip ? (
+              <g key={p.key} clipPath={`url(#${clip})`}>
+                {path}
+              </g>
+            ) : (
+              path
+            );
+          })}
           <path ref={livePath} className="ink-live" />
         </svg>
         <div className="region" data-kind="hover" ref={hoverBox} hidden />
-        {selectedPlaced && selectedRegion && (
+        {selectedPlaced && selectedBox && (
           <div
             className="region"
             data-kind="selected"
             style={{
-              left: selectedPlaced.x + selectedRegion.rect.x,
-              top: selectedPlaced.y + selectedRegion.rect.y,
-              width: selectedRegion.rect.width,
-              height: selectedRegion.rect.height,
+              left: selectedPlaced.x + selectedBox.x,
+              top: selectedPlaced.y + selectedBox.y,
+              width: selectedBox.width,
+              height: selectedBox.height,
             }}
           />
         )}
         {outlined.map((p) => (
           <div key={`box-${p.key}`} className="region" data-kind="pinned" style={{ left: p.box!.x, top: p.box!.y, width: p.box!.width, height: p.box!.height }} />
         ))}
-        {pins.map((pin) => (
+        {shownPins.map((pin) => (
           <div
             key={pin.key}
             className="pin"
+            data-offscreen={pin.offscreen}
             data-look={pin.look}
             data-resolved={pin.resolved || undefined}
             data-detached={pin.detached || undefined}

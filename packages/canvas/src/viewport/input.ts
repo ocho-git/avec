@@ -15,11 +15,18 @@ export interface InputHandlers {
    * A second finger landing ends the press as cancelled and becomes a pinch.
    */
   onPress?(at: Point, pointerType: string, pressure: number): PressHandler | null;
+  /**
+   * A two-finger scroll (or a mouse wheel) over the surface, in page pixels. Return true when it was used (a
+   * selected tall still scrolled its content); false lets it pan the canvas.
+   */
+  onWheelScroll?(at: Point, dx: number, dy: number): boolean;
 }
 
 export interface PressHandler {
   move(at: Point, pressure: number): void;
   end(cancelled: boolean): void;
+  /** A press that never moved is still a tap (a drag that scrolls a still, but a click that selects). */
+  tap?: boolean;
 }
 
 const DRAG_START = { mouse: 3, pen: 4, touch: 8 } as const;
@@ -52,6 +59,7 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
   let trail: { x: number; y: number; t: number }[] = [];
   // A press claimed by something on the surface, and where it goes.
   let claimed: PressHandler | null = null;
+  let claimedMoved = false;
 
   const setMode = () => {
     el.dataset.pan = dragging ? 'active' : space ? 'ready' : 'off';
@@ -77,6 +85,7 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
       dragging = e.button === 1 || space;
       trail = [];
       claimed = !dragging && e.button === 0 ? (handlers.onPress?.(p, e.pointerType, e.pressure) ?? null) : null;
+      claimedMoved = false;
       // A claimed press (the wipe, the pen) keeps what it shows; it is not a pan, so hover is left alone.
       if (claimed) dragging = true;
       else if (dragging) handlers.onHover(null);
@@ -131,6 +140,11 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
       setMode();
     }
     if (claimed) {
+      if (!claimedMoved && down) {
+        const limit = DRAG_START[down.type as keyof typeof DRAG_START] ?? 4;
+        if (Math.hypot(p.x - down.start.x, p.y - down.start.y) < limit && claimed.tap) return;
+        claimedMoved = true;
+      }
       // Every sample the pointer took since the last frame, for a stroke that follows the hand.
       const samples = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
       for (const s of samples.length ? samples : [e]) claimed.move(at(s), s.pressure);
@@ -158,6 +172,7 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
     }
     pinch = null;
     const wasClaimed = claimed !== null;
+    const tapThrough = claimed?.tap === true && !claimedMoved;
     claimed?.end(cancelled);
     claimed = null;
     const wasDrag = dragging && !wasClaimed;
@@ -171,7 +186,7 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
       // Only when the finger was still moving as it lifted.
       if (dt > 0 && e.timeStamp - last.t < 60) c.fling((last.x - first.x) / dt, (last.y - first.y) / dt);
     }
-    if (!wasDrag && !wasClaimed && down && !cancelled && down.button === 0) {
+    if (!wasDrag && (!wasClaimed || tapThrough) && down && !cancelled && down.button === 0) {
       handlers.onTap(p, down.type);
       if (down.type !== 'mouse') {
         // Mice get the browser's own double-click. Fingers get this.
@@ -216,7 +231,7 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
       c.zoomBy(at(e), Math.exp(-step * 0.01));
     } else if (e.shiftKey && dx === 0) {
       c.panBy(-dy, 0);
-    } else {
+    } else if (!handlers.onWheelScroll?.(at(e), dx, dy)) {
       c.panBy(-dx, -dy);
     }
     // What is under the mouse changed without the mouse moving.
