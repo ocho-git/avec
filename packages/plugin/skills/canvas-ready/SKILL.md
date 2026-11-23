@@ -19,6 +19,7 @@ When you change the UI, update all three in the same turn. The daemon checks the
 - Wrap them in `#if DEBUG`.
 - **Sample data only, never the network.** Keep sample data in one place. Where a view loads in `.task`, let it take optional given data so a preview can pass it in and the app behaves as before.
 - **One clock, and it can be fixed.** Read the current time for anything that is shown through one place in the app, for example `AppClock.now`. In debug builds, when the app is launched with `-avecNow <ISO 8601 date>`, that place returns that date. Sample data counts back from it ("15 minutes ago" is `AppClock.now` minus 15 minutes). Without this, a still taken in the evening differs from one taken in the morning, and every screen that shows a time looks changed.
+- **Content taller than a screen must scroll.** The canvas takes a still of a whole screen by scrolling it. A preview that stacks more than fits, with no `ScrollView` around it, is simply cut off at the top and bottom, and nothing can reach the rest. Show-all previews (every icon, every tile) are the usual case: put them in a `ScrollView`.
 - **Give a preview its container.** A screen that pushes other screens needs its `NavigationStack` and destinations around it, or taps in the live preview go nowhere.
 - Give each preview the environment the view reads.
 

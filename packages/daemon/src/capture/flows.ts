@@ -48,7 +48,15 @@ export async function walkFlow(sim: Simulator, map: ScreenMap, flow: MapFlow): P
     const subject: FrameSubject = { screenId: step.screen, ...(step.state ? { stateId: step.state } : {}), flowId: flow.id, stepIndex };
     if (step.tap) {
       const pattern = step.tap;
-      const target = pick(current.regions, pattern);
+      let target = pick(current.regions, pattern);
+      // Not on screen: it may be further down. Scroll a few times and look again.
+      for (let scrolls = 0; !target && scrolls < 5; scrolls++) {
+        const before = fingerprint(current.elements);
+        await sim.scrollDown();
+        current = await sim.capture(400);
+        target = pick(current.regions, pattern);
+        if (fingerprint(current.elements) === before) break; // Nothing moved: there is no further down.
+      }
       if (!target) {
         captures.push({ ...current, subject, title, problem: `Nothing on screen matches "${pattern}".` });
         break;
