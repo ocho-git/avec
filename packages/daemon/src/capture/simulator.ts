@@ -79,6 +79,11 @@ export class Simulator {
     return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000 });
   }
 
+  /** `simctl` with extra environment. A variable named `SIMCTL_CHILD_X` reaches a launched app as `X`. */
+  simctlWith(env: Record<string, string>, ...args: string[]): Promise<{ stdout: string; stderr: string }> {
+    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000, env: { ...process.env, ...env } });
+  }
+
   /** Boots the simulator if needed and makes sure serve-sim is attached to it. */
   async ready(): Promise<void> {
     await this.simctl('bootstatus', this.udid, '-b');
@@ -237,10 +242,10 @@ export class Simulator {
   }
 
   /** Starts the app fresh, with the permissions and location the map asks for, so no system prompt gets in the way. */
-  async launch(bundleId: string, options: { permissions?: string[]; location?: { latitude: number; longitude: number }; arguments?: string[] } = {}): Promise<void> {
+  async launch(bundleId: string, options: { permissions?: string[]; location?: { latitude: number; longitude: number }; arguments?: string[]; env?: Record<string, string> } = {}): Promise<void> {
     await this.simctl('terminate', this.udid, bundleId).catch(() => undefined);
     for (const permission of options.permissions ?? []) await this.simctl('privacy', this.udid, 'grant', permission, bundleId);
     if (options.location) await this.simctl('location', this.udid, 'set', `${options.location.latitude},${options.location.longitude}`);
-    await this.simctl('launch', this.udid, bundleId, ...(options.arguments ?? []));
+    await this.simctlWith(options.env ?? {}, 'launch', this.udid, bundleId, ...(options.arguments ?? []));
   }
 }

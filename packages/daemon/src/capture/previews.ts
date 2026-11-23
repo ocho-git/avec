@@ -1,8 +1,9 @@
 // Takes one still per state of the screen map by opening that state's `#Preview` in the preview host.
 // The host runs the real view in the simulator, so a preview still gets the same picture and the same
 // accessibility tree as a flow step: it has element regions to pin comments to (docs/build/M3-stills.md).
-import type { Id, Lane, ScreenMap } from '@avec/protocol';
+import { subjectKey, type Id, type Lane, type ScreenMap } from '@avec/protocol';
 import type { Store } from '../store.ts';
+import { profile, type Records } from './coverage.ts';
 import { Stills } from './stills.ts';
 import { captureTall } from './tall.ts';
 import type { Simulator } from './simulator.ts';
@@ -11,7 +12,7 @@ import type { Simulator } from './simulator.ts';
 export const defaultClock = '2026-01-15T09:41:00+01:00';
 
 /** Opens every state's preview in the host, one after another, and logs a frame for each. */
-export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator): Promise<{ frames: Id[]; problems: string[] }> {
+export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }): Promise<{ frames: Id[]; problems: string[] }> {
   const host = map.app.previewHost;
   if (!host) return { frames: [], problems: [] };
   const versionId = store.state.laneVersions[lane.id]?.at(-1);
@@ -20,6 +21,7 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
     await sim.ready();
     const problems: string[] = [];
     const stills = new Stills(store, lane, versionId);
+    const tree = store.state.versions[versionId]?.tree;
     // A fixed moment for every preview, so sample data that says "15 minutes ago" always shows the same clock time.
     const now = map.app.clock ?? defaultClock;
     // If the app itself is in front, iOS adds a "back to <app>" link to the status bar of whatever opens next,
@@ -30,10 +32,20 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
       for (const state of screen.states) {
         if (!state.preview) continue;
         // A fresh launch per preview: nothing carries over from the one before.
-        await sim.simctl('launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', state.preview.file, '-previewName', state.preview.name, '-avecNow', now);
+        // The app's counters for this one launch: which code ran to draw this state.
+        const counters = coverage && tree ? profile() : undefined;
+        await sim.simctlWith(counters?.env ?? {}, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', state.preview.file, '-previewName', state.preview.name, '-avecNow', now);
         // The whole screen, scrolled and stitched when its content goes on below the fold.
         const shot = await captureTall(sim, 900);
+        const key = subjectKey({ screenId: screen.id, stateId: state.id });
+        if (counters && coverage && tree) {
+          const ran = await counters.read(coverage.app, lane.repoRoot);
+          if (ran) coverage.records.put(key, tree, ran);
+          else coverage.records.drop(key);
+          counters.done();
+        }
         if (shot.regions.some((r) => r.identifier === 'AvecPreviewHost.notFound')) {
+          coverage?.records.drop(key);
           problems.push(`${screen.id}/${state.id}: there is no preview named "${state.preview.name}" in ${state.preview.file}.`);
           continue;
         }

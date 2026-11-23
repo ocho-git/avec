@@ -3,10 +3,11 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  matchesElement, validateMap,
+  matchesElement, subjectKey, validateMap,
   type ElementRegion, type FrameSubject, type Id, type Lane, type MapFlow, type ScreenMap,
 } from '@avec/protocol';
 import type { Store } from '../store.ts';
+import { profile, type Ranges, type Records } from './coverage.ts';
 import { fingerprint } from './regions.ts';
 import type { ScreenCapture, Simulator } from './simulator.ts';
 import { Stills } from './stills.ts';
@@ -33,12 +34,25 @@ export interface StepCapture extends ScreenCapture {
   title: string;
   /** Set when the step could not be reached. The capture is then of wherever the walk got stuck. */
   problem?: string;
+  /** The code that had run in the app by the time this step was on screen, when the build counts it. */
+  ran?: { all: Ranges; ran: Ranges };
 }
 
 /** Walks one flow from a fresh launch. Stops at the first step it cannot reach, and says why. */
-export async function walkFlow(sim: Simulator, map: ScreenMap, flow: MapFlow): Promise<StepCapture[]> {
+export async function walkFlow(sim: Simulator, map: ScreenMap, flow: MapFlow, coverage?: { app: string; root: string }): Promise<StepCapture[]> {
   if (!map.app.bundleId) throw new Error('The map needs "app.bundleId" before flows can be walked.');
-  await sim.launch(map.app.bundleId, map.app.launch ?? {});
+  // One set of counters for the whole walk: a step is drawn by everything that ran on the way to it.
+  const counters = coverage ? profile() : undefined;
+  try {
+    return await walk(sim, map, flow, coverage, counters);
+  } finally {
+    counters?.done();
+  }
+}
+
+async function walk(sim: Simulator, map: ScreenMap, flow: MapFlow, coverage: { app: string; root: string } | undefined, counters: ReturnType<typeof profile> | undefined): Promise<StepCapture[]> {
+  await sim.launch(map.app.bundleId!, { ...(map.app.launch ?? {}), ...(counters ? { env: counters.env } : {}) });
+  const ranSoFar = async () => (counters && coverage ? await counters.read(coverage.app, coverage.root) : undefined);
   const captures: StepCapture[] = [];
   let current = await sim.capture(1500);
 
@@ -58,7 +72,8 @@ export async function walkFlow(sim: Simulator, map: ScreenMap, flow: MapFlow): P
         if (fingerprint(current.elements) === before) break; // Nothing moved: there is no further down.
       }
       if (!target) {
-        captures.push({ ...current, subject, title, problem: `Nothing on screen matches "${pattern}".` });
+        const ran = await ranSoFar();
+        captures.push({ ...current, subject, title, problem: `Nothing on screen matches "${pattern}".`, ...(ran ? { ran } : {}) });
         break;
       }
       const before = fingerprint(current.regions);
@@ -70,15 +85,17 @@ export async function walkFlow(sim: Simulator, map: ScreenMap, flow: MapFlow): P
       let next = await sim.capture();
       if (fingerprint(next.regions) === before && (await sim.repairInput())) {
         // The tap changed nothing and input had not been repaired yet: repair, relaunch and replay up to here.
-        return walkFlow(sim, map, flow);
+        return walkFlow(sim, map, flow, coverage);
       }
       if (fingerprint(next.regions) === before) {
-        captures.push({ ...next, subject, title, problem: `Tapping "${pattern}" changed nothing.` });
+        const ran = await ranSoFar();
+        captures.push({ ...next, subject, title, problem: `Tapping "${pattern}" changed nothing.`, ...(ran ? { ran } : {}) });
         break;
       }
       current = next;
     }
-    captures.push({ ...current, subject, title });
+    const ran = await ranSoFar();
+    captures.push({ ...current, subject, title, ...(ran ? { ran } : {}) });
   }
   return captures;
 }
@@ -91,7 +108,7 @@ function pick(regions: ElementRegion[], pattern: string): ElementRegion | undefi
 }
 
 /** Walks every flow and logs one frame per step, attached to the lane's newest version. */
-export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim: Simulator): Promise<{ frames: Id[]; problems: string[] }> {
+export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }): Promise<{ frames: Id[]; problems: string[] }> {
   const versionId = store.state.laneVersions[lane.id]?.at(-1);
   if (!versionId) throw new Error('The lane has no version to attach stills to.');
   return sim.queue.run(async () => {
@@ -101,11 +118,20 @@ export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim
     for (const flow of map.flows) {
       let steps: StepCapture[];
       try {
-        steps = await walkFlow(sim, map, flow);
+        steps = await walkFlow(sim, map, flow, coverage && { app: coverage.app, root: lane.repoRoot });
       } catch (error) {
         // One flow that cannot be walked does not take the others down with it.
         problems.push(`Flow "${flow.id}" could not be walked: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
         continue;
+      }
+      const tree = store.state.versions[versionId]?.tree;
+      for (const [stepIndex, planned] of flow.steps.entries()) {
+        // Keep what ran for each step. A step the walk never got to keeps what had run where the walk stopped:
+        // it is tried again when that code changes, not at every change.
+        const key = subjectKey({ screenId: planned.screen, flowId: flow.id, stepIndex });
+        const reached = steps.find((s) => s.subject.stepIndex === stepIndex && !s.problem) ?? steps.find((s) => s.problem);
+        if (coverage && tree && reached?.ran) coverage.records.put(key, tree, reached.ran);
+        else coverage?.records.drop(key);
       }
       for (const step of steps) {
         if (step.problem) problems.push(`Flow "${flow.id}", step ${(step.subject.stepIndex ?? 0) + 1}: ${step.problem}`);

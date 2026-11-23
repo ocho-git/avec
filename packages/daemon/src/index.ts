@@ -1,4 +1,4 @@
-export * from './capture/affected.ts';
+export * from './capture/coverage.ts';
 export * from './capture/build.ts';
 export * from './capture/flows.ts';
 export * from './capture/previews.ts';

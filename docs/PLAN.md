@@ -87,7 +87,7 @@ Installed with one command, together with a plugin for the coding agent. Each pe
 | Durable Object, one per canvas | The realtime room: presence, cursors, comments, pen strokes, lane state. Queues work for offline hosts and schedules the "was this ping seen" check |
 | R2 | Stills, recordings, built apps, snapshots of work in progress |
 | D1 | People, canvases, memberships, permissions, notification settings |
-| Access | Sign-in to start with: Google for you, email one-time codes for others |
+| Firebase Authentication | Sign-in: Google, Apple, GitHub or email. A Worker checks the token. Replaces Cloudflare Access (23 November 2026) |
 | Tunnel | Carries live simulator streams from a Mac to browsers |
 | Realtime | Voice, video and screen share |
 | Email | Notifications out, replies in |
@@ -470,7 +470,7 @@ Everything runs on your Macs plus Cloudflare, and most pieces reuse something th
 | Realtime rooms | One Durable Object per canvas with hibernating WebSockets and a small presence protocol of our own | Pricing and limits verified |
 | Cursor smoothing | perfect-cursors (MIT), copied in | Verified; unmaintained but tiny |
 | Files and records | R2 and D1 | Chosen |
-| Sign-in | Cloudflare Access to start | Chosen; replace only if it gets in the way |
+| Sign-in | Firebase Authentication, checked in a Worker | Chosen 23 November 2026, replacing Cloudflare Access; free to 50,000 people a month |
 | Voice, video, screen share | Cloudflare RealtimeKit core SDK with our own bubble interface | Pricing verified |
 | Face cropping | MediaPipe Face Detector in the browser | Verified |
 | Bubbles outside the tab | Document Picture-in-Picture | Chrome and Edge 116+, Firefox 151+, not Safari |
@@ -557,7 +557,7 @@ These are the choices you have made in our discussion.
 | Live presence | Multi-cursor, huddle, and camera bubbles in the style of Around |
 | Name | Avec, French for "with", at avec.dev and avec.sh |
 | Play mode | Stills only, with instant cuts. Recorded transitions are parked |
-| Sign-in | Start with Cloudflare Access |
+| Sign-in | Firebase Authentication |
 | First version | Steps 2 to 7 of the build order |
 | Testbeds | The zwaailicht iOS app and the sudokuadaycom website |
 | Phone pings | Browser notifications only for now |
@@ -572,7 +572,7 @@ Nothing has been built or installed yet. The plan rests on research and on a few
 
 - [x] **Name.** Decided: Avec, French for "with". Domains to register: avec.dev and avec.sh.
 - [x] **Play mode, first version.** Decided: stills only, with instant cuts. Recorded transitions are parked.
-- [x] **Sign-in.** Decided: start with Cloudflare Access.
+- [x] **Sign-in.** Decided: Firebase Authentication (23 November 2026; was Cloudflare Access).
 - [x] **First version.** Decided: steps 2 to 7 of the build order.
 - [x] **Testbeds.** Decided: the zwaailicht iOS app and the sudokuadaycom website.
 - [x] **Phone pings.** Decided: browser notifications only for now. Can be extended later.

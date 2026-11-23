@@ -13,8 +13,8 @@ import {
   mayPropose, parseClientMessage, parseMentions, subjectKey, thumbnailWidths,
   type Actor, type Anchor, type CanvasState, type ChangedFile, type Lane, type LogEntry, type Op, type ServerMessage,
 } from '@avec/protocol';
-import { affectedBy, narrow } from './capture/affected.ts';
 import { buildAndInstall } from './capture/build.ts';
+import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { Simulator } from './capture/simulator.ts';
@@ -71,16 +71,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const whole = readMap(lane.repoRoot);
     if (!whole) throw new Error('This lane has no .avec/map.json yet. The agent writes it.');
     if ('problems' in whole) throw new Error(`The screen map has problems:\n- ${whole.problems.join('\n- ')}`);
-    // After a turn, only what the changed files can reach is taken again, plus any state that has no still yet.
+    const records = new Records(store.dir, lane.id);
     let read = { map: whole.map };
     if (files) {
-      const affected = affectedBy(whole.map, files);
+      // After a turn, a still is taken again only when code it ran has changed, or when it has no picture yet.
+      const tree = store.state.versions[store.state.laneVersions[lane.id]?.at(-1) ?? '']?.tree;
+      const subjects = subjectsOf(whole.map);
+      const reasons = tree ? retakes(lane.repoRoot, records, tree, subjects) : new Map<string, string | undefined>();
       const current = store.state.current[lane.id] ?? {};
-      for (const screen of whole.map.screens) {
-        if (screen.states.some((state) => state.preview && !current[subjectKey({ screenId: screen.id, stateId: state.id })])) affected.screens.add(screen.id);
-      }
-      read = { map: narrow(whole.map, affected) };
-      console.log(`${new Date().toISOString()} ${lane.title}: ${files.length} changed file${files.length === 1 ? '' : 's'}, taking ${affected.all ? 'everything again' : `${read.map.screens.length} of ${whole.map.screens.length} screens and ${read.map.flows.length} of ${whole.map.flows.length} flows again`}`);
+      // A preview state with no picture yet is taken too. A flow step may have none because the walk never got there.
+      const retake = new Set(subjects.filter((subject) => !tree || reasons.get(subject.key) !== undefined || (subject.preview && !current[subject.key])).map((subject) => subject.key));
+      read = { map: narrowTo(whole.map, retake) };
+      const states = (map: typeof whole.map) => map.screens.reduce((n, screen) => n + screen.states.filter((state) => state.preview).length, 0);
+      const why = [...new Set([...retake].map((key) => reasons.get(key) ?? 'it has no still yet'))].slice(0, 3).join('; ');
+      console.log(`${new Date().toISOString()} ${lane.title}: ${files.length} changed file${files.length === 1 ? '' : 's'}, taking ${states(read.map)} of ${states(whole.map)} states and ${read.map.flows.length} of ${whole.map.flows.length} flows again${why ? ` (${why})` : ''}`);
     }
     if (!read.map.screens.length && !read.map.flows.length) return { frames: 0, problems: [], seconds: 0 };
     const sim = simulators.get(udid) ?? new Simulator(udid);
@@ -88,13 +92,21 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const started = Date.now();
     await sim.queue.run(() => sim.ready()); // Boot it first: installing into a simulator that is shut down fails.
     const host = read.map.app.previewHost;
-    // Previews first: they are the steady stills. Then the app itself, for the flows.
-    if (host) await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim, host));
-    const previews = await capturePreviews(store, lane, read.map, sim);
-    const built = await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim));
-    const flows = await captureFlows(store, lane, read.map, sim);
-    // The capture borrowed the screen. Put back what someone was looking at, now running the new build.
     const was = showing.get(udid);
+    // Previews first: they are the steady stills. Then the app itself, for the flows. Each is built only when
+    // it has stills to take, or when someone is looking at it live.
+    let previews: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
+    if (host && (read.map.screens.length || (was && !('app' in was)))) {
+      const built = await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim, host));
+      previews = await capturePreviews(store, lane, read.map, sim, built && { records, app: built.app });
+    }
+    let built: { seconds: number; app: string } | undefined;
+    let flows: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
+    if (read.map.flows.length || (was && 'app' in was)) {
+      built = await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim));
+      flows = await captureFlows(store, lane, read.map, sim, built && { records, app: built.app });
+    }
+    // The capture borrowed the screen. Put back what someone was looking at, now running the new build.
     if (was) await openLive(lane, sim, was).catch(() => showing.delete(udid));
     return {
       frames: previews.frames.length + flows.frames.length, problems: [...previews.problems, ...flows.problems],
@@ -471,19 +483,23 @@ function anchorOf(input: unknown, state: CanvasState): Anchor | undefined {
   return anchor;
 }
 
-/** The stored image, or a narrower copy of it made once and kept. Copies are lossless WebP too. */
+/**
+ * The stored image, or a narrower copy of it made once and kept. The original is exact, pixel for pixel: it is
+ * what stills are compared by. A narrower copy is only ever looked at small, so it is packed for size: about a
+ * fifth of an exact copy (measured on zwaailicht: 27 KB against 119 KB at 320 wide).
+ */
 async function imageFile(store: Store, hash: string, width?: number): Promise<string | undefined> {
   const original = store.imagePath(hash);
   if (!original || !width) return original;
   const bucket = thumbnailWidths.find((w) => w >= width);
   if (!bucket) return original;
   const dir = join(store.dir, 'images', 'scaled');
-  const scaled = join(dir, `${hash}@${bucket}.webp`);
+  const scaled = join(dir, `${hash}@${bucket}q.webp`);
   if (existsSync(scaled)) return scaled;
   try {
     if (bucket >= ((await sharp(original).metadata()).width ?? 0)) return original;
     mkdirSync(dir, { recursive: true });
-    await sharp(original).resize({ width: bucket }).webp({ lossless: true, effort: 4 }).toFile(scaled);
+    await sharp(original).resize({ width: bucket }).webp({ quality: 82, effort: 4 }).toFile(scaled);
     return scaled;
   } catch {
     return original;

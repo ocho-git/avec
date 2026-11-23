@@ -21,7 +21,7 @@ Jip builds this for himself and a small group of known people (friends, teammate
 
 These are settled. Do not reopen them without a reason.
 
-- **Hosting:** each person's Mac hosts their own lanes through a local daemon. Cloudflare sits in the middle (Workers, one Durable Object per canvas, R2, D1, Access, Tunnel, Realtime). An always-on Mac is optional, never core.
+- **Hosting:** each person's Mac hosts their own lanes through a local daemon. Cloudflare sits in the middle (Workers, one Durable Object per canvas, R2, D1, Tunnel, Realtime). An always-on Mac is optional, never core.
 - **Platforms:** native iOS (Swift, SwiftUI) is the main case. Web is supported.
 - **Agents:** Claude Code and Codex first, any other harness through a generic driver. The canvas only speaks our own event schema; each harness gets an adapter.
 - **Accounts:** each lane runs under its owner's own agent login.
@@ -32,7 +32,7 @@ These are settled. Do not reopen them without a reason.
 - **Permissions, per person, per machine:** 1 comment, 2 prompt agents, 3 start processes, 4 approve tool use (owner only, always).
 - **Real phone:** stream-only, captured from inside the app. No remote control of a real phone.
 - **Play mode:** stills only, with instant cuts. Recorded transitions are parked.
-- **Sign-in:** Cloudflare Access to start.
+- **Sign-in:** Firebase Authentication. A Worker checks the token itself, and who may open a canvas is our own list (decided by Jip, 23 November 2026; replaces Cloudflare Access, which costs $7 a person past 50).
 - **Per-lane default:** hot reload (not the shared build cache).
 - **Notifications:** in-canvas, then email when unseen; browser notifications only for now.
 - **Canvas:** hand-rolled, no canvas library.

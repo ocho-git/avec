@@ -50,7 +50,7 @@ The seams are not visible in the stitched pictures I looked at.
 
 ### Not done
 
-- **Following the code to decide which stills to retake.** Tried twice on zwaailicht and dropped. By file: every screen reaches 25 of the 35 files. By declaration (173 of them): a change to any view still retakes 25 of 30 states, because previews sit inside the app's navigation container, which names every screen. Reading the code cannot tell what a still shows. Next to try: record what ran while each still was drawn (coverage counters) and retake only stills that ran a changed function.
+- **Following the code to decide which stills to retake.** Tried twice on zwaailicht and dropped. By file: every screen reaches 25 of the 35 files. By declaration (173 of them): a change to any view still retakes 25 of 30 states, because previews sit inside the app's navigation container, which names every screen. Reading the code cannot tell what a still shows. What works instead is recording what ran while each still was drawn: `docs/build/S3-retake-what-ran.md`.
 - Flow steps are still one screen tall. Scrolling a step would leave the app scrolled for the next step.
 - Stills taller than about 5300 pt are cut there (WebP's size limit).
 - Horizontal content (a row of cards that scrolls sideways) is captured as it stands.

@@ -117,7 +117,7 @@ Loose ends before step 3: `avec` installing the plugin, scrolling in flows, a si
 
 Checked by a spike on 22 November 2026:
 
-- **Measured:** which stills a change needs. Reading the code says nearly all of them (25 of 30 for any view). The compiler's coverage counters say which code ran for each still: a change to one function retakes 6 of 30 in the middle case, at no extra time per still. Today's file rule also misses stills (a file drawn by 25 states is listed for 2). Not built into the daemon yet (spike 7).
+- **Measured:** which stills a change needs. Reading the code says nearly all of them (25 of 30 for any view). The compiler's coverage counters say which code ran for each still: a change to one function retakes 6 of 30 in the middle case, at no extra time per still. Today's file rule also misses stills (a file drawn by 25 states is listed for 2). Built into the daemon the same day: one changed line in the incident screen retook 6 of 30 states, a line in a shared model file none (`docs/build/S3-retake-what-ran.md`).
 - **Confirmed:** a comment wakes an idle session, in the terminal and in the desktop app (about 20 ms to the turn starting in both; spike 2). Installing the hooks as a plugin from the desktop app's menu was not tried; they were loaded from project settings.
 - **Confirmed on the simulator:** glass effects render in snapshot stills, on iOS 27.0. The tint over dark content and the colour saturation differ a little from live (spike 3). Not checked on iOS 26.x or a real device.
 - **Confirmed in part:** pulling a simulator build works on a second simulator of a different model and iOS version (link to running app in 0.7 to 0.9 s). A second Mac was not tried (spike 5).
@@ -129,7 +129,7 @@ Checked by a spike on 22 November 2026:
 Still open. Do not rely on these until measured:
 
 - Stream delay for a viewer on another network or far from the Mac.
-- Cloudflare Access in front of the stream.
+- Sign-in in front of the stream. It will be Firebase Authentication checked in the Worker, not Cloudflare Access (decided 23 November 2026).
 - Hot reload at 1 to 3 seconds.
 - Pulling a simulator build onto a second Mac.
 - Two agent logins can coexist on one Mac.
