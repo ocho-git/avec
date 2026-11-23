@@ -15,3 +15,4 @@ const height = shot.png.readUInt32BE(20) / (shot.png.readUInt32BE(16) / shot.scr
 console.log(`${name}: ${shot.screen.width} x ${Math.round(height)} pt (screen is ${shot.screen.height}), pinned ${JSON.stringify(shot.pinned ?? null)}, ${shot.regions.length} regions, ${((Date.now() - started) / 1000).toFixed(1)} s`);
 const lowest = [...shot.regions].sort((a, b) => b.frame.y - a.frame.y).slice(0, 3).map((r) => `${r.identifier ?? r.label} @ ${Math.round(r.frame.y)}`);
 console.log('lowest regions:', lowest.join('; '));
+process.exit(0); // The simulator's input socket would keep the process alive.

@@ -23,22 +23,23 @@ const key = (e: ElementRegion) => `${e.identifier ?? ''}|${e.label ?? ''}|${e.ki
 export function scrolledBy(before: ElementRegion[], after: ElementRegion[]): { dy: number; pinned: Set<string> } | undefined {
   const then = new Map<string, ElementRegion[]>();
   for (const e of before) then.set(key(e), [...(then.get(key(e)) ?? []), e]);
-  const moves = new Map<number, number>();
+  const moves: number[] = [];
   const pinned = new Set<string>();
   for (const e of after) {
     const candidates = then.get(key(e));
     if (!candidates || candidates.length !== 1) continue; // Not there before, or not told apart from its twins.
-    const delta = Math.round((candidates[0]!.frame.y - e.frame.y) * 2) / 2;
+    const delta = candidates[0]!.frame.y - e.frame.y;
     if (Math.abs(delta) < 0.75) pinned.add(key(e));
-    else moves.set(delta, (moves.get(delta) ?? 0) + 1);
+    else moves.push(delta);
   }
-  if (!moves.size) return { dy: 0, pinned };
-  const ranked = [...moves].sort((a, b) => b[1] - a[1]);
-  const [dy, count] = ranked[0]!;
-  const total = ranked.reduce((n, [, c]) => n + c, 0);
-  // Most of what moved must have moved together, and upward.
-  if (dy <= 0 || count / total < 0.7) return undefined;
-  return { dy, pinned };
+  if (!moves.length) return { dy: 0, pinned };
+  // Elements do not all move by exactly the same amount: a large title settles a point or two apart from the
+  // rows under it. So: the middle value, and most of what moved must be within a few points of it, and upward.
+  moves.sort((a, b) => a - b);
+  const middle = moves[Math.floor(moves.length / 2)]!;
+  const together = moves.filter((d) => Math.abs(d - middle) <= 3).length;
+  if (middle <= 0 || together / moves.length < 0.7) return undefined;
+  return { dy: Math.round(middle), pinned };
 }
 
 export interface TallPlan {

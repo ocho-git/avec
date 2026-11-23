@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { WebSocket } from 'ws';
 import type { ElementRegion, Rect } from '@avec/protocol';
 import { fingerprint, namedElements, regionsWithin, type AxNode } from './regions.ts';
 
@@ -45,6 +46,7 @@ export class Simulator {
   port: number;
   readonly queue = new Queue();
   #repaired = false;
+  #input: WebSocket | undefined;
 
   constructor(udid: string, port: number) {
     this.udid = udid;
@@ -118,10 +120,34 @@ export class Simulator {
     return { png: await this.screenshot(), screen: reading.screen, regions: reading.regions, elements: reading.elements };
   }
 
+  /**
+   * One touch event, sent straight to serve-sim's input socket for this simulator. `x` and `y` run from 0 to 1.
+   * Only touches are ever sent: serve-sim's socket takes other things too, and none of them go through here.
+   */
+  async touch(type: 'begin' | 'move' | 'end', x: number, y: number): Promise<void> {
+    const ws = await this.#inputSocket();
+    const clamp = (n: number) => Math.min(1, Math.max(0, n));
+    // serve-sim's framing: one byte for the kind of input (3 is a touch), then the event as JSON.
+    ws.send(Buffer.concat([Buffer.from([3]), Buffer.from(JSON.stringify({ type, x: clamp(x), y: clamp(y) }))]));
+  }
+
+  #inputSocket(): Promise<WebSocket> {
+    const open = this.#input;
+    if (open && open.readyState === WebSocket.OPEN) return Promise.resolve(open);
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${this.port}/helper/${this.udid}/ws`);
+      ws.once('open', () => { this.#input = ws; resolve(ws); });
+      ws.once('error', reject);
+      ws.on('close', () => { if (this.#input === ws) this.#input = undefined; });
+    });
+  }
+
   /** Taps the middle of a region. */
   async tap(frame: Rect, screen: { width: number; height: number }): Promise<void> {
     const x = (frame.x + frame.width / 2) / screen.width, y = (frame.y + frame.height / 2) / screen.height;
-    await run(process.execPath, [serveSim, 'tap', '-d', this.udid, x.toFixed(4), y.toFixed(4)], { timeout: 15_000 });
+    await this.touch('begin', x, y);
+    await sleep(60);
+    await this.touch('end', x, y);
   }
 
   /**
@@ -129,15 +155,21 @@ export class Simulator {
    * Slow on purpose: a quick flick would throw the content further than one screen and leave a gap.
    */
   async scrollDown(): Promise<void> {
-    const event = (type: string, y: number) => run(process.execPath, [serveSim, 'gesture', '-d', this.udid, JSON.stringify({ type, x: 0.5, y })], { timeout: 15_000 });
-    await event('begin', 0.7);
-    for (const y of [0.66, 0.6, 0.52, 0.44, 0.4, 0.4]) await event('move', y);
-    await event('end', 0.4);
+    const from = 0.74, to = 0.36, steps = 40;
+    await this.touch('begin', 0.5, from);
+    for (let i = 1; i <= steps; i++) {
+      await sleep(20);
+      // Fast at first, creeping at the end: the finger is all but still when it lifts, so nothing is thrown on.
+      const eased = 1 - (1 - i / steps) ** 3;
+      await this.touch('move', 0.5, from + (to - from) * eased);
+    }
+    await sleep(120);
+    await this.touch('end', 0.5, to);
   }
 
   /** Types text into whatever has focus. serve-sim types on a US keyboard. */
   async type(text: string): Promise<void> {
-    await run(process.execPath, [serveSim, 'type', '-d', this.udid, text], { timeout: 30_000 });
+    await run(process.execPath, [serveSim, 'type', '--url', `http://127.0.0.1:${this.port}`, '-d', this.udid, text], { timeout: 30_000 });
   }
 
   /** On Xcode 27 the first taps can be ignored until input is repaired once. It restarts SpringBoard and closes apps. */

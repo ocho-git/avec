@@ -21,6 +21,11 @@ test('how far a scroll went is read from the elements that moved together', () =
   assert.equal(scrolledBy(at(450), at(450))!.dy, 0, 'nothing moved: the end, or it does not scroll');
 });
 
+test('elements that settle a point or two apart still count as moving together', () => {
+  const after = at(450).map((e) => (e.identifier === 'Detail.row.0' ? { ...e, frame: { ...e.frame, y: e.frame.y + 2 } } : e));
+  assert.equal(scrolledBy(at(0), after)!.dy, 450);
+});
+
 test('a screen that changed in another way while scrolling is not trusted', () => {
   const muddled = at(450).map((e, i) => (i % 2 ? { ...e, frame: { ...e.frame, y: e.frame.y + 37 } } : e));
   assert.equal(scrolledBy(at(0), muddled), undefined);
