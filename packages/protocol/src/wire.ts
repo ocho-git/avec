@@ -15,6 +15,8 @@ export interface Presence {
   viewport?: { view: ViewMode; x: number; y: number; zoom: number };
   /** A short note beside their cursor that fades. */
   chat?: string;
+  /** They are in the canvas's huddle. People who are not in it can see who is. */
+  huddle?: boolean;
 }
 
 export type ClientMessage =
@@ -89,6 +91,7 @@ export function parsePresence(input: unknown): Presence | null {
     out.viewport = { view: viewport.view as ViewMode, x: viewport.x, y: viewport.y, zoom: viewport.zoom };
   }
   if (typeof p.chat === 'string' && p.chat.length > 0) out.chat = p.chat.slice(0, 120);
+  if (p.huddle === true) out.huddle = true;
   return out;
 }
 
