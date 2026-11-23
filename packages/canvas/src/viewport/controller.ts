@@ -165,7 +165,11 @@ export class ViewportController {
     const dpr = window.devicePixelRatio || 1;
     const tx = Math.round(x * dpr) / dpr;
     const ty = Math.round(y * dpr) / dpr;
-    const transform = `translate3d(${tx}px, ${ty}px, 0) scale(${k})`;
+    // Zoomed in, the layers are moved by the graphics card (translate3d), which keeps a pan smooth. Safari draws
+    // such a layer at the size it is laid out and shrinks it afterwards: zoomed far out, the whole canvas was
+    // drawn at full size first, about a gigabyte of pixels on a phone, and the page was killed. So below
+    // `FLAT_BELOW` the layers are plain 2D: drawn straight onto the page at the size they are seen.
+    const transform = k < FLAT_BELOW ? `translate(${tx}px, ${ty}px) scale(${k})` : `translate3d(${tx}px, ${ty}px, 0) scale(${k})`;
     for (const layer of this.layers) layer.style.transform = transform;
     if (k !== this.writtenK) {
       this.writtenK = k;
@@ -175,3 +179,9 @@ export class ViewportController {
     }
   }
 }
+
+/**
+ * Below this zoom the layers are not handed to the graphics card. At 0.3 a phone's screen shows about eleven
+ * screens' worth of canvas, which is what it held without trouble before; less zoom than that grows fast.
+ */
+export const FLAT_BELOW = 0.3;
