@@ -1,0 +1,92 @@
+// The room's API outside a canvas: who is signed in, canvases, people, invites and linking a Mac. Same-origin
+// requests with our own cookie; anything that changes something is a POST from this page (the Worker refuses
+// it from anywhere else). Answers are plain: what came back, or the Worker's own words.
+export interface Person {
+  kind: 'person';
+  id: string;
+  name: string;
+}
+export interface CanvasSummary {
+  id: string;
+  name: string;
+  role: 'owner' | 'member';
+}
+export interface Member {
+  id: string;
+  name: string;
+  role: 'owner' | 'member';
+}
+export interface Me {
+  person: Person;
+  canvases: CanvasSummary[];
+  hosts: { id: string; name: string; canvas: string }[];
+}
+
+/** `said`: the answer came from the API itself (JSON), not from something else at that address. */
+export type Answer<T> = { ok: true; value: T } | { ok: false; status: number; reason: string; said: boolean };
+
+type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+export class RoomApi {
+  readonly #fetch: Fetch;
+  constructor(fetchImpl: Fetch = (input, init) => fetch(input, init)) {
+    this.#fetch = fetchImpl;
+  }
+
+  async #ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<Answer<T>> {
+    try {
+      const res = await this.#fetch(path, {
+        method,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+      });
+      const json = res.headers.get('content-type')?.includes('application/json') ? ((await res.json().catch(() => null)) as unknown) : null;
+      if (json === null) return { ok: false, status: res.status, reason: 'The server did not answer as expected.', said: false };
+      if (!res.ok) return { ok: false, status: res.status, reason: String((json as { error?: unknown }).error ?? 'That did not work.'), said: true };
+      return { ok: true, value: json as T };
+    } catch {
+      return { ok: false, status: 0, reason: 'No connection. Try again.', said: false };
+    }
+  }
+
+  me(): Promise<Answer<Me>> {
+    return this.#ask('GET', '/api/me');
+  }
+  /** Our cookie for a Firebase ID token; an invite can go along. `joined` or `inviteProblem` say how that went. */
+  session(idToken: string, invite?: string): Promise<Answer<{ person: Person; joined?: string; inviteProblem?: string }>> {
+    return this.#ask('POST', '/api/session', invite ? { idToken, invite } : { idToken });
+  }
+  signOut(): Promise<Answer<object>> {
+    return this.#ask('POST', '/api/signout');
+  }
+  createCanvas(name: string): Promise<Answer<CanvasSummary>> {
+    return this.#ask('POST', '/api/canvases', { name });
+  }
+  acceptInvite(code: string, idToken: string): Promise<Answer<{ joined: string }>> {
+    return this.#ask('POST', '/api/invites/accept', { code, idToken });
+  }
+  linkInfo(code: string): Promise<Answer<{ hostName: string }>> {
+    return this.#ask('GET', `/api/link/${encodeURIComponent(code)}`);
+  }
+  approveLink(code: string, canvas: string): Promise<Answer<object>> {
+    return this.#ask('POST', '/api/link/approve', { user: code, canvas });
+  }
+  members(canvasId: string): Promise<Answer<{ members: Member[] }>> {
+    return this.#ask('GET', `/api/c/${encodeURIComponent(canvasId)}/members`);
+  }
+  invite(canvasId: string, email: string): Promise<Answer<{ link: string }>> {
+    return this.#ask('POST', `/api/c/${encodeURIComponent(canvasId)}/invites`, { email });
+  }
+}
+
+/**
+ * Whether this page is served by the room (it answers /api/me in JSON, signed in or not), and who is signed in.
+ * The daemon on this Mac serves the page itself for that path, so it answers with the page: not a room.
+ */
+export async function probeRoom(api: RoomApi): Promise<{ room: false } | { room: true; me: Me | null }> {
+  const answer = await api.me();
+  if (answer.ok) return { room: true, me: answer.value };
+  if (answer.said) return { room: true, me: null };
+  return { room: false };
+}

@@ -15,7 +15,11 @@ import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
 import type { CanvasStore } from './store/store.ts';
 import { CommentsPanel } from './ui/CommentsPanel.tsx';
-import { ChevronDown, CommentsIcon, PhoneIcon, SidebarIcon, TimelineIcon } from './ui/icons.tsx';
+import { ChevronDown, CommentsIcon, PeopleIcon, PhoneIcon, SidebarIcon, TimelineIcon } from './ui/icons.tsx';
+import { RoomApi } from './auth/api.ts';
+import { whereIsLog } from './store/where.ts';
+import { RoomGate } from './ui/account/Account.tsx';
+import { PeoplePanel } from './ui/account/PeoplePanel.tsx';
 import { canOpenLive, firstSimPlace, type SimPlace } from './model/sim.ts';
 import { keepStill, openInSim } from './store/sim.ts';
 import { roomNow, SimPanel } from './ui/SimPanel.tsx';
@@ -82,6 +86,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const [ink, setInk] = useState<string>(saved.ink ?? INK[0].color);
   // Panels over the canvas, each toggled from the bar and by a key. All closed on a first visit.
   const [panels, setPanels] = useState<Panels>(saved.panels ?? { navigator: false, comments: false, versions: false });
+  // A shared canvas's people: on the right, in place of the comments.
+  const [peopleOpen, setPeopleOpen] = useState(false);
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>('open');
   const [toast, setToast] = useState<{ text: string; tone?: 'error' } | null>(null);
   // Strokes sent and not yet back in the log, so a stroke never blinks out when the pen lifts.
@@ -167,9 +173,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // Page pixels the docked panels take: the navigator on the left, comments on the right, versions along the bottom.
   const dock = useMemo(() => ({
     left: panels.navigator && !narrow ? 280 : 0,
-    right: panels.comments && !narrow ? 344 : 0,
+    right: (panels.comments || peopleOpen) && !narrow ? 344 : 0,
     bottom: panels.versions ? (narrow ? 84 : 92) : 0,
-  }), [panels, narrow]);
+  }), [panels, narrow, peopleOpen]);
   const insets = useMemo<Insets>(() => {
     const side = narrow ? 16 : 40;
     return {
@@ -549,10 +555,23 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       const on = !now[name];
       const next = narrow && on ? { navigator: false, comments: false, versions: false, [name]: true } : { ...now, [name]: on };
       remember({ panels: next });
+      // People and comments share the right side; on a phone one panel shows at a time.
+      if (on && (name === 'comments' || narrow)) setPeopleOpen(false);
       return next;
     });
     if (narrow) setSelection(null);
   }, [narrow, remember]);
+  const togglePeople = useCallback(() => {
+    setPeopleOpen((open) => {
+      if (!open) setPanels((p) => (narrow ? { navigator: false, comments: false, versions: false } : { ...p, comments: false }));
+      return !open;
+    });
+    if (narrow) setSelection(null);
+  }, [narrow]);
+  // A shared canvas: its room's API, for people and invites, and for saying why it would not open.
+  const room = source === 'room';
+  const roomApi = useMemo(() => new RoomApi(), []);
+  const canvasId = useMemo(() => whereIsLog(location).canvasId, []);
 
   /* eslint-disable react-hooks/exhaustive-deps */
   const outline = useMemo(() => outlineOf(state, map, frames, threads), [state, rev, map, frames, threads]);
@@ -836,23 +855,34 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           <span className="bar-note" role="status">
             {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
           </span>
-          {!empty && (
+          {(!empty || (room && status === 'ready')) && (
             <div className="bar-panels" role="group" aria-label="Panels">
-              <button type="button" className="icon-button" aria-pressed={panels.navigator} onClick={() => togglePanel('navigator')} aria-label="Navigator" title="Navigator  [">
-                <SidebarIcon />
-              </button>
-              <button type="button" className="icon-button" aria-pressed={panels.versions} onClick={() => togglePanel('versions')} aria-label="Versions" title="Versions  V">
-                <TimelineIcon />
-              </button>
+              {!empty && (
+                <>
+                  <button type="button" className="icon-button" aria-pressed={panels.navigator} onClick={() => togglePanel('navigator')} aria-label="Navigator" title="Navigator  [">
+                    <SidebarIcon />
+                  </button>
+                  <button type="button" className="icon-button" aria-pressed={panels.versions} onClick={() => togglePanel('versions')} aria-label="Versions" title="Versions  V">
+                    <TimelineIcon />
+                  </button>
+                </>
+              )}
+              {room && (
+                <button type="button" className="icon-button" aria-pressed={peopleOpen} onClick={togglePeople} aria-label="People" title="People and invites">
+                  <PeopleIcon />
+                </button>
+              )}
               {simBase !== null && (
                 <button type="button" className="icon-button" aria-pressed={sim?.open === true} onClick={() => showSim(!sim?.open)} aria-label="Simulator" title="Simulator, live  S">
                   <PhoneIcon />
                 </button>
               )}
-              <button type="button" className="icon-button bar-comments" aria-pressed={panels.comments} onClick={() => togglePanel('comments')} aria-label={newThreads ? `Comments, ${newThreads} new` : 'Comments'} title="Comments  ]">
-                <CommentsIcon />
-                {newThreads > 0 && <span className="bar-badge">{newThreads}</span>}
-              </button>
+              {!empty && (
+                <button type="button" className="icon-button bar-comments" aria-pressed={panels.comments} onClick={() => togglePanel('comments')} aria-label={newThreads ? `Comments, ${newThreads} new` : 'Comments'} title="Comments  ]">
+                  <CommentsIcon />
+                  {newThreads > 0 && <span className="bar-badge">{newThreads}</span>}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -895,6 +925,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       {!empty && panels.navigator && (
         <Navigator outline={outline} selectedFrameId={selectedFrame?.frame.id} onGo={goToRow} liveFor={liveFor} onClose={() => togglePanel('navigator')} />
       )}
+      {room && peopleOpen && <PeoplePanel api={roomApi} canvasId={canvasId} onClose={() => setPeopleOpen(false)} />}
       {!empty && panels.comments && (
         <CommentsPanel
           rows={rows}
@@ -959,6 +990,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           ) : null}
         </Anchored>
       )}
+      {room && status === 'failed' && <RoomGate api={roomApi} />}
       {simBase !== null && sim?.open && (
         <SimPanel
           base={simBase}

@@ -3,12 +3,17 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';
 import { daemonSource } from './store/daemon.ts';
 import { whereIsLog } from './store/where.ts';
+import { probeRoom, RoomApi } from './auth/api.ts';
+import { routeOf } from './route.ts';
+import { Account } from './ui/account/Account.tsx';
 import { CanvasStore } from './store/store.ts';
 import { ViewportController } from './viewport/controller.ts';
 import './styles.css';
 
 const store = new CanvasStore();
 const controller = new ViewportController();
+/** The room's pages outside a canvas render instead of the canvas. */
+let account = false;
 
 if (import.meta.env.DEV) {
   // Development: the daemon if it answers, else the fixture.
@@ -30,18 +35,35 @@ if (import.meta.env.DEV) {
   // For looking at the state from the console while developing.
   (window as unknown as { __avec: Record<string, unknown> }).__avec.store = store;
 } else {
-  // Built: the daemon on this Mac serves this page at the root, or the room serves a shared canvas at /c/<id>. Either
-  // way the log and the images come from the page's own address.
+  // Built: the daemon on this Mac serves this page at the root, or the room serves a shared canvas at /c/<id> and
+  // its own pages (sign-in, your canvases, an invite, linking a Mac) everywhere else.
   const where = whereIsLog(location);
-  store.use(
-    where.mode === 'shared'
-      ? daemonSource({ name: 'room', url: where.sync, imageBase: where.imageBase, canvasId: where.canvasId, welcomeTimeoutMs: 8000, heartbeatMs: 30_000 })
-      : daemonSource({ url: where.sync, imageBase: '', welcomeTimeoutMs: 5000 }),
-  );
+  if (where.mode === 'shared') {
+    store.use(daemonSource({ name: 'room', url: where.sync, imageBase: where.imageBase, canvasId: where.canvasId, welcomeTimeoutMs: 8000, heartbeatMs: 30_000 }));
+  } else {
+    // Which one is this? The room answers /api/me itself (signed in or not); the daemon answers with this page.
+    const api = new RoomApi();
+    const probe = await probeRoom(api);
+    if (probe.room) {
+      const route = routeOf(location);
+      if (route.page !== 'canvas') {
+        createRoot(document.getElementById('root')!).render(
+          <StrictMode>
+            <Account api={api} route={route} me={probe.me} />
+          </StrictMode>,
+        );
+        account = true;
+      }
+    } else {
+      store.use(daemonSource({ url: where.sync, imageBase: '', welcomeTimeoutMs: 5000 }));
+    }
+  }
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App store={store} controller={controller} />
-  </StrictMode>,
-);
+if (!account) {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <App store={store} controller={controller} />
+    </StrictMode>,
+  );
+}

@@ -177,3 +177,12 @@ export const KeepIcon = () => (
     <path d="M11.5 1.75v4.5M9.25 4h4.5" />
   </Icon>
 );
+
+/** Two people: who is on this canvas. */
+export const PeopleIcon = () => (
+  <Icon>
+    <circle cx="6" cy="5.75" r="2.25" />
+    <path d="M2.25 13c.4-2.1 1.9-3.25 3.75-3.25S9.35 10.9 9.75 13" />
+    <path d="M10.25 3.6a2.25 2.25 0 0 1 0 4.3M11.75 9.9c1.1.4 1.8 1.4 2 3.1" />
+  </Icon>
+);

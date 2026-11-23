@@ -1833,6 +1833,10 @@ button:disabled {
     grid-template-columns: 1fr auto;
   }
 
+  .bar-end {
+    grid-column: 2;
+  }
+
   .panel {
     top: auto;
     right: 0;
@@ -2020,6 +2024,8 @@ button:disabled {
 
 /* The bar's end: a status word, then the panel toggles. */
 .bar-end {
+  /* Always the last column, also when the middle is empty (a shared canvas with no stills yet). */
+  grid-column: 3;
   justify-self: end;
   display: flex;
   align-items: center;
@@ -2849,4 +2855,328 @@ button:disabled {
   .sim-title h2 {
     display: none;
   }
+}
+
+/* Pages outside a canvas: sign-in, your canvases, an invite, a Mac to link. One calm column. Also laid over a
+   shared canvas that would not open. */
+.account {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  overflow: auto;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.account-column {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 400px;
+  margin: 0 auto;
+  padding: max(72px, 14vh) 20px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.account-mark {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--dim);
+}
+
+.account-title {
+  margin: -8px 0 0;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.account-lead {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+
+.account-quiet {
+  margin: 0;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.account-quiet a,
+.account-foot a,
+.account-lead a {
+  color: var(--accent);
+}
+
+.account-problem {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--red);
+}
+
+.signin {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.account-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+
+.account-label {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.account-row {
+  display: flex;
+  gap: 8px;
+}
+
+.account-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+
+.account-input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* One kind of button: a full one for the main way, a quiet one beside a field. */
+.account-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--panel);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: opacity 120ms var(--ease);
+}
+
+.account-button[data-quiet] {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.account-button:disabled {
+  opacity: 0.45;
+}
+
+.account-button:not(:disabled):active {
+  opacity: 0.8;
+}
+
+.signin > .account-button {
+  height: 40px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--hairline), 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.account-note {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.account-note p {
+  margin: 0 0 6px;
+}
+
+.account-dev {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hairline);
+}
+
+.account-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  overflow: hidden;
+}
+
+.account-list li + li {
+  border-top: 1px solid var(--hairline);
+}
+
+.account-list a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 14px;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 14px;
+}
+
+.account-list a:active {
+  background: var(--press);
+}
+
+.account-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.account-choices legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.account-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  font-size: 14px;
+}
+
+.account-choice .account-quiet {
+  margin-left: auto;
+}
+
+.account-choices .account-input {
+  margin: 2px 0 0 26px;
+}
+
+.account-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 24px;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+/* People on a shared canvas, and an invite. */
+.dock .people-list {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0 8px;
+}
+
+.people-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  font-size: 13px;
+}
+
+.people-you,
+.people-role {
+  color: var(--dim);
+}
+
+.people-invite,
+.people-made {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 8px 12px;
+}
+
+.people-label {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.people-row {
+  display: flex;
+  gap: 6px;
+}
+
+.people-row input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.people-made input {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.people-note,
+.people-problem {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
+.people-problem {
+  margin: 0 8px;
+  color: var(--red);
+}
+
+.people-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--hairline);
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.people-foot-links {
+  display: inline-flex;
+  gap: 12px;
+}
+
+.people-foot a {
+  color: var(--accent);
+  text-decoration: none;
 }
