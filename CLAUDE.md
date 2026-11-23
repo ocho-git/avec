@@ -27,7 +27,7 @@ These are settled. Do not reopen them without a reason.
 - **Accounts:** each lane runs under its owner's own agent login.
 - **Git is the source of truth** for what changed.
 - **The screen map is maintained by the agent only.** People change it by asking the agent.
-- **Comments are for humans by default.** An agent acts only when tagged (`@claude`, `@codex`) and only if the author has permission.
+- **Comments are for humans by default.** An agent acts only when tagged (`@claude`, `@codex`) and only if the author has permission. Once an agent is tagged in a thread, that thread is the agent's: later replies in it reach the agent without a new tag (decided by Jip while testing, 23 November 2026).
 - **Agent replies are one line**, hard-capped by the reply tool, with the before/after attached automatically.
 - **Permissions, per person, per machine:** 1 comment, 2 prompt agents, 3 start processes, 4 approve tool use (owner only, always).
 - **Real phone:** stream-only, captured from inside the app. No remote control of a real phone.

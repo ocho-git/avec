@@ -357,7 +357,7 @@ test('reopening a thread with a note sends the note back to the agent, tagged or
   assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_reopen001'), []);
 
   await c.propose({ type: 'comment.added', comment: { id: fresh('c'), threadId: 'th_reopen001', author: { kind: 'system' }, text: 'Still not bold on the small phone.', mentions: [], createdAt: 0 } });
-  assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_reopen001'), [], 'a note on a resolved thread is only a note');
+  assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_reopen001'), [], 'a resolved thread asks nothing of the agent');
   await c.propose({ type: 'thread.reopened', threadId: 'th_reopen001' });
   assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_reopen001').map((w) => w.text), ['Still not bold on the small phone.']);
   const answer = await hook('UserPromptSubmit', 's2');
@@ -475,5 +475,31 @@ test('after a restart, an idle session that is still waiting is recognised from 
   assert.equal(res.status, 200, 'it is handed the comment, not told to stop');
   assert.match(await res.text(), /are you still there/);
   assert.equal((await fetch(`${base}/wait?session=never-seen`)).status, 410, 'a session the log has never seen is still turned away');
+  c.close();
+});
+
+test('a thread the agent was tagged in stays the agent\'s: a reply needs no new tag', async () => {
+  const c = await canvas();
+  await c.propose(comment('@claude this feels cramped', 'th_assigned1'));
+  await hook('UserPromptSubmit', 's2');
+  await post('/tools/reply', { thread: 'th_assigned1', text: 'Gave the strip more room.', status: 'done' });
+  await hook('Stop', 's2');
+
+  const waiter = fetch(`${base}/wait?session=s2`); // The agent is idle again.
+  await new Promise((r) => setTimeout(r, 30));
+  await c.propose({ type: 'comment.added', comment: { id: fresh('c'), threadId: 'th_assigned1', author: { kind: 'system' }, text: 'The label is cramped too.', mentions: [], createdAt: 0 } });
+  const res = await waiter;
+  assert.equal(res.status, 200, 'the reply wakes the agent with no tag in it');
+  assert.match(await res.text(), /The label is cramped too/);
+
+  // A thread nobody tagged the agent in stays between people, however many replies it gets.
+  await c.propose(comment('I wonder about this colour', 'th_people001'));
+  await c.propose({ type: 'comment.added', comment: { id: fresh('c'), threadId: 'th_people001', author: { kind: 'system' }, text: 'Me too.', mentions: [], createdAt: 0 } });
+  assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_people001'), []);
+  // Tagging later hands the thread over, and what was said before the tag is not re-sent as a request.
+  await c.propose({ type: 'comment.added', comment: { id: fresh('c'), threadId: 'th_people001', author: { kind: 'system' }, text: '@claude make it warmer', mentions: [], createdAt: 0 } });
+  assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_people001').map((w) => w.text), ['@claude make it warmer']);
+  await hook('UserPromptSubmit', 's2');
+  await hook('Stop', 's2');
   c.close();
 });

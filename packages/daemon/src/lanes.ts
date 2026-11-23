@@ -226,9 +226,9 @@ export class Lanes {
 
   #onEntry(entry: LogEntry): void {
     const op = entry.op;
-    if ((op.type === 'thread.opened' || op.type === 'comment.added') && this.#isForAgent(op.comment)) {
+    if ((op.type === 'thread.opened' || op.type === 'comment.added') && op.comment.author.kind === 'person') {
       const laneId = this.store.state.threads[op.comment.threadId]?.anchor.laneId;
-      if (laneId) this.#flush(laneId);
+      if (laneId) this.#flush(laneId); // Hands over only what is waiting for the agent; a plain note is not.
     }
     if (op.type === 'thread.reopened') {
       const laneId = this.store.state.threads[op.threadId]?.anchor.laneId;
@@ -236,7 +236,7 @@ export class Lanes {
     }
   }
 
-  /** A comment reaches the agent only when a person wrote it and tagged the lane's agent. */
+  /** True when a person wrote the comment and tagged the lane's agent in it. */
   #isForAgent(comment: Comment): boolean {
     if (comment.author.kind !== 'person') return false;
     const lane = this.store.state.lanes[this.store.state.threads[comment.threadId]?.anchor.laneId ?? ''];
@@ -244,8 +244,11 @@ export class Lanes {
   }
 
   /**
-   * Comments waiting for a lane's agent: in open threads, written by a person, tagging the agent,
-   * with no agent reply after them, and not handed over yet. Worked out from the log alone, so it survives a restart.
+   * Comments waiting for a lane's agent. A thread becomes the agent's when a person tags the agent in it;
+   * from then on every comment a person writes in that thread is for the agent, tagged or not. A thread
+   * nobody tagged the agent in is a conversation between people and never reaches it.
+   * Waiting means: in an open thread that is the agent's, with no agent reply after it, and not handed over yet.
+   * Worked out from the log alone, so it survives a restart.
    */
   waitingFor(laneId: Id): Comment[] {
     const state = this.store.state;
@@ -253,24 +256,19 @@ export class Lanes {
     for (const thread of Object.values(state.threads)) {
       if (thread.anchor.laneId !== laneId || thread.status !== 'open') continue;
       let unanswered: Comment[] = [];
-      let lastReply: Comment | undefined;
+      let assigned = false;
       for (const comment of commentsOf(state, thread.id)) {
         if (comment.author.kind === 'agent') {
           unanswered = [];
-          lastReply = comment;
-        } else if (this.#isForAgent(comment) || this.#reopensFor(thread, comment, lastReply)) unanswered.push(comment);
+          assigned = true;
+        } else if (comment.author.kind === 'person') {
+          assigned ||= this.#isForAgent(comment);
+          if (assigned) unanswered.push(comment);
+        }
       }
       waiting.push(...unanswered.filter((c) => !state.delivered[c.id]));
     }
     return waiting.sort((a, b) => a.createdAt - b.createdAt);
-  }
-
-  /**
-   * A person's note written after the agent's reply, in a thread that was reopened since that reply,
-   * goes back to the agent even without a tag: reopening is how the commenter says "not yet".
-   */
-  #reopensFor(thread: Thread, comment: Comment, lastReply: Comment | undefined): boolean {
-    return comment.author.kind === 'person' && !!lastReply && thread.reopenedAt !== undefined && thread.reopenedAt >= lastReply.createdAt;
   }
 
   /** Takes what is waiting and records, in the log, that this session now has it. */
