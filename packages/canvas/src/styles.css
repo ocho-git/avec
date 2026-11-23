@@ -3359,11 +3359,12 @@ button:disabled {
 .sim-seat {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 8px;
   min-height: 32px;
   padding: 0 14px 12px;
   font-size: 12px;
+  text-align: center;
   color: var(--dim);
 }
 
@@ -4065,14 +4066,16 @@ button:disabled {
 }
 
 .sim-rung {
-  height: 22px;
-  padding: 0 7px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 50%;
   background: none;
-  color: var(--faint);
+  color: var(--dim);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   -webkit-touch-callout: none;
@@ -4082,22 +4085,24 @@ button:disabled {
 .sim-rung:hover,
 .sim-rung[aria-expanded='true'] {
   background: var(--press);
-  color: var(--dim);
+  color: var(--text);
 }
 
 .sim-rung[data-pinned] {
-  color: var(--dim);
+  color: var(--text);
 }
 
 .sim-rung-menu {
   position: absolute;
-  right: 12px;
-  bottom: calc(100% + 4px);
+  left: 50%;
+  bottom: calc(100% + 8px);
   z-index: 5;
   display: flex;
   flex-direction: column;
-  min-width: 220px;
-  padding: 4px;
+  width: 248px;
+  max-width: calc(100% - 24px);
+  transform: translateX(-50%);
+  padding: 6px;
   border-radius: 10px;
   background: var(--panel);
   box-shadow: 0 0 0 1px var(--hairline), 0 8px 24px rgba(0, 0, 0, 0.16);
@@ -4109,9 +4114,9 @@ button:disabled {
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
-  padding: 6px 8px 6px 24px;
+  padding: 8px 8px 8px 26px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: none;
   color: var(--text);
   font: inherit;
@@ -4123,7 +4128,8 @@ button:disabled {
 
 .sim-rung-row small {
   color: var(--faint);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.35;
 }
 
 .sim-rung-row:hover {
@@ -4133,8 +4139,8 @@ button:disabled {
 .sim-rung-row[aria-checked='true']::before {
   content: '';
   position: absolute;
-  left: 9px;
-  top: 12px;
+  left: 10px;
+  top: 15px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -4322,18 +4328,19 @@ button:disabled {
   -webkit-user-select: none;
 }
 
-/* The phone is held at the bottom of what is left, so it only gets smaller to make room above it. */
-.sim-stage {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: flex-end;
+/* The phone, its buttons and the line under them are one group, centred in the panel for as long as it fits. */
+.sim-pane {
   justify-content: center;
 }
 
-.sim-pane[data-quiet] .sim-stage {
-  align-items: flex-start;
+.sim-pane[data-quiet] {
   justify-content: flex-start;
+}
+
+.sim-stage {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
 }
 
 .sim-none {

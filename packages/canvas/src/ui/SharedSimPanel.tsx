@@ -4,9 +4,9 @@ import type { Ladder } from '../model/ladder.ts';
 import type { SimMessage, Touch } from '../model/sim.ts';
 import { driving, emptyStream, type StreamState } from '../model/stream.ts';
 import { canDecode, RoomStream, type StreamStats } from '../store/stream.ts';
-import { HomeIcon } from './icons.tsx';
+import { ControlIcon, HomeIcon } from './icons.tsx';
 import { SimFoot } from './SimFoot.tsx';
-import { BEZEL, DOCK_PAD_X, DOCK_PAD_Y, useDockFit, useSimInput } from './sim-hooks.ts';
+import { BEZEL, DOCK_PAD_X, DOCK_PAD_Y, FOOT_H, SEAT_H, useDockFit, useSimInput } from './sim-hooks.ts';
 
 interface SharedSimPanelProps {
   canvasId: string;
@@ -159,7 +159,7 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: Shar
   const [touch, setTouch] = useState<Touch | null>(null);
   const { focused, screen: screenInput } = useSimInput({ send, allowed: me, ready: pictured, onTouch: setTouch });
   const screen = state.screen ?? FALLBACK;
-  const fit = useDockFit(screen);
+  const fit = useDockFit(screen, decodes ? FOOT_H + SEAT_H : 0);
 
   const note = !decodes
     ? null
@@ -179,16 +179,15 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: Shar
 
   const seat = state.driver
     ? me
-      ? { text: 'You are driving', action: { label: 'Stop driving', run: () => stream.current?.send({ t: 'release' }) } }
-      : { text: `${state.driver.person.name} is driving`, action: mayDrive ? { label: 'Drive', run: () => stream.current?.send({ t: 'drive' }) } : null }
+      ? { text: 'You are in control', action: { label: 'Release', run: () => stream.current?.send({ t: 'release' }) } }
+      : { text: `${state.driver.person.name} is in control`, action: mayDrive ? { label: 'Control', run: () => stream.current?.send({ t: 'drive' }) } : null }
     : mayDrive
-      ? { text: 'Nobody is driving', action: { label: 'Drive', run: () => stream.current?.send({ t: 'drive' }) } }
-      : { text: `Ask ${owner} to let you drive`, action: null };
+      ? { text: 'Simulator is idle', action: { label: 'Control', run: () => stream.current?.send({ t: 'drive' }) } }
+      : { text: `Ask ${owner} to let you control it`, action: null };
 
   return (
-    <div className="dock-pane sim-pane" aria-label="Simulator" data-quiet={!decodes || undefined}>
-      <div className="dock-body sim-dock">
-        <div className="sim-stage" ref={fit.ref} style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px 0` }}>
+    <div className="dock-pane sim-pane" ref={fit.ref} aria-label="Simulator" data-quiet={!decodes || undefined}>
+      <div className="sim-stage" style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px 0` }}>
         {!decodes ? (
           <p className="sim-none">This browser cannot show the shared simulator: it has no video decoding (WebCodecs). A recent Chrome, Edge or Safari can.</p>
         ) : (
@@ -207,12 +206,21 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: Shar
             </div>
           </div>
         )}
-        </div>
       </div>
       {decodes && (
         <SimFoot hint={note}>
-          {ladder || me ? (
           <div className="tool-group">
+          <button
+            type="button"
+            className="icon-button"
+            aria-pressed={me}
+            disabled={!seat.action || !state.live}
+            onClick={seat.action?.run}
+            aria-label={me ? 'Release control' : 'Take control'}
+            title={me ? 'You are in control. Press to release.' : seat.action ? 'Take control of the simulator' : seat.text}
+          >
+            <ControlIcon />
+          </button>
           {decodes && ladder && (
             <div className="sim-rung-wrap">
               <button
@@ -258,17 +266,11 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: Shar
             </button>
           )}
           </div>
-          ) : null}
         </SimFoot>
       )}
       {decodes && (
         <div className="sim-seat" data-me={me || undefined}>
           <span className="sim-seat-text">{state.refused && !me ? state.refused : seat.text}</span>
-          {seat.action ? (
-            <button type="button" className="text-button" data-strong={!me || undefined} onClick={seat.action.run} disabled={!state.live}>
-              {seat.action.label}
-            </button>
-          ) : null}
         </div>
       )}
     </div>

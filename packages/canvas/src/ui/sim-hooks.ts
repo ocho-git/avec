@@ -19,7 +19,10 @@ export function roomNow() {
 export const DOCK_PAD_X = 32;
 export const DOCK_PAD_Y = 12;
 export const BEZEL = 10;
-export function useDockFit(screen: { width: number; height: number }) {
+/** The height under the phone: its buttons and hint, and on the shared simulator the line about who controls it. */
+export const FOOT_H = 82;
+export const SEAT_H = 44;
+export function useDockFit(screen: { width: number; height: number }, reserve = 0) {
   const ref = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
   useLayoutEffect(() => {
@@ -32,7 +35,7 @@ export function useDockFit(screen: { width: number; height: number }) {
     return () => watch.disconnect();
   }, []);
   const ratio = screen.height / screen.width;
-  const width = Math.max(0, Math.min(box.width - DOCK_PAD_X * 2 - BEZEL * 2, (box.height - DOCK_PAD_Y - BEZEL * 2) / ratio));
+  const width = Math.max(0, Math.min(box.width - DOCK_PAD_X * 2 - BEZEL * 2, (box.height - DOCK_PAD_Y - BEZEL * 2 - reserve) / ratio));
   return { ref, width: Math.floor(width), height: Math.floor(width * ratio) };
 }
 

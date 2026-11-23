@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { SimMessage } from '../model/sim.ts';
 import { SimFoot } from './SimFoot.tsx';
-import { BEZEL, DOCK_PAD_X, DOCK_PAD_Y, useDockFit, useSimInput } from './sim-hooks.ts';
+import { BEZEL, DOCK_PAD_X, DOCK_PAD_Y, FOOT_H, SEAT_H, useDockFit, useSimInput } from './sim-hooks.ts';
 export { roomNow } from './sim-hooks.ts';
 import { simInfo, streamUrl, TouchLine, type SimInfo } from '../store/sim.ts';
 import { AppIcon, HomeIcon, KeepIcon } from './icons.tsx';
@@ -57,7 +57,8 @@ export function SimPanel({ base, opening, poke, laneName, onBackToApp, onKeep }:
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, []);
 
-  const fit = useDockFit(screen);
+  const quietNow = base === null || info?.kind !== 'live';
+  const fit = useDockFit(screen, quietNow ? 0 : FOOT_H);
 
   // The stream: an image that loads for as long as it has a source. Dropping the source stops the daemon encoding.
   const img = useRef<HTMLImageElement>(null);
@@ -114,9 +115,8 @@ export function SimPanel({ base, opening, poke, laneName, onBackToApp, onKeep }:
   const quiet = base === null || info?.kind !== 'live';
 
   return (
-    <div className="dock-pane sim-pane" aria-label="Simulator" data-busy={busy || undefined} data-quiet={quiet || undefined}>
-      <div className="dock-body sim-dock">
-        <div className="sim-stage" ref={fit.ref} style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px 0` }}>
+    <div className="dock-pane sim-pane" ref={fit.ref} aria-label="Simulator" data-busy={busy || undefined} data-quiet={quiet || undefined}>
+      <div className="sim-stage" style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px 0` }}>
         {quiet ? (
           <p className="sim-none">
             {/* The daemon puts commands in backticks. */}
@@ -135,7 +135,6 @@ export function SimPanel({ base, opening, poke, laneName, onBackToApp, onKeep }:
             </div>
           </div>
         )}
-        </div>
       </div>
       {info?.kind === 'live' && (
         <SimFoot hint={opening ?? (busy ? 'Taking stills' : focused ? 'Typing to the phone · Esc' : other ? `Lane: ${other}` : null)}>
