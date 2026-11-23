@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { isRung, rungFor, RUNGS, type Rung } from '@avec/protocol';
+import type { Ladder } from '../model/ladder.ts';
 import { SIM_EDGE, SIM_HEAD, type SimMessage, type SimPlace, type Touch } from '../model/sim.ts';
 import { driving, emptyStream, type StreamState } from '../model/stream.ts';
-import { canDecode, RoomStream } from '../store/stream.ts';
+import { canDecode, RoomStream, type StreamStats } from '../store/stream.ts';
 import { CloseIcon, HomeIcon } from './icons.tsx';
 import { useSimInput, useSimPlace } from './sim-hooks.ts';
 
@@ -25,6 +27,16 @@ const FALLBACK = { width: 402, height: 874 };
 const HIDDEN_MS = 4000;
 /** No picture for this long while live: say so. */
 const QUIET_MS = 3000;
+/** A size chosen by hand, kept in this browser; absent is Automatic. */
+const PIN_KEY = 'avec.sim.rung';
+function loadPin(): Rung | null {
+  try {
+    const v = localStorage.getItem(PIN_KEY);
+    return isRung(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * A Mac's simulator on the shared canvas, through the room: everyone watches, one person drives. The same floating
@@ -39,6 +51,13 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive, place,
   const canvas = useRef<HTMLCanvasElement>(null);
   const stream = useRef<RoomStream | null>(null);
   const decodes = canDecode();
+  const [ladder, setLadder] = useState<Ladder | null>(null);
+  const [pinned, setPinned] = useState<Rung | null>(loadPin);
+  const [sizes, setSizes] = useState(false);
+  const [readout, setReadout] = useState(() => new URLSearchParams(location.search).has('stats'));
+  const screenWidth = useRef(FALLBACK.width);
+  // The sharpest size the panel can show: its picture's width in CSS pixels times the screen's density.
+  const capNow = () => rungFor(canvas.current?.clientWidth || 300, window.devicePixelRatio || 1, screenWidth.current);
 
   // Watch only while the panel is open and the tab is seen (a short hide keeps the socket).
   useEffect(() => {
@@ -73,7 +92,9 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive, place,
         }
         setQuiet(false);
       },
+      { cap: capNow(), pinned: loadPin(), onRung: setLadder },
     );
+    setLadder(s.ladder);
     s.open();
     stream.current = s;
     (window as unknown as { __avecStream?: RoomStream }).__avecStream = s;
@@ -88,6 +109,49 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive, place,
       setState(emptyStream);
     };
   }, [watching, online, decodes, canvasId, host]);
+
+  // The screen's width in points, for picking a size, once the room has said it.
+  useEffect(() => {
+    if (state.screen) {
+      screenWidth.current = state.screen.width;
+      stream.current?.setCap(capNow());
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.screen?.width]);
+  // Resized, or moved to a screen of another density: pick again once it has been still for a second.
+  useEffect(() => {
+    const el = canvas.current;
+    if (!el) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const again = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stream.current?.setCap(capNow()), 1000);
+    };
+    const observer = new ResizeObserver(again);
+    observer.observe(el);
+    const dpr = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    dpr.addEventListener('change', again);
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+      dpr.removeEventListener('change', again);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decodes]);
+  const choose = (rung: Rung | null) => {
+    setPinned(rung);
+    setSizes(false);
+    try {
+      if (rung) localStorage.setItem(PIN_KEY, rung);
+      else localStorage.removeItem(PIN_KEY);
+    } catch {
+      // Not kept.
+    }
+    stream.current?.pin(rung);
+  };
+  // A long press on the size mark shows the numbers (for testing on a phone); so does ?stats in the address.
+  const press = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pressed = useRef(false);
 
   const me = driving(state);
   const send = (m: SimMessage) => {
@@ -135,6 +199,45 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive, place,
         <div className="sim-title" title={`${owner}’s Mac`}>
           <h2>Simulator</h2>
         </div>
+        {decodes && ladder && (
+          <div className="sim-rung-wrap">
+            <button
+              type="button"
+              className="sim-rung"
+              data-pinned={pinned !== null || undefined}
+              aria-haspopup="menu"
+              aria-expanded={sizes}
+              title={pinned ? `Showing ${ladder.rung}, chosen by you` : `Showing ${ladder.rung}, chosen automatically`}
+              onPointerDown={() => {
+                pressed.current = false;
+                clearTimeout(press.current);
+                press.current = setTimeout(() => {
+                  pressed.current = true;
+                  setReadout((r) => !r);
+                }, 550);
+              }}
+              onPointerUp={() => clearTimeout(press.current)}
+              onPointerLeave={() => clearTimeout(press.current)}
+              onContextMenu={(e) => e.preventDefault()}
+              onClick={() => {
+                if (pressed.current) return;
+                setSizes((v) => !v);
+              }}
+            >
+              {ladder.rung}
+            </button>
+            {sizes && (
+              <div className="sim-rung-menu" role="menu" onMouseLeave={() => setSizes(false)}>
+                {([null, ...RUNGS] as (Rung | null)[]).map((r) => (
+                  <button key={r ?? 'auto'} type="button" role="menuitemradio" aria-checked={pinned === r} className="sim-rung-row" onClick={() => choose(r)}>
+                    <span>{r ?? 'Automatic'}</span>
+                    <small>{r === null ? 'Sharp as the panel allows, smaller when it lags' : r === '1x' ? 'Lightest' : r === '2x' ? 'Sharp on most screens' : 'Full size, 60 a second'}</small>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {me && (
           <button type="button" className="icon-button" onClick={() => send({ type: 'button', button: 'home' })} aria-label="Home" title="Home">
             <HomeIcon />
@@ -160,6 +263,7 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive, place,
               <canvas ref={canvas} className="sim-picture" />
               {touch && touch.type !== 'end' && <span className="sim-touch" style={{ left: `${touch.x * 100}%`, top: `${touch.y * 100}%` }} aria-hidden="true" />}
               {note && <span className="sim-note">{note}</span>}
+              {readout && <Readout stream={stream} />}
             </div>
             <span className="sim-size" aria-hidden="true" {...corner} />
           </div>
@@ -175,4 +279,25 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive, place,
       )}
     </section>
   );
+}
+
+/** The numbers, once a second, as plain text: for testing on a phone or a second laptop. */
+function Readout({ stream }: { stream: { current: RoomStream | null } }) {
+  const [stats, setStats] = useState<StreamStats | null>(null);
+  useEffect(() => {
+    const tick = () => setStats(stream.current?.stats() ?? null);
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [stream]);
+  if (!stats) return null;
+  // Short lines: it has to fit a narrow panel on a phone.
+  const lines = [
+    `${stats.rung}${stats.sending && stats.sending !== stats.rung ? ` (sent ${stats.sending})` : ''} · ${stats.pinned ? 'chosen' : stats.why}`,
+    `in ${stats.arriving}/s · drawn ${stats.fps}/s`,
+    `queue ${stats.queue} · ${Math.round(stats.delayMs)} ms (worst ${Math.round(stats.worstMs)})`,
+    `skips ${stats.skips} · ping ${stats.pingMs ?? '–'} ms`,
+    `${stats.codec ?? '–'} · hw ${stats.hardware === null ? '–' : stats.hardware ? 'yes' : 'no'}`,
+  ];
+  return <pre className="sim-readout">{lines.join('\n')}</pre>;
 }

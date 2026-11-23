@@ -4323,3 +4323,104 @@ button:disabled {
     opacity: 0.85;
   }
 }
+
+
+/* The stream's size: a quiet mark in the simulator's head, and the choice it opens. */
+.sim-rung-wrap {
+  position: relative;
+}
+
+.sim-rung {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--faint);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.sim-rung:hover,
+.sim-rung[aria-expanded='true'] {
+  background: var(--press);
+  color: var(--dim);
+}
+
+.sim-rung[data-pinned] {
+  color: var(--dim);
+}
+
+.sim-rung-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--hairline), 0 8px 24px rgba(0, 0, 0, 0.16);
+  cursor: default;
+}
+
+.sim-rung-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 6px 8px 6px 24px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  position: relative;
+}
+
+.sim-rung-row small {
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.sim-rung-row:hover {
+  background: var(--press);
+}
+
+.sim-rung-row[aria-checked='true']::before {
+  content: '';
+  position: absolute;
+  left: 9px;
+  top: 12px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* The numbers for testing: plain text over the bottom of the picture. */
+.sim-readout {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  font: 9.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}

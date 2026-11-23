@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { CanvasState, Frame, Id, Lane, Media } from '@avec/protocol';
 import { CHROME_HEIGHT, detailFor, frameLines } from '../chrome.ts';
-import { imageUrl, pickWidth } from '../images.ts';
+import { imageUrl, pickDensity, pickWidth, pictureBudget, withinBudget } from '../images.ts';
 import type { Layout, PlacedFrame } from '../layout/index.ts';
 import { firstLook } from '../layout/view.ts';
 import { INK_WIDTH, polygonPath, smoothStroke, STEADY, strokeBox, strokeOutline, type InkPoint, type PlacedStroke } from '../model/ink.ts';
@@ -592,7 +592,26 @@ export function Surface(props: SurfaceProps) {
 
   const k = 2 ** (band / 4);
   const headroom = layout.headroom * k;
-  const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
+  const dpr = pickDensity(typeof window === 'undefined' ? 1 : window.devicePixelRatio);
+  // The zoom pictures are sized for: the resting zoom, but never more than the zoom now. Zooming in waits for the
+  // rest (no fetching every size on the way); zooming out shrinks at once, so stills that come into view mid-gesture
+  // never ask for the large copies of the zoom just left.
+  const sizeK = Math.min(restK, k * 2 ** 0.25);
+  // Within a budget of decoded bytes for all stills in the page, the farthest from the middle stepping down first.
+  const pictureWidths = useMemo(() => {
+    const v = controller.viewport;
+    const size = controller.viewSize;
+    const cx = (size.width / 2 - v.x) / v.k;
+    const cy = (size.height / 2 - v.y) / v.k;
+    const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+    const wanted = visible.flatMap((stale) => {
+      const placed = byKey.get(stale.key);
+      if (!placed) return [];
+      return [{ key: placed.key, image: placed.frame.image, devicePixels: placed.width * sizeK * dpr, distance: Math.hypot(placed.x + placed.width / 2 - cx, placed.y + placed.height / 2 - cy) }];
+    });
+    const widths = withinBudget(wanted, pictureBudget(coarse));
+    return new Map(wanted.map((w) => [w.key, widths.get(w.key) ?? w.devicePixels]));
+  }, [visible, byKey, sizeK, dpr, controller]);
   const map = lane ? state.maps[lane.id] : undefined;
   const shownGroups = useMemo(() => new Set(visible.map((p) => p.groupId)), [visible]);
   // The state object is changed in place; the layout is rebuilt whenever it changes, so it stands in for it here.
@@ -775,7 +794,7 @@ export function Surface(props: SurfaceProps) {
               placed={placed}
               lines={lines.get(placed.key)!}
               detail={detailFor(placed.width * k, headroom)}
-              devicePixels={placed.width * restK * dpr}
+              devicePixels={pictureWidths.get(placed.key) ?? placed.width * sizeK * dpr}
               imageBase={imageBase}
               rounded={platform === 'ios'}
               selected={selectedPlaced?.key === placed.key}
@@ -788,7 +807,7 @@ export function Surface(props: SurfaceProps) {
         })}
         {media.map((m) => {
           const height = (m.place.width * m.image.height) / m.image.width;
-          const width = pickWidth(m.place.width * restK * dpr, m.image);
+          const width = pickWidth(m.place.width * sizeK * dpr, m.image);
           return (
             <div
               key={m.id}

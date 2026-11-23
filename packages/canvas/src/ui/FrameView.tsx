@@ -33,6 +33,14 @@ function srcFor(frame: Frame, base: string, devicePixels: number, bust?: string)
   return src;
 }
 
+/**
+ * An image's address is taken away when it leaves the page, so the browser can let its decoded pixels go at once
+ * instead of whenever it gets round to it (Safari, above all, holds on).
+ */
+const release = (el: HTMLImageElement | null) => () => {
+  el?.removeAttribute('src');
+};
+
 /** Two halves of a square: the mark that turns before and after on. */
 function CompareGlyph() {
   return (
@@ -153,19 +161,24 @@ function Still({ src, alt }: { src: string; alt: string }) {
     next.decode().then(swap, swap);
     return () => {
       live = false;
+      // A size that was never shown (zoom moved on): stop it and let its pixels go.
+      next.removeAttribute('src');
     };
   }, [src, shown]);
 
   useEffect(() => {
     if (under === null) return;
-    const timer = setTimeout(() => setUnder(null), 240);
+    // A larger picture replacing a smaller one: the small one stays under it a moment, so nothing blinks. A smaller
+    // one replacing a larger (zooming out): the large one goes at once, since that is when memory runs short.
+    const width = (u: string | null) => Number(/[?&]w=(\d+)/.exec(u ?? '')?.[1] ?? Infinity);
+    const timer = setTimeout(() => setUnder(null), width(shown) < width(under) ? 0 : 240);
     return () => clearTimeout(timer);
-  }, [under]);
+  }, [under, shown]);
 
   return (
     <div className="frame-still" data-loaded={shown !== null || undefined}>
-      {under !== null && under !== shown && <img key={under} src={under} alt="" decoding="async" draggable={false} />}
-      {shown !== null && <img key={shown} src={shown} alt={alt} decoding="async" draggable={false} data-first={first.current === shown || undefined} />}
+      {under !== null && under !== shown && <img key={under} ref={release} src={under} alt="" decoding="async" draggable={false} />}
+      {shown !== null && <img key={shown} ref={release} src={shown} alt={alt} decoding="async" draggable={false} data-first={first.current === shown || undefined} />}
     </div>
   );
 }
@@ -176,7 +189,7 @@ function Still({ src, alt }: { src: string; alt: string }) {
  */
 function TallLayers({ src, tall, boxes = [], short }: { src: string; tall: Tall; boxes?: readonly { x: number; y: number; width: number; height: number }[]; short?: boolean }) {
   const img = (offset: number) => (
-    <img src={src} alt="" draggable={false} decoding="async" style={{ top: -offset, height: tall.imageHeight }} />
+    <img ref={release} src={src} alt="" draggable={false} decoding="async" style={{ top: -offset, height: tall.imageHeight }} />
   );
   return (
     <>
