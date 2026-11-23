@@ -1991,7 +1991,7 @@ button:disabled {
 /* The bar's end: a status word, then the panel toggles. */
 .bar-panels {
   display: flex;
-  gap: 2px;
+  gap: 6px;
 }
 
 /* An open panel's toggle: lit, not filled. */
@@ -4202,14 +4202,15 @@ button:disabled {
 .rail-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex: 0 0 auto;
-  min-height: 44px;
-  padding: 6px 6px 6px 14px;
+  min-height: 52px;
+  padding: 8px 12px;
 }
 
-.rail-left .rail-head {
-  padding-left: 6px;
+.rail-left .rail-head > .icon-button {
+  width: 36px;
+  height: 36px;
 }
 
 .rail-left .bar-version {
@@ -4219,7 +4220,6 @@ button:disabled {
 .rail-right .rail-head {
   flex-wrap: wrap;
   justify-content: flex-start;
-  padding: 6px;
 }
 
 .rail-trail {
@@ -4465,9 +4465,21 @@ button:disabled {
   height: 32px;
   padding: 0 12px;
   border-radius: 8px;
-  background: var(--press);
-  color: var(--text);
+  background: var(--text);
+  color: var(--surface);
   font-weight: 500;
+}
+
+.rail-share[aria-pressed='true'],
+.rail-share:active {
+  background: color-mix(in srgb, var(--text) 78%, transparent);
+}
+
+@media (hover: hover) {
+  .rail-share:hover {
+    background: color-mix(in srgb, var(--text) 88%, transparent);
+    color: var(--surface);
+  }
 }
 
 .share-body {
@@ -4493,17 +4505,6 @@ button:disabled {
 
 .share-body code {
   color: var(--text);
-}
-
-.rail-share[aria-pressed='true'],
-.rail-share:active {
-  background: color-mix(in srgb, var(--text) 14%, transparent);
-}
-
-@media (hover: hover) {
-  .rail-share:hover {
-    background: color-mix(in srgb, var(--text) 14%, transparent);
-  }
 }
 
 /* The tabs. The open one opens up to show its name: the label grows out of the icon rather than appearing. */
@@ -4536,7 +4537,7 @@ button:disabled {
 
 .tab-label > span > span {
   display: block;
-  padding: 0 4px 0 6px;
+  padding: 0 6px 0 8px;
 }
 
 .bar-panels .icon-button[aria-pressed='true'] .tab-label {
@@ -4661,4 +4662,47 @@ button:disabled {
 .sim-controls .tool-group .icon-button[aria-pressed='true'] {
   background: var(--accent);
   color: #fff;
+}
+
+/* The head is 52 px: 36 px round buttons with room inside them, the open tab a rounded rectangle, 12 px from the edge like everything below. */
+.rail-head {
+  min-height: 52px;
+}
+
+.rail-head .bar-panels .icon-button {
+  height: 36px;
+  min-width: 36px;
+  padding: 0 6px;
+  border-radius: 10px;
+  transition: background-color 200ms var(--ease), color 200ms var(--ease), padding 260ms var(--ease);
+}
+
+.rail-head .bar-panels .icon-button[aria-pressed='true'] {
+  padding-left: 10px;
+  padding-right: 14px;
+}
+
+.rail-head .tab-label > span > span {
+  padding: 0 0 0 10px;
+}
+
+.rail-head .rail-share {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
+}
+
+.rail-left .rail-head > .icon-button {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+
+.rail-trail {
+  gap: 8px;
+}
+
+/* The count on the open tab, after its name with room between. */
+.bar-panels .icon-button[aria-pressed='true'] .bar-badge {
+  margin-left: 8px;
 }
