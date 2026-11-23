@@ -1,0 +1,52 @@
+// What needs a person's attention. Worked out from the log alone, the same way by every canvas (which shows
+// it) and by the room (which sends an email when it stays unseen).
+import { mayReachAgent, ownsLane, type Here } from './permissions.ts';
+import type { Actor, Id, Time } from './records.ts';
+import { commentsOf, type CanvasState } from './state.ts';
+
+export interface Ping {
+  /**
+   * `tagged`: someone wrote @you. `answered`: an agent replied in a thread you wrote in.
+   * `asked`: someone needs your say-so before their comment reaches your Mac's agent.
+   */
+  kind: 'tagged' | 'answered' | 'asked';
+  commentId: Id;
+  threadId: Id;
+  at: Time;
+  from: Actor;
+  text: string;
+}
+
+/** The names a person can be tagged by: their first name, and their whole name run together. "Jip van der Velde" is @jip and @jipvandervelde. */
+export function handlesOf(name: string): string[] {
+  const words = name.toLowerCase().split(/\s+/).map((w) => w.replace(/[^a-z0-9_-]/g, '')).filter(Boolean);
+  return [...new Set([words[0] ?? '', words.join('')])].filter((h) => /^[a-z][a-z0-9_-]*$/.test(h));
+}
+
+/** Everything in the log that is for this person, newest first, whether they have seen it or not. */
+export function pingsFor(state: CanvasState, me: { id: Id; name: string }, here: Here = {}): Ping[] {
+  const handles = new Set(handlesOf(me.name));
+  const pings: Ping[] = [];
+  for (const thread of Object.values(state.threads)) {
+    let wroteHere = false;
+    for (const comment of commentsOf(state, thread.id)) {
+      const mine = comment.author.kind === 'person' && comment.author.id === me.id;
+      const base = { commentId: comment.id, threadId: thread.id, at: comment.createdAt, from: comment.author, text: comment.text };
+      if (mine) wroteHere = true;
+      else if (comment.author.kind === 'agent' && comment.reply && wroteHere) pings.push({ kind: 'answered', ...base });
+      else if (comment.author.kind === 'person') {
+        if (comment.mentions.some((m) => m.kind === 'person' && handles.has(m.handle))) pings.push({ kind: 'tagged', ...base });
+        const lane = state.lanes[thread.anchor.laneId];
+        if (comment.mentions.some((m) => m.kind === 'agent') && ownsLane(lane, me.id, here) && mayReachAgent(state, comment, here) === 'waiting') pings.push({ kind: 'asked', ...base });
+      }
+    }
+  }
+  return pings.sort((a, b) => b.at - a.at);
+}
+
+/** Whether the person has looked at the thread since this was said. */
+export function isSeen(state: CanvasState, personId: Id, ping: Ping): boolean {
+  return (state.seen[personId]?.[ping.threadId] ?? 0) >= ping.at;
+}
+
+export const unseenPings = (state: CanvasState, me: { id: Id; name: string }, here: Here = {}): Ping[] => pingsFor(state, me, here).filter((ping) => !isSeen(state, me.id, ping));

@@ -108,11 +108,19 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
     return json(200, {});
   }
 
-  const canvas = /^(GET|POST) \/api\/c\/([A-Za-z0-9_-]{1,64})\/(members|invites)$/.exec(route);
+  const canvas = /^(GET|POST) \/api\/c\/([A-Za-z0-9_-]{1,64})\/(members|invites|settings)$/.exec(route);
   if (canvas) {
     const [, method, canvasId, what] = canvas;
     if (!(await deps.dir.role(canvasId!, me.id))) return refuse(404, 'No such canvas.'); // Not "forbidden": whether it exists is not theirs to know.
     if (method === 'GET' && what === 'members') return json(200, { members: await deps.dir.members(canvasId!) });
+    // How this person wants to hear about this canvas: an email for what stays unseen, for everything, or never.
+    if (method === 'GET' && what === 'settings') return json(200, { email: await deps.dir.emailMode(canvasId!, me.id) });
+    if (method === 'POST' && what === 'settings') {
+      const mode = (await body(request)).email;
+      if (mode !== 'smart' && mode !== 'always' && mode !== 'never') return refuse(400, 'Choose smart, always or never.');
+      await deps.dir.setEmailMode(canvasId!, me.id, mode);
+      return json(200, { email: mode });
+    }
     if (method === 'POST' && what === 'invites') {
       const code = await deps.dir.invite(canvasId!, me.id, text((await body(request)).email, 200));
       return code ? json(200, { link: `${url.origin}/join/${code}` }) : refuse(400, 'That is not an email address.');

@@ -7,3 +7,4 @@ export * from './text.ts';
 export * from './admit.ts';
 export * from './share.ts';
 export * from './permissions.ts';
+export * from './pings.ts';

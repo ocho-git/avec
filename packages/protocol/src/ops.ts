@@ -35,6 +35,8 @@ export type Op =
    * approved, and it reaches the agent as written; rejected, and it never does.
    */
   | { type: 'comment.answered'; commentId: Id; answer: 'approved' | 'rejected' }
+  /** A person has looked at a thread. What was said in it up to now no longer needs to reach them another way. */
+  | { type: 'thread.seen'; threadId: Id }
   // Pen
   | { type: 'stroke.added'; stroke: Stroke }
   | { type: 'stroke.removed'; strokeId: Id }
@@ -69,6 +71,7 @@ const personOps: ReadonlySet<OpType> = new Set([
   'thread.released',
   'grant.changed',
   'comment.answered',
+  'thread.seen',
   'stroke.added',
   'stroke.removed',
   'media.added',

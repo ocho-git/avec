@@ -68,6 +68,25 @@ export class Directory {
     return this.#sql.all("select p.id, p.name, m.role from members m join people p on p.id = m.person where m.canvas = ? order by (m.role = 'owner') desc, m.created_at, p.name", canvasId);
   }
 
+  /** Everyone on a canvas with where to write to them and how they want to be told. For the room's emails only. */
+  async recipients(canvasId: string): Promise<{ person: Person; email?: string; mode: 'smart' | 'always' | 'never' }[]> {
+    const rows = await this.#sql.all<{ id: string; name: string; email: string | null; mode: 'smart' | 'always' | 'never' | null }>(
+      'select p.id, p.name, p.email, s.email as mode from members m join people p on p.id = m.person left join settings s on s.person = p.id and s.canvas = m.canvas where m.canvas = ?', canvasId);
+    return rows.map((row) => ({ person: { kind: 'person', id: row.id, name: row.name }, ...(row.email ? { email: row.email } : {}), mode: row.mode ?? 'smart' }));
+  }
+
+  async canvasName(canvasId: string): Promise<string | undefined> {
+    return (await this.#sql.first<{ name: string }>('select name from canvases where id = ?', canvasId))?.name;
+  }
+
+  async emailMode(canvasId: string, personId: string): Promise<'smart' | 'always' | 'never'> {
+    return (await this.#sql.first<{ email: 'smart' | 'always' | 'never' }>('select email from settings where canvas = ? and person = ?', canvasId, personId))?.email ?? 'smart';
+  }
+
+  async setEmailMode(canvasId: string, personId: string, mode: 'smart' | 'always' | 'never'): Promise<void> {
+    await this.#sql.run('insert into settings (person, canvas, email) values (?, ?, ?) on conflict (person, canvas) do update set email = excluded.email', personId, canvasId, mode);
+  }
+
   /** An invite for one email address, good for a week. Returns the code for the link, which is not kept. */
   async invite(canvasId: string, by: string, email: string): Promise<string | undefined> {
     const address = email.trim().toLowerCase();

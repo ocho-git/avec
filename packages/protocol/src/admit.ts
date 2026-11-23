@@ -59,6 +59,8 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (proposed.answer !== 'approved' && proposed.answer !== 'rejected') return 'The answer is approved or rejected.';
       return { type: 'comment.answered', commentId: proposed.commentId, answer: proposed.answer };
     }
+    case 'thread.seen':
+      return state.threads[proposed.threadId] ? { type: 'thread.seen', threadId: proposed.threadId } : 'There is no such thread.';
     case 'stroke.added': {
       const s = proposed.stroke;
       const anchor = anchorOf(s?.anchor, state);

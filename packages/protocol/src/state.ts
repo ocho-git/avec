@@ -26,6 +26,8 @@ export interface CanvasState {
   grants: Record<Id, Record<Id, { level: Level; by: Id; at: Time }>>;
   /** The owner's answer to a comment that asked an agent for something without the right to. */
   answers: Record<Id, { answer: 'approved' | 'rejected'; by: Id; at: Time }>;
+  /** Per person, per thread: when they last looked at it. */
+  seen: Record<Id, Record<Id, Time>>;
   strokes: Record<Id, Stroke>;
   media: Record<Id, Media>;
   turns: Record<Id, Turn>;
@@ -38,7 +40,7 @@ export interface CanvasState {
 export function emptyState(): CanvasState {
   return {
     seq: 0, lanes: {}, versions: {}, laneVersions: {}, maps: {}, frames: {}, current: {},
-    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {},
+    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {},
   };
 }
 
@@ -159,6 +161,12 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       if (!known || entry.at >= known.at) state.answers[op.commentId] = { answer: op.answer, by: entry.actor.kind === 'person' ? entry.actor.id : '', at: entry.at };
       break;
     }
+    case 'thread.seen':
+      if (entry.actor.kind === 'person') {
+        const mine = (state.seen[entry.actor.id] ??= {});
+        mine[op.threadId] = Math.max(mine[op.threadId] ?? 0, entry.at);
+      }
+      break;
     case 'stroke.added':
       state.strokes[op.stroke.id] = op.stroke;
       break;

@@ -16,6 +16,9 @@ export interface Env {
   ASSETS: Fetcher;
   DB: D1Database;
   FIREBASE_PROJECT?: string;
+  /** Where the canvas lives, for links in emails. */
+  ORIGIN?: string;
+  EMAIL?: { send(message: { to: string; from: { email: string; name: string }; subject: string; text: string; html: string }): Promise<unknown> };
   /** Signs session cookies. A secret, never in the config file. */
   SESSION_SECRET?: string;
   /** "1" only under `wrangler dev`. */
@@ -33,6 +36,8 @@ const d1 = (db: D1Database): Sql => ({
 
 // Google's keys are kept between requests for as long as this instance of the Worker lives.
 const keys = googleKeys();
+
+export const directory = (env: Env): Directory => new Directory(d1(env.DB));
 
 export function apiDeps(env: Env): ApiDeps {
   return { dir: new Directory(d1(env.DB)), keys, projectId: env.FIREBASE_PROJECT ?? '', sessionSecret: env.SESSION_SECRET ?? '', secure: env.DEV !== '1' };

@@ -24,5 +24,7 @@
   "d1_databases": [{ "binding": "DB", "database_name": "avec", "database_id": "2acae28f-c4a5-4769-b610-8e78bf388146", "migrations_dir": "migrations" }],
   // The Firebase project that sign-ins must be for. The secret that signs sessions is not here: it is set
   // with `wrangler secret put SESSION_SECRET`, and in .dev.vars for local development.
-  "vars": { "FIREBASE_PROJECT": "avec-cli" }
+  "vars": { "FIREBASE_PROJECT": "avec-cli", "ORIGIN": "https://avec.dev" },
+  // Notification emails, from notifications@avec.dev.
+  "send_email": [{ "name": "EMAIL" }]
 }

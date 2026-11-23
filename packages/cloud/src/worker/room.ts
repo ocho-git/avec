@@ -6,7 +6,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import { parseClientMessage, type LogEntry, type ServerMessage } from '@avec/protocol';
 import { Room, type RoomStorage, type Who } from '../core.ts';
-import type { Env } from './auth.ts';
+import { compose, due } from '../mail.ts';
+import { directory, type Env } from './auth.ts';
 
 /** Kept with each socket, and still there after the room has slept. */
 interface Attached {
@@ -37,6 +38,8 @@ export class CanvasRoom extends DurableObject<Env> {
     const sql = ctx.storage.sql;
     sql.exec('create table if not exists log (seq integer primary key, at integer not null, actor text not null, op text not null, origin_host text, origin_seq integer)');
     sql.exec('create table if not exists meta (key text primary key, value text not null)');
+    // Which pings have gone out as email, so nobody is told the same thing twice.
+    sql.exec('create table if not exists emailed (key text primary key, at integer not null)');
     // A connection checks it is still alive with "ping". This answers without waking the room.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -63,6 +66,7 @@ export class CanvasRoom extends DurableObject<Env> {
       },
     };
     const started = Date.now();
+    sql.exec("insert or ignore into meta (key, value) values ('canvasId', ?)", canvasId);
     const room = new Room(canvasId, storage);
     // Said once per wake, so sleeping can be seen and the cost of waking measured.
     console.log(`canvas ${canvasId}: woke with ${room.head} entries in ${Date.now() - started} ms, ${this.ctx.getWebSockets().length} connections open`);
@@ -100,9 +104,41 @@ export class CanvasRoom extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Looks whether anything said on the canvas is still unseen by the person it was for, and emails them if so.
+   * The only timer the room has: an alarm set when something that may need it is said, never a standing one.
+   */
+  override async alarm(): Promise<void> {
+    const canvasId = this.ctx.storage.sql.exec<{ value: string }>("select value from meta where key = 'canvasId'").toArray()[0]?.value;
+    if (!canvasId) return;
+    const room = this.#get(canvasId);
+    const sql = this.ctx.storage.sql;
+    const dir = directory(this.env);
+    const sent = (key: string) => sql.exec('select 1 from emailed where key = ?', key).toArray().length > 0;
+    const { emails, next } = due(room.state, await dir.recipients(canvasId), sent, Date.now());
+    const canvas = { id: canvasId, name: (await dir.canvasName(canvasId)) ?? 'your canvas' };
+    for (const email of emails) {
+      // Marked first: an email that fails is lost, which is better than one that is sent again and again.
+      for (const key of email.keys) sql.exec('insert or ignore into emailed (key, at) values (?, ?)', key, Date.now());
+      try {
+        await this.env.EMAIL?.send({ to: email.to.email!, from: { email: 'notifications@avec.dev', name: 'Avec' }, ...compose(canvas, this.env.ORIGIN ?? 'https://avec.dev', email.pings) });
+      } catch (error) {
+        console.warn(`canvas ${canvasId}: an email could not be sent: ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    if (next !== undefined) await this.ctx.storage.setAlarm(next + 1000);
+  }
+
+  /** Something was said that someone may need to hear about: look again once it has had time to be seen. */
+  async #remind(entries: LogEntry[]): Promise<void> {
+    if (!entries.some((entry) => entry.op.type === 'thread.opened' || entry.op.type === 'comment.added')) return;
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 5000);
+  }
+
   /** Passes new entries on to everyone who has said hello. A host is not sent its own. */
   #broadcast(room: Room, entries: LogEntry[]): void {
     if (!entries.length) return;
+    void this.#remind(entries);
     for (const ws of this.ctx.getWebSockets()) {
       const attached = ws.deserializeAttachment() as Attached | null;
       if (attached?.ready) this.#send(ws, room.deliver(attached.who, entries));

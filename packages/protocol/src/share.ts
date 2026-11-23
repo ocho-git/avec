@@ -83,6 +83,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'thread.resolved':
     case 'thread.reopened':
     case 'thread.released':
+    case 'thread.seen':
       return state.threads[op.threadId] ? accept(op) : 'There is no such thread.';
     // The owner, on the Mac's own page: who may use this Mac, and answers to requests on its lanes.
     case 'grant.changed':
