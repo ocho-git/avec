@@ -185,3 +185,17 @@ test('a host\'s messages on the wire', () => {
   assert.deepEqual(parseServerMessage('{"t":"welcome","canvasId":"c1","head":40,"yours":17}'), { t: 'welcome', canvasId: 'c1', head: 40, yours: 17 });
   assert.deepEqual(parseServerMessage('{"t":"forwarded","upTo":21}'), { t: 'forwarded', upTo: 21 });
 });
+
+test('presence on the wire: only what a presence may hold gets through', () => {
+  const sent = { t: 'presence', presence: { cursor: { view: 'grid', x: 120.5, y: -40, extra: 1 }, selection: 'frame:f_1', viewport: { view: 'grid', x: 0, y: 0, zoom: 0.5 }, chat: 'x'.repeat(300), command: 'rm -rf' } };
+  assert.deepEqual(parseClientMessage(JSON.stringify(sent)), { t: 'presence', presence: { cursor: { view: 'grid', x: 120.5, y: -40 }, selection: 'frame:f_1', viewport: { view: 'grid', x: 0, y: 0, zoom: 0.5 }, chat: 'x'.repeat(120) } });
+  assert.deepEqual(parseClientMessage('{"t":"presence","presence":{}}'), { t: 'presence', presence: {} }, 'nothing to show is still a presence: they are here');
+  assert.deepEqual(parseClientMessage('{"t":"presence","presence":{"cursor":{"view":"elsewhere","x":1,"y":2},"viewport":{"view":"grid","x":0,"y":0,"zoom":0}}}'), { t: 'presence', presence: {} }, 'a bad part is dropped, not the whole');
+  assert.equal(parseClientMessage('{"t":"presence","presence":[1]}'), null);
+  assert.equal(parseClientMessage('{"t":"presence"}'), null);
+  const person = { id: 'p_anna', name: 'Anna' };
+  assert.deepEqual(parseServerMessage(JSON.stringify({ t: 'presence', conn: 'c1', person, presence: { cursor: { view: 'flows', x: 1, y: 2 } } })), { t: 'presence', conn: 'c1', person, presence: { cursor: { view: 'flows', x: 1, y: 2 } } });
+  assert.deepEqual(parseServerMessage(JSON.stringify({ t: 'here', you: 'c2', people: [{ conn: 'c1', person }] })), { t: 'here', you: 'c2', people: [{ conn: 'c1', person }] });
+  assert.equal(parseServerMessage(JSON.stringify({ t: 'here', you: 'c2', people: [{ conn: 'c1' }] })), null);
+  assert.deepEqual(parseServerMessage('{"t":"left","conn":"c1"}'), { t: 'left', conn: 'c1' });
+});

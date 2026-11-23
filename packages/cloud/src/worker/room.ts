@@ -16,6 +16,8 @@ interface Attached {
   ready?: boolean;
   /** On a host's socket: where its agents are listening. */
   listening?: string[];
+  /** This connection's name among the others on the canvas. */
+  conn: string;
 }
 
 interface Row extends Record<string, SqlStorageValue> {
@@ -85,7 +87,7 @@ export class CanvasRoom extends DurableObject<Env> {
     if (!canvasId || !who || request.headers.get('upgrade') !== 'websocket') return new Response('Not a room connection.', { status: 400 });
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], [who.kind === 'host' ? `host:${who.host}` : 'person']);
-    pair[1].serializeAttachment({ who, canvasId } satisfies Attached);
+    pair[1].serializeAttachment({ who, canvasId, conn: crypto.randomUUID().slice(0, 8) } satisfies Attached);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -124,6 +126,19 @@ export class CanvasRoom extends DurableObject<Env> {
     }
   }
 
+  /** To every person who has said hello, except one. Presence is passed on like this and kept nowhere. */
+  #toOthers(except: WebSocket, message: ServerMessage): void {
+    const text = JSON.stringify(message);
+    for (const ws of this.ctx.getWebSockets('person')) {
+      if (ws === except || !(ws.deserializeAttachment() as Attached | null)?.ready) continue;
+      try {
+        ws.send(text);
+      } catch {
+        // Gone. Its close handler tidies up.
+      }
+    }
+  }
+
   #tellListening(room: Room): void {
     const message: ServerMessage = { t: 'listening', lanes: room.listening() };
     for (const ws of this.ctx.getWebSockets('person')) {
@@ -137,6 +152,11 @@ export class CanvasRoom extends DurableObject<Env> {
     const message = parseClientMessage(raw);
     if (!attached || !message) return;
     const { who } = attached;
+    // Where someone's cursor is: passed straight on. It never touches the log, so the room is not even read.
+    if (message.t === 'presence') {
+      if (who.kind === 'person' && attached.ready) this.#toOthers(ws, { t: 'presence', conn: attached.conn, person: { id: who.person.id, name: who.person.name }, presence: message.presence });
+      return;
+    }
     const room = this.#get(attached.canvasId);
 
     if (who.kind === 'person') {
@@ -144,6 +164,11 @@ export class CanvasRoom extends DurableObject<Env> {
         ws.serializeAttachment({ ...attached, ready: true } satisfies Attached);
         for (const answer of room.hello(message.since)) this.#send(ws, answer);
         this.#send(ws, { t: 'hosts', online: this.#online() });
+        // Who is already here, and to them: someone arrived.
+        const people = this.ctx.getWebSockets('person').filter((other) => other !== ws).map((other) => other.deserializeAttachment() as Attached | null)
+          .filter((a): a is Attached & { who: { kind: 'person' } } => !!a?.ready && a.who.kind === 'person').map((a) => ({ conn: a.conn, person: { id: a.who.person.id, name: a.who.person.name } }));
+        this.#send(ws, { t: 'here', you: attached.conn, people });
+        if (!attached.ready) this.#toOthers(ws, { t: 'presence', conn: attached.conn, person: { id: who.person.id, name: who.person.name }, presence: {} });
       } else if (message.t === 'propose') {
         // A pasted picture is uploaded first; the op only names it. Look before admitting.
         const op = message.op as { type?: string; media?: { image?: { hash?: unknown } } };
@@ -179,9 +204,10 @@ export class CanvasRoom extends DurableObject<Env> {
     this.#gone(ws);
   }
 
-  /** A host that has left is no longer listening, unless another of its connections is still here. */
+  /** A person who has left takes their cursor with them. A host that has left is no longer listening, unless another of its connections is still here. */
   #gone(ws: WebSocket): void {
     const attached = ws.deserializeAttachment() as Attached | null;
+    if (attached?.who.kind === 'person' && attached.ready) this.#toOthers(ws, { t: 'left', conn: attached.conn });
     if (attached?.who.kind !== 'host') return;
     const host = attached.who.host;
     const others = this.ctx.getWebSockets(`host:${host}`).filter((other) => other !== ws);

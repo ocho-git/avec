@@ -1,6 +1,21 @@
 // Messages on the WebSocket between a canvas and whoever holds the log:
 // the local daemon in private mode, the shared room later. Same messages both ways.
 import type { LogEntry, Op } from './ops.ts';
+import type { ViewMode } from './records.ts';
+
+/**
+ * Where someone is on the canvas right now. Never logged and never stored: it is passed on as it arrives and
+ * gone when they leave. Positions are in the layout units of that view, the same units notes and pictures use.
+ */
+export interface Presence {
+  cursor?: { view: ViewMode; x: number; y: number };
+  /** What they have selected, as the canvas names it (a frame, an element, a thread). */
+  selection?: string;
+  /** What part of the canvas they are looking at, for following them. */
+  viewport?: { view: ViewMode; x: number; y: number; zoom: number };
+  /** A short note beside their cursor that fades. */
+  chat?: string;
+}
 
 export type ClientMessage =
   /** First message. `since` is the last sequence number the client already has (0 for none). */
@@ -15,7 +30,9 @@ export type ClientMessage =
   /** A host's own entries, in its log's order, each with its number there. Sending one twice is harmless. */
   | { t: 'forward'; entries: LogEntry[] }
   /** From a host: the lanes where an idle agent session is listening. The room passes it on to people. */
-  | { t: 'listening'; lanes: string[] };
+  | { t: 'listening'; lanes: string[] }
+  /** From a person: where they are now. Sent only when it changes, at most about 30 times a second. */
+  | { t: 'presence'; presence: Presence };
 
 export type ServerMessage =
   /**
@@ -27,6 +44,14 @@ export type ServerMessage =
   | { t: 'welcome'; canvasId: string; head: number; logId?: string; yours?: number; you?: { host: string; owner: { id: string; name: string } } }
   /** Not part of the log: the Macs that are connected right now. A lane on a Mac that is not listed is offline. */
   | { t: 'hosts'; online: string[] }
+  /**
+   * Not part of the log: who else is on the canvas. `here` comes once after hello, with this connection's own
+   * name for itself (`you`) and everyone already there. `presence` is one connection's position, or its arrival
+   * when `presence` is empty. `left` is a connection going away. One person in two tabs is two connections.
+   */
+  | { t: 'here'; you: string; people: { conn: string; person: { id: string; name: string } }[] }
+  | { t: 'presence'; conn: string; person: { id: string; name: string }; presence: Presence }
+  | { t: 'left'; conn: string }
   /** To a host: the room now holds this host's entries up to that number of the host's own log. */
   | { t: 'forwarded'; upTo: number }
   /** Entries in order. Sent after `welcome` to catch up, then as they happen. */
@@ -48,6 +73,25 @@ function isEntry(e: unknown): boolean {
   return Number.isInteger(o.seq) && (o.seq as number) > 0 && typeof o.at === 'number' && typeof o.actor === 'object' && o.actor !== null && typeof op === 'object' && op !== null && typeof op.type === 'string';
 }
 
+const views: readonly string[] = ['grid', 'flows', 'map', 'play'];
+const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) < 1e9;
+
+/** Keeps only what a presence may hold, each part checked. Null when it is not a presence at all. */
+export function parsePresence(input: unknown): Presence | null {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
+  const p = input as Record<string, unknown>;
+  const out: Presence = {};
+  const cursor = p.cursor as Record<string, unknown> | undefined;
+  if (cursor && views.includes(String(cursor.view)) && finite(cursor.x) && finite(cursor.y)) out.cursor = { view: cursor.view as ViewMode, x: cursor.x, y: cursor.y };
+  if (typeof p.selection === 'string' && p.selection.length > 0 && p.selection.length <= 200) out.selection = p.selection;
+  const viewport = p.viewport as Record<string, unknown> | undefined;
+  if (viewport && views.includes(String(viewport.view)) && finite(viewport.x) && finite(viewport.y) && finite(viewport.zoom) && viewport.zoom > 0) {
+    out.viewport = { view: viewport.view as ViewMode, x: viewport.x, y: viewport.y, zoom: viewport.zoom };
+  }
+  if (typeof p.chat === 'string' && p.chat.length > 0) out.chat = p.chat.slice(0, 120);
+  return out;
+}
+
 export function parseClientMessage(raw: string): ClientMessage | null {
   let m: unknown;
   try {
@@ -66,6 +110,10 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   if (o.t === 'host' && typeof o.canvasId === 'string' && Number.isInteger(o.have) && (o.have as number) >= 0) return { t: 'host', canvasId: o.canvasId, have: o.have as number };
   if (o.t === 'forward' && Array.isArray(o.entries) && o.entries.length <= 500 && o.entries.every(isEntry)) return { t: 'forward', entries: o.entries as LogEntry[] };
   if (o.t === 'listening' && Array.isArray(o.lanes) && o.lanes.length <= 1000 && o.lanes.every((l) => typeof l === 'string')) return { t: 'listening', lanes: o.lanes as string[] };
+  if (o.t === 'presence') {
+    const presence = parsePresence(o.presence);
+    return presence && { t: 'presence', presence };
+  }
   return null;
 }
 
@@ -88,6 +136,19 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   }
   if (o.t === 'forwarded' && Number.isInteger(o.upTo)) return { t: 'forwarded', upTo: o.upTo as number };
   if (o.t === 'hosts' && Array.isArray(o.online) && o.online.every((h) => typeof h === 'string')) return { t: 'hosts', online: o.online as string[] };
+  const who = (p: unknown): { id: string; name: string } | undefined => {
+    const person = p as { id?: unknown; name?: unknown } | null;
+    return person && typeof person.id === 'string' && typeof person.name === 'string' ? { id: person.id, name: person.name } : undefined;
+  };
+  if (o.t === 'left' && typeof o.conn === 'string') return { t: 'left', conn: o.conn };
+  if (o.t === 'presence' && typeof o.conn === 'string') {
+    const person = who(o.person), presence = parsePresence(o.presence);
+    return person && presence ? { t: 'presence', conn: o.conn, person, presence } : null;
+  }
+  if (o.t === 'here' && typeof o.you === 'string' && Array.isArray(o.people)) {
+    const people = o.people.map((p) => ({ conn: (p as { conn?: unknown })?.conn, person: who((p as { person?: unknown })?.person) }));
+    return people.every((p) => typeof p.conn === 'string' && p.person) ? { t: 'here', you: o.you, people: people as { conn: string; person: { id: string; name: string } }[] } : null;
+  }
   if (o.t === 'ack' && typeof o.id === 'string' && Number.isInteger(o.seq)) return { t: 'ack', id: o.id, seq: o.seq as number };
   if (o.t === 'reject' && typeof o.id === 'string' && typeof o.reason === 'string') return { t: 'reject', id: o.id, reason: o.reason };
   if (o.t === 'listening' && Array.isArray(o.lanes) && o.lanes.every((l) => typeof l === 'string')) return { t: 'listening', lanes: o.lanes as string[] };
