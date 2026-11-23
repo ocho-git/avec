@@ -1,6 +1,6 @@
 # Performance, part 1: a stream sized to the viewer
 
-**The Mac and the room are built and tried end to end against a local room and the real simulator stream. Not deployed to avec.dev, and the viewer's side (choosing a size, stepping down and up) is with the canvas session.** 23 November 2026. Nothing has been seen on a phone or a second laptop yet.
+**Built and live on avec.dev, the viewer's side included (the canvas session built that).** 23 November 2026. Tried from one browser on the Mac's own network. Nothing has been seen on a phone or a second laptop yet.
 
 ## Why
 
@@ -52,6 +52,7 @@ A size is made only while someone watches it. Someone who says nothing gets 2x.
 | Ping round trip, local room | 2 ms |
 | Two viewers on different sizes | each got only its own; a size stopped within a second of its last viewer leaving |
 | Decoding each viewer's bytes with ffmpeg | the right size, no errors |
+| On avec.dev, from a signed-in browser | a viewer who says nothing got 2x; asking for 1x and for 3x each gave that size with a whole picture within 1 s; ping 44 ms |
 
 ## Not known yet
 

@@ -8,6 +8,8 @@ A self-run, multiplayer canvas where every git branch of an app is a living lane
 
 ## Where things stand
 
+- **Open work is tracked in `docs/OPEN.md`:** what is half done, never proven, or not started.
+
 - **Planning is finished.** Every open choice in the plan has been decided.
 - **The six spikes have been run** (22 November 2026). Results are in `docs/spikes/`, throwaway code in `spikes/`. Five pass and one is partial (see "Spike results").
 - **Step 2 of the build order, the local canvas, is built and works end to end** on zwaailicht (23 November 2026). One note per milestone is in `docs/build/`; start with `M5-comments.md` for the whole loop. Steps 3 onward are not started.
@@ -136,10 +138,11 @@ Research and measurements: `docs/research/performance.md`. Two parts are built; 
 
 | Part | State |
 | --- | --- |
-| A stream sized to the viewer: 1x, 2x and 3x, each made only while watched (`docs/build/P1-stream-ladder.md`) | The Mac and the room are built and tried against a local room. Not deployed. The viewer's side (choosing, stepping down and up, the readout) is with the canvas session. Nothing seen on a phone or a second laptop |
+| A stream sized to the viewer: 1x, 2x and 3x, each made only while watched (`docs/build/P1-stream-ladder.md`) | Live on avec.dev, viewer side included. Nothing seen on a phone or a second laptop |
+| Canvas memory: pictures sized to what is shown, within a budget (audit in the shared notes, `canvas-performance.md`) | Page-side fixes live. Tall-still crops and a lighter load are open |
 | Stills as shared tiles (`docs/build/P2-stills-as-tiles.md`) | Built and running on this Mac's real stills: 2.1 times smaller than a WebP each, every pixel identical. Clearing old stills exists and is off |
 
-Deploying the ladder: the room and the canvas go out together (`npx wrangler deploy`), after the canvas side is done. A daemon and a room of different ages work together either way.
+**Everything half done, unproven or not started is listed in `docs/OPEN.md`.** Keep it current.
 
 ## Estimates and untested claims
 
