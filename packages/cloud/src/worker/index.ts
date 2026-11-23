@@ -14,6 +14,12 @@ export default {
     const login = await devLogin(url, env);
     if (login) return login;
 
+    // Firebase's own sign-in pages, passed through under our address. Google then says "Sign in to avec.dev",
+    // not the project's Firebase address, and the browser sees one site instead of two.
+    if (url.pathname.startsWith('/__/') && env.FIREBASE_PROJECT) {
+      return fetch(new Request(new URL(url.pathname + url.search, `https://${env.FIREBASE_PROJECT}.firebaseapp.com`), request));
+    }
+
     // Signing in, canvases, invites, linking a Mac.
     const api = await handleApi(request, apiDeps(env));
     if (api) return api;

@@ -1,7 +1,11 @@
 {
   "auth": {
     "providers": {
-      "googleSignIn": { "oAuthBrandDisplayName": "Avec", "supportEmail": "support@avec-cli.firebaseapp.com" },
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Avec",
+        "supportEmail": "support@avec-cli.firebaseapp.com",
+        "authorizedRedirectUris": ["https://avec.dev/__/auth/handler", "https://avec-cli.firebaseapp.com/__/auth/handler"]
+      },
       "emailPassword": true
     }
   }
