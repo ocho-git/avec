@@ -187,10 +187,10 @@ export const PeopleIcon = () => (
   </Icon>
 );
 
-/** A mark in a circle: requests that wait on my answer. */
-export const AskIcon = () => (
+/** A bell: what needs my attention. */
+export const BellIcon = () => (
   <Icon>
-    <path d="M8 2.75a5.25 5.25 0 1 1 0 10.5 5.25 5.25 0 0 1 0-10.5z" />
-    <path d="M8 5.25v3.25M8 10.75v.01" />
+    <path d="M4 11.25V7a4 4 0 0 1 8 0v4.25l1.25 1.25H2.75z" />
+    <path d="M6.5 14h3" />
   </Icon>
 );

@@ -14,6 +14,8 @@ export interface Listening {
   /** The owner's name when this lane's Mac is offline (its agent gets nothing until it is back), else null. */
   macOffline(laneId: string): string | null;
   viewer: Viewer;
+  /** People on the canvas, to tag with @ (the members on a shared canvas; on a Mac's own page, who it knows). */
+  people: readonly { id: string; name: string }[];
 }
 
 export const ListeningContext = createContext<Listening>({
@@ -23,6 +25,7 @@ export const ListeningContext = createContext<Listening>({
   askedFirst: () => null,
   macOffline: () => null,
   viewer: { me: null, here: {}, online: null, names: new Map() },
+  people: [],
 });
 
 export const useListening = (): Listening => useContext(ListeningContext);

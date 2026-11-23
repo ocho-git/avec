@@ -23,6 +23,9 @@ export interface Me {
 }
 
 /** `said`: the answer came from the API itself (JSON), not from something else at that address. */
+/** `smart`: only what I have not seen, three minutes after. `always`: everything. `never`. */
+export type EmailMode = 'smart' | 'always' | 'never';
+
 export type Answer<T> = { ok: true; value: T } | { ok: false; status: number; reason: string; said: boolean };
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -74,6 +77,13 @@ export class RoomApi {
   }
   members(canvasId: string): Promise<Answer<{ members: Member[] }>> {
     return this.#ask('GET', `/api/c/${encodeURIComponent(canvasId)}/members`);
+  }
+  /** How this person wants to be emailed about this canvas. */
+  emailMode(canvasId: string): Promise<Answer<{ email: EmailMode }>> {
+    return this.#ask('GET', `/api/c/${encodeURIComponent(canvasId)}/settings`);
+  }
+  setEmailMode(canvasId: string, email: EmailMode): Promise<Answer<{ email: EmailMode }>> {
+    return this.#ask('POST', `/api/c/${encodeURIComponent(canvasId)}/settings`, { email });
   }
   invite(canvasId: string, email: string): Promise<Answer<{ link: string }>> {
     return this.#ask('POST', `/api/c/${encodeURIComponent(canvasId)}/invites`, { email });

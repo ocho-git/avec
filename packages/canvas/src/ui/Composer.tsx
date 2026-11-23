@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { parseMentions, taggedAgents, type AgentKind } from '@avec/protocol';
 import { agentApp, agentName } from '../model/threads.ts';
+import { insertMention, mentionAt, mentionOptions, type MentionOption } from '../model/pings.ts';
 import { useListening } from './listening.ts';
 import { SendIcon } from './icons.tsx';
 
@@ -30,6 +31,9 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  // Typing @: the people on the canvas and the agent, to pick from.
+  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
+  const [pick, setPick] = useState(0);
 
   useEffect(() => {
     setText(drafts.get(draftKey) ?? '');
@@ -80,6 +84,24 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
     setText('');
   };
 
+  const options: MentionOption[] = mention ? mentionOptions(mention.query, listening.people, listening.viewer.me, agent ? [agent] : ['claude']) : [];
+  const findMention = (el: HTMLTextAreaElement) => {
+    const found = mentionAt(el.value, el.selectionStart ?? el.value.length);
+    setMention(found);
+    setPick(0);
+  };
+  const choose = (option: MentionOption) => {
+    if (!mention) return;
+    const next = insertMention(text, mention, option.handle);
+    setText(next.text);
+    drafts.set(draftKey, next.text);
+    setMention(null);
+    requestAnimationFrame(() => {
+      field.current?.focus();
+      field.current?.setSelectionRange(next.caret, next.caret);
+    });
+  };
+
   return (
     <form
       className="composer"
@@ -99,8 +121,31 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
           onChange={(e) => {
             setText(e.target.value);
             drafts.set(draftKey, e.target.value);
+            findMention(e.target);
           }}
+          onClick={(e) => findMention(e.currentTarget)}
+          onBlur={() => setTimeout(() => setMention(null), 120)}
           onKeyDown={(e) => {
+            if (options.length > 0) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                e.stopPropagation();
+                setPick((p) => (p + (e.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length);
+                return;
+              }
+              if (e.key === 'Enter' || e.key === 'Tab') {
+                e.preventDefault();
+                e.stopPropagation();
+                choose(options[Math.min(pick, options.length - 1)]!);
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setMention(null);
+                return;
+              }
+            }
             // Escape leaves the field and closes the panel; everything else stays in the field.
             if (e.key === 'Escape') {
               e.currentTarget.blur();
@@ -113,6 +158,18 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
             }
           }}
         />
+        {options.length > 0 && (
+          <ul className="mention-list" role="listbox" aria-label="Tag someone">
+            {options.map((o, i) => (
+              <li key={o.handle} role="option" aria-selected={i === pick}>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => choose(o)} onMouseEnter={() => setPick(i)}>
+                  <span className="mention-name">{o.label}</span>
+                  <span className="mention-handle">@{o.handle}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
         <button type="submit" className="composer-send" disabled={!trimmed || sending} aria-label={action ?? 'Send'} title={action ?? 'Send'}>
           {action ? <span>{action}</span> : <SendIcon />}
         </button>

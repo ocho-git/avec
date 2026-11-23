@@ -15,10 +15,13 @@ import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
 import type { CanvasStore } from './store/store.ts';
 import { CommentsPanel } from './ui/CommentsPanel.tsx';
-import { AskIcon, ChevronDown, CommentsIcon, PeopleIcon, PhoneIcon, SidebarIcon, TimelineIcon } from './ui/icons.tsx';
+import { BellIcon, ChevronDown, CommentsIcon, PeopleIcon, PhoneIcon, SidebarIcon, TimelineIcon } from './ui/icons.tsx';
 import { RoomApi, type Me, type Member } from './auth/api.ts';
-import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, ownsAnyLane, personName, requestState, waitingOnMe, type Viewer } from './model/asks.ts';
-import { RequestsPanel } from './ui/RequestsPanel.tsx';
+import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
+import { NoticesPanel } from './ui/NoticesPanel.tsx';
+import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
+import { agentName } from './model/threads.ts';
+import { isSeen, pingsFor } from '@avec/protocol';
 import { Faces, useFollow, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
 import { ChatField } from './ui/ChatField.tsx';
@@ -618,8 +621,10 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     askedFirst: (id) => (mayPrompt(state, state.lanes[id], viewer) ? null : ownerName(state, state.lanes[id], viewer)),
     macOffline: (id) => (laneOffline(state.lanes[id], viewer) ? ownerName(state, state.lanes[id], viewer) : null),
     viewer,
+    // On a shared canvas, its members; on a Mac's own page, everyone it knows of: names it was told, and who wrote.
+    people: members.length ? members : peopleInLog(state, viewer.names),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [state, rev, listening, viewer]);
+  }), [state, rev, listening, viewer, members]);
   // On this Mac's own page: someone raised to prompt its agents (with Undo), and whose request is running here.
   const [raised, setRaised] = useState<{ person: string; name: string } | null>(null);
   const grantsBefore = useRef<Map<string, number> | null>(null);
@@ -667,9 +672,66 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const hereIds = useMemo(() => new Set(people.map((p) => p.person.id)), [people]);
   const [chatAt, setChatAt] = useState<{ x: number; y: number } | null>(null);
 
-  // Requests across the canvas that wait on my answer, and whether I own a Mac here at all (only then the button).
-  const waiting = useMemo(() => waitingOnMe(state, viewer), [state, rev, viewer]);
-  const ownerHere = useMemo(() => ownsAnyLane(state, viewer), [state, rev, viewer]);
+  // What needs my attention: the protocol's pings for me (tagged, an agent replied, someone asks to use my Mac's
+  // agent), so the list shows exactly what the room emails about. "Waiting on you" (M3) is folded into it.
+  const meWho = useMemo(() => {
+    if (!viewer.me) return null;
+    return { id: viewer.me, name: personName(state, viewer.me, viewer.names, you?.owner.name ?? '') };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewer, state, rev, you]);
+  const myPings = useMemo(
+    () => (meWho ? pingsFor(state, meWho, viewer.here).map((ping) => ({ ping, seen: isSeen(state, meWho.id, ping) })) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state, rev, meWho, viewer],
+  );
+  const unseenCount = useMemo(() => myPings.filter((p) => !p.seen).length, [myPings]);
+
+  // Seen: a thread open in front of me, in a tab I can see, with something newer than my last look. Once per change.
+  const seenSent = useRef(new Map<string, number>());
+  const openThreadId = selection?.kind === 'thread' ? selection.threadId : null;
+  useEffect(() => {
+    if (!meWho || !openThreadId || !ready) return;
+    const check = () => {
+      if (document.visibilityState !== 'visible') return;
+      const newest = needsSeen(state, meWho.id, openThreadId);
+      if (newest === null || (seenSent.current.get(openThreadId) ?? 0) >= newest) return;
+      seenSent.current.set(openThreadId, newest);
+      void propose({ type: 'thread.seen', threadId: openThreadId });
+    };
+    check();
+    document.addEventListener('visibilitychange', check);
+    return () => document.removeEventListener('visibilitychange', check);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openThreadId, rev, meWho, ready, propose]);
+
+  // The browser's own notifications: only for "asked" and "answered", only while the tab is hidden, one per ping.
+  // Permission is asked the first time one would be shown, not on load. What was there when the page opened is not news.
+  const met = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!meWho || !ready) return;
+    const wanted = myPings.filter((p) => !p.seen && (p.ping.kind === 'asked' || p.ping.kind === 'answered')).map((p) => p.ping);
+    if (met.current === null) {
+      met.current = new Set();
+      freshPings(wanted, met.current);
+      return;
+    }
+    const fresh = freshPings(wanted, met.current);
+    if (fresh.length === 0 || document.visibilityState !== 'hidden' || typeof Notification === 'undefined') return;
+    const show = () => {
+      for (const p of fresh) {
+        const from = p.from.kind === 'person' ? p.from.name : p.from.kind === 'agent' ? agentName(p.from.agent) : 'Avec';
+        const n = new Notification(`${from} ${pingWords(p.kind)}`, { body: p.text.split('\n')[0], tag: `avec-${p.commentId}` });
+        n.onclick = () => {
+          window.focus();
+          follow({ kind: 'thread', threadId: p.threadId });
+          n.close();
+        };
+      }
+    };
+    if (Notification.permission === 'granted') show();
+    else if (Notification.permission === 'default') void Notification.requestPermission().then((answer) => answer === 'granted' && show());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myPings, meWho, ready]);
   const rows = useMemo(() => (laneId ? threadRows(state, laneId, seen, listening, viewer) : []), [state, rev, laneId, seenRev, listening, viewer]);
   /* eslint-enable react-hooks/exhaustive-deps */
   const newThreads = useMemo(() => filterRows(rows, 'new').length, [rows]);
@@ -960,7 +1022,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           <span className="bar-note" role="status">
             {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
           </span>
-          {room && !narrow && <Faces people={people} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
+          {room && !narrow && <Faces people={people.filter((p) => p.person.id !== viewer.me)} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
           {(!empty || (room && status === 'ready')) && (
             <div className="bar-panels" role="group" aria-label="Panels">
               {!empty && (
@@ -973,17 +1035,17 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                   </button>
                 </>
               )}
-              {ownerHere && (
+              {meWho && (
                 <button
                   type="button"
                   className="icon-button bar-comments"
                   aria-pressed={side === 'requests'}
                   onClick={() => toggleSide('requests')}
-                  aria-label={waiting.length ? `Waiting on you, ${waiting.length}` : 'Waiting on you'}
-                  title="Requests waiting on you"
+                  aria-label={unseenCount ? `For you, ${unseenCount} new` : 'For you'}
+                  title="For you: tags, replies, requests to allow"
                 >
-                  <AskIcon />
-                  {waiting.length > 0 && <span className="bar-badge">{waiting.length}</span>}
+                  <BellIcon />
+                  {unseenCount > 0 && <span className="bar-badge">{unseenCount}</span>}
                 </button>
               )}
               {room && (
@@ -1045,7 +1107,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         <Navigator outline={outline} selectedFrameId={selectedFrame?.frame.id} onGo={goToRow} liveFor={liveFor} onClose={() => togglePanel('navigator')} />
       )}
       {room && peopleOpen && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onClose={() => setSide(null)} />}
-      {side === 'requests' && <RequestsPanel state={state} waiting={waiting} now={now} onOpen={openThreadFromList} onClose={() => setSide(null)} />}
+      {side === 'requests' && <NoticesPanel pings={myPings} now={now} onOpen={openThreadFromList} onClose={() => setSide(null)} />}
       {!empty && panels.comments && (
         <CommentsPanel
           rows={rows}

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { CanvasState, Op } from '@avec/protocol';
-import type { Me, Member, RoomApi } from '../../auth/api.ts';
+import type { EmailMode, Me, Member, RoomApi } from '../../auth/api.ts';
 import type { ProposeResult } from '../../store/source.ts';
 import { CloseIcon } from '../icons.tsx';
 import { signOut } from './Account.tsx';
@@ -29,6 +29,20 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onClose }: Pe
   const [busy, setBusy] = useState(false);
   const [made, setMade] = useState<{ link: string; email: string } | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const [emailMode, setEmailMode] = useState<EmailMode | null>(null);
+  useEffect(() => {
+    void api.emailMode(canvasId).then((a) => a.ok && setEmailMode(a.value.email));
+  }, [api, canvasId]);
+  const changeEmail = async (next: EmailMode) => {
+    const before = emailMode;
+    setEmailMode(next);
+    const answer = await api.setEmailMode(canvasId, next);
+    if (!answer.ok) {
+      setEmailMode(before);
+      setProblem(answer.reason);
+    }
+  };
 
   useEffect(() => {
     void api.members(canvasId).then((a) => (a.ok ? setMembers(a.value.members) : setProblem(a.reason)));
@@ -156,6 +170,16 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onClose }: Pe
           </p>
         )}
       </div>
+      {emailMode && (
+        <label className="people-email">
+          <span>Email me</span>
+          <select value={emailMode} onChange={(e) => void changeEmail(e.target.value as EmailMode)}>
+            <option value="smart">Only what I have not seen</option>
+            <option value="always">Everything for me</option>
+            <option value="never">Never</option>
+          </select>
+        </label>
+      )}
       <footer className="people-foot">
         <span>{me ? `Signed in as ${me.person.name}` : ''}</span>
         <span className="people-foot-links">
