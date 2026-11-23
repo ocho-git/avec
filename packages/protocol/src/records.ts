@@ -152,6 +152,11 @@ export interface Thread {
   /** When the thread was last reopened after being resolved. */
   reopenedAt?: Time;
   /**
+   * True when someone took the thread back from its agent: replies in it are for people again and no longer
+   * reach the agent on their own. A comment that tags the agent still reaches it.
+   */
+  agentReleased?: boolean;
+  /**
    * Drawings this thread is about: the person drew on the still, then said something about what they drew.
    * The thread then points at the drawing, not at one element.
    */

@@ -503,3 +503,29 @@ test('a thread the agent was tagged in stays the agent\'s: a reply needs no new 
   await hook('Stop', 's2');
   c.close();
 });
+
+test('a thread can be taken back from the agent, and handed over again', async () => {
+  const c = await canvas();
+  const mine = (id: string) => daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === id).map((w) => w.text);
+  const say = (text: string) => c.propose({ type: 'comment.added', comment: { id: fresh('c'), threadId: 'th_release01', author: { kind: 'system' }, text, mentions: [], createdAt: 0 } });
+  await c.propose(comment('@claude tighten this up', 'th_release01'));
+  await hook('UserPromptSubmit', 's2');
+  await post('/tools/reply', { thread: 'th_release01', text: 'Tightened.', status: 'done' });
+  await hook('Stop', 's2');
+
+  assert.equal((await c.propose({ type: 'thread.released', threadId: 'th_release01', released: true })).t, 'ack');
+  await say('Between us: I am not sure about this.');
+  assert.deepEqual(mine('th_release01'), [], 'a reply in a released thread stays with people');
+  await say('@claude one more thing, round the corners');
+  assert.deepEqual(mine('th_release01'), ['@claude one more thing, round the corners'], 'a tag still reaches the agent');
+  await hook('UserPromptSubmit', 's2');
+  await post('/tools/reply', { thread: 'th_release01', text: 'Rounded.', status: 'done' });
+  await hook('Stop', 's2');
+
+  await c.propose({ type: 'thread.released', threadId: 'th_release01', released: false });
+  await say('And a bit more.');
+  assert.deepEqual(mine('th_release01'), ['And a bit more.'], 'handed back, replies reach the agent again');
+  await hook('UserPromptSubmit', 's2');
+  await hook('Stop', 's2');
+  c.close();
+});

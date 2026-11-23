@@ -23,6 +23,11 @@ export type Op =
   | { type: 'comment.delivered'; commentId: Id; sessionId: string }
   | { type: 'thread.resolved'; threadId: Id }
   | { type: 'thread.reopened'; threadId: Id }
+  /**
+   * A thread an agent was tagged in is that agent's: replies reach it without a new tag.
+   * `released: true` takes the thread back for people; `false` hands it to the agent again.
+   */
+  | { type: 'thread.released'; threadId: Id; released: boolean }
   // Pen
   | { type: 'stroke.added'; stroke: Stroke }
   | { type: 'stroke.removed'; strokeId: Id }
@@ -47,6 +52,7 @@ const personOps: ReadonlySet<OpType> = new Set([
   'comment.added',
   'thread.resolved',
   'thread.reopened',
+  'thread.released',
   'stroke.added',
   'stroke.removed',
   'media.added',

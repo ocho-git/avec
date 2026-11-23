@@ -296,6 +296,8 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
     case 'thread.resolved':
     case 'thread.reopened':
       return state.threads[proposed.threadId] ? { type: proposed.type, threadId: proposed.threadId } : 'There is no such thread.';
+    case 'thread.released':
+      return state.threads[proposed.threadId] ? { type: 'thread.released', threadId: proposed.threadId, released: proposed.released === true } : 'There is no such thread.';
     case 'stroke.added': {
       const s = proposed.stroke;
       const anchor = anchorOf(s?.anchor, state);

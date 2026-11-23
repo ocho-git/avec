@@ -230,7 +230,7 @@ export class Lanes {
       const laneId = this.store.state.threads[op.comment.threadId]?.anchor.laneId;
       if (laneId) this.#flush(laneId); // Hands over only what is waiting for the agent; a plain note is not.
     }
-    if (op.type === 'thread.reopened') {
+    if (op.type === 'thread.reopened' || op.type === 'thread.released') {
       const laneId = this.store.state.threads[op.threadId]?.anchor.laneId;
       if (laneId) this.#flush(laneId);
     }
@@ -262,8 +262,10 @@ export class Lanes {
           unanswered = [];
           assigned = true;
         } else if (comment.author.kind === 'person') {
-          assigned ||= this.#isForAgent(comment);
-          if (assigned) unanswered.push(comment);
+          const tagged = this.#isForAgent(comment);
+          assigned ||= tagged;
+          // A released thread is between people again: only a comment that tags the agent reaches it.
+          if (tagged || (assigned && !thread.agentReleased)) unanswered.push(comment);
         }
       }
       waiting.push(...unanswered.filter((c) => !state.delivered[c.id]));

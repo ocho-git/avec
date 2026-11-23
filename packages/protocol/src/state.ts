@@ -121,6 +121,11 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       }
       break;
     }
+    case 'thread.released': {
+      const thread = state.threads[op.threadId];
+      if (thread) thread.agentReleased = op.released;
+      break;
+    }
     case 'stroke.added':
       state.strokes[op.stroke.id] = op.stroke;
       break;
