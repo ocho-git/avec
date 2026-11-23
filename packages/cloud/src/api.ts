@@ -85,6 +85,13 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
   const me = await signedIn(request, deps);
   if (!me) return refuse(401, 'Not signed in.');
 
+  // A page that was opened with ?trace says how far it got, for one that dies on a phone. Kept nowhere: it
+  // goes to the Worker's log, which is read live with `wrangler tail`.
+  if (route === 'POST /api/trace') {
+    console.log('trace', me.id, (await request.text()).slice(0, 4000));
+    return new Response(null, { status: 204 });
+  }
+
   if (route === 'GET /api/me') return json(200, { person: me, profile: await deps.dir.profile(me.id), canvases: await deps.dir.canvasesOf(me.id), hosts: await deps.dir.hostsOf(me.id) });
   // How this person shows up to others: their name, and a username to be tagged by.
   if (route === 'POST /api/me') {

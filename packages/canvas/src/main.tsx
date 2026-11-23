@@ -8,7 +8,11 @@ import { routeOf } from './route.ts';
 import { Account } from './ui/account/Account.tsx';
 import { CanvasStore } from './store/store.ts';
 import { ViewportController } from './viewport/controller.ts';
+import { startTrace } from './trace.ts';
 import './styles.css';
+
+// ?trace in the address: send a trail of what the page is doing to the room (see trace.ts).
+startTrace();
 
 const store = new CanvasStore();
 const controller = new ViewportController();
