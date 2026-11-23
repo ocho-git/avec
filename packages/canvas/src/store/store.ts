@@ -1,6 +1,6 @@
 // The canvas's copy of the log, replayed into a state. One interface whatever the source.
 import { apply, emptyState, LogGapError, type CanvasState, type LogEntry, type Op } from '@avec/protocol';
-import type { LogSource, ProposeResult, SourceHandle, SourceName, SourceSink, SourceStatus, UploadResult } from './source.ts';
+import type { LogSource, ProposeResult, SourceHandle, SourceName, SourceSink, SourceStatus, UploadResult, You } from './source.ts';
 
 export interface Snapshot {
   state: CanvasState;
@@ -14,11 +14,15 @@ export interface Snapshot {
    * fixture), null while not known. Not part of the log, so kept beside the state.
    */
   listening: readonly string[] | 'all' | null;
+  /** Macs connected now (the room says); null while not known, and always on this Mac's own page. */
+  online: readonly string[] | null;
+  /** On this Mac's own page while it shares: which Mac this is, and its owner in the room. */
+  you: You | null;
 }
 
 export class CanvasStore {
   private state = emptyState();
-  private snapshot: Snapshot = { state: this.state, rev: 0, source: null, status: 'connecting', imageBase: '', listening: null };
+  private snapshot: Snapshot = { state: this.state, rev: 0, source: null, status: 'connecting', imageBase: '', listening: null, online: null, you: null };
   private readonly listeners = new Set<() => void>();
   private handle: SourceHandle | null = null;
   private stopCurrent: (() => void) | null = null;
@@ -61,7 +65,7 @@ export class CanvasStore {
   use(source: LogSource, onStatus?: (status: SourceStatus) => void): void {
     this.stopCurrent?.();
     this.state = emptyState();
-    this.set({ state: this.state, rev: this.snapshot.rev + 1, source: source.name, status: 'connecting', imageBase: source.imageBase, listening: source.name === 'fixture' ? 'all' : null });
+    this.set({ state: this.state, rev: this.snapshot.rev + 1, source: source.name, status: 'connecting', imageBase: source.imageBase, listening: source.name === 'fixture' ? 'all' : null, online: null, you: null });
     let live = true;
     const sink: SourceSink = {
       seq: () => this.state.seq,
@@ -81,6 +85,16 @@ export class CanvasStore {
         const now = this.snapshot.listening;
         const same = lanes === null ? now === null : Array.isArray(now) && now.length === lanes.length && lanes.every((l) => now.includes(l));
         if (!same) this.set({ listening: lanes ? [...lanes] : null });
+      },
+      hosts: (online) => {
+        if (!live) return;
+        const now = this.snapshot.online;
+        const same = online === null ? now === null : now !== null && now.length === online.length && online.every((h) => now.includes(h));
+        if (!same) this.set({ online: online ? [...online] : null });
+      },
+      you: (you) => {
+        if (!live) return;
+        if (JSON.stringify(you) !== JSON.stringify(this.snapshot.you)) this.set({ you });
       },
     };
     const handle = source.start(sink);

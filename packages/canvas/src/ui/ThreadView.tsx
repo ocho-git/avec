@@ -7,6 +7,7 @@ import { timeAgo } from '../model/time.ts';
 import { changedInVersion, framesOfVersion, versionForReply } from '../model/versions.ts';
 import type { ProposeResult } from '../store/source.ts';
 import { useListening } from './listening.ts';
+import { requestLine } from '../model/asks.ts';
 import { Composer } from './Composer.tsx';
 import { CheckIcon, CloseIcon, LinkIcon } from './icons.tsx';
 
@@ -77,8 +78,11 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
   const agent = agentState(state, thread.id);
   const resolved = thread.status === 'resolved';
   const listening = useListening();
+  // Held up by the rule: waiting for the Mac's owner to allow it, refused, or its Mac offline. Takes precedence.
+  const held = resolved ? null : listening.request(thread.id);
   // Asked, and nobody there to pick it up: no agent session is open in the lane and no turn is running.
-  const unheard = !resolved && agent.kind === 'waiting' && listening.absent(thread.anchor.laneId);
+  const unheard = !held && !resolved && agent.kind === 'waiting' && listening.absent(thread.anchor.laneId);
+  const answer = (commentId: string, approved: boolean) => propose({ type: 'comment.answered', commentId, answer: approved ? 'approved' : 'rejected' });
   // Once a person tagged the agent here, the thread is the agent's: every reply goes to it, tagged or not,
   // until someone takes it back for people with the switch in the thread's state line.
   const owner = threadAgent(state, thread.id);
@@ -129,9 +133,9 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
       </header>
 
       {(owner || resolved) && (
-        <div className="thread-state" data-kind={resolved ? 'resolved' : agent.kind === 'replied' ? agent.status : agent.kind} data-unheard={unheard || undefined}>
+        <div className="thread-state" data-kind={resolved ? 'resolved' : agent.kind === 'replied' ? agent.status : agent.kind} data-unheard={unheard || held?.kind === 'offline' || undefined} data-held={held?.kind}>
           <span className="dot" />
-          <span>{resolved ? 'Resolved' : unheard ? `${agentName(owner ?? (agent.kind === 'waiting' ? agent.agent : 'claude'))} · Nobody is listening` : owner ? `${agentName(owner)} · ${shortState(agent)}` : shortState(agent)}</span>
+          <span>{resolved ? 'Resolved' : held ? requestLine(held) : unheard ? `${agentName(owner ?? (agent.kind === 'waiting' ? agent.agent : 'claude'))} · Nobody is listening` : owner ? `${agentName(owner)} · ${shortState(agent)}` : shortState(agent)}</span>
           {owner && (
             <button
               type="button"
@@ -165,6 +169,20 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
             <p className="comment-text">
               <CommentText text={c.text} />
             </p>
+            {held?.commentId === c.id && held.kind === 'asking' && held.mine && (
+              <div className="ask-answer">
+                <span>{authorName(c.author)} may not prompt {agentName(held.agent)} on your Mac.</span>
+                <span className="ask-buttons">
+                  <button type="button" className="text-button" data-strong onClick={() => void answer(c.id, true)}>
+                    Allow
+                  </button>
+                  <button type="button" className="text-button" onClick={() => void answer(c.id, false)}>
+                    Don’t allow
+                  </button>
+                </span>
+              </div>
+            )}
+            {held?.commentId === c.id && held.kind === 'rejected' && <p className="ask-quiet">Not passed on to {agentName(held.agent)}</p>}
             {isAgentReply(c) && c.reply && !sameVersionAsBefore(state, thread, comments, i) && (
               <Proof state={state} thread={thread} reply={c} now={now} comparing={comparing} onShowCompare={onShowCompare} />
             )}

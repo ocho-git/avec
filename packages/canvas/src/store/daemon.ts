@@ -111,6 +111,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           failAll('The connection dropped before the answer came. Check whether it arrived.');
           // Who is listening is not known again until the daemon says so.
           sink.listening?.(null);
+          sink.hosts?.(null);
           if (stopped) return;
           if (!everWelcomed) {
             sink.status('failed');
@@ -156,6 +157,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             // lanes included, so drop it and read the new log from the start.
             const replaced = (logId !== undefined && message.logId !== undefined && message.logId !== logId) || message.head < sink.seq();
             if (message.logId !== undefined) logId = message.logId;
+            sink.you?.(message.you ?? null);
             if (replaced) {
               sink.reset();
               send({ t: 'hello', canvasId, since: 0 });
@@ -170,6 +172,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             else sink.status('ready');
           } else if (message.t === 'listening') {
             sink.listening?.(message.lanes);
+          } else if (message.t === 'hosts') {
+            sink.hosts?.(message.online);
           } else if (message.t === 'ack') {
             settle(message.id, { ok: true, seq: message.seq });
           } else if (message.t === 'reject') {

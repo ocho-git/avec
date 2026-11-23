@@ -1,10 +1,25 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import type { CanvasState, Op } from '@avec/protocol';
 import type { Me, Member, RoomApi } from '../../auth/api.ts';
+import type { ProposeResult } from '../../store/source.ts';
 import { CloseIcon } from '../icons.tsx';
 import { signOut } from './Account.tsx';
 
-/** Who is on this shared canvas, and an invite for one more. Sending the email ourselves comes later. */
-export function PeoplePanel({ api, canvasId, onClose }: { api: RoomApi; canvasId: string; onClose(): void }) {
+interface PeoplePanelProps {
+  api: RoomApi;
+  canvasId: string;
+  state: CanvasState;
+  /** Goes up when the state changed (it is changed in place). */
+  rev: number;
+  propose(op: Op): Promise<ProposeResult>;
+  onClose(): void;
+}
+
+/**
+ * Who is on this shared canvas, and an invite for one more. Sending the email ourselves comes later. A Mac's owner
+ * also says, per person, who may prompt the agents on that Mac.
+ */
+export function PeoplePanel({ api, canvasId, state, propose, onClose }: PeoplePanelProps) {
   const [members, setMembers] = useState<Member[] | null>(null);
   const [me, setMe] = useState<Me | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -35,6 +50,21 @@ export function PeoplePanel({ api, canvasId, onClose }: { api: RoomApi; canvasId
     setEmail('');
   };
 
+  // My Macs on this canvas: who may prompt their agents is mine to say.
+  const myHosts = me ? me.hosts.filter((h) => h.canvas === canvasId) : [];
+  const mayPrompt = (host: string, person: string) => {
+    const grant = state.grants[host]?.[person];
+    return grant !== undefined && grant.by === me?.person.id && grant.level >= 2;
+  };
+  const [pending, setPending] = useState<string | null>(null);
+  const setPrompt = async (host: string, person: string, on: boolean) => {
+    setPending(`${host}:${person}`);
+    setProblem(null);
+    const result = await propose({ type: 'grant.changed', host, person, level: on ? 2 : 1 });
+    setPending(null);
+    if (!result.ok) setProblem(result.reason);
+  };
+
   const copy = async () => {
     if (!made) return;
     try {
@@ -58,14 +88,39 @@ export function PeoplePanel({ api, canvasId, onClose }: { api: RoomApi; canvasId
           {members === null && !problem && <li className="dock-empty">Loading</li>}
           {members?.map((m) => (
             <li key={m.id}>
-              <span className="people-name">
-                {m.name}
-                {me?.person.id === m.id && <span className="people-you"> (you)</span>}
-              </span>
-              {m.role === 'owner' && <span className="people-role">Owner</span>}
+              <div className="people-line">
+                <span className="people-name">
+                  {m.name}
+                  {me?.person.id === m.id && <span className="people-you"> (you)</span>}
+                </span>
+                {m.role === 'owner' && <span className="people-role">Owner</span>}
+              </div>
+              {me?.person.id !== m.id &&
+                myHosts.map((h) => {
+                  const on = mayPrompt(h.id, m.id);
+                  return (
+                    <button
+                      key={h.id}
+                      type="button"
+                      role="switch"
+                      className="switch people-switch"
+                      aria-checked={on}
+                      disabled={pending === `${h.id}:${m.id}`}
+                      onClick={() => void setPrompt(h.id, m.id, !on)}
+                    >
+                      <span className="switch-track" aria-hidden="true" />
+                      May prompt agents on {h.name}
+                    </button>
+                  );
+                })}
             </li>
           ))}
         </ul>
+        {myHosts.length > 0 && members && members.length > 1 && (
+          <p className="people-note people-explain">
+            Someone who may prompt can ask your agent to change code on that Mac. You still approve which tools it uses. Without it, each request waits for you to allow it.
+          </p>
+        )}
 
         <form className="people-invite" onSubmit={(e) => void invite(e)}>
           <label className="people-label" htmlFor="invite-email">

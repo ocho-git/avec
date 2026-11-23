@@ -31,6 +31,15 @@ export interface SourceSink {
    * not known (not said yet, or the connection dropped). Not part of the log.
    */
   listening?(lanes: string[] | null): void;
+  /** The Macs connected right now, as the room last said; null when not known. Not part of the log. */
+  hosts?(online: string[] | null): void;
+  /** On a Mac's own page, while it shares: which Mac this is in the room, and who owns it there. */
+  you?(you: You | null): void;
+}
+
+export interface You {
+  host: string;
+  owner: { id: string; name: string };
 }
 
 /** What became of a proposed op: appended at `seq`, or refused with a reason in plain words. */

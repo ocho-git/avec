@@ -3180,3 +3180,124 @@ button:disabled {
   color: var(--accent);
   text-decoration: none;
 }
+
+/* Who may prompt an agent. */
+.bar-offline {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--dim);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  white-space: nowrap;
+}
+
+/* A request waiting on the Mac's owner: a hollow, quiet dot, the line says whose answer it waits for. */
+.thread-state[data-held='asking'] .dot,
+.thread-state[data-held='rejected'] .dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--faint);
+}
+
+.ask-answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin: 8px 0 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.ask-buttons {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.text-button[data-strong] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ask-quiet {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.dock-lead {
+  margin: 0 16px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
+.dock .people-list li {
+  display: block;
+  min-height: 0;
+  padding: 6px 0;
+}
+
+.people-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 20px;
+}
+
+.people-switch {
+  margin: 4px 0 0 -6px;
+  white-space: normal;
+  text-align: left;
+}
+
+.people-explain {
+  margin: -6px 8px 16px;
+}
+
+/* On this Mac's own page: who was just allowed to prompt it, and whose request it is running. */
+.mac-notices {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--bar) + env(safe-area-inset-top) + 10px);
+  transform: translateX(-50%);
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 32px);
+  pointer-events: none;
+}
+
+.mac-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 6px 8px 6px 12px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--hairline), var(--shadow);
+  font-size: 13px;
+  color: var(--text);
+  pointer-events: auto;
+  animation: arrive 180ms var(--ease);
+}
+
+.mac-notice[data-quiet] {
+  padding-right: 12px;
+  color: var(--dim);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.mac-notice-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

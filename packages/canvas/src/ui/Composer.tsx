@@ -53,7 +53,14 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
   if (agentGets && !tagged.includes(agentGets)) tagged.unshift(agentGets);
   const trimmed = text.trim();
   const unheard = tagged.length > 0 && laneId !== undefined && listening.absent(laneId);
-  const hint = unheard
+  // Before sending, the truth: the Mac's owner is asked first, or its Mac is offline.
+  const askedFirst = tagged.length > 0 && laneId !== undefined ? listening.askedFirst(laneId) : null;
+  const offline = tagged.length > 0 && laneId !== undefined ? listening.macOffline(laneId) : null;
+  const hint = askedFirst
+    ? `${askedFirst} will be asked first.`
+    : offline
+    ? `${tagged.map(agentName).join(' and ')} will get this once ${offline}’s Mac is online.`
+    : unheard
     ? `${tagged.map(agentName).join(' and ')} will get this once ${agentApp(tagged[0]!)} is open in ${listening.folder(laneId!)}.`
     : tagged.length
     ? `${tagged.map(agentName).join(' and ')} will get this.`

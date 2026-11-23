@@ -8,6 +8,7 @@ import { kindName, rectText, regionTitle, type VisibleRegion } from '../regions.
 import type { ProposeResult } from '../store/source.ts';
 import { Composer } from './Composer.tsx';
 import { useListening } from './listening.ts';
+import { requestLine } from '../model/asks.ts';
 import { CloseIcon, LinkIcon, LiveIcon } from './icons.tsx';
 import { CommentText } from './ThreadView.tsx';
 
@@ -40,6 +41,10 @@ export function Inspector(props: InspectorProps) {
   // Only an element with our own identifier can carry a comment that survives a re-render.
   const pinnable = region === null || region.identifier !== undefined;
   const listening = useListening();
+  const held = (threadId: string) => {
+    const r = listening.request(threadId);
+    return r ? requestLine(r) : null;
+  };
 
   const send = async (text: string): Promise<string | null> => {
     const anchor = anchorFor(placed.frame, region?.identifier);
@@ -84,7 +89,7 @@ export function Inspector(props: InspectorProps) {
                 <button type="button" onClick={() => onOpenThread(t.id)}>
                   <span className="dot" data-kind={look} />
                   <span className="thread-list-text">{first ? <CommentText text={first.text} /> : 'Thread'}</span>
-                  <span className="thread-list-state">{t.status === 'resolved' ? 'Resolved' : agentStateLine(s, listening.absent(t.anchor.laneId))}</span>
+                  <span className="thread-list-state">{t.status === 'resolved' ? 'Resolved' : held(t.id) ?? agentStateLine(s, listening.absent(t.anchor.laneId))}</span>
                 </button>
               </li>
             );

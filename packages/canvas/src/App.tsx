@@ -15,8 +15,10 @@ import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
 import type { CanvasStore } from './store/store.ts';
 import { CommentsPanel } from './ui/CommentsPanel.tsx';
-import { ChevronDown, CommentsIcon, PeopleIcon, PhoneIcon, SidebarIcon, TimelineIcon } from './ui/icons.tsx';
-import { RoomApi } from './auth/api.ts';
+import { AskIcon, ChevronDown, CommentsIcon, PeopleIcon, PhoneIcon, SidebarIcon, TimelineIcon } from './ui/icons.tsx';
+import { RoomApi, type Me, type Member } from './auth/api.ts';
+import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, ownsAnyLane, personName, requestState, waitingOnMe, type Viewer } from './model/asks.ts';
+import { RequestsPanel } from './ui/RequestsPanel.tsx';
 import { whereIsLog } from './store/where.ts';
 import { RoomGate } from './ui/account/Account.tsx';
 import { PeoplePanel } from './ui/account/PeoplePanel.tsx';
@@ -40,6 +42,8 @@ import { fitRect, toWorld, type Insets, type Point, type Viewport } from './view
 
 const EMPTY: Layout = { view: 'grid', frames: [], groups: [], connectors: [], missing: [], bounds: { x: 0, y: 0, width: 0, height: 0 }, headroom: 0 };
 const VIEW_IDS = VIEWS.map((v) => v.id);
+/** The daemon's own name for this Mac's owner, on the Mac's own page. */
+const LOCAL_ME = 'p_local';
 
 type Filter = 'all' | 'changed' | 'open';
 
@@ -71,7 +75,7 @@ function lookOf(thread: Thread, state: Parameters<typeof agentState>[0]): PinLoo
 }
 
 export function App({ store, controller }: { store: CanvasStore; controller: ViewportController }) {
-  const { state, rev, source, status, imageBase, listening } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { state, rev, source, status, imageBase, listening, online, you } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [seen] = useState(() => createSeenStore());
   const seenRev = useSyncExternalStore(seen.subscribe, seen.version);
   const [saved] = useState(() => loadPlace(VIEW_IDS));
@@ -87,7 +91,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // Panels over the canvas, each toggled from the bar and by a key. All closed on a first visit.
   const [panels, setPanels] = useState<Panels>(saved.panels ?? { navigator: false, comments: false, versions: false });
   // A shared canvas's people: on the right, in place of the comments.
-  const [peopleOpen, setPeopleOpen] = useState(false);
+  // The right side holds one of: comments (a saved panel), people, or the requests that wait on me.
+  const [side, setSide] = useState<'people' | 'requests' | null>(null);
+  const peopleOpen = side === 'people';
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>('open');
   const [toast, setToast] = useState<{ text: string; tone?: 'error' } | null>(null);
   // Strokes sent and not yet back in the log, so a stroke never blinks out when the pen lifts.
@@ -173,9 +179,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // Page pixels the docked panels take: the navigator on the left, comments on the right, versions along the bottom.
   const dock = useMemo(() => ({
     left: panels.navigator && !narrow ? 280 : 0,
-    right: (panels.comments || peopleOpen) && !narrow ? 344 : 0,
+    right: (panels.comments || side !== null) && !narrow ? 344 : 0,
     bottom: panels.versions ? (narrow ? 84 : 92) : 0,
-  }), [panels, narrow, peopleOpen]);
+  }), [panels, narrow, side]);
   const insets = useMemo<Insets>(() => {
     const side = narrow ? 16 : 40;
     return {
@@ -556,18 +562,19 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       const next = narrow && on ? { navigator: false, comments: false, versions: false, [name]: true } : { ...now, [name]: on };
       remember({ panels: next });
       // People and comments share the right side; on a phone one panel shows at a time.
-      if (on && (name === 'comments' || narrow)) setPeopleOpen(false);
+      if (on && (name === 'comments' || narrow)) setSide(null);
       return next;
     });
     if (narrow) setSelection(null);
   }, [narrow, remember]);
-  const togglePeople = useCallback(() => {
-    setPeopleOpen((open) => {
-      if (!open) setPanels((p) => (narrow ? { navigator: false, comments: false, versions: false } : { ...p, comments: false }));
-      return !open;
+  const toggleSide = useCallback((which: 'people' | 'requests') => {
+    setSide((now) => {
+      if (now !== which) setPanels((p) => (narrow ? { navigator: false, comments: false, versions: false } : { ...p, comments: false }));
+      return now === which ? null : which;
     });
     if (narrow) setSelection(null);
   }, [narrow]);
+  const togglePeople = useCallback(() => toggleSide('people'), [toggleSide]);
   // A shared canvas: its room's API, for people and invites, and for saying why it would not open.
   const room = source === 'room';
   const roomApi = useMemo(() => new RoomApi(), []);
@@ -576,12 +583,73 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   /* eslint-disable react-hooks/exhaustive-deps */
   const outline = useMemo(() => outlineOf(state, map, frames, threads), [state, rev, map, frames, threads]);
   // Whether an agent picks up a comment in a lane now. The state is changed in place: `rev` says when.
+  // Who is looking. On a shared canvas, the signed-in person (the room's /api/me) and nothing about any Mac; on a
+  // Mac's own page, its owner ('p_local', the daemon's name for them) and, while it shares, which Mac this is.
+  const [roomMe, setRoomMe] = useState<Me | null>(null);
+  const [members, setMembers] = useState<Member[]>([]);
+  const ready = status === 'ready';
+  useEffect(() => {
+    if (!room || !ready) return;
+    void roomApi.me().then((a) => a.ok && setRoomMe(a.value));
+    void roomApi.members(canvasId).then((a) => a.ok && setMembers(a.value.members));
+  }, [room, ready, roomApi, canvasId]);
+  const viewer = useMemo<Viewer>(() => {
+    const names = new Map<string, string>(members.map((m) => [m.id, m.name]));
+    if (roomMe) names.set(roomMe.person.id, roomMe.person.name);
+    if (you) {
+      names.set(you.owner.id, you.owner.name);
+      names.set(LOCAL_ME, you.owner.name);
+    }
+    return {
+      me: room ? (roomMe?.person.id ?? null) : source === 'daemon' ? LOCAL_ME : null,
+      here: you ? { host: you.host, owners: new Set([LOCAL_ME, you.owner.id]) } : {},
+      online: room ? online : null,
+      names,
+    };
+  }, [room, roomMe, members, you, online, source]);
   const listeningNow = useMemo<Listening>(() => ({
-    absent: (id) => nobodyListening(state, id, listening),
+    // A lane whose Mac is offline says that instead: it takes precedence over "nobody is listening".
+    absent: (id) => !laneOffline(state.lanes[id], viewer) && nobodyListening(state, id, listening),
     folder: (id) => laneFolder(state.lanes[id]),
+    request: (threadId) => requestState(state, threadId, viewer),
+    askedFirst: (id) => (mayPrompt(state, state.lanes[id], viewer) ? null : ownerName(state, state.lanes[id], viewer)),
+    macOffline: (id) => (laneOffline(state.lanes[id], viewer) ? ownerName(state, state.lanes[id], viewer) : null),
+    viewer,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [state, rev, listening]);
-  const rows = useMemo(() => (laneId ? threadRows(state, laneId, seen, listening) : []), [state, rev, laneId, seenRev, listening]);
+  }), [state, rev, listening, viewer]);
+  // On this Mac's own page: someone raised to prompt its agents (with Undo), and whose request is running here.
+  const [raised, setRaised] = useState<{ person: string; name: string } | null>(null);
+  const grantsBefore = useRef<Map<string, number> | null>(null);
+  useEffect(() => {
+    if (source !== 'daemon' || !you || !ready) return;
+    if (grantsBefore.current === null) {
+      // What was already so when the page opened is not news.
+      grantsBefore.current = grantsOn(state, you.host);
+      return;
+    }
+    const fresh = newlyRaised(state, you.host, grantsBefore.current);
+    grantsBefore.current = grantsOn(state, you.host);
+    const person = fresh.at(-1);
+    if (person) setRaised({ person, name: personName(state, person, viewer.names) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rev, ready, you, source]);
+  useEffect(() => {
+    if (!raised) return;
+    const t = setTimeout(() => setRaised(null), 15_000);
+    return () => clearTimeout(t);
+  }, [raised]);
+  const undoRaise = useCallback(async () => {
+    if (!raised || !you) return;
+    setRaised(null);
+    const result = await propose({ type: 'grant.changed', host: you.host, person: raised.person, level: 1 });
+    if (!result.ok) say(result.reason, 'error');
+  }, [raised, you, propose, say]);
+  const running = useMemo(() => (source === 'daemon' ? othersRunning(state, viewer) : []), [state, rev, source, viewer]);
+
+  // Requests across the canvas that wait on my answer, and whether I own a Mac here at all (only then the button).
+  const waiting = useMemo(() => waitingOnMe(state, viewer), [state, rev, viewer]);
+  const ownerHere = useMemo(() => ownsAnyLane(state, viewer), [state, rev, viewer]);
+  const rows = useMemo(() => (laneId ? threadRows(state, laneId, seen, listening, viewer) : []), [state, rev, laneId, seenRev, listening, viewer]);
   /* eslint-enable react-hooks/exhaustive-deps */
   const newThreads = useMemo(() => filterRows(rows, 'new').length, [rows]);
 
@@ -605,7 +673,10 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   }, [state, follow, narrow]);
   const openThreadFromList = useCallback((threadId: Id) => {
     follow({ kind: 'thread', threadId });
-    if (narrow) setPanels((p) => ({ ...p, comments: false }));
+    if (narrow) {
+      setPanels((p) => ({ ...p, comments: false }));
+      setSide(null);
+    }
   }, [follow, narrow]);
 
   // Back from a jump to the still the thread is about.
@@ -838,6 +909,11 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         <div className="bar-lane">
           <span className="bar-title">{lane?.title ?? 'Avec'}</span>
           {lane && !narrow && <span className="bar-branch">{lane.branch}</span>}
+          {lane && laneOffline(lane, viewer) && (
+            <span className="bar-offline" title="Its last stills stay. Requests for its agent wait until it is back.">
+              {narrow ? 'Mac offline' : `${ownerName(state, lane, viewer)}’s Mac is offline`}
+            </span>
+          )}
           {shownVersion !== undefined && (
             <button type="button" className="bar-version" aria-expanded={sheet === 'versions'} onClick={() => setSheet(sheet === 'versions' ? null : 'versions')} data-past={picked !== null || undefined}>
               v{shownVersion}
@@ -866,6 +942,19 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                     <TimelineIcon />
                   </button>
                 </>
+              )}
+              {ownerHere && (
+                <button
+                  type="button"
+                  className="icon-button bar-comments"
+                  aria-pressed={side === 'requests'}
+                  onClick={() => toggleSide('requests')}
+                  aria-label={waiting.length ? `Waiting on you, ${waiting.length}` : 'Waiting on you'}
+                  title="Requests waiting on you"
+                >
+                  <AskIcon />
+                  {waiting.length > 0 && <span className="bar-badge">{waiting.length}</span>}
+                </button>
               )}
               {room && (
                 <button type="button" className="icon-button" aria-pressed={peopleOpen} onClick={togglePeople} aria-label="People" title="People and invites">
@@ -925,7 +1014,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       {!empty && panels.navigator && (
         <Navigator outline={outline} selectedFrameId={selectedFrame?.frame.id} onGo={goToRow} liveFor={liveFor} onClose={() => togglePanel('navigator')} />
       )}
-      {room && peopleOpen && <PeoplePanel api={roomApi} canvasId={canvasId} onClose={() => setPeopleOpen(false)} />}
+      {room && peopleOpen && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} onClose={() => setSide(null)} />}
+      {side === 'requests' && <RequestsPanel state={state} waiting={waiting} now={now} onOpen={openThreadFromList} onClose={() => setSide(null)} />}
       {!empty && panels.comments && (
         <CommentsPanel
           rows={rows}
@@ -989,6 +1079,26 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
             />
           ) : null}
         </Anchored>
+      )}
+      {(raised || running.length > 0) && (
+        <div className="mac-notices" role="status">
+          {raised && (
+            <div className="mac-notice">
+              <span>{raised.name} may now prompt your agents</span>
+              <button type="button" className="text-button" onClick={() => void undoRaise()}>
+                Undo
+              </button>
+            </div>
+          )}
+          {running.slice(0, 1).map(({ comment }) => (
+            <div key={comment.id} className="mac-notice" data-quiet>
+              <span className="dot" data-kind="working" />
+              <span className="mac-notice-text">
+                Running on this Mac: {personName(state, comment.author.kind === 'person' ? comment.author.id : '', viewer.names, comment.author.kind === 'person' ? comment.author.name : 'Someone')}’s request, “{comment.text.split('\n')[0]}”
+              </span>
+            </div>
+          ))}
+        </div>
       )}
       {room && status === 'failed' && <RoomGate api={roomApi} />}
       {simBase !== null && sim?.open && (
