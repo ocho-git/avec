@@ -171,6 +171,7 @@ export class ViewportController {
     // `FLAT_BELOW` the layers are plain 2D: drawn straight onto the page at the size they are seen.
     const transform = k < FLAT_BELOW ? `translate(${tx}px, ${ty}px) scale(${k})` : `translate3d(${tx}px, ${ty}px, 0) scale(${k})`;
     for (const layer of this.layers) layer.style.transform = transform;
+    this.root.toggleAttribute('data-flat', k < FLAT_BELOW);
     if (k !== this.writtenK) {
       this.writtenK = k;
       // Chrome inside the layers is scaled back by --inv, so it stays one size on the page.

@@ -101,6 +101,15 @@ body {
   cursor: grabbing;
 }
 
+/* Zoomed far out (data-flat, set by the viewport controller) nothing on the canvas animates, for the same reason:
+   an animated element becomes a graphics layer, drawn at the size it is laid out, not the size it is seen. */
+[data-flat] .layer *,
+[data-flat] .layer *::before,
+[data-flat] .layer *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
 .layer {
   position: absolute;
   left: 0;
@@ -151,15 +160,8 @@ body {
   height: 100%;
 }
 
-.frame-still img[data-first] {
-  animation: appear 160ms var(--ease);
-}
-
-@keyframes appear {
-  from {
-    opacity: 0;
-  }
-}
+/* No fade when a still's picture arrives. Safari gives each fading picture a graphics layer of its own at full
+   size (13 to 30 MB on a phone); zooming out brings dozens in at once, and that killed the page. */
 
 .frame-chrome {
   position: absolute;
