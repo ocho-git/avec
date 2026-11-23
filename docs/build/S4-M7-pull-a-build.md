@@ -1,6 +1,6 @@
 # Step 4, M7: pull a build
 
-**Built and tested in Node. Not deployed, and not run on a second Mac.** 23 November 2026.
+**Built, deployed, and tried on avec.dev from this Mac. Not run on a second Mac.** 23 November 2026.
 
 ## What exists
 
@@ -21,6 +21,14 @@
 ## Tried
 
 In Node, against a stand-in room: a build is sent once, the room hears of it, and it comes back whole.
+
+On avec.dev, with this Mac pulling its own lane's build as a stand-in for a second Mac:
+
+| What | Result |
+| --- | --- |
+| A full capture | published the build, 4.0 MB zipped |
+| Pulling without having said yes | refused |
+| Pulling after saying yes | fetched from the room's storage, installed and running in 1.8 s |
 
 ## Not done
 

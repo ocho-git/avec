@@ -268,7 +268,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!share) throw new Error('This Mac is not on a shared canvas. Run `avec share` first.');
         const lane = store.state.lanes[String(body.lane ?? '')];
         if (!lane) throw new Error('There is no such lane.');
-        if (!trusted.includes(lane.owner)) {
+        // A lane of this Mac's own is its owner's own code.
+        if ((lane.host !== undefined && lane.host !== lanes.here.host) && !trusted.includes(lane.owner)) {
           if (body.trust !== true) return json(res, 403, { error: 'This would run code built on another Mac. Say yes to that first.', needsTrust: true });
           trusted.push(lane.owner);
           settings.trusted = trusted;
