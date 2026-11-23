@@ -2,7 +2,8 @@
 // the daemon's WebSocket in private mode, the shared room later.
 import type { LogEntry, Op } from '@avec/protocol';
 
-export type SourceName = 'fixture' | 'daemon';
+/** Where the log comes from: a fixture file, the daemon on this Mac, or the shared room. */
+export type SourceName = 'fixture' | 'daemon' | 'room';
 
 export type SourceStatus =
   /** Nothing has arrived yet. */

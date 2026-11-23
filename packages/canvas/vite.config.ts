@@ -66,6 +66,8 @@ function fixture(): Plugin {
 
 export default defineConfig({
   plugins: [react(), fixture()],
+  // Assets from the root whatever the page's path: the room also serves this page at /c/<canvasId>/….
+  base: '/',
   // Local servers bind to this Mac only.
   // The daemon lets this one address talk to it, so the port is fixed.
   server: { host: '127.0.0.1', port: 5173, strictPort: true },

@@ -45,10 +45,12 @@ function fakeSocket() {
   return { socket, receive: (m: ServerMessage) => socket.onmessage?.({ data: JSON.stringify(m) }) };
 }
 
-test('who is listening is kept beside the state, and forgotten when the connection drops', () => {
+test('who is listening is kept beside the state, and forgotten when the connection drops', (t) => {
   const fake = fakeSocket();
   const store = new CanvasStore();
   store.use(daemonSource({ open: () => fake.socket, retryMs: [60_000] }));
+  // Closed whatever happens below, so a retry timer never outlives the test.
+  t.after(() => store.close());
   assert.equal(store.getSnapshot().listening, null);
   fake.socket.onopen?.({});
   fake.receive({ t: 'welcome', canvasId: 'local', head: 0 });

@@ -7,11 +7,6 @@ import type { LogSource, ProposeResult, SourceHandle, SourceSink, UploadResult }
 export const DAEMON_HTTP = 'http://127.0.0.1:4747';
 export const DAEMON_SYNC = 'ws://127.0.0.1:4747/sync';
 
-/** The sync address on the page's own server, for a canvas the daemon serves itself. */
-export function sameOriginSync(location: { protocol: string; host: string }): string {
-  return `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/sync`;
-}
-
 /** The part of a WebSocket this uses, so tests can pass a stand-in. */
 export interface Socket {
   onopen: ((event: unknown) => void) | null;
@@ -26,6 +21,13 @@ export interface DaemonOptions {
   url?: string;
   imageBase?: string;
   canvasId?: string;
+  /** `room` for a shared canvas: the same protocol, served by the room instead of the daemon. */
+  name?: 'daemon' | 'room';
+  /**
+   * Sends the text frame `ping` this often once connected, and ignores `pong`. The room answers those without
+   * waking up, and tells a dead connection from an idle one by them. Off for the daemon.
+   */
+  heartbeatMs?: number;
   /** How long to wait for `welcome` before giving up on a first connection. */
   welcomeTimeoutMs?: number;
   /** Delays between tries after a connection that worked has dropped. The last one repeats. */
@@ -51,8 +53,10 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
   const open = options.open ?? ((u: string) => new WebSocket(u) as unknown as Socket);
   const imageBase = options.imageBase ?? DAEMON_HTTP;
 
+  const heartbeatMs = options.heartbeatMs ?? 0;
+
   return {
-    name: 'daemon',
+    name: options.name ?? 'daemon',
     imageBase,
     start(sink: SourceSink): SourceHandle {
       let stopped = false;
@@ -63,6 +67,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
       /** The log our entries came from, as named in its first welcome. */
       let logId: string | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let beat: ReturnType<typeof setInterval> | undefined;
       const pending = new Map<string, { resolve: (r: ProposeResult) => void; timer: ReturnType<typeof setTimeout> }>();
 
       const settle = (id: string, result: ProposeResult) => {
@@ -95,6 +100,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           closed = true;
           live = false;
           clearTimeout(timer);
+          clearInterval(beat);
           if (socket === ws) socket = null;
           try {
             ws.close();
@@ -120,8 +126,23 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           if (!welcomed) end();
         }, welcomeTimeoutMs);
 
-        ws.onopen = () => send({ t: 'hello', canvasId, since: sink.seq() });
+        ws.onopen = () => {
+          send({ t: 'hello', canvasId, since: sink.seq() });
+          if (heartbeatMs > 0) {
+            clearInterval(beat);
+            beat = setInterval(() => {
+              try {
+                ws.send('ping');
+              } catch {
+                // Closing: the drop is handled where it is noticed.
+              }
+            }, heartbeatMs);
+            // A beat never keeps a process alive on its own (a test, a script); in a page this does nothing.
+            (beat as { unref?: () => void }).unref?.();
+          }
+        };
         ws.onmessage = (event) => {
+          if (event.data === 'pong') return;
           const message = typeof event.data === 'string' ? parseServerMessage(event.data) : null;
           if (!message) return;
           if (message.t === 'welcome') {
@@ -165,6 +186,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
         stop() {
           stopped = true;
           clearTimeout(timer);
+          clearInterval(beat);
           failAll('Stopped.');
           try {
             socket?.close();

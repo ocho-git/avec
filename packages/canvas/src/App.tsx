@@ -497,6 +497,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   }, [currentLink, say]);
 
   // The simulator panel: floats over everything, where this viewer left it. Only when talking to a daemon.
+  // The simulator lives with the daemon on this Mac; a shared canvas (the room) has none yet.
   const simBase = source === 'daemon' ? imageBase : null;
   const [sim, setSim] = useState<SimPlace | undefined>(saved.sim);
   const [opening, setOpening] = useState<string | null>(null);
@@ -833,7 +834,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         )}
         <div className="bar-end">
           <span className="bar-note" role="status">
-            {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source === 'daemon' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
+            {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
           </span>
           {!empty && (
             <div className="bar-panels" role="group" aria-label="Panels">
@@ -874,7 +875,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         <div className="empty">
           <p className="empty-title">{status === 'failed' ? 'Nothing to show' : 'No stills yet'}</p>
           <p>
-            {source === 'daemon'
+            {source === 'room'
+              ? status === 'failed' ? 'This shared canvas did not answer. Try again in a moment.' : 'Stills appear here once the owner’s lanes have them.'
+              : source === 'daemon'
               ? status === 'failed' ? 'The Avec daemon on this Mac did not answer. Start it with avec in a checkout.' : 'Stills appear here after the agent’s next turn.'
               : 'There is no fixture. Run npm run fixture -w @avec/canvas, then reload.'}
           </p>
