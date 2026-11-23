@@ -65,6 +65,7 @@ Each spike proves one risky piece on its own, with throwaway code. Record the re
 | 4 | Simulator stream through a Tunnel | Pass: delay measured through Cloudflare, and a friend in Rotterdam drove the simulator from his phone. Access is not set up | `docs/spikes/4-serve-sim.md` |
 | 5 | Pull the build | Partial: works on a second simulator, no second Mac tried | `docs/spikes/5-pull-build.md` |
 | 6 | One preview, live from a link | Pass | `docs/spikes/6-preview-host.md` |
+| 7 | Which stills a change needs retaken (added 23 November) | Pass | `docs/spikes/7-coverage.md` |
 
 Screenshots from the runs are in `docs/spikes/img/`. The full-size captures stay in each spike's `out/` folder, which git ignores.
 
@@ -116,6 +117,7 @@ Loose ends before step 3: `avec` installing the plugin, scrolling in flows, a si
 
 Checked by a spike on 22 November 2026:
 
+- **Measured:** which stills a change needs. Reading the code says nearly all of them (25 of 30 for any view). The compiler's coverage counters say which code ran for each still: a change to one function retakes 6 of 30 in the middle case, at no extra time per still. Today's file rule also misses stills (a file drawn by 25 states is listed for 2). Not built into the daemon yet (spike 7).
 - **Confirmed:** a comment wakes an idle session, in the terminal and in the desktop app (about 20 ms to the turn starting in both; spike 2). Installing the hooks as a plugin from the desktop app's menu was not tried; they were loaded from project settings.
 - **Confirmed on the simulator:** glass effects render in snapshot stills, on iOS 27.0. The tint over dark content and the colour saturation differ a little from live (spike 3). Not checked on iOS 26.x or a real device.
 - **Confirmed in part:** pulling a simulator build works on a second simulator of a different model and iOS version (link to running app in 0.7 to 0.9 s). A second Mac was not tried (spike 5).
