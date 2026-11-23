@@ -1,0 +1,82 @@
+// Turns captures into frames in the log: store the picture, compare it with the version before, append.
+// The work runs behind the capture loop, in order, so the simulator moves on to the next screen while
+// the last picture is being packed and compared.
+import { subjectKey, type CanvasState, type ElementRegion, type Frame, type FrameSubject, type Id, type Lane } from '@avec/protocol';
+import { newId } from '../ids.ts';
+import type { Store } from '../store.ts';
+import { compareStills, statusBarPoints } from './diff.ts';
+
+export interface Capture {
+  subject: FrameSubject;
+  source: Frame['source'];
+  title: string;
+  /** The screenshot as the simulator gave it. */
+  png: Buffer;
+  /** Screen size in points. */
+  screen: { width: number; height: number };
+  regions: ElementRegion[];
+  sourceFile?: string;
+}
+
+export class Stills {
+  readonly frames: Id[] = [];
+  #store: Store;
+  #lane: Lane;
+  #versionId: Id;
+  #tail: Promise<void> = Promise.resolve();
+  #failure: unknown;
+
+  constructor(store: Store, lane: Lane, versionId: Id) {
+    this.#store = store;
+    this.#lane = lane;
+    this.#versionId = versionId;
+  }
+
+  /** Queues one capture. Returns at once. */
+  add(capture: Capture): void {
+    const capturedAt = Date.now();
+    this.#tail = this.#tail.then(async () => {
+      try {
+        const stored = await this.#store.putStill(capture.png);
+        const frame: Frame = {
+          id: newId('f'), laneId: this.#lane.id, versionId: this.#versionId, subject: capture.subject, source: capture.source, title: capture.title,
+          image: { hash: stored.hash, width: stored.width, height: stored.height, scale: stored.width / capture.screen.width },
+          regions: capture.regions,
+          capturedAt,
+        };
+        if (capture.sourceFile) frame.sourceFile = capture.sourceFile;
+        await markChange(this.#store, frame);
+        this.#store.append({ kind: 'system' }, { type: 'frame.captured', frame });
+        this.frames.push(frame.id);
+      } catch (error) {
+        this.#failure ??= error;
+      }
+    });
+  }
+
+  /** Resolves when everything queued is in the log. Throws the first failure, if there was one. */
+  async done(): Promise<Id[]> {
+    await this.#tail;
+    if (this.#failure) throw this.#failure;
+    return this.frames;
+  }
+}
+
+/** The newest still of the same subject from an earlier version of the lane, to compare against. */
+export function previousFrame(state: CanvasState, frame: Frame): Frame | undefined {
+  const key = subjectKey(frame.subject);
+  const n = (id: Id) => state.versions[id]?.n ?? 0;
+  return Object.values(state.frames)
+    .filter((f) => f.laneId === frame.laneId && f.versionId !== frame.versionId && subjectKey(f.subject) === key && n(f.versionId) < n(frame.versionId))
+    .sort((a, b) => n(b.versionId) - n(a.versionId) || b.capturedAt - a.capturedAt)[0];
+}
+
+/** Sets `frame.change` when the still differs from the same subject in the version before. */
+export async function markChange(store: Store, frame: Frame): Promise<void> {
+  const before = previousFrame(store.state, frame);
+  if (!before || before.image.hash === frame.image.hash) return;
+  const beforePath = store.imagePath(before.image.hash), afterPath = store.imagePath(frame.image.hash);
+  if (!beforePath || !afterPath) return;
+  const found = await compareStills(beforePath, afterPath, frame.image.scale, statusBarPoints);
+  if (found.ratio > 0) frame.change = { fromFrameId: before.id, boxes: found.boxes, ratio: found.ratio };
+}

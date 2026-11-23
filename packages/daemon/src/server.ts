@@ -1,11 +1,12 @@
 // The daemon's one local server: hooks and tools for the agent, the log and images for the canvas.
 // Binds to 127.0.0.1 only. Nothing here runs a command for a caller.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { userInfo } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   mayPropose, parseClientMessage, parseMentions, thumbnailWidths,
@@ -151,7 +152,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req);
         return json(res, 200, lanes.reply(String(body.thread ?? ''), String(body.text ?? ''), String(body.status ?? '')));
       }
-      if (req.method === 'GET' && url.pathname === '/tools/context') return json(res, 200, lanes.context(url.searchParams.get('thread') ?? ''));
+      if (req.method === 'GET' && url.pathname === '/tools/context') return json(res, 200, await lanes.context(url.searchParams.get('thread') ?? ''));
 
       // The owner's side: registering a checkout as a lane.
       if (req.method === 'POST' && url.pathname === '/lanes') {
@@ -186,9 +187,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
         if (!isPng && !isJpeg) throw new Error('Only PNG and JPEG pictures are taken.');
         const hash = store.putImage(bytes, isPng ? 'png' : 'jpg');
-        const { stdout } = await new Promise<{ stdout: string }>((resolve, reject) =>
-          execFile('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', store.imagePath(hash)!], (error, out) => (error ? reject(error) : resolve({ stdout: out }))));
-        const width = Number(/pixelWidth: (\d+)/.exec(stdout)?.[1]), height = Number(/pixelHeight: (\d+)/.exec(stdout)?.[1]);
+        const { width, height } = await sharp(bytes).metadata().catch(() => ({ width: 0, height: 0 }));
         if (!width || !height) throw new Error('The picture could not be read.');
         return json(res, 200, { hash, width, height });
       }
@@ -198,7 +197,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (req.method === 'GET' && image) {
         const path = await imageFile(store, image[1]!, Number(url.searchParams.get('w')) || undefined);
         if (!path) return void res.writeHead(404).end();
-        res.writeHead(200, { 'content-type': path.endsWith('.jpg') ? 'image/jpeg' : 'image/png', 'cache-control': 'private, max-age=31536000, immutable' });
+        res.writeHead(200, { 'content-type': contentTypes[extname(path)] ?? 'application/octet-stream', 'cache-control': 'private, max-age=31536000, immutable' });
         return void res.end(readFileSync(path));
       }
       // Everything else is the canvas app itself, when it has been built.
@@ -360,18 +359,23 @@ function anchorOf(input: unknown, state: CanvasState): Anchor | undefined {
   return anchor;
 }
 
-/** The stored image, or a narrower copy of it made once and kept. */
+/** The stored image, or a narrower copy of it made once and kept. Copies are lossless WebP too. */
 async function imageFile(store: Store, hash: string, width?: number): Promise<string | undefined> {
   const original = store.imagePath(hash);
-  if (!original || !width || !original.endsWith('.png')) return original;
+  if (!original || !width) return original;
   const bucket = thumbnailWidths.find((w) => w >= width);
-  if (!bucket || bucket >= readFileSync(original).readUInt32BE(16)) return original; // PNG width sits at byte 16.
+  if (!bucket) return original;
   const dir = join(store.dir, 'images', 'scaled');
-  const scaled = join(dir, `${hash}@${bucket}.png`);
+  const scaled = join(dir, `${hash}@${bucket}.webp`);
   if (existsSync(scaled)) return scaled;
-  mkdirSync(dir, { recursive: true });
-  const made = await new Promise<boolean>((resolve) => execFile('sips', ['--resampleWidth', String(bucket), original, '--out', scaled], (error) => resolve(!error)));
-  return made ? scaled : original;
+  try {
+    if (bucket >= ((await sharp(original).metadata()).width ?? 0)) return original;
+    mkdirSync(dir, { recursive: true });
+    await sharp(original).resize({ width: bucket }).webp({ lossless: true, effort: 4 }).toFile(scaled);
+    return scaled;
+  } catch {
+    return original;
+  }
 }
 
 const contentTypes: Record<string, string> = {

@@ -263,8 +263,20 @@ test('images are stored once by content and served scaled', async () => {
   const full = await fetch(`${base}/images/${hash}`);
   assert.equal(full.headers.get('content-type'), 'image/png');
   assert.equal(Buffer.from(await full.arrayBuffer()).readUInt32BE(16), 900);
-  const small = Buffer.from(await (await fetch(`${base}/images/${hash}?w=300`)).arrayBuffer());
-  assert.equal(small.readUInt32BE(16), 320, 'the next size up from what was asked');
+  const smallRes = await fetch(`${base}/images/${hash}?w=300`);
+  assert.equal(smallRes.headers.get('content-type'), 'image/webp');
+  const { default: sharp } = await import('sharp');
+  assert.equal((await sharp(Buffer.from(await smallRes.arrayBuffer())).metadata()).width, 320, 'the next size up from what was asked');
+  // A still is kept as lossless WebP: smaller, and every pixel as it was.
+  const shot = solidPng(600, 400);
+  const still = await daemon.store.putStill(shot);
+  assert.deepEqual([still.width, still.height], [600, 400]);
+  assert.ok(daemon.store.imagePath(still.hash)!.endsWith('.webp'));
+  const stored = await fetch(`${base}/images/${still.hash}`);
+  assert.equal(stored.headers.get('content-type'), 'image/webp');
+  const back = await sharp(Buffer.from(await stored.arrayBuffer())).raw().toBuffer(), was = await sharp(shot).raw().toBuffer();
+  assert.ok(back.equals(was), 'no pixel changed');
+  assert.equal((await daemon.store.putStill(shot)).hash, still.hash, 'the same picture is stored once');
   assert.equal((await fetch(`${base}/images/${'0'.repeat(32)}`)).status, 404);
   assert.equal((await fetch(`${base}/images/..%2Fcanvas.sqlite`)).status, 404);
 });

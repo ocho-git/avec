@@ -4,6 +4,7 @@ export * from './capture/flows.ts';
 export * from './capture/previews.ts';
 export * from './capture/regions.ts';
 export * from './capture/simulator.ts';
+export * from './capture/stills.ts';
 export * from './git.ts';
 export * from './lanes.ts';
 export * from './server.ts';

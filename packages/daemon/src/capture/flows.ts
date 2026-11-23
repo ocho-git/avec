@@ -3,14 +3,13 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  matchesElement, subjectKey, validateMap,
-  type CanvasState, type ElementRegion, type Frame, type FrameSubject, type Id, type Lane, type MapFlow, type ScreenMap,
+  matchesElement, validateMap,
+  type ElementRegion, type FrameSubject, type Id, type Lane, type MapFlow, type ScreenMap,
 } from '@avec/protocol';
-import { compareStills, statusBarPoints } from './diff.ts';
-import { newId } from '../ids.ts';
 import type { Store } from '../store.ts';
 import { fingerprint } from './regions.ts';
 import type { ScreenCapture, Simulator } from './simulator.ts';
+import { Stills } from './stills.ts';
 
 export const mapPath = (root: string) => join(root, '.avec', 'map.json');
 
@@ -89,42 +88,17 @@ export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim
   if (!versionId) throw new Error('The lane has no version to attach stills to.');
   return sim.queue.run(async () => {
     await sim.ready();
-    const frames: Id[] = [], problems: string[] = [];
+    const problems: string[] = [];
+    const stills = new Stills(store, lane, versionId);
     for (const flow of map.flows) {
       for (const step of await walkFlow(sim, map, flow)) {
         if (step.problem) problems.push(`Flow "${flow.id}", step ${(step.subject.stepIndex ?? 0) + 1}: ${step.problem}`);
-        const frame: Frame = {
-          id: newId('f'), laneId: lane.id, versionId, subject: step.subject, source: 'flow', title: step.title,
-          image: { hash: store.putImage(step.png), width: step.png.readUInt32BE(16), height: step.png.readUInt32BE(20), scale: step.png.readUInt32BE(16) / step.screen.width },
-          regions: step.regions,
-          capturedAt: Date.now(),
-        };
-        const source = map.screens.find((s) => s.id === step.subject.screenId)?.source;
-        if (source) frame.sourceFile = source;
-        await markChange(store, frame);
-        store.append({ kind: 'system' }, { type: 'frame.captured', frame });
-        frames.push(frame.id);
+        const sourceFile = map.screens.find((s) => s.id === step.subject.screenId)?.source;
+        stills.add({ subject: step.subject, source: 'flow', title: step.title, png: step.png, screen: step.screen, regions: step.regions, ...(sourceFile ? { sourceFile } : {}) });
       }
     }
+    const frames = await stills.done();
     return { frames, problems };
   });
 }
 
-/** The newest still of the same subject from an earlier version of the lane, to compare against. */
-export function previousFrame(state: CanvasState, frame: Frame): Frame | undefined {
-  const key = subjectKey(frame.subject);
-  const n = (id: Id) => state.versions[id]?.n ?? 0;
-  return Object.values(state.frames)
-    .filter((f) => f.laneId === frame.laneId && f.versionId !== frame.versionId && subjectKey(f.subject) === key && n(f.versionId) < n(frame.versionId))
-    .sort((a, b) => n(b.versionId) - n(a.versionId) || b.capturedAt - a.capturedAt)[0];
-}
-
-/** Sets `frame.change` when the still differs from the same subject in the version before. */
-export async function markChange(store: Store, frame: Frame): Promise<void> {
-  const before = previousFrame(store.state, frame);
-  if (!before || before.image.hash === frame.image.hash) return;
-  const beforePath = store.imagePath(before.image.hash), afterPath = store.imagePath(frame.image.hash);
-  if (!beforePath || !afterPath) return;
-  const found = await compareStills(beforePath, afterPath, frame.image.scale, statusBarPoints);
-  if (found.ratio > 0) frame.change = { fromFrameId: before.id, boxes: found.boxes, ratio: found.ratio };
-}

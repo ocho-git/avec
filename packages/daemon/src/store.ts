@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import sharp from 'sharp';
 import { apply, emptyState, type Actor, type CanvasState, type LogEntry, type Op } from '@avec/protocol';
 
 /** Where Avec keeps its data. `AVEC_HOME` overrides it, which the tests use. */
@@ -68,17 +69,26 @@ export class Store {
   }
 
   /** Stores image bytes under the hash of their content and returns the hash. The same still is stored once. */
-  putImage(bytes: Uint8Array, extension: 'png' | 'jpg' = 'png'): string {
+  putImage(bytes: Uint8Array, extension: 'png' | 'jpg' | 'webp' = 'png'): string {
     const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
     const path = join(this.dir, 'images', `${hash}.${extension}`);
     if (!existsSync(path)) writeFileSync(path, bytes);
     return hash;
   }
 
+  /**
+   * Stores a screenshot as lossless WebP: every pixel as the simulator gave it, at about half the size
+   * of the PNG. Named by the hash of what is stored.
+   */
+  async putStill(png: Uint8Array): Promise<{ hash: string; width: number; height: number }> {
+    const { data, info } = await sharp(png).keepIccProfile().webp({ lossless: true, effort: 4 }).toBuffer({ resolveWithObject: true });
+    return { hash: this.putImage(data, 'webp'), width: info.width, height: info.height };
+  }
+
   /** Path of a stored image, or undefined when there is none with that hash. */
   imagePath(hash: string): string | undefined {
     if (!/^[0-9a-f]{32}$/.test(hash)) return undefined;
-    for (const extension of ['png', 'jpg']) {
+    for (const extension of ['webp', 'png', 'jpg']) {
       const path = join(this.dir, 'images', `${hash}.${extension}`);
       if (existsSync(path)) return path;
     }

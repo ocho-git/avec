@@ -1,20 +1,13 @@
 // Compares two stills of the same screen and says where they differ, for before and after.
-// Pixels are read by converting to BMP with macOS's own `sips`, so no image library is needed.
-import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { promisify } from 'node:util';
+import sharp from 'sharp';
 import type { Rect } from '@avec/protocol';
-
-const run = promisify(execFile);
 
 export interface Pixels {
   width: number;
   height: number;
-  /** Bytes per pixel in `data`: 3 or 4. Blue, green, red first, as BMP stores them. */
+  /** Bytes per pixel in `data`. Only the first three are compared. */
   channels: number;
-  /** Bytes per row, rows padded to four bytes. */
+  /** Bytes per row. */
   stride: number;
   /** True when the first row in `data` is the top of the picture. */
   topDown: boolean;
@@ -22,22 +15,8 @@ export interface Pixels {
 }
 
 export async function readPixels(imagePath: string): Promise<Pixels> {
-  const dir = mkdtempSync(join(tmpdir(), 'avec-diff-'));
-  try {
-    const bmp = join(dir, 'p.bmp');
-    await run('sips', ['-s', 'format', 'bmp', imagePath, '--out', bmp]);
-    return parseBmp(readFileSync(bmp));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-export function parseBmp(file: Buffer): Pixels {
-  if (file.toString('latin1', 0, 2) !== 'BM') throw new Error('Not a BMP file.');
-  const offset = file.readUInt32LE(10), width = file.readInt32LE(18), rawHeight = file.readInt32LE(22), bits = file.readUInt16LE(28);
-  if (bits !== 24 && bits !== 32) throw new Error(`Unsupported BMP depth: ${bits} bits.`);
-  const channels = bits / 8, stride = Math.ceil((width * channels) / 4) * 4;
-  return { width, height: Math.abs(rawHeight), channels, stride, topDown: rawHeight < 0, data: file.subarray(offset) };
+  const { data, info } = await sharp(imagePath).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  return { width: info.width, height: info.height, channels: info.channels, stride: info.width * info.channels, topDown: true, data };
 }
 
 export interface Difference {
