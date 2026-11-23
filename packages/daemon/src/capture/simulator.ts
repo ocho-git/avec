@@ -4,6 +4,7 @@
 import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -27,11 +28,29 @@ export interface ScreenCapture {
   pinned?: { top: number; bottom: number };
 }
 
+/** A port on this Mac that nothing is listening on right now. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      probe.close(() => (address && typeof address === 'object' ? resolve(address.port) : reject(new Error('No free port.'))));
+    });
+  });
+}
+
 /** Runs jobs one after another. */
 export class Queue {
   #tail: Promise<unknown> = Promise.resolve();
+  #waiting = 0;
+  /** True while a job is running or queued. */
+  get busy(): boolean {
+    return this.#waiting > 0;
+  }
   run<T>(job: () => Promise<T>): Promise<T> {
-    const next = this.#tail.then(job, job);
+    this.#waiting++;
+    const next = this.#tail.then(job, job).finally(() => void this.#waiting--);
     this.#tail = next.catch(() => undefined);
     return next;
   }
@@ -48,7 +67,7 @@ export class Simulator {
   #repaired = false;
   #input: WebSocket | undefined;
 
-  constructor(udid: string, port: number) {
+  constructor(udid: string, port = 0) {
     this.udid = udid;
     this.port = port;
   }
@@ -68,18 +87,23 @@ export class Simulator {
     await this.simctl('ui', this.udid, 'appearance', 'light').catch(() => undefined);
     if (await this.#alive()) return;
     // No --allow-exec, ever: this server only needs the tree and touch input.
-    const { stdout } = await run(process.execPath, [serveSim, '--detach', '--quiet', '-p', String(this.port), this.udid], { timeout: 60_000 });
+    // A port nothing else has: asking for one that another simulator's server holds makes serve-sim answer with
+    // that server, which does not serve this simulator.
+    const { stdout } = await run(process.execPath, [serveSim, '--detach', '--quiet', '-p', String(await freePort()), this.udid], { timeout: 60_000 });
     try {
-      const started = JSON.parse(stdout.trim().split('\n').at(-1) ?? '{}') as { port?: number };
+      const started = JSON.parse(stdout.trim().split('\n').at(-1) ?? '{}') as { port?: number; device?: string };
+      if (started.device && started.device !== this.udid) throw new Error(`serve-sim answered for another simulator (${started.device}).`);
       if (started.port) this.port = started.port;
-    } catch {
-      // Keep the port we asked for.
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('serve-sim answered')) throw error;
+      // Not JSON: keep the port we have.
     }
     for (let i = 0; i < 50 && !(await this.#alive()); i++) await sleep(200);
     if (!(await this.#alive())) throw new Error(`serve-sim did not start for simulator ${this.udid}.`);
   }
 
   async #alive(): Promise<boolean> {
+    if (!this.port) return false; // Not known yet: serve-sim will say which port serves this simulator.
     try {
       return (await fetch(`http://127.0.0.1:${this.port}/helper/${this.udid}/health`, { signal: AbortSignal.timeout(1500) })).ok;
     } catch {

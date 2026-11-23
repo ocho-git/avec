@@ -8,5 +8,6 @@ export * from './capture/stills.ts';
 export * from './capture/tall.ts';
 export * from './git.ts';
 export * from './lanes.ts';
+export * from './live.ts';
 export * from './server.ts';
 export * from './store.ts';

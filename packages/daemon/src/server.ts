@@ -3,6 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
 import { userInfo } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,9 +16,10 @@ import {
 import { affectedBy, narrow } from './capture/affected.ts';
 import { buildAndInstall } from './capture/build.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
-import { capturePreviews } from './capture/previews.ts';
+import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { Simulator } from './capture/simulator.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
+import { parseTouch } from './live.ts';
 import { avecHome, Store } from './store.ts';
 
 export const defaultPort = 4747;
@@ -72,7 +74,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // After a turn, only what the changed files can have touched is taken again.
     const read = { map: files ? narrow(whole.map, affectedBy(whole.map, files)) : whole.map };
     if (!read.map.screens.length && !read.map.flows.length) return { frames: 0, problems: [], seconds: 0 };
-    const sim = simulators.get(udid) ?? new Simulator(udid, 3300 + simulators.size);
+    const sim = simulators.get(udid) ?? new Simulator(udid);
     simulators.set(udid, sim);
     const started = Date.now();
     await sim.queue.run(() => sim.ready()); // Boot it first: installing into a simulator that is shut down fails.
@@ -86,6 +88,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       frames: previews.frames.length + flows.frames.length, problems: [...previews.problems, ...flows.problems],
       ...(built ? { buildSeconds: built.seconds } : {}), seconds: Math.round((Date.now() - started) / 1000),
     };
+  }
+
+  /** The simulator of the first lane that has one. In private mode there is one lane to look at. */
+  function liveSimulator(): { lane: Lane; sim: Simulator } | undefined {
+    for (const [laneId, udid] of Object.entries(settings.devices)) {
+      const lane = store.state.lanes[laneId];
+      if (!lane) continue;
+      const sim = simulators.get(udid) ?? new Simulator(udid);
+      simulators.set(udid, sim);
+      return { lane, sim };
+    }
+    return undefined;
   }
 
   // After a turn that changed the app, take the stills again, so the new version has its own pictures to compare.
@@ -173,6 +187,49 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return json(res, 200, await capture(lane, udid));
       }
 
+      // The lane's simulator, live in the canvas. It is the one captures run in, so while a capture runs it is busy.
+      if (url.pathname === '/sim' || url.pathname.startsWith('/sim/')) {
+        const live = liveSimulator();
+        if (!live) return json(res, 404, { error: 'No simulator yet. Run `avec capture <simulator UDID>` in the lane once.' });
+        const { lane, sim } = live;
+        if (req.method === 'GET' && url.pathname === '/sim') {
+          await sim.ready();
+          const { screen } = await sim.tree();
+          return json(res, 200, { lane: lane.id, busy: sim.queue.busy, screen });
+        }
+        if (req.method === 'GET' && url.pathname === '/sim/stream.mjpeg') {
+          await sim.ready();
+          const abort = new AbortController();
+          res.on('close', () => abort.abort());
+          const upstream = await fetch(`http://127.0.0.1:${sim.port}/helper/${sim.udid}/stream.mjpeg`, { signal: abort.signal });
+          if (!upstream.ok || !upstream.body) return json(res, 502, { error: 'The simulator is not streaming.' });
+          res.writeHead(200, { 'content-type': upstream.headers.get('content-type') ?? 'multipart/x-mixed-replace', 'cache-control': 'no-store' });
+          Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream).on('error', () => res.end()).pipe(res);
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/sim/open') {
+          // Show one state's preview, live, or the app itself. Waits its turn behind a capture.
+          const body = await readJson(req);
+          const read = readMap(lane.repoRoot);
+          if (!read || 'problems' in read) throw new Error('This lane has no usable screen map.');
+          const map = read.map;
+          if (body.app === true) {
+            if (!map.app.bundleId) throw new Error('The map does not name the app.');
+            await sim.queue.run(() => sim.launch(map.app.bundleId!, map.app.launch ?? {}));
+            return json(res, 200, { showing: 'app' });
+          }
+          const state = map.screens.find((s) => s.id === body.screenId)?.states.find((s) => s.id === body.stateId || body.stateId === undefined);
+          if (!state?.preview || !map.app.previewHost) throw new Error('That state has no preview to open.');
+          const { preview } = state, host = map.app.previewHost;
+          await sim.queue.run(async () => {
+            await sim.ready();
+            await sim.simctl('launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', preview.file, '-previewName', preview.name, '-avecNow', map.app.clock ?? defaultClock);
+          });
+          return json(res, 200, { showing: `${body.screenId}/${state.id}` });
+        }
+        return void res.writeHead(404).end();
+      }
+
       // A picture pasted or dropped onto the canvas: the bytes come here first, then a `media.added` op names the hash.
       if (req.method === 'POST' && url.pathname === '/images') {
         const chunks: Buffer[] = [];
@@ -212,9 +269,22 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const sockets = new WebSocketServer({ noServer: true });
   http.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
-    if (url.pathname !== '/sync' || !allowed(req)) return void socket.destroy();
-    sockets.handleUpgrade(req, socket, head, (ws) => serve(ws));
+    if (!allowed(req)) return void socket.destroy();
+    if (url.pathname === '/sync') return void sockets.handleUpgrade(req, socket, head, (ws) => serve(ws));
+    if (url.pathname === '/sim/input') return void touches.handleUpgrade(req, socket, head, (ws) => drive(ws));
+    socket.destroy();
   });
+
+  // Touches from a canvas to the lane's simulator. Dropped while a capture has the simulator.
+  const touches = new WebSocketServer({ noServer: true });
+  function drive(ws: WebSocket): void {
+    ws.on('message', (raw) => {
+      const touch = parseTouch(String(raw));
+      const live = liveSimulator();
+      if (!touch || !live || live.sim.queue.busy) return;
+      live.sim.touch(touch.type, touch.x, touch.y).catch(() => undefined);
+    });
+  }
 
   function serve(ws: WebSocket): void {
     const send = (message: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(message));
@@ -248,8 +318,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     port, store, lanes, me,
     close: () =>
       new Promise<void>((resolve) => {
-        for (const ws of sockets.clients) ws.terminate();
+        for (const ws of [...sockets.clients, ...touches.clients]) ws.terminate();
         sockets.close();
+        touches.close();
         http.closeAllConnections();
         http.close(() => {
           store.close();
@@ -387,7 +458,7 @@ const contentTypes: Record<string, string> = {
 function serveCanvas(dir: string, pathname: string, res: ServerResponse): boolean {
   const index = join(dir, 'index.html');
   if (!existsSync(index)) return false;
-  if (/^\/(images|tools|hooks|wait|sync|lanes|capture|health)(\/|$)/.test(pathname)) return false; // Ours: a miss there is a 404.
+  if (/^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim)(\/|$)/.test(pathname)) return false; // Ours: a miss there is a 404.
   const wanted = normalize(join(dir, decodeURIComponent(pathname)));
   const isFile = wanted.startsWith(dir + '/') && extname(wanted) !== '';
   if (isFile && !existsSync(wanted)) return false; // A missing asset is a 404, not the page.

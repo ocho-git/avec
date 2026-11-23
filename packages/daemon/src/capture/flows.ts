@@ -91,7 +91,15 @@ export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim
     const problems: string[] = [];
     const stills = new Stills(store, lane, versionId);
     for (const flow of map.flows) {
-      for (const step of await walkFlow(sim, map, flow)) {
+      let steps: StepCapture[];
+      try {
+        steps = await walkFlow(sim, map, flow);
+      } catch (error) {
+        // One flow that cannot be walked does not take the others down with it.
+        problems.push(`Flow "${flow.id}" could not be walked: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
+        continue;
+      }
+      for (const step of steps) {
         if (step.problem) problems.push(`Flow "${flow.id}", step ${(step.subject.stepIndex ?? 0) + 1}: ${step.problem}`);
         const sourceFile = map.screens.find((s) => s.id === step.subject.screenId)?.source;
         stills.add({ subject: step.subject, source: 'flow', title: step.title, png: step.png, screen: step.screen, regions: step.regions, ...(sourceFile ? { sourceFile } : {}) });
