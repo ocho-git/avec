@@ -21,6 +21,7 @@ import { Simulator } from './capture/simulator.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
 import { parseInput } from './live.ts';
 import { readShareConfig, Share, type ShareConfig } from './share.ts';
+import { Broadcast } from './stream.ts';
 import { avecHome, Store } from './store.ts';
 
 export { admit } from '@avec/protocol';
@@ -213,7 +214,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const origin = req.headers.origin;
     if (origin) res.setHeader('access-control-allow-origin', origin);
     try {
-      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(share ? { share: share.status } : {}) });
+      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(share ? { share: share.status } : {}), ...(broadcast ? { stream: broadcast.status } : {}) });
 
       // The agent's side: hooks, the idle long poll, and the two tools.
       if (req.method === 'POST' && url.pathname === '/hooks') {
@@ -395,12 +396,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const shareConfig = options.share ?? readShareConfig(store.dir);
   const share = shareConfig ? new Share(store, lanes, shareConfig, me.id) : undefined;
   share?.start();
+  // The same canvas can watch this Mac's simulator. Nothing is sent until someone is watching.
+  const broadcast = shareConfig ? new Broadcast(store, lanes, shareConfig, () => { const live = liveSimulator(); return live && { laneId: live.lane.id, sim: live.sim }; }) : undefined;
+  broadcast?.start();
 
   return {
     port, store, lanes, me, ...(share ? { share } : {}),
     close: () =>
       new Promise<void>((resolve) => {
         share?.stop();
+        broadcast?.stop();
         for (const ws of [...sockets.clients, ...touches.clients]) ws.terminate();
         sockets.close();
         touches.close();

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseInput, parseTouch } from '../src/live.ts';
+import { Chunks } from '../src/stream.ts';
 
 test('a canvas may send touches to the simulator, and nothing else', () => {
   assert.deepEqual(parseTouch('{"type":"begin","x":0.5,"y":0.25}'), { type: 'begin', x: 0.5, y: 0.25 });
@@ -25,4 +26,15 @@ test('a canvas may type on the simulator and press home, by a fixed table of key
     '{"type":"key","phase":"down","code":"constructor"}', '{"type":"key","phase":"down","code":"F5"}', '{"type":"button","button":"siri"}',
     '{"type":"button","page":12,"usage":64}', '{"type":"exec","command":"open -a Calculator"}', '{"type":"orientation","orientation":"landscape"}',
   ]) assert.equal(parseInput(bad), null, bad);
+});
+
+test('the simulator\'s stream is cut into its chunks however the bytes arrive', () => {
+  const chunk = (tag: number, payload: number[]) => Buffer.concat([Buffer.from([0, 0, 0, payload.length + 1, tag]), Buffer.from(payload)]);
+  const all = Buffer.concat([chunk(1, [9, 9]), chunk(2, [1, 2, 3, 4]), chunk(3, [])]);
+  const whole = new Chunks().push(all);
+  assert.deepEqual(whole.map((c) => [c[4], c.length]), [[1, 7], [2, 9], [3, 5]]);
+  const pieces = new Chunks();
+  const got = [...all].flatMap((byte) => pieces.push(Uint8Array.of(byte)));
+  assert.deepEqual(got.map((c) => [...c]), whole.map((c) => [...c]), 'one byte at a time gives the same chunks');
+  assert.throws(() => new Chunks().push(Buffer.from([0xff, 0xff, 0xff, 0xff, 1])), /Not a stream/);
 });

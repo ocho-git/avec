@@ -42,6 +42,22 @@ export default {
       return env.ROOMS.get(env.ROOMS.idFromName(canvasId)).fetch(new Request(request, { headers }));
     }
 
+    // A Mac's simulator, live: the Mac sends on /stream/host, people watch on /stream/view?host=<that Mac>.
+    if (rest === '/stream/host' || rest === '/stream/view') {
+      if (request.headers.get('upgrade') !== 'websocket') return text(426, 'Expected a WebSocket.');
+      const viewing = rest === '/stream/view';
+      if (viewing && request.headers.get('origin') !== url.origin) return text(403, 'Not allowed from here.');
+      const who = await identify(request, env, viewing ? 'person' : 'host', canvasId);
+      if (!who) return text(401, 'Not signed in.');
+      const host = who.kind === 'host' ? who.host : (url.searchParams.get('host') ?? '');
+      if (!/^host_[A-Za-z0-9]{3,40}$/.test(host)) return text(400, 'Which Mac?');
+      const headers = new Headers(request.headers);
+      headers.set('x-avec-who', encodeURIComponent(JSON.stringify(who)));
+      headers.set('x-avec-canvas', canvasId);
+      headers.set('x-avec-stream', host);
+      return env.ROOMS.get(env.ROOMS.idFromName(canvasId)).fetch(new Request(request, { headers }));
+    }
+
     // Pictures. A host puts them; anyone on the canvas may look.
     const image = /^\/images\/([0-9a-f]{32})(?:@(\d{2,4}))?$/.exec(rest);
     if (image) {

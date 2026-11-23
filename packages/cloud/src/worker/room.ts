@@ -4,7 +4,7 @@
 // The room sleeps whenever nobody is sending anything, sockets still open, and costs nothing while it does.
 // So: no timers, nothing kept only in memory that matters, and pings answered without waking up.
 import { DurableObject } from 'cloudflare:workers';
-import { parseClientMessage, type LogEntry, type ServerMessage } from '@avec/protocol';
+import { levelOn, parseClientMessage, type LogEntry, type ServerMessage } from '@avec/protocol';
 import { Room, type RoomStorage, type Who } from '../core.ts';
 import { compose, due } from '../mail.ts';
 import { directory, type Env } from './auth.ts';
@@ -19,6 +19,12 @@ interface Attached {
   listening?: string[];
   /** This connection's name among the others on the canvas. */
   conn: string;
+  /** Set on a connection that carries a Mac's live simulator instead of the log: which Mac. */
+  stream?: string;
+  /** On a viewer of a stream: this one is driving. */
+  driving?: boolean;
+  /** On a Mac's stream connection: the simulator's screen size in points, for viewers who join later. */
+  screen?: { width: number; height: number };
 }
 
 interface Row extends Record<string, SqlStorageValue> {
@@ -90,9 +96,121 @@ export class CanvasRoom extends DurableObject<Env> {
     }
     if (!canvasId || !who || request.headers.get('upgrade') !== 'websocket') return new Response('Not a room connection.', { status: 400 });
     const pair = new WebSocketPair();
-    this.ctx.acceptWebSocket(pair[1], [who.kind === 'host' ? `host:${who.host}` : 'person']);
-    pair[1].serializeAttachment({ who, canvasId, conn: crypto.randomUUID().slice(0, 8) } satisfies Attached);
+    const stream = request.headers.get('x-avec-stream') ?? undefined;
+    const attached: Attached = { who, canvasId, conn: crypto.randomUUID().slice(0, 8), ...(stream ? { stream } : {}) };
+    // A stream connection is kept apart from the log's connections: it is never sent entries, and video never reaches them.
+    this.ctx.acceptWebSocket(pair[1], [stream ? `${who.kind === 'host' ? 'sh' : 'sv'}:${stream}` : who.kind === 'host' ? `host:${who.host}` : 'person']);
+    pair[1].serializeAttachment(attached);
+    if (stream) this.#streamJoined(pair[1], attached);
     return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  // A Mac's simulator, live. The Mac sends its video here only while someone is watching; the room passes each
+  // piece on as it comes and keeps none of it. One viewer at a time drives, and only someone the Mac's owner
+  // lets prompt its agents. The Mac checks that again itself before a touch reaches the simulator.
+
+  #viewers(host: string, except?: WebSocket): WebSocket[] {
+    return this.ctx.getWebSockets(`sv:${host}`).filter((ws) => ws !== except);
+  }
+
+  #text(sockets: WebSocket[], message: object): void {
+    const text = JSON.stringify(message);
+    for (const ws of sockets) {
+      try {
+        ws.send(text);
+      } catch {
+        // Gone.
+      }
+    }
+  }
+
+  #driverOf(host: string, except?: WebSocket): { conn: string; person: { id: string; name: string } } | null {
+    for (const ws of this.#viewers(host, except)) {
+      const a = ws.deserializeAttachment() as Attached | null;
+      if (a?.driving && a.who.kind === 'person') return { conn: a.conn, person: { id: a.who.person.id, name: a.who.person.name } };
+    }
+    return null;
+  }
+
+  #streamJoined(ws: WebSocket, attached: Attached): void {
+    const host = attached.stream!;
+    const senders = this.ctx.getWebSockets(`sh:${host}`);
+    if (attached.who.kind === 'host') {
+      this.#text([ws], { t: 'viewers', count: this.#viewers(host).length });
+      this.#text(this.#viewers(host), { t: 'stream', live: true });
+      return;
+    }
+    const screen = senders.map((s) => (s.deserializeAttachment() as Attached | null)?.screen).find(Boolean);
+    this.#text([ws], { t: 'stream', live: senders.length > 0, you: attached.conn, ...(screen ? { screen } : {}) });
+    this.#text([ws], { t: 'driver', driver: this.#driverOf(host) });
+    // Someone new is watching: the Mac starts sending, or starts again so the newcomer gets a whole picture.
+    this.#text(senders, { t: 'viewers', count: this.#viewers(host).length });
+  }
+
+  #streamLeft(ws: WebSocket, attached: Attached): void {
+    const host = attached.stream!;
+    if (attached.who.kind === 'host') {
+      if (this.ctx.getWebSockets(`sh:${host}`).filter((s) => s !== ws).length === 0) this.#text(this.#viewers(host), { t: 'stream', live: false });
+      return;
+    }
+    const left = this.#viewers(host, ws);
+    this.#text(this.ctx.getWebSockets(`sh:${host}`), { t: 'viewers', count: left.length });
+    if (attached.driving) this.#text([...left, ...this.ctx.getWebSockets(`sh:${host}`)], { t: 'driver', driver: null });
+  }
+
+  #streamMessage(ws: WebSocket, attached: Attached, raw: string | ArrayBuffer): void {
+    const host = attached.stream!;
+    if (attached.who.kind === 'host') {
+      // Video: straight on to whoever is watching.
+      if (typeof raw !== 'string') {
+        for (const viewer of this.#viewers(host)) {
+          try {
+            viewer.send(raw);
+          } catch {
+            // Gone.
+          }
+        }
+        return;
+      }
+      try {
+        const m = JSON.parse(raw) as { t?: string; width?: unknown; height?: unknown };
+        if (m.t === 'screen' && typeof m.width === 'number' && typeof m.height === 'number') {
+          const screen = { width: m.width, height: m.height };
+          ws.serializeAttachment({ ...attached, screen } satisfies Attached);
+          this.#text(this.#viewers(host), { t: 'stream', live: true, screen });
+        }
+      } catch {
+        // Not for us.
+      }
+      return;
+    }
+    if (typeof raw !== 'string' || raw.length > 300 || attached.who.kind !== 'person') return;
+    let m: { t?: string };
+    try {
+      m = JSON.parse(raw) as { t?: string };
+    } catch {
+      return;
+    }
+    const person = attached.who.person;
+    if (m.t === 'drive') {
+      // Only someone who may prompt that Mac's agents may drive its simulator. Its owner always may.
+      const room = this.#get(attached.canvasId);
+      const lane = Object.values(room.state.lanes).find((l) => l.host === host);
+      if (levelOn(room.state, lane, person.id) < 2) return void this.#text([ws], { t: 'refused', reason: 'Ask the owner of this Mac to let you prompt its agents. That also lets you drive its simulator.' });
+      for (const other of this.#viewers(host, ws)) {
+        const a = other.deserializeAttachment() as Attached | null;
+        if (a?.driving) other.serializeAttachment({ ...a, driving: false } satisfies Attached);
+      }
+      ws.serializeAttachment({ ...attached, driving: true } satisfies Attached);
+      this.#text([...this.#viewers(host), ...this.ctx.getWebSockets(`sh:${host}`)], { t: 'driver', driver: { conn: attached.conn, person: { id: person.id, name: person.name } } });
+    } else if (m.t === 'release') {
+      if (!attached.driving) return;
+      ws.serializeAttachment({ ...attached, driving: false } satisfies Attached);
+      this.#text([...this.#viewers(host), ...this.ctx.getWebSockets(`sh:${host}`)], { t: 'driver', driver: null });
+    } else if (attached.driving) {
+      // A touch or a key from the driver. The Mac is told who it is from and decides for itself.
+      this.#text(this.ctx.getWebSockets(`sh:${host}`), { t: 'input', person: person.id, input: raw });
+    }
   }
 
   #send(ws: WebSocket, message: ServerMessage | undefined): void {
@@ -183,6 +301,8 @@ export class CanvasRoom extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
+    const streaming = ws.deserializeAttachment() as Attached | null;
+    if (streaming?.stream) return this.#streamMessage(ws, streaming, raw);
     if (typeof raw !== 'string' || raw.length > 4_000_000) return;
     const attached = ws.deserializeAttachment() as Attached | null;
     const message = parseClientMessage(raw);
@@ -243,6 +363,7 @@ export class CanvasRoom extends DurableObject<Env> {
   /** A person who has left takes their cursor with them. A host that has left is no longer listening, unless another of its connections is still here. */
   #gone(ws: WebSocket): void {
     const attached = ws.deserializeAttachment() as Attached | null;
+    if (attached?.stream) return this.#streamLeft(ws, attached);
     if (attached?.who.kind === 'person' && attached.ready) this.#toOthers(ws, { t: 'left', conn: attached.conn });
     if (attached?.who.kind !== 'host') return;
     const host = attached.who.host;
