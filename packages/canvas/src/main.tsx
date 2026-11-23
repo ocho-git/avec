@@ -20,7 +20,8 @@ if (import.meta.env.DEV) {
   const pick = frames ? 'fixture' : params.get('source');
   const port = Number(params.get('daemon')) || 4747;
   const daemon = daemonSource({ url: `ws://127.0.0.1:${port}/sync`, imageBase: `http://127.0.0.1:${port}` });
-  const fixture = fixtureSource(frames ? { frames } : {});
+  //   ?changed=1 marks those copies as changed, for checking speed with before and after on.
+  const fixture = fixtureSource(frames ? { frames, changed: params.has('changed') } : {});
   if (pick === 'fixture') store.use(fixture);
   else if (pick === 'daemon') store.use(daemon);
   else store.useFirst([daemon, fixture]);

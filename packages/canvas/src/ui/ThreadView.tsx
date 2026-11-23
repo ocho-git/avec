@@ -1,13 +1,12 @@
-import { Fragment, useMemo } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { commentsOf, type Actor, type Anchor, type CanvasState, type Comment, type Frame, type Op, type ScreenMap, type Thread } from '@avec/protocol';
-import { imageUrl } from '../images.ts';
-import { agentName, agentState, agentStateLine, isAgentReply, lastAgentReply, newId, reopenedForAgent, replyStatusLabel, textParts } from '../model/threads.ts';
+import { stillName } from '../chrome.ts';
+import { agentName, agentState, answersReplies, isAgentReply, newId, replyStatusLabel, textParts, threadAgent, type AgentState } from '../model/threads.ts';
 import { timeAgo } from '../model/time.ts';
-import { framesOfVersion, versionForReply } from '../model/versions.ts';
+import { changedInVersion, framesOfVersion, versionForReply } from '../model/versions.ts';
 import type { ProposeResult } from '../store/source.ts';
 import { Composer } from './Composer.tsx';
-import { CheckIcon, CloseIcon } from './icons.tsx';
-import { Wipe } from './Wipe.tsx';
+import { CheckIcon, CloseIcon, LinkIcon } from './icons.tsx';
 
 /** Stills arrive about 20 s after a turn ends. Until this long after the version, say they are coming. */
 const CAPTURE_WAIT_MS = 90_000;
@@ -18,12 +17,34 @@ export function authorName(actor: Actor): string {
   return 'Avec';
 }
 
-export function describeAnchor(anchor: Anchor, map: ScreenMap | undefined): { where: string; what: string } {
+/** A reply whose version an earlier reply in the thread already showed: its list would only repeat. */
+function sameVersionAsBefore(state: CanvasState, thread: Thread, comments: readonly Comment[], i: number): boolean {
+  const mine = comments[i]?.reply ? versionForReply(state, thread.anchor.laneId, comments[i]!.reply!)?.id : undefined;
+  if (!mine) return false;
+  return comments.slice(0, i).some((c) => c.reply && versionForReply(state, thread.anchor.laneId, c.reply)?.id === mine);
+}
+
+/** Where a thread's request stands, in a word or two, after the agent's name. */
+function shortState(s: AgentState): string {
+  switch (s.kind) {
+    case 'note':
+      return 'Open';
+    case 'waiting':
+      return 'Waiting';
+    case 'working':
+      return 'Working on it';
+    case 'replied':
+      return replyStatusLabel(s.status);
+  }
+}
+
+export function describeAnchor(anchor: Anchor, map: ScreenMap | undefined, drawing = false): { where: string; what: string } {
+  if (anchor.place && drawing) return { where: 'On the canvas', what: anchor.place.view === 'flows' ? 'Drawing in Flows' : 'Drawing in Grid' };
   if (anchor.place) return { where: 'On the canvas', what: anchor.place.view === 'flows' ? 'Note in Flows' : 'Note in Grid' };
   const screen = map?.screens.find((s) => s.id === anchor.screenId);
   const state = screen?.states.find((s) => s.id === anchor.stateId);
   const where = [screen?.title ?? anchor.screenId, state && screen && screen.states.length > 1 ? state.title : ''].filter(Boolean).join(' · ');
-  return { where: where || 'Canvas', what: anchor.element ?? 'Whole screen' };
+  return { where: where || 'Canvas', what: anchor.element ?? (drawing ? 'Drawing' : 'Whole screen') };
 }
 
 export function CommentText({ text }: { text: string }) {
@@ -51,18 +72,26 @@ interface ThreadViewProps {
   onClose(): void;
   /** Shows a frame on the canvas, compared with the one before it. */
   onShowCompare(frame: Frame): void;
+  /** Stills shown as before and after now. */
+  comparing: ReadonlySet<string>;
+  /** Present after a jump to another still: goes back to the still the thread is about. */
+  onBack?: (() => void) | undefined;
+  /** Puts a link to this thread on the clipboard. */
+  onCopyLink(): void;
 }
 
-export function ThreadView({ state, thread, imageBase, now, propose, onClose, onShowCompare }: ThreadViewProps) {
+export function ThreadView({ state, thread, now, propose, onClose, onShowCompare, comparing, onBack, onCopyLink }: ThreadViewProps) {
   const comments = commentsOf(state, thread.id);
   const lane = state.lanes[thread.anchor.laneId];
   const map = state.maps[thread.anchor.laneId];
-  const anchor = describeAnchor(thread.anchor, map);
+  const anchor = describeAnchor(thread.anchor, map, (thread.strokes?.length ?? 0) > 0);
   const agent = agentState(state, thread.id);
   const resolved = thread.status === 'resolved';
-  // After the agent has answered, a note that reopens the thread goes back to it, tagged or not.
-  const lastReply = lastAgentReply(state, thread.id);
-  const agentGets = lastReply?.author.kind === 'agent' && (resolved || reopenedForAgent(thread, lastReply)) ? lastReply.author.agent : undefined;
+  // Once a person tagged the agent here, the thread is the agent's: every reply goes to it, tagged or not,
+  // until someone takes it back for people with the switch in the thread's state line.
+  const owner = threadAgent(state, thread.id);
+  const answering = answersReplies(state, thread.id);
+  const release = () => propose({ type: 'thread.released', threadId: thread.id, released: answering !== undefined });
 
   const send = async (text: string): Promise<string | null> => {
     const comment = { id: newId('cm'), threadId: thread.id, author: { kind: 'system' } as Actor, text, mentions: [], createdAt: 0 };
@@ -85,6 +114,11 @@ export function ThreadView({ state, thread, imageBase, now, propose, onClose, on
         <div className="panel-title">
           <h2>{anchor.where}</h2>
           <p className="panel-sub">{anchor.what.includes('.') ? <code>{anchor.what}</code> : anchor.what}</p>
+          {onBack && (
+            <button type="button" className="back-link" onClick={onBack}>
+              Back to this comment’s screen
+            </button>
+          )}
         </div>
         <button type="button" className="text-button" onClick={toggle} data-on={resolved || undefined}>
           {resolved ? 'Reopen' : (
@@ -94,20 +128,36 @@ export function ThreadView({ state, thread, imageBase, now, propose, onClose, on
             </>
           )}
         </button>
+        <button type="button" className="icon-button" onClick={onCopyLink} aria-label="Copy a link to this comment" title="Copy a link to this comment">
+          <LinkIcon />
+        </button>
         <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
           <CloseIcon />
         </button>
       </header>
 
-      {(agent.kind !== 'note' || resolved) && (
-        <p className="thread-state" data-kind={resolved ? 'resolved' : agent.kind === 'replied' ? agent.status : agent.kind}>
+      {(owner || resolved) && (
+        <div className="thread-state" data-kind={resolved ? 'resolved' : agent.kind === 'replied' ? agent.status : agent.kind}>
           <span className="dot" />
-          {resolved ? 'Resolved' : agentStateLine(agent)}
-        </p>
+          <span>{resolved ? 'Resolved' : owner ? `${agentName(owner)} · ${shortState(agent)}` : shortState(agent)}</span>
+          {owner && (
+            <button
+              type="button"
+              role="switch"
+              className="switch"
+              aria-checked={answering !== undefined}
+              onClick={() => void release()}
+              title={answering ? `Take the thread back: replies stay between people, and only a tag reaches ${agentName(owner)}` : `Hand the thread back: ${agentName(owner)} answers every reply here`}
+            >
+              <span className="switch-track" aria-hidden="true" />
+              {answering ? `${agentName(owner)} answers replies here` : 'Replies stay between people'}
+            </button>
+          )}
+        </div>
       )}
 
       <ol className="comments">
-        {comments.map((c) => (
+        {comments.map((c, i) => (
           <li key={c.id} className="comment" data-reply={isAgentReply(c) || undefined}>
             <div className="comment-head">
               <span className="comment-author">{authorName(c.author)}</span>
@@ -117,8 +167,8 @@ export function ThreadView({ state, thread, imageBase, now, propose, onClose, on
             <p className="comment-text">
               <CommentText text={c.text} />
             </p>
-            {isAgentReply(c) && c.reply && (
-              <Proof state={state} thread={thread} reply={c} imageBase={imageBase} now={now} onShowCompare={onShowCompare} />
+            {isAgentReply(c) && c.reply && !sameVersionAsBefore(state, thread, comments, i) && (
+              <Proof state={state} thread={thread} reply={c} now={now} comparing={comparing} onShowCompare={onShowCompare} />
             )}
           </li>
         ))}
@@ -129,56 +179,86 @@ export function ThreadView({ state, thread, imageBase, now, propose, onClose, on
         placeholder={resolved ? 'Reopen with a note' : 'Reply'}
         action={resolved ? 'Reopen' : undefined}
         agent={lane?.agent}
-        agentGets={agentGets}
+        agentGets={answering}
         onSend={send}
       />
     </aside>
   );
 }
 
-/** The before and after that go with an agent's reply, for the thread's screen. */
-function Proof({ state, thread, reply, imageBase, now, onShowCompare }: {
+const SHOWN = 8;
+
+/** Which threads' lists this viewer opened: theirs alone, for this page's life. */
+const openLists = new Set<string>();
+
+/**
+ * What changed with an agent's reply, in one line: how many screens changed in its version, and their names.
+ * A name moves the canvas to that still and shows it as before and after, on the still itself.
+ */
+function Proof({ state, thread, reply, now, comparing, onShowCompare }: {
   state: CanvasState;
   thread: Thread;
   reply: Comment;
-  imageBase: string;
   now: number;
+  comparing: ReadonlySet<string>;
   onShowCompare(frame: Frame): void;
 }) {
+  const [all, setAll] = useState(false);
+  const [, rerender] = useState(0);
   const version = reply.reply ? versionForReply(state, thread.anchor.laneId, reply.reply) : undefined;
-  const frames = useMemo(
-    () => (version ? framesOfVersion(state, version.id, thread.anchor.screenId) : []),
+  const changed = useMemo(
+    () => (version ? changedInVersion(state, version.id, thread.anchor.screenId) : { screens: [], recaptured: [] }),
     // The state is changed in place; its sequence number says when.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [state, state.seq, version?.id, thread.anchor.screenId],
   );
   if (!reply.reply?.turnId && !reply.reply?.versionId) return null;
   if (!version) return <p className="proof-note">Before and after appear when this turn ends.</p>;
-  const changed = frames.filter((f) => f.change && state.frames[f.change.fromFrameId]);
-  if (changed.length === 0) {
-    if (frames.length === 0 && now - version.createdAt < CAPTURE_WAIT_MS) return <p className="proof-note">v{version.n} is in. Its stills are being captured.</p>;
-    return <p className="proof-note">No visible change on this screen in v{version.n}.</p>;
+  const map = state.maps[thread.anchor.laneId];
+  const { screens, recaptured } = changed;
+  const steps = recaptured.length === 1 ? '1 flow step was re-captured' : `${recaptured.length} flow steps were re-captured`;
+  if (screens.length === 0) {
+    if (recaptured.length === 0 && framesOfVersion(state, version.id).length === 0 && now - version.createdAt < CAPTURE_WAIT_MS) {
+      return <p className="proof-note">v{version.n} is in. Its stills are being captured.</p>;
+    }
+    return <p className="proof-note">No screen changed in v{version.n}.{recaptured.length ? ` ${steps}.` : ''}</p>;
   }
+  const list = all ? screens : screens.slice(0, SHOWN);
+  const listKey = `${thread.id}:${version.id}`;
+  const open = openLists.has(listKey);
+  const toggle = () => {
+    if (open) openLists.delete(listKey);
+    else openLists.add(listKey);
+    rerender((n) => n + 1);
+  };
+  const listId = `proof-${version.id}`;
   return (
     <div className="proof">
-      {changed.map((frame) => {
-        const before = state.frames[frame.change!.fromFrameId]!;
-        const beforeN = state.versions[before.versionId]?.n;
-        const size = { width: frame.image.width / frame.image.scale, height: frame.image.height / frame.image.scale };
-        return (
-          <figure key={frame.id}>
-            <Wipe
-              before={imageUrl(imageBase, before.image.hash, 320)}
-              after={imageUrl(imageBase, frame.image.hash, 320)}
-              boxes={frame.change!.boxes}
-              size={size}
-              labels={{ before: beforeN ? `v${beforeN}` : 'Before', after: `v${version.n}` }}
-              onOpen={() => onShowCompare(frame)}
-            />
-            <figcaption>{frame.title}</figcaption>
-          </figure>
-        );
-      })}
+      <button type="button" className="proof-line" aria-expanded={open} aria-controls={listId} onClick={toggle}>
+        <span className="disclosure" aria-hidden="true" />
+        Changed {screens.length === 1 ? '1 screen' : `${screens.length} screens`} in v{version.n}
+      </button>
+      {open && (
+      <div id={listId}>
+      <ul className="proof-list">
+        {list.map((frame) => (
+          <li key={frame.id}>
+            <button type="button" onClick={() => onShowCompare(frame)} data-on={comparing.has(frame.id) || undefined} title="Show before and after on the still">
+              <span>{stillName(frame, map)}</span>
+            </button>
+          </li>
+        ))}
+        {!all && screens.length > SHOWN && (
+          <li>
+            <button type="button" className="proof-more" onClick={() => setAll(true)}>
+              <span>{screens.length - SHOWN} more</span>
+            </button>
+          </li>
+        )}
+      </ul>
+      {recaptured.length > 0 && <p className="proof-note">{steps}.</p>}
+      </div>
+      )}
     </div>
   );
 }

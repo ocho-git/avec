@@ -10,7 +10,7 @@ const ME: Actor = { kind: 'person', id: 'p_local', name: 'You' };
  * Proposals are appended in the page itself, the way the daemon would (author, time and tags set here),
  * so comments can be tried without a daemon. They are gone on reload.
  */
-export function fixtureSource(options: { url?: string; frames?: number } = {}): LogSource {
+export function fixtureSource(options: { url?: string; frames?: number; changed?: boolean } = {}): LogSource {
   const url = options.url ?? '/fixture/log.json';
   return {
     name: 'fixture',
@@ -21,7 +21,7 @@ export function fixtureSource(options: { url?: string; frames?: number } = {}): 
       fetch(url, { signal: abort.signal })
         .then((response) => (response.ok ? (response.json() as Promise<LogEntry[]>) : Promise.reject(new Error(String(response.status)))))
         .then((entries) => {
-          const all = options.frames ? repeatFrames(entries, options.frames) : entries;
+          const all = options.frames ? repeatFrames(entries, options.frames, options.changed) : entries;
           sink.entries(all);
           sink.status('ready');
         })

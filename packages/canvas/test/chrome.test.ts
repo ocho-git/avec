@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Version } from '@avec/protocol';
-import { CHROME_HEIGHT, detailFor, frameLines, sourceLabel, stateLabel } from '../src/chrome.ts';
+import { CHROME_HEIGHT, detailFor, frameLines, sourceLabel, stateLabel, stillName } from '../src/chrome.ts';
 import { imageUrl, pickWidth } from '../src/images.ts';
 import { frame, map } from './helpers.ts';
 
@@ -74,4 +74,15 @@ test('a title leaves off what its row or screen already says', () => {
   assert.deepEqual([frameLines(step, m, undefined, 'Menu', true).title, frameLines(step, m, undefined, 'Menu', true).state], ['Menu', 'Police hidden']);
   // In Grid it is under its screen, so it says which flow and step.
   assert.deepEqual([frameLines(step, m, undefined, 'Menu').title, frameLines(step, m, undefined, 'Menu').state], ['Save a place · 2 of 2', '']);
+});
+
+test('a still\'s name in a list says its screen and its state or step, once', () => {
+  const m = {
+    version: 1 as const, app: { name: 'T' }, transitions: [],
+    screens: [{ id: 'Menu', title: 'Menu', states: [{ id: 'hidden', title: 'Police hidden' }] }, { id: 'Pins', title: 'Map pins', states: [{ id: 'all', title: 'All' }] }],
+    flows: [{ id: 'f', title: 'Save a place', steps: [{ screen: 'Menu' }, { screen: 'Menu', state: 'hidden', tap: 'Menu.x' }] }],
+  };
+  assert.equal(stillName(frame('a', { screenId: 'Menu', stateId: 'hidden' }, { title: 'Menu: Police hidden' }), m), 'Menu · Police hidden');
+  assert.equal(stillName(frame('b', { screenId: 'Pins', stateId: 'all' }, { title: 'Map pins' }), m), 'Map pins');
+  assert.equal(stillName(frame('c', { screenId: 'Menu', stateId: 'hidden', flowId: 'f', stepIndex: 1 }, { title: 'Save a place: Menu' }), m), 'Menu · Save a place · 2');
 });

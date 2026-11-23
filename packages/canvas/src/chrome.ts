@@ -88,3 +88,12 @@ export function frameLines(frame: Frame, map: ScreenMap | undefined, version: Ve
     version: version ? `v${version.n}` : '',
   };
 }
+
+/** A still's name for a list: its screen, and its state or step, without saying either twice. */
+export function stillName(frame: Frame, map: ScreenMap | undefined): string {
+  const screen = map?.screens.find((x) => x.id === frame.subject.screenId)?.title ?? frame.subject.screenId;
+  const { title } = frameLines(frame, map, undefined, screen, true);
+  const step = frame.subject.flowId !== undefined ? map?.flows.find((f) => f.id === frame.subject.flowId)?.title : undefined;
+  const rest = step ? `${step} · ${(frame.subject.stepIndex ?? 0) + 1}` : title;
+  return rest && rest.toLowerCase() !== screen.toLowerCase() ? `${screen} · ${rest}` : screen;
+}

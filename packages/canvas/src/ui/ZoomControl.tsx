@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { INK } from '../model/ink.ts';
 import type { ViewportController } from '../viewport/controller.ts';
-import { EraserIcon, FitIcon, MinusIcon, NoteIcon, PenIcon, PlusIcon, UndoIcon } from './icons.tsx';
+import { FitIcon, MinusIcon, NoteIcon, PenIcon, PlusIcon, UndoIcon } from './icons.tsx';
 import type { Tool } from './Surface.tsx';
 
 interface ToolsProps {
@@ -11,16 +11,16 @@ interface ToolsProps {
   onTool(tool: Tool): void;
   ink: string;
   onInk(color: string): void;
-  /** Takes away your own last stroke; absent when there is none. */
+  /** Takes away the last stroke of the drawing being made; absent when there is none. */
   onUndo: (() => void) | undefined;
 }
 
-/** Bottom right: the tools (note, pen, eraser), the pen's colours while it is on, and zoom. */
+/** Bottom right: the tools (note, pen), the pen's colours while it is on, and zoom. */
 export function Tools({ controller, onFit, tool, onTool, ink, onInk, onUndo }: ToolsProps) {
   const [percent, setPercent] = useState(() => Math.round(controller.viewport.k * 100));
   useEffect(() => controller.subscribe((v) => setPercent(Math.round(v.k * 100))), [controller]);
   const toggle = (t: Tool) => onTool(tool === t ? 'select' : t);
-  const inking = tool === 'pen' || tool === 'eraser';
+  const inking = tool === 'pen';
 
   return (
     <div className="tools">
@@ -43,7 +43,7 @@ export function Tools({ controller, onFit, tool, onTool, ink, onInk, onUndo }: T
             />
           ))}
           <span className="zoom-rule" />
-          <button type="button" className="icon-button" onClick={onUndo} disabled={!onUndo} aria-label="Undo your last stroke" title="Undo your last stroke  ⌘Z">
+          <button type="button" className="icon-button" onClick={onUndo} disabled={!onUndo} aria-label="Undo the last stroke" title="Undo the last stroke  ⌘Z">
             <UndoIcon />
           </button>
         </div>
@@ -52,11 +52,8 @@ export function Tools({ controller, onFit, tool, onTool, ink, onInk, onUndo }: T
         <button type="button" className="icon-button" aria-pressed={tool === 'note'} onClick={() => toggle('note')} aria-label="Leave a note in empty space" title="Note  N">
           <NoteIcon />
         </button>
-        <button type="button" className="icon-button" aria-pressed={tool === 'pen'} onClick={() => toggle('pen')} aria-label="Pen" title="Pen  P">
+        <button type="button" className="icon-button" aria-pressed={tool === 'pen'} onClick={() => toggle('pen')} aria-label="Draw, then say what it is about" title="Draw and comment  P">
           <PenIcon />
-        </button>
-        <button type="button" className="icon-button" aria-pressed={tool === 'eraser'} onClick={() => toggle('eraser')} aria-label="Eraser: removes a whole stroke" title="Eraser  E">
-          <EraserIcon />
         </button>
       </div>
       <div className="tool-group zoom-group" role="group" aria-label="Zoom">

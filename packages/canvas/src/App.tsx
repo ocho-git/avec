@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { Frame, Id, Stroke, Thread } from '@avec/protocol';
+import type { Anchor, Frame, Id, Rect, Stroke, Thread } from '@avec/protocol';
 import { frameLines } from './chrome.ts';
 import { layouts, VIEWS, type BuiltView, type Layout } from './layout/index.ts';
-import { anchorStroke, INK, INK_WIDTH, lastOwnStroke, placeStrokes, type InkPoint } from './model/ink.ts';
+import { anchorStroke, INK, INK_WIDTH, inkOnFrame, placeStrokes, sameDrawing, strokeBox, strokesToShow, type InkPoint } from './model/ink.ts';
 import { pictureProblem, placePicture } from './model/pictures.ts';
+import { frameMatches, linkHash, parseLink, type CanvasLink } from './model/link.ts';
 import { loadPlace, savePlace } from './model/place.ts';
 import { changedSinceLook, createSeenStore } from './model/seen.ts';
-import { agentState, framesWithOpenThreads, matchFrame, newId, placePins, threadsOf } from './model/threads.ts';
-import { framesAsOf, versionsOf } from './model/versions.ts';
+import { agentState, framesWithOpenThreads, lastAgentReply, matchFrame, newId, placePins, threadsOf } from './model/threads.ts';
+import { compareFor, framesAsOf, stillsForReply, versionsOf, versionToShow } from './model/versions.ts';
 import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
 import type { CanvasStore } from './store/store.ts';
 import { ChevronDown } from './ui/icons.tsx';
-import { Inspector, PlaceComposer } from './ui/Inspector.tsx';
+import { Anchored, type PanelTarget } from './ui/Anchored.tsx';
+import { DrawingComposer, drawingAnchor, Inspector, PlaceComposer } from './ui/Inspector.tsx';
 import { MediaPanel } from './ui/MediaPanel.tsx';
 import { Surface, type Compare, type Tool } from './ui/Surface.tsx';
 import { ThreadView } from './ui/ThreadView.tsx';
@@ -63,15 +65,15 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const [asOf, setAsOf] = useState<number | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const [sheet, setSheet] = useState<'versions' | null>(null);
-  const [compareId, setCompareId] = useState<Id | null>(null);
+  // Stills shown as before and after, by frame id. Each one is turned on and off in its own header.
+  const [comparing, setComparing] = useState<ReadonlySet<Id>>(() => new Set());
   const [tool, setTool] = useState<Tool>('select');
   const [ink, setInk] = useState<string>(saved.ink ?? INK[0].color);
   const [toast, setToast] = useState<{ text: string; tone?: 'error' } | null>(null);
   // Strokes sent and not yet back in the log, so a stroke never blinks out when the pen lifts.
-  const [pending, setPending] = useState<Stroke[]>([]);
-  // Your own strokes, oldest first, for undo. This page's only.
-  const mine = useRef<Id[]>([]);
-  const erasing = useRef(new Set<Id>());
+  // The drawing being made: its strokes stay in this page until it is sent with what it is about.
+  // Closing it without sending leaves no ink behind, because nothing was sent.
+  const [draft, setDraft] = useState<{ strokes: Stroke[]; placedKey: string | null } | null>(null);
   const narrow = useNarrow();
   const now = useNow();
   const propose = useCallback((op: Parameters<CanvasStore['propose']>[0]) => store.propose(op), [store]);
@@ -107,7 +109,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 
   const pins = useMemo<PinView[]>(() => {
     if (!laneId) return [];
-    const places = placePins(threads.filter((t) => !t.anchor.place), layout.frames, (p) => visibleRegions(p.frame.regions, p, lane?.platform));
+    const places = placePins(threads.filter((t) => !t.anchor.place), layout.frames, (p) => visibleRegions(p.frame.regions, p, lane?.platform), state.strokes);
     const out: PinView[] = places.map((p) => {
       const thread = state.threads[p.threadId]!;
       return { threadId: p.threadId, key: `${p.threadId}@${p.placedKey}`, x: p.x, y: p.y, stack: 0, detached: p.detached, look: lookOf(thread, state), resolved: thread.status === 'resolved', box: p.box };
@@ -133,9 +135,13 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   /* eslint-disable react-hooks/exhaustive-deps */
   const strokes = useMemo(() => {
     const all = Object.values(state.strokes).filter((s) => s.anchor.laneId === laneId);
-    for (const s of pending) if (!state.strokes[s.id]) all.push(s);
-    return placeStrokes(all, layout.frames, view);
-  }, [state, rev, pending, laneId, layout, view]);
+    const shown = strokesToShow(all, threads, selection?.kind === 'thread' ? selection.threadId : undefined);
+    // The drawing being made, unless a stroke of it is already back from the log (just sent).
+    for (const s of draft?.strokes ?? []) if (!state.strokes[s.id]) shown.push(s);
+    return placeStrokes(shown, layout.frames, view);
+  }, [state, rev, draft, laneId, layout, view, threads, selection]);
+  const selectedStrokes = useMemo(() => new Set(selection?.kind === 'thread' ? (state.threads[selection.threadId]?.strokes ?? []) : []), [selection, state, rev]);
+  const draftStrokes = useMemo(() => new Set((draft?.strokes ?? []).map((s) => s.id)), [draft]);
   const media = useMemo(() => Object.values(state.media).filter((m) => m.laneId === laneId && m.place.view === view), [state, rev, laneId, view]);
   /* eslint-enable react-hooks/exhaustive-deps */
 
@@ -147,12 +153,13 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const insets = useMemo<Insets>(() => {
     const side = narrow ? 16 : 40;
     return {
-      top: 44 + (narrow ? 44 : 0) + 68,
+      // And the "Showing v4 of 6" line, while an older version is shown.
+      top: 44 + (narrow ? 44 : 0) + 68 + (picked !== null ? 44 : 0),
       right: side + (panelOpen && !narrow ? 360 : 0),
       bottom: narrow ? (panelOpen ? Math.round(window.innerHeight * 0.55) : 72) : 40,
       left: side,
     };
-  }, [narrow, panelOpen]);
+  }, [narrow, panelOpen, picked]);
 
   const selectedFrame = selection?.kind === 'frame'
     ? (selection.key ? layout.frames.find((p) => p.key === selection.key) : undefined) ?? layout.frames.find((p) => p.frame.id === selection.frameId)
@@ -164,14 +171,41 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     if ((selection?.kind === 'frame' && !selectedFrame) || (selection?.kind === 'thread' && !selectedThread) || (selection?.kind === 'media' && !selectedMedia)) setSelection(null);
   }, [selection, selectedFrame, selectedThread, selectedMedia]);
 
-  const compareFrame = compareId ? layout.frames.find((p) => p.frame.id === compareId) : undefined;
-  const compareBefore = compareFrame?.frame.change ? state.frames[compareFrame.frame.change.fromFrameId] : undefined;
-  const compare: Compare | null = compareFrame && compareBefore
-    ? { frameId: compareFrame.frame.id, before: compareBefore, label: `v${state.versions[compareBefore.versionId]?.n ?? '?'}` }
-    : null;
+  const compares = useMemo(() => {
+    const out = new Map<Id, Compare>();
+    for (const id of comparing) {
+      const frame = state.frames[id];
+      const c = frame ? compareFor(state, frame) : null;
+      if (c) out.set(id, { frameId: id, ...c });
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [comparing, state, rev]);
+  const toggleCompare = useCallback((frameId: Id, on?: boolean) => {
+    setComparing((now) => {
+      const next = new Set(now);
+      if (on ?? !now.has(frameId)) next.add(frameId);
+      else next.delete(frameId);
+      return next;
+    });
+  }, []);
+
+  // Opening a thread the agent answered shows the answer where the question was asked: the still it is pinned to,
+  // as before and after, when that still changed in the reply's version. Once per still per thread, so turning
+  // it off sticks; stills that arrive while the thread is open are turned on as they come.
+  const autoCompared = useRef(new Set<string>());
   useEffect(() => {
-    if (compareId && !compare) setCompareId(null);
-  }, [compareId, compare]);
+    if (!selectedThread) return;
+    const reply = lastAgentReply(state, selectedThread.id)?.reply;
+    if (!reply) return;
+    for (const id of stillsForReply(state, selectedThread.anchor, reply, layout.frames.map((p) => p.frame))) {
+      const key = `${selectedThread.id}:${id}`;
+      if (autoCompared.current.has(key)) continue;
+      autoCompared.current.add(key);
+      toggleCompare(id, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedThread?.id, rev, layout, toggleCompare]);
 
   // Where this viewer is, kept for a reload: the view, the place in each view, the pen's colour.
   const place = useRef(saved);
@@ -204,7 +238,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const [hintShown, setHintShown] = useState<string | null>(null);
   useEffect(() => {
     if (tool === 'select') return setHintShown(null);
-    const text = tool === 'note' ? 'Click empty space to leave a note' : tool === 'pen' ? (narrow ? 'Draw with one finger; two fingers move the canvas' : 'Draw on a still or in empty space') : 'Touch a stroke to remove it';
+    const text = tool === 'note' ? 'Click empty space to leave a note' : narrow ? 'Draw with one finger, then say what it is about' : 'Draw on a still, then say what it is about';
     setHintShown(text);
     const timer = setTimeout(() => setHintShown(null), 2600);
     return () => clearTimeout(timer);
@@ -217,33 +251,55 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     return () => clearTimeout(timer);
   }, [toast]);
 
-  // The pen.
-  const onStroke = useCallback(async (points: InkPoint[]) => {
+  // The pen: every drawing is part of a comment. A finished stroke starts a drawing, or joins the one being
+  // made when it is on the same still (or, in empty space, in the same view); the composer opens beside it.
+  const onStroke = useCallback((points: InkPoint[]) => {
     if (!laneId || points.length === 0) return;
     const { anchor, points: local } = anchorStroke(points, latestLayout.current.frames, laneId, view);
     const stroke: Stroke = { id: newId('st'), anchor, points: local, color: ink, width: INK_WIDTH, author: { kind: 'system' }, createdAt: 0 };
-    setPending((list) => [...list, stroke]);
-    const result = await propose({ type: 'stroke.added', stroke });
-    setPending((list) => list.filter((s) => s.id !== stroke.id));
-    if (result.ok) mine.current.push(stroke.id);
-    else say(result.reason, 'error');
-  }, [laneId, view, ink, propose, say]);
+    const placedKey = anchor.place ? null : latestLayout.current.frames.find((p) => inkOnFrame(anchor, p.frame) && points.some(([x, y]) => x >= p.x && x <= p.x + p.width && y >= p.y && y <= p.y + p.height))?.key ?? null;
+    setDraft((now) => {
+      if (!now) return { strokes: [stroke], placedKey };
+      if (!sameDrawing(now.strokes[0]!.anchor, anchor)) {
+        say('Send or close this drawing first');
+        return now;
+      }
+      return { ...now, strokes: [...now.strokes, stroke] };
+    });
+    setSelection(null);
+    setSheet(null);
+  }, [laneId, view, ink, say]);
 
-  const remove = useCallback(async (ids: Id[]) => {
-    for (const id of ids) {
-      if (erasing.current.has(id)) continue;
-      erasing.current.add(id);
-      const result = await propose({ type: 'stroke.removed', strokeId: id });
-      erasing.current.delete(id);
-      if (!result.ok && state.strokes[id]) say(result.reason, 'error');
-    }
-  }, [propose, say, state]);
-
-  const undoId = lastOwnStroke(mine.current, (id) => !!state.strokes[id] && !erasing.current.has(id));
+  const undoId = draft?.strokes.at(-1)?.id;
   const undo = useCallback(() => {
-    const id = lastOwnStroke(mine.current, (s) => !!store.getSnapshot().state.strokes[s] && !erasing.current.has(s));
-    if (id) void remove([id]);
-  }, [remove, store]);
+    setDraft((now) => (now && now.strokes.length > 1 ? { ...now, strokes: now.strokes.slice(0, -1) } : null));
+  }, []);
+
+  /** Sends the drawing: its strokes first, then the thread that names them. */
+  const sendDrawing = useCallback(async (text: string): Promise<string | null> => {
+    if (!draft || !laneId) return 'There is no drawing.';
+    const ids: Id[] = [];
+    for (const stroke of draft.strokes) {
+      const result = await propose({ type: 'stroke.added', stroke });
+      if (!result.ok) return result.reason;
+      ids.push(stroke.id);
+    }
+    const first = draft.strokes[0]!.anchor;
+    let anchor: Anchor;
+    if (first.place) {
+      // In empty space: the note sits at the drawing's top right, in this view.
+      const box = strokeBox(draft.strokes)!;
+      anchor = { laneId, place: { view, x: Math.round(box.x + box.width), y: Math.round(box.y) } };
+    } else anchor = drawingAnchor(first);
+    const thread = { id: newId('th'), anchor, status: 'open' as const, strokes: ids, createdAt: 0 };
+    const comment = { id: newId('cm'), threadId: thread.id, author: { kind: 'system' as const }, text, mentions: [], createdAt: 0 };
+    const result = await propose({ type: 'thread.opened', thread, comment });
+    if (!result.ok) return result.reason;
+    const placedKey = draft.placedKey;
+    setDraft(null);
+    setSelection({ kind: 'thread', threadId: thread.id, ...(placedKey ? { key: `${thread.id}@${placedKey}` } : {}) });
+    return null;
+  }, [draft, laneId, view, propose]);
 
   // Pictures: pasted at the middle of the view, dropped where they land.
   const addPictures = useCallback(async (files: File[], at: Point) => {
@@ -298,19 +354,131 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   /** Shows a frame on the canvas as a wipe against the version before: from a reply's proof. */
   const latestLayout = useRef(layout);
   latestLayout.current = layout;
+  // Arriving at a still: compare on, the canvas moved to it, and an open thread's panel beside it.
+  const arrive = useCallback((placed: (typeof layout.frames)[number]) => {
+    toggleCompare(placed.frame.id, true);
+    controller.animateTo(fitRect(placed, controller.viewSize, insets));
+    setSelection((s) => (s?.kind === 'thread' ? { ...s, beside: placed.key } : s));
+  }, [controller, insets, toggleCompare]);
+  // A jump that needs another version first: done once that version is laid out.
+  const going = useRef<Id | null>(null);
+  const [goSeq, setGoSeq] = useState(0);
   const showCompare = useCallback((frame: Frame) => {
-    const inView = layout.frames.find((p) => p.frame.id === frame.id);
-    if (!inView) {
-      setAsOf(null);
-      setFilter('all');
+    const placed = layout.frames.find((p) => p.frame.id === frame.id);
+    if (placed) return arrive(placed);
+    // Not on the canvas as it is: show the version the still belongs to (older or newer), with every still.
+    const want = versionToShow(state, frame);
+    if (want === undefined) {
+      say('That screen is not on the canvas any more.');
+      return;
     }
-    setCompareId(frame.id);
-    // Once laid out, move to it.
-    requestAnimationFrame(() => {
-      const placed = latestLayout.current.frames.find((p) => p.frame.id === frame.id);
-      if (placed) controller.animateTo(fitRect(placed, controller.viewSize, insets));
-    });
-  }, [layout, controller, insets]);
+    going.current = frame.id;
+    setAsOf(want);
+    setFilter('all');
+    setGoSeq((n) => n + 1);
+  }, [layout, state, arrive, say]);
+  useEffect(() => {
+    const id = going.current;
+    if (!id) return;
+    going.current = null;
+    const placed = layout.frames.find((p) => p.frame.id === id);
+    if (placed) arrive(placed);
+    else say('That screen is not on the canvas any more.');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout, goSeq]);
+  // Links. The address bar follows what is selected (replacing the address, so clicks add no history), and a
+  // link opened on a cold load or pasted into an open page goes to its screen or thread.
+  const currentLink = useMemo<CanvasLink | null>(() => {
+    const extra = { ...(laneId ? { laneId } : {}), ...(picked !== null ? { version: picked } : {}) };
+    if (selection?.kind === 'thread') return { kind: 'thread', threadId: selection.threadId, ...extra };
+    if (selection?.kind === 'frame' && selectedFrame) return { kind: 'screen', subject: selectedFrame.frame.subject, ...extra };
+    return null;
+  }, [selection, selectedFrame, laneId, picked]);
+  const incoming = useRef<CanvasLink | null>(parseLink(location.hash));
+  const [linkSeq, setLinkSeq] = useState(0);
+  useEffect(() => {
+    const onHash = () => {
+      const link = parseLink(location.hash);
+      if (!link) return;
+      incoming.current = link;
+      setLinkSeq((n) => n + 1);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  useEffect(() => {
+    if (incoming.current) return; // Not before an incoming link has been followed.
+    const hash = currentLink ? linkHash(currentLink) : '';
+    if (location.hash === hash || (!hash && !location.hash)) return;
+    history.replaceState(history.state, '', `${location.pathname}${location.search}${hash}`);
+  }, [currentLink]);
+  useEffect(() => {
+    const link = incoming.current;
+    if (!link || !lane || status === 'connecting') return;
+    if (frames.length === 0 && status !== 'failed') return;
+    const done = (problem?: string) => {
+      incoming.current = null;
+      if (problem) say(problem);
+    };
+    if (link.laneId && link.laneId !== lane.id) return done('That link is for another lane.');
+    // Its version first (an older one only), with every still showing.
+    const want = link.version !== undefined && newest !== undefined && link.version < newest ? link.version : null;
+    if (picked !== want || filter !== 'all') {
+      setAsOf(want);
+      setFilter('all');
+      return;
+    }
+    // Room for the panel that will open beside the still.
+    const room = { ...insets, right: insets.right + (narrow ? 0 : 360) };
+    if (link.kind === 'screen') {
+      const placed = layout.frames.find((p) => frameMatches(link.subject, p.frame));
+      if (!placed) return done('That screen is not on the canvas any more.');
+      setSelection({ kind: 'frame', frameId: placed.frame.id, key: placed.key, region: null });
+      controller.animateTo(fitRect(placed, controller.viewSize, room));
+      return done();
+    }
+    const thread = state.threads[link.threadId];
+    if (!thread || thread.anchor.laneId !== lane.id) return done('That comment is not on this canvas.');
+    const pin = pins.find((p) => p.threadId === thread.id);
+    setSelection({ kind: 'thread', threadId: thread.id, ...(pin ? { key: pin.key } : {}) });
+    const at = pin ? pin.key.indexOf('@') : -1;
+    const placed = pin && at >= 0 ? layout.frames.find((p) => p.key === pin.key.slice(at + 1)) : undefined;
+    if (placed) controller.animateTo(fitRect(placed, controller.viewSize, room));
+    else if (pin) controller.animateTo(fitRect({ x: pin.x - 200, y: pin.y - 200, width: 400, height: 400 }, controller.viewSize, room));
+    return done();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkSeq, layout, lane, status, frames.length, picked, filter, newest, pins]);
+
+  /** Puts the link to what is selected on the clipboard. */
+  const copyLink = useCallback(async () => {
+    if (!currentLink) return;
+    const url = `${location.origin}${location.pathname}${location.search}${linkHash(currentLink)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      say('Link copied');
+    } catch {
+      // Without clipboard access (an older browser, a page not focused), the plain way.
+      const field = document.createElement('textarea');
+      field.value = url;
+      field.style.position = 'fixed';
+      field.style.opacity = '0';
+      document.body.append(field);
+      field.select();
+      const ok = document.execCommand('copy');
+      field.remove();
+      say(ok ? 'Link copied' : 'Could not copy the link', ok ? undefined : 'error');
+    }
+  }, [currentLink, say]);
+
+  // Back from a jump to the still the thread is about.
+  const backToThreadStill = useCallback(() => {
+    if (selection?.kind !== 'thread') return;
+    const pin = pins.find((p) => p.key === selection.key) ?? pins.find((p) => p.threadId === selection.threadId);
+    const at = pin ? pin.key.indexOf('@') : -1;
+    const placed = pin && at >= 0 ? layout.frames.find((p) => p.key === pin.key.slice(at + 1)) : undefined;
+    setSelection({ kind: 'thread', threadId: selection.threadId, ...(selection.key ? { key: selection.key } : {}) });
+    if (placed) controller.animateTo(fitRect(placed, controller.viewSize, insets));
+  }, [selection, pins, layout, controller, insets]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -364,14 +532,16 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         case 'KeyF':
           switchView('flows');
           break;
+        case 'KeyC':
+          // Before and after on the selected still.
+          if (!selectedFrame?.frame.change) return;
+          toggleCompare(selectedFrame.frame.id);
+          break;
         case 'KeyN':
           setTool((on) => (on === 'note' ? 'select' : 'note'));
           break;
         case 'KeyP':
           setTool((on) => (on === 'pen' ? 'select' : 'pen'));
-          break;
-        case 'KeyE':
-          setTool((on) => (on === 'eraser' ? 'select' : 'eraser'));
           break;
         case 'Backspace':
         case 'Delete':
@@ -379,10 +549,12 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           void deleteMedia(selectedMedia.id);
           break;
         case 'Escape':
+          // The panel first (a thread closes and leaves its stills as they are), then before and after.
           if (sheet) setSheet(null);
+          else if (draft) setDraft(null);
           else if (tool !== 'select') setTool('select');
-          else if (compareId) setCompareId(null);
-          else setSelection(null);
+          else if (selection) setSelection(null);
+          else if (comparing.size) setComparing(new Set());
           break;
         default:
           return;
@@ -391,15 +563,57 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, fitAll, insets, selectedFrame, selectedMedia, sheet, tool, compareId, switchView, undo, undoId, deleteMedia]);
+  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, sheet, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare]);
 
+
+  // What the open panel belongs to: it floats 20 px right of that (a still, a picture, a drawing, a spot), never
+  // over it, and moves with it. The focus is what it is about, kept in view.
+  const draftPlaced = draft && !draft.strokes[0]!.anchor.place
+    ? (draft.placedKey ? layout.frames.find((p) => p.key === draft.placedKey) : undefined) ?? layout.frames.find((p) => inkOnFrame(draft.strokes[0]!.anchor, p.frame))
+    : undefined;
+  const panelTarget = useMemo<PanelTarget | null>(() => {
+    const spot = (x: number, y: number): Rect => ({ x, y, width: 0, height: 0 });
+    if (draft) {
+      const box = strokeBox(draft.strokes)!;
+      if (!draftPlaced) return { rect: box, focus: box, key: 'draft:place' };
+      return { rect: draftPlaced, focus: { x: draftPlaced.x + box.x, y: draftPlaced.y + box.y, width: box.width, height: box.height }, key: `draft:${draftPlaced.key}` };
+    }
+    if (selection?.kind === 'thread' && selection.beside) {
+      // After a jump from its list, the thread sits beside the still that was jumped to.
+      const placed = layout.frames.find((p) => p.key === selection.beside);
+      if (placed) return { rect: placed, focus: placed, key: `thread:${selection.threadId}:beside:${placed.key}` };
+    }
+    if (selection?.kind === 'thread') {
+      const pin = pins.find((p) => p.key === selection.key) ?? pins.find((p) => p.threadId === selection.threadId);
+      if (!pin) return null;
+      const at = pin.key.indexOf('@');
+      const placed = at >= 0 ? layout.frames.find((p) => p.key === pin.key.slice(at + 1)) : undefined;
+      const focus = pin.box ?? { x: pin.x, y: pin.y - 18, width: 18, height: 18 };
+      return { rect: placed ?? focus, focus, key: `thread:${pin.key}` };
+    }
+    if (selection?.kind === 'media' && selectedMedia) {
+      const m = selectedMedia;
+      const rect = { x: m.place.x, y: m.place.y, width: m.place.width, height: (m.place.width * m.image.height) / m.image.width };
+      return { rect, focus: rect, key: `media:${m.id}` };
+    }
+    if (selection?.kind === 'place') return { rect: spot(selection.x, selection.y), focus: spot(selection.x, selection.y), key: `place:${selection.x}:${selection.y}` };
+    if (selection?.kind === 'frame' && selectedFrame) {
+      const r = selection.region?.rect;
+      const focus = r ? { x: selectedFrame.x + r.x, y: selectedFrame.y + r.y, width: r.width, height: r.height } : selectedFrame;
+      return { rect: selectedFrame, focus, key: `frame:${selectedFrame.key}:${selection.region?.index ?? ''}` };
+    }
+    return null;
+  }, [draft, draftPlaced, selection, pins, layout, selectedMedia, selectedFrame]);
+  const drawingWhere = draftPlaced
+    ? [map?.screens.find((x) => x.id === draftPlaced.frame.subject.screenId)?.title ?? draftPlaced.frame.subject.screenId, frameLines(draftPlaced.frame, map, undefined, '', true).state].filter(Boolean).join(' · ')
+    : 'On the canvas';
   const screenTitle = selectedFrame
     ? (map?.screens.find((s) => s.id === selectedFrame.frame.subject.screenId)?.title ?? layout.groups.find((g) => g.id === selectedFrame.groupId)?.title ?? '')
     : '';
   const empty = frames.length === 0;
   const openCount = threads.filter((t) => t.status === 'open').length;
   const shownVersion = picked ?? newest;
-  const toolHint = tool === 'note' && !selection ? 'Click empty space to leave a note' : tool === 'pen' ? (narrow ? 'Draw with one finger; two fingers move the canvas' : 'Draw on a still or in empty space') : tool === 'eraser' ? 'Touch a stroke to remove it' : null;
+  const toolHint = tool === 'note' && !selection ? 'Click empty space to leave a note' : tool === 'pen' ? (narrow ? 'Draw with one finger, then say what it is about' : 'Draw on a still, then say what it is about') : null;
   const hint = hintShown === toolHint ? toolHint : null;
 
   const frameThreads = selectedFrame && selection?.kind === 'frame'
@@ -451,12 +665,14 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         pins={pins}
         strokes={strokes}
         media={media}
-        compare={compare}
+        compares={compares}
+        onToggleCompare={toggleCompare}
         unseen={unseen}
         tool={tool}
         inkColor={ink}
         onStroke={onStroke}
-        onErase={remove}
+        selectedStrokes={selectedStrokes}
+        draftStrokes={draftStrokes}
         onDropFiles={addPictures}
         onLooked={onLooked}
       />
@@ -518,40 +734,44 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 
       {sheet === 'versions' ? (
         <Versions versions={versions} picked={picked} now={now} onPick={(n) => setAsOf(n)} onClose={() => setSheet(null)} />
-      ) : selectedThread ? (
-        <ThreadView
-          state={state}
-          thread={selectedThread}
-          imageBase={imageBase}
-          now={now}
-          propose={propose}
-          onClose={() => setSelection(null)}
-          onShowCompare={showCompare}
-        />
-      ) : selectedMedia ? (
-        <MediaPanel media={selectedMedia} now={now} onDelete={() => void deleteMedia(selectedMedia.id)} onClose={() => setSelection(null)} />
-      ) : selection?.kind === 'place' && lane ? (
-        <PlaceComposer lane={lane} at={selection} view={view} propose={propose} onOpenThread={(id) => select({ kind: 'thread', threadId: id })} onClose={() => setSelection(null)} />
-      ) : selectedFrame && selection?.kind === 'frame' ? (
-        <Inspector
-          state={state}
-          lane={lane}
-          placed={selectedFrame}
-          region={selection.region}
-          screenTitle={screenTitle}
-          lines={frameLines(selectedFrame.frame, map, state.versions[selectedFrame.frame.versionId], screenTitle)}
-          threads={frameThreads}
-          comparing={compareId === selectedFrame.frame.id}
-          compareLabel={(() => {
-            const before = selectedFrame.frame.change ? state.frames[selectedFrame.frame.change.fromFrameId] : undefined;
-            return before ? `v${state.versions[before.versionId]?.n ?? '?'}` : null;
-          })()}
-          onCompare={(on) => setCompareId(on ? selectedFrame.frame.id : null)}
-          onOpenThread={(id) => select({ kind: 'thread', threadId: id })}
-          propose={propose}
-          onClose={() => setSelection(null)}
-        />
-      ) : null}
+      ) : (
+        <Anchored controller={controller} target={panelTarget} narrow={narrow} top={44 + (narrow ? 44 : 0) + 12 + (picked !== null ? 44 : 0)}>
+          {draft && lane ? (
+            <DrawingComposer lane={lane} where={drawingWhere} count={draft.strokes.length} onSend={sendDrawing} onClose={() => setDraft(null)} />
+          ) : selectedThread ? (
+            <ThreadView
+              state={state}
+              thread={selectedThread}
+              imageBase={imageBase}
+              now={now}
+              propose={propose}
+              onClose={() => setSelection(null)}
+              onShowCompare={showCompare}
+              comparing={comparing}
+              onBack={selection?.kind === 'thread' && selection.beside ? backToThreadStill : undefined}
+              onCopyLink={copyLink}
+            />
+          ) : selectedMedia ? (
+            <MediaPanel media={selectedMedia} now={now} onDelete={() => void deleteMedia(selectedMedia.id)} onClose={() => setSelection(null)} />
+          ) : selection?.kind === 'place' && lane ? (
+            <PlaceComposer lane={lane} at={selection} view={view} propose={propose} onOpenThread={(id) => select({ kind: 'thread', threadId: id })} onClose={() => setSelection(null)} />
+          ) : selectedFrame && selection?.kind === 'frame' ? (
+            <Inspector
+              state={state}
+              lane={lane}
+              placed={selectedFrame}
+              region={selection.region}
+              screenTitle={screenTitle}
+              lines={frameLines(selectedFrame.frame, map, state.versions[selectedFrame.frame.versionId], screenTitle)}
+              threads={frameThreads}
+              onOpenThread={(id) => select({ kind: 'thread', threadId: id })}
+              propose={propose}
+              onCopyLink={copyLink}
+              onClose={() => setSelection(null)}
+            />
+          ) : null}
+        </Anchored>
+      )}
     </div>
   );
 }

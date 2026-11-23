@@ -1,8 +1,9 @@
 // Comments, threads and where their pins go. Pure.
 import {
   commentsOf, taggedAgents,
-  type AgentKind, type Anchor, type CanvasState, type Comment, type Frame, type Id, type Rect, type ReplyStatus, type Thread,
+  type AgentKind, type Anchor, type CanvasState, type Comment, type Frame, type Id, type Rect, type ReplyStatus, type Stroke, type Thread,
 } from '@avec/protocol';
+import { strokeBox } from './ink.ts';
 import type { PlacedFrame } from '../layout/types.ts';
 import { visibleRegions, type VisibleRegion } from '../regions.ts';
 
@@ -32,6 +33,10 @@ export function anchorFor(frame: Frame, element?: string): Anchor {
 export function matchFrame(anchor: Anchor, frame: Frame): 'exact' | 'loose' | null {
   if (anchor.place || anchor.screenId === undefined || anchor.laneId !== frame.laneId) return null;
   if (anchor.screenId !== frame.subject.screenId) return null;
+  // A thread about a drawing on a flow step belongs to that step only: the step is a different picture.
+  if (anchor.flowId !== undefined) {
+    return frame.subject.flowId === anchor.flowId && (frame.subject.stepIndex ?? 0) === (anchor.stepIndex ?? 0) ? 'exact' : null;
+  }
   if (anchor.stateId === frame.subject.stateId) return 'exact';
   // A flow step names its screen but not always its state, and a thread may not name one either.
   if (anchor.stateId === undefined || frame.subject.stateId === undefined) return 'loose';
@@ -67,6 +72,7 @@ export function placePins(
   threads: readonly Thread[],
   frames: readonly PlacedFrame[],
   regionsOf: (p: PlacedFrame) => VisibleRegion[] = (p) => visibleRegions(p.frame.regions, p),
+  strokes: Readonly<Record<Id, Stroke>> = {},
 ): PinPlace[] {
   const pins: PinPlace[] = [];
   for (const placed of frames) {
@@ -74,6 +80,13 @@ export function placePins(
       const match = matchFrame(thread.anchor, placed.frame);
       if (!match) continue;
       const element = thread.anchor.element;
+      // A thread about a drawing: its pin sits at the drawing's top right.
+      const drawn = element === undefined && match === 'exact' ? strokeBox((thread.strokes ?? []).map((id) => strokes[id]).filter((s): s is Stroke => !!s)) : null;
+      if (drawn) {
+        // No outline box: the drawing itself reads as selected when its thread is open.
+        pins.push({ threadId: thread.id, frameId: placed.frame.id, placedKey: placed.key, x: placed.x + drawn.x + drawn.width, y: placed.y + drawn.y, detached: false });
+        continue;
+      }
       if (element === undefined) {
         // Beside the frame's top right corner, clear of the lines above it.
         if (match === 'exact') pins.push({ threadId: thread.id, frameId: placed.frame.id, placedKey: placed.key, x: placed.x + placed.width + 4, y: placed.y + 26, detached: false });
@@ -134,11 +147,25 @@ export function isAgentReply(c: Comment): boolean {
 }
 
 /**
- * Whether a person's untagged comment in this thread still goes to the agent: the thread was reopened
- * after the agent's last reply. Reopening is how the commenter says "not yet". Mirrors the daemon.
+ * The agent a thread belongs to: the first agent a person tagged in it. From then on every comment a person
+ * writes in that open thread goes to the agent, tagged or not. A thread nobody tagged an agent in stays between
+ * people. Mirrors the daemon (`Lanes.waitingFor`).
  */
-export function reopenedForAgent(thread: Thread, lastReply: Comment | undefined): boolean {
-  return !!lastReply && thread.reopenedAt !== undefined && thread.reopenedAt >= lastReply.createdAt;
+export function threadAgent(state: CanvasState, threadId: Id): AgentKind | undefined {
+  for (const c of commentsOf(state, threadId)) {
+    if (c.author.kind !== 'person') continue;
+    const [agent] = taggedAgents(c.mentions);
+    if (agent) return agent;
+  }
+  return undefined;
+}
+
+/**
+ * Whether the agent picks up every reply in this thread by itself: it was tagged here, and nobody took the
+ * thread back since. Returns that agent, or undefined.
+ */
+export function answersReplies(state: CanvasState, threadId: Id): AgentKind | undefined {
+  return state.threads[threadId]?.agentReleased ? undefined : threadAgent(state, threadId);
 }
 
 /** The agent's last reply in a thread, if any. */
@@ -149,20 +176,21 @@ export function lastAgentReply(state: CanvasState, threadId: Id): Comment | unde
 /** Where the latest request to an agent in this thread stands. */
 export function agentState(state: CanvasState, threadId: Id): AgentState {
   const comments = commentsOf(state, threadId);
-  const thread = state.threads[threadId];
-  const laneAgent = state.lanes[thread?.anchor.laneId ?? '']?.agent ?? 'claude';
+  // Taken back for people: only a comment that tags the agent still reaches it.
+  const released = state.threads[threadId]?.agentReleased === true;
+  let owner: AgentKind | undefined;
   let ask: { comment: Comment; agent: AgentKind } | null = null;
   let answer: Comment | null = null;
-  let lastReply: Comment | undefined;
   for (const c of comments) {
     if (isAgentReply(c)) {
       if (ask) answer = c;
-      lastReply = c;
       continue;
     }
     if (c.author.kind !== 'person') continue;
-    const [tagged] = taggedAgents(c.mentions);
-    const agent = tagged ?? (thread && reopenedForAgent(thread, lastReply) ? laneAgent : undefined);
+    // Once a person tags the agent, the thread is the agent's: every later comment by a person is for it.
+    const tagged = taggedAgents(c.mentions)[0];
+    owner ??= tagged;
+    const agent = tagged ?? (released ? undefined : owner);
     if (agent) {
       ask = { comment: c, agent };
       answer = null;

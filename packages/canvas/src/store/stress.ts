@@ -2,7 +2,8 @@
 // Each copy is its own screen and its own flow, so the grid lays them out as it would a larger app.
 import type { Frame, LogEntry, MapFlow, MapScreen, Op, ScreenMap } from '@avec/protocol';
 
-export function repeatFrames(entries: readonly LogEntry[], count: number): LogEntry[] {
+/** With `changed`, every copy is marked as changed against the still it copies, as after a large turn. */
+export function repeatFrames(entries: readonly LogEntry[], count: number, changed = false): LogEntry[] {
   const frames = entries.flatMap((e) => (e.op.type === 'frame.captured' ? [e.op.frame] : []));
   const mapEntry = entries.findLast((e) => e.op.type === 'map.updated');
   if (frames.length === 0 || count <= frames.length) return [...entries];
@@ -22,7 +23,9 @@ export function repeatFrames(entries: readonly LogEntry[], count: number): LogEn
       if (frames.length + extra.length >= count) break;
       const subject = { ...frame.subject, screenId: tag(frame.subject.screenId, copy) };
       if (subject.flowId !== undefined) subject.flowId = tag(subject.flowId, copy);
-      extra.push({ ...frame, id: tag(frame.id, copy), subject });
+      const copied: Frame = { ...frame, id: tag(frame.id, copy), subject };
+      if (changed) copied.change = { fromFrameId: frame.id, boxes: [{ x: 24, y: 120 + (copy % 5) * 90, width: 200, height: 48 }], ratio: 0.03 };
+      extra.push(copied);
     }
   }
 

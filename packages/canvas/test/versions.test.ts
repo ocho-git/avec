@@ -124,3 +124,73 @@ test('times read in words', () => {
   assert.match(timeAgo(new Date(2026, 10, 21, 14, 3).getTime(), now, 'en-GB'), /^Yesterday 14:03$/);
   assert.match(timeAgo(new Date(2026, 10, 12, 9, 5).getTime(), now, 'en-GB'), /^12 Nov 09:05$/);
 });
+
+// Before and after on the still ------------------------------------------------------------------
+
+import { BOX_MAX, changeMarks, changedInVersion, compareFor, coverage, mergeBoxes, stillsForReply } from '../src/model/versions.ts';
+
+const SIZE = { width: 402, height: 874 };
+
+test('boxes close together become one', () => {
+  const out = mergeBoxes([{ x: 10, y: 10, width: 20, height: 20 }, { x: 40, y: 12, width: 20, height: 20 }, { x: 300, y: 600, width: 10, height: 10 }], SIZE);
+  assert.equal(out.most, false);
+  assert.deepEqual(out.boxes, [{ x: 10, y: 10, width: 50, height: 22 }, { x: 300, y: 600, width: 10, height: 10 }]);
+});
+
+test('never more than six boxes: the nearest merge first', () => {
+  const many = Array.from({ length: 14 }, (_, i) => ({ x: 20 + (i % 2) * 300, y: 20 + Math.floor(i / 2) * 120, width: 10, height: 10 }));
+  const out = mergeBoxes(many, SIZE);
+  assert.ok(out.boxes.length <= BOX_MAX, `${out.boxes.length} boxes`);
+  for (const b of many) assert.ok(out.boxes.some((m) => b.x >= m.x && b.y >= m.y && b.x + b.width <= m.x + m.width && b.y + b.height <= m.y + m.height), 'every change is still inside a box');
+});
+
+test('when most of the still moved there are no boxes, and it says so', () => {
+  // A strip that grew pushed everything below it down: boxes from there to the bottom.
+  const pushed = [{ x: 16, y: 200, width: 370, height: 60 }, { x: 16, y: 280, width: 370, height: 200 }, { x: 16, y: 500, width: 370, height: 300 }];
+  assert.deepEqual(mergeBoxes(pushed, SIZE), { boxes: [], most: true });
+});
+
+test('coverage counts overlaps once', () => {
+  assert.equal(coverage([], SIZE), 0);
+  const half = { x: 0, y: 0, width: 402, height: 437 };
+  assert.ok(Math.abs(coverage([half, half], SIZE) - 0.5) < 0.01);
+});
+
+test('a re-captured flow still gets no boxes; a preview does', () => {
+  const boxes = [{ x: 10, y: 10, width: 20, height: 20 }];
+  assert.deepEqual(changeMarks(at('f', 2, step, { source: 'flow', change: { fromFrameId: 'x', boxes, ratio: 0.01 } })), { boxes: [], most: false });
+  assert.deepEqual(changeMarks(at('p', 2, list, { change: { fromFrameId: 'x', boxes, ratio: 0.01 } })).boxes, boxes);
+  assert.deepEqual(changeMarks(at('n', 2, list)), { boxes: [], most: false });
+});
+
+test('a changed still is compared with the version before', () => {
+  assert.deepEqual(compareFor(state, state.frames.list2!), { before: state.frames.list1!, label: 'v1' });
+  assert.equal(compareFor(state, state.frames.list1!), null);
+});
+
+test('opening a replied thread shows the stills it is pinned to that changed in the reply\'s version', () => {
+  const frames = framesAsOf(state, 'lane');
+  assert.deepEqual(stillsForReply(state, { laneId: 'lane', screenId: 'List', stateId: 'default' }, { turnId: 'turn_a' }, frames), ['list2']);
+  // A thread on another state, or a reply whose turn has no version yet: nothing.
+  assert.deepEqual(stillsForReply(state, { laneId: 'lane', screenId: 'List', stateId: 'other' }, { turnId: 'turn_a' }, frames), []);
+  assert.deepEqual(stillsForReply(state, { laneId: 'lane', screenId: 'List', stateId: 'default' }, { turnId: 'turn_none' }, frames), []);
+  assert.deepEqual(stillsForReply(state, { laneId: 'lane', place: { view: 'grid', x: 0, y: 0 } }, { turnId: 'turn_a' }, frames), []);
+});
+
+test('what changed in a version: screens first, then re-captured flow steps', () => {
+  const { screens, recaptured } = changedInVersion(state, 'v2', 'List');
+  assert.deepEqual(screens.map((f) => f.id), ['list2']);
+  assert.deepEqual(recaptured.map((f) => f.id), ['step2']);
+});
+
+test('a pressed still is shown in its own version: that number, or null when it is the newest', async () => {
+  const { versionToShow } = await import('../src/model/versions.ts');
+  // list1 was retaken in v2: to see it, the canvas shows v1. detail3 is in the newest version.
+  assert.equal(versionToShow(state, state.frames.list1!), 1);
+  assert.equal(versionToShow(state, state.frames.list2!), 2);
+  assert.equal(versionToShow(state, state.frames.detail3!), null);
+  // A still whose version is unknown, or that was retaken within its own version, cannot be shown.
+  assert.equal(versionToShow(state, { ...state.frames.list1!, id: 'ghost', versionId: 'v9' }), undefined);
+  const again = replay(log([...ops, { type: 'frame.captured', frame: at('detail3b', 3, detail) }]));
+  assert.equal(versionToShow(again, again.frames.detail3!), undefined);
+});

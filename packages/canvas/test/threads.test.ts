@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { replay, type Actor, type Comment, type Op, type Thread } from '@avec/protocol';
 import { gridLayout } from '../src/layout/grid.ts';
 import {
-  agentState, agentStateLine, anchorFor, framesWithOpenThreads, matchFrame, newId, placePins, textParts, threadsOf,
+  agentState, agentStateLine, anchorFor, answersReplies, framesWithOpenThreads, matchFrame, newId, placePins, textParts, threadAgent, threadsOf,
 } from '../src/model/threads.ts';
 import { frame, log, map, region } from './helpers.ts';
 
@@ -122,13 +122,30 @@ test('a new tagged comment after a reply waits again', () => {
   assert.deepEqual(agentState(s, 't1'), { kind: 'waiting', agent: 'claude', commentId: 'c3' });
 });
 
-test('an untagged note after a reply leaves the reply standing', () => {
+test('once the agent is tagged the thread is its: an untagged answer to its question goes to it too', () => {
   const s = stateWith([
     open('@claude make it blue'),
-    { type: 'comment.added', comment: comment('c2', 't1', claude, 'Done.', { reply: { status: 'question' } }) },
-    { type: 'comment.added', comment: comment('c3', 't1', me, 'thanks') },
+    { type: 'comment.added', comment: comment('c2', 't1', claude, 'Which blue?', { reply: { status: 'question' } }) },
+    { type: 'comment.added', comment: comment('c3', 't1', me, 'the darker one') },
   ]);
-  assert.equal(agentStateLine(agentState(s, 't1')), 'Question');
+  assert.deepEqual(agentState(s, 't1'), { kind: 'waiting', agent: 'claude', commentId: 'c3' });
+  assert.equal(threadAgent(s, 't1'), 'claude');
+});
+
+test('a thread nobody tagged the agent in stays between people', () => {
+  const s = stateWith([open('looks tight'), { type: 'comment.added', comment: comment('c2', 't1', me, 'agreed') }]);
+  assert.equal(threadAgent(s, 't1'), undefined);
+  assert.equal(agentState(s, 't1').kind, 'note');
+});
+
+test('a tag later in a thread makes it the agent\'s from there on', () => {
+  const s = stateWith([
+    open('looks tight'),
+    { type: 'comment.added', comment: comment('c2', 't1', me, '@claude can you fix it') },
+    { type: 'comment.delivered', commentId: 'c2', sessionId: 's' },
+    { type: 'comment.added', comment: comment('c3', 't1', me, 'and the title too') },
+  ]);
+  assert.equal(agentState(s, 't1').kind, 'waiting', 'the newest comment is not with the agent yet');
 });
 
 test('threads of a lane come oldest first', () => {
@@ -166,11 +183,32 @@ test('a note that reopens a thread the agent answered goes back to the agent, ta
   assert.equal(agentStateLine(agentState(s, 't1')), 'Waiting for Claude');
 });
 
-test('an untagged note in a thread that was never reopened stays a note', () => {
-  const s = stateWith([
+test('a thread about a drawing on a flow step matches that step only, and pins at the drawing', () => {
+  const t = { ...thread('t1', { laneId: 'lane', screenId: 'List', stateId: 'default', flowId: 'open', stepIndex: 0 }), strokes: ['s1'] };
+  const preview = frame('pv', { screenId: 'List', stateId: 'default' });
+  const stepped = frame('fs', { screenId: 'List', stateId: 'default', flowId: 'open', stepIndex: 0 });
+  assert.equal(matchFrame(t.anchor, preview), null);
+  assert.equal(matchFrame(t.anchor, stepped), 'exact');
+  const layout = gridLayout({ frames: [preview, stepped], map });
+  const s1 = { id: 's1', anchor: t.anchor, points: [[40, 100, 0.5], [120, 60, 0.5]] as [number, number, number][], color: '#f2423a', width: 3, author: me, createdAt: 0 };
+  const pins = placePins([t], layout.frames, undefined, { s1 });
+  const placed = layout.frames.find((p) => p.frame.id === 'fs')!;
+  assert.deepEqual(pins.map((p) => [p.frameId, p.x - placed.x, p.y - placed.y]), [['fs', 120, 60]]);
+  assert.equal(pins[0]?.box, undefined, 'the drawing marks itself; no outline box');
+});
+
+test('a thread taken back from the agent: replies stay between people, a tag still reaches it, handing it back restores it', () => {
+  const base: Op[] = [
     open('@claude make it blue'),
-    { type: 'comment.added', comment: comment('c2', 't1', claude, 'Done.', { reply: { status: 'done' }, createdAt: 10 }) },
-    { type: 'comment.added', comment: comment('c3', 't1', me, 'thanks', { createdAt: 20 }) },
-  ]);
-  assert.equal(agentState(s, 't1').kind, 'replied');
+    { type: 'comment.added', comment: comment('c2', 't1', claude, 'Done.', { reply: { status: 'done' } }) },
+  ];
+  const released = stateWith([...base, { type: 'thread.released', threadId: 't1', released: true }, { type: 'comment.added', comment: comment('c3', 't1', me, 'thanks') }]);
+  assert.equal(answersReplies(released, 't1'), undefined);
+  assert.equal(threadAgent(released, 't1'), 'claude', 'still the thread the agent was tagged in');
+  assert.equal(agentState(released, 't1').kind, 'replied', 'an untagged reply is not for the agent');
+  const tagged = stateWith([...base, { type: 'thread.released', threadId: 't1', released: true }, { type: 'comment.added', comment: comment('c3', 't1', me, '@claude one more thing') }]);
+  assert.equal(agentState(tagged, 't1').kind, 'waiting');
+  const back = stateWith([...base, { type: 'thread.released', threadId: 't1', released: true }, { type: 'thread.released', threadId: 't1', released: false }, { type: 'comment.added', comment: comment('c3', 't1', me, 'and darker') }]);
+  assert.equal(answersReplies(back, 't1'), 'claude');
+  assert.equal(agentState(back, 't1').kind, 'waiting');
 });

@@ -8,7 +8,8 @@ export type Selection =
   /** A picture someone pasted or dropped. */
   | { kind: 'media'; mediaId: Id }
   /** A thread, opened from its pin or from a list. */
-  | { kind: 'thread'; threadId: Id }
+  /** `beside`: the placement the panel sits beside instead of its own still, after a jump from its list. */
+  | { kind: 'thread'; threadId: Id; key?: string; beside?: string }
   /** A spot in empty canvas space, for a note. World units of the current view's layout. */
   | { kind: 'place'; x: number; y: number };
 

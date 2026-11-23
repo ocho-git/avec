@@ -4,7 +4,7 @@ import { CHROME_HEIGHT, detailFor, frameLines } from '../chrome.ts';
 import { imageUrl, pickWidth } from '../images.ts';
 import type { Layout, PlacedFrame } from '../layout/index.ts';
 import { firstLook } from '../layout/view.ts';
-import { INK_WIDTH, polygonPath, smoothStroke, STEADY, strokeOutline, strokesAt, type InkPoint, type PlacedStroke } from '../model/ink.ts';
+import { INK_WIDTH, polygonPath, smoothStroke, STEADY, strokeOutline, type InkPoint, type PlacedStroke } from '../model/ink.ts';
 import { regionAt, visibleRegions, type VisibleRegion } from '../regions.ts';
 import type { PinView, Selection } from '../selection.ts';
 import type { ViewportController } from '../viewport/controller.ts';
@@ -18,7 +18,7 @@ export interface Compare {
   label: string;
 }
 
-export type Tool = 'select' | 'note' | 'pen' | 'eraser';
+export type Tool = 'select' | 'note' | 'pen';
 
 interface SurfaceProps {
   layout: Layout;
@@ -37,14 +37,19 @@ interface SurfaceProps {
   pins: readonly PinView[];
   strokes: readonly PlacedStroke[];
   media: readonly Media[];
-  compare: Compare | null;
+  /** Stills shown as before and after, by frame id. */
+  compares: ReadonlyMap<Id, Compare>;
+  /** The mark in a changed still's header was pressed. */
+  onToggleCompare(frameId: Id): void;
   /** Frames this viewer has not looked at. */
   unseen: ReadonlySet<Id>;
   tool: Tool;
   inkColor: string;
   /** A finished stroke, in world units. */
   onStroke(points: InkPoint[]): void;
-  onErase(strokeIds: Id[]): void;
+  /** Strokes of the open thread, drawn as selected; strokes of the drawing being made. */
+  selectedStrokes: ReadonlySet<Id>;
+  draftStrokes: ReadonlySet<Id>;
   /** Pictures dropped at a world point. */
   onDropFiles(files: File[], at: Point): void;
   /** Frames that were on the page, large enough to read, for a moment. */
@@ -60,8 +65,6 @@ export const PIN_GAP = 24;
 /** A frame drawn at least this wide on the page, for this long, counts as looked at. */
 const LOOK_WIDTH = 200;
 const LOOK_MS = 900;
-/** How far the eraser reaches, in page pixels. */
-const ERASER_REACH = 10;
 /** Zoom steps at which the chrome is reconsidered: four per doubling. */
 const bandOf = (k: number) => Math.round(Math.log2(k) * 4);
 
@@ -69,7 +72,7 @@ const regionCache = new WeakMap<Frame, VisibleRegion[]>();
 const isPicture = (f: File) => f.type === 'image/png' || f.type === 'image/jpeg';
 
 export function Surface(props: SurfaceProps) {
-  const { layout, viewKey, savedViewport, state, lane, imageBase, controller, insets, selection, pins, strokes, media, compare, unseen, tool, inkColor } = props;
+  const { layout, viewKey, savedViewport, state, lane, imageBase, controller, insets, selection, pins, strokes, media, compares, unseen, tool, inkColor } = props;
   const root = useRef<HTMLDivElement>(null);
   const framesLayer = useRef<HTMLDivElement>(null);
   const overlayLayer = useRef<HTMLDivElement>(null);
@@ -228,21 +231,79 @@ export function Surface(props: SurfaceProps) {
       const world = toWorld(controller.viewport, at);
       const placed = latest.current.layout.frames.find((p) => contains(p, world));
       if (!placed) return null;
-      if (latest.current.compare?.frameId === placed.frame.id) return { placed, region: null };
+      if (latest.current.compares.has(placed.frame.id)) return { placed, region: null };
       return { placed, region: regionAt(regionsOf(placed), { x: world.x - placed.x, y: world.y - placed.y }) };
     },
     [controller, regionsOf],
   );
 
-  /** Moves the wipe of the compared frame under the page point to that point. */
+  /** The compare mark in a still's header under a page point, given a little extra room for a finger. */
+  const markAt = useCallback((at: Point, pointerType = 'mouse'): { key: string; frameId: Id; el: HTMLElement } | null => {
+    const box = root.current?.getBoundingClientRect();
+    if (!box) return null;
+    const room = pointerType === 'touch' ? 12 : 4;
+    for (const el of framesLayer.current?.querySelectorAll<HTMLElement>('.frame-change[data-key]') ?? []) {
+      const r = el.getBoundingClientRect();
+      const x = at.x + box.left, y = at.y + box.top;
+      if (x >= r.left - room && x <= r.right + room && y >= r.top - room && y <= r.bottom + room) {
+        const placed = latest.current.layout.frames.find((p) => p.key === el.dataset.key);
+        if (placed) return { key: placed.key, frameId: placed.frame.id, el };
+      }
+    }
+    return null;
+  }, []);
+  const hoveredMark = useRef<HTMLElement | null>(null);
+
+  /**
+   * The lines above a still (title, state, file, version) and a group's title, as targets for selecting the
+   * screen. The whole line counts, not only the letters. A group's title stands for its first still.
+   */
+  const headerAt = useCallback((at: Point, pointerType = 'mouse'): { placed: PlacedFrame; el: HTMLElement } | null => {
+    const box = root.current?.getBoundingClientRect();
+    if (!box) return null;
+    const room = pointerType === 'touch' ? 6 : 1;
+    const x = at.x + box.left, y = at.y + box.top;
+    const inside = (r: DOMRect) => x >= r.left - room && x <= r.right + room && y >= r.top - room && y <= r.bottom + room;
+    for (const el of framesLayer.current?.querySelectorAll<HTMLElement>('.frame-chrome') ?? []) {
+      if (!inside(el.getBoundingClientRect())) continue;
+      const placed = latest.current.layout.frames.find((p) => p.key === (el.parentElement as HTMLElement | null)?.dataset.key);
+      if (placed) return { placed, el };
+    }
+    for (const el of framesLayer.current?.querySelectorAll<HTMLElement>('.group-title') ?? []) {
+      // Only its own line (18 px): the rest of its box is room it keeps for the stills' lines below it.
+      const r = el.getBoundingClientRect();
+      if (!inside(new DOMRect(r.left, r.top, r.width, 18))) continue;
+      const group = (el.parentElement as HTMLElement | null)?.dataset.group;
+      const placed = latest.current.layout.frames.find((p) => p.groupId === group);
+      if (placed) return { placed, el };
+    }
+    return null;
+  }, []);
+
+  /** Whether a placement is the still that is selected now (the screen, or one of its elements). */
+  const isSelected = useCallback((placed: PlacedFrame): boolean => {
+    const s = latest.current.selection;
+    if (s?.kind !== 'frame') return false;
+    return s.key ? s.key === placed.key : s.frameId === placed.frame.id;
+  }, []);
+  const hoveredStill = useRef<HTMLElement | null>(null);
+  const markStill = useCallback((key: string | null) => {
+    const el = key ? framesLayer.current?.querySelector<HTMLElement>(`.frame[data-key="${CSS.escape(key)}"]`) ?? null : null;
+    if (hoveredStill.current === el) return;
+    if (hoveredStill.current) delete hoveredStill.current.dataset.hover;
+    if (el) el.dataset.hover = '';
+    hoveredStill.current = el;
+  }, []);
+
+  /** Moves the wipe of the compared still under the page point to that point. */
   const wipeTo = useCallback(
     (at: Point, key?: string): string | null => {
-      const c = latest.current.compare;
-      if (!c) return null;
+      const compared = latest.current.compares;
+      if (compared.size === 0) return null;
       const world = toWorld(controller.viewport, at);
       const placed = key
         ? latest.current.layout.frames.find((p) => p.key === key)
-        : latest.current.layout.frames.find((p) => p.frame.id === c.frameId && contains(p, world));
+        : latest.current.layout.frames.find((p) => compared.has(p.frame.id) && contains(p, world));
       if (!placed) return null;
       const t = Math.min(1, Math.max(0, (world.x - placed.x) / placed.width));
       const el = framesLayer.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(placed.key)}"] .wipe`);
@@ -251,6 +312,19 @@ export function Surface(props: SurfaceProps) {
     },
     [controller],
   );
+
+  /**
+   * A still in compare shows the new version whole, and the wipe only while the pointer is on it (or a finger
+   * presses on it). `data-wiping` on the still's element says which one; it is set here, not through React.
+   */
+  const wiping = useRef<HTMLElement | null>(null);
+  const showWipe = useCallback((key: string | null) => {
+    const el = key ? framesLayer.current?.querySelector<HTMLElement>(`.frame[data-key="${CSS.escape(key)}"]`) ?? null : null;
+    if (wiping.current === el) return;
+    if (wiping.current) delete wiping.current.dataset.wiping;
+    if (el) el.dataset.wiping = '';
+    wiping.current = el;
+  }, []);
 
   /** A stroke being drawn: shown at once, handed over when the pen lifts. */
   const drawing = useCallback(
@@ -276,20 +350,6 @@ export function Surface(props: SurfaceProps) {
     [controller],
   );
 
-  const erasing = useCallback(
-    (start: Point): PressHandler => {
-      const erase = (p: Point) => {
-        const k = controller.viewport.k;
-        const w = toWorld(controller.viewport, p);
-        const ids = strokesAt(w.x, w.y, latest.current.strokes, ERASER_REACH / k, INK_WIDTH / k);
-        if (ids.length) latest.current.onErase(ids);
-      };
-      erase(start);
-      return { move: (p) => erase(p), end: () => {} };
-    },
-    [controller],
-  );
-
   useEffect(() => {
     const el = root.current!;
     const box = hoverBox.current!;
@@ -298,17 +358,26 @@ export function Surface(props: SurfaceProps) {
         const t = latest.current.tool;
         const pin = at && t === 'select' ? pinAt(at) : null;
         setHoverPin(pin?.key ?? null);
-        el.dataset.over = pin ? 'pin' : '';
-        if (!at || pin || t === 'pen' || t === 'eraser') {
+        const mark = at && !pin && t === 'select' ? markAt(at) : null;
+        if (hoveredMark.current !== (mark?.el ?? null)) {
+          delete hoveredMark.current?.dataset.hover;
+          if (mark) mark.el.dataset.hover = '';
+          hoveredMark.current = mark?.el ?? null;
+        }
+        const header = at && !pin && !mark && t === 'select' ? headerAt(at) : null;
+        el.dataset.over = pin ? 'pin' : mark ? 'mark' : header ? 'header' : '';
+        const wipe = at && !pin && !mark && !header && t !== 'pen' ? wipeTo(at) : null;
+        showWipe(wipe);
+        if (!at || pin || t === 'pen' || wipe) {
+          markStill(null);
           box.hidden = true;
           return;
         }
-        if (wipeTo(at)) {
-          box.hidden = true;
-          return;
-        }
-        const found = hit(at);
-        if (!found?.region) {
+        const found = header ? null : hit(at);
+        // A still not selected yet answers as a whole: a click selects the screen. Its elements answer once it is.
+        const still = header?.placed ?? found?.placed ?? null;
+        markStill(still && !isSelected(still) ? still.key : null);
+        if (!found?.region || !isSelected(found.placed)) {
           box.hidden = true;
           return;
         }
@@ -322,18 +391,30 @@ export function Surface(props: SurfaceProps) {
       onPress(at, pointerType, pressure) {
         const t = latest.current.tool;
         if (t === 'pen') return drawing(at, pointerType, pressure);
-        if (t === 'eraser') return erasing(at);
-        if (pinAt(at)) return null;
+        if (pinAt(at) || markAt(at, pointerType)) return null;
         const key = wipeTo(at);
         if (!key) return null;
-        return { move: (p) => void wipeTo(p, key), end: () => {} };
+        showWipe(key);
+        // A finger shows the wipe while it presses; lifting it returns to the new version. A mouse stays on hover.
+        return { move: (p) => void wipeTo(p, key), end: () => (pointerType === 'mouse' ? undefined : showWipe(null)) };
       },
-      onTap(at) {
+      onTap(at, pointerType) {
         const { onSelect, tool: t } = latest.current;
-        if (t === 'pen' || t === 'eraser') return;
+        if (t === 'pen') return;
         const pin = pinAt(at);
         if (pin) {
-          onSelect({ kind: 'thread', threadId: pin.threadId });
+          onSelect({ kind: 'thread', threadId: pin.threadId, key: pin.key });
+          return;
+        }
+        const mark = markAt(at, pointerType);
+        if (mark) {
+          latest.current.onToggleCompare(mark.frameId);
+          return;
+        }
+        // The lines above a still, or a group's title: the screen.
+        const header = headerAt(at, pointerType);
+        if (header) {
+          onSelect({ kind: 'frame', frameId: header.placed.frame.id, key: header.placed.key, region: null });
           return;
         }
         const picture = mediaAt(at);
@@ -342,14 +423,15 @@ export function Surface(props: SurfaceProps) {
           return;
         }
         const found = hit(at);
-        if (found) onSelect({ kind: 'frame', frameId: found.placed.frame.id, key: found.placed.key, region: found.region });
+        // First the screen; once it is selected, an element on it. A click on its empty parts keeps the screen.
+        if (found) onSelect({ kind: 'frame', frameId: found.placed.frame.id, key: found.placed.key, region: isSelected(found.placed) ? found.region : null });
         else if (t === 'note') {
           const w = toWorld(controller.viewport, at);
           onSelect({ kind: 'place', x: w.x, y: w.y });
         } else onSelect(null);
       },
       onDoubleTap(at) {
-        if (latest.current.tool === 'pen' || latest.current.tool === 'eraser' || pinAt(at)) return;
+        if (latest.current.tool === 'pen' || pinAt(at) || markAt(at)) return;
         const found = hit(at);
         if (!found) return;
         const { insets: i, layout: l } = latest.current;
@@ -359,7 +441,7 @@ export function Surface(props: SurfaceProps) {
         else controller.animateTo(target);
       },
     });
-  }, [controller, hit, pinAt, mediaAt, wipeTo, drawing, erasing]);
+  }, [controller, hit, pinAt, markAt, headerAt, isSelected, markStill, mediaAt, wipeTo, showWipe, drawing]);
 
   const k = 2 ** (band / 4);
   const headroom = layout.headroom * k;
@@ -394,7 +476,7 @@ export function Surface(props: SurfaceProps) {
           d = polygonPath(strokeOutline(s.stroke.points as InkPoint[], widthWorld(s)));
           cache.set(id, d);
         }
-        return { key: s.key, d, color: s.stroke.color, dx: s.dx, dy: s.dy };
+        return { key: s.key, id, d, color: s.stroke.color, dx: s.dx, dy: s.dy };
       });
   }, [strokes, visibleKeys, k]);
 
@@ -428,6 +510,7 @@ export function Surface(props: SurfaceProps) {
             <div
               key={group.id}
               className="group"
+              data-group={group.id}
               data-detail={detailFor((first?.width ?? 0) * k, headroom)}
               style={{ left: group.x, top: group.y, '--w': group.width } as CSSProperties}
             >
@@ -476,7 +559,7 @@ export function Surface(props: SurfaceProps) {
           const placed = byKey.get(stale.key);
           if (!placed) return null;
           const copy = placed.frame.id.split('~')[1];
-          const comparing = compare?.frameId === placed.frame.id ? compare : undefined;
+          const comparing = compares.get(placed.frame.id);
           return (
             <FrameView
               key={placed.key}
@@ -486,7 +569,7 @@ export function Surface(props: SurfaceProps) {
               devicePixels={placed.width * restK * dpr}
               imageBase={imageBase}
               rounded={platform === 'ios'}
-              selected={selectedPlaced?.frame.id === placed.frame.id && selectedRegion === null}
+              selected={selectedPlaced?.key === placed.key}
               unseen={unseen.has(placed.frame.id)}
               compareWith={comparing ? { frame: comparing.before, label: comparing.label } : undefined}
               bust={copy}
@@ -511,7 +594,14 @@ export function Surface(props: SurfaceProps) {
       <div className="layer" ref={overlayLayer}>
         <svg className="ink" width="1" height="1" aria-hidden="true">
           {inkPaths.map((p) => (
-            <path key={p.key} d={p.d} fill={p.color} transform={p.dx || p.dy ? `translate(${p.dx} ${p.dy})` : undefined} />
+            <path
+              key={p.key}
+              d={p.d}
+              fill={p.color}
+              data-selected={props.selectedStrokes.has(p.id) || undefined}
+              data-draft={props.draftStrokes.has(p.id) || undefined}
+              transform={p.dx || p.dy ? `translate(${p.dx} ${p.dy})` : undefined}
+            />
           ))}
           <path ref={livePath} className="ink-live" />
         </svg>

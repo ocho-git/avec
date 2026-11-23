@@ -77,11 +77,9 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
       dragging = e.button === 1 || space;
       trail = [];
       claimed = !dragging && e.button === 0 ? (handlers.onPress?.(p, e.pointerType, e.pressure) ?? null) : null;
-      if (claimed) {
-        dragging = true;
-        handlers.onHover(null);
-      }
-      if (dragging) handlers.onHover(null);
+      // A claimed press (the wipe, the pen) keeps what it shows; it is not a pan, so hover is left alone.
+      if (claimed) dragging = true;
+      else if (dragging) handlers.onHover(null);
       if (e.button === 1) e.preventDefault();
     } else {
       // A second finger: this is a pinch, not a tap, and not a claimed drag.

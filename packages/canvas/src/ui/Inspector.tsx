@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { CanvasState, Lane, Op, Thread, ViewMode } from '@avec/protocol';
+import type { Anchor, CanvasState, Lane, Op, Thread, ViewMode } from '@avec/protocol';
 import type { FrameLines } from '../chrome.ts';
 import type { PlacedFrame } from '../layout/index.ts';
 import { agentState, agentStateLine, anchorFor, newId } from '../model/threads.ts';
@@ -7,7 +7,7 @@ import { changeLabel } from '../model/versions.ts';
 import { kindName, rectText, regionTitle, type VisibleRegion } from '../regions.ts';
 import type { ProposeResult } from '../store/source.ts';
 import { Composer } from './Composer.tsx';
-import { CloseIcon, CompareIcon } from './icons.tsx';
+import { CloseIcon, LinkIcon } from './icons.tsx';
 import { CommentText } from './ThreadView.tsx';
 
 interface InspectorProps {
@@ -19,18 +19,19 @@ interface InspectorProps {
   lines: FrameLines;
   /** Threads on this element, or on this frame's screen and state. */
   threads: readonly Thread[];
-  comparing: boolean;
-  /** The version label of the frame it would be compared with, when there is one. */
-  compareLabel: string | null;
-  onCompare(on: boolean): void;
   onOpenThread(threadId: string): void;
   propose(op: Op): Promise<ProposeResult>;
   onClose(): void;
+  /** Puts a link to this screen on the clipboard. */
+  onCopyLink(): void;
 }
 
-/** What is selected, in words, and the comments on it: an element on a still, or the still itself. */
+/**
+ * A comment on what is selected: an element on a still, or the still itself. Writing comes first; what the
+ * element is (kind, identifier, label, frame) is folded away under Details.
+ */
 export function Inspector(props: InspectorProps) {
-  const { state, lane, placed, region, screenTitle, lines, threads, comparing, compareLabel, onCompare, onOpenThread, propose, onClose } = props;
+  const { state, lane, placed, region, screenTitle, lines, threads, onOpenThread, propose, onClose, onCopyLink } = props;
   const where = [screenTitle, lines.title !== screenTitle ? lines.title : '', lines.state].filter(Boolean).join(' · ');
   const change = changeLabel(placed.frame);
   // Only an element with our own identifier can carry a comment that survives a re-render.
@@ -47,51 +48,21 @@ export function Inspector(props: InspectorProps) {
   };
 
   return (
-    <aside className="panel" aria-label={region ? 'Element' : 'Frame'}>
+    <aside className="panel" aria-label={region ? 'Comment on an element' : 'Comment on a screen'}>
       <header className="panel-head">
         <div className="panel-title">
-          <h2>{region ? regionTitle(region) : placed.frame.title}</h2>
-          {!region && change && <p className="panel-sub" data-kind={change.kind}>{change.text}</p>}
+          <h2>{region ? regionTitle(region) : where || placed.frame.title}</h2>
+          <p className="panel-sub">
+            {region ? region.identifier ? <code>{region.identifier}</code> : 'No identifier of ours' : change ? change.text : 'Whole screen'}
+          </p>
         </div>
-        {!region && compareLabel && (
-          <button type="button" className="text-button" data-on={comparing || undefined} onClick={() => onCompare(!comparing)} title="Compare with the version before">
-            <CompareIcon />
-            {comparing ? 'Comparing' : `Compare with ${compareLabel}`}
-          </button>
-        )}
+        <button type="button" className="icon-button" onClick={onCopyLink} aria-label="Copy a link to this screen" title="Copy a link to this screen">
+          <LinkIcon />
+        </button>
         <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
           <CloseIcon />
         </button>
       </header>
-      {region ? (
-        <dl>
-          <Row name="Kind">{kindName(region.kind)}</Row>
-          <Row name="Identifier">{region.identifier ? <code>{region.identifier}</code> : <span className="none">None</span>}</Row>
-          {region.label && <Row name="Label">{region.label}</Row>}
-          {region.value && <Row name="Value">{region.value}</Row>}
-          <Row name="Frame">
-            <code>{rectText(region.frame)}</code>
-          </Row>
-          <Row name="On">{where}</Row>
-        </dl>
-      ) : (
-        <dl>
-          <Row name="Screen">{screenTitle}</Row>
-          {(lines.state || lines.title !== placed.frame.title) && <Row name="State">{lines.state || lines.title}</Row>}
-          {lines.sourcePath && (
-            <Row name="Source">
-              <code>{lines.sourcePath}</code>
-            </Row>
-          )}
-          {lines.version && <Row name="Version">{lines.version}</Row>}
-          <Row name="Size">
-            <code>
-              {Math.round(placed.width)} × {Math.round(placed.height)} pt
-            </code>
-          </Row>
-          <Row name="Elements">{placed.frame.regions.length === 0 ? <span className="none">None captured</span> : String(placed.frame.regions.length)}</Row>
-        </dl>
-      )}
 
       {threads.length > 0 && (
         <ul className="thread-list">
@@ -123,6 +94,39 @@ export function Inspector(props: InspectorProps) {
       ) : (
         <p className="panel-note">This element has no identifier of ours, so a comment could not follow it. Comment on the screen, or ask the agent to give it one.</p>
       )}
+
+      <details className="details">
+        <summary>Details</summary>
+        {region ? (
+          <dl>
+            <Row name="Kind">{kindName(region.kind)}</Row>
+            <Row name="Identifier">{region.identifier ? <code>{region.identifier}</code> : <span className="none">None</span>}</Row>
+            {region.label && <Row name="Label">{region.label}</Row>}
+            {region.value && <Row name="Value">{region.value}</Row>}
+            <Row name="Frame">
+              <code>{rectText(region.frame)}</code>
+            </Row>
+            <Row name="On">{where}</Row>
+          </dl>
+        ) : (
+          <dl>
+            <Row name="Screen">{screenTitle}</Row>
+            {(lines.state || lines.title !== placed.frame.title) && <Row name="State">{lines.state || lines.title}</Row>}
+            {lines.sourcePath && (
+              <Row name="Source">
+                <code>{lines.sourcePath}</code>
+              </Row>
+            )}
+            {lines.version && <Row name="Version">{lines.version}</Row>}
+            <Row name="Size">
+              <code>
+                {Math.round(placed.width)} × {Math.round(placed.height)} pt
+              </code>
+            </Row>
+            <Row name="Elements">{placed.frame.regions.length === 0 ? <span className="none">None captured</span> : String(placed.frame.regions.length)}</Row>
+          </dl>
+        )}
+      </details>
     </aside>
   );
 }
@@ -158,6 +162,43 @@ export function PlaceComposer({ lane, at, view, propose, onOpenThread, onClose }
       <Composer draftKey={`place:${view}:${Math.round(at.x)}:${Math.round(at.y)}`} placeholder="Add a note" agent={lane.agent} onSend={send} autoFocus />
     </aside>
   );
+}
+
+/** What a drawing is about: written beside it. Sending opens a thread that owns its strokes. */
+export function DrawingComposer({ lane, where, count, onSend, onClose }: {
+  lane: Lane;
+  /** The still it is on, or "On the canvas". */
+  where: string;
+  count: number;
+  onSend(text: string): Promise<string | null>;
+  onClose(): void;
+}) {
+  return (
+    <aside className="panel" aria-label="Drawing">
+      <header className="panel-head">
+        <div className="panel-title">
+          <h2>{where}</h2>
+          <p className="panel-sub">{count === 1 ? 'Drawing · 1 stroke' : `Drawing · ${count} strokes`}. Keep drawing to add to it.</p>
+        </div>
+        <button type="button" className="icon-button" onClick={onClose} aria-label="Discard the drawing" title="Discard the drawing  Esc">
+          <CloseIcon />
+        </button>
+      </header>
+      <Composer draftKey="drawing" placeholder="Say what the drawing is about" agent={lane.agent} onSend={onSend} />
+    </aside>
+  );
+}
+
+/** The anchor for a thread about a drawing on a still: the still's subject, with no element. */
+export function drawingAnchor(stroke: Anchor): Anchor {
+  const a: Anchor = { laneId: stroke.laneId };
+  if (stroke.screenId !== undefined) a.screenId = stroke.screenId;
+  if (stroke.stateId !== undefined) a.stateId = stroke.stateId;
+  if (stroke.flowId !== undefined) {
+    a.flowId = stroke.flowId;
+    a.stepIndex = stroke.stepIndex ?? 0;
+  }
+  return a;
 }
 
 function Row({ name, children }: { name: string; children: ReactNode }) {

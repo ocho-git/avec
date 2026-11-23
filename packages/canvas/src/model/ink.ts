@@ -1,4 +1,4 @@
-// The pen. Pure: smoothing, the outline a stroke is drawn as, where it is anchored, and what an eraser touches.
+// The pen. Pure: smoothing, the outline a stroke is drawn as, where it is anchored, and which strokes show.
 //
 // A stroke drawn on a still is anchored to that still's subject (its screen and state, and its flow step when
 // drawn on one), with its points in the still's own points, so it shows on that still in every view and version.
@@ -177,37 +177,38 @@ export function placeStrokes(strokes: readonly Stroke[], frames: readonly Placed
   return out;
 }
 
-/** Distance from a point to a placed stroke's line, in world units. */
-export function distanceToStroke(x: number, y: number, placed: PlacedStroke): number {
-  const pts = placed.stroke.points;
-  let best = Infinity;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i]!;
-    const b = pts[Math.min(pts.length - 1, i + 1)]!;
-    best = Math.min(best, segmentDistance(x, y, a[0] + placed.dx, a[1] + placed.dy, b[0] + placed.dx, b[1] + placed.dy));
+
+
+
+/** Whether a new stroke belongs to the drawing being made: the very same still, or empty space in the same view. */
+export function sameDrawing(a: Anchor, b: Anchor): boolean {
+  if (a.place || b.place) return !!a.place && !!b.place && a.place.view === b.place.view && a.laneId === b.laneId;
+  return a.laneId === b.laneId && a.screenId === b.screenId && a.stateId === b.stateId && a.flowId === b.flowId && (a.stepIndex ?? 0) === (b.stepIndex ?? 0);
+}
+
+/** The box round some strokes' points, in their own units, or null when there are none. */
+export function strokeBox(strokes: readonly { points: readonly (readonly number[])[] }[]): { x: number; y: number; width: number; height: number } | null {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const s of strokes) {
+    for (const [x, y] of s.points) {
+      if (x! < x0) x0 = x!;
+      if (y! < y0) y0 = y!;
+      if (x! > x1) x1 = x!;
+      if (y! > y1) y1 = y!;
+    }
   }
-  return best;
+  return x0 === Infinity ? null : { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 }
 
-function segmentDistance(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
-  const dx = bx - ax, dy = by - ay;
-  const len = dx * dx + dy * dy;
-  const t = len === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-/** The strokes an eraser at this world point touches, given how far it reaches in world units. */
-export function strokesAt(x: number, y: number, placed: readonly PlacedStroke[], reach: number, widthWorld: number): Id[] {
-  const hit = new Set<Id>();
-  for (const p of placed) {
-    if (hit.has(p.stroke.id)) continue;
-    if (distanceToStroke(x, y, p) <= reach + widthWorld / 2) hit.add(p.stroke.id);
-  }
-  return [...hit];
-}
-
-/** The newest of your own strokes that is still there: what undo takes away. */
-export function lastOwnStroke(mine: readonly Id[], present: (id: Id) => boolean): Id | undefined {
-  for (let i = mine.length - 1; i >= 0; i--) if (present(mine[i]!)) return mine[i];
-  return undefined;
+/**
+ * Which strokes to draw. A drawing belongs to its thread: it shows while the thread is open, and while the
+ * thread is selected even once resolved. Loose strokes (from before drawings were comments) always show.
+ */
+export function strokesToShow(strokes: readonly Stroke[], threads: readonly { id: Id; status: 'open' | 'resolved'; strokes?: Id[] }[], selectedThread?: Id): Stroke[] {
+  const owner = new Map<Id, { id: Id; status: 'open' | 'resolved' }>();
+  for (const t of threads) for (const id of t.strokes ?? []) owner.set(id, t);
+  return strokes.filter((s) => {
+    const t = owner.get(s.id);
+    return !t || t.status === 'open' || t.id === selectedThread;
+  });
 }

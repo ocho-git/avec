@@ -1,5 +1,5 @@
 // Versions of a lane and what the canvas looked like at each. Pure.
-import { subjectKey, type CanvasState, type ChangedFile, type Frame, type Id, type Version } from '@avec/protocol';
+import { subjectKey, type CanvasState, type ChangedFile, type Frame, type Id, type Rect, type Version } from '@avec/protocol';
 
 /** A lane's versions, newest first. */
 export function versionsOf(state: CanvasState, laneId: Id): Version[] {
@@ -72,4 +72,149 @@ export function percent(ratio: number): string {
   if (p < 1) return `${p.toFixed(2).replace(/0$/, '')}%`;
   if (p < 10) return `${p.toFixed(1).replace(/\.0$/, '')}%`;
   return `${Math.round(p)}%`;
+}
+
+// Boxes around what changed ----------------------------------------------------------------------
+
+/** Points: boxes closer than this are one change. */
+export const BOX_GAP = 16;
+/** At most this many boxes on a still. Past it, the nearest are merged. */
+export const BOX_MAX = 6;
+/** When the boxes cover this share of the still or more, most of it moved: no boxes, a word instead. */
+export const BOX_MOST = 0.3;
+
+export interface ChangeMarks {
+  /** Boxes to draw, in points of the still. */
+  boxes: Rect[];
+  /** Most of the still moved (a strip that grew pushed everything below it): the wipe says it better than boxes. */
+  most: boolean;
+}
+
+const grow = (r: Rect, by: number): Rect => ({ x: r.x - by, y: r.y - by, width: r.width + by * 2, height: r.height + by * 2 });
+const touches = (a: Rect, b: Rect) => a.x <= b.x + b.width && b.x <= a.x + a.width && a.y <= b.y + b.height && b.y <= a.y + a.height;
+const join = (a: Rect, b: Rect): Rect => {
+  const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+  return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y };
+};
+
+/** The share of a still that a set of boxes covers, counting overlaps once. Sampled on a 4-point grid. */
+export function coverage(boxes: readonly Rect[], size: { width: number; height: number }): number {
+  if (boxes.length === 0 || size.width <= 0 || size.height <= 0) return 0;
+  const step = 4;
+  let hit = 0, all = 0;
+  for (let y = step / 2; y < size.height; y += step) {
+    for (let x = step / 2; x < size.width; x += step) {
+      all++;
+      if (boxes.some((b) => x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height)) hit++;
+    }
+  }
+  return hit / all;
+}
+
+/**
+ * Which boxes to draw on a changed still. The rule:
+ * - A re-captured flow still gets none: a live app never draws the same twice, so its boxes are mostly noise.
+ * - Boxes within 16 points of each other become one; then, while there are more than 6, the two nearest merge.
+ * - If what is left covers 30% of the still or more, most of it moved: no boxes, and the wipe says "Most of the
+ *   screen moved". Boxes that cover the picture only fight the wipe.
+ */
+export function changeMarks(frame: Frame): ChangeMarks {
+  const change = frame.change;
+  if (!change || frame.source === 'flow') return { boxes: [], most: false };
+  const size = { width: frame.image.width / frame.image.scale, height: frame.image.height / frame.image.scale };
+  return mergeBoxes(change.boxes, size);
+}
+
+export function mergeBoxes(input: readonly Rect[], size: { width: number; height: number }): ChangeMarks {
+  let boxes = input.map((b) => ({ ...b }));
+  // Join what touches once grown by the gap, until nothing more joins.
+  for (let joined = true; joined; ) {
+    joined = false;
+    outer: for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        if (touches(grow(boxes[i]!, BOX_GAP / 2), grow(boxes[j]!, BOX_GAP / 2))) {
+          boxes[i] = join(boxes[i]!, boxes[j]!);
+          boxes.splice(j, 1);
+          joined = true;
+          break outer;
+        }
+      }
+    }
+  }
+  // Too many: merge the pair whose joined box adds the least area.
+  while (boxes.length > BOX_MAX) {
+    let best = [0, 1], cost = Infinity;
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i]!, b = boxes[j]!, u = join(a, b);
+        const c = u.width * u.height - a.width * a.height - b.width * b.height;
+        if (c < cost) {
+          cost = c;
+          best = [i, j];
+        }
+      }
+    }
+    const [i, j] = best as [number, number];
+    boxes[i] = join(boxes[i]!, boxes[j]!);
+    boxes.splice(j, 1);
+  }
+  if (coverage(boxes, size) >= BOX_MOST) return { boxes: [], most: true };
+  return { boxes, most: false };
+}
+
+// Before and after on the still ----------------------------------------------------------------
+
+/** What a changed still is compared with: the same subject in the version before, and its label. */
+export function compareFor(state: CanvasState, frame: Frame): { before: Frame; label: string } | null {
+  const before = frame.change ? state.frames[frame.change.fromFrameId] : undefined;
+  if (!before) return null;
+  const n = state.versions[before.versionId]?.n;
+  return { before, label: n === undefined ? 'Before' : `v${n}` };
+}
+
+/**
+ * The stills to show as before and after when a thread with an agent's reply is opened: those the thread is
+ * pinned to (its screen and state, or its element where found) that changed in the reply's version.
+ */
+export function stillsForReply(
+  state: CanvasState,
+  anchor: { laneId: Id; screenId?: string; stateId?: string; element?: string; place?: unknown },
+  reply: { turnId?: Id; versionId?: Id },
+  frames: readonly Frame[],
+): Id[] {
+  if (anchor.place || anchor.screenId === undefined) return [];
+  const version = versionForReply(state, anchor.laneId, reply);
+  if (!version) return [];
+  return frames
+    .filter((f) => f.versionId === version.id && f.change && state.frames[f.change.fromFrameId] && f.subject.screenId === anchor.screenId)
+    .filter((f) => {
+      if (anchor.stateId === f.subject.stateId) return true;
+      // A flow step, or a thread without a state: only where the element is.
+      if (anchor.stateId !== undefined && f.subject.stateId !== undefined) return false;
+      return anchor.element !== undefined && f.regions.some((r) => r.identifier === anchor.element);
+    })
+    .map((f) => f.id);
+}
+
+/** The stills that changed in a version, screens first (previews), then re-captured flow steps; the given screen leads. */
+export function changedInVersion(state: CanvasState, versionId: Id, screenFirst?: string): { screens: Frame[]; recaptured: Frame[] } {
+  const all = framesOfVersion(state, versionId).filter((f) => f.change && state.frames[f.change.fromFrameId]);
+  const lead = (a: Frame, b: Frame) => Number(b.subject.screenId === screenFirst) - Number(a.subject.screenId === screenFirst);
+  return {
+    screens: all.filter((f) => f.source !== 'flow').sort(lead),
+    recaptured: all.filter((f) => f.source === 'flow').sort(lead),
+  };
+}
+
+/**
+ * Which version the canvas must show for a still to be on it: the still's own version, as a number to pick,
+ * or null for the newest. Undefined when the still is not there in its own version either (its subject was
+ * retaken within that version, or its version is unknown): it cannot be shown.
+ */
+export function versionToShow(state: CanvasState, frame: Frame): number | null | undefined {
+  const n = state.versions[frame.versionId]?.n;
+  if (n === undefined) return undefined;
+  if (!framesAsOf(state, frame.laneId, n).some((f) => f.id === frame.id)) return undefined;
+  const newest = versionsOf(state, frame.laneId)[0]?.n;
+  return n === newest ? null : n;
 }

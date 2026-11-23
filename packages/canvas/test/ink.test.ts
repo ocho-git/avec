@@ -4,7 +4,7 @@ import type { Stroke } from '@avec/protocol';
 import { flowsLayout } from '../src/layout/flows.ts';
 import { gridLayout } from '../src/layout/grid.ts';
 import {
-  anchorStroke, distanceToStroke, lastOwnStroke, placeStrokes, polygonPath, pressureFactor, smoothStroke, strokeOutline, strokesAt, type InkPoint,
+  anchorStroke, placeStrokes, polygonPath, pressureFactor, sameDrawing, smoothStroke, strokeBox, strokeOutline, strokesToShow, type InkPoint,
 } from '../src/model/ink.ts';
 import { parsePlace } from '../src/model/place.ts';
 import { pictureProblem, pictureWidth, placePicture } from '../src/model/pictures.ts';
@@ -108,20 +108,29 @@ test('a stroke in empty space shows in its own view only', () => {
   assert.equal(placeStrokes([s], [], 'flows').length, 0);
 });
 
-test('the eraser takes the strokes it touches, whole', () => {
-  const near = { key: 'a', stroke: stroke('a', { laneId: 'lane', place: { view: 'grid', x: 0, y: 0 } }, [[0, 0, 0.5], [100, 0, 0.5]]), dx: 0, dy: 0 };
-  const far = { key: 'b', stroke: stroke('b', { laneId: 'lane', place: { view: 'grid', x: 0, y: 0 } }, [[0, 50, 0.5], [100, 50, 0.5]]), dx: 0, dy: 0 };
-  const moved = { key: 'a@x', stroke: near.stroke, dx: 0, dy: 200 };
-  assert.equal(distanceToStroke(50, 4, near), 4);
-  assert.deepEqual(strokesAt(50, 4, [near, far, moved], 3, 2), ['a']);
-  assert.deepEqual(strokesAt(50, 30, [near, far], 3, 2), []);
-  assert.deepEqual(strokesAt(50, 203, [near, far, moved], 3, 2), ['a']);
+test('a drawing is the strokes of one still, or of empty space in one view', () => {
+  const still = { laneId: 'lane', screenId: 'List', stateId: 'default' };
+  assert.ok(sameDrawing(still, { ...still }));
+  assert.ok(!sameDrawing(still, { ...still, stateId: 'empty' }));
+  assert.ok(!sameDrawing(still, { ...still, flowId: 'open', stepIndex: 0 }));
+  const space = { laneId: 'lane', place: { view: 'grid' as const, x: 0, y: 0 } };
+  assert.ok(sameDrawing(space, { laneId: 'lane', place: { view: 'grid', x: 500, y: 90 } }));
+  assert.ok(!sameDrawing(space, { laneId: 'lane', place: { view: 'flows', x: 0, y: 0 } }));
+  assert.ok(!sameDrawing(space, still));
 });
 
-test('undo takes your newest stroke that is still there', () => {
-  const present = new Set(['s1', 's3']);
-  assert.equal(lastOwnStroke(['s1', 's2', 's3', 's4'], (id) => present.has(id)), 's3');
-  assert.equal(lastOwnStroke([], () => true), undefined);
+test('the box round a drawing', () => {
+  assert.deepEqual(strokeBox([{ points: [[10, 20, 0.5], [30, 5, 0.5]] }, { points: [[0, 40, 0.5]] }]), { x: 0, y: 5, width: 30, height: 35 });
+  assert.equal(strokeBox([]), null);
+});
+
+test('a drawing shows while its thread is open, hides once resolved, and shows when the resolved thread is opened', () => {
+  const a = stroke('a', { laneId: 'lane', screenId: 'List' });
+  const b = stroke('b', { laneId: 'lane', screenId: 'List' });
+  const loose = stroke('loose', { laneId: 'lane', screenId: 'List' });
+  const open = [{ id: 't1', status: 'open' as const, strokes: ['a'] }, { id: 't2', status: 'resolved' as const, strokes: ['b'] }];
+  assert.deepEqual(strokesToShow([a, b, loose], open).map((s) => s.id), ['a', 'loose']);
+  assert.deepEqual(strokesToShow([a, b, loose], open, 't2').map((s) => s.id), ['a', 'b', 'loose']);
 });
 
 test('pictures come in at a sensible width', () => {
@@ -154,4 +163,24 @@ test('a stroke drawn on a flow step names the step, and shows only there', () =>
   assert.deepEqual(anchor, { laneId: 'lane', screenId: 'List', stateId: 'default', flowId: 'open', stepIndex: 0 });
   const placed = placeStrokes([stroke('s9', anchor)], layout.frames, 'grid');
   assert.deepEqual(placed.map((p) => p.key), ['s9@step']);
+});
+
+test('the panel floats 20 px right of its still, lines up with its top, and stays in view', async () => {
+  const { panelPlace, PANEL_GAP } = await import('../src/ui/anchor-place.ts');
+  const target = { rect: { x: 100, y: 50, width: 402, height: 874 }, focus: { x: 150, y: 600, width: 40, height: 40 }, key: 'k' };
+  const view = { width: 1440, height: 900 };
+  const panel = { width: 336, height: 300 };
+  const p = panelPlace(target, { x: 0, y: 0, k: 1 }, view, panel, 56);
+  assert.equal(p.left, 502 + PANEL_GAP);
+  assert.equal(p.top, 56, 'the still\'s top (50) is under the bar, so the panel sits just below the bar');
+  assert.equal(p.overflow, 0);
+  // Zoomed out and panned: the gap stays 20 px on the page.
+  const q = panelPlace(target, { x: 300, y: 200, k: 0.25 }, view, panel, 56);
+  assert.equal(q.left, 300 + 502 * 0.25 + PANEL_GAP);
+  assert.equal(q.top, 200 + 50 * 0.25);
+  // A tall still whose top is above the view: the panel lines up with what it is about.
+  const r = panelPlace(target, { x: 0, y: -400, k: 1 }, view, panel, 56);
+  assert.equal(r.top, 600 - 400 - 24);
+  // No room to the right: how far the canvas must move.
+  assert.equal(panelPlace(target, { x: 900, y: 0, k: 1 }, view, panel, 56).overflow, 900 + 502 + PANEL_GAP + 336 + 16 - 1440);
 });
