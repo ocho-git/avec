@@ -2,12 +2,14 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { ViewMode } from '@avec/protocol';
 import { colourFor, ease } from '../model/presence.ts';
 import type { PresenceHub } from '../store/presence.ts';
+import { TrackVideo } from './HuddleUI.tsx';
 
 /** Seconds without news before a cursor fades. */
 const STALE_MS = 5000;
 
 interface Shown {
   conn: string;
+  personId: string;
   name: string;
   colour: string;
   chat: string | undefined;
@@ -18,7 +20,7 @@ interface Shown {
  * same thing for everyone), page-sized like pins. Moves are eased toward each update by direct style changes, in a
  * loop that runs only while something is moving; React renders only when someone comes, goes, or says something.
  */
-export function Cursors({ hub, view }: { hub: PresenceHub; view: ViewMode }) {
+export function Cursors({ hub, view, speaking, faces }: { hub: PresenceHub; view: ViewMode; speaking?: ReadonlySet<string> | undefined; faces?: ReadonlyMap<string, MediaStreamTrack> | undefined }) {
   const [shown, setShown] = useState<Shown[]>([]);
   const els = useRef(new Map<string, HTMLDivElement>());
   const at = useRef(new Map<string, { x: number; y: number }>());
@@ -31,7 +33,7 @@ export function Cursors({ hub, view }: { hub: PresenceHub; view: ViewMode }) {
     const list = (): Shown[] =>
       [...hub.peers.values()]
         .filter((p) => p.presence.cursor?.view === view)
-        .map((p) => ({ conn: p.conn, name: p.person.name, colour: colourFor(p.person.id), chat: p.presence.chat }));
+        .map((p) => ({ conn: p.conn, personId: p.person.id, name: p.person.name, colour: colourFor(p.person.id), chat: p.presence.chat }));
 
     const place = (conn: string, x: number, y: number) => {
       const el = els.current.get(conn);
@@ -121,6 +123,7 @@ export function Cursors({ hub, view }: { hub: PresenceHub; view: ViewMode }) {
         <div
           key={s.conn}
           className="peer-cursor"
+          data-speaking={speaking?.has(s.personId) || undefined}
           style={{ '--c': s.colour } as CSSProperties}
           ref={(el) => {
             if (el) els.current.set(s.conn, el);
@@ -133,6 +136,11 @@ export function Cursors({ hub, view }: { hub: PresenceHub; view: ViewMode }) {
               <path d="M1.5 1.5l12 6.3-5.3 1.6-2.6 5.3z" fill="var(--c)" stroke="#fff" strokeWidth="1.5" strokeLinejoin="round" />
             </svg>
             <span className="peer-label">
+              {faces?.get(s.personId) && (
+                <span className="peer-face">
+                  <TrackVideo track={faces.get(s.personId)!} />
+                </span>
+              )}
               <span className="peer-name">{s.name}</span>
               {s.chat && <span className="peer-chat">{s.chat}</span>}
             </span>

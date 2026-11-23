@@ -1,0 +1,239 @@
+// The canvas's huddle, on Cloudflare RealtimeKit (core SDK, no UI kit), loaded only when someone joins. One meeting
+// per canvas; the room hands each person a pass. Everything here is off until Join is pressed: no microphone or
+// camera is asked for before that.
+import type { RoomApi } from '../auth/api.ts';
+import { speakingNow } from '../model/huddle.ts';
+import { startFaceCam, type FaceCam } from './facecam.ts';
+
+export interface HuddlePerson {
+  peerId: string;
+  /** Our person id (the pass sets it as the participant's custom id), to match a face to a cursor and a colour. */
+  personId: string;
+  name: string;
+  self: boolean;
+  audio: MediaStreamTrack | null;
+  /** The cropped face. */
+  face: MediaStreamTrack | null;
+  screen: MediaStreamTrack | null;
+  muted: boolean;
+}
+
+export interface HuddleState {
+  status: 'idle' | 'joining' | 'joined';
+  /** Why joining or a step failed, in plain words. */
+  problem: string | null;
+  people: HuddlePerson[];
+  /** Person ids speaking now. */
+  speaking: ReadonlySet<string>;
+  muted: boolean;
+  camera: 'off' | 'starting' | 'on';
+  /** The camera runs without a face detector: the centre square is sent. */
+  noDetector: boolean;
+  sharing: boolean;
+  /** People sitting together: no sound is played here, so the room does not echo. */
+  sameRoom: boolean;
+}
+
+const idle: HuddleState = { status: 'idle', problem: null, people: [], speaking: new Set(), muted: false, camera: 'off', noDetector: false, sharing: false, sameRoom: false };
+
+type Meeting = Awaited<ReturnType<(typeof import('@cloudflare/realtimekit'))['default']['init']>>;
+type Participant = { id: string; name: string; customParticipantId?: string; audioTrack?: MediaStreamTrack; videoTrack?: MediaStreamTrack; audioEnabled?: boolean; videoEnabled?: boolean; screenShareEnabled?: boolean; screenShareTracks?: { video?: MediaStreamTrack; audio?: MediaStreamTrack } };
+
+export class Huddle {
+  #state: HuddleState = idle;
+  #listeners = new Set<() => void>();
+  #meeting: Meeting | null = null;
+  #face: FaceCam | null = null;
+  #audio = new Map<string, HTMLAudioElement>();
+  #holder: HTMLDivElement | null = null;
+  #lastSpoke = new Map<string, number>();
+  #speakTimer: ReturnType<typeof setTimeout> | undefined;
+
+  readonly subscribe = (l: () => void) => {
+    this.#listeners.add(l);
+    return () => this.#listeners.delete(l);
+  };
+  readonly getSnapshot = () => this.#state;
+
+  #set(patch: Partial<HuddleState>): void {
+    this.#state = { ...this.#state, ...patch };
+    for (const l of this.#listeners) l();
+  }
+
+  /** Development only: show the huddle in a given state, to look at it without a meeting. */
+  preview(patch: Partial<HuddleState>): void {
+    this.#set(patch);
+  }
+
+  async join(api: RoomApi, canvasId: string): Promise<void> {
+    if (this.#state.status !== 'idle') return;
+    this.#set({ status: 'joining', problem: null });
+    const pass = await api.huddlePass(canvasId);
+    if (!pass.ok) return this.#set({ status: 'idle', problem: pass.reason });
+    try {
+      const { default: RealtimeKitClient } = await import('@cloudflare/realtimekit');
+      const meeting = await RealtimeKitClient.init({
+        authToken: pass.value.token,
+        defaults: {
+          audio: true,
+          video: false,
+          mediaConfiguration: {
+            audio: { echoCancellation: true, noiseSupression: true, autoGainControl: true },
+            // A shared screen: sharp text, not motion.
+            screenshare: { width: { max: 1920 }, frameRate: { ideal: 12, max: 15 } },
+          },
+        },
+      });
+      this.#meeting = meeting;
+      const joined = meeting.participants.joined as unknown as { on(e: string, f: (...a: unknown[]) => void): void };
+      for (const e of ['participantJoined', 'participantLeft', 'audioUpdate', 'videoUpdate', 'screenShareUpdate']) joined.on(e, () => this.#sync());
+      (meeting.participants as unknown as { on(e: string, f: (p: { peerId: string }) => void): void }).on('activeSpeaker', ({ peerId }) => this.#spoke(peerId));
+      (meeting.self as unknown as { on(e: string, f: () => void): void }).on('screenShareUpdate', () => this.#sync());
+      await meeting.join();
+      this.#set({ status: 'joined' });
+      this.#sync();
+    } catch (error) {
+      this.#meeting = null;
+      this.#set({ status: 'idle', problem: error instanceof Error && /permission|NotAllowed/i.test(error.message) ? 'The microphone was not allowed. Allow it for this page, then join again.' : 'Joining the huddle did not work. Try again.' });
+    }
+  }
+
+  async leave(): Promise<void> {
+    const meeting = this.#meeting;
+    this.#meeting = null;
+    this.#face?.stop();
+    this.#face = null;
+    for (const a of this.#audio.values()) a.remove();
+    this.#audio.clear();
+    clearTimeout(this.#speakTimer);
+    this.#lastSpoke.clear();
+    this.#set({ ...idle, sameRoom: this.#state.sameRoom });
+    try {
+      await meeting?.leave();
+    } catch {
+      // Gone regardless.
+    }
+  }
+
+  async setMuted(muted: boolean): Promise<void> {
+    const self = this.#meeting?.self;
+    if (!self) return;
+    if (muted) await self.disableAudio();
+    else await self.enableAudio();
+    this.#set({ muted });
+    this.#sync();
+  }
+
+  /** The camera, as a face bubble only: the cropped square is what is published. */
+  async setCamera(on: boolean): Promise<void> {
+    const self = this.#meeting?.self;
+    if (!self) return;
+    if (!on) {
+      await self.disableVideo();
+      this.#face?.stop();
+      this.#face = null;
+      this.#set({ camera: 'off', noDetector: false });
+      this.#sync();
+      return;
+    }
+    this.#set({ camera: 'starting' });
+    try {
+      const face = await startFaceCam();
+      this.#face = face;
+      await self.enableVideo(face.track);
+      this.#set({ camera: 'on' });
+      // The detector loads after the camera: say so if it never came.
+      setTimeout(() => this.#face === face && this.#set({ noDetector: !face.detecting }), 6000);
+    } catch {
+      this.#face?.stop();
+      this.#face = null;
+      this.#set({ camera: 'off', problem: 'The camera was not allowed, or is in use.' });
+    }
+    this.#sync();
+  }
+
+  async setSharing(on: boolean): Promise<void> {
+    const self = this.#meeting?.self;
+    if (!self) return;
+    try {
+      if (on) {
+        await self.enableScreenShare();
+        const video = (self as unknown as Participant).screenShareTracks?.video;
+        // Text and lines, not motion: keep it sharp at a low frame rate.
+        if (video) video.contentHint = 'detail';
+      } else await self.disableScreenShare();
+      this.#set({ sharing: on });
+    } catch {
+      this.#set({ sharing: false });
+    }
+    this.#sync();
+  }
+
+  setSameRoom(sameRoom: boolean): void {
+    for (const a of this.#audio.values()) a.muted = sameRoom;
+    this.#set({ sameRoom });
+  }
+
+  #spoke(peerId: string): void {
+    const p = this.#people().find((x) => x.peerId === peerId);
+    if (!p) return;
+    this.#lastSpoke.set(p.personId, performance.now());
+    this.#speaking();
+  }
+
+  #speaking(): void {
+    const now = performance.now();
+    const speaking = speakingNow(this.#lastSpoke, now);
+    const same = speaking.size === this.#state.speaking.size && [...speaking].every((s) => this.#state.speaking.has(s));
+    if (!same) this.#set({ speaking });
+    clearTimeout(this.#speakTimer);
+    // While someone is speaking, look again soon to let the ring go; nothing runs once everyone is quiet.
+    if (speaking.size > 0) this.#speakTimer = setTimeout(() => this.#speaking(), 300);
+  }
+
+  #people(): HuddlePerson[] {
+    const meeting = this.#meeting;
+    if (!meeting) return [];
+    const self = meeting.self as unknown as Participant;
+    const others = (meeting.participants.joined as unknown as { toArray(): Participant[] }).toArray();
+    const person = (p: Participant, isSelf: boolean): HuddlePerson => ({
+      peerId: p.id,
+      personId: p.customParticipantId ?? p.id,
+      name: p.name,
+      self: isSelf,
+      audio: isSelf ? null : p.audioEnabled ? (p.audioTrack ?? null) : null,
+      face: isSelf ? (this.#face?.track ?? null) : p.videoEnabled ? (p.videoTrack ?? null) : null,
+      screen: p.screenShareEnabled ? (p.screenShareTracks?.video ?? null) : null,
+      muted: !p.audioEnabled,
+    });
+    return [person(self, true), ...others.map((p) => person(p, false))];
+  }
+
+  /** Everyone as they are now, and their voices on <audio> elements (the core SDK does not play them). */
+  #sync(): void {
+    const people = this.#people();
+    this.#holder ??= Object.assign(document.createElement('div'), { hidden: true });
+    if (!this.#holder.isConnected) document.body.append(this.#holder);
+    for (const [peerId, el] of this.#audio) {
+      if (!people.some((p) => p.peerId === peerId && p.audio)) {
+        el.remove();
+        this.#audio.delete(peerId);
+      }
+    }
+    for (const p of people) {
+      if (!p.audio) continue;
+      let el = this.#audio.get(p.peerId);
+      if (!el) {
+        el = document.createElement('audio');
+        el.autoplay = true;
+        this.#holder.append(el);
+        this.#audio.set(p.peerId, el);
+      }
+      const current = (el.srcObject as MediaStream | null)?.getAudioTracks()[0];
+      if (current !== p.audio) el.srcObject = new MediaStream([p.audio]);
+      el.muted = this.#state.sameRoom;
+      void el.play().catch(() => undefined);
+    }
+    this.#set({ people });
+  }
+}

@@ -85,6 +85,10 @@ export class RoomApi {
   setEmailMode(canvasId: string, email: EmailMode): Promise<Answer<{ email: EmailMode }>> {
     return this.#ask('POST', `/api/c/${encodeURIComponent(canvasId)}/settings`, { email });
   }
+  /** A pass into this canvas's huddle. 503 while the huddle is not set up on this deployment. */
+  huddlePass(canvasId: string): Promise<Answer<{ token: string }>> {
+    return this.#ask('POST', `/api/c/${encodeURIComponent(canvasId)}/huddle`);
+  }
   invite(canvasId: string, email: string): Promise<Answer<{ link: string }>> {
     return this.#ask('POST', `/api/c/${encodeURIComponent(canvasId)}/invites`, { email });
   }

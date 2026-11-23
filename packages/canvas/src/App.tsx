@@ -26,6 +26,9 @@ import { Faces, useFollow, usePeerMarks, usePeople, usePresenceSend } from './ui
 import { colourFor, type Selected } from './model/presence.ts';
 import { ChatField } from './ui/ChatField.tsx';
 import { SharedSimPanel } from './ui/SharedSimPanel.tsx';
+import { Huddle } from './huddle/huddle.ts';
+import { screenPlace } from './model/huddle.ts';
+import { canFloat, FaceCluster, FloatStrip, HuddleControls, openFloat, SharedScreens, type HuddleOptions } from './ui/HuddleUI.tsx';
 import { whereIsLog } from './store/where.ts';
 import { RoomGate } from './ui/account/Account.tsx';
 import { PeoplePanel } from './ui/account/PeoplePanel.tsx';
@@ -676,6 +679,49 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const hereIds = useMemo(() => new Set(people.map((p) => p.person.id)), [people]);
   const [chatAt, setChatAt] = useState<{ x: number; y: number } | null>(null);
 
+  // The huddle: voice first, then faces, a shared screen, and a strip of faces outside the tab. Off until Join.
+  const huddle = useMemo(() => new Huddle(), []);
+  const hs = useSyncExternalStore(huddle.subscribe, huddle.getSnapshot);
+  useEffect(() => {
+    // For looking at the huddle without a meeting while developing.
+    const dev = (window as unknown as { __avec?: Record<string, unknown> }).__avec;
+    if (import.meta.env.DEV && dev) dev.huddle = huddle;
+  }, [huddle]);
+  const [huddleOptions, setHuddleOptions] = useState<HuddleOptions>(() => {
+    try {
+      return { facesOnCursors: false, tint: false, ...(JSON.parse(localStorage.getItem('avec.huddle.v1') ?? '{}') as Partial<HuddleOptions>) };
+    } catch {
+      return { facesOnCursors: false, tint: false };
+    }
+  });
+  const chooseHuddleOptions = useCallback((o: HuddleOptions) => {
+    setHuddleOptions(o);
+    try {
+      localStorage.setItem('avec.huddle.v1', JSON.stringify(o));
+    } catch {
+      // Kept for this page only.
+    }
+  }, []);
+  useEffect(() => {
+    if (hs.problem) say(hs.problem, 'error');
+  }, [hs.problem, say]);
+  useEffect(() => {
+    const go = () => void huddle.leave();
+    window.addEventListener('pagehide', go);
+    return () => window.removeEventListener('pagehide', go);
+  }, [huddle]);
+  const cursorFaces = useMemo(
+    () => (hs.status === 'joined' && huddleOptions.facesOnCursors ? new Map(hs.people.filter((p) => p.face && !p.self).map((p) => [p.personId, p.face!])) : undefined),
+    [hs, huddleOptions.facesOnCursors],
+  );
+  const [floatAt, setFloatAt] = useState<HTMLElement | null>(null);
+  const float = useCallback(async () => {
+    const opened = await openFloat();
+    if (!opened) return;
+    setFloatAt(opened.body);
+    opened.window.addEventListener('pagehide', () => setFloatAt(null));
+  }, []);
+
   // What needs my attention: the protocol's pings for me (tagged, an agent replied, someone asks to use my Mac's
   // agent), so the list shows exactly what the room emails about. "Waiting on you" (M3) is folded into it.
   const meWho = useMemo(() => {
@@ -973,6 +1019,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     >
       <Surface
         presence={hub}
+        speaking={hs.status === 'joined' ? hs.speaking : undefined}
+        cursorFaces={cursorFaces}
+        worldExtra={hs.status === 'joined' ? <SharedScreens state={hs} bounds={layout.bounds} /> : null}
         onCursor={room ? onCursor : undefined}
         peerMarks={room ? peerMarks : undefined}
         layout={layout}
@@ -1026,7 +1075,27 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           <span className="bar-note" role="status">
             {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
           </span>
-          {room && !narrow && <Faces people={people.filter((p) => p.person.id !== viewer.me)} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
+          {room && (
+            <HuddleControls
+              state={hs}
+              options={huddleOptions}
+              onJoin={() => void huddle.join(roomApi, canvasId)}
+              onLeave={() => void huddle.leave()}
+              onMute={(m) => void huddle.setMuted(m)}
+              onCamera={(on) => void huddle.setCamera(on)}
+              onShare={(on) => void huddle.setSharing(on)}
+              onSameRoom={(on) => huddle.setSameRoom(on)}
+              onOptions={chooseHuddleOptions}
+              compact={narrow}
+              onFloat={canFloat() ? () => void float() : undefined}
+              onGoToScreen={(i) => {
+                const track = hs.people.filter((p) => p.screen)[i]?.screen;
+                const s = track?.getSettings();
+                controller.animateTo(fitRect(screenPlace(layout.bounds, i, s?.width && s.height ? s.width / s.height : 16 / 10), controller.viewSize, insets));
+              }}
+            />
+          )}
+          {room && !narrow && <Faces speaking={hs.speaking} people={people.filter((p) => p.person.id !== viewer.me)} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
           {(!empty || (room && status === 'ready')) && (
             <div className="bar-panels" role="group" aria-label="Panels">
               {!empty && (
@@ -1207,6 +1276,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           </div>
         </>
       )}
+      {hs.status === 'joined' && !huddleOptions.facesOnCursors && <FaceCluster state={hs} tint={huddleOptions.tint} />}
+      {hs.status === 'joined' && floatAt && <FloatStrip target={floatAt} state={hs} onMute={(m) => void huddle.setMuted(m)} />}
       {chatAt && (
         <ChatField
           at={chatAt}

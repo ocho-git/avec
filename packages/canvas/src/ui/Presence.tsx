@@ -170,7 +170,7 @@ export function useFollow({ hub, controller, view, onView }: { hub: PresenceHub;
 }
 
 /** Who is here: a face per person in the bar; a click follows them. */
-export function Faces({ people, following, onFollow }: { people: readonly Peer[]; following: string | null; onFollow(peer: Peer | null): void }) {
+export function Faces({ people, following, onFollow, speaking }: { people: readonly Peer[]; following: string | null; onFollow(peer: Peer | null): void; speaking?: ReadonlySet<string> }) {
   if (people.length === 0) return null;
   const shown = people.slice(0, 4);
   const more = people.length - shown.length;
@@ -181,6 +181,7 @@ export function Faces({ people, following, onFollow }: { people: readonly Peer[]
           key={p.person.id}
           type="button"
           className="face"
+          data-speaking={speaking?.has(p.person.id) || undefined}
           style={{ '--c': colourFor(p.person.id) } as CSSProperties}
           aria-pressed={following === p.person.id}
           onClick={() => onFollow(following === p.person.id ? null : p)}
