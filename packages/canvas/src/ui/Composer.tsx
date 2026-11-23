@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { parseMentions, taggedAgents, type AgentKind } from '@avec/protocol';
-import { agentName } from '../model/threads.ts';
+import { agentApp, agentName } from '../model/threads.ts';
+import { useListening } from './listening.ts';
 import { SendIcon } from './icons.tsx';
 
 interface ComposerProps {
@@ -16,12 +17,15 @@ interface ComposerProps {
   draftKey: string;
   /** The agent gets this even without a tag: a note that reopens a thread it answered. */
   agentGets?: AgentKind | undefined;
+  /** The lane it goes to, to say when nobody there is listening. */
+  laneId?: string | undefined;
 }
 
 const drafts = new Map<string, string>();
 
 /** One field and a send button. A quiet line under it says who will read it. */
-export function Composer({ placeholder, agent, onSend, autoFocus, action, draftKey, agentGets }: ComposerProps) {
+export function Composer({ placeholder, agent, onSend, autoFocus, action, draftKey, agentGets, laneId }: ComposerProps) {
+  const listening = useListening();
   const [text, setText] = useState(() => drafts.get(draftKey) ?? '');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,7 +52,10 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
   const tagged = taggedAgents(parseMentions(text));
   if (agentGets && !tagged.includes(agentGets)) tagged.unshift(agentGets);
   const trimmed = text.trim();
-  const hint = tagged.length
+  const unheard = tagged.length > 0 && laneId !== undefined && listening.absent(laneId);
+  const hint = unheard
+    ? `${tagged.map(agentName).join(' and ')} will get this once ${agentApp(tagged[0]!)} is open in ${listening.folder(laneId!)}.`
+    : tagged.length
     ? `${tagged.map(agentName).join(' and ')} will get this.`
     : `A note for people.${agent ? ` Add @${agent} to ask ${agentName(agent)}.` : ''}`;
 

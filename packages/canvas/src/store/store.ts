@@ -9,11 +9,16 @@ export interface Snapshot {
   source: SourceName | null;
   status: SourceStatus;
   imageBase: string;
+  /**
+   * Lanes with an idle agent session waiting for comments. `all` for a source with no agents to ask (the
+   * fixture), null while not known. Not part of the log, so kept beside the state.
+   */
+  listening: readonly string[] | 'all' | null;
 }
 
 export class CanvasStore {
   private state = emptyState();
-  private snapshot: Snapshot = { state: this.state, rev: 0, source: null, status: 'connecting', imageBase: '' };
+  private snapshot: Snapshot = { state: this.state, rev: 0, source: null, status: 'connecting', imageBase: '', listening: null };
   private readonly listeners = new Set<() => void>();
   private handle: SourceHandle | null = null;
   private stopCurrent: (() => void) | null = null;
@@ -56,7 +61,7 @@ export class CanvasStore {
   use(source: LogSource, onStatus?: (status: SourceStatus) => void): void {
     this.stopCurrent?.();
     this.state = emptyState();
-    this.set({ state: this.state, rev: this.snapshot.rev + 1, source: source.name, status: 'connecting', imageBase: source.imageBase });
+    this.set({ state: this.state, rev: this.snapshot.rev + 1, source: source.name, status: 'connecting', imageBase: source.imageBase, listening: source.name === 'fixture' ? 'all' : null });
     let live = true;
     const sink: SourceSink = {
       seq: () => this.state.seq,
@@ -70,6 +75,12 @@ export class CanvasStore {
         if (!live) return;
         if (status !== this.snapshot.status) this.set({ status });
         onStatus?.(status);
+      },
+      listening: (lanes) => {
+        if (!live || source.name === 'fixture') return;
+        const now = this.snapshot.listening;
+        const same = lanes === null ? now === null : Array.isArray(now) && now.length === lanes.length && lanes.every((l) => now.includes(l));
+        if (!same) this.set({ listening: lanes ? [...lanes] : null });
       },
     };
     const handle = source.start(sink);

@@ -25,6 +25,11 @@ export interface SourceSink {
   /** Drops everything held. Called when the log on the other side is not the one these entries came from. */
   reset(): void;
   status(status: SourceStatus): void;
+  /**
+   * The lanes where an agent session is idle and waiting for comments, as the daemon last said. Null when it is
+   * not known (not said yet, or the connection dropped). Not part of the log.
+   */
+  listening?(lanes: string[] | null): void;
 }
 
 /** What became of a proposed op: appended at `seq`, or refused with a reason in plain words. */

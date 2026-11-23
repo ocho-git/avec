@@ -45,9 +45,11 @@ async function canvas(origin?: string) {
   const ws = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`, origin ? { origin } : {});
   const waiting = new Map<string, (m: ServerMessage) => void>();
   const seqs: number[] = [];
+  const listening: string[][] = [];
   ws.on('message', (raw) => {
     const m = JSON.parse(String(raw)) as ServerMessage;
     if (m.t === 'entries') seqs.push(...m.entries.map((e) => e.seq));
+    if (m.t === 'listening') listening.push(m.lanes);
     if (m.t === 'ack' || m.t === 'reject') waiting.get(m.id)?.(m);
   });
   await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
@@ -56,6 +58,8 @@ async function canvas(origin?: string) {
   return {
     /** Sequence numbers of every entry received, in the order they came. */
     seqs,
+    /** Every "listening" message received: the lanes with an idle agent session, as they changed. */
+    listening,
     close: () => ws.close(),
     propose: (op: Op) => new Promise<ServerMessage>((resolve) => { const id = `p${++n}`; waiting.set(id, resolve); ws.send(JSON.stringify({ t: 'propose', id, op })); }),
   };
@@ -74,6 +78,7 @@ before(async () => {
   repo = makeRepo();
   daemon = await startDaemon({ port: 0, home });
   daemon.lanes.holdMs = 150;
+  daemon.lanes.graceMs = 60; // How long a lane still counts as listening between two polls.
   base = `http://127.0.0.1:${daemon.port}`;
   lane = (await (await post('/lanes', { cwd: repo })).json()) as Lane;
 });
@@ -478,6 +483,7 @@ test('after a restart, an idle session that is still waiting is recognised from 
   await daemon.close();
   daemon = await startDaemon({ port: 0, home });
   daemon.lanes.holdMs = 150;
+  daemon.lanes.graceMs = 60; // How long a lane still counts as listening between two polls.
   base = `http://127.0.0.1:${daemon.port}`;
   const waiter = fetch(`${base}/wait?session=s-idle`); // The same waiter, asking again once the daemon is back.
   await new Promise((r) => setTimeout(r, 30));
@@ -539,5 +545,28 @@ test('a thread can be taken back from the agent, and handed over again', async (
   assert.deepEqual(mine('th_release01'), ['And a bit more.'], 'handed back, replies reach the agent again');
   await hook('UserPromptSubmit', 's2');
   await hook('Stop', 's2');
+  c.close();
+});
+
+test('a canvas is told where an agent is listening, and when it stops', async () => {
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  await pause(120); // Let earlier waiters' grace run out.
+  const c = await canvas();
+  await pause(30);
+  assert.deepEqual(c.listening, [[]], 'said once on hello: nobody');
+
+  // An idle session holds its long poll, lets go with "nothing yet", and asks again: listening throughout.
+  const first = fetch(`${base}/wait?session=s2`);
+  await pause(30);
+  assert.deepEqual(c.listening.at(-1), [lane.id]);
+  assert.equal((await first).status, 204);
+  const second = fetch(`${base}/wait?session=s2`);
+  await pause(100);
+  assert.deepEqual(c.listening, [[], [lane.id]], 'the gap between two polls is not reported');
+
+  // The session goes away: its last poll ends and no other follows.
+  assert.equal((await second).status, 204);
+  await pause(150);
+  assert.deepEqual(c.listening, [[], [lane.id], []]);
   c.close();
 });

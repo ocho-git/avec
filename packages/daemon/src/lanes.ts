@@ -52,6 +52,12 @@ export class Lanes {
   #sessions = new Map<string, Session>();
   #roots = new Map<string, string | undefined>();
   #waiters = new Map<string, Waiter>();
+  /** A waiter that answers "nothing yet" asks again at once. For this long after, its lane still counts as listening. */
+  graceMs = 5_000;
+  /** Per lane: when a waiter last let go. */
+  #letGo = new Map<Id, number>();
+  #listening = '';
+  #listeners = new Set<(lanes: Id[]) => void>();
   /** Per lane: the text of the map file as last read, so it is logged and checked only when it changes. */
   #mapText = new Map<Id, string>();
 
@@ -300,20 +306,50 @@ export class Lanes {
     const session = this.#sessions.get(sessionId) ?? this.#recall(sessionId);
     if (!session || !this.store.state.lanes[session.laneId]) return { result: Promise.resolve({ status: 410 }), cancel: () => {} };
     this.#waiters.get(sessionId)?.finish({ status: 409 }); // One waiter per session.
+    const laneId = session.laneId;
     let waiter!: Waiter;
     const result = new Promise<WaitResult>((resolve) => {
       waiter = {
         finish: (outcome) => {
           clearTimeout(waiter.timer);
           if (this.#waiters.get(sessionId) === waiter) this.#waiters.delete(sessionId);
+          // "Nothing yet" is followed by the next poll. Anything else means the session is busy or gone.
+          if (outcome.status === 204) this.#letGo.set(laneId, Date.now());
+          else this.#letGo.delete(laneId);
+          setTimeout(() => this.#announce(), outcome.status === 204 ? this.graceMs + 50 : 0).unref();
           resolve(outcome);
         },
         timer: setTimeout(() => waiter.finish({ status: 204 }), this.holdMs),
       };
       this.#waiters.set(sessionId, waiter);
     });
-    this.#flush(session.laneId);
+    this.#announce();
+    this.#flush(laneId);
     return { result, cancel: () => waiter.finish({ status: 204 }) };
+  }
+
+  /** The lanes where an idle agent session is listening for comments right now. */
+  listening(): Id[] {
+    const lanes = new Set<Id>();
+    for (const sessionId of this.#waiters.keys()) {
+      const laneId = this.#sessions.get(sessionId)?.laneId;
+      if (laneId) lanes.add(laneId);
+    }
+    for (const [laneId, at] of this.#letGo) if (Date.now() - at < this.graceMs) lanes.add(laneId);
+    return [...lanes].sort();
+  }
+
+  /** Calls `listener` whenever the lanes that are listening change. Returns how to stop. */
+  onListening(listener: (lanes: Id[]) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  #announce(): void {
+    const lanes = this.listening(), key = lanes.join(' ');
+    if (key === this.#listening) return;
+    this.#listening = key;
+    for (const listener of this.#listeners) listener(lanes);
   }
 
   /**

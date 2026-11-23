@@ -17,7 +17,7 @@ import type { CanvasStore } from './store/store.ts';
 import { CommentsPanel } from './ui/CommentsPanel.tsx';
 import { ChevronDown, CommentsIcon, PhoneIcon, SidebarIcon, TimelineIcon } from './ui/icons.tsx';
 import { canOpenLive, firstSimPlace, type SimPlace } from './model/sim.ts';
-import { openInSim } from './store/sim.ts';
+import { keepStill, openInSim } from './store/sim.ts';
 import { roomNow, SimPanel } from './ui/SimPanel.tsx';
 import { Navigator } from './ui/Navigator.tsx';
 import { VersionStrip } from './ui/VersionStrip.tsx';
@@ -26,6 +26,8 @@ import { DrawingComposer, drawingAnchor, Inspector, PlaceComposer } from './ui/I
 import { MediaPanel } from './ui/MediaPanel.tsx';
 import { Surface, type Compare, type Tool } from './ui/Surface.tsx';
 import { pictureBox } from './model/tall.ts';
+import { ListeningContext, type Listening } from './ui/listening.ts';
+import { laneFolder, nobodyListening } from './model/threads.ts';
 import { ThreadView } from './ui/ThreadView.tsx';
 import { Versions } from './ui/Versions.tsx';
 import { Tools } from './ui/ZoomControl.tsx';
@@ -65,7 +67,7 @@ function lookOf(thread: Thread, state: Parameters<typeof agentState>[0]): PinLoo
 }
 
 export function App({ store, controller }: { store: CanvasStore; controller: ViewportController }) {
-  const { state, rev, source, status, imageBase } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { state, rev, source, status, imageBase, listening } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [seen] = useState(() => createSeenStore());
   const seenRev = useSyncExternalStore(seen.subscribe, seen.version);
   const [saved] = useState(() => loadPlace(VIEW_IDS));
@@ -319,6 +321,22 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     return null;
   }, [draft, laneId, view, propose]);
 
+  /** A stored picture on the canvas, centred on a point, then selected. */
+  const placeStored = useCallback(async (stored: { hash: string; width: number; height: number }, at: Point) => {
+    if (!laneId) return;
+    const { place: where, image } = placePicture(at, stored);
+    const id = newId('md');
+    const result = await propose({
+      type: 'media.added',
+      media: { id, laneId, place: { view, ...where }, image, author: { kind: 'system' }, createdAt: 0 },
+    });
+    if (!result.ok) say(result.reason, 'error');
+    else {
+      setToast(null);
+      select({ kind: 'media', mediaId: id });
+    }
+  }, [laneId, view, propose, say, select]);
+
   // Pictures: pasted at the middle of the view, dropped where they land.
   const addPictures = useCallback(async (files: File[], at: Point) => {
     if (!laneId) return;
@@ -334,20 +352,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         say(uploaded.reason, 'error');
         continue;
       }
-      const spot = { x: at.x + i * 32, y: at.y + i * 32 };
-      const { place: where, image } = placePicture(spot, uploaded);
-      const id = newId('md');
-      const result = await propose({
-        type: 'media.added',
-        media: { id, laneId, place: { view, ...where }, image, author: { kind: 'system' }, createdAt: 0 },
-      });
-      if (!result.ok) say(result.reason, 'error');
-      else {
-        setToast(null);
-        select({ kind: 'media', mediaId: id });
-      }
+      await placeStored(uploaded, { x: at.x + i * 32, y: at.y + i * 32 });
     }
-  }, [laneId, view, store, propose, say, select]);
+  }, [laneId, store, say, placeStored]);
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -515,6 +522,19 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     setSimPoke((n) => n + 1);
     if (!result.ok) say(result.reason, 'error');
   }, [simBase, showSim, say]);
+  /** What is on the simulator's screen now, kept as a picture in the middle of the view, selected. */
+  const keepFromSim = useCallback(async () => {
+    if (simBase === null) return;
+    setOpening('Keeping what is on screen');
+    const kept = await keepStill(simBase);
+    setOpening(null);
+    if (!kept.ok) {
+      say(kept.reason, 'error');
+      return;
+    }
+    const size = controller.viewSize;
+    await placeStored(kept, toWorld(controller.viewport, { x: (size.width + insets.left - insets.right) / 2, y: (size.height + insets.top - insets.bottom) / 2 }));
+  }, [simBase, say, controller, insets, placeStored]);
   const liveFor = useCallback((row: OutlineRow) => {
     const s = row.state;
     if (simBase === null || !s || !canOpenLive(map, s.screenId, s.stateId)) return null;
@@ -535,7 +555,13 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 
   /* eslint-disable react-hooks/exhaustive-deps */
   const outline = useMemo(() => outlineOf(state, map, frames, threads), [state, rev, map, frames, threads]);
-  const rows = useMemo(() => (laneId ? threadRows(state, laneId, seen) : []), [state, rev, laneId, seenRev]);
+  // Whether an agent picks up a comment in a lane now. The state is changed in place: `rev` says when.
+  const listeningNow = useMemo<Listening>(() => ({
+    absent: (id) => nobodyListening(state, id, listening),
+    folder: (id) => laneFolder(state.lanes[id]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [state, rev, listening]);
+  const rows = useMemo(() => (laneId ? threadRows(state, laneId, seen, listening) : []), [state, rev, laneId, seenRev, listening]);
   /* eslint-enable react-hooks/exhaustive-deps */
   const newThreads = useMemo(() => filterRows(rows, 'new').length, [rows]);
 
@@ -577,6 +603,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       const t = e.target;
       const typing = t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
       if (typing && e.code !== 'Escape') return;
+      // The simulator's screen has the keys while it has focus (it stops them itself; this is the second guard).
+      if (t instanceof HTMLElement && t.closest('.sim-screen')) return;
       if (e.altKey) return;
       const command = e.metaKey || e.ctrlKey;
       if (command && e.code === 'KeyZ' && !e.shiftKey) {
@@ -754,6 +782,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   );
 
   return (
+    <ListeningContext.Provider value={listeningNow}>
     <div
       className="app"
       data-narrow={narrow || undefined}
@@ -936,9 +965,11 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           poke={simPoke}
           laneName={(id) => (id && id !== laneId ? state.lanes[id]?.title ?? null : null)}
           onBackToApp={() => void openLive({ app: true }, 'the app')}
+          onKeep={() => void keepFromSim()}
           onClose={() => showSim(false)}
         />
       )}
     </div>
+    </ListeningContext.Provider>
   );
 }

@@ -1,6 +1,6 @@
 // Talking to the daemon about the lane's simulator: whether there is one, its stream, touches, and opening a
 // state's preview (or the app) in it. All at the daemon's own address.
-import type { Touch } from '../model/sim.ts';
+import type { SimMessage } from '../model/sim.ts';
 
 export type SimInfo =
   | { kind: 'live'; lane: string; busy: boolean; screen: { width: number; height: number } }
@@ -38,6 +38,18 @@ export async function openInSim(base: string, what: { screenId: string; stateId?
   }
 }
 
+/** What is on the simulator's screen now, stored as a picture. Refused while a capture has the simulator. */
+export async function keepStill(base: string): Promise<{ ok: true; hash: string; width: number; height: number; scale: number } | { ok: false; reason: string }> {
+  try {
+    const res = await fetch(`${base}/sim/still`, { method: 'POST' });
+    const body = (await res.json().catch(() => ({}))) as { hash?: string; width?: number; height?: number; scale?: number; error?: string };
+    if (!res.ok || !body.hash || !body.width || !body.height) return { ok: false, reason: body.error ?? 'The simulator did not give a picture.' };
+    return { ok: true, hash: body.hash, width: body.width, height: body.height, scale: body.scale ?? 1 };
+  } catch {
+    return { ok: false, reason: 'The daemon did not answer.' };
+  }
+}
+
 /** The touch socket: opened with the panel, kept while it is open, reopened on the next touch when it drops. */
 export class TouchLine {
   private ws: WebSocket | null = null;
@@ -48,9 +60,9 @@ export class TouchLine {
     this.base = base;
   }
 
-  send(touch: Touch): void {
+  send(message: SimMessage): void {
     if (this.closed) return;
-    const text = JSON.stringify(touch);
+    const text = JSON.stringify(message);
     const ws = this.socket();
     if (ws.readyState === WebSocket.OPEN) ws.send(text);
     // A touch made while the line opens goes out once it is open; only the start of a gesture waits that long.

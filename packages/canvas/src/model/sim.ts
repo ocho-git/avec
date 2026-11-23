@@ -9,6 +9,50 @@ export interface Touch {
   y: number;
 }
 
+/** A key on the simulator's keyboard, by `KeyboardEvent.code`; the daemon maps it and drops what it does not know. */
+export interface KeyPress {
+  type: 'key';
+  phase: 'down' | 'up';
+  code: string;
+}
+/** A hardware button. */
+export interface ButtonPress {
+  type: 'button';
+  button: 'home';
+}
+export type SimMessage = Touch | KeyPress | ButtonPress;
+
+/**
+ * A key event to what the simulator gets, or null: nothing with Cmd or Ctrl held (those stay the page's), and
+ * nothing without a code. Escape is not sent: it lets go of the simulator.
+ */
+export function keyFor(e: { code: string; metaKey: boolean; ctrlKey: boolean }, phase: 'down' | 'up'): KeyPress | null {
+  if (!e.code || e.code === 'Escape') return null;
+  if (phase === 'down' && (e.metaKey || e.ctrlKey)) return null;
+  return { type: 'key', phase, code: e.code };
+}
+
+/**
+ * Keys held down on the simulator. A key that went down there must come up there, even when focus moves away
+ * first, or the simulator keeps it held.
+ */
+export class HeldKeys {
+  private readonly held = new Set<string>();
+  down(code: string): void {
+    this.held.add(code);
+  }
+  /** Whether this key was down (so its up goes out). */
+  up(code: string): boolean {
+    return this.held.delete(code);
+  }
+  /** Every key still held, let go of, in the order they went down. */
+  release(): KeyPress[] {
+    const out = [...this.held].map((code): KeyPress => ({ type: 'key', phase: 'up', code }));
+    this.held.clear();
+    return out;
+  }
+}
+
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 const round = (v: number) => Math.round(v * 10000) / 10000;
 

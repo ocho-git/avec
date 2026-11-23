@@ -1,6 +1,6 @@
 // The Comments panel: every thread in a lane, newest activity first, with what is new to this viewer. Pure.
 import { commentsOf, type Actor, type Anchor, type CanvasState, type Id, type ScreenMap } from '@avec/protocol';
-import { agentName, agentState, agentStateLine, threadAgent, type AgentState } from './threads.ts';
+import { agentName, agentState, agentStateLine, nobodyListening, threadAgent, type AgentState } from './threads.ts';
 
 export function authorName(actor: Actor): string {
   if (actor.kind === 'person') return actor.name;
@@ -47,8 +47,9 @@ function rowState(s: AgentState, resolved: boolean): RowState {
 }
 
 /** Every thread of a lane, newest activity first. */
-export function threadRows(state: CanvasState, laneId: Id, seen: { has(id: Id): boolean }): ThreadRow[] {
+export function threadRows(state: CanvasState, laneId: Id, seen: { has(id: Id): boolean }, listening: readonly string[] | 'all' | null = null): ThreadRow[] {
   const map = state.maps[laneId];
+  const absent = nobodyListening(state, laneId, listening);
   const rows: ThreadRow[] = [];
   for (const thread of Object.values(state.threads)) {
     if (thread.anchor.laneId !== laneId) continue;
@@ -72,7 +73,7 @@ export function threadRows(state: CanvasState, laneId: Id, seen: { has(id: Id): 
       where: anchor.where,
       what: anchor.what,
       state: rowState(s, resolved),
-      stateText: resolved ? 'Resolved' : agentStateLine(s),
+      stateText: resolved ? 'Resolved' : agentStateLine(s, absent),
       at,
       isNew: comments.some((c) => !seen.has(c.id)),
       count: comments.length,

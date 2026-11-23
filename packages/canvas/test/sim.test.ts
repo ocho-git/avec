@@ -69,3 +69,21 @@ test('a state can be opened live when it has a preview and the app has a host fo
   assert.equal(canOpenLive({ ...map, app: { name: 'T' } } as ScreenMap, 'Menu', 'default'), false, 'no host');
   assert.equal(canOpenLive(undefined, 'Menu', 'default'), false);
 });
+
+test('keys go to the simulator by their code, never with Cmd or Ctrl, and Escape lets go instead', async () => {
+  const { keyFor, HeldKeys } = await import('../src/model/sim.ts');
+  const k = (code: string, more: Partial<{ metaKey: boolean; ctrlKey: boolean }> = {}) => ({ code, metaKey: false, ctrlKey: false, ...more });
+  assert.deepEqual(keyFor(k('KeyA'), 'down'), { type: 'key', phase: 'down', code: 'KeyA' });
+  assert.equal(keyFor(k('KeyC', { metaKey: true }), 'down'), null);
+  assert.equal(keyFor(k('KeyV', { ctrlKey: true }), 'down'), null);
+  assert.equal(keyFor(k('Escape'), 'down'), null);
+  assert.equal(keyFor(k(''), 'down'), null);
+  // A key held when focus leaves comes up there.
+  const held = new HeldKeys();
+  held.down('ShiftLeft');
+  held.down('KeyA');
+  assert.equal(held.up('KeyA'), true);
+  assert.equal(held.up('KeyB'), false, 'never went down there: no up');
+  assert.deepEqual(held.release(), [{ type: 'key', phase: 'up', code: 'ShiftLeft' }]);
+  assert.deepEqual(held.release(), []);
+});

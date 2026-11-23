@@ -7,6 +7,7 @@ import { changeLabel } from '../model/versions.ts';
 import { kindName, rectText, regionTitle, type VisibleRegion } from '../regions.ts';
 import type { ProposeResult } from '../store/source.ts';
 import { Composer } from './Composer.tsx';
+import { useListening } from './listening.ts';
 import { CloseIcon, LinkIcon, LiveIcon } from './icons.tsx';
 import { CommentText } from './ThreadView.tsx';
 
@@ -38,6 +39,7 @@ export function Inspector(props: InspectorProps) {
   const change = changeLabel(placed.frame);
   // Only an element with our own identifier can carry a comment that survives a re-render.
   const pinnable = region === null || region.identifier !== undefined;
+  const listening = useListening();
 
   const send = async (text: string): Promise<string | null> => {
     const anchor = anchorFor(placed.frame, region?.identifier);
@@ -82,7 +84,7 @@ export function Inspector(props: InspectorProps) {
                 <button type="button" onClick={() => onOpenThread(t.id)}>
                   <span className="dot" data-kind={look} />
                   <span className="thread-list-text">{first ? <CommentText text={first.text} /> : 'Thread'}</span>
-                  <span className="thread-list-state">{t.status === 'resolved' ? 'Resolved' : agentStateLine(s)}</span>
+                  <span className="thread-list-state">{t.status === 'resolved' ? 'Resolved' : agentStateLine(s, listening.absent(t.anchor.laneId))}</span>
                 </button>
               </li>
             );
@@ -95,6 +97,7 @@ export function Inspector(props: InspectorProps) {
           draftKey={`new:${placed.frame.subject.screenId}:${placed.frame.subject.stateId ?? ''}:${region?.identifier ?? ''}`}
           placeholder={region ? 'Comment on this element' : 'Comment on this screen'}
           agent={lane?.agent}
+          laneId={placed.frame.laneId}
           onSend={send}
           autoFocus
         />
@@ -166,7 +169,7 @@ export function PlaceComposer({ lane, at, view, propose, onOpenThread, onClose }
           <CloseIcon />
         </button>
       </header>
-      <Composer draftKey={`place:${view}:${Math.round(at.x)}:${Math.round(at.y)}`} placeholder="Add a note" agent={lane.agent} onSend={send} autoFocus />
+      <Composer draftKey={`place:${view}:${Math.round(at.x)}:${Math.round(at.y)}`} placeholder="Add a note" agent={lane.agent} laneId={lane.id} onSend={send} autoFocus />
     </aside>
   );
 }
@@ -191,7 +194,7 @@ export function DrawingComposer({ lane, where, count, onSend, onClose }: {
           <CloseIcon />
         </button>
       </header>
-      <Composer draftKey="drawing" placeholder="Say what the drawing is about" agent={lane.agent} onSend={onSend} />
+      <Composer draftKey="drawing" placeholder="Say what the drawing is about" agent={lane.agent} laneId={lane.id} onSend={onSend} />
     </aside>
   );
 }

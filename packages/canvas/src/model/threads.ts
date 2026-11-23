@@ -217,13 +217,37 @@ export function replyStatusLabel(status: ReplyStatus): string {
   return { done: 'Done', partly: 'Partly done', not_done: 'Not done', question: 'Question' }[status];
 }
 
-/** One short line for a thread's state, for the panel and for a pin's tooltip. */
-export function agentStateLine(s: AgentState): string {
+/** The app a person opens to run an agent: what the hint tells them to open. */
+export function agentApp(agent: AgentKind): string {
+  return agent === 'claude' ? 'Claude Code' : agent === 'codex' ? 'Codex' : 'the agent';
+}
+
+/** Whether a turn is running in a lane now: its agent is busy, and will come to the next comment after it. */
+export function laneTurnRunning(state: CanvasState, laneId: Id): boolean {
+  return Object.values(state.running).some((turnId) => state.turns[turnId]?.laneId === laneId);
+}
+
+/**
+ * Whether nobody will pick up a comment in this lane: no agent session is listening and no turn is running.
+ * Unknown (null) or a source without agents ('all') never says so.
+ */
+export function nobodyListening(state: CanvasState, laneId: Id, listening: readonly string[] | 'all' | null): boolean {
+  if (listening === null || listening === 'all') return false;
+  return !listening.includes(laneId) && !laneTurnRunning(state, laneId);
+}
+
+/** The folder a lane's agent is opened in, by its last name only: the whole path stays on the owner's Mac. */
+export function laneFolder(lane: { repoRoot: string } | undefined): string {
+  return lane?.repoRoot.split('/').filter(Boolean).at(-1) ?? 'the lane’s folder';
+}
+
+/** One short line for a thread's state, for the panel and for a pin's tooltip. `absent`: nobody is listening. */
+export function agentStateLine(s: AgentState, absent = false): string {
   switch (s.kind) {
     case 'note':
       return 'Note';
     case 'waiting':
-      return `Waiting for ${agentName(s.agent)}`;
+      return absent ? `Waiting · nobody is listening` : `Waiting for ${agentName(s.agent)}`;
     case 'working':
       return `${agentName(s.agent)} has it`;
     case 'replied':

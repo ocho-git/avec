@@ -142,6 +142,9 @@ test('pictures come in at a sensible width', () => {
   const { place, image } = placePicture({ x: 1000, y: 500 }, { hash: 'h', width: 1206, height: 2622 });
   assert.deepEqual(place, { x: 799, y: 63, width: 402 });
   assert.equal(image.scale, 3);
+  // An answer from the daemon (an upload, or a still of the simulator) brings more than the image: only the image is kept.
+  const kept = placePicture({ x: 0, y: 0 }, { ok: true, hash: 'h', width: 1206, height: 2622, scale: 3 } as { hash: string; width: number; height: number });
+  assert.deepEqual(kept.image, { hash: 'h', width: 1206, height: 2622, scale: 3 });
   assert.equal(pictureProblem({ type: 'image/gif', size: 10 }), 'Only PNG and JPEG pictures can be added.');
   assert.equal(pictureProblem({ type: 'image/png', size: 21_000_000 }), 'A picture can be at most 20 MB.');
   assert.equal(pictureProblem({ type: 'image/jpeg', size: 10 }), null);

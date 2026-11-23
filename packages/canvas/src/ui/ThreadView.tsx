@@ -2,10 +2,11 @@ import { Fragment, useMemo, useState } from 'react';
 import { authorName, describeAnchor } from '../model/inbox.ts';
 import { commentsOf, type Actor, type Anchor, type CanvasState, type Comment, type Frame, type Op, type ScreenMap, type Thread } from '@avec/protocol';
 import { stillName } from '../chrome.ts';
-import { agentName, agentState, answersReplies, isAgentReply, newId, replyStatusLabel, textParts, threadAgent, type AgentState } from '../model/threads.ts';
+import { agentApp, agentName, agentState, answersReplies, isAgentReply, newId, replyStatusLabel, textParts, threadAgent, type AgentState } from '../model/threads.ts';
 import { timeAgo } from '../model/time.ts';
 import { changedInVersion, framesOfVersion, versionForReply } from '../model/versions.ts';
 import type { ProposeResult } from '../store/source.ts';
+import { useListening } from './listening.ts';
 import { Composer } from './Composer.tsx';
 import { CheckIcon, CloseIcon, LinkIcon } from './icons.tsx';
 
@@ -75,6 +76,9 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
   const anchor = describeAnchor(thread.anchor, map, (thread.strokes?.length ?? 0) > 0);
   const agent = agentState(state, thread.id);
   const resolved = thread.status === 'resolved';
+  const listening = useListening();
+  // Asked, and nobody there to pick it up: no agent session is open in the lane and no turn is running.
+  const unheard = !resolved && agent.kind === 'waiting' && listening.absent(thread.anchor.laneId);
   // Once a person tagged the agent here, the thread is the agent's: every reply goes to it, tagged or not,
   // until someone takes it back for people with the switch in the thread's state line.
   const owner = threadAgent(state, thread.id);
@@ -125,9 +129,9 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
       </header>
 
       {(owner || resolved) && (
-        <div className="thread-state" data-kind={resolved ? 'resolved' : agent.kind === 'replied' ? agent.status : agent.kind}>
+        <div className="thread-state" data-kind={resolved ? 'resolved' : agent.kind === 'replied' ? agent.status : agent.kind} data-unheard={unheard || undefined}>
           <span className="dot" />
-          <span>{resolved ? 'Resolved' : owner ? `${agentName(owner)} · ${shortState(agent)}` : shortState(agent)}</span>
+          <span>{resolved ? 'Resolved' : unheard ? `${agentName(owner ?? (agent.kind === 'waiting' ? agent.agent : 'claude'))} · Nobody is listening` : owner ? `${agentName(owner)} · ${shortState(agent)}` : shortState(agent)}</span>
           {owner && (
             <button
               type="button"
@@ -142,6 +146,12 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
             </button>
           )}
         </div>
+      )}
+
+      {unheard && agent.kind === 'waiting' && (
+        <p className="unheard">
+          Open {agentApp(agent.agent)} in <code>{listening.folder(thread.anchor.laneId)}</code> to pick it up.
+        </p>
       )}
 
       <ol className="comments">
@@ -168,6 +178,7 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
         action={resolved ? 'Reopen' : undefined}
         agent={lane?.agent}
         agentGets={answering}
+        laneId={thread.anchor.laneId}
         onSend={send}
       />
     </aside>

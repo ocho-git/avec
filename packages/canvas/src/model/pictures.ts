@@ -19,7 +19,8 @@ export function placePicture(at: { x: number; y: number }, image: { hash: string
   const height = (width * image.height) / image.width;
   return {
     place: { x: Math.round(at.x - width / 2), y: Math.round(at.y - height / 2), width },
-    image: { ...image, scale: image.width / width },
+    // Only the image's own fields: whatever else came with the answer (such as `ok`) stays out of the log.
+    image: { hash: image.hash, width: image.width, height: image.height, scale: image.width / width },
   };
 }
 

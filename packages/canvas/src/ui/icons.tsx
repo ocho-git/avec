@@ -160,3 +160,20 @@ export const HomeIcon = () => (
     <path d="M4.25 6.25v6.25a.75.75 0 0 0 .75.75h6a.75.75 0 0 0 .75-.75V6.25" />
   </Icon>
 );
+
+/** An app: open the lane's app itself. */
+export const AppIcon = () => (
+  <Icon>
+    <rect x="2.75" y="2.75" width="10.5" height="10.5" rx="3" />
+    <path d="M6.25 8h3.5M8 6.25v3.5" />
+  </Icon>
+);
+
+/** A picture with a plus: keep what is on screen as a picture on the canvas. */
+export const KeepIcon = () => (
+  <Icon>
+    <path d="M13.25 8.5v3.25a1.5 1.5 0 0 1-1.5 1.5h-7.5a1.5 1.5 0 0 1-1.5-1.5v-7.5a1.5 1.5 0 0 1 1.5-1.5H7.5" />
+    <path d="M2.75 11l3-3 2.5 2.5 1.5-1.5 3.5 3.5" />
+    <path d="M11.5 1.75v4.5M9.25 4h4.5" />
+  </Icon>
+);

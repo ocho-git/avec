@@ -146,4 +146,6 @@ test('messages from a canvas are parsed strictly', () => {
   assert.equal(parseClientMessage('{"t":"exec","command":"rm -rf /"}'), null);
   assert.deepEqual(parseServerMessage('{"t":"ack","id":"p1","seq":7}'), { t: 'ack', id: 'p1', seq: 7 });
   assert.equal(parseServerMessage('{"t":"entries","entries":[{"seq":"1"}]}'), null);
+  assert.deepEqual(parseServerMessage('{"t":"listening","lanes":["lane_1"]}'), { t: 'listening', lanes: ['lane_1'] });
+  assert.equal(parseServerMessage('{"t":"listening","lanes":[1]}'), null);
 });

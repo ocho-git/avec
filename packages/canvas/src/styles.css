@@ -2798,3 +2798,55 @@ button:disabled {
   font-size: 11px;
   color: var(--text);
 }
+
+/* Asked, and nobody there to pick it up: a hollow dot, and one plain line on what to do. */
+.thread-state[data-unheard] .dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--faint);
+}
+
+.unheard {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
+.unheard code {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+}
+
+/* The screen has the keys: a calm ring around it, nothing more. */
+.sim-screen:focus {
+  outline: none;
+}
+
+.sim-screen:focus-visible,
+.sim-screen:focus {
+  box-shadow: 0 0 0 1px var(--still-edge), 0 0 0 3px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.sim-head .icon-button:disabled {
+  opacity: 0.4;
+}
+
+/* A narrow panel keeps its buttons: the title gives way first. */
+.sim-title h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Narrow, the buttons stay and the title goes: the phone in it says what it is. */
+.sim {
+  container-type: inline-size;
+}
+
+@container (max-width: 250px) {
+  .sim-title h2 {
+    display: none;
+  }
+}

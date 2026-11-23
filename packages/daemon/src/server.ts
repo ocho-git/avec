@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
-  mayPropose, parseClientMessage, parseMentions, thumbnailWidths,
+  mayPropose, parseClientMessage, parseMentions, subjectKey, thumbnailWidths,
   type Actor, type Anchor, type CanvasState, type ChangedFile, type Lane, type LogEntry, type Op, type ServerMessage,
 } from '@avec/protocol';
 import { affectedBy, narrow } from './capture/affected.ts';
@@ -19,7 +19,7 @@ import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { Simulator } from './capture/simulator.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
-import { parseTouch } from './live.ts';
+import { parseInput } from './live.ts';
 import { avecHome, Store } from './store.ts';
 
 export const defaultPort = 4747;
@@ -71,8 +71,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const whole = readMap(lane.repoRoot);
     if (!whole) throw new Error('This lane has no .avec/map.json yet. The agent writes it.');
     if ('problems' in whole) throw new Error(`The screen map has problems:\n- ${whole.problems.join('\n- ')}`);
-    // After a turn, only what the changed files can have touched is taken again.
-    const read = { map: files ? narrow(whole.map, affectedBy(whole.map, files)) : whole.map };
+    // After a turn, only what the changed files can reach is taken again, plus any state that has no still yet.
+    let read = { map: whole.map };
+    if (files) {
+      const affected = affectedBy(whole.map, files);
+      const current = store.state.current[lane.id] ?? {};
+      for (const screen of whole.map.screens) {
+        if (screen.states.some((state) => state.preview && !current[subjectKey({ screenId: screen.id, stateId: state.id })])) affected.screens.add(screen.id);
+      }
+      read = { map: narrow(whole.map, affected) };
+      console.log(`${new Date().toISOString()} ${lane.title}: ${files.length} changed file${files.length === 1 ? '' : 's'}, taking ${affected.all ? 'everything again' : `${read.map.screens.length} of ${whole.map.screens.length} screens and ${read.map.flows.length} of ${whole.map.flows.length} flows again`}`);
+    }
     if (!read.map.screens.length && !read.map.flows.length) return { frames: 0, problems: [], seconds: 0 };
     const sim = simulators.get(udid) ?? new Simulator(udid);
     simulators.set(udid, sim);
@@ -84,10 +93,38 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const previews = await capturePreviews(store, lane, read.map, sim);
     const built = await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim));
     const flows = await captureFlows(store, lane, read.map, sim);
+    // The capture borrowed the screen. Put back what someone was looking at, now running the new build.
+    const was = showing.get(udid);
+    if (was) await openLive(lane, sim, was).catch(() => showing.delete(udid));
     return {
       frames: previews.frames.length + flows.frames.length, problems: [...previews.problems, ...flows.problems],
       ...(built ? { buildSeconds: built.seconds } : {}), seconds: Math.round((Date.now() - started) / 1000),
     };
+  }
+
+  /** What each simulator was last asked to show live, so it can be put back after a capture has used it. */
+  const showing = new Map<string, { app: true } | { screenId: string; stateId: string }>();
+
+  /** Puts a state's preview, or the app itself, on the simulator's screen. Waits its turn behind a capture. */
+  async function openLive(lane: Lane, sim: Simulator, what: { app: true } | { screenId: string; stateId?: string }): Promise<string> {
+    const read = readMap(lane.repoRoot);
+    if (!read || 'problems' in read) throw new Error('This lane has no usable screen map.');
+    const map = read.map;
+    if ('app' in what) {
+      if (!map.app.bundleId) throw new Error('The map does not name the app.');
+      await sim.queue.run(() => sim.launch(map.app.bundleId!, map.app.launch ?? {}));
+      showing.set(sim.udid, { app: true });
+      return 'app';
+    }
+    const state = map.screens.find((s) => s.id === what.screenId)?.states.find((s) => s.id === what.stateId || what.stateId === undefined);
+    if (!state?.preview || !map.app.previewHost) throw new Error('That state has no preview to open.');
+    const { preview } = state, host = map.app.previewHost;
+    await sim.queue.run(async () => {
+      await sim.ready();
+      await sim.simctl('launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', preview.file, '-previewName', preview.name, '-avecNow', map.app.clock ?? defaultClock);
+    });
+    showing.set(sim.udid, { screenId: what.screenId, stateId: state.id });
+    return `${what.screenId}/${state.id}`;
   }
 
   /** The simulator of the first lane that has one. In private mode there is one lane to look at. */
@@ -148,7 +185,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const origin = req.headers.origin;
     if (origin) res.setHeader('access-control-allow-origin', origin);
     try {
-      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length });
+      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length });
 
       // The agent's side: hooks, the idle long poll, and the two tools.
       if (req.method === 'POST' && url.pathname === '/hooks') {
@@ -196,7 +233,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           await sim.ready();
           // Reading the tree takes most of a second, so the size is read once and kept.
           const screen = sim.screen ?? (await sim.tree()).screen;
-          return json(res, 200, { lane: lane.id, busy: sim.queue.busy, screen });
+          return json(res, 200, { lane: lane.id, busy: sim.queue.busy, screen, showing: showing.get(sim.udid) ?? null });
         }
         if (req.method === 'GET' && url.pathname === '/sim/stream.mjpeg') {
           await sim.ready();
@@ -208,25 +245,19 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream).on('error', () => res.end()).pipe(res);
           return;
         }
+        if (req.method === 'POST' && url.pathname === '/sim/still') {
+          // What is on the screen right now, kept as a picture. The canvas places it, like one that was pasted.
+          if (sim.queue.busy) return json(res, 409, { error: 'The simulator is taking stills. Try again when it is done.' });
+          await sim.ready();
+          const still = await store.putStill(await sim.screenshot());
+          const points = sim.screen ?? (await sim.tree()).screen;
+          return json(res, 200, { ...still, scale: points.width ? Math.round(still.width / points.width) : 3 });
+        }
         if (req.method === 'POST' && url.pathname === '/sim/open') {
           // Show one state's preview, live, or the app itself. Waits its turn behind a capture.
           const body = await readJson(req);
-          const read = readMap(lane.repoRoot);
-          if (!read || 'problems' in read) throw new Error('This lane has no usable screen map.');
-          const map = read.map;
-          if (body.app === true) {
-            if (!map.app.bundleId) throw new Error('The map does not name the app.');
-            await sim.queue.run(() => sim.launch(map.app.bundleId!, map.app.launch ?? {}));
-            return json(res, 200, { showing: 'app' });
-          }
-          const state = map.screens.find((s) => s.id === body.screenId)?.states.find((s) => s.id === body.stateId || body.stateId === undefined);
-          if (!state?.preview || !map.app.previewHost) throw new Error('That state has no preview to open.');
-          const { preview } = state, host = map.app.previewHost;
-          await sim.queue.run(async () => {
-            await sim.ready();
-            await sim.simctl('launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', preview.file, '-previewName', preview.name, '-avecNow', map.app.clock ?? defaultClock);
-          });
-          return json(res, 200, { showing: `${body.screenId}/${state.id}` });
+          const what = body.app === true ? { app: true as const } : { screenId: String(body.screenId ?? ''), ...(typeof body.stateId === 'string' ? { stateId: body.stateId } : {}) };
+          return json(res, 200, { showing: await openLive(lane, sim, what) });
         }
         return void res.writeHead(404).end();
       }
@@ -276,20 +307,22 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     socket.destroy();
   });
 
-  // Touches from a canvas to the lane's simulator. Dropped while a capture has the simulator.
+  // Touches, keys and the home button from a canvas to the lane's simulator. Dropped while a capture has it.
   const touches = new WebSocketServer({ noServer: true });
   function drive(ws: WebSocket): void {
     ws.on('message', (raw) => {
-      const touch = parseTouch(String(raw));
+      const input = parseInput(String(raw));
       const live = liveSimulator();
-      if (!touch || !live || live.sim.queue.busy) return;
-      live.sim.touch(touch.type, touch.x, touch.y).catch(() => undefined);
+      if (!input || !live || live.sim.queue.busy) return;
+      const sent = input.type === 'key' ? live.sim.key(input.phase, input.usage) : input.type === 'button' ? live.sim.home() : live.sim.touch(input.type, input.x, input.y);
+      sent.catch(() => undefined);
     });
   }
 
   function serve(ws: WebSocket): void {
     const send = (message: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(message));
     let unsubscribe: (() => void) | undefined;
+    let unlisten: (() => void) | undefined;
     ws.on('message', (raw) => {
       const message = parseClientMessage(String(raw));
       if (!message) return;
@@ -299,13 +332,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const missed = store.since(message.since);
         if (missed.length) send({ t: 'entries', entries: missed });
         unsubscribe = store.subscribe((entry: LogEntry) => send({ t: 'entries', entries: [entry] }));
+        // Beside the log: where an agent is listening, now and as it changes.
+        unlisten?.();
+        send({ t: 'listening', lanes: lanes.listening() });
+        unlisten = lanes.onListening((listening) => send({ t: 'listening', lanes: listening }));
         return;
       }
       const op = admit(message.op, store.state, me, (hash) => store.imagePath(hash) !== undefined);
       if (typeof op === 'string') return void send({ t: 'reject', id: message.id, reason: op });
       send({ t: 'ack', id: message.id, seq: store.append(me, op).seq });
     });
-    ws.on('close', () => unsubscribe?.());
+    ws.on('close', () => {
+      unsubscribe?.();
+      unlisten?.();
+    });
   }
 
   await new Promise<void>((resolve, reject) => {

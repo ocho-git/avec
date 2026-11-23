@@ -17,7 +17,13 @@ export type ServerMessage =
   /** Entries in order. Sent after `welcome` to catch up, then as they happen. */
   | { t: 'entries'; entries: LogEntry[] }
   | { t: 'ack'; id: string; seq: number }
-  | { t: 'reject'; id: string; reason: string };
+  | { t: 'reject'; id: string; reason: string }
+  /**
+   * Not part of the log: the lanes where an agent session is idle and listening right now, so a comment
+   * tagged for the agent wakes it at once. Sent after `welcome` and whenever it changes. A lane with a turn
+   * running is not listed; the log says that. A lane in neither has nobody to pick a comment up.
+   */
+  | { t: 'listening'; lanes: string[] };
 
 export function parseClientMessage(raw: string): ClientMessage | null {
   let m: unknown;
@@ -54,5 +60,6 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   }
   if (o.t === 'ack' && typeof o.id === 'string' && Number.isInteger(o.seq)) return { t: 'ack', id: o.id, seq: o.seq as number };
   if (o.t === 'reject' && typeof o.id === 'string' && typeof o.reason === 'string') return { t: 'reject', id: o.id, reason: o.reason };
+  if (o.t === 'listening' && Array.isArray(o.lanes) && o.lanes.every((l) => typeof l === 'string')) return { t: 'listening', lanes: o.lanes as string[] };
   return null;
 }

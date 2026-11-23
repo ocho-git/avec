@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
-import { fitSimPlace, MoveGate, SIM_EDGE, SIM_HEAD, simPanelSize, touchAt, type SimPlace, type Touch } from '../model/sim.ts';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { fitSimPlace, HeldKeys, keyFor, MoveGate, SIM_EDGE, SIM_HEAD, simPanelSize, touchAt, type SimMessage, type SimPlace } from '../model/sim.ts';
 import { simInfo, streamUrl, TouchLine, type SimInfo } from '../store/sim.ts';
-import { CloseIcon, HomeIcon } from './icons.tsx';
+import { AppIcon, CloseIcon, HomeIcon, KeepIcon } from './icons.tsx';
 
 interface SimPanelProps {
   /** The daemon's address ('' for this page's own), or null when the canvas is not talking to a daemon. */
@@ -16,6 +16,8 @@ interface SimPanelProps {
   /** The lane the simulator belongs to, when it is not the lane on the canvas. */
   laneName(id: string): string | null;
   onBackToApp(): void;
+  /** Keeps what is on screen now as a picture on the canvas. */
+  onKeep(): void;
   onClose(): void;
 }
 
@@ -37,7 +39,7 @@ export function roomNow() {
  * The lane's simulator, live, in a quiet outline: the one panel that floats freely. Press, drag and release on
  * the picture drive the simulator. Closing it stops the stream.
  */
-export function SimPanel({ base, place, onPlace, opening, poke, laneName, onBackToApp, onClose }: SimPanelProps) {
+export function SimPanel({ base, place, onPlace, opening, poke, laneName, onBackToApp, onKeep, onClose }: SimPanelProps) {
   const [info, setInfo] = useState<SimInfo | null>(null);
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
   const [live, setLive] = useState(place);
@@ -125,7 +127,7 @@ export function SimPanel({ base, place, onPlace, opening, poke, laneName, onBack
   const pointer = useRef<number | null>(null);
   const pressedAt = useRef(0);
   const due = useRef(0);
-  const send = (t: Touch) => line.current?.send(t);
+  const send = (m: SimMessage) => line.current?.send(m);
   const flushLater = () => {
     cancelAnimationFrame(due.current);
     due.current = requestAnimationFrame(() => {
@@ -136,7 +138,42 @@ export function SimPanel({ base, place, onPlace, opening, poke, laneName, onBack
   };
   useEffect(() => () => cancelAnimationFrame(due.current), []);
 
+  // Typing: keys go to the simulator only while its screen has focus. A click on it gives it focus; Escape or a
+  // click elsewhere lets go, and every key still held comes up there.
+  const [focused, setFocused] = useState(false);
+  const held = useRef(new HeldKeys());
+  const letGo = () => {
+    for (const up of held.current.release()) send(up);
+  };
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.blur();
+      return;
+    }
+    const key = keyFor(e, 'down');
+    // Cmd and Ctrl stay the page's (copy, undo); everything else is the phone's, not the canvas's shortcuts.
+    if (!key) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (busy) return;
+    held.current.down(key.code);
+    send(key);
+  };
+  const onKeyUp = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (!held.current.up(e.code)) return;
+    e.preventDefault();
+    const key = keyFor(e, 'up');
+    if (key) send(key);
+  };
+  useEffect(() => () => {
+    for (const up of held.current.release()) line.current?.send(up);
+  }, []);
+
   const onScreenDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.currentTarget.focus({ preventScroll: true });
     if (e.button !== 0 || !e.isPrimary || pointer.current !== null || busy || !frameIn) return;
     const t = touchAt('begin', { x: e.clientX, y: e.clientY }, e.currentTarget.getBoundingClientRect());
     if (!t) return;
@@ -216,14 +253,21 @@ export function SimPanel({ base, place, onPlace, opening, poke, laneName, onBack
       style={{ left: live.x, top: live.y, width: size.width, '--r': `${Math.round(live.width * 0.135)}px` } as CSSProperties}
     >
       <header className="sim-head" onPointerDown={startGrab(false)} onPointerMove={moveGrab} onPointerUp={endGrab} onPointerCancel={endGrab}>
-        <div className="sim-title">
+        <div className="sim-title" title={status}>
           <h2>Simulator</h2>
-          <p title={status}>{status}</p>
         </div>
         {info?.kind === 'live' && (
-          <button type="button" className="icon-button" onClick={onBackToApp} aria-label="Back to the app" title="Back to the app">
-            <HomeIcon />
-          </button>
+          <>
+            <button type="button" className="icon-button" onClick={onKeep} disabled={busy} aria-label="Keep as a picture" title="Keep what is on screen as a picture">
+              <KeepIcon />
+            </button>
+            <button type="button" className="icon-button" onClick={() => send({ type: 'button', button: 'home' })} disabled={busy} aria-label="Home" title="Home">
+              <HomeIcon />
+            </button>
+            <button type="button" className="icon-button" onClick={onBackToApp} aria-label="Open the app" title="Open the app">
+              <AppIcon />
+            </button>
+          </>
         )}
         <button type="button" className="icon-button" onClick={onClose} aria-label="Close the simulator" title="Close  S">
           <CloseIcon />
@@ -240,6 +284,15 @@ export function SimPanel({ base, place, onPlace, opening, poke, laneName, onBack
             className="sim-screen"
             style={{ height: screenHeight }}
             data-in={frameIn || undefined}
+            tabIndex={0}
+            aria-label="The simulator's screen. Click to type into it; Escape to stop."
+            onFocus={() => setFocused(true)}
+            onBlur={() => {
+              setFocused(false);
+              letGo();
+            }}
+            onKeyDown={onKeyDown}
+            onKeyUp={onKeyUp}
             onPointerDown={onScreenDown}
             onPointerMove={onScreenMove}
             onPointerUp={onScreenUp}
@@ -247,7 +300,9 @@ export function SimPanel({ base, place, onPlace, opening, poke, laneName, onBack
             onContextMenu={(e) => e.preventDefault()}
           >
             <img ref={img} alt="The simulator, live" draggable={false} onLoad={() => setFrameIn(true)} />
-            {(busy || opening) && <span className="sim-note">{opening ?? 'Taking stills'}</span>}
+            {(busy || opening || focused || other) && (
+              <span className="sim-note">{opening ?? (busy ? 'Taking stills' : focused ? 'Typing to the phone · Esc' : `Lane: ${other}`)}</span>
+            )}
           </div>
           <span
             className="sim-size"

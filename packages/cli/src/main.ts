@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { avecHome, defaultPort, startDaemon } from '@avec/daemon';
 import type { Lane } from '@avec/protocol';
@@ -14,10 +15,10 @@ const pidFile = join(home, 'daemon.pid');
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginDir = join(here, '..', '..', 'plugin');
 
-const health = async (): Promise<{ seq: number; lanes: number } | undefined> => {
+const health = async (): Promise<{ seq: number; lanes: number; listening?: number } | undefined> => {
   try {
     const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(1500) });
-    return res.ok ? ((await res.json()) as { seq: number; lanes: number }) : undefined;
+    return res.ok ? ((await res.json()) as { seq: number; lanes: number; listening?: number }) : undefined;
   } catch {
     return undefined;
   }
@@ -62,16 +63,24 @@ try {
       // avec capture <simulator UDID>: build this lane's app, walk the map's flows, add the stills to the canvas.
       const device = process.argv[3] ?? process.env.AVEC_SIMULATOR ?? '';
       await ensureDaemon();
-      const res = await fetch(`${base}/capture`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd: process.cwd(), device }) });
-      const body = (await res.json()) as { frames?: number; problems?: string[]; seconds?: number; error?: string };
-      if (!res.ok) throw new Error(body.error ?? 'The capture failed.');
+      // A capture of a whole app takes minutes, and `fetch` gives up on an answer after five. So: a plain request.
+      const sent = JSON.stringify({ cwd: process.cwd(), device });
+      const { status, text } = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const req = request(`${base}/capture`, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(sent) } }, (res) => {
+          let text = '';
+          res.setEncoding('utf8').on('data', (chunk) => (text += chunk)).on('end', () => resolve({ status: res.statusCode ?? 0, text }));
+        });
+        req.on('error', reject).end(sent);
+      });
+      const body = JSON.parse(text) as { frames?: number; problems?: string[]; seconds?: number; error?: string };
+      if (status !== 200) throw new Error(body.error ?? 'The capture failed.');
       console.log(`${body.frames} stills captured in ${body.seconds} s.`);
       for (const problem of body.problems ?? []) console.log(`Problem: ${problem}`);
       break;
     }
     case 'status': {
       const state = await health();
-      console.log(state ? `Running on ${base}: ${state.lanes} lane${state.lanes === 1 ? '' : 's'}, ${state.seq} log entries.` : 'Not running.');
+      console.log(state ? `Running on ${base}: ${state.lanes} lane${state.lanes === 1 ? '' : 's'}, ${state.seq} log entries. ${state.listening ? 'An agent is listening for comments.' : 'No agent is listening: open Claude Code in the lane to pick up comments.'}` : 'Not running.');
       break;
     }
     case 'stop': {

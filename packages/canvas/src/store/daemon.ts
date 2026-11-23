@@ -103,6 +103,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           }
           // An answer that was on its way is lost with the connection. The entry may still have been appended.
           failAll('The connection dropped before the answer came. Check whether it arrived.');
+          // Who is listening is not known again until the daemon says so.
+          sink.listening?.(null);
           if (stopped) return;
           if (!everWelcomed) {
             sink.status('failed');
@@ -145,6 +147,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             // A gap means we missed something. Start again from what we have.
             if (!fits) end();
             else sink.status('ready');
+          } else if (message.t === 'listening') {
+            sink.listening?.(message.lanes);
           } else if (message.t === 'ack') {
             settle(message.id, { ok: true, seq: message.seq });
           } else if (message.t === 'reject') {

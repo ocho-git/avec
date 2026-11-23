@@ -149,20 +149,36 @@ export class Simulator {
   }
 
   /**
-   * One touch event, sent straight to serve-sim's input socket for this simulator. `x` and `y` run from 0 to 1.
-   * Only touches are ever sent: serve-sim's socket takes other things too, and none of them go through here.
+   * One input event, sent straight to serve-sim's input socket for this simulator.
+   * serve-sim's framing: one byte for the kind of input, then the event as JSON. Only three kinds are ever
+   * sent: a touch (3), a hardware button (4) and a key (6). The socket takes other things too, and none of
+   * them go through here.
    */
-  touch(type: 'begin' | 'move' | 'end', x: number, y: number): Promise<void> {
+  #send(kind: 3 | 4 | 6, event: object): Promise<void> {
     // One after another, in the order they were asked for: a begin and an end that arrive together
     // must not overtake each other while the socket is still opening.
     const sent = this.#touches.then(async () => {
       const ws = await this.#inputSocket();
-      const clamp = (n: number) => Math.min(1, Math.max(0, n));
-      // serve-sim's framing: one byte for the kind of input (3 is a touch), then the event as JSON.
-      ws.send(Buffer.concat([Buffer.from([3]), Buffer.from(JSON.stringify({ type, x: clamp(x), y: clamp(y) }))]));
+      ws.send(Buffer.concat([Buffer.from([kind]), Buffer.from(JSON.stringify(event))]));
     });
     this.#touches = sent.catch(() => undefined);
     return sent;
+  }
+
+  /** One touch event. `x` and `y` run from 0 to 1. */
+  touch(type: 'begin' | 'move' | 'end', x: number, y: number): Promise<void> {
+    const clamp = (n: number) => Math.min(1, Math.max(0, n));
+    return this.#send(3, { type, x: clamp(x), y: clamp(y) });
+  }
+
+  /** One key going down or coming up, by its USB keyboard usage. The simulator reads a US keyboard. */
+  key(phase: 'down' | 'up', usage: number): Promise<void> {
+    return this.#send(6, { type: phase, usage });
+  }
+
+  /** Presses the home button. */
+  home(): Promise<void> {
+    return this.#send(4, { button: 'home' });
   }
 
   #inputSocket(): Promise<WebSocket> {
