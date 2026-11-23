@@ -35,7 +35,7 @@
   /* One typeface everywhere: file names and identifiers are set in Inter too. */
   --mono: var(--sans);
 
-  --bar: 44px;
+  --bar: 0px;
   /* Both rails, open, are this wide. */
   --rail-w: 320px;
   /* The gap from the window's edge to the panels and the tools: the same as the padding inside a panel. */
@@ -895,7 +895,7 @@ body {
 }
 
 .app[data-narrow] .past {
-  top: calc(var(--bar) + env(safe-area-inset-top) + 56px);
+  top: calc(env(safe-area-inset-top) + 72px);
 }
 
 .past button {
@@ -1854,7 +1854,7 @@ button:disabled {
 
   .hint {
     bottom: auto;
-    top: calc(var(--bar) + env(safe-area-inset-top) + 56px);
+    top: calc(env(safe-area-inset-top) + 72px);
   }
 }
 
@@ -3201,7 +3201,7 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 6px 4px 12px;
+  padding: 4px 6px 4px 5px;
   border-radius: 999px;
   background: var(--c);
   color: #fff;
@@ -4705,4 +4705,65 @@ button:disabled {
 /* The count on the open tab, after its name with room between. */
 .bar-panels .icon-button[aria-pressed='true'] .bar-badge {
   margin-left: 8px;
+}
+
+/* The people on the canvas inside the huddle's container: the button to join, and each person to follow. */
+.rail-people {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding: 0 6px 0 0;
+  border: 1px solid var(--panel-line);
+  border-radius: 10px;
+}
+
+.rail-people .huddle-join {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  box-shadow: none;
+}
+
+.rail-people .faces {
+  margin-right: 0;
+}
+
+.rail-people .face {
+  box-shadow: 0 0 0 2px var(--panel);
+}
+
+.rail-people .face[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--c);
+}
+
+.rail-people .face[data-speaking] {
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 4.5px var(--c);
+}
+
+.following {
+  gap: 8px;
+}
+
+/* A phone's two heads fill the top: what floats at the top centre sits under them. */
+.app[data-narrow] .following,
+.app[data-narrow] .mac-notices {
+  top: calc(env(safe-area-inset-top) + 72px);
+}
+
+/* An open panel is too narrow for the open tab's name and the huddle's name side by side: the huddle button keeps its
+   icon. (Only while open: a closed panel is as wide as its content, and containment would take that away.) */
+.rail[data-open='true'] .rail-head {
+  container-type: inline-size;
+}
+
+@container (max-width: 440px) {
+  .rail-people .huddle-join > span {
+    display: none;
+  }
+
+  .rail-people .huddle-join {
+    gap: 0;
+    padding: 0 9px;
+  }
 }

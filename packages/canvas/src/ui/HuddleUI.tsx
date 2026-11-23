@@ -194,11 +194,12 @@ function loadCluster(): ClusterPlace {
   }
 }
 
-/** The part of the window the floating things may use: below the bar, clear of docked panels, a little in from the edges. */
+/** The part of the window the floating things may use: below the panels' heads, clear of docked panels, a little in from the edges. */
 export function floatRoom(): { left: number; top: number; right: number; bottom: number } {
   const app = document.querySelector('.app');
   const dock = (name: string) => (app ? parseFloat(getComputedStyle(app).getPropertyValue(name)) || 0 : 0);
-  const barBottom = document.querySelector('.bar')?.getBoundingClientRect().bottom ?? 44;
+  // Below the two panels' heads (12 from the top, 52 tall).
+  const barBottom = 64;
   return { left: 8 + dock('--dock-left'), top: barBottom + 6, right: window.innerWidth - 8 - dock('--dock-right'), bottom: window.innerHeight - 8 - dock('--dock-bottom') };
 }
 

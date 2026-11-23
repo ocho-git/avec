@@ -34,7 +34,7 @@ import { canFloat, FaceCluster, FloatStrip, HuddleControls, openFloat, ScreenPip
 import { whereIsLog } from './store/where.ts';
 import { RoomGate } from './ui/account/Account.tsx';
 import { PeoplePanel } from './ui/account/PeoplePanel.tsx';
-import { PeopleDirectory } from './ui/People.tsx';
+import { Avatar, PeopleDirectory } from './ui/People.tsx';
 import { directoryOf } from './model/people.ts';
 import { canOpenLive, firstSimPlace, type SimPlace } from './model/sim.ts';
 import { keepStill, openInSim } from './store/sim.ts';
@@ -228,7 +228,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     const side = narrow ? 16 : 40;
     return {
       // And the "Showing v4 of 6" line, while an older version is shown.
-      top: 44 + 68 + (picked !== null ? 44 : 0),
+      top: 12 + 68 + (picked !== null ? 44 : 0),
       right: side + dock.right + (panelOpen && !narrow ? 360 : 0),
       bottom: dock.bottom + (narrow ? (panelOpen ? Math.round(window.innerHeight * 0.55) : 72) : 40),
       left: side + dock.left,
@@ -1221,16 +1221,16 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                   {needs.size > 0 && <span className="bar-badge" data-urgent={urgent || undefined}>{needs.size}</span>}
                 </button>
               )}
-              {room && (
-                <button type="button" className="icon-button" aria-pressed={peopleOpen} onClick={togglePeople} aria-label="People" title="People and invites">
-                  <PeopleIcon />
-                  <span className="tab-label" aria-hidden="true"><span><span>People</span></span></span>
-                </button>
-              )}
               {canSim && (
                 <button type="button" className="icon-button" aria-pressed={rightTab === 'simulator'} onClick={() => showSim(!sim?.open)} aria-label="Simulator" title="Simulator, live  S">
                   <PhoneIcon />
                   <span className="tab-label" aria-hidden="true"><span><span>Simulator</span></span></span>
+                </button>
+              )}
+              {room && (
+                <button type="button" className="icon-button" aria-pressed={peopleOpen} onClick={togglePeople} aria-label="People" title="People and invites">
+                  <PeopleIcon />
+                  <span className="tab-label" aria-hidden="true"><span><span>People</span></span></span>
                 </button>
               )}
             </div>
@@ -1240,22 +1240,26 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
               {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
             </span>
             {room && (
-              <HuddleControls
-                state={hs}
-                options={huddleOptions}
-                onJoin={() => void huddle.join(roomApi, canvasId)}
-                onLeave={() => void huddle.leave()}
-                onMute={(m) => void huddle.setMuted(m)}
-                onCamera={(on) => void huddle.setCamera(on)}
-                onShare={(on) => void huddle.setSharing(on)}
-                onSameRoom={(on) => huddle.setSameRoom(on)}
-                onOptions={chooseHuddleOptions}
-                compact={narrow}
-                others={huddlePeople.map((p) => p.name)}
-                onFloat={canFloat() ? () => void float() : undefined}
-              />
+              <div className="rail-people">
+              {room && (
+                <HuddleControls
+                  state={hs}
+                  options={huddleOptions}
+                  onJoin={() => void huddle.join(roomApi, canvasId)}
+                  onLeave={() => void huddle.leave()}
+                  onMute={(m) => void huddle.setMuted(m)}
+                  onCamera={(on) => void huddle.setCamera(on)}
+                  onShare={(on) => void huddle.setSharing(on)}
+                  onSameRoom={(on) => huddle.setSameRoom(on)}
+                  onOptions={chooseHuddleOptions}
+                  compact={narrow}
+                  others={huddlePeople.map((p) => p.name)}
+                  onFloat={canFloat() ? () => void float() : undefined}
+                />
+              )}
+              {room && !narrow && <Faces speaking={hs.speaking} inHuddle={inHuddleIds} people={people.filter((p) => p.person.id !== viewer.me)} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
+              </div>
             )}
-            {room && !narrow && <Faces speaking={hs.speaking} inHuddle={inHuddleIds} people={people.filter((p) => p.person.id !== viewer.me)} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
             {!room && source === 'daemon' && (
               <button type="button" className="text-button rail-share" aria-pressed={side === 'share'} onClick={() => toggleSide('share')} title="Share this canvas with friends">
                 Share
@@ -1325,7 +1329,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       ) : null}
 
       {(
-        <Anchored controller={controller} target={panelTarget} narrow={narrow} top={44 + 12 + (picked !== null ? 44 : 0)} reserve={{ right: dock.right, bottom: dock.bottom + (narrow ? 0 : 56) }}>
+        <Anchored controller={controller} target={panelTarget} narrow={narrow} top={12 + (picked !== null ? 44 : 0)} reserve={{ right: dock.right, bottom: dock.bottom + (narrow ? 0 : 56) }}>
           {draft && lane ? (
             <DrawingComposer lane={lane} where={drawingWhere} count={draft.strokes.length} onSend={sendDrawing} onClose={() => setDraft(null)} />
           ) : selectedThread ? (
@@ -1403,6 +1407,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         <>
           <div className="following-frame" style={{ '--c': colourFor(following.personId) } as React.CSSProperties} aria-hidden="true" />
           <div className="following" style={{ '--c': colourFor(following.personId) } as React.CSSProperties} role="status">
+            <Avatar id={following.personId} name={following.name} size={22} />
             <span>Following {following.name}</span>
             <button type="button" className="text-button" onClick={() => followPerson(null)}>
               Stop
