@@ -113,6 +113,23 @@ What step 2 changed in the plan:
 
 Loose ends before step 3: `avec` installing the plugin, scrolling in flows, a simulator per lane made by the daemon, the sample-data mode.
 
+## Step 4: what was built (23 November 2026)
+
+Sharing works on `https://avec.dev`: sign in, a canvas, invites, a linked Mac, live comments, the agent answering, who may prompt, cursors, notifications, the live simulator with a driver seat, and pulling a build. One note per milestone in `docs/build/S4-M0` to `S4-M7`; the cost shape is in `docs/research/cost-savings.md`.
+
+| Milestone | State |
+| --- | --- |
+| M0 a log that can be merged | Done |
+| M1 the room | Done, live |
+| M2 sign-in, people, the link | Done, live. Tried by Jip with two of his own accounts; not by a friend on another network |
+| M3 who may prompt, the inbox | Done, live. No stop button for someone else's running request |
+| M4 cursors and presence | Done, live. Room sleeping on Cloudflare not measured |
+| M5 notifications | Done, live. No notification email seen end to end; the one test email landed in spam |
+| M6 the shared simulator | Done, live, relayed through the room. Delay not measured; direct connection not built |
+| M7 pull a build | Done, live. Not run on a second Mac |
+
+Run it: `avec share` in a lane links the Mac (agree in the browser); `avec unshare` stops; `avec pull` runs another lane's build. Deploy: `cd packages/cloud && npx wrangler deploy` (it ships `packages/canvas/dist` too, so build the canvas first). Firebase commands need Node 20 on this Mac.
+
 ## Estimates and untested claims
 
 Checked by a spike on 22 November 2026:

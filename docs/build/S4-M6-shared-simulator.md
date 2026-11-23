@@ -1,6 +1,6 @@
 # Step 4, M6: the shared simulator
 
-**Room and Mac side built, deployed and tried on avec.dev.** 23 November 2026. The canvas does not show it yet, and the delay has not been measured.
+**Built, deployed and tried on avec.dev with the real Mac.** 23 November 2026. The delay end to end has not been measured, and nobody on another network has tried it.
 
 ## What exists
 
@@ -29,11 +29,22 @@
 | A touch sent before asking to drive | not passed on |
 | After the last viewer left | the Mac stopped sending within 3 s |
 
+## The canvas side (built by the canvas session), tried on avec.dev
+
+From the signed-in browser beside this session, as the Mac's owner:
+
+| What | Result |
+| --- | --- |
+| The Simulator button | there once the Mac is online; missing for a few seconds right after the Mac reconnects |
+| Opening the panel | the running app, live, with "Nobody is driving" and Drive |
+| Drive, then a tap on the app's menu button | "You are driving"; the app's menu opened in the stream |
+| Closing the panel | the Mac stopped sending |
+
+The canvas session measured, through a local room with a stand-in Mac: about 60 pictures a second drawn, and 5 to 13 ms from a picture arriving to it being on screen. That is the browser's share of the delay only.
+
 ## Not done, or not known
 
 - **The delay.** Not measured through the room. Spike 4 measured 53 ms through a Worker and Tunnel; this path is different.
-- **The canvas side:** the simulator panel on the shared canvas, with the driver seat.
 - **A direct connection** between the Mac and the viewer.
-- **Whether the home press in the trial reached the simulator** was not looked at; the same path is tested locally.
 - Opening a particular state live from the shared canvas. Viewers see whatever the simulator is showing.
 - A limit on the bitrate for people far away.
