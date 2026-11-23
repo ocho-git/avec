@@ -2,7 +2,12 @@
   // The shared side of Avec: one Worker in front, one room (a Durable Object) per canvas, stills in R2.
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "avec",
+  // The Ocho account, which holds avec.dev.
+  "account_id": "b958c4f995680c03f4e57f951a55107b",
   "main": "src/worker/index.ts",
+  "routes": [{ "pattern": "avec.dev", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
   "compatibility_date": "2026-11-01",
   "observability": { "enabled": true },
   // The built canvas page. The Worker answers /c/… itself; everything else is a file of the page.
@@ -15,9 +20,8 @@
   "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "CanvasRoom" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CanvasRoom"] }],
   "r2_buckets": [{ "binding": "IMAGES", "bucket_name": "avec-images" }],
-  // People, canvases, invites and linked Macs. The id is filled in when the database is made on Cloudflare;
-  // local development does not need a real one.
-  "d1_databases": [{ "binding": "DB", "database_name": "avec", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }],
+  // People, canvases, invites and linked Macs.
+  "d1_databases": [{ "binding": "DB", "database_name": "avec", "database_id": "2acae28f-c4a5-4769-b610-8e78bf388146", "migrations_dir": "migrations" }],
   // The Firebase project that sign-ins must be for. The secret that signs sessions is not here: it is set
   // with `wrangler secret put SESSION_SECRET`, and in .dev.vars for local development.
   "vars": { "FIREBASE_PROJECT": "avec-cli" }
