@@ -68,6 +68,8 @@ export default defineConfig({
   plugins: [react(), fixture()],
   // Assets from the root whatever the page's path: the room also serves this page at /c/<canvasId>/….
   base: '/',
+  // The face crop's Worker loads the face detector on demand, which needs a module Worker.
+  worker: { format: 'es' },
   // Local servers bind to this Mac only.
   // The daemon lets this one address talk to it, so the port is fixed.
   server: { host: '127.0.0.1', port: 5173, strictPort: true },

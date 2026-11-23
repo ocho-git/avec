@@ -3995,6 +3995,21 @@ button:disabled {
   }
 }
 
+/* The face under the pointer grows a little, over its neighbours rather than moving them; not on touch, not while
+   dragged. Its origin (set per face) keeps it growing away from the window's edges. */
+@media (hover: hover) and (pointer: fine) {
+  .face-cluster .huddle-face {
+    transition: transform 180ms var(--ease), box-shadow 260ms var(--ease);
+  }
+  .face-cluster .huddle-face[data-speaking] {
+    transition-duration: 180ms, 80ms;
+  }
+  .face-cluster:not([data-dragging]) .huddle-face:hover {
+    z-index: 1;
+    transform: scale(1.2);
+  }
+}
+
 /* A column of faces; easing back into view when the room around it changes (not while dragged). */
 .face-cluster[data-column] {
   flex-direction: column;

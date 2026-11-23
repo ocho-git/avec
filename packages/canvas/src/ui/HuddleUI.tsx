@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { HuddlePerson, HuddleState } from '../huddle/huddle.ts';
-import { keepInside } from '../model/huddle.ts';
+import { clusterFaceSize, keepInside } from '../model/huddle.ts';
 import { colourFor, initials } from '../model/presence.ts';
 
 /** A media track on a <video> element. */
@@ -20,9 +20,9 @@ export function TrackVideo({ track, className, mirror }: { track: MediaStreamTra
 }
 
 /** One round face: the cropped video when the camera is on, else initials in their colour; a ring when speaking. */
-export function Face({ person, speaking, size = 44 }: { person: HuddlePerson; speaking: boolean; size?: number }) {
+export function Face({ person, speaking, size = 44, origin }: { person: HuddlePerson; speaking: boolean; size?: number; origin?: string }) {
   return (
-    <span className="huddle-face" data-speaking={speaking || undefined} data-muted={person.muted || undefined} style={{ '--c': colourFor(person.personId), '--s': `${size}px` } as CSSProperties} title={`${person.name}${person.self ? ' (you)' : ''}${person.muted ? ', muted' : ''}`}>
+    <span className="huddle-face" data-speaking={speaking || undefined} data-muted={person.muted || undefined} style={{ '--c': colourFor(person.personId), '--s': `${size}px`, ...(origin ? { transformOrigin: origin } : {}) } as CSSProperties} title={`${person.name}${person.self ? ' (you)' : ''}${person.muted ? ', muted' : ''}`}>
       {person.face ? <TrackVideo track={person.face} /> : <span className="huddle-initials">{initials(person.name)}</span>}
     </span>
   );
@@ -154,9 +154,9 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
 }
 
 const CLUSTER_KEY = 'avec.huddle.cluster.v3';
-/** Faces in the cluster, in page pixels: the smallest that still reads as a face, the largest that is not a call. */
+/** Faces in the cluster, in page pixels: the smallest that still reads as a face, and the largest (smaller when it does not fit). */
 export const FACE_MIN = 32;
-export const FACE_MAX = 112;
+export const FACE_MAX = 224;
 const FACE_DEFAULT = 48;
 
 interface ClusterPlace {
@@ -222,10 +222,24 @@ export function FaceCluster({ state, tint }: { state: HuddleState; tint: boolean
   const faces = state.people.filter((p) => p.face || !p.self);
   if (faces.length === 0) return null;
   const room = floatRoom();
-  const width = measured.width || (place.column ? place.size + 12 : faces.length * (place.size + 8) + 4);
-  const height = measured.height || (place.column ? faces.length * (place.size + 8) + 4 : place.size + 12);
+  // As large as asked, but never larger than fits: a smaller window or more people shrink the faces, not push the
+  // cluster out of view. The size asked for is kept, so it comes back when there is room again.
+  const size = clusterFaceSize(place.size, faces.length, place.column, room, FACE_MIN);
+  const width = measured.width || (place.column ? size + 12 : faces.length * (size + 8) + 4);
+  const height = measured.height || (place.column ? faces.length * (size + 8) + 4 : size + 12);
   const wanted = place.at ?? { x: (room.left + room.right - width) / 2, y: room.top + 4 };
   const { x: left, y: top } = clearOfTools(keepInside({ x: wanted.x, y: wanted.y, width, height }, room), width, height, room);
+  // A face under the pointer grows a little over its neighbours (styles.css). It grows away from the window's
+  // edges: the faces at the ends of the cluster grow inward, and all grow away from an edge the cluster touches.
+  const reach = size * 0.1 + 4;
+  const acrossStart = place.column ? left <= room.left + reach : top <= room.top + reach;
+  const acrossEnd = place.column ? left + width >= room.right - reach : top + height >= room.bottom - reach;
+  const across = acrossStart ? 'start' : acrossEnd ? 'end' : 'center';
+  const growFrom = (i: number) => {
+    const along = faces.length === 1 ? 'center' : i === 0 ? 'start' : i === faces.length - 1 ? 'end' : 'center';
+    const word = (at: string, axis: 'x' | 'y') => (at === 'center' ? 'center' : axis === 'x' ? (at === 'start' ? 'left' : 'right') : at === 'start' ? 'top' : 'bottom');
+    return place.column ? `${word(across, 'x')} ${word(along, 'y')}` : `${word(along, 'x')} ${word(across, 'y')}`;
+  };
   const save = (next: ClusterPlace) => {
     try {
       localStorage.setItem(CLUSTER_KEY, JSON.stringify(next));
@@ -237,7 +251,7 @@ export function FaceCluster({ state, tint }: { state: HuddleState; tint: boolean
     if ((e.target as HTMLElement).closest('button')) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    grab.current = { id: e.pointerId, dx: e.clientX - left, dy: e.clientY - top, resize, from: place.size, startX: e.clientX, startY: e.clientY };
+    grab.current = { id: e.pointerId, dx: e.clientX - left, dy: e.clientY - top, resize, from: size, startX: e.clientX, startY: e.clientY };
     setDragging(true);
   };
   const move = (e: ReactPointerEvent<HTMLElement>) => {
@@ -247,8 +261,8 @@ export function FaceCluster({ state, tint }: { state: HuddleState; tint: boolean
       const along = place.column ? e.clientY - g.startY : e.clientX - g.startX;
       const across = place.column ? e.clientX - g.startX : e.clientY - g.startY;
       const grow = Math.max(along / Math.max(1, faces.length), across);
-      // No larger than fits in the room along the cluster.
-      const fits = ((place.column ? room.bottom - room.top : room.right - room.left) - 8) / faces.length - 8;
+      // No larger than fits in the room.
+      const fits = clusterFaceSize(FACE_MAX, faces.length, place.column, room, FACE_MIN);
       setPlace((p) => ({ ...p, at: { x: left, y: top }, size: Math.round(Math.min(FACE_MAX, fits, Math.max(FACE_MIN, g.from + grow))) }));
     } else {
       // Kept inside while dragged: it never goes past an edge, nor over the tools.
@@ -285,8 +299,8 @@ export function FaceCluster({ state, tint }: { state: HuddleState; tint: boolean
       onPointerCancel={up}
       aria-label="Faces in the huddle"
     >
-      {faces.map((p) => (
-        <Face key={p.peerId} person={p} speaking={state.speaking.has(p.personId)} size={place.size} />
+      {faces.map((p, i) => (
+        <Face key={p.peerId} person={p} speaking={state.speaking.has(p.personId)} size={size} origin={growFrom(i)} />
       ))}
       <button type="button" className="face-cluster-turn" onClick={turn} aria-label={place.column ? 'Faces in a row' : 'Faces in a column'} title={place.column ? 'Faces in a row' : 'Faces in a column'}>
         <TurnIcon />
