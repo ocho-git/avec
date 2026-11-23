@@ -136,7 +136,7 @@ Still open. Do not rely on these until measured:
 - Universal links behave in TestFlight builds.
 - Codex hooks fire when Codex is driven through its app server.
 - TestFlight screenshots can be matched to screens by time.
-- Email sending and receiving on Cloudflare (not researched at all).
+- Email on Cloudflare. Researched 23 November 2026, not tried: sending to anyone needs the Workers Paid plan ($5 a month), which includes 3,000 emails a month, then $0.35 per 1,000. It is in beta. A new account starts with a small daily limit that grows by itself; the number is not published. `wrangler email sending enable avec.dev` adds the SPF and DKIM records. Receiving has not been looked at.
 - How long an `asyncRewake` hook may run (3600 s is set; about a minute was observed).
 - Simulator memory and timing were measured on an M4 Max.
 
