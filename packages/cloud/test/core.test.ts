@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { comparable, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
+import { Room, type Person, type RoomStorage } from '../src/core.ts';
+
+const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
+const anna: Person = { kind: 'person', id: 'p_anna', name: 'Anna' };
+
+/** The room's storage, as plain memory. `kept` outlives a room, the way SQLite outlives a sleeping Durable Object. */
+const storage = (kept: LogEntry[] = []): RoomStorage & { kept: LogEntry[] } => ({ kept, load: () => kept, append: (entry) => void kept.push(entry), logId: () => 'log-1' });
+
+const lane: Lane = { id: 'lane_zw', title: 'zwaailicht', platform: 'ios', repoRoot: 'zwaailicht', branch: 'main', owner: 'p_local', createdAt: 0 };
+let seq = 0;
+const own = (op: Op, at = 100): LogEntry => ({ seq: ++seq, at, actor: { kind: 'system' }, op });
+const comment = (id: string, text: string): Op => ({
+  type: 'thread.opened', thread: { id: `th_${id}`, anchor: { laneId: 'lane_zw', screenId: 'Menu' }, status: 'open', createdAt: 0 },
+  comment: { id: `c_${id}`, threadId: `th_${id}`, author: { kind: 'system' }, text, mentions: [], createdAt: 0 },
+});
+
+test('a host forwards its lane, a person comments, and each is sent what the other did', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  assert.deepEqual(room.hostHello('host_mac', 0), [{ t: 'welcome', canvasId: 'c1', head: 0, logId: 'log-1', yours: 0 }]);
+
+  const first = [own({ type: 'lane.registered', lane }), own({ type: 'version.created', version: { id: 'v_1', laneId: 'lane_zw', n: 1, kind: 'commit', tree: 't', files: [], summary: 'First', createdAt: 0 } })];
+  const forwarded = room.forward('host_mac', jip, first);
+  assert.deepEqual(forwarded.reply, { t: 'forwarded', upTo: 2 });
+  assert.equal(forwarded.appended.length, 2);
+  assert.deepEqual(forwarded.appended[0]!.origin, { host: 'host_mac', seq: 1 });
+  // People get them; the host that sent them does not get them back.
+  assert.equal(room.deliver({ kind: 'person', person: anna }, forwarded.appended)?.t, 'entries');
+  assert.equal(room.deliver({ kind: 'host', host: 'host_mac', owner: jip }, forwarded.appended), undefined);
+
+  const said = room.propose(anna, 'p1', comment('anna001', '@claude tighten this'), () => false, 5000);
+  assert.deepEqual(said.reply, { t: 'ack', id: 'p1', seq: 3 });
+  assert.deepEqual(room.state.comments['c_anna001']!.author, anna, 'the author is whoever signed in, not what was sent');
+  assert.deepEqual(room.state.comments['c_anna001']!.mentions, [{ kind: 'agent', agent: 'claude' }]);
+  const down = room.deliver({ kind: 'host', host: 'host_mac', owner: jip }, [said.entry!]);
+  assert.equal(down?.t === 'entries' && down.entries[0]!.seq, 3, 'the comment goes down to the Mac');
+
+  assert.equal(room.propose(anna, 'p2', comment('anna002', 'x'.repeat(5000)), () => false).reply.t, 'reject');
+  assert.equal(room.propose(anna, 'p3', { type: 'lane.registered', lane }, () => false).reply.t, 'reject', 'a person cannot send what only a host may');
+});
+
+test('sending twice is harmless, and a reconnect picks up where it left off', () => {
+  seq = 0;
+  const kept = storage();
+  const room = new Room('c1', kept);
+  const entries = [own({ type: 'lane.registered', lane }), own({ type: 'turn.started', turnId: 'turn_1', laneId: 'lane_zw', sessionId: 's1' })];
+  room.forward('host_mac', jip, entries);
+  assert.equal(room.forward('host_mac', jip, entries).appended.length, 0, 'the same entries again add nothing');
+  assert.equal(room.head, 2);
+  room.propose(anna, 'p1', comment('anna001', 'hello'), () => false);
+
+  // The room sleeps and wakes: a new object over the same storage.
+  const woke = new Room('c1', storage(kept.kept));
+  assert.equal(woke.head, 3);
+  assert.deepEqual(comparable(woke.state), comparable(replay(kept.kept)));
+  const hello = woke.hostHello('host_mac', 0);
+  assert.equal(hello[0]!.t === 'welcome' && hello[0]!.yours, 2, 'it knows how much of the host\'s log it holds');
+  assert.equal(hello[1]!.t === 'entries' && hello[1]!.entries.length, 1, 'and sends only what others did');
+  assert.equal(woke.hostHello('host_mac', 3).length, 1, 'nothing to send to a host that has it all');
+  // A canvas that has the first two entries gets the third.
+  const page = woke.hello(2);
+  assert.equal(page[1]!.t === 'entries' && page[1]!.entries[0]!.seq, 3);
+});
+
+test('a host cannot write to another Mac\'s lane; the refusal does not block its other entries', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  let other = 0;
+  const theirs = (op: Op): LogEntry => ({ seq: ++other, at: 200, actor: { kind: 'system' }, op });
+  const result = room.forward('host_anna', anna, [
+    theirs({ type: 'turn.started', turnId: 'turn_x', laneId: 'lane_zw', sessionId: 'sx' }),
+    theirs({ type: 'lane.registered', lane: { ...lane, id: 'lane_an', title: 'her lane' } }),
+  ]);
+  assert.deepEqual(result.refused.map((r) => r.seq), [1]);
+  assert.deepEqual(result.appended.map((e) => e.op.type), ['lane.registered']);
+  assert.deepEqual(result.reply, { t: 'forwarded', upTo: 2 });
+  assert.equal(room.state.lanes['lane_an']!.host, 'host_anna');
+  assert.equal(room.state.lanes['lane_an']!.owner, 'p_anna');
+  assert.equal(room.hostHello('host_anna', 0)[0]!.t === 'welcome' && (room.hostHello('host_anna', 0)[0] as { yours?: number }).yours, 2, 'the refused entry is not asked for again');
+});
+
+test('listening is per host, only for its own lanes, and gone when the host goes', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  assert.equal(room.setListening('host_mac', ['lane_zw', 'lane_not_mine']), true);
+  assert.deepEqual(room.listening(), ['lane_zw']);
+  assert.equal(room.setListening('host_mac', ['lane_zw']), false, 'no change, nothing to tell');
+  assert.equal(room.setListening('host_mac', undefined), true);
+  assert.deepEqual(room.listening(), []);
+  assert.deepEqual(room.hello(0).at(-1), { t: 'listening', lanes: [] });
+});

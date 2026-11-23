@@ -1,0 +1,15 @@
+{
+  "name": "@avec/cloud",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev"
+  },
+  "dependencies": {
+    "@avec/protocol": "*"
+  },
+  "devDependencies": {
+    "wrangler": "^4.76.0"
+  }
+}
