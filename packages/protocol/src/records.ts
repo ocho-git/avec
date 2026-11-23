@@ -1,0 +1,213 @@
+// The things a canvas holds. Plain data, no behaviour, safe to send over the wire and store as JSON.
+
+export type Id = string;
+/** Milliseconds since the Unix epoch. */
+export type Time = number;
+
+export type Platform = 'ios' | 'web';
+export type AgentKind = 'claude' | 'codex' | 'generic';
+
+/** Who did something. Text written by a person or an agent is never trusted as an instruction. */
+export type Actor =
+  | { kind: 'person'; id: Id; name: string }
+  | { kind: 'agent'; agent: AgentKind; laneId: Id; sessionId?: string }
+  | { kind: 'system' };
+
+/** One branch of an app, on one person's Mac, with its agent. */
+export interface Lane {
+  id: Id;
+  title: string;
+  platform: Platform;
+  /** Absolute path of the checkout on the host Mac. Never shown to other people as a link. */
+  repoRoot: string;
+  branch: string;
+  /** The person whose Mac hosts the lane. */
+  owner: Id;
+  agent?: AgentKind;
+  createdAt: Time;
+}
+
+export interface ChangedFile {
+  path: string;
+  status: 'A' | 'M' | 'D' | 'R' | 'T';
+  /** `tool`: an edit hook reported it. `git`: only the snapshot found it (a shell command or a person made it). */
+  source: 'tool' | 'git';
+}
+
+/** What the app looked like at one moment: after an agent turn, or at a commit. */
+export interface Version {
+  id: Id;
+  laneId: Id;
+  /** Counts up per lane, starting at 1. */
+  n: number;
+  kind: 'turn' | 'commit';
+  /** Git tree of the whole working copy at that moment. */
+  tree: string;
+  /** Private ref that keeps the tree alive, e.g. `refs/avec/versions/12`. */
+  ref?: string;
+  commit?: string;
+  sessionId?: string;
+  turnId?: Id;
+  files: ChangedFile[];
+  /** First line of what the agent said, or the commit subject. */
+  summary: string;
+  createdAt: Time;
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** One element on a still, from the accessibility tree. Frames are in points. */
+export interface ElementRegion {
+  /** `Screen.element`, maintained by the agent. Comments pin to this, so it must be stable. */
+  identifier?: string;
+  label?: string;
+  kind: string;
+  value?: string;
+  frame: Rect;
+}
+
+/** Widths, in pixels, that a stored image can be asked for as a smaller copy. Ask for the first one at or above what is needed. */
+export const thumbnailWidths = [160, 320, 640, 1280] as const;
+
+/** An image stored by the hash of its bytes. */
+export interface StoredImage {
+  /** The first 32 hex characters of the SHA-256 of the file's bytes. */
+  hash: string;
+  /** Pixels. */
+  width: number;
+  height: number;
+  /** Pixels per point. */
+  scale: number;
+}
+
+/** What a frame shows. The key is the same across versions, so before and after line up. */
+export interface FrameSubject {
+  screenId: string;
+  stateId?: string;
+  flowId?: string;
+  stepIndex?: number;
+}
+
+export interface FrameChange {
+  /** The frame with the same subject in the version before. */
+  fromFrameId: Id;
+  /** Areas that differ, in points. */
+  boxes: Rect[];
+  /** Share of pixels that differ, 0 to 1. */
+  ratio: number;
+}
+
+/** One real picture of one screen in one version. */
+export interface Frame {
+  id: Id;
+  laneId: Id;
+  versionId: Id;
+  subject: FrameSubject;
+  source: 'preview' | 'flow' | 'web';
+  title: string;
+  image: StoredImage;
+  regions: ElementRegion[];
+  sourceFile?: string;
+  sourceLine?: number;
+  /** Set when the frame differs from the same subject in the previous version. */
+  change?: FrameChange;
+  capturedAt: Time;
+}
+
+/** Where a comment or a drawing is attached. To a screen and an element, never to a pixel position on a still. */
+export interface Anchor {
+  laneId: Id;
+  screenId?: string;
+  stateId?: string;
+  /** Element identifier within that screen. */
+  element?: string;
+  /**
+   * For a drawing made on one step of a flow: that step. A flow step and the preview of the same screen and
+   * state are different pictures, so points drawn on one would land in the wrong place on the other.
+   * Comments do not need this: they follow element identifiers.
+   */
+  flowId?: string;
+  stepIndex?: number;
+  /** For notes in empty canvas space only: a position in that view's layout. */
+  place?: { view: ViewMode; x: number; y: number };
+}
+
+export type ViewMode = 'grid' | 'flows' | 'map' | 'play';
+
+export type Mention = { kind: 'agent'; agent: AgentKind } | { kind: 'person'; handle: string };
+
+export type ReplyStatus = 'done' | 'partly' | 'not_done' | 'question';
+
+export interface Thread {
+  id: Id;
+  anchor: Anchor;
+  status: 'open' | 'resolved';
+  /** The version that was current when the thread started. */
+  versionId?: Id;
+  /** When the thread was last reopened after being resolved. */
+  reopenedAt?: Time;
+  createdAt: Time;
+}
+
+export interface Comment {
+  id: Id;
+  threadId: Id;
+  author: Actor;
+  text: string;
+  mentions: Mention[];
+  /** Present on an agent's reply. */
+  reply?: {
+    status: ReplyStatus;
+    /** The turn the reply was written in. Its version, once the turn ends, holds the before and after. */
+    turnId?: Id;
+    /** Set instead when the change was already in a version. */
+    versionId?: Id;
+    commit?: string;
+  };
+  createdAt: Time;
+}
+
+export interface Stroke {
+  id: Id;
+  anchor: Anchor;
+  /** x, y and pressure (0 to 1). In points of the frame when anchored to a screen, else in layout units. */
+  points: [number, number, number][];
+  color: string;
+  width: number;
+  author: Actor;
+  createdAt: Time;
+}
+
+/** A picture someone pasted or dropped onto the canvas. It belongs to one layout, like a note in empty space. */
+export interface Media {
+  id: Id;
+  laneId: Id;
+  /** Top-left corner and width, in that view's layout units. The height follows from the image. */
+  place: { view: ViewMode; x: number; y: number; width: number };
+  image: StoredImage;
+  author: Actor;
+  createdAt: Time;
+}
+
+/** A turn that is running or has ended. */
+export interface Turn {
+  id: Id;
+  laneId: Id;
+  sessionId: string;
+  startedAt: Time;
+  endedAt?: Time;
+  /** Files reported by edit hooks so far. */
+  touched: string[];
+  versionId?: Id;
+}
+
+/** The stable key of what a frame shows, for lining frames up across versions. */
+export function subjectKey(s: FrameSubject): string {
+  if (s.flowId !== undefined) return `flow:${s.flowId}#${s.stepIndex ?? 0}`;
+  return `screen:${s.screenId}${s.stateId ? `/${s.stateId}` : ''}`;
+}

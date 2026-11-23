@@ -1,0 +1,67 @@
+// Where this viewer was: which view, and where in each. Kept in this browser; the page works without it.
+import type { Viewport } from '../viewport/math.ts';
+
+export interface SavedPlace {
+  view: string;
+  /** Per `${laneId}:${view}`. */
+  viewports: Record<string, Viewport>;
+  ink?: string;
+}
+
+const KEY = 'avec.place.v1';
+
+interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+function storage(): StorageLike | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** Reads what was saved, keeping only what still makes sense. */
+export function parsePlace(raw: string | null, views: readonly string[]): SavedPlace {
+  const place: SavedPlace = { view: views[0] ?? 'grid', viewports: {} };
+  if (!raw) return place;
+  try {
+    const data = JSON.parse(raw) as Partial<SavedPlace>;
+    if (typeof data.view === 'string' && views.includes(data.view)) place.view = data.view;
+    if (data.viewports && typeof data.viewports === 'object') {
+      for (const [key, v] of Object.entries(data.viewports)) {
+        if (v && finite(v.x) && finite(v.y) && finite(v.k) && v.k > 0) place.viewports[key] = { x: v.x, y: v.y, k: v.k };
+      }
+    }
+    if (typeof data.ink === 'string' && /^#[0-9a-f]{6}$/i.test(data.ink)) place.ink = data.ink;
+  } catch {
+    // Unreadable: start fresh.
+  }
+  return place;
+}
+
+export function loadPlace(views: readonly string[], from: StorageLike | null = storage()): SavedPlace {
+  try {
+    return parsePlace(from?.getItem(KEY) ?? null, views);
+  } catch {
+    return parsePlace(null, views);
+  }
+}
+
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+/** Saves a moment later, so a pan does not write on every frame. */
+export function savePlace(place: SavedPlace, to: StorageLike | null = storage()): void {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    try {
+      to?.setItem(KEY, JSON.stringify(place));
+    } catch {
+      // Full or blocked: the place holds for this page.
+    }
+  }, 250);
+}

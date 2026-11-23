@@ -1,0 +1,90 @@
+// The canvas log on this Mac: every entry in SQLite, the state it adds up to in memory, images on disk by hash.
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { apply, emptyState, type Actor, type CanvasState, type LogEntry, type Op } from '@avec/protocol';
+
+/** Where Avec keeps its data. `AVEC_HOME` overrides it, which the tests use. */
+export function avecHome(): string {
+  return process.env.AVEC_HOME ?? join(homedir(), 'Library', 'Application Support', 'Avec');
+}
+
+export class Store {
+  readonly dir: string;
+  readonly state: CanvasState = emptyState();
+  #db: DatabaseSync;
+  #listeners = new Set<(entry: LogEntry) => void>();
+  #outbox: LogEntry[] = [];
+  #notifying = false;
+
+  constructor(dir: string = avecHome()) {
+    this.dir = dir;
+    mkdirSync(join(dir, 'images'), { recursive: true });
+    this.#db = new DatabaseSync(join(dir, 'canvas.sqlite'));
+    this.#db.exec('pragma journal_mode = wal');
+    this.#db.exec('create table if not exists log (seq integer primary key, at integer not null, actor text not null, op text not null)');
+    for (const entry of this.since(0)) apply(this.state, entry);
+  }
+
+  /** Appends an op and returns its entry. The only way anything gets into the log. */
+  append(actor: Actor, op: Op, at: number = Date.now()): LogEntry {
+    const entry: LogEntry = { seq: this.state.seq + 1, at, actor, op };
+    this.#db.prepare('insert into log (seq, at, actor, op) values (?, ?, ?, ?)').run(entry.seq, at, JSON.stringify(actor), JSON.stringify(op));
+    // The state keeps and later edits objects from the op, so it gets its own copy.
+    apply(this.state, structuredClone(entry));
+    // A listener may append in response (a comment arrives, so it is handed to the agent). Listeners must still
+    // see entries in order, so anything appended meanwhile waits its turn here.
+    this.#outbox.push(entry);
+    if (!this.#notifying) {
+      this.#notifying = true;
+      try {
+        for (let next = this.#outbox.shift(); next; next = this.#outbox.shift()) {
+          for (const listener of this.#listeners) listener(next);
+        }
+      } finally {
+        this.#notifying = false;
+      }
+    }
+    return entry;
+  }
+
+  /** Entries after `seq`, in order. */
+  since(seq: number): LogEntry[] {
+    const rows = this.#db.prepare('select seq, at, actor, op from log where seq > ? order by seq').all(seq) as { seq: number; at: number; actor: string; op: string }[];
+    return rows.map((r) => ({ seq: r.seq, at: r.at, actor: JSON.parse(r.actor) as Actor, op: JSON.parse(r.op) as Op }));
+  }
+
+  subscribe(listener: (entry: LogEntry) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** Stores image bytes under the hash of their content and returns the hash. The same still is stored once. */
+  putImage(bytes: Uint8Array, extension: 'png' | 'jpg' = 'png'): string {
+    const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+    const path = join(this.dir, 'images', `${hash}.${extension}`);
+    if (!existsSync(path)) writeFileSync(path, bytes);
+    return hash;
+  }
+
+  /** Path of a stored image, or undefined when there is none with that hash. */
+  imagePath(hash: string): string | undefined {
+    if (!/^[0-9a-f]{32}$/.test(hash)) return undefined;
+    for (const extension of ['png', 'jpg']) {
+      const path = join(this.dir, 'images', `${hash}.${extension}`);
+      if (existsSync(path)) return path;
+    }
+    return undefined;
+  }
+
+  readImage(hash: string): Buffer | undefined {
+    const path = this.imagePath(hash);
+    return path ? readFileSync(path) : undefined;
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+}

@@ -1,0 +1,83 @@
+// A view is a layout of the same frames. Grid and Flows are built; Map and Play will be other
+// functions with this same shape, so the surface that draws them does not change.
+import type { Frame, Id, Rect, ScreenMap, ViewMode } from '@avec/protocol';
+
+export interface LayoutInput {
+  /** The frames to show: the newest of every subject in the lane, perhaps filtered. */
+  frames: readonly Frame[];
+  map: ScreenMap | undefined;
+  /**
+   * Every frame there is, before any filter. A flow step that is not among these was never captured
+   * and is shown as missing; one that is only filtered out leaves its place empty.
+   */
+  known?: readonly Frame[];
+}
+
+export interface PlacedFrame {
+  /** Unique in the layout. A still can be placed more than once (a screen's states under each flow). */
+  key: string;
+  frame: Frame;
+  groupId: string;
+  /** World units, which are points of the app's screens. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** A named cluster of frames: a screen in Grid, a flow in Flows. */
+export interface PlacedGroup {
+  id: string;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  frameIds: Id[];
+}
+
+/** What leads from one flow step to the next: the identifier tapped, and text typed. Drawn between the two. */
+export interface PlacedConnector {
+  key: string;
+  /** From the right edge of one step to the left edge of the next, at height `y`. */
+  x: number;
+  y: number;
+  width: number;
+  tap?: string;
+  type?: string;
+}
+
+/** A flow step the walk could not reach: its place, with the screen it should have shown. */
+export interface PlacedMissing {
+  key: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  title: string;
+  state?: string;
+}
+
+export interface Layout {
+  view: ViewMode;
+  frames: PlacedFrame[];
+  groups: PlacedGroup[];
+  connectors: PlacedConnector[];
+  missing: PlacedMissing[];
+  /** Encloses every frame. Empty layouts have a zero rect. */
+  bounds: Rect;
+  /** World units left clear above every frame, for its lines and its group's name. */
+  headroom: number;
+}
+
+/**
+ * A layout reads nothing but its input: the same frames and map give the same positions for
+ * everyone, on any screen size. Notes in empty space are stored as positions in a view's layout.
+ */
+export type LayoutFn = (input: LayoutInput) => Layout;
+
+/** Size of a frame in points. */
+export function frameSize(frame: Frame): { width: number; height: number } {
+  const scale = frame.image.scale > 0 ? frame.image.scale : 1;
+  return { width: frame.image.width / scale, height: frame.image.height / scale };
+}

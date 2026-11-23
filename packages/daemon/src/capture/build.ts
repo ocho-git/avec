@@ -1,0 +1,38 @@
+// Builds the lane's app for the simulator and installs it, so flows are walked on what the code is now.
+import { execFile } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import type { Lane, ScreenMap } from '@avec/protocol';
+import type { Simulator } from './simulator.ts';
+
+const run = promisify(execFile);
+
+/**
+ * Builds and installs when the map names a project and a scheme. Without them the app is taken as installed already.
+ * Returns how long the build took, or undefined when there was nothing to build.
+ */
+export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, sim: Simulator, target: { scheme?: string; bundleId?: string } = map.app): Promise<{ seconds: number } | undefined> {
+  const { project } = map.app;
+  const { scheme, bundleId } = target;
+  if (!project || !scheme) return undefined;
+  const derived = join(home, 'derived', lane.id);
+  const started = Date.now();
+  try {
+    await run('xcodebuild', ['build', '-project', join(lane.repoRoot, project), '-scheme', scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet'], { maxBuffer: 50_000_000, timeout: 20 * 60_000 });
+  } catch (error) {
+    const output = String((error as { stdout?: string }).stdout ?? '') + String((error as { stderr?: string }).stderr ?? '');
+    const errors = output.split('\n').filter((line) => /error:/.test(line)).slice(0, 8);
+    throw new Error(`The app did not build.\n${errors.join('\n') || output.slice(-1500)}`);
+  }
+  const products = join(derived, 'Build', 'Products', 'Debug-iphonesimulator');
+  const apps = existsSync(products) ? readdirSync(products).filter((name) => name.endsWith('.app')) : [];
+  let app: string | undefined;
+  for (const name of apps) {
+    const { stdout } = await run('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', join(products, name, 'Info.plist')]).catch(() => ({ stdout: '' }));
+    if (!bundleId || stdout.trim() === bundleId) { app = join(products, name); break; }
+  }
+  if (!app) throw new Error(`The build finished but no app${bundleId ? ` with bundle id ${bundleId}` : ''} was found in ${products}.`);
+  await sim.install(app);
+  return { seconds: Math.round((Date.now() - started) / 1000) };
+}

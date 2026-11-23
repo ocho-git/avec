@@ -1,0 +1,19 @@
+{
+  "description": "Report turns to the local Avec daemon and receive canvas comments. Sessions outside a registered lane are left alone.",
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "http", "url": "http://127.0.0.1:4747/hooks", "timeout": 5 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Edit|Write|NotebookEdit", "hooks": [{ "type": "http", "url": "http://127.0.0.1:4747/hooks", "timeout": 5 }] }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "http", "url": "http://127.0.0.1:4747/hooks", "timeout": 10 },
+          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wait.mjs\"", "asyncRewake": true, "timeout": 3600 }
+        ]
+      }
+    ]
+  }
+}

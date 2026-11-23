@@ -13,3 +13,4 @@ spikes/**/data/
 *.pem
 .claude/settings.local.json
 spikes/**/.token
+dist/

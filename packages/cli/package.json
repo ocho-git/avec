@@ -1,0 +1,11 @@
+{
+  "name": "avec-cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": { "avec": "./src/main.ts" },
+  "dependencies": {
+    "@avec/daemon": "*",
+    "@avec/protocol": "*"
+  }
+}

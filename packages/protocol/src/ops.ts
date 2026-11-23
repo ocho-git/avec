@@ -1,0 +1,64 @@
+// Everything that happens on a canvas is one of these, appended to one log per canvas.
+// The local daemon holds the log in private mode; the shared room will hold the same log later.
+import type { Actor, Comment, Frame, Id, Lane, Media, Stroke, Thread, Time, Version } from './records.ts';
+import type { ScreenMap } from './map.ts';
+
+export type Op =
+  // Lanes
+  | { type: 'lane.registered'; lane: Lane }
+  // What an agent does. Each harness gets an adapter that turns its own events into these.
+  | { type: 'turn.started'; turnId: Id; laneId: Id; sessionId: string }
+  | { type: 'file.changed'; laneId: Id; sessionId: string; path: string; tool: string }
+  | { type: 'agent.message'; laneId: Id; sessionId: string; text: string }
+  | { type: 'approval.needed'; laneId: Id; sessionId: string; requestId: Id; tool: string; summary: string }
+  | { type: 'turn.ended'; laneId: Id; sessionId: string; versionId?: Id; summary: string }
+  // What the app looks like
+  | { type: 'version.created'; version: Version }
+  | { type: 'map.updated'; laneId: Id; versionId?: Id; map: ScreenMap }
+  | { type: 'frame.captured'; frame: Frame }
+  // Comments. An agent's reply is a comment with `reply` set.
+  | { type: 'thread.opened'; thread: Thread; comment: Comment }
+  | { type: 'comment.added'; comment: Comment }
+  /** A tagged comment was handed to the lane's agent. Until then the canvas shows it as waiting for that Mac. */
+  | { type: 'comment.delivered'; commentId: Id; sessionId: string }
+  | { type: 'thread.resolved'; threadId: Id }
+  | { type: 'thread.reopened'; threadId: Id }
+  // Pen
+  | { type: 'stroke.added'; stroke: Stroke }
+  | { type: 'stroke.removed'; strokeId: Id }
+  // Pictures pasted or dropped onto the canvas. The bytes are uploaded first; the op carries their hash.
+  | { type: 'media.added'; media: Media }
+  | { type: 'media.removed'; mediaId: Id };
+
+export type OpType = Op['type'];
+
+export interface LogEntry {
+  /** Counts up by one per canvas, starting at 1. */
+  seq: number;
+  at: Time;
+  /** Set by whoever holds the log, never taken from the sender's own claim. */
+  actor: Actor;
+  op: Op;
+}
+
+/** Ops a person's canvas may propose. Everything else comes from the host's daemon. */
+const personOps: ReadonlySet<OpType> = new Set([
+  'thread.opened',
+  'comment.added',
+  'thread.resolved',
+  'thread.reopened',
+  'stroke.added',
+  'stroke.removed',
+  'media.added',
+  'media.removed',
+]);
+
+/**
+ * Whether a person may propose this op. A person can never post an agent's reply,
+ * and can never speak as someone else: the log holder overwrites the author.
+ */
+export function mayPropose(op: Op): boolean {
+  if (!personOps.has(op.type)) return false;
+  if (op.type === 'thread.opened' || op.type === 'comment.added') return op.comment.reply === undefined;
+  return true;
+}

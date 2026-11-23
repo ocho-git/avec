@@ -1,0 +1,549 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import type { CanvasState, Frame, Id, Lane, Media } from '@avec/protocol';
+import { CHROME_HEIGHT, detailFor, frameLines } from '../chrome.ts';
+import { imageUrl, pickWidth } from '../images.ts';
+import type { Layout, PlacedFrame } from '../layout/index.ts';
+import { firstLook } from '../layout/view.ts';
+import { INK_WIDTH, polygonPath, smoothStroke, STEADY, strokeOutline, strokesAt, type InkPoint, type PlacedStroke } from '../model/ink.ts';
+import { regionAt, visibleRegions, type VisibleRegion } from '../regions.ts';
+import type { PinView, Selection } from '../selection.ts';
+import type { ViewportController } from '../viewport/controller.ts';
+import { attachInput, type PressHandler } from '../viewport/input.ts';
+import { contains, fitRect, intersects, sameViewport, toPage, toWorld, visibleRect, type Insets, type Point, type Size, type Viewport } from '../viewport/math.ts';
+import { FrameView } from './FrameView.tsx';
+
+export interface Compare {
+  frameId: Id;
+  before: Frame;
+  label: string;
+}
+
+export type Tool = 'select' | 'note' | 'pen' | 'eraser';
+
+interface SurfaceProps {
+  layout: Layout;
+  /** Which layout and lane this is: the first look, and a saved place, are per view. */
+  viewKey: string;
+  /** Where this view was left, to come back to. */
+  savedViewport: Viewport | undefined;
+  onRest(v: Viewport): void;
+  state: CanvasState;
+  lane: Lane | undefined;
+  imageBase: string;
+  controller: ViewportController;
+  insets: Insets;
+  selection: Selection | null;
+  onSelect(selection: Selection | null): void;
+  pins: readonly PinView[];
+  strokes: readonly PlacedStroke[];
+  media: readonly Media[];
+  compare: Compare | null;
+  /** Frames this viewer has not looked at. */
+  unseen: ReadonlySet<Id>;
+  tool: Tool;
+  inkColor: string;
+  /** A finished stroke, in world units. */
+  onStroke(points: InkPoint[]): void;
+  onErase(strokeIds: Id[]): void;
+  /** Pictures dropped at a world point. */
+  onDropFiles(files: File[], at: Point): void;
+  /** Frames that were on the page, large enough to read, for a moment. */
+  onLooked(frameIds: Id[]): void;
+}
+
+/** Page pixels above a frame that its lines and its screen's name can take. Counts as part of the frame when culling. */
+const CHROME_ROOM = 72;
+/** Page pixels around a pin's centre that count as on it. */
+const PIN_HIT = 13;
+/** Page pixels between pins stacked on one spot. */
+export const PIN_GAP = 24;
+/** A frame drawn at least this wide on the page, for this long, counts as looked at. */
+const LOOK_WIDTH = 200;
+const LOOK_MS = 900;
+/** How far the eraser reaches, in page pixels. */
+const ERASER_REACH = 10;
+/** Zoom steps at which the chrome is reconsidered: four per doubling. */
+const bandOf = (k: number) => Math.round(Math.log2(k) * 4);
+
+const regionCache = new WeakMap<Frame, VisibleRegion[]>();
+const isPicture = (f: File) => f.type === 'image/png' || f.type === 'image/jpeg';
+
+export function Surface(props: SurfaceProps) {
+  const { layout, viewKey, savedViewport, state, lane, imageBase, controller, insets, selection, pins, strokes, media, compare, unseen, tool, inkColor } = props;
+  const root = useRef<HTMLDivElement>(null);
+  const framesLayer = useRef<HTMLDivElement>(null);
+  const overlayLayer = useRef<HTMLDivElement>(null);
+  const hoverBox = useRef<HTMLDivElement>(null);
+  const livePath = useRef<SVGPathElement>(null);
+
+  const [visible, setVisible] = useState<PlacedFrame[]>([]);
+  const [band, setBand] = useState(() => bandOf(controller.viewport.k));
+  // The zoom that image sizes follow. It trails the real zoom until zooming rests, so a pinch does not fetch every size on the way.
+  const [restK, setRestK] = useState(() => controller.viewport.k);
+  const [sized, setSized] = useState(false);
+  const [hoverPin, setHoverPin] = useState<string | null>(null);
+  const [dropping, setDropping] = useState(false);
+
+  const platform = lane?.platform ?? 'ios';
+  const regionsOf = useCallback(
+    (placed: PlacedFrame): VisibleRegion[] => {
+      let regions = regionCache.get(placed.frame);
+      if (!regions) {
+        regions = visibleRegions(placed.frame.regions, { width: placed.width, height: placed.height }, platform);
+        regionCache.set(placed.frame, regions);
+      }
+      return regions;
+    },
+    [platform],
+  );
+
+  const byKey = useMemo(() => new Map(layout.frames.map((p) => [p.key, p])), [layout]);
+
+  // Which frames are worth having in the page: those on it, and a margin around it so a pan has them ready.
+  const visibleKey = useRef('');
+  const cull = useCallback(
+    (v: Viewport, size: Size) => {
+      if (size.width <= 0) return;
+      const view = visibleRect(v, size, Math.max(size.width, size.height) / 2);
+      const room = CHROME_ROOM / v.k;
+      const next = layout.frames.filter((p) => intersects(view, { x: p.x, y: p.y - room, width: p.width, height: p.height + room }));
+      const key = next.map((p) => p.key).join('|');
+      if (key === visibleKey.current) return;
+      visibleKey.current = key;
+      setVisible(next);
+    },
+    [layout],
+  );
+
+  useLayoutEffect(() => {
+    const el = root.current!;
+    controller.attach(el, [framesLayer.current!, overlayLayer.current!]);
+    const measure = () => {
+      controller.resize({ width: el.clientWidth, height: el.clientHeight });
+      // A page can load before it has a size (a tab opened in the background). The first look waits for one.
+      setSized(el.clientWidth > 0 && el.clientHeight > 0);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      controller.detach();
+    };
+  }, [controller]);
+
+  // Frames that rest on the page at a readable size are looked at. The resting place is kept, to come back to.
+  const latest = useRef(props);
+  latest.current = props;
+  const lookTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const scheduleLook = useCallback(() => {
+    clearTimeout(lookTimer.current);
+    lookTimer.current = setTimeout(() => {
+      const v = controller.viewport;
+      const size = controller.viewSize;
+      if (size.width <= 0 || document.hidden) return;
+      latest.current.onRest(v);
+      const view = visibleRect(v, size);
+      const looked = latest.current.layout.frames
+        .filter((p) => p.width * v.k >= LOOK_WIDTH && intersects(view, p))
+        .map((p) => p.frame.id);
+      if (looked.length) latest.current.onLooked(looked);
+    }, LOOK_MS);
+  }, [controller]);
+
+  // Before paint, so a new layout never shows the frames of the old one.
+  useLayoutEffect(() => {
+    let rest: ReturnType<typeof setTimeout> | undefined;
+    let lastK = controller.viewport.k;
+    const onMove = (v: Viewport, size: Size) => {
+      cull(v, size);
+      setBand(bandOf(v.k));
+      scheduleLook();
+      if (v.k !== lastK) {
+        lastK = v.k;
+        clearTimeout(rest);
+        rest = setTimeout(() => setRestK(v.k), 140);
+      }
+    };
+    const stop = controller.subscribe(onMove);
+    visibleKey.current = '\u0000';
+    cull(controller.viewport, controller.viewSize);
+    return () => {
+      stop();
+      clearTimeout(rest);
+      clearTimeout(lookTimer.current);
+    };
+  }, [controller, cull, scheduleLook]);
+
+  // Open each view where it was left, or on a first look at it. Later changes to the layout leave the view alone.
+  const lookedAt = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (layout.frames.length === 0 && layout.missing.length === 0) return;
+    if (lookedAt.current === viewKey || !sized) return;
+    lookedAt.current = viewKey;
+    const v = savedViewport ?? firstLook(layout, controller.viewSize, insets);
+    controller.set(v);
+    setBand(bandOf(v.k));
+    setRestK(v.k);
+    cull(v, controller.viewSize);
+  }, [layout, viewKey, savedViewport, controller, insets, cull, sized]);
+
+  // Pins in page pixels, for hitting them with a finger at any zoom.
+  const pinAt = useCallback(
+    (at: Point): PinView | null => {
+      const v = controller.viewport;
+      let best: PinView | null = null;
+      let bestD = PIN_HIT;
+      for (const pin of latest.current.pins) {
+        const p = toPage(v, pin);
+        // The pin is drawn up and to the right of its spot, 18 px square.
+        const d = Math.hypot(at.x - (p.x + 9 + pin.stack * PIN_GAP), at.y - (p.y - 9));
+        if (d <= bestD) {
+          best = pin;
+          bestD = d;
+        }
+      }
+      return best;
+    },
+    [controller],
+  );
+
+  const mediaAt = useCallback(
+    (at: Point): Media | null => {
+      const w = toWorld(controller.viewport, at);
+      const list = latest.current.media;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const m = list[i]!;
+        const h = (m.place.width * m.image.height) / m.image.width;
+        if (contains({ x: m.place.x, y: m.place.y, width: m.place.width, height: h }, w)) return m;
+      }
+      return null;
+    },
+    [controller],
+  );
+
+  // What is under a page point: a frame, and the most specific element on it.
+  const hit = useCallback(
+    (at: Point): { placed: PlacedFrame; region: VisibleRegion | null } | null => {
+      const world = toWorld(controller.viewport, at);
+      const placed = latest.current.layout.frames.find((p) => contains(p, world));
+      if (!placed) return null;
+      if (latest.current.compare?.frameId === placed.frame.id) return { placed, region: null };
+      return { placed, region: regionAt(regionsOf(placed), { x: world.x - placed.x, y: world.y - placed.y }) };
+    },
+    [controller, regionsOf],
+  );
+
+  /** Moves the wipe of the compared frame under the page point to that point. */
+  const wipeTo = useCallback(
+    (at: Point, key?: string): string | null => {
+      const c = latest.current.compare;
+      if (!c) return null;
+      const world = toWorld(controller.viewport, at);
+      const placed = key
+        ? latest.current.layout.frames.find((p) => p.key === key)
+        : latest.current.layout.frames.find((p) => p.frame.id === c.frameId && contains(p, world));
+      if (!placed) return null;
+      const t = Math.min(1, Math.max(0, (world.x - placed.x) / placed.width));
+      const el = framesLayer.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(placed.key)}"] .wipe`);
+      el?.style.setProperty('--wipe', String(t));
+      return placed.key;
+    },
+    [controller],
+  );
+
+  /** A stroke being drawn: shown at once, handed over when the pen lifts. */
+  const drawing = useCallback(
+    (start: Point, pointerType: string, pressure: number): PressHandler => {
+      const world: InkPoint[] = [];
+      const add = (p: Point, pr: number) => {
+        const w = toWorld(controller.viewport, p);
+        world.push([w.x, w.y, pointerType === 'pen' && pr > 0 ? pr : STEADY]);
+        const k = controller.viewport.k;
+        livePath.current?.setAttribute('d', polygonPath(strokeOutline(smoothStroke(world, 0.75 / k), INK_WIDTH / k)));
+      };
+      livePath.current?.setAttribute('fill', latest.current.inkColor);
+      add(start, pressure);
+      return {
+        move: add,
+        end(cancelled) {
+          livePath.current?.setAttribute('d', '');
+          if (cancelled || world.length === 0) return;
+          latest.current.onStroke(smoothStroke(world, 0.75 / controller.viewport.k));
+        },
+      };
+    },
+    [controller],
+  );
+
+  const erasing = useCallback(
+    (start: Point): PressHandler => {
+      const erase = (p: Point) => {
+        const k = controller.viewport.k;
+        const w = toWorld(controller.viewport, p);
+        const ids = strokesAt(w.x, w.y, latest.current.strokes, ERASER_REACH / k, INK_WIDTH / k);
+        if (ids.length) latest.current.onErase(ids);
+      };
+      erase(start);
+      return { move: (p) => erase(p), end: () => {} };
+    },
+    [controller],
+  );
+
+  useEffect(() => {
+    const el = root.current!;
+    const box = hoverBox.current!;
+    return attachInput(el, controller, {
+      onHover(at) {
+        const t = latest.current.tool;
+        const pin = at && t === 'select' ? pinAt(at) : null;
+        setHoverPin(pin?.key ?? null);
+        el.dataset.over = pin ? 'pin' : '';
+        if (!at || pin || t === 'pen' || t === 'eraser') {
+          box.hidden = true;
+          return;
+        }
+        if (wipeTo(at)) {
+          box.hidden = true;
+          return;
+        }
+        const found = hit(at);
+        if (!found?.region) {
+          box.hidden = true;
+          return;
+        }
+        const r = found.region.rect;
+        box.hidden = false;
+        box.style.left = `${found.placed.x + r.x}px`;
+        box.style.top = `${found.placed.y + r.y}px`;
+        box.style.width = `${r.width}px`;
+        box.style.height = `${r.height}px`;
+      },
+      onPress(at, pointerType, pressure) {
+        const t = latest.current.tool;
+        if (t === 'pen') return drawing(at, pointerType, pressure);
+        if (t === 'eraser') return erasing(at);
+        if (pinAt(at)) return null;
+        const key = wipeTo(at);
+        if (!key) return null;
+        return { move: (p) => void wipeTo(p, key), end: () => {} };
+      },
+      onTap(at) {
+        const { onSelect, tool: t } = latest.current;
+        if (t === 'pen' || t === 'eraser') return;
+        const pin = pinAt(at);
+        if (pin) {
+          onSelect({ kind: 'thread', threadId: pin.threadId });
+          return;
+        }
+        const picture = mediaAt(at);
+        if (picture) {
+          onSelect({ kind: 'media', mediaId: picture.id });
+          return;
+        }
+        const found = hit(at);
+        if (found) onSelect({ kind: 'frame', frameId: found.placed.frame.id, key: found.placed.key, region: found.region });
+        else if (t === 'note') {
+          const w = toWorld(controller.viewport, at);
+          onSelect({ kind: 'place', x: w.x, y: w.y });
+        } else onSelect(null);
+      },
+      onDoubleTap(at) {
+        if (latest.current.tool === 'pen' || latest.current.tool === 'eraser' || pinAt(at)) return;
+        const found = hit(at);
+        if (!found) return;
+        const { insets: i, layout: l } = latest.current;
+        const target = fitRect(found.placed, controller.viewSize, i);
+        // A second double-click on the same frame steps back out to everything.
+        if (sameViewport(controller.viewport, target)) controller.fit(l.bounds, i);
+        else controller.animateTo(target);
+      },
+    });
+  }, [controller, hit, pinAt, mediaAt, wipeTo, drawing, erasing]);
+
+  const k = 2 ** (band / 4);
+  const headroom = layout.headroom * k;
+  const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
+  const map = lane ? state.maps[lane.id] : undefined;
+  const shownGroups = useMemo(() => new Set(visible.map((p) => p.groupId)), [visible]);
+  // The state object is changed in place; the layout is rebuilt whenever it changes, so it stands in for it here.
+  const lines = useMemo(() => {
+    const groupTitles = new Map(layout.groups.map((g) => [g.id, g.title]));
+    const screenTitle = (p: PlacedFrame) => map?.screens.find((s) => s.id === p.frame.subject.screenId)?.title ?? groupTitles.get(p.groupId) ?? '';
+    const inFlow = layout.view === 'flows';
+    return new Map(layout.frames.map((p) => [p.key, frameLines(p.frame, map, state.versions[p.frame.versionId], screenTitle(p), inFlow)]));
+  }, [layout, map, state]);
+
+  const visibleKeys = useMemo(() => new Set(visible.map((p) => p.key)), [visible]);
+  const selectedPlaced = selection?.kind === 'frame' ? (selection.key ? byKey.get(selection.key) : undefined) ?? layout.frames.find((p) => p.frame.id === selection.frameId) : undefined;
+  const selectedRegion = selection?.kind === 'frame' ? selection.region : null;
+  const openThread = selection?.kind === 'thread' ? selection.threadId : null;
+  const outlined = pins.filter((p) => p.box && (p.key === hoverPin || p.threadId === openThread));
+
+  // Strokes on frames that are on the page, and strokes in this view's empty space. Outlines follow the zoom band,
+  // so a stroke keeps one weight on the page.
+  const inkPaths = useMemo(() => {
+    const widthWorld = (s: PlacedStroke) => s.stroke.width / k;
+    const cache = new Map<string, string>();
+    return strokes
+      .filter((s) => !s.key.includes('@') || visibleKeys.has(s.key.slice(s.key.indexOf('@') + 1)))
+      .map((s) => {
+        const id = s.stroke.id;
+        let d = cache.get(id);
+        if (d === undefined) {
+          d = polygonPath(strokeOutline(s.stroke.points as InkPoint[], widthWorld(s)));
+          cache.set(id, d);
+        }
+        return { key: s.key, d, color: s.stroke.color, dx: s.dx, dy: s.dy };
+      });
+  }, [strokes, visibleKeys, k]);
+
+  return (
+    <div
+      className="surface"
+      ref={root}
+      data-tool={tool === 'select' ? undefined : tool}
+      data-dropping={dropping || undefined}
+      onDragOver={(e) => {
+        if (![...e.dataTransfer.items].some((i) => i.kind === 'file')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        setDropping(true);
+      }}
+      onDragLeave={() => setDropping(false)}
+      onDrop={(e) => {
+        setDropping(false);
+        const files = [...e.dataTransfer.files].filter(isPicture);
+        if (!files.length) return;
+        e.preventDefault();
+        const box = root.current!.getBoundingClientRect();
+        latest.current.onDropFiles(files, toWorld(controller.viewport, { x: e.clientX - box.left, y: e.clientY - box.top }));
+      }}
+    >
+      <div className="layer" ref={framesLayer}>
+        {layout.groups.map((group) => {
+          if (!shownGroups.has(group.id) || group.width * k < 44 || headroom < CHROME_HEIGHT.none) return null;
+          const first = layout.frames.find((p) => p.groupId === group.id);
+          return (
+            <div
+              key={group.id}
+              className="group"
+              data-detail={detailFor((first?.width ?? 0) * k, headroom)}
+              style={{ left: group.x, top: group.y, '--w': group.width } as CSSProperties}
+            >
+              <div className="group-title">{group.title}</div>
+            </div>
+          );
+        })}
+        {layout.connectors.map((c) => (
+          <div key={c.key} className="connector" data-detail={detailFor(c.width * k * 2, headroom)} style={{ left: c.x, top: c.y, '--w': c.width } as CSSProperties}>
+            <span className="connector-line" />
+            {(c.tap || c.type) && c.width * k >= 56 && (
+              <span className="connector-label">
+                {c.tap && (
+                  <span className="connector-tap">
+                    {/* An identifier may break after each dot, so it fits the gap between two steps. */}
+                    {c.tap.split('.').map((part, i, all) => (
+                      <span key={i}>
+                        {part}
+                        {i < all.length - 1 && (
+                          <>
+                            .<wbr />
+                          </>
+                        )}
+                      </span>
+                    ))}
+                  </span>
+                )}
+                {c.type && <span className="connector-type">“{c.type}”</span>}
+              </span>
+            )}
+          </div>
+        ))}
+        {layout.missing.map((m) => (
+          <div key={m.key} className="missing" style={{ left: m.x, top: m.y, width: m.width, height: m.height, '--w': m.width } as CSSProperties}>
+            {m.width * k >= 60 && (
+              <div className="missing-text">
+                <span>{m.title}</span>
+                {m.state && <span className="missing-state">{m.state}</span>}
+                <span className="missing-note">Not reached</span>
+              </div>
+            )}
+          </div>
+        ))}
+        {visible.map((stale) => {
+          // Culling may lag a new layout by one render: draw the frame where the new layout puts it, or not at all.
+          const placed = byKey.get(stale.key);
+          if (!placed) return null;
+          const copy = placed.frame.id.split('~')[1];
+          const comparing = compare?.frameId === placed.frame.id ? compare : undefined;
+          return (
+            <FrameView
+              key={placed.key}
+              placed={placed}
+              lines={lines.get(placed.key)!}
+              detail={detailFor(placed.width * k, headroom)}
+              devicePixels={placed.width * restK * dpr}
+              imageBase={imageBase}
+              rounded={platform === 'ios'}
+              selected={selectedPlaced?.frame.id === placed.frame.id && selectedRegion === null}
+              unseen={unseen.has(placed.frame.id)}
+              compareWith={comparing ? { frame: comparing.before, label: comparing.label } : undefined}
+              bust={copy}
+            />
+          );
+        })}
+        {media.map((m) => {
+          const height = (m.place.width * m.image.height) / m.image.width;
+          const width = pickWidth(m.place.width * restK * dpr, m.image);
+          return (
+            <div
+              key={m.id}
+              className="media"
+              data-selected={(selection?.kind === 'media' && selection.mediaId === m.id) || undefined}
+              style={{ left: m.place.x, top: m.place.y, width: m.place.width, height }}
+            >
+              <img src={imageUrl(imageBase, m.image.hash, width)} alt="" draggable={false} decoding="async" />
+            </div>
+          );
+        })}
+      </div>
+      <div className="layer" ref={overlayLayer}>
+        <svg className="ink" width="1" height="1" aria-hidden="true">
+          {inkPaths.map((p) => (
+            <path key={p.key} d={p.d} fill={p.color} transform={p.dx || p.dy ? `translate(${p.dx} ${p.dy})` : undefined} />
+          ))}
+          <path ref={livePath} className="ink-live" />
+        </svg>
+        <div className="region" data-kind="hover" ref={hoverBox} hidden />
+        {selectedPlaced && selectedRegion && (
+          <div
+            className="region"
+            data-kind="selected"
+            style={{
+              left: selectedPlaced.x + selectedRegion.rect.x,
+              top: selectedPlaced.y + selectedRegion.rect.y,
+              width: selectedRegion.rect.width,
+              height: selectedRegion.rect.height,
+            }}
+          />
+        )}
+        {outlined.map((p) => (
+          <div key={`box-${p.key}`} className="region" data-kind="pinned" style={{ left: p.box!.x, top: p.box!.y, width: p.box!.width, height: p.box!.height }} />
+        ))}
+        {pins.map((pin) => (
+          <div
+            key={pin.key}
+            className="pin"
+            data-look={pin.look}
+            data-resolved={pin.resolved || undefined}
+            data-detached={pin.detached || undefined}
+            data-active={pin.threadId === openThread || pin.key === hoverPin || undefined}
+            style={{ left: pin.x, top: pin.y, '--stack': pin.stack } as CSSProperties}
+          />
+        ))}
+        {selection?.kind === 'place' && <div className="pin" data-look="draft" style={{ left: selection.x, top: selection.y, '--stack': 0 } as CSSProperties} />}
+      </div>
+    </div>
+  );
+}

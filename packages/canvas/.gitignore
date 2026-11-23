@@ -1,0 +1,4 @@
+# Built from the spike captures by `npm run fixture`.
+fixtures/out/
+dist/
+screenshots/

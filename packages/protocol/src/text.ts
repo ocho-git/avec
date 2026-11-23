@@ -1,0 +1,40 @@
+// Rules about comment text: who a comment tags, and how long an agent's reply may be.
+import type { AgentKind, Mention } from './records.ts';
+
+const agents: readonly AgentKind[] = ['claude', 'codex'];
+
+/**
+ * The tags in a comment. A tag is `@name` at the start or after whitespace or an opening bracket,
+ * so email addresses and text inside `code` do not count.
+ */
+export function parseMentions(text: string): Mention[] {
+  const withoutCode = text.replace(/`[^`]*`/g, ' ');
+  const found: Mention[] = [];
+  const seen = new Set<string>();
+  for (const match of withoutCode.matchAll(/(?<=^|[\s([{])@([a-z][a-z0-9_-]{0,38})\b/gi)) {
+    const handle = match[1]!.toLowerCase();
+    if (seen.has(handle)) continue;
+    seen.add(handle);
+    found.push(agents.includes(handle as AgentKind) ? { kind: 'agent', agent: handle as AgentKind } : { kind: 'person', handle });
+  }
+  return found;
+}
+
+/** A comment reaches an agent only when it tags one. Without a tag it is a note for people. */
+export function taggedAgents(mentions: Mention[]): AgentKind[] {
+  return mentions.flatMap((m) => (m.kind === 'agent' ? [m.agent] : []));
+}
+
+export const replyLimit = 140;
+
+/**
+ * An agent's reply is one line. Line breaks become spaces, and anything past the limit is cut at a word
+ * with an ellipsis. The reply tool calls this, so the cap does not depend on the model keeping to it.
+ */
+export function capReply(text: string, limit: number = replyLimit): string {
+  const line = text.replace(/\s+/g, ' ').trim();
+  if ([...line].length <= limit) return line;
+  const cut = [...line].slice(0, limit - 1).join('');
+  const atWord = cut.replace(/\s+\S*$/, '');
+  return `${(atWord.length >= limit * 0.6 ? atWord : cut).trimEnd()}…`;
+}

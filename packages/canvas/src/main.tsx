@@ -1,0 +1,39 @@
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { App } from './App.tsx';
+import { daemonSource, sameOriginSync } from './store/daemon.ts';
+import { CanvasStore } from './store/store.ts';
+import { ViewportController } from './viewport/controller.ts';
+import './styles.css';
+
+const store = new CanvasStore();
+const controller = new ViewportController();
+
+if (import.meta.env.DEV) {
+  // Development: the daemon if it answers, else the fixture.
+  //   ?source=fixture or ?source=daemon picks one.
+  //   ?daemon=4757 talks to a daemon on another port (a test one).
+  //   ?frames=100 repeats the fixture's stills until there are that many, for checking speed.
+  const [{ fixtureSource }, { installBench }] = await Promise.all([import('./store/fixture.ts'), import('./bench.ts')]);
+  const params = new URLSearchParams(location.search);
+  const frames = Number(params.get('frames')) || undefined;
+  const pick = frames ? 'fixture' : params.get('source');
+  const port = Number(params.get('daemon')) || 4747;
+  const daemon = daemonSource({ url: `ws://127.0.0.1:${port}/sync`, imageBase: `http://127.0.0.1:${port}` });
+  const fixture = fixtureSource(frames ? { frames } : {});
+  if (pick === 'fixture') store.use(fixture);
+  else if (pick === 'daemon') store.use(daemon);
+  else store.useFirst([daemon, fixture]);
+  installBench(controller);
+  // For looking at the state from the console while developing.
+  (window as unknown as { __avec: Record<string, unknown> }).__avec.store = store;
+} else {
+  // Built: the daemon serves this page, the log and the images from one address.
+  store.use(daemonSource({ url: sameOriginSync(location), imageBase: '', welcomeTimeoutMs: 5000 }));
+}
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <App store={store} controller={controller} />
+  </StrictMode>,
+);

@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { GRID, gridLayout, groupByScreen } from '../src/layout/grid.ts';
+import { layouts } from '../src/layout/index.ts';
+import { firstLook, MIN_FIRST_LOOK } from '../src/layout/view.ts';
+import { intersects } from '../src/viewport/math.ts';
+import { frame, map } from './helpers.ts';
+
+const frames = [
+  frame('menu', { screenId: 'Menu', stateId: 'default' }),
+  frame('open-2', { screenId: 'List', flowId: 'open', stepIndex: 2 }),
+  frame('detail', { screenId: 'Detail', stateId: 'default' }, { image: { hash: 'b'.repeat(64), width: 1206, height: 3862, scale: 3 } }),
+  frame('list-empty', { screenId: 'List', stateId: 'empty' }),
+  frame('open-1', { screenId: 'Detail', flowId: 'open', stepIndex: 1 }),
+  frame('open-0', { screenId: 'List', flowId: 'open', stepIndex: 0 }),
+  frame('list', { screenId: 'List', stateId: 'default' }),
+];
+
+test('frames are grouped by screen, in the order of the map', () => {
+  const groups = groupByScreen(frames, map);
+  assert.deepEqual(groups.map((g) => g.id), ['List', 'Detail', 'Menu']);
+  assert.deepEqual(groups.map((g) => g.title), ['List', 'Detail', 'Menu']);
+});
+
+test('inside a screen: states in map order, then flow steps in order', () => {
+  const groups = groupByScreen(frames, map);
+  assert.deepEqual(groups[0]?.frames.map((f) => f.id), ['list', 'list-empty', 'open-0', 'open-2']);
+  assert.deepEqual(groups[1]?.frames.map((f) => f.id), ['detail', 'open-1']);
+});
+
+test('screens the map does not know come last, by id', () => {
+  const extra = [...frames, frame('z', { screenId: 'Zed' }), frame('a', { screenId: 'Alpha' })];
+  assert.deepEqual(groupByScreen(extra, map).map((g) => g.id), ['List', 'Detail', 'Menu', 'Alpha', 'Zed']);
+  assert.deepEqual(groupByScreen(extra, undefined).map((g) => g.id), ['Alpha', 'Detail', 'List', 'Menu', 'Zed']);
+});
+
+test('the grid places every frame once, at its size in points, without overlap', () => {
+  const layout = gridLayout({ frames, map });
+  assert.equal(layout.view, 'grid');
+  assert.equal(layout.frames.length, frames.length);
+  for (const p of layout.frames) {
+    assert.equal(p.width, 402);
+    assert.equal(p.height, p.frame.id === 'detail' ? 3862 / 3 : 874);
+  }
+  for (const a of layout.frames) {
+    for (const b of layout.frames) {
+      if (a !== b) assert.ok(!intersects(a, b), `${a.frame.id} overlaps ${b.frame.id}`);
+    }
+  }
+});
+
+test('the grid leaves its gaps: between frames, between screens, and above every row', () => {
+  const layout = gridLayout({ frames, map });
+  const at = (id: string) => layout.frames.find((p) => p.frame.id === id)!;
+  assert.equal(at('list-empty').x - (at('list').x + at('list').width), GRID.frameGap);
+  const rows = [...new Set(layout.frames.map((p) => p.y))].sort((a, b) => a - b);
+  for (let i = 1; i < rows.length; i++) {
+    const above = layout.frames.filter((p) => p.y === rows[i - 1]);
+    const bottom = Math.max(...above.map((p) => p.y + p.height));
+    assert.equal(rows[i]! - bottom, GRID.rowGap);
+  }
+  assert.equal(layout.headroom, GRID.rowGap);
+  const [first, second] = layout.groups;
+  if (first && second && first.y === second.y) assert.equal(second.x - (first.x + first.width), GRID.groupGap);
+});
+
+test('bounds enclose every frame and start at the origin', () => {
+  const layout = gridLayout({ frames, map });
+  assert.equal(layout.bounds.x, 0);
+  assert.equal(layout.bounds.y, 0);
+  assert.equal(layout.bounds.width, Math.max(...layout.frames.map((p) => p.x + p.width)));
+  assert.equal(layout.bounds.height, Math.max(...layout.frames.map((p) => p.y + p.height)));
+});
+
+test('groups know their frames and their box', () => {
+  const layout = gridLayout({ frames, map });
+  const list = layout.groups.find((g) => g.id === 'List')!;
+  assert.deepEqual(list.frameIds, ['list', 'list-empty', 'open-0', 'open-2']);
+  assert.equal(list.width, 402 * 4 + GRID.frameGap * 3);
+  for (const p of layout.frames.filter((f) => f.groupId === 'List')) {
+    assert.ok(p.x >= list.x && p.x + p.width <= list.x + list.width);
+  }
+});
+
+test('the same frames in another order give the same layout', () => {
+  const a = gridLayout({ frames, map });
+  const b = gridLayout({ frames: [...frames].reverse(), map });
+  assert.deepEqual(
+    a.frames.map((p) => [p.frame.id, p.x, p.y]),
+    b.frames.map((p) => [p.frame.id, p.x, p.y]),
+  );
+});
+
+test('many screens wrap into rows, and a screen is never split across rows', () => {
+  const many = Array.from({ length: 40 }, (_, i) => [
+    frame(`s${i}-a`, { screenId: `S${String(i).padStart(2, '0')}`, stateId: 'a' }),
+    frame(`s${i}-b`, { screenId: `S${String(i).padStart(2, '0')}`, stateId: 'b' }),
+  ]).flat();
+  const layout = gridLayout({ frames: many, map: undefined });
+  const rows = new Set(layout.frames.map((p) => p.y));
+  assert.ok(rows.size > 2 && rows.size < 20, `${rows.size} rows`);
+  for (const group of layout.groups) {
+    const ys = new Set(layout.frames.filter((p) => p.groupId === group.id).map((p) => p.y));
+    assert.equal(ys.size, 1);
+  }
+  const ratio = layout.bounds.width / layout.bounds.height;
+  assert.ok(ratio > 1 && ratio < 3.5, `aspect ${ratio}`);
+});
+
+test('no frames gives an empty layout', () => {
+  const layout = gridLayout({ frames: [], map });
+  assert.deepEqual(layout.frames, []);
+  assert.deepEqual(layout.bounds, { x: 0, y: 0, width: 0, height: 0 });
+});
+
+test('grid and flows are the layouts built so far', () => {
+  assert.deepEqual(Object.keys(layouts), ['grid', 'flows']);
+});
+
+test('a first look shows everything when the stills stay readable', () => {
+  const layout = gridLayout({ frames, map });
+  const insets = { top: 100, right: 40, bottom: 40, left: 40 };
+  const v = firstLook(layout, { width: 2400, height: 1400 }, insets);
+  assert.ok(402 * v.k >= MIN_FIRST_LOOK);
+  assert.ok(layout.bounds.width * v.k <= 2400 - 80 + 1e-6);
+  assert.ok(layout.bounds.height * v.k <= 1400 - 140 + 1e-6);
+});
+
+test('a first look on a phone starts at the top left with stills large enough to read', () => {
+  const layout = gridLayout({ frames, map });
+  const insets = { top: 100, right: 16, bottom: 24, left: 16 };
+  const v = firstLook(layout, { width: 375, height: 812 }, insets);
+  assert.ok(402 * v.k >= MIN_FIRST_LOOK, `frame is ${402 * v.k} px wide`);
+  assert.equal(v.x, insets.left);
+  assert.equal(v.y, insets.top);
+});

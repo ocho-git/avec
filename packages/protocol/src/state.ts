@@ -1,0 +1,155 @@
+// The state of a canvas is what you get by applying its log in order. Nothing else feeds it:
+// no clock, no random ids. Two replays of the same log give the same state.
+import type { ScreenMap } from './map.ts';
+import type { LogEntry } from './ops.ts';
+import { subjectKey, type Comment, type Frame, type Id, type Lane, type Media, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
+
+export interface CanvasState {
+  /** Sequence number of the last entry applied. */
+  seq: number;
+  lanes: Record<Id, Lane>;
+  versions: Record<Id, Version>;
+  /** Version ids per lane, oldest first. */
+  laneVersions: Record<Id, Id[]>;
+  /** The latest screen map per lane. */
+  maps: Record<Id, ScreenMap>;
+  frames: Record<Id, Frame>;
+  /** Per lane: subject key to the id of its newest frame. */
+  current: Record<Id, Record<string, Id>>;
+  threads: Record<Id, Thread>;
+  comments: Record<Id, Comment>;
+  /** Comment ids per thread, oldest first. */
+  threadComments: Record<Id, Id[]>;
+  /** Tagged comments that have reached an agent: comment id to when and which session. */
+  delivered: Record<Id, { at: Time; sessionId: string }>;
+  strokes: Record<Id, Stroke>;
+  media: Record<Id, Media>;
+  turns: Record<Id, Turn>;
+  /** Session id to the turn that is running in it. */
+  running: Record<string, Id>;
+  /** The last thing each lane's agent said. */
+  activity: Record<Id, { at: Time; text: string }>;
+}
+
+export function emptyState(): CanvasState {
+  return {
+    seq: 0, lanes: {}, versions: {}, laneVersions: {}, maps: {}, frames: {}, current: {},
+    threads: {}, comments: {}, threadComments: {}, delivered: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {},
+  };
+}
+
+export class LogGapError extends Error {
+  readonly expected: number;
+  readonly got: number;
+  constructor(expected: number, got: number) {
+    super(`Log entry ${got} arrived, expected ${expected}.`);
+    this.expected = expected;
+    this.got = got;
+  }
+}
+
+/** Applies one entry in place. Entries must arrive in order with no gaps. Unknown ops are skipped, so old clients survive new ops. */
+export function apply(state: CanvasState, entry: LogEntry): CanvasState {
+  if (entry.seq !== state.seq + 1) throw new LogGapError(state.seq + 1, entry.seq);
+  state.seq = entry.seq;
+  const op = entry.op;
+  switch (op.type) {
+    case 'lane.registered':
+      state.lanes[op.lane.id] = op.lane;
+      state.laneVersions[op.lane.id] ??= [];
+      state.current[op.lane.id] ??= {};
+      break;
+    case 'turn.started': {
+      state.turns[op.turnId] = { id: op.turnId, laneId: op.laneId, sessionId: op.sessionId, startedAt: entry.at, touched: [] };
+      state.running[op.sessionId] = op.turnId;
+      break;
+    }
+    case 'file.changed': {
+      const turn = state.turns[state.running[op.sessionId] ?? ''];
+      if (turn && !turn.touched.includes(op.path)) turn.touched.push(op.path);
+      break;
+    }
+    case 'agent.message':
+      state.activity[op.laneId] = { at: entry.at, text: op.text };
+      break;
+    case 'approval.needed':
+      break; // Shown from the log itself; answering is the owner's, outside this state.
+    case 'turn.ended': {
+      const turn = state.turns[state.running[op.sessionId] ?? ''];
+      if (turn) {
+        turn.endedAt = entry.at;
+        if (op.versionId !== undefined) turn.versionId = op.versionId;
+      }
+      delete state.running[op.sessionId];
+      if (op.summary) state.activity[op.laneId] = { at: entry.at, text: op.summary };
+      break;
+    }
+    case 'version.created':
+      state.versions[op.version.id] = op.version;
+      (state.laneVersions[op.version.laneId] ??= []).push(op.version.id);
+      break;
+    case 'map.updated':
+      state.maps[op.laneId] = op.map;
+      break;
+    case 'frame.captured':
+      state.frames[op.frame.id] = op.frame;
+      (state.current[op.frame.laneId] ??= {})[subjectKey(op.frame.subject)] = op.frame.id;
+      break;
+    case 'thread.opened':
+      state.threads[op.thread.id] = op.thread;
+      state.comments[op.comment.id] = op.comment;
+      state.threadComments[op.thread.id] = [op.comment.id];
+      break;
+    case 'comment.added':
+      if (!state.threads[op.comment.threadId]) break;
+      state.comments[op.comment.id] = op.comment;
+      (state.threadComments[op.comment.threadId] ??= []).push(op.comment.id);
+      break;
+    case 'comment.delivered':
+      state.delivered[op.commentId] = { at: entry.at, sessionId: op.sessionId };
+      break;
+    case 'thread.resolved': {
+      const thread = state.threads[op.threadId];
+      if (thread) thread.status = 'resolved';
+      break;
+    }
+    case 'thread.reopened': {
+      const thread = state.threads[op.threadId];
+      if (thread) {
+        thread.status = 'open';
+        thread.reopenedAt = entry.at;
+      }
+      break;
+    }
+    case 'stroke.added':
+      state.strokes[op.stroke.id] = op.stroke;
+      break;
+    case 'stroke.removed':
+      delete state.strokes[op.strokeId];
+      break;
+    case 'media.added':
+      state.media[op.media.id] = op.media;
+      break;
+    case 'media.removed':
+      delete state.media[op.mediaId];
+      break;
+    default:
+      op satisfies never;
+  }
+  return state;
+}
+
+export function replay(entries: Iterable<LogEntry>, into: CanvasState = emptyState()): CanvasState {
+  for (const entry of entries) apply(into, entry);
+  return into;
+}
+
+/** The newest frame of every subject in a lane. */
+export function currentFrames(state: CanvasState, laneId: Id): Frame[] {
+  return Object.values(state.current[laneId] ?? {}).map((id) => state.frames[id]).filter((f): f is Frame => f !== undefined);
+}
+
+/** A thread's comments, oldest first. */
+export function commentsOf(state: CanvasState, threadId: Id): Comment[] {
+  return (state.threadComments[threadId] ?? []).map((id) => state.comments[id]).filter((c): c is Comment => c !== undefined);
+}

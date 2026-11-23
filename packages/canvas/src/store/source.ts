@@ -1,0 +1,47 @@
+// Where log entries come from. The store does not care which: a fixture file in development,
+// the daemon's WebSocket in private mode, the shared room later.
+import type { LogEntry, Op } from '@avec/protocol';
+
+export type SourceName = 'fixture' | 'daemon';
+
+export type SourceStatus =
+  /** Nothing has arrived yet. */
+  | 'connecting'
+  /** Caught up, and new entries arrive as they happen (or, for the fixture, that is all there is). */
+  | 'ready'
+  /** The connection dropped after it was ready. It is being retried. */
+  | 'reconnecting'
+  /** It never worked. */
+  | 'failed';
+
+export interface SourceSink {
+  /** The last sequence number the store already has. */
+  seq(): number;
+  /**
+   * Entries in order. Returns false when they do not follow what the store has (a gap),
+   * so the source can ask again from `seq()`.
+   */
+  entries(entries: LogEntry[]): boolean;
+  status(status: SourceStatus): void;
+}
+
+/** What became of a proposed op: appended at `seq`, or refused with a reason in plain words. */
+export type ProposeResult = { ok: true; seq: number } | { ok: false; reason: string };
+
+/** A picture stored by whoever holds the log, named by the hash of its bytes. */
+export type UploadResult = { ok: true; hash: string; width: number; height: number } | { ok: false; reason: string };
+
+export interface SourceHandle {
+  stop(): void;
+  /** Stores a PNG or JPEG, so an op can name it by its hash. */
+  upload(file: Blob): Promise<UploadResult>;
+  /** Asks for an op to be appended. Whoever holds the log decides, and sets the author and time. */
+  propose(op: Op): Promise<ProposeResult>;
+}
+
+export interface LogSource {
+  readonly name: SourceName;
+  /** Prefix of image addresses: `${imageBase}/images/<hash>`. Empty for this page's own server. */
+  readonly imageBase: string;
+  start(sink: SourceSink): SourceHandle;
+}

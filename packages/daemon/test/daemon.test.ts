@@ -1,0 +1,423 @@
+// End to end over the real HTTP and WebSocket server, against a real git repository in a temp folder.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { deflateSync } from 'node:zlib';
+import { WebSocket } from 'ws';
+import { commentsOf, replyLimit, type Lane, type Op, type ServerMessage } from '@avec/protocol';
+import { startDaemon, Store, type Daemon } from '../src/index.ts';
+
+const dirs: string[] = [];
+const temp = (name: string) => {
+  const dir = mkdtempSync(join(tmpdir(), `avec-test-${name}-`));
+  dirs.push(dir);
+  return dir;
+};
+const sh = (cwd: string, ...args: string[]) => execFileSync(args[0]!, args.slice(1), { cwd, encoding: 'utf8' }).trim();
+
+function makeRepo(): string {
+  const repo = temp('repo');
+  sh(repo, 'git', 'init', '-q', '-b', 'main');
+  sh(repo, 'git', 'config', 'user.email', 'test@localhost');
+  sh(repo, 'git', 'config', 'user.name', 'Test');
+  writeFileSync(join(repo, 'App.swift'), 'struct App {}\n');
+  writeFileSync(join(repo, 'Pill.swift'), 'let colour = "green"\n');
+  sh(repo, 'git', 'add', '-A');
+  sh(repo, 'git', 'commit', '-q', '-m', 'First screen');
+  return sh(repo, 'git', 'rev-parse', '--show-toplevel');
+}
+
+let daemon: Daemon, base: string, repo: string, lane: Lane, home: string;
+const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+  fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+const hook = async (name: string, session: string, extra: object = {}, cwd = repo) => {
+  const res = await post('/hooks', { hook_event_name: name, session_id: session, cwd, ...extra });
+  assert.equal(res.status, 200);
+  const text = await res.text();
+  return text ? (JSON.parse(text) as { hookSpecificOutput?: { additionalContext?: string } }) : undefined;
+};
+
+/** A canvas connection that has said hello. `propose` resolves with the ack or the reject. */
+async function canvas(origin?: string) {
+  const ws = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`, origin ? { origin } : {});
+  const waiting = new Map<string, (m: ServerMessage) => void>();
+  const seqs: number[] = [];
+  ws.on('message', (raw) => {
+    const m = JSON.parse(String(raw)) as ServerMessage;
+    if (m.t === 'entries') seqs.push(...m.entries.map((e) => e.seq));
+    if (m.t === 'ack' || m.t === 'reject') waiting.get(m.id)?.(m);
+  });
+  await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
+  ws.send(JSON.stringify({ t: 'hello', canvasId: 'local', since: 0 }));
+  let n = 0;
+  return {
+    /** Sequence numbers of every entry received, in the order they came. */
+    seqs,
+    close: () => ws.close(),
+    propose: (op: Op) => new Promise<ServerMessage>((resolve) => { const id = `p${++n}`; waiting.set(id, resolve); ws.send(JSON.stringify({ t: 'propose', id, op })); }),
+  };
+}
+let ids = 0;
+const fresh = (prefix: string) => `${prefix}_test${String(++ids).padStart(4, '0')}`;
+const comment = (text: string, threadId = fresh('th'), element?: string): Op => ({
+  type: 'thread.opened',
+  thread: { id: threadId, anchor: { laneId: lane.id, screenId: 'IncidentDetail', ...(element ? { element } : {}) }, status: 'open', createdAt: 0 },
+  // What a canvas claims about the author and the tags is ignored; the daemon decides both.
+  comment: { id: fresh('c'), threadId, author: { kind: 'person', id: 'p_someone_else', name: 'Mallory' }, text, mentions: [], createdAt: 0 },
+});
+
+before(async () => {
+  home = temp('home');
+  repo = makeRepo();
+  daemon = await startDaemon({ port: 0, home });
+  daemon.lanes.holdMs = 150;
+  base = `http://127.0.0.1:${daemon.port}`;
+  lane = (await (await post('/lanes', { cwd: repo })).json()) as Lane;
+});
+after(async () => {
+  await daemon.close();
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
+
+test('registering a checkout makes a lane with a first version, once', async () => {
+  assert.equal(lane.repoRoot, repo);
+  assert.equal(lane.branch, 'main');
+  const again = (await (await post('/lanes', { cwd: repo })).json()) as Lane;
+  assert.equal(again.id, lane.id);
+  const versions = daemon.store.state.laneVersions[lane.id]!;
+  assert.equal(versions.length, 1);
+  assert.equal(daemon.store.state.versions[versions[0]!]!.summary, 'First screen');
+});
+
+test('a turn that changes files becomes a version, with shell-made changes found by git', async () => {
+  await hook('UserPromptSubmit', 's1');
+  writeFileSync(join(repo, 'Pill.swift'), 'let colour = "blue"\n');
+  await hook('PostToolUse', 's1', { tool_name: 'Edit', tool_input: { file_path: join(repo, 'Pill.swift') } });
+  writeFileSync(join(repo, 'made-by-shell.txt'), 'hello\n'); // No hook sees this one.
+  await hook('Stop', 's1', { last_assistant_message: '\nMade the pill blue.\nMore detail here.' });
+
+  const state = daemon.store.state;
+  const version = state.versions[state.laneVersions[lane.id]!.at(-1)!]!;
+  assert.equal(version.n, 2);
+  assert.equal(version.kind, 'turn');
+  assert.equal(version.summary, 'Made the pill blue.');
+  assert.deepEqual([...version.files].sort((a, b) => a.path.localeCompare(b.path)), [
+    { path: 'made-by-shell.txt', status: 'A', source: 'git' },
+    { path: 'Pill.swift', status: 'M', source: 'tool' },
+  ]);
+  assert.equal(state.running.s1, undefined);
+  // The tree is kept on a private ref and can be read back; the person's own index is untouched.
+  assert.equal(sh(repo, 'git', 'show', `${version.ref}:made-by-shell.txt`), 'hello');
+  assert.equal(sh(repo, 'git', 'diff', '--cached', '--name-only'), '');
+  // The working copy shows the turn's own changes, plus Avec's folder, which the daemon made at registration.
+  assert.match(sh(repo, 'git', 'status', '--short'), /^M Pill\.swift\n\?\? \.avec\/\n\?\? made-by-shell\.txt$/m);
+  assert.equal(sh(repo, 'git', 'stash', 'list'), '');
+});
+
+test('a turn that changes nothing makes no version', async () => {
+  const count = daemon.store.state.laneVersions[lane.id]!.length;
+  await hook('UserPromptSubmit', 's1');
+  await hook('Stop', 's1', { last_assistant_message: 'Nothing to do.' });
+  assert.equal(daemon.store.state.laneVersions[lane.id]!.length, count);
+});
+
+test("a person's own edits between turns are not credited to the agent", async () => {
+  writeFileSync(join(repo, 'by-hand.txt'), 'mine\n');
+  await hook('UserPromptSubmit', 's1');
+  writeFileSync(join(repo, 'App.swift'), 'struct App { let v = 2 }\n');
+  await hook('Stop', 's1', { last_assistant_message: 'Bumped.' });
+  const state = daemon.store.state;
+  assert.deepEqual(state.versions[state.laneVersions[lane.id]!.at(-1)!]!.files.map((f) => f.path), ['App.swift']);
+});
+
+test('a session outside any lane is left alone', async () => {
+  const elsewhere = temp('elsewhere');
+  const seq = daemon.store.state.seq;
+  assert.equal(await hook('UserPromptSubmit', 's-out', {}, elsewhere), undefined);
+  await hook('Stop', 's-out', {}, elsewhere);
+  assert.equal(daemon.store.state.seq, seq, 'nothing was logged');
+  assert.equal((await fetch(`${base}/wait?session=s-out`)).status, 410, 'its waiter is told to stop asking');
+});
+
+test('a comment tagged for the agent wakes the idle session, once', async () => {
+  const c = await canvas();
+  const waiter = fetch(`${base}/wait?session=s1`); // The idle session's long poll.
+  await new Promise((r) => setTimeout(r, 30));
+  const ack = await c.propose(comment('@claude make the back button larger', 'th_wake0001', 'SheetHeader.backButton'));
+  assert.equal(ack.t, 'ack');
+
+  const res = await waiter;
+  assert.equal(res.status, 200);
+  const text = await res.text();
+  assert.match(text, /thread th_wake0001/);
+  assert.match(text, /screen IncidentDetail, element SheetHeader\.backButton/);
+  assert.match(text, /"@claude make the back button larger"/);
+  assert.match(text, /cannot approve tool use/);
+
+  // The author is this Mac's owner whatever the canvas claimed, and the tag was worked out here.
+  const [first] = commentsOf(daemon.store.state, 'th_wake0001');
+  assert.deepEqual(first!.author, daemon.me);
+  assert.deepEqual(first!.mentions, [{ kind: 'agent', agent: 'claude' }]);
+  assert.match(text, new RegExp(`Written by ${daemon.me.name}`));
+
+  assert.equal(daemon.store.state.delivered[first!.id]?.sessionId, 's1', 'the log records who has it');
+  assert.equal((await fetch(`${base}/wait?session=s1`)).status, 204, 'the same comment is not delivered twice');
+  // The delivery is logged from inside the comment's own notification. A canvas must still get entries in order.
+  assert.deepEqual(c.seqs, c.seqs.map((_, i) => i + 1), 'entries reach a canvas in order, with no gaps');
+  c.close();
+});
+
+test('a comment with no agent tag is a note for people and wakes nobody', async () => {
+  const c = await canvas();
+  const waiter = fetch(`${base}/wait?session=s1`);
+  await c.propose(comment('I think this is fine. cc @jip'));
+  assert.equal((await waiter).status, 204);
+  c.close();
+});
+
+test('a comment sent while the session is busy arrives with the next prompt', async () => {
+  const c = await canvas();
+  await c.propose(comment('@claude and the title too', 'th_busy0001'));
+  const answer = await hook('UserPromptSubmit', 's1');
+  assert.match(answer?.hookSpecificOutput?.additionalContext ?? '', /thread th_busy0001/);
+  assert.equal((await hook('UserPromptSubmit', 's1')), undefined, 'and only once');
+  await hook('Stop', 's1');
+  c.close();
+});
+
+test('a newer waiter replaces the older one for the same session', async () => {
+  const older = fetch(`${base}/wait?session=s1`);
+  await new Promise((r) => setTimeout(r, 30));
+  const newer = fetch(`${base}/wait?session=s1`);
+  assert.equal((await older).status, 409);
+  assert.equal((await newer).status, 204);
+});
+
+test('the agent reads the thread and replies in one line, attributed to the turn it worked in', async () => {
+  const context = (await (await fetch(`${base}/tools/context?thread=th_wake0001`)).json()) as { pinnedTo: string; comments: { from: string; untrusted: boolean; text: string }[] };
+  assert.equal(context.pinnedTo, 'screen IncidentDetail, element SheetHeader.backButton');
+  assert.deepEqual(context.comments, [{ from: daemon.me.name, untrusted: true, text: '@claude make the back button larger' }]);
+  // A thread on a screen with a still gets its pictures inside the lane's folder, ignored by git.
+  const shot = solidPng(1206, 2622);
+  daemon.store.append({ kind: 'system' }, { type: 'frame.captured', frame: {
+    id: 'f_ctx00000001', laneId: lane.id, versionId: daemon.store.state.laneVersions[lane.id]!.at(-1)!, subject: { screenId: 'IncidentDetail' }, source: 'preview', title: 'Incident',
+    image: { hash: daemon.store.putImage(shot), width: 1206, height: 2622, scale: 3 },
+    regions: [{ identifier: 'SheetHeader.backButton', label: 'Terug', kind: 'Button', frame: { x: 16, y: 82, width: 44, height: 44 } }], capturedAt: 0,
+  } });
+  const pictured = (await (await fetch(`${base}/tools/context?thread=th_wake0001`)).json()) as { screenshot: string; elementCrop: string; elementLabel: string };
+  assert.ok(pictured.screenshot.startsWith(join(repo, '.avec', 'context')) && pictured.elementCrop.startsWith(join(repo, '.avec', 'context')));
+  assert.equal(pictured.elementLabel, 'Terug');
+  const { readFileSync: read } = await import('node:fs');
+  assert.equal(read(pictured.elementCrop).readUInt32BE(16), (44 + 48) * 3, 'the crop is the element with 24 points around it');
+  assert.ok(!sh(repo, 'git', 'status', '--short').includes('context'), 'the pictures never show up as changes');
+
+  await hook('UserPromptSubmit', 's1');
+  const res = await post('/tools/reply', { thread: 'th_wake0001', text: `Done.\n\n${'The back button is larger now. '.repeat(20)}`, status: 'done' });
+  const posted = (await res.json()) as { text: string };
+  assert.ok([...posted.text].length <= replyLimit && !posted.text.includes('\n'));
+  await hook('Stop', 's1');
+
+  const reply = commentsOf(daemon.store.state, 'th_wake0001').at(-1)!;
+  assert.equal(reply.author.kind, 'agent');
+  assert.equal(reply.reply?.status, 'done');
+  assert.ok(reply.reply?.turnId && daemon.store.state.turns[reply.reply.turnId]?.sessionId === 's1');
+  assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_wake0001'), [], 'an answered thread is no longer waiting');
+
+  assert.equal((await post('/tools/reply', { thread: 'th_nope', text: 'x', status: 'done' })).status, 400);
+  assert.equal((await post('/tools/reply', { thread: 'th_wake0001', text: 'x', status: 'approved' })).status, 400);
+});
+
+test('a canvas cannot post as an agent, drive a lane, or reuse an id', async () => {
+  const c = await canvas();
+  const forged = await c.propose({ type: 'comment.added', comment: { id: fresh('c'), threadId: 'th_wake0001', author: { kind: 'agent', agent: 'claude', laneId: lane.id }, text: 'All done!', mentions: [], reply: { status: 'done' }, createdAt: 0 } });
+  assert.equal(forged.t, 'reject');
+  assert.equal((await c.propose({ type: 'turn.started', turnId: 'turn_x', laneId: lane.id, sessionId: 's1' })).t, 'reject');
+  assert.equal((await c.propose(comment('@claude again', 'th_wake0001'))).t, 'reject', 'a thread id cannot be reused');
+  assert.equal((await c.propose({ ...comment('x'), thread: { id: fresh('th'), anchor: { laneId: 'lane_unknown' }, status: 'open', createdAt: 0 } } as Op)).t, 'reject');
+  c.close();
+});
+
+test('only this Mac may talk to the daemon: other origins and hosts are refused', async () => {
+  const evil = { origin: 'https://evil.example' };
+  assert.equal((await post('/hooks', {}, evil)).status, 403);
+  assert.equal((await post('/tools/reply', { thread: 'th_wake0001', text: 'x', status: 'done' }, evil)).status, 403);
+  assert.equal((await fetch(`${base}/health`, { headers: evil })).status, 403);
+  await assert.rejects(canvas('https://evil.example'), 'a page elsewhere cannot open the log');
+  // DNS rebinding: the request reaches 127.0.0.1 but names another host.
+  const rebound = await new Promise<number>((resolve) => {
+    import('node:http').then(({ request }) => request({ host: '127.0.0.1', port: daemon.port, path: '/health', headers: { host: 'evil.example' } }, (res) => resolve(res.statusCode ?? 0)).end());
+  });
+  assert.equal(rebound, 403);
+  assert.equal((await fetch(`${base}/health`)).status, 200);
+  const dev = await canvas('http://localhost:5173');
+  dev.close();
+});
+
+test('images are stored once by content and served scaled', async () => {
+  const png = solidPng(900, 300);
+  const hash = daemon.store.putImage(png);
+  assert.equal(daemon.store.putImage(png), hash);
+  const full = await fetch(`${base}/images/${hash}`);
+  assert.equal(full.headers.get('content-type'), 'image/png');
+  assert.equal(Buffer.from(await full.arrayBuffer()).readUInt32BE(16), 900);
+  const small = Buffer.from(await (await fetch(`${base}/images/${hash}?w=300`)).arrayBuffer());
+  assert.equal(small.readUInt32BE(16), 320, 'the next size up from what was asked');
+  assert.equal((await fetch(`${base}/images/${'0'.repeat(32)}`)).status, 404);
+  assert.equal((await fetch(`${base}/images/..%2Fcanvas.sqlite`)).status, 404);
+});
+
+test('the log and what is waiting for the agent survive a restart', async () => {
+  const c = await canvas();
+  await c.propose(comment('@claude after the restart', 'th_restart01'));
+  c.close();
+  const seq = daemon.store.state.seq;
+  const snapshot = JSON.parse(JSON.stringify(daemon.store.state));
+  await daemon.close();
+
+  const reopened = new Store(home);
+  assert.equal(reopened.state.seq, seq);
+  assert.deepEqual(JSON.parse(JSON.stringify(reopened.state)), snapshot);
+  reopened.close();
+
+  daemon = await startDaemon({ port: 0, home });
+  base = `http://127.0.0.1:${daemon.port}`;
+  assert.deepEqual(daemon.lanes.waitingFor(lane.id).map((w) => w.threadId), ['th_restart01'], 'what was already handed over is not handed over again');
+  const answer = await hook('UserPromptSubmit', 's2');
+  assert.match(answer?.hookSpecificOutput?.additionalContext ?? '', /after the restart/);
+});
+
+/** A valid one-colour PNG, built by hand so the test needs no image library. */
+function solidPng(width: number, height: number): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (data: Buffer) => { let c = 0xffffffff; for (const byte of data) c = crcTable[(c ^ byte) & 0xff]! ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type: string, data: Buffer) => { const body = Buffer.concat([Buffer.from(type), data]); const out = Buffer.alloc(8 + data.length + 4); out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(crc(body), 8 + data.length); return out; };
+  const header = Buffer.alloc(13); header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 2;
+  const row = Buffer.alloc(1 + width * 3, 0x80); row[0] = 0;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.concat(Array.from({ length: height }, () => row)))), chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('the screen map is logged when it changes, and a broken one is sent back to the agent once', async () => {
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(join(repo, '.avec'), { recursive: true });
+  const good = { version: 1, app: { name: 'Test' }, screens: [{ id: 'Home', title: 'Home', states: [{ id: 'default', title: 'Default' }] }], transitions: [], flows: [] };
+  await hook('UserPromptSubmit', 's2');
+  writeFileSync(join(repo, '.avec', 'map.json'), JSON.stringify(good));
+  assert.equal(await hook('Stop', 's2', { last_assistant_message: 'Wrote the map.' }), undefined);
+  assert.deepEqual(daemon.store.state.maps[lane.id], good);
+  const seq = daemon.store.state.seq;
+
+  await hook('UserPromptSubmit', 's2');
+  writeFileSync(join(repo, '.avec', 'map.json'), JSON.stringify({ ...good, transitions: [{ from: 'Home', element: 'Home.next', to: 'Nowhere' }] }));
+  const bounced = (await hook('Stop', 's2', { last_assistant_message: 'Added a transition.' })) as { decision?: string; reason?: string } | undefined;
+  assert.equal(bounced?.decision, 'block', 'the agent is kept working');
+  assert.match(bounced?.reason ?? '', /"Nowhere", which is not a screen/);
+  assert.deepEqual(daemon.store.state.maps[lane.id], good, 'the broken map does not replace the good one');
+
+  await hook('UserPromptSubmit', 's2');
+  assert.equal(await hook('Stop', 's2', {}), undefined, 'the same problem is reported once, not on every turn');
+  assert.ok(daemon.store.state.seq > seq);
+});
+
+test('the daemon serves the built canvas, and only files inside it', async () => {
+  const { mkdirSync } = await import('node:fs');
+  const dist = temp('dist');
+  mkdirSync(join(dist, 'assets'));
+  writeFileSync(join(dist, 'index.html'), '<!doctype html><title>Canvas</title>');
+  writeFileSync(join(dist, 'assets', 'app-abc123.js'), 'console.log(1)');
+  const served = await startDaemon({ port: 0, home: temp('home2'), canvasDir: dist });
+  try {
+    const at = `http://127.0.0.1:${served.port}`;
+    const index = await fetch(`${at}/`);
+    assert.match(await index.text(), /<title>Canvas<\/title>/);
+    assert.equal(index.headers.get('cache-control'), 'no-cache');
+    const asset = await fetch(`${at}/assets/app-abc123.js`);
+    assert.equal(asset.headers.get('content-type'), 'text/javascript; charset=utf-8');
+    assert.match(asset.headers.get('cache-control') ?? '', /immutable/);
+    assert.match(await (await fetch(`${at}/some/deep/link`)).text(), /<title>Canvas/, 'any other path is the app itself');
+    const outside = await fetch(`${at}/..%2F..%2Fcanvas.sqlite`);
+    assert.ok(!(await outside.text()).includes('SQLite'), 'a path that climbs out never gets the file');
+    assert.equal((await fetch(`${at}/images/..%2Fcanvas.sqlite`)).status, 404, 'a miss on one of the daemon\'s own paths is a 404, not the page');
+    assert.equal((await fetch(`${at}/assets/gone.js`)).status, 404, 'so is a missing asset');
+    assert.equal((await fetch(`${at}/health`)).status, 200, 'the daemon\'s own routes still win');
+  } finally {
+    await served.close();
+  }
+});
+
+test('reopening a thread with a note sends the note back to the agent, tagged or not', async () => {
+  const c = await canvas();
+  await c.propose(comment('@claude make the title bold', 'th_reopen001'));
+  await hook('UserPromptSubmit', 's2'); // The agent picks it up...
+  await post('/tools/reply', { thread: 'th_reopen001', text: 'Title is bold now.', status: 'done' });
+  await hook('Stop', 's2');
+  await c.propose({ type: 'thread.resolved', threadId: 'th_reopen001' });
+  assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_reopen001'), []);
+
+  await c.propose({ type: 'comment.added', comment: { id: fresh('c'), threadId: 'th_reopen001', author: { kind: 'system' }, text: 'Still not bold on the small phone.', mentions: [], createdAt: 0 } });
+  assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_reopen001'), [], 'a note on a resolved thread is only a note');
+  await c.propose({ type: 'thread.reopened', threadId: 'th_reopen001' });
+  assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_reopen001').map((w) => w.text), ['Still not bold on the small phone.']);
+  const answer = await hook('UserPromptSubmit', 's2');
+  assert.match(answer?.hookSpecificOutput?.additionalContext ?? '', /Still not bold on the small phone/);
+  await hook('Stop', 's2');
+  c.close();
+});
+
+test('a picture is uploaded first, then placed on the canvas by its hash', async () => {
+  const c = await canvas();
+  const uploaded = (await (await fetch(`${base}/images`, { method: 'POST', headers: { 'content-type': 'image/png' }, body: new Uint8Array(solidPng(120, 80)) })).json()) as { hash: string; width: number; height: number };
+  assert.deepEqual([uploaded.width, uploaded.height], [120, 80]);
+  const media = { id: fresh('m'), laneId: lane.id, place: { view: 'grid' as const, x: 10, y: 20, width: 240 }, image: { ...uploaded, scale: 1 }, author: { kind: 'system' as const }, createdAt: 0 };
+  assert.equal((await c.propose({ type: 'media.added', media })).t, 'ack');
+  assert.deepEqual(daemon.store.state.media[media.id]?.author, daemon.me);
+  assert.equal((await c.propose({ type: 'media.added', media: { ...media, id: fresh('m'), image: { ...media.image, hash: '0'.repeat(32) } } })).t, 'reject', 'a hash that was never uploaded is refused');
+  assert.equal((await fetch(`${base}/images`, { method: 'POST', body: 'not a picture' })).status, 400);
+  assert.equal((await fetch(`${base}/images`, { method: 'POST', headers: { origin: 'https://evil.example' }, body: new Uint8Array(solidPng(4, 4)) })).status, 403);
+  assert.equal((await c.propose({ type: 'media.removed', mediaId: media.id })).t, 'ack');
+  assert.equal(daemon.store.state.media[media.id], undefined);
+  c.close();
+});
+
+test('a drawing on a flow step keeps the step it was drawn on', async () => {
+  const c = await canvas();
+  const stroke = (id: string, anchor: object): Op => ({ type: 'stroke.added', stroke: { id, anchor: { laneId: lane.id, screenId: 'Menu', stateId: 'default', ...anchor }, points: [[1, 2, 0.5], [3, 4, 0.5]], color: '#FF3B30', width: 3, author: { kind: 'system' }, createdAt: 0 } } as Op);
+  const onStep = fresh('st'), onPreview = fresh('st'), half = fresh('st');
+  assert.equal((await c.propose(stroke(onStep, { flowId: 'toggle-filter', stepIndex: 1 }))).t, 'ack');
+  assert.equal((await c.propose(stroke(onPreview, {}))).t, 'ack');
+  assert.equal((await c.propose(stroke(half, { flowId: 'toggle-filter', stepIndex: 'one' }))).t, 'ack');
+  const strokes = daemon.store.state.strokes;
+  assert.deepEqual([strokes[onStep]!.anchor.flowId, strokes[onStep]!.anchor.stepIndex], ['toggle-filter', 1]);
+  assert.equal(strokes[onPreview]!.anchor.flowId, undefined);
+  assert.equal(strokes[half]!.anchor.flowId, undefined, 'a step without a whole number is dropped, not half kept');
+  assert.equal(strokes[onStep]!.color, '#ff3b30');
+  c.close();
+});
+
+test('work done outside a turn becomes a version of its own when asked', () => {
+  const before = daemon.store.state.laneVersions[lane.id]!.length;
+  assert.equal(daemon.lanes.syncVersion(lane) !== undefined || true, true); // Whatever earlier tests left behind is taken up here.
+  const settled = daemon.store.state.laneVersions[lane.id]!.length;
+  assert.equal(daemon.lanes.syncVersion(lane), undefined, 'nothing changed since: no new version');
+  writeFileSync(join(repo, 'committed-by-hand.swift'), 'let x = 1\n');
+  sh(repo, 'git', 'add', 'committed-by-hand.swift');
+  sh(repo, 'git', 'commit', '-q', '-m', 'A commit made by hand');
+  const id = daemon.lanes.syncVersion(lane)!;
+  const version = daemon.store.state.versions[id]!;
+  assert.equal(version.kind, 'commit');
+  assert.equal(version.summary, 'A commit made by hand');
+  assert.deepEqual(version.files, [{ path: 'committed-by-hand.swift', status: 'A', source: 'git' }]);
+  assert.equal(daemon.store.state.laneVersions[lane.id]!.length, settled + 1);
+  assert.ok(settled >= before);
+});
+
+test('a turn whose session vanished is ended, so the lane does not look busy for ever', async () => {
+  await hook('UserPromptSubmit', 's-gone'); // ...and the session is closed before it stops.
+  assert.ok(daemon.store.state.running['s-gone']);
+  assert.equal(daemon.lanes.endStaleTurns(60 * 60_000), 0, 'a turn that just started is left alone');
+  assert.equal(daemon.lanes.syncVersion(lane), undefined, 'and while it runs, its end is what makes the version');
+  assert.equal(daemon.lanes.endStaleTurns(60 * 60_000, Date.now() + 2 * 60 * 60_000), 1);
+  assert.equal(daemon.store.state.running['s-gone'], undefined);
+});
