@@ -23,8 +23,9 @@ export type RowState = 'note' | 'waiting' | 'working' | 'done' | 'partly' | 'not
 
 export interface ThreadRow {
   threadId: Id;
-  /** Who started it. */
+  /** Who started it: the name they wrote under, and their id when a person (to show their name now). */
   author: string;
+  authorId?: Id;
   /** The first line of its first comment. */
   first: string;
   where: string;
@@ -71,6 +72,7 @@ export function threadRows(state: CanvasState, laneId: Id, seen: { has(id: Id): 
     const row: ThreadRow = {
       threadId: thread.id,
       author: first ? authorName(first.author) : '',
+      ...(first?.author.kind === 'person' ? { authorId: first.author.id } : {}),
       first: (first?.text ?? '').split('\n')[0]!.trim(),
       where: anchor.where,
       what: anchor.what,

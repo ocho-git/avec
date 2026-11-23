@@ -16,7 +16,7 @@ import type { PinLook, PinView, Selection } from './selection.ts';
 import type { CanvasStore } from './store/store.ts';
 import { CommentsPanel } from './ui/CommentsPanel.tsx';
 import { BellIcon, ChevronDown, CloseIcon, CommentsIcon, PeopleIcon, PhoneIcon, SidebarIcon, TimelineIcon } from './ui/icons.tsx';
-import { RoomApi, type Me, type Member } from './auth/api.ts';
+import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { NoticesPanel } from './ui/NoticesPanel.tsx';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
@@ -31,6 +31,8 @@ import { canFloat, FaceCluster, FloatStrip, HuddleControls, openFloat, ScreenPip
 import { whereIsLog } from './store/where.ts';
 import { RoomGate } from './ui/account/Account.tsx';
 import { PeoplePanel } from './ui/account/PeoplePanel.tsx';
+import { PeopleDirectory } from './ui/People.tsx';
+import { directoryOf } from './model/people.ts';
 import { canOpenLive, firstSimPlace, type SimPlace } from './model/sim.ts';
 import { keepStill, openInSim } from './store/sim.ts';
 import { roomNow, SimPanel } from './ui/SimPanel.tsx';
@@ -603,11 +605,16 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   useEffect(() => {
     if (!room || !ready) return;
     void roomApi.me().then((a) => a.ok && setRoomMe(a.value));
-    void roomApi.members(canvasId).then((a) => a.ok && setMembers(a.value.members));
-  }, [room, ready, roomApi, canvasId]);
+  }, [room, ready, roomApi]);
+  // How each person shows up (name, username, picture), my own profile over mine so a save shows at once.
+  const directory = useMemo(() => directoryOf(members, roomMe?.profile ?? null), [members, roomMe]);
+  const profileSaved = useCallback((profile: Profile) => {
+    setRoomMe((m) => (m ? { ...m, profile, person: { ...m.person, name: profile.name } } : m));
+    setMembers((ms) => ms.map((x) => (x.id === profile.id ? { ...x, name: profile.name, username: profile.username, avatar: profile.avatar } : x)));
+  }, []);
   const viewer = useMemo<Viewer>(() => {
-    const names = new Map<string, string>(members.map((m) => [m.id, m.name]));
-    if (roomMe) names.set(roomMe.person.id, roomMe.person.name);
+    const names = new Map<string, string>([...directory].map(([id, d]) => [id, d.name]));
+    if (roomMe) names.set(roomMe.person.id, roomMe.profile?.name ?? roomMe.person.name);
     if (you) {
       names.set(you.owner.id, you.owner.name);
       names.set(LOCAL_ME, you.owner.name);
@@ -618,7 +625,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       online: room ? online : null,
       names,
     };
-  }, [room, roomMe, members, you, online, source]);
+  }, [room, roomMe, directory, you, online, source]);
   const listeningNow = useMemo<Listening>(() => ({
     // A lane whose Mac is offline says that instead: it takes precedence over "nobody is listening".
     absent: (id) => !laneOffline(state.lanes[id], viewer) && nobodyListening(state, id, listening),
@@ -696,6 +703,13 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   }, [switchView]);
   const { following, follow: followPerson } = useFollow({ hub, controller, view, onView: onFollowView });
   const hereIds = useMemo(() => new Set(people.map((p) => p.person.id)), [people]);
+  // Others change their name or picture too: the members list is asked again when someone arrives or leaves, and
+  // when the People panel opens.
+  const hereKey = [...hereIds].sort().join(',');
+  useEffect(() => {
+    if (!room || !ready) return;
+    void roomApi.members(canvasId).then((a) => a.ok && setMembers(a.value.members));
+  }, [room, ready, roomApi, canvasId, hereKey, peopleOpen]);
   const [chatAt, setChatAt] = useState<{ x: number; y: number } | null>(null);
 
   // The huddle: voice first, then faces, a shared screen, and a strip of faces outside the tab. Off until Join.
@@ -711,6 +725,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       return { facesOnCursors: false, tint: false };
     }
   });
+  useEffect(() => huddle.setFollow(!huddleOptions.keepStill), [huddle, huddleOptions.keepStill]);
   const chooseHuddleOptions = useCallback((o: HuddleOptions) => {
     setHuddleOptions(o);
     try {
@@ -743,9 +758,10 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // agent), so the list shows exactly what the room emails about. "Waiting on you" (M3) is folded into it.
   const meWho = useMemo(() => {
     if (!viewer.me) return null;
-    return { id: viewer.me, name: personName(state, viewer.me, viewer.names, you?.owner.name ?? '') };
+    // Once someone has a username, @ tags them by it.
+    return { id: viewer.me, name: personName(state, viewer.me, viewer.names, you?.owner.name ?? ''), username: directory.get(viewer.me)?.username };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewer, state, rev, you]);
+  }, [viewer, state, rev, you, directory]);
   const myPings = useMemo(
     () => (meWho ? pingsFor(state, meWho, viewer.here).map((ping) => ({ ping, seen: isSeen(state, meWho.id, ping) })) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1028,6 +1044,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   );
 
   return (
+    <PeopleDirectory.Provider value={directory}>
     <ListeningContext.Provider value={listeningNow}>
     <div
       className="app"
@@ -1191,7 +1208,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       {!empty && panels.navigator && (
         <Navigator outline={outline} selectedFrameId={selectedFrame?.frame.id} onGo={goToRow} liveFor={liveFor} onClose={() => togglePanel('navigator')} />
       )}
-      {room && peopleOpen && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onClose={() => setSide(null)} />}
+      {room && peopleOpen && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onProfile={profileSaved} onClose={() => setSide(null)} />}
       {side === 'requests' && <NoticesPanel pings={myPings} now={now} onOpen={openThreadFromList} onClose={() => setSide(null)} />}
       {!empty && panels.comments && (
         <CommentsPanel
@@ -1301,7 +1318,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         </>
       )}
       {hs.status === 'joined' && <ScreenPips state={hs} />}
-      {hs.status === 'joined' && !huddleOptions.facesOnCursors && <FaceCluster state={hs} tint={huddleOptions.tint} />}
+      {hs.status === 'joined' && !huddleOptions.facesOnCursors && <FaceCluster state={hs} tint={huddleOptions.tint} onReframe={() => huddle.reframe()} />}
       {hs.status === 'joined' && floatAt && <FloatStrip target={floatAt} state={hs} onMute={(m) => void huddle.setMuted(m)} />}
       {chatAt && (
         <ChatField
@@ -1340,5 +1357,6 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       )}
     </div>
     </ListeningContext.Provider>
+    </PeopleDirectory.Provider>
   );
 }

@@ -38,23 +38,31 @@ export function mentionAt(text: string, caret: number): { start: number; query: 
 }
 
 export interface MentionOption {
-  /** What is written: the first handle. */
+  /** What is written: their username, else the first handle of their name. */
   handle: string;
   label: string;
   agent: boolean;
+  /** The person, for their picture. */
+  id?: Id;
 }
 
-/** Who can be tagged for what is typed: agents first, then people on the canvas (not me), by any of their handles. */
-export function mentionOptions(query: string, people: readonly { id: Id; name: string }[], meId: Id | null, agents: readonly string[] = ['claude']): MentionOption[] {
+/**
+ * Who can be tagged for what is typed: agents first, then people on the canvas (not me). Someone with a username
+ * is tagged by it (that is all that reaches them), and found by it or by their name; without one, by their name.
+ */
+export function mentionOptions(query: string, people: readonly { id: Id; name: string; username?: string }[], meId: Id | null, agents: readonly string[] = ['claude']): MentionOption[] {
   const out: MentionOption[] = [];
   for (const a of agents) if (a.startsWith(query)) out.push({ handle: a, label: a === 'claude' ? 'Claude' : a, agent: true });
   for (const p of people) {
     if (p.id === meId) continue;
-    const handles = handlesOf(p.name);
-    if (handles.length === 0 || !handles.some((h) => h.startsWith(query))) continue;
+    const named = handlesOf(p.name);
+    const username = p.username?.toLowerCase();
+    const found = [...(username ? [username] : []), ...named];
+    if (found.length === 0 || !found.some((h) => h.startsWith(query))) continue;
+    const handle = username ?? named[0]!;
     // One row per handle: a tag reaches everyone it names, so two people of one name are one choice.
-    if (out.some((o) => o.handle === handles[0])) continue;
-    out.push({ handle: handles[0]!, label: p.name, agent: false });
+    if (out.some((o) => o.handle === handle)) continue;
+    out.push({ handle, label: p.name, agent: false, id: p.id });
   }
   return out.slice(0, 6);
 }

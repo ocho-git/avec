@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 import { createPortal } from 'react-dom';
 import type { HuddlePerson, HuddleState } from '../huddle/huddle.ts';
 import { clusterFaceSize, keepInside } from '../model/huddle.ts';
-import { colourFor, initials } from '../model/presence.ts';
+import { colourFor } from '../model/presence.ts';
+import { FaceFill, useDirectory } from './People.tsx';
 
 /** A media track on a <video> element. */
 export function TrackVideo({ track, className, mirror }: { track: MediaStreamTrack; className?: string; mirror?: boolean }) {
@@ -20,10 +21,16 @@ export function TrackVideo({ track, className, mirror }: { track: MediaStreamTra
 }
 
 /** One round face: the cropped video when the camera is on, else initials in their colour; a ring when speaking. */
-export function Face({ person, speaking, size = 44, origin }: { person: HuddlePerson; speaking: boolean; size?: number; origin?: string }) {
+export function Face({ person, speaking, size = 44, origin, onReframe }: { person: HuddlePerson; speaking: boolean; size?: number; origin?: string; onReframe?: () => void }) {
+  const name = useDirectory().get(person.personId)?.name || person.name;
   return (
-    <span className="huddle-face" data-speaking={speaking || undefined} data-muted={person.muted || undefined} style={{ '--c': colourFor(person.personId), '--s': `${size}px`, ...(origin ? { transformOrigin: origin } : {}) } as CSSProperties} title={`${person.name}${person.self ? ' (you)' : ''}${person.muted ? ', muted' : ''}`}>
-      {person.face ? <TrackVideo track={person.face} /> : <span className="huddle-initials">{initials(person.name)}</span>}
+    <span className="huddle-face" data-speaking={speaking || undefined} data-muted={person.muted || undefined} style={{ '--c': colourFor(person.personId), '--s': `${size}px`, ...(origin ? { transformOrigin: origin } : {}) } as CSSProperties} title={`${name}${person.self ? ' (you)' : ''}${person.muted ? ', muted' : ''}`}>
+      {person.face ? <TrackVideo track={person.face} /> : <FaceFill id={person.personId} name={person.name} initialsClass="huddle-initials" />}
+      {onReframe && person.face && size >= 44 && (
+        <button type="button" className="huddle-reframe" onClick={onReframe} aria-label="Reframe" title="Reframe: centre your face now">
+          <ReframeIcon />
+        </button>
+      )}
     </span>
   );
 }
@@ -31,6 +38,8 @@ export function Face({ person, speaking, size = 44, origin }: { person: HuddlePe
 export interface HuddleOptions {
   facesOnCursors: boolean;
   tint: boolean;
+  /** My picture stays where it is until I Reframe, instead of moving once when I leave the middle. */
+  keepStill?: boolean;
 }
 
 /**
@@ -132,6 +141,13 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
               <span>Faces on cursors</span>
             </label>
             <label>
+              <input type="checkbox" checked={options.keepStill === true} onChange={(e) => onOptions({ ...options, keepStill: e.target.checked })} />
+              <span>
+                Keep my picture still
+                <small>It recentres only when you choose Reframe on your face</small>
+              </span>
+            </label>
+            <label>
               <input type="checkbox" checked={options.tint} onChange={(e) => onOptions({ ...options, tint: e.target.checked })} />
               <span>
                 Quiet faces
@@ -199,7 +215,7 @@ function clearOfTools(at: { x: number; y: number }, width: number, height: numbe
  * corner. Always fully in view: kept inside while dragged or resized, and eased back inside when the window, the
  * panels or the number of faces change. Place, size and direction are remembered per person in this browser.
  */
-export function FaceCluster({ state, tint }: { state: HuddleState; tint: boolean }) {
+export function FaceCluster({ state, tint, onReframe }: { state: HuddleState; tint: boolean; onReframe?: () => void }) {
   const [place, setPlace] = useState<ClusterPlace>(loadCluster);
   const box = useRef<HTMLDivElement>(null);
   const grab = useRef<{ id: number; dx: number; dy: number; resize: boolean; from: number; startX: number; startY: number } | null>(null);
@@ -300,7 +316,7 @@ export function FaceCluster({ state, tint }: { state: HuddleState; tint: boolean
       aria-label="Faces in the huddle"
     >
       {faces.map((p, i) => (
-        <Face key={p.peerId} person={p} speaking={state.speaking.has(p.personId)} size={size} origin={growFrom(i)} />
+        <Face key={p.peerId} person={p} speaking={state.speaking.has(p.personId)} size={size} origin={growFrom(i)} onReframe={p.self ? onReframe : undefined} />
       ))}
       <button type="button" className="face-cluster-turn" onClick={turn} aria-label={place.column ? 'Faces in a row' : 'Faces in a column'} title={place.column ? 'Faces in a row' : 'Faces in a column'}>
         <TurnIcon />
@@ -464,3 +480,13 @@ const MoreIcon = () => (
     <path d="M4 8h.01M8 8h.01M12 8h.01" strokeWidth="2.2" />
   </Svg>
 );
+
+/** Four corners of a frame around a dot: recentre the picture. */
+function ReframeIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+      <path d="M1.5 4.5v-3h3M9.5 1.5h3v3M12.5 9.5v3h-3M4.5 12.5h-3v-3" />
+      <circle cx="7" cy="7" r="1.25" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}

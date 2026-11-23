@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Avatar, useDirectory } from './People.tsx';
+import { nameNow } from '../model/people.ts';
 import { parseMentions, taggedAgents, type AgentKind } from '@avec/protocol';
 import { agentApp, agentName } from '../model/threads.ts';
 import { insertMention, mentionAt, mentionOptions, type MentionOption } from '../model/pings.ts';
@@ -26,6 +28,7 @@ const drafts = new Map<string, string>();
 
 /** One field and a send button. A quiet line under it says who will read it. */
 export function Composer({ placeholder, agent, onSend, autoFocus, action, draftKey, agentGets, laneId }: ComposerProps) {
+  const dir = useDirectory();
   const listening = useListening();
   const [text, setText] = useState(() => drafts.get(draftKey) ?? '');
   const [sending, setSending] = useState(false);
@@ -163,7 +166,10 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
             {options.map((o, i) => (
               <li key={o.handle} role="option" aria-selected={i === pick}>
                 <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => choose(o)} onMouseEnter={() => setPick(i)}>
-                  <span className="mention-name">{o.label}</span>
+                  <span className="mention-name">
+                    {o.id ? <Avatar id={o.id} name={o.label} size={18} /> : null}
+                    {o.id ? nameNow(dir, o.id, o.label) : o.label}
+                  </span>
                   <span className="mention-handle">@{o.handle}</span>
                 </button>
               </li>

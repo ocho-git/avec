@@ -11,13 +11,24 @@ export interface CanvasSummary {
   name: string;
   role: 'owner' | 'member';
 }
+/** How a person shows up to others: a name, a username @ tags them by, a picture (its key under /api/avatars/). */
+export interface Profile {
+  id: string;
+  name: string;
+  username?: string;
+  avatar?: string;
+}
 export interface Member {
   id: string;
   name: string;
   role: 'owner' | 'member';
+  username?: string;
+  avatar?: string;
 }
 export interface Me {
   person: Person;
+  /** Absent from a room older than profiles. */
+  profile?: Profile;
   canvases: CanvasSummary[];
   hosts: { id: string; name: string; canvas: string }[];
 }
@@ -36,13 +47,14 @@ export class RoomApi {
     this.#fetch = fetchImpl;
   }
 
-  async #ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<Answer<T>> {
+  async #ask<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<Answer<T>> {
     try {
+      const raw = body instanceof Blob;
       const res = await this.#fetch(path, {
         method,
         credentials: 'same-origin',
         cache: 'no-store',
-        ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+        ...(body === undefined ? {} : raw ? { headers: { 'content-type': body.type }, body } : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
       });
       const json = res.headers.get('content-type')?.includes('application/json') ? ((await res.json().catch(() => null)) as unknown) : null;
       if (json === null) return { ok: false, status: res.status, reason: 'The server did not answer as expected.', said: false };
@@ -59,6 +71,17 @@ export class RoomApi {
   /** Our cookie for a Firebase ID token; an invite can go along. `joined` or `inviteProblem` say how that went. */
   session(idToken: string, invite?: string): Promise<Answer<{ person: Person; joined?: string; inviteProblem?: string }>> {
     return this.#ask('POST', '/api/session', invite ? { idToken, invite } : { idToken });
+  }
+  /** Changes my name or username ("" gives the username up). Refused with a sentence to show as it is. */
+  setProfile(change: { name?: string; username?: string }): Promise<Answer<{ profile: Profile }>> {
+    return this.#ask('POST', '/api/me', change);
+  }
+  /** My picture: PNG, JPEG or WebP, at most 1 MB. */
+  setAvatar(picture: Blob): Promise<Answer<{ profile: Profile }>> {
+    return this.#ask('PUT', '/api/me/avatar', picture);
+  }
+  removeAvatar(): Promise<Answer<{ profile: Profile }>> {
+    return this.#ask('DELETE', '/api/me/avatar');
   }
   signOut(): Promise<Answer<object>> {
     return this.#ask('POST', '/api/signout');

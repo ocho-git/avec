@@ -45,6 +45,8 @@ export class Huddle {
   #listeners = new Set<() => void>();
   #meeting: Meeting | null = null;
   #face: FaceCam | null = null;
+  /** Follow me, or keep my picture still until Reframe. */
+  #follow = true;
   #audio = new Map<string, HTMLAudioElement>();
   #holder: HTMLDivElement | null = null;
   #lastSpoke = new Map<string, number>();
@@ -164,7 +166,7 @@ export class Huddle {
     }
     this.#set({ camera: 'starting' });
     try {
-      const face = await startFaceCam();
+      const face = await startFaceCam(undefined, { follow: this.#follow });
       this.#face = face;
       await self.enableVideo(face.track);
       this.#set({ camera: 'on' });
@@ -193,6 +195,17 @@ export class Huddle {
       this.#set({ sharing: false });
     }
     this.#sync();
+  }
+
+  /** Recentre my picture on my face now. */
+  reframe(): void {
+    this.#face?.reframe();
+  }
+
+  /** Follow me (one slow move when I leave the middle), or keep my picture still until Reframe. */
+  setFollow(on: boolean): void {
+    this.#follow = on;
+    this.#face?.setFollow(on);
   }
 
   setSameRoom(sameRoom: boolean): void {

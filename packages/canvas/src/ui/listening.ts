@@ -15,7 +15,7 @@ export interface Listening {
   macOffline(laneId: string): string | null;
   viewer: Viewer;
   /** People on the canvas, to tag with @ (the members on a shared canvas; on a Mac's own page, who it knows). */
-  people: readonly { id: string; name: string }[];
+  people: readonly { id: string; name: string; username?: string }[];
 }
 
 export const ListeningContext = createContext<Listening>({

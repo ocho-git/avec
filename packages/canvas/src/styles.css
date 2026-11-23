@@ -4114,3 +4114,212 @@ button:disabled {
 .screen-pip-pin[aria-pressed='true'] {
   background: var(--c);
 }
+
+
+/* Profiles: a person's picture, else initials in their colour. */
+.face-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+}
+
+.face {
+  overflow: hidden;
+}
+
+.avatar {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: var(--s);
+  height: var(--s);
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--c);
+  color: #fff;
+  font-size: calc(var(--s) * 0.4);
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.comment-author,
+.inbox-author,
+.mention-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mention-list button {
+  align-items: center;
+}
+
+.people-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.people-face {
+  position: relative;
+  display: inline-flex;
+}
+
+/* Here now: a small dot on the picture's corner. */
+.people-face .people-here {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  margin: 0;
+  box-shadow: 0 0 0 2px var(--panel);
+}
+
+.people-username {
+  margin-left: 6px;
+  color: var(--faint);
+  font-weight: 400;
+}
+
+.people-me {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.people-me:hover span {
+  color: var(--text);
+}
+
+.people-foot {
+  align-items: center;
+}
+
+.profile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.profile-picture {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 10px;
+}
+
+.profile-picture-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.profile-input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.profile-input:focus {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 0;
+  border-color: var(--accent);
+}
+
+.profile-username {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--faint);
+}
+
+.profile-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cropper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Round, as others will see it. */
+.cropper-frame {
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--hairline), 0 2px 10px rgba(0, 0, 0, 0.12);
+  cursor: grab;
+  touch-action: none;
+}
+
+.cropper-frame:active {
+  cursor: grabbing;
+}
+
+.cropper-zoom {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.cropper-zoom input {
+  flex: 1;
+  accent-color: var(--accent);
+}
+
+.cropper .profile-buttons {
+  align-self: stretch;
+}
+
+
+/* Reframe, on your own face: shown on hover (always on touch), at the bottom of the bubble. */
+.huddle-reframe {
+  position: absolute;
+  left: 50%;
+  bottom: 6%;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-left: -12px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, #000 45%, transparent);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 140ms var(--ease);
+}
+
+.huddle-face:hover .huddle-reframe,
+.huddle-reframe:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .huddle-reframe {
+    opacity: 0.85;
+  }
+}

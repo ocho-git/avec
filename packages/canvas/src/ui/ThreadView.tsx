@@ -1,4 +1,6 @@
 import { Fragment, useMemo, useState } from 'react';
+import { Avatar, useDirectory } from './People.tsx';
+import { actorName } from '../model/people.ts';
 import { authorName, describeAnchor } from '../model/inbox.ts';
 import { commentsOf, type Actor, type Anchor, type CanvasState, type Comment, type Frame, type Op, type ScreenMap, type Thread } from '@avec/protocol';
 import { stillName } from '../chrome.ts';
@@ -71,6 +73,7 @@ interface ThreadViewProps {
 }
 
 export function ThreadView({ state, thread, now, propose, onClose, onShowCompare, comparing, onBack, onCopyLink }: ThreadViewProps) {
+  const dir = useDirectory();
   const comments = commentsOf(state, thread.id);
   const lane = state.lanes[thread.anchor.laneId];
   const map = state.maps[thread.anchor.laneId];
@@ -162,7 +165,10 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
         {comments.map((c, i) => (
           <li key={c.id} className="comment" data-reply={isAgentReply(c) || undefined}>
             <div className="comment-head">
-              <span className="comment-author">{authorName(c.author)}</span>
+              <span className="comment-author">
+                {c.author.kind === 'person' && <Avatar id={c.author.id} name={c.author.name} size={20} />}
+                {actorName(c.author, dir)}
+              </span>
               {c.reply && <span className="status" data-status={c.reply.status}>{replyStatusLabel(c.reply.status)}</span>}
               <span className="comment-time">{timeAgo(c.createdAt, now)}</span>
             </div>
@@ -171,7 +177,7 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
             </p>
             {held?.commentId === c.id && held.kind === 'asking' && held.mine && (
               <div className="ask-answer">
-                <span>{authorName(c.author)} may not prompt {agentName(held.agent)} on your Mac.</span>
+                <span>{actorName(c.author, dir)} may not prompt {agentName(held.agent)} on your Mac.</span>
                 <span className="ask-buttons">
                   <button type="button" className="text-button" data-strong onClick={() => void answer(c.id, true)}>
                     Allow

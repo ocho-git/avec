@@ -1,9 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { CanvasState, Op } from '@avec/protocol';
-import type { EmailMode, Me, Member, RoomApi } from '../../auth/api.ts';
+import type { EmailMode, Me, Member, Profile, RoomApi } from '../../auth/api.ts';
 import type { ProposeResult } from '../../store/source.ts';
 import { CloseIcon } from '../icons.tsx';
 import { signOut } from './Account.tsx';
+import { ProfileSheet } from './ProfileSheet.tsx';
+import { Avatar } from '../People.tsx';
 
 interface PeoplePanelProps {
   api: RoomApi;
@@ -14,6 +16,8 @@ interface PeoplePanelProps {
   propose(op: Op): Promise<ProposeResult>;
   /** People on the canvas right now. */
   here?: ReadonlySet<string>;
+  /** My profile changed: the page shows it everywhere at once. */
+  onProfile(p: Profile): void;
   onClose(): void;
 }
 
@@ -21,7 +25,7 @@ interface PeoplePanelProps {
  * Who is on this shared canvas, and an invite for one more. Sending the email ourselves comes later. A Mac's owner
  * also says, per person, who may prompt the agents on that Mac.
  */
-export function PeoplePanel({ api, canvasId, state, propose, here, onClose }: PeoplePanelProps) {
+export function PeoplePanel({ api, canvasId, state, propose, here, onProfile, onClose }: PeoplePanelProps) {
   const [members, setMembers] = useState<Member[] | null>(null);
   const [me, setMe] = useState<Me | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -29,6 +33,13 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onClose }: Pe
   const [busy, setBusy] = useState(false);
   const [made, setMade] = useState<{ link: string; email: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const profile: Profile | null = me ? (me.profile ?? { id: me.person.id, name: me.person.name }) : null;
+  const saved = (p: Profile) => {
+    setMe((m) => (m ? { ...m, profile: p, person: { ...m.person, name: p.name } } : m));
+    setMembers((ms) => ms?.map((x) => (x.id === p.id ? { ...x, name: p.name, username: p.username, avatar: p.avatar } : x)) ?? ms);
+    onProfile(p);
+  };
 
   const [emailMode, setEmailMode] = useState<EmailMode | null>(null);
   useEffect(() => {
@@ -94,11 +105,17 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onClose }: Pe
   return (
     <aside className="dock dock-right people" aria-label="People">
       <header className="dock-head">
-        <h2>People</h2>
+        <h2>{editing ? 'Your profile' : 'People'}</h2>
         <button type="button" className="icon-button" onClick={onClose} aria-label="Close people">
           <CloseIcon />
         </button>
       </header>
+      {editing && profile ? (
+        <div className="dock-body">
+          <ProfileSheet api={api} profile={profile} onSaved={saved} onDone={() => setEditing(false)} />
+        </div>
+      ) : (
+      <>
       <div className="dock-body">
         <ul className="people-list">
           {members === null && !problem && <li className="dock-empty">Loading</li>}
@@ -106,9 +123,15 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onClose }: Pe
             <li key={m.id}>
               <div className="people-line">
                 <span className="people-name">
-                  {(here?.has(m.id) || me?.person.id === m.id) && <span className="people-here" title="Here now" />}
-                  {m.name}
-                  {me?.person.id === m.id && <span className="people-you"> (you)</span>}
+                  <span className="people-face">
+                    <Avatar id={m.id} name={m.name} size={24} />
+                    {(here?.has(m.id) || me?.person.id === m.id) && <span className="people-here" title="Here now" />}
+                  </span>
+                  <span>
+                    {m.name}
+                    {me?.person.id === m.id && <span className="people-you"> (you)</span>}
+                    {m.username && <span className="people-username">@{m.username}</span>}
+                  </span>
                 </span>
                 {m.role === 'owner' && <span className="people-role">Owner</span>}
               </div>
@@ -181,14 +204,28 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onClose }: Pe
         </label>
       )}
       <footer className="people-foot">
-        <span>{me ? `Signed in as ${me.person.name}` : ''}</span>
+        {profile ? (
+          <button type="button" className="people-me" onClick={() => setEditing(true)} title="Your name, username and picture">
+            <Avatar id={profile.id} name={profile.name} size={22} />
+            <span>Signed in as {profile.name}</span>
+          </button>
+        ) : (
+          <span />
+        )}
         <span className="people-foot-links">
+          {profile && (
+            <button type="button" className="link" onClick={() => setEditing(true)}>
+              Profile
+            </button>
+          )}
           <a href="/?list">All canvases</a>
           <button type="button" className="link" onClick={() => void signOut(api)}>
             Sign out
           </button>
         </span>
       </footer>
+      </>
+      )}
     </aside>
   );
 }

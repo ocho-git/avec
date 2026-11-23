@@ -1,4 +1,6 @@
 import { filterRows, type InboxFilter, type ThreadRow } from '../model/inbox.ts';
+import { Avatar, useDirectory } from './People.tsx';
+import { nameNow } from '../model/people.ts';
 import { timeAgo } from '../model/time.ts';
 import { CloseIcon } from './icons.tsx';
 
@@ -23,6 +25,7 @@ const FILTERS: { id: InboxFilter; label: string }[] = [
 
 /** Every thread in the lane, newest activity first. A press goes to its still and opens it beside it. */
 export function CommentsPanel({ rows, filter, onFilter, openThreadId, now, onOpen, onClose }: CommentsPanelProps) {
+  const dir = useDirectory();
   const shown = filterRows(rows, filter);
   const count = (f: InboxFilter) => filterRows(rows, f).length;
   return (
@@ -50,7 +53,10 @@ export function CommentsPanel({ rows, filter, onFilter, openThreadId, now, onOpe
               <li key={row.threadId}>
                 <button type="button" className="inbox-row" data-selected={row.threadId === openThreadId || undefined} data-new={row.isNew || undefined} onClick={() => onOpen(row.threadId)}>
                   <span className="inbox-top">
-                    <span className="inbox-author">{row.author}</span>
+                    <span className="inbox-author">
+                      {row.authorId && <Avatar id={row.authorId} name={row.author} size={18} />}
+                      {row.authorId ? nameNow(dir, row.authorId, row.author) : row.author}
+                    </span>
                     <span className="inbox-time">{timeAgo(row.at, now)}</span>
                   </span>
                   <span className="inbox-text">{row.first}</span>

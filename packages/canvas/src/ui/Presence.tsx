@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { ViewMode } from '@avec/protocol';
-import { colourFor, initials, parseSelectionName, PresenceSender, viewportFrom, viewportOf, type Selected } from '../model/presence.ts';
+import { FaceFill, useDirectory } from './People.tsx';
+import { colourFor, parseSelectionName, PresenceSender, viewportFrom, viewportOf, type Selected } from '../model/presence.ts';
 import type { Peer, PresenceHub } from '../store/presence.ts';
 import type { CanvasStore } from '../store/store.ts';
 import type { ViewportController } from '../viewport/controller.ts';
@@ -224,6 +225,7 @@ export function useFollow({ hub, controller, view, onView }: { hub: PresenceHub;
 
 /** Who is here: a face per person in the bar; a click follows them. */
 export function Faces({ people, following, onFollow, speaking, inHuddle }: { people: readonly Peer[]; following: string | null; onFollow(peer: Peer | null): void; speaking?: ReadonlySet<string>; inHuddle?: ReadonlySet<string> }) {
+  const dir = useDirectory();
   if (people.length === 0) return null;
   const shown = people.slice(0, 4);
   const more = people.length - shown.length;
@@ -239,9 +241,9 @@ export function Faces({ people, following, onFollow, speaking, inHuddle }: { peo
           style={{ '--c': colourFor(p.person.id) } as CSSProperties}
           aria-pressed={following === p.person.id}
           onClick={() => onFollow(following === p.person.id ? null : p)}
-          title={`${p.person.name}${inHuddle?.has(p.person.id) ? ', in the huddle' : ''}. ${following === p.person.id ? 'Following; click to stop.' : 'Click to follow.'}`}
+          title={`${dir.get(p.person.id)?.name || p.person.name}${inHuddle?.has(p.person.id) ? ', in the huddle' : ''}. ${following === p.person.id ? 'Following; click to stop.' : 'Click to follow.'}`}
         >
-          {initials(p.person.name)}
+          <FaceFill id={p.person.id} name={p.person.name} />
         </button>
       ))}
       {more > 0 && <span className="face face-more">+{more}</span>}

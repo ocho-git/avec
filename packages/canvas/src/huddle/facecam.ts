@@ -28,14 +28,26 @@ export interface FaceCam {
   readonly mode: 'worker' | 'page';
   /** The last second's counts, for measuring. */
   readonly stats: FaceStats | null;
+  /** Recentre on the face now. */
+  reframe(): void;
+  /** Follow me (one slow move once the face leaves the middle), or keep still until Reframe. */
+  setFollow(on: boolean): void;
   stop(): void;
+}
+
+export interface FaceCamOptions {
+  /** Follow me (the default) or keep still. */
+  follow?: boolean;
+  /** For measuring: report every crop, or run without a detector (a crop that never moves). */
+  trace?: boolean;
+  noDetect?: boolean;
 }
 
 declare const MediaStreamTrackProcessor: (new (init: { track: MediaStreamTrack }) => { readable: ReadableStream<VideoFrame> }) | undefined;
 declare const MediaStreamTrackGenerator: (new (init: { kind: 'video' }) => MediaStreamTrack & { writable: WritableStream<VideoFrame> }) | undefined;
 
-/** Starts the face crop on the camera, or on `source` (a test picture); `trace` reports every crop, for measuring. */
-export async function startFaceCam(source?: MediaStreamTrack, trace = false): Promise<FaceCam> {
+/** Starts the face crop on the camera, or on `source` (a test picture). */
+export async function startFaceCam(source?: MediaStreamTrack, options: FaceCamOptions = {}): Promise<FaceCam> {
   const camera = source
     ? new MediaStream([source])
     : await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: FPS }, facingMode: 'user' }, audio: false });
@@ -43,10 +55,19 @@ export async function startFaceCam(source?: MediaStreamTrack, trace = false): Pr
   const worker = new Worker(new URL('./face-worker.ts', import.meta.url), { type: 'module' });
   const send = (m: ToWorker, transfer: Transferable[] = []) => worker.postMessage(m, transfer);
   const withFrames = typeof MediaStreamTrackProcessor === 'function' && typeof MediaStreamTrackGenerator === 'function';
-  return withFrames ? inWorker(input, camera, worker, send, trace) : onPage(input, camera, worker, send);
+  const cam = withFrames ? inWorker(input, camera, worker, send, options) : await onPage(input, camera, worker, send, options);
+  // Ask the encoder to keep the frame rate and give up detail when bandwidth is short: a face that moves in steps is
+  // worse than a softer one. RealtimeKit does not expose its RTCRtpSender (so no degradationPreference); the
+  // track's content hint is how Chrome is told the same thing.
+  try {
+    cam.track.contentHint = 'motion';
+  } catch {
+    // Not supported: the browser's own default.
+  }
+  return cam;
 }
 
-function inWorker(input: MediaStreamTrack, camera: MediaStream, worker: Worker, send: (m: ToWorker, t?: Transferable[]) => void, trace: boolean): FaceCam {
+function inWorker(input: MediaStreamTrack, camera: MediaStream, worker: Worker, send: (m: ToWorker, t?: Transferable[]) => void, options: FaceCamOptions): FaceCam {
   const { readable } = new MediaStreamTrackProcessor!({ track: input });
   const generator = new MediaStreamTrackGenerator!({ kind: 'video' });
   let detecting = false;
@@ -62,7 +83,7 @@ function inWorker(input: MediaStreamTrack, camera: MediaStream, worker: Worker, 
       stats = rest;
     }
   };
-  send({ type: 'frames', readable, writable: generator.writable, side: SIDE, wasm: WASM, model: MODEL, trace }, [readable, generator.writable] as unknown as Transferable[]);
+  send({ type: 'frames', readable, writable: generator.writable, side: SIDE, wasm: WASM, model: MODEL, trace: options.trace, noDetect: options.noDetect, follow: options.follow ?? true }, [readable, generator.writable] as unknown as Transferable[]);
   return {
     track: generator,
     mode: 'worker',
@@ -71,6 +92,12 @@ function inWorker(input: MediaStreamTrack, camera: MediaStream, worker: Worker, 
     },
     get stats() {
       return stats;
+    },
+    reframe() {
+      send({ type: 'reframe' });
+    },
+    setFollow(on) {
+      send({ type: 'follow', on });
     },
     stop() {
       send({ type: 'stop' });
@@ -81,7 +108,7 @@ function inWorker(input: MediaStreamTrack, camera: MediaStream, worker: Worker, 
   };
 }
 
-type PageDetector = { detectForVideo(video: HTMLVideoElement, at: number): { detections: { boundingBox?: { originX: number; originY: number; width: number; height: number }; categories?: { score: number }[] }[] }; close(): void };
+type PageDetector = { detectForVideo(video: HTMLVideoElement, at: number): { detections: { boundingBox?: { originX: number; originY: number; width: number; height: number }; categories?: { score: number }[]; keypoints?: { x: number; y: number }[] }[] }; close(): void };
 
 async function loadDetector(): Promise<PageDetector | null> {
   try {
@@ -94,7 +121,7 @@ async function loadDetector(): Promise<PageDetector | null> {
 }
 
 /** Where frames cannot go to a Worker: the page draws on each of the Worker's beats, which a background tab does not slow. */
-async function onPage(input: MediaStreamTrack, camera: MediaStream, worker: Worker, send: (m: ToWorker) => void): Promise<FaceCam> {
+async function onPage(input: MediaStreamTrack, camera: MediaStream, worker: Worker, send: (m: ToWorker) => void, options: FaceCamOptions): Promise<FaceCam> {
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
@@ -104,15 +131,21 @@ async function onPage(input: MediaStreamTrack, camera: MediaStream, worker: Work
   canvas.width = SIDE;
   canvas.height = SIDE;
   const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   const track = canvas.captureStream(FPS).getVideoTracks()[0]!;
 
   let detector = null as PageDetector | null;
   let stopped = false;
-  void loadDetector().then((d) => {
-    if (stopped) d?.close();
-    else detector = d;
-  });
+  if (!options.noDetect)
+    void loadDetector().then((d) => {
+      if (stopped) d?.close();
+      else detector = d;
+    });
   let follower: FaceFollower | null = null;
+  let followOn = options.follow ?? true;
+  let writes: number[] = [];
+  let lastWrite: number | null = null;
   let beat = 0;
   let count = { frames: 0, detects: 0, skipped: 0 };
   let detectMs: number[] = [];
@@ -123,19 +156,24 @@ async function onPage(input: MediaStreamTrack, camera: MediaStream, worker: Work
     const now = performance.now();
     const w = video.videoWidth;
     const h = video.videoHeight;
-    if (!follower || follower.size.width !== w || follower.size.height !== h) follower = new FaceFollower({ width: w, height: h });
+    if (!follower || follower.size.width !== w || follower.size.height !== h) {
+      follower = new FaceFollower({ width: w, height: h });
+      follower.follow = followOn;
+    }
     const crop = follower.frame(now);
     ctx.save();
     ctx.translate(SIDE, 0);
     ctx.scale(-1, 1);
     ctx.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, SIDE, SIDE);
     ctx.restore();
+    if (lastWrite !== null) writes.push(now - lastWrite);
+    lastWrite = now;
     count.frames++;
     // A face looked for on every other beat, after the frame is drawn.
     if (detector && beat++ % 2 === 0) {
       const t0 = performance.now();
       try {
-        follower.seen(seenFrom(detector.detectForVideo(video, now).detections), now);
+        follower.seen(seenFrom(detector.detectForVideo(video, now).detections, 1, { width: w, height: h }), now);
       } catch {
         detector = null;
       }
@@ -143,7 +181,10 @@ async function onPage(input: MediaStreamTrack, camera: MediaStream, worker: Work
       count.detects++;
     }
     if (now - lastStats >= 1000) {
-      stats = { ...count, detectMs, following: follower.following(now) };
+      const mean = writes.reduce((a, b) => a + b, 0) / Math.max(1, writes.length);
+      const spread = Math.sqrt(writes.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, writes.length));
+      stats = { ...count, detectMs, following: follower.following(now), state: follower.state, writes: { mean, spread, max: Math.max(0, ...writes) }, gaps: 0 };
+      writes = [];
       count = { frames: 0, detects: 0, skipped: 0 };
       detectMs = [];
       lastStats = now;
@@ -158,6 +199,13 @@ async function onPage(input: MediaStreamTrack, camera: MediaStream, worker: Work
     },
     get stats() {
       return stats;
+    },
+    reframe() {
+      follower?.reframe();
+    },
+    setFollow(on) {
+      followOn = on;
+      if (follower) follower.follow = on;
     },
     stop() {
       stopped = true;
