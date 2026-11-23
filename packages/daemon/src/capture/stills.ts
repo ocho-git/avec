@@ -16,6 +16,8 @@ export interface Capture {
   screen: { width: number; height: number };
   regions: ElementRegion[];
   sourceFile?: string;
+  /** Set when the picture is a stitched still of a whole scrolling screen. */
+  pinned?: { top: number; bottom: number };
 }
 
 export class Stills {
@@ -45,6 +47,10 @@ export class Stills {
           capturedAt,
         };
         if (capture.sourceFile) frame.sourceFile = capture.sourceFile;
+        if (capture.pinned) {
+          frame.viewport = capture.screen;
+          frame.pinned = capture.pinned;
+        }
         await markChange(this.#store, frame);
         this.#store.append({ kind: 'system' }, { type: 'frame.captured', frame });
         this.frames.push(frame.id);

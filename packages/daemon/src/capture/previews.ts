@@ -4,6 +4,7 @@
 import type { Id, Lane, ScreenMap } from '@avec/protocol';
 import type { Store } from '../store.ts';
 import { Stills } from './stills.ts';
+import { captureTall } from './tall.ts';
 import type { Simulator } from './simulator.ts';
 
 /** A Thursday morning, 9:41 in Amsterdam, used when the map names no moment of its own. */
@@ -30,7 +31,8 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
         if (!state.preview) continue;
         // A fresh launch per preview: nothing carries over from the one before.
         await sim.simctl('launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', state.preview.file, '-previewName', state.preview.name, '-avecNow', now);
-        const shot = await sim.capture(900);
+        // The whole screen, scrolled and stitched when its content goes on below the fold.
+        const shot = await captureTall(sim, 900);
         if (shot.regions.some((r) => r.identifier === 'AvecPreviewHost.notFound')) {
           problems.push(`${screen.id}/${state.id}: there is no preview named "${state.preview.name}" in ${state.preview.file}.`);
           continue;
@@ -38,7 +40,7 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
         stills.add({
           subject: { screenId: screen.id, stateId: state.id }, source: 'preview',
           title: screen.states.length > 1 ? `${screen.title}: ${state.title}` : screen.title,
-          png: shot.png, screen: shot.screen, regions: shot.regions, ...(screen.source ? { sourceFile: screen.source } : {}),
+          png: shot.png, screen: shot.screen, regions: shot.regions, ...(screen.source ? { sourceFile: screen.source } : {}), ...(shot.pinned ? { pinned: shot.pinned } : {}),
         });
       }
     }

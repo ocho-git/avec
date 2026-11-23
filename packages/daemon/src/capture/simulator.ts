@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import type { ElementRegion, Rect } from '@avec/protocol';
-import { fingerprint, regionsFrom, type AxNode } from './regions.ts';
+import { fingerprint, namedElements, regionsWithin, type AxNode } from './regions.ts';
 
 const run = promisify(execFile);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -20,6 +20,10 @@ export interface ScreenCapture {
   /** Size in points. */
   screen: { width: number; height: number };
   regions: ElementRegion[];
+  /** Every named element with its frame as the tree reports it, off-screen ones included. */
+  elements: ElementRegion[];
+  /** Set on a stitched still of a whole scrolling screen. `screen` is then the device's screen, not the picture. */
+  pinned?: { top: number; bottom: number };
 }
 
 /** Runs jobs one after another. */
@@ -56,6 +60,10 @@ export class Simulator {
     await this.simctl('bootstatus', this.udid, '-b');
     // A fixed clock and full bars, so the status bar is the same in every still and never shows up as a change.
     await this.simctl('status_bar', this.udid, 'override', '--time', '9:41', '--batteryState', 'charged', '--batteryLevel', '100', '--wifiBars', '3', '--cellularBars', '4').catch(() => undefined);
+    // The same text size and appearance for every still, whatever someone last set on this simulator.
+    // Other sizes and dark mode are states of their own to capture, not an accident of the device.
+    await this.simctl('ui', this.udid, 'content_size', 'large').catch(() => undefined);
+    await this.simctl('ui', this.udid, 'appearance', 'light').catch(() => undefined);
     if (await this.#alive()) return;
     // No --allow-exec, ever: this server only needs the tree and touch input.
     const { stdout } = await run(process.execPath, [serveSim, '--detach', '--quiet', '-p', String(this.port), this.udid], { timeout: 60_000 });
@@ -77,10 +85,11 @@ export class Simulator {
     }
   }
 
-  async tree(): Promise<{ screen: { width: number; height: number }; regions: ElementRegion[] }> {
+  async tree(): Promise<{ screen: { width: number; height: number }; regions: ElementRegion[]; elements: ElementRegion[] }> {
     const res = await fetch(`http://127.0.0.1:${this.port}/helper/${this.udid}/ax`, { signal: AbortSignal.timeout(15_000) });
     if (!res.ok) throw new Error(`The accessibility tree could not be read (${res.status}).`);
-    return regionsFrom((await res.json()) as AxNode[]);
+    const { screen, elements } = namedElements((await res.json()) as AxNode[]);
+    return { screen, elements, regions: regionsWithin(elements, screen) };
   }
 
   async screenshot(): Promise<Buffer> {
@@ -102,17 +111,28 @@ export class Simulator {
     while (Date.now() < deadline) {
       await sleep(350);
       const again = await this.tree();
-      const same = fingerprint(again.regions) === fingerprint(reading.regions);
+      const same = fingerprint(again.elements) === fingerprint(reading.elements);
       reading = again;
       if (same) break;
     }
-    return { png: await this.screenshot(), screen: reading.screen, regions: reading.regions };
+    return { png: await this.screenshot(), screen: reading.screen, regions: reading.regions, elements: reading.elements };
   }
 
   /** Taps the middle of a region. */
   async tap(frame: Rect, screen: { width: number; height: number }): Promise<void> {
     const x = (frame.x + frame.width / 2) / screen.width, y = (frame.y + frame.height / 2) / screen.height;
     await run(process.execPath, [serveSim, 'tap', '-d', this.udid, x.toFixed(4), y.toFixed(4)], { timeout: 15_000 });
+  }
+
+  /**
+   * Drags a finger slowly up the middle of the screen, which scrolls the content down by about half a screen.
+   * Slow on purpose: a quick flick would throw the content further than one screen and leave a gap.
+   */
+  async scrollDown(): Promise<void> {
+    const event = (type: string, y: number) => run(process.execPath, [serveSim, 'gesture', '-d', this.udid, JSON.stringify({ type, x: 0.5, y })], { timeout: 15_000 });
+    await event('begin', 0.7);
+    for (const y of [0.66, 0.6, 0.52, 0.44, 0.4, 0.4]) await event('move', y);
+    await event('end', 0.4);
   }
 
   /** Types text into whatever has focus. serve-sim types on a US keyboard. */

@@ -114,6 +114,13 @@ export interface Frame {
   regions: ElementRegion[];
   sourceFile?: string;
   sourceLine?: number;
+  /**
+   * Set on a still of a whole scrolling screen: the picture is taller than the device. `viewport` is the
+   * device's screen in points. `pinned` is how much of the top and of the bottom stays put while the rest
+   * scrolls. The frame on the canvas is viewport-sized and scrolls inside.
+   */
+  viewport?: { width: number; height: number };
+  pinned?: { top: number; bottom: number };
   /** Set when the frame differs from the same subject in the previous version. */
   change?: FrameChange;
   capturedAt: Time;

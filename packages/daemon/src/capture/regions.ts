@@ -24,42 +24,56 @@ export function isOurs(identifier: string): boolean {
   return /^[A-Z][A-Za-z0-9]*\.[A-Za-z]/.test(identifier) && !systemIdentifier.test(identifier);
 }
 
-/** The screen size in points and the regions worth showing, small ones last so they sit above large ones. */
-export function regionsFrom(tree: AxNode[]): { screen: { width: number; height: number }; regions: ElementRegion[] } {
+/**
+ * Every element worth naming, with its frame exactly as the tree reports it: not clipped, and including
+ * elements that are off screen. Stitching a tall still needs these; a single still clips them (see `regionsFrom`).
+ */
+export function namedElements(tree: AxNode[]): { screen: { width: number; height: number }; elements: ElementRegion[] } {
   const root = tree[0];
   const screen = { width: root?.frame?.width ?? 0, height: root?.frame?.height ?? 0 };
-  const flat: AxNode[] = [];
+  const elements: ElementRegion[] = [];
   const walk = (nodes: AxNode[] | undefined) => {
     for (const node of nodes ?? []) {
-      if (node !== root) flat.push(node);
+      if (node !== root && node.frame) {
+        const label = node.AXLabel?.trim() || undefined;
+        const identifier = node.AXUniqueId && isOurs(node.AXUniqueId) ? node.AXUniqueId : undefined;
+        if (identifier || (label && !systemLabel.test(label))) {
+          elements.push({
+            ...(identifier ? { identifier } : {}),
+            ...(label ? { label } : {}),
+            kind: node.type ?? 'Element',
+            ...(node.AXValue ? { value: String(node.AXValue) } : {}),
+            frame: { ...node.frame },
+          });
+        }
+      }
       walk(node.children);
     }
   };
   walk(tree);
+  return { screen, elements };
+}
 
+/** Clips elements to an area, drops what is outside it or covers all of it, merges shared identifiers, small ones last. */
+export function regionsWithin(elements: ElementRegion[], area: { width: number; height: number }): ElementRegion[] {
   const regions: ElementRegion[] = [];
-  for (const node of flat) {
-    if (!node.frame) continue;
-    const label = node.AXLabel?.trim() || undefined;
-    const identifier = node.AXUniqueId && isOurs(node.AXUniqueId) ? node.AXUniqueId : undefined;
-    if (!identifier && (!label || systemLabel.test(label))) continue; // Nothing to name it by.
-    // Clip to the screen and drop what is off it or covers all of it.
-    const x = Math.max(0, node.frame.x), y = Math.max(0, node.frame.y);
-    const width = Math.min(screen.width, node.frame.x + node.frame.width) - x;
-    const height = Math.min(screen.height, node.frame.y + node.frame.height) - y;
+  for (const element of elements) {
+    const x = Math.max(0, element.frame.x), y = Math.max(0, element.frame.y);
+    const width = Math.min(area.width, element.frame.x + element.frame.width) - x;
+    const height = Math.min(area.height, element.frame.y + element.frame.height) - y;
     if (width < 2 || height < 2) continue;
-    if (width >= screen.width && height >= screen.height) continue;
-    regions.push({
-      ...(identifier ? { identifier } : {}),
-      ...(label ? { label } : {}),
-      kind: node.type ?? 'Element',
-      ...(node.AXValue ? { value: String(node.AXValue) } : {}),
-      frame: { x: round(x), y: round(y), width: round(width), height: round(height) },
-    });
+    if (width >= area.width && height >= area.height) continue;
+    regions.push({ ...element, frame: { x: round(x), y: round(y), width: round(width), height: round(height) } });
   }
   const merged = mergeByIdentifier(regions);
   merged.sort((a, b) => b.frame.width * b.frame.height - a.frame.width * a.frame.height);
-  return { screen, regions: merged };
+  return merged;
+}
+
+/** The screen size in points and the regions worth showing, small ones last so they sit above large ones. */
+export function regionsFrom(tree: AxNode[]): { screen: { width: number; height: number }; regions: ElementRegion[] } {
+  const { screen, elements } = namedElements(tree);
+  return { screen, regions: regionsWithin(elements, screen) };
 }
 
 const round = (n: number) => Math.round(n * 100) / 100;
