@@ -38,7 +38,7 @@ export function startTrace(): void {
   addEventListener('unhandledrejection', (e) => send('rejection', { reason: String((e.reason as Error | undefined)?.stack ?? e.reason).slice(0, 1500) }));
   addEventListener('pagehide', () => send('pagehide'));
   document.addEventListener('visibilitychange', () => send('visibility', { state: document.visibilityState }));
-  // What is in the page, every half second: the last one to arrive is the page just before it died.
+  // What is in the page, four times a second: the last one to arrive is the page just before it died.
   const look = (): void => {
     let pictures = 0, decodedMB = 0, largest = '';
     let most = 0;
@@ -50,7 +50,11 @@ export function startTrace(): void {
       if (bytes > most) [most, largest] = [bytes, `${img.naturalWidth}x${img.naturalHeight}`];
     }
     const heap = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize;
+    const surface = document.querySelector('.surface');
     send('look', {
+      zoom: surface ? Number(getComputedStyle(surface).getPropertyValue('--k')).toFixed(3) : null,
+      flat: surface?.hasAttribute('data-flat') ?? null,
+      animating: typeof document.getAnimations === 'function' ? document.getAnimations().length : null,
       nodes: document.getElementsByTagName('*').length,
       pictures,
       decodedMB: Math.round(decodedMB),
@@ -62,7 +66,7 @@ export function startTrace(): void {
     });
   };
   look();
-  const timer = setInterval(look, 500);
+  const timer = setInterval(look, 250);
   // Two minutes is plenty; after that it only costs.
   setTimeout(() => {
     clearInterval(timer);
