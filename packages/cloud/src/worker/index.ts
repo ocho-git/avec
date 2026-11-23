@@ -1,7 +1,8 @@
 // The Worker in front of every shared canvas. It decides who a request is from, then hands sockets to the
 // canvas's room and pictures to R2. Everything else is a file of the canvas page.
 import { thumbnailWidths } from '@avec/protocol';
-import { devLogin, identify, type Env } from './auth.ts';
+import { handleApi } from '../api.ts';
+import { apiDeps, devLogin, identify, type Env } from './auth.ts';
 
 export { CanvasRoom } from './room.ts';
 
@@ -13,6 +14,10 @@ export default {
     const login = devLogin(url, env);
     if (login) return login;
 
+    // Signing in, canvases, invites, linking a Mac.
+    const api = await handleApi(request, apiDeps(env));
+    if (api) return api;
+
     const path = /^\/c\/([A-Za-z0-9_-]{1,64})(\/.*)?$/.exec(url.pathname);
     if (!path) return env.ASSETS.fetch(request);
     const canvasId = path[1]!, rest = path[2] ?? '';
@@ -23,7 +28,7 @@ export default {
       // A page elsewhere must not be able to open a socket here with this browser's sign-in.
       const origin = request.headers.get('origin');
       if (rest === '/sync' && origin !== url.origin) return text(403, 'Not allowed from here.');
-      const who = await identify(request, env, rest === '/host' ? 'host' : 'person');
+      const who = await identify(request, env, rest === '/host' ? 'host' : 'person', canvasId);
       if (!who) return text(401, 'Not signed in.');
       const headers = new Headers(request.headers);
       headers.set('x-avec-who', encodeURIComponent(JSON.stringify(who)));
@@ -36,7 +41,7 @@ export default {
     if (image) {
       const hash = image[1]!, width = image[2];
       if (request.method === 'PUT') {
-        if (!(await identify(request, env, 'host'))) return text(401, 'Not signed in.');
+        if (!(await identify(request, env, 'host', canvasId))) return text(401, 'Not signed in.');
         if (width && !thumbnailWidths.includes(Number(width) as (typeof thumbnailWidths)[number])) return text(400, 'Not a width we keep.');
         const size = Number(request.headers.get('content-length'));
         if (!request.body || !(size > 0) || size > 12_000_000) return text(413, 'A picture can be at most 12 MB.');
@@ -44,7 +49,7 @@ export default {
         return text(200, 'Stored.');
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') return text(405, 'Not allowed.');
-      if (!(await identify(request, env, 'person')) && !(await identify(request, env, 'host'))) return text(401, 'Not signed in.');
+      if (!(await identify(request, env, 'person', canvasId)) && !(await identify(request, env, 'host', canvasId))) return text(401, 'Not signed in.');
       // The narrowest copy at least as wide as asked for, else the full picture.
       const asked = Number(url.searchParams.get('w')) || undefined;
       const bucket = width ? Number(width) : asked ? thumbnailWidths.find((w) => w >= asked) : undefined;

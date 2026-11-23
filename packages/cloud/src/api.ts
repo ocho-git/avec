@@ -1,0 +1,122 @@
+// What the page and the daemon ask the Worker outside a canvas's room: signing in, canvases, invites, and
+// linking a Mac. Web-standard requests and responses only, so it is tested in Node with the real directory.
+import type { Person } from './core.ts';
+import type { Directory } from './directory.ts';
+import { readSession, signSession, verifyIdToken, type Jwk } from './identity.ts';
+
+export interface ApiDeps {
+  dir: Directory;
+  /** Google's public keys, by key id. */
+  keys: (kid: string) => Promise<Jwk | undefined>;
+  /** The Firebase project sign-ins must be for. */
+  projectId: string;
+  /** Signs our session cookie. Without it nobody can be signed in. */
+  sessionSecret: string;
+  /** False only in local development, where the page is not on https. */
+  secure: boolean;
+  now?: () => number;
+}
+
+export const sessionCookie = 'avec_session';
+const month = 30 * 86_400_000;
+
+const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers } });
+const refuse = (status: number, error: string) => json(status, { error });
+
+export function cookieOf(request: Request, name: string): string | undefined {
+  return new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(request.headers.get('cookie') ?? '')?.[1];
+}
+
+/** The signed-in person behind a request, from our own cookie. */
+export async function signedIn(request: Request, deps: Pick<ApiDeps, 'dir' | 'sessionSecret' | 'now'>): Promise<Person | undefined> {
+  const id = await readSession(cookieOf(request, sessionCookie), deps.sessionSecret, deps.now?.() ?? Date.now());
+  return id ? deps.dir.person(id) : undefined;
+}
+
+async function body(request: Request): Promise<Record<string, unknown>> {
+  try {
+    const text = await request.text();
+    const value: unknown = text.length <= 20_000 ? JSON.parse(text) : null;
+    return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+const text = (value: unknown, max = 4000): string => (typeof value === 'string' && value.length <= max ? value : '');
+
+/** Answers a request under /api/, or returns undefined when it is not one of ours. */
+export async function handleApi(request: Request, deps: ApiDeps): Promise<Response | undefined> {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith('/api/')) return undefined;
+  const now = deps.now?.() ?? Date.now();
+  const route = `${request.method} ${url.pathname}`;
+  // The cookie goes with any request from the browser, so a change must come from our own page.
+  if (request.method !== 'GET' && cookieOf(request, sessionCookie) && request.headers.get('origin') !== url.origin) return refuse(403, 'Not allowed from here.');
+  const setCookie = (value: string, maxAge: number) => `${sessionCookie}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${deps.secure ? '; Secure' : ''}`;
+  const verified = async (idToken: unknown) => verifyIdToken(text(idToken, 8000), deps.projectId, deps.keys, now);
+
+  // Signing in: a Firebase token in, our own cookie out. An invite can be used in the same step.
+  if (route === 'POST /api/session') {
+    if (!deps.sessionSecret) return refuse(503, 'Sign-in is not set up.');
+    const sent = await body(request);
+    const who = await verified(sent.idToken);
+    if (typeof who === 'string') return refuse(401, who);
+    const person = await deps.dir.signIn(who);
+    const invite = text(sent.invite, 200);
+    const joined = invite ? await deps.dir.acceptInvite(invite, person, who) : undefined;
+    return json(200, { person, ...(typeof joined === 'object' ? { joined: joined.canvas } : joined ? { inviteProblem: joined } : {}) }, { 'set-cookie': setCookie(await signSession(person.id, now + month, deps.sessionSecret), month / 1000) });
+  }
+  if (route === 'POST /api/signout') return json(200, {}, { 'set-cookie': setCookie('', 0) });
+
+  // Linking a Mac starts on the Mac, which has no sign-in yet.
+  if (route === 'POST /api/link/start') {
+    const link = await deps.dir.startLink(text((await body(request)).name, 80));
+    return json(200, { device: link.device, user: link.user, url: `${url.origin}/link?code=${link.user}`, expires: link.expires });
+  }
+  if (route === 'POST /api/link/collect') {
+    const result = await deps.dir.collectLink(text((await body(request)).device, 200));
+    return typeof result === 'string' ? json(result === 'waiting' ? 202 : 410, { status: result }) : json(200, result);
+  }
+
+  const me = await signedIn(request, deps);
+  if (!me) return refuse(401, 'Not signed in.');
+
+  if (route === 'GET /api/me') return json(200, { person: me, canvases: await deps.dir.canvasesOf(me.id), hosts: await deps.dir.hostsOf(me.id) });
+  if (route === 'POST /api/canvases') return json(200, await deps.dir.createCanvas(me, text((await body(request)).name, 80)));
+  if (route === 'POST /api/invites/accept') {
+    // The address an invite is matched against comes from a fresh sign-in token, not from what we stored.
+    const sent = await body(request);
+    const who = await verified(sent.idToken);
+    if (typeof who === 'string') return refuse(401, who);
+    if ((await deps.dir.signIn(who)).id !== me.id) return refuse(403, 'That sign-in is someone else.');
+    const joined = await deps.dir.acceptInvite(text(sent.code, 200), me, who);
+    return typeof joined === 'string' ? refuse(403, joined) : json(200, { joined: joined.canvas });
+  }
+  if (route === 'POST /api/link/approve') {
+    const sent = await body(request);
+    return (await deps.dir.approveLink(text(sent.user, 20), me.id, text(sent.canvas, 64))) ? json(200, {}) : refuse(403, 'That code is not waiting, or the canvas is not yours to share.');
+  }
+  const link = /^GET \/api\/link\/([a-z0-9-]{9})$/i.exec(route);
+  if (link) {
+    const found = await deps.dir.link(link[1]!);
+    return found ? json(200, found) : refuse(404, 'That code is not waiting. Run the command on the Mac again.');
+  }
+  const host = /^DELETE \/api\/hosts\/(host_[a-z0-9]{6,40})$/.exec(route);
+  if (host) {
+    await deps.dir.revokeHost(host[1]!, me.id);
+    return json(200, {});
+  }
+
+  const canvas = /^(GET|POST) \/api\/c\/([A-Za-z0-9_-]{1,64})\/(members|invites)$/.exec(route);
+  if (canvas) {
+    const [, method, canvasId, what] = canvas;
+    if (!(await deps.dir.role(canvasId!, me.id))) return refuse(404, 'No such canvas.'); // Not "forbidden": whether it exists is not theirs to know.
+    if (method === 'GET' && what === 'members') return json(200, { members: await deps.dir.members(canvasId!) });
+    if (method === 'POST' && what === 'invites') {
+      const code = await deps.dir.invite(canvasId!, me.id, text((await body(request)).email, 200));
+      return code ? json(200, { link: `${url.origin}/join/${code}` }) : refuse(400, 'That is not an email address.');
+    }
+  }
+  return refuse(404, 'Not found.');
+}

@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { handleApi, type ApiDeps } from '../src/api.ts';
+import { Directory, type Sql } from '../src/directory.ts';
+
+const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+const origin = 'https://avec.dev';
+
+/** The API over a real directory on SQLite, with a signing key of our own standing in for Google's. */
+async function world() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(readFileSync(new URL('../migrations/0001_people.sql', import.meta.url), 'utf8'));
+  const sql: Sql = {
+    run: async (text, ...params) => void db.prepare(text).run(...params),
+    first: async <T>(text: string, ...params: (string | number | null)[]) => { const row = db.prepare(text).get(...params); return row && ({ ...row } as T); },
+    all: async <T>(text: string, ...params: (string | number | null)[]) => db.prepare(text).all(...params).map((row) => ({ ...row }) as T),
+  };
+  const clock = { now: 1_800_000_000_000 };
+  const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+  const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  const deps: ApiDeps = { dir: new Directory(sql, () => clock.now), keys: async (kid) => (kid === 'k1' ? jwk : undefined), projectId: 'avec-cli', sessionSecret: 'worker-secret', secure: true, now: () => clock.now };
+  /** What Firebase hands the page after a sign-in. */
+  const token = async (uid: string, email: string) => {
+    const s = clock.now / 1000;
+    const body = `${b64({ alg: 'RS256', kid: 'k1' })}.${b64({ iss: 'https://securetoken.google.com/avec-cli', aud: 'avec-cli', sub: uid, iat: s - 5, auth_time: s - 5, exp: s + 3600, email, email_verified: true })}`;
+    return `${body}.${Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, Buffer.from(body))).toString('base64url')}`;
+  };
+  /** One browser: it keeps the cookie it is given. */
+  const browser = () => {
+    let cookie = '';
+    return async (method: string, path: string, body?: unknown, from = origin) => {
+      const response = (await handleApi(new Request(`${origin}${path}`, { method, headers: { origin: from, ...(cookie ? { cookie } : {}), 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) }), deps))!;
+      const set = response.headers.get('set-cookie');
+      if (set) cookie = set.split(';')[0]!.endsWith('=') ? '' : set.split(';')[0]!;
+      return { status: response.status, body: (await response.json()) as Record<string, any>, set };
+    };
+  };
+  return { deps, token, browser, clock };
+}
+
+test('sign in, make a canvas, invite a friend, and the friend gets in', async () => {
+  const w = await world();
+  const jip = w.browser(), anna = w.browser(), stranger = w.browser();
+
+  assert.equal((await jip('GET', '/api/me')).status, 401);
+  assert.equal((await jip('POST', '/api/session', { idToken: 'made.up.token' })).status, 401);
+  const signedIn = await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  assert.equal(signedIn.status, 200);
+  assert.match(signedIn.set!, /^avec_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure$/);
+
+  const canvas = (await jip('POST', '/api/canvases', { name: 'zwaailicht' })).body;
+  assert.deepEqual((await jip('GET', '/api/me')).body.canvases, [canvas]);
+  const invite = await jip('POST', `/api/c/${canvas.id}/invites`, { email: 'anna@example.com' });
+  assert.match(invite.body.link, /^https:\/\/avec\.dev\/join\/[A-Za-z0-9_-]{43}$/);
+  const code = invite.body.link.split('/').at(-1);
+
+  // Anna signs in from the invite link and is in. A stranger who signs in is someone, but on no canvas.
+  const joined = await anna('POST', '/api/session', { idToken: await w.token('uid-anna', 'anna@example.com'), invite: code });
+  assert.equal(joined.body.joined, canvas.id);
+  assert.deepEqual((await anna('GET', `/api/c/${canvas.id}/members`)).body.members.map((m: { role: string }) => m.role), ['owner', 'member']);
+  await stranger('POST', '/api/session', { idToken: await w.token('uid-mallory', 'mallory@example.com') });
+  assert.deepEqual((await stranger('GET', '/api/me')).body.canvases, []);
+  assert.equal((await stranger('GET', `/api/c/${canvas.id}/members`)).status, 404, 'a canvas you are not on does not exist for you');
+  assert.equal((await stranger('POST', `/api/c/${canvas.id}/invites`, { email: 'x@example.com' })).status, 404);
+  assert.equal((await stranger('POST', '/api/invites/accept', { code, idToken: await w.token('uid-mallory', 'mallory@example.com') })).status, 403, 'someone else\'s invite');
+  assert.equal((await stranger('POST', '/api/invites/accept', { code, idToken: await w.token('uid-anna', 'anna@example.com') })).status, 403, 'with someone else\'s sign-in');
+
+  // A page elsewhere cannot use this browser's cookie to change anything.
+  assert.equal((await jip('POST', '/api/canvases', { name: 'theirs' }, 'https://evil.example')).status, 403);
+  // The session runs out.
+  w.clock.now += 31 * 86_400_000;
+  assert.equal((await jip('GET', '/api/me')).status, 401);
+});
+
+test('linking a Mac through the API', async () => {
+  const w = await world();
+  const jip = w.browser(), mac = w.browser();
+  await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  const canvas = (await jip('POST', '/api/canvases', { name: 'zwaailicht' })).body;
+
+  const link = (await mac('POST', '/api/link/start', { name: "Jip's MacBook" })).body;
+  assert.match(link.url, /^https:\/\/avec\.dev\/link\?code=[a-z0-9]{4}-[a-z0-9]{4}$/);
+  assert.equal((await mac('POST', '/api/link/collect', { device: link.device })).status, 202);
+  assert.deepEqual((await jip('GET', `/api/link/${link.user}`)).body, { hostName: "Jip's MacBook" });
+  assert.equal((await mac('POST', '/api/link/approve', { user: link.user, canvas: canvas.id })).status, 401, 'approving needs a signed-in person');
+  assert.equal((await jip('POST', '/api/link/approve', { user: link.user, canvas: canvas.id })).status, 200);
+
+  const linked = await mac('POST', '/api/link/collect', { device: link.device });
+  assert.equal(linked.status, 200);
+  assert.equal(linked.body.canvas, canvas.id);
+  assert.ok(linked.body.token.length >= 43);
+  assert.equal((await mac('POST', '/api/link/collect', { device: link.device })).status, 410, 'collected once');
+  assert.deepEqual((await w.deps.dir.hostByToken(linked.body.token))?.host, linked.body.host);
+  assert.equal((await jip('GET', '/api/me')).body.hosts.length, 1);
+  assert.equal((await jip('DELETE', `/api/hosts/${linked.body.host}`)).status, 200);
+  assert.equal(await w.deps.dir.hostByToken(linked.body.token), undefined, 'unlinked');
+});

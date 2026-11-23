@@ -1,20 +1,44 @@
 // Who is on the other end of a request. The room believes what this says and nothing a connection claims.
 //
-// For now there is only the development way in, which works on a developer's own machine under `wrangler dev`
-// and nowhere else: it needs DEV=1, which is set in .dev.vars and never deployed. Sign-in comes with M2.
+// A person is known by our session cookie, set after a Firebase sign-in was checked (api.ts). A Mac is known by
+// the secret it was handed when its owner linked it. Either must also belong on the canvas being asked for.
+//
+// Development has its own way in, which works under `wrangler dev` on a developer's own machine and nowhere
+// else: it needs DEV=1, which is set in .dev.vars and never deployed.
+import { cookieOf, signedIn, type ApiDeps } from '../api.ts';
 import type { Person, Who } from '../core.ts';
+import { Directory, type Sql } from '../directory.ts';
+import { googleKeys } from '../identity.ts';
 
 export interface Env {
   ROOMS: DurableObjectNamespace;
   IMAGES: R2Bucket;
   ASSETS: Fetcher;
+  DB: D1Database;
+  FIREBASE_PROJECT?: string;
+  /** Signs session cookies. A secret, never in the config file. */
+  SESSION_SECRET?: string;
   /** "1" only under `wrangler dev`. */
   DEV?: string;
   /** What a daemon must present in development. */
   DEV_HOST_SECRET?: string;
 }
 
-const person = (raw: string | null | undefined): Person | undefined => {
+/** The directory's statements, run on D1. */
+const d1 = (db: D1Database): Sql => ({
+  run: async (sql, ...params) => void (await db.prepare(sql).bind(...params).run()),
+  first: async <T>(sql: string, ...params: (string | number | null)[]) => (await db.prepare(sql).bind(...params).first<T>()) ?? undefined,
+  all: async <T>(sql: string, ...params: (string | number | null)[]) => (await db.prepare(sql).bind(...params).all<T>()).results,
+});
+
+// Google's keys are kept between requests for as long as this instance of the Worker lives.
+const keys = googleKeys();
+
+export function apiDeps(env: Env): ApiDeps {
+  return { dir: new Directory(d1(env.DB)), keys, projectId: env.FIREBASE_PROJECT ?? '', sessionSecret: env.SESSION_SECRET ?? '', secure: env.DEV !== '1' };
+}
+
+const devPerson = (raw: string | null | undefined): Person | undefined => {
   try {
     const o = JSON.parse(decodeURIComponent(raw ?? '')) as { id?: unknown; name?: unknown };
     if (typeof o.id === 'string' && /^p_[A-Za-z0-9]{3,40}$/.test(o.id) && typeof o.name === 'string' && o.name.length > 0 && o.name.length <= 80) return { kind: 'person', id: o.id, name: o.name };
@@ -24,7 +48,7 @@ const person = (raw: string | null | undefined): Person | undefined => {
   return undefined;
 };
 
-/** Same length or not, compared without stopping at the first difference. */
+/** Same or not, compared without stopping at the first difference. */
 function same(a: string, b: string): boolean {
   const x = new TextEncoder().encode(a), y = new TextEncoder().encode(b);
   let diff = x.length ^ y.length;
@@ -32,19 +56,23 @@ function same(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export async function identify(request: Request, env: Env, as: 'person' | 'host'): Promise<Who | undefined> {
-  if (env.DEV !== '1') return undefined; // No sign-in yet: nobody gets in outside development.
+/** Who this request is from, if they belong on that canvas. Undefined means: not let in. */
+export async function identify(request: Request, env: Env, as: 'person' | 'host', canvasId: string): Promise<Who | undefined> {
+  const deps = apiDeps(env);
+  const bearer = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '';
   if (as === 'host') {
-    const secret = env.DEV_HOST_SECRET ?? '';
-    const given = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '';
-    const host = request.headers.get('x-avec-host') ?? '';
-    const owner = person(request.headers.get('x-avec-owner'));
-    if (!secret || !same(given, secret) || !/^host_[A-Za-z0-9]{3,40}$/.test(host) || !owner) return undefined;
+    const linked = await deps.dir.hostByToken(bearer);
+    if (linked) return linked.canvas === canvasId ? { kind: 'host', host: linked.host, owner: linked.owner } : undefined;
+    if (env.DEV !== '1') return undefined;
+    const host = request.headers.get('x-avec-host') ?? '', owner = devPerson(request.headers.get('x-avec-owner'));
+    if (!env.DEV_HOST_SECRET || !same(bearer, env.DEV_HOST_SECRET) || !/^host_[A-Za-z0-9]{3,40}$/.test(host) || !owner) return undefined;
     return { kind: 'host', host, owner };
   }
-  const cookie = /(?:^|;\s*)avec_dev=([^;]+)/.exec(request.headers.get('cookie') ?? '')?.[1];
-  const who = person(cookie);
-  return who && { kind: 'person', person: who };
+  const person = await signedIn(request, deps);
+  if (person) return (await deps.dir.role(canvasId, person.id)) ? { kind: 'person', person } : undefined;
+  if (env.DEV !== '1') return undefined;
+  const dev = devPerson(cookieOf(request, 'avec_dev'));
+  return dev && { kind: 'person', person: dev };
 }
 
 /** Development only: become a named person in this browser. */
