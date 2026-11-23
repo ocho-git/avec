@@ -60,6 +60,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
       let tries = 0;
       let socket: Socket | null = null;
       let live = false;
+      /** The log our entries came from, as named in its first welcome. */
+      let logId: string | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const pending = new Map<string, { resolve: (r: ProposeResult) => void; timer: ReturnType<typeof setTimeout> }>();
 
@@ -126,6 +128,16 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             live = true;
             tries = 0;
             clearTimeout(timer);
+            // The log on the other side is not the one we hold: it was replaced while this page was open
+            // (another name, or shorter than what we have). Everything here describes a canvas that is gone,
+            // lanes included, so drop it and read the new log from the start.
+            const replaced = (logId !== undefined && message.logId !== undefined && message.logId !== logId) || message.head < sink.seq();
+            if (message.logId !== undefined) logId = message.logId;
+            if (replaced) {
+              sink.reset();
+              send({ t: 'hello', canvasId, since: 0 });
+              return;
+            }
             // Nothing to catch up on: we are ready now. Otherwise wait for the entries.
             if (message.head <= sink.seq()) sink.status('ready');
           } else if (message.t === 'entries') {

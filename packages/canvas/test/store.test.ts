@@ -105,6 +105,7 @@ function fakeSocket() {
 function recorder(startSeq = 0) {
   const got: LogEntry[] = [];
   const statuses: SourceStatus[] = [];
+  const resets = { count: 0 };
   let seq = startSeq;
   const sink: SourceSink = {
     seq: () => seq,
@@ -117,9 +118,14 @@ function recorder(startSeq = 0) {
       }
       return true;
     },
+    reset() {
+      seq = 0;
+      got.length = 0;
+      resets.count++;
+    },
     status: (s) => void statuses.push(s),
   };
-  return { sink, got, statuses };
+  return { sink, got, statuses, resets };
 }
 
 test('the daemon client says hello with the last entry it has, then takes entries', () => {
@@ -138,6 +144,40 @@ test('the daemon client says hello with the last entry it has, then takes entrie
   assert.equal(r.statuses.at(-1), 'ready');
   stop();
   assert.ok(fake.closed());
+});
+
+test('a page that held a log which has since been replaced starts over from the new one', async () => {
+  const sockets = [fakeSocket(), fakeSocket()];
+  let opened = 0;
+  const r = recorder();
+  const { stop } = daemonSource({ open: () => sockets[opened++]!.socket, retryMs: [1] }).start(r.sink);
+  sockets[0]!.socket.onopen?.({});
+  sockets[0]!.receive({ t: 'welcome', canvasId: 'local', head: 5, logId: 'old-log' });
+  sockets[0]!.receive({ t: 'entries', entries });
+  assert.equal(r.got.length, 5);
+  sockets[0]!.socket.close(); // The daemon restarts, with another log behind it.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  sockets[1]!.socket.onopen?.({});
+  assert.deepEqual(sockets[1]!.sent, [{ t: 'hello', canvasId: 'local', since: 5 }]);
+  sockets[1]!.receive({ t: 'welcome', canvasId: 'local', head: 9, logId: 'new-log' });
+  assert.equal(r.resets.count, 1, 'what it held is dropped');
+  assert.deepEqual(sockets[1]!.sent.at(-1), { t: 'hello', canvasId: 'local', since: 0 }, 'and it asks for the new log from the start');
+  sockets[1]!.receive({ t: 'welcome', canvasId: 'local', head: 9, logId: 'new-log' });
+  sockets[1]!.receive({ t: 'entries', entries: entries.slice(0, 3) });
+  assert.deepEqual(r.got.map((e) => e.seq), [1, 2, 3]);
+  assert.equal(r.resets.count, 1, 'the same log again is not a reason to start over');
+  stop();
+});
+
+test('a log shorter than what the page holds also means it was replaced', () => {
+  const fake = fakeSocket();
+  const r = recorder(40);
+  const { stop } = daemonSource({ open: () => fake.socket }).start(r.sink);
+  fake.socket.onopen?.({});
+  fake.receive({ t: 'welcome', canvasId: 'local', head: 12 });
+  assert.equal(r.resets.count, 1);
+  assert.deepEqual(fake.sent.at(-1), { t: 'hello', canvasId: 'local', since: 0 });
+  stop();
 });
 
 test('the daemon client is ready at once when there is nothing to catch up on', () => {

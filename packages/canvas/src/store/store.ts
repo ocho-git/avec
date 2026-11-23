@@ -61,6 +61,11 @@ export class CanvasStore {
     const sink: SourceSink = {
       seq: () => this.state.seq,
       entries: (entries) => (live ? this.take(entries) : true),
+      reset: () => {
+        if (!live) return;
+        this.state = emptyState();
+        this.set({ state: this.state, rev: this.snapshot.rev + 1 });
+      },
       status: (status) => {
         if (!live) return;
         if (status !== this.snapshot.status) this.set({ status });

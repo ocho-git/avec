@@ -22,6 +22,8 @@ export interface SourceSink {
    * so the source can ask again from `seq()`.
    */
   entries(entries: LogEntry[]): boolean;
+  /** Drops everything held. Called when the log on the other side is not the one these entries came from. */
+  reset(): void;
   status(status: SourceStatus): void;
 }
 

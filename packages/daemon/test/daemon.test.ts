@@ -421,3 +421,16 @@ test('a turn whose session vanished is ended, so the lane does not look busy for
   assert.equal(daemon.lanes.endStaleTurns(60 * 60_000, Date.now() + 2 * 60 * 60_000), 1);
   assert.equal(daemon.store.state.running['s-gone'], undefined);
 });
+
+test('a log has a name that lasts as long as it does, and no other log shares it', async () => {
+  const first = temp('home-a'), second = temp('home-b');
+  const a = new Store(first); const idA = a.logId; a.close();
+  const again = new Store(first); assert.equal(again.logId, idA, 'the same log after a restart'); again.close();
+  const b = new Store(second); assert.notEqual(b.logId, idA, 'another log, another name'); b.close();
+  const welcome = await new Promise<ServerMessage>((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`);
+    ws.on('open', () => ws.send(JSON.stringify({ t: 'hello', canvasId: 'local', since: 0 })));
+    ws.on('message', (raw) => { const m = JSON.parse(String(raw)) as ServerMessage; if (m.t === 'welcome') { resolve(m); ws.close(); } });
+  });
+  assert.equal(welcome.t === 'welcome' && welcome.logId, daemon.store.logId);
+});

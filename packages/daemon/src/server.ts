@@ -225,7 +225,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (!message) return;
       if (message.t === 'hello') {
         unsubscribe?.();
-        send({ t: 'welcome', canvasId: 'local', head: store.state.seq });
+        send({ t: 'welcome', canvasId: 'local', head: store.state.seq, logId: store.logId });
         const missed = store.since(message.since);
         if (missed.length) send({ t: 'entries', entries: missed });
         unsubscribe = store.subscribe((entry: LogEntry) => send({ t: 'entries', entries: [entry] }));

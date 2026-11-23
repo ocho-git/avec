@@ -1,5 +1,5 @@
 // The canvas log on this Mac: every entry in SQLite, the state it adds up to in memory, images on disk by hash.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +14,8 @@ export function avecHome(): string {
 export class Store {
   readonly dir: string;
   readonly state: CanvasState = emptyState();
+  /** Names this log: made once, kept with it. A canvas uses it to tell this log from any other. */
+  readonly logId: string;
   #db: DatabaseSync;
   #listeners = new Set<(entry: LogEntry) => void>();
   #outbox: LogEntry[] = [];
@@ -25,6 +27,10 @@ export class Store {
     this.#db = new DatabaseSync(join(dir, 'canvas.sqlite'));
     this.#db.exec('pragma journal_mode = wal');
     this.#db.exec('create table if not exists log (seq integer primary key, at integer not null, actor text not null, op text not null)');
+    this.#db.exec('create table if not exists meta (key text primary key, value text not null)');
+    const known = this.#db.prepare("select value from meta where key = 'logId'").get() as { value: string } | undefined;
+    this.logId = known?.value ?? randomUUID();
+    if (!known) this.#db.prepare("insert into meta (key, value) values ('logId', ?)").run(this.logId);
     for (const entry of this.since(0)) apply(this.state, entry);
   }
 

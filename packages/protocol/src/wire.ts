@@ -9,7 +9,11 @@ export type ClientMessage =
   | { t: 'propose'; id: string; op: Op };
 
 export type ServerMessage =
-  | { t: 'welcome'; canvasId: string; head: number }
+  /**
+   * `logId` names this log. It stays the same for the log's whole life and differs for any other log,
+   * so a canvas that reconnects can tell when the log it was holding has been replaced, and start over.
+   */
+  | { t: 'welcome'; canvasId: string; head: number; logId?: string }
   /** Entries in order. Sent after `welcome` to catch up, then as they happen. */
   | { t: 'entries'; entries: LogEntry[] }
   | { t: 'ack'; id: string; seq: number }
@@ -42,7 +46,9 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   }
   if (typeof m !== 'object' || m === null) return null;
   const o = m as Record<string, unknown>;
-  if (o.t === 'welcome' && typeof o.canvasId === 'string' && Number.isInteger(o.head)) return { t: 'welcome', canvasId: o.canvasId, head: o.head as number };
+  if (o.t === 'welcome' && typeof o.canvasId === 'string' && Number.isInteger(o.head)) {
+    return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(typeof o.logId === 'string' ? { logId: o.logId } : {}) };
+  }
   if (o.t === 'entries' && Array.isArray(o.entries) && o.entries.every((e) => typeof e === 'object' && e !== null && Number.isInteger((e as { seq?: unknown }).seq))) {
     return { t: 'entries', entries: o.entries as LogEntry[] };
   }
