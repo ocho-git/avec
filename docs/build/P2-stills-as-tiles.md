@@ -44,10 +44,11 @@ SQLite's layout mattered: a table keyed by name with small pages took 112 MB for
 
 | | Before | After |
 | --- | --- | --- |
-| The 276 stills the log points at | 266.8 MB in files | 92 MB in `tiles.sqlite` (dry run on a copy; all 276 came back identical) |
+| The 276 stills the log points at | 266.8 MB in files | 80 MB in `tiles.sqlite`. All 276 came back identical and none failed; 56 were also fetched through the running daemon and compared again |
 | Storing a brand-new still | | 0.6 s (most stills share most tiles and take less); the daemon keeps answering meanwhile |
 
-- The conversion runs once in the background when the daemon starts, compares every pixel with the file, and only then removes the file. It can be stopped and run again.
+- The conversion runs once in the background when the daemon starts, compares every pixel with the file, and only then removes the file. It can be stopped and run again. Here it took about six minutes with the daemon in use.
+- These 276 shrank 3.3 times, more than the 2.1 above, because 97 of them were still PNGs from before stills became WebP.
 - **131 pictures (188 MB) in `images/` are pointed at by nothing in the log.** They are from earlier runs. They were left alone.
 - `images/scaled/` (thumbnails, 146 MB) is untouched. It holds thumbnails for those 131 too.
 
