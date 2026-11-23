@@ -1,5 +1,5 @@
 // Compares two stills of the same screen and says where they differ, for before and after.
-import sharp from 'sharp';
+import sharp, { type Sharp } from 'sharp';
 import type { Rect } from '@avec/protocol';
 
 export interface Pixels {
@@ -14,8 +14,9 @@ export interface Pixels {
   data: Buffer;
 }
 
-export async function readPixels(imagePath: string): Promise<Pixels> {
-  const { data, info } = await sharp(imagePath).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+/** `image`: a file, or a picture sharp already has open. */
+export async function readPixels(image: string | Sharp): Promise<Pixels> {
+  const { data, info } = await (typeof image === 'string' ? sharp(image) : image).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   return { width: info.width, height: info.height, channels: info.channels, stride: info.width * info.channels, topDown: true, data };
 }
 
@@ -79,8 +80,8 @@ export const statusBarPoints = 62;
  * Compares two stored stills. Boxes come back in points. `skipTopPoints` leaves a band at the top out:
  * the status bar is the system's, and what it shows (a location arrow, a call in the island) is not a change to the app.
  */
-export async function compareStills(beforePath: string, afterPath: string, scale: number, skipTopPoints = 0): Promise<Difference> {
-  const [before, after] = await Promise.all([readPixels(beforePath), readPixels(afterPath)]);
+export async function compareStills(was: string | Sharp, is: string | Sharp, scale: number, skipTopPoints = 0): Promise<Difference> {
+  const [before, after] = await Promise.all([readPixels(was), readPixels(is)]);
   const found = difference(before, after, 10, 24, skipTopPoints * scale);
   const points = (n: number) => Math.round((n / scale) * 100) / 100;
   return { ratio: found.ratio, boxes: found.boxes.map((b) => ({ x: points(b.x), y: points(b.y), width: points(b.width), height: points(b.height) })) };

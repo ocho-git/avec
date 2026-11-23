@@ -254,8 +254,8 @@ export class Share {
    */
   async #upload(hash: string): Promise<void> {
     if (this.#uploaded.has(hash)) return;
-    const path = this.#store.imagePath(hash);
-    if (!path) return; // Nothing to send; the entry still goes, and shows as a missing picture.
+    if (!this.#store.hasImage(hash)) return; // Nothing to send; the entry still goes, and shows as a missing picture.
+    const picture = () => this.#store.image(hash)!;
     const base = `${this.config.url}/c/${this.config.canvasId}/images/${hash}`;
     const headers = this.#headers();
     const there = await fetch(base, { method: 'HEAD', headers });
@@ -265,12 +265,12 @@ export class Share {
         const response = await fetch(to, { method: 'PUT', headers: { ...headers, 'content-type': 'image/webp', 'content-length': String(bytes.length) }, body: new Uint8Array(bytes) });
         if (!response.ok) throw new Error(`A picture could not be sent (${response.status}).`);
       };
-      const width = (await sharp(path).metadata()).width ?? 0;
+      const width = (await picture().metadata()).width ?? 0;
       // Narrow copies first, the full one last: its presence is what says "this picture is all here".
       for (const narrow of thumbnailWidths) {
-        if (narrow < width) await put(`${base}@${narrow}`, await sharp(path).resize({ width: narrow }).webp({ quality: 82, effort: 4 }).toBuffer());
+        if (narrow < width) await put(`${base}@${narrow}`, await picture().resize({ width: narrow }).webp({ quality: 82, effort: 4 }).toBuffer());
       }
-      await put(base, await sharp(path).webp({ quality: 90, effort: 4 }).toBuffer());
+      await put(base, await picture().webp({ quality: 90, effort: 4 }).toBuffer());
       this.#pictures++;
     }
     this.#uploaded.add(hash);

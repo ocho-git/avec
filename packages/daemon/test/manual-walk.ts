@@ -16,6 +16,6 @@ const result = await captureFlows(store, lane, read.map, new Simulator(udid, Num
 console.log(`${result.frames.length} frames in ${((Date.now() - started) / 1000).toFixed(1)} s`);
 for (const problem of result.problems) console.log(`problem: ${problem}`);
 for (const frame of currentFrames(store.state, lane.id)) {
-  console.log(`${frame.title.padEnd(34)} ${frame.image.width}x${frame.image.height}@${frame.image.scale}  ${frame.regions.length} regions, ${frame.regions.filter((r) => r.identifier).length} ours  ${store.imagePath(frame.image.hash)}`);
+  console.log(`${frame.title.padEnd(34)} ${frame.image.width}x${frame.image.height}@${frame.image.scale}  ${frame.regions.length} regions, ${frame.regions.filter((r) => r.identifier).length} ours  ${frame.image.hash}`);
 }
 store.close();

@@ -1,7 +1,7 @@
 // The daemon's one local server: hooks and tools for the agent, the log and images for the canvas.
 // Binds to 127.0.0.1 only. Nothing here runs a command for a caller.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { userInfo } from 'node:os';
@@ -21,6 +21,8 @@ import { Simulator } from './capture/simulator.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
 import { parseInput } from './live.ts';
 import { readShareConfig, Share, type ShareConfig } from './share.ts';
+import { clearOldStills, convertStills, type Converted } from './keep.ts';
+import { rescaleHelper } from './rescale.ts';
 import { Broadcast } from './stream.ts';
 import { avecHome, Store } from './store.ts';
 
@@ -45,6 +47,8 @@ export interface DaemonOptions {
   devOrigins?: string[];
   /** Folder of the built canvas app. Defaults to `packages/canvas/dist` beside this package. */
   canvasDir?: string;
+  /** False in tests: do not move old stills into the tile store or clear old ones in the background. */
+  tidyStills?: boolean;
   /** Share the canvas with this room. Defaults to what `share.json` in the home folder says, if it is there. */
   share?: ShareConfig;
 }
@@ -80,9 +84,34 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   // Which simulator each lane captures in, remembered across restarts.
   const settingsFile = join(store.dir, 'settings.json');
-  const settings: { devices: Record<string, string>; trusted?: string[] } = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : { devices: {} };
+  const settings: { devices: Record<string, string>; trusted?: string[]; keepStillsDays?: number } = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : { devices: {} };
   /** People whose builds this Mac's owner has agreed to run here. */
   const trusted: string[] = settings.trusted ?? [];
+
+  // Stills from before the tile store move into it, in the background; then old ones go, if the owner said so
+  // (`keepStillsDays` in settings.json; without it nothing is ever removed).
+  const days = typeof settings.keepStillsDays === 'number' && settings.keepStillsDays >= 1 ? settings.keepStillsDays : undefined;
+  let converting: Converted | 'running' | undefined;
+  const stillsStatus = () => ({
+    ...store.tiles.stats(),
+    files: [...new Set(Object.values(store.state.frames).map((f) => f.image.hash))].filter((hash) => store.filePath(hash)).length,
+    ...(converting ? { converted: converting } : {}),
+    keepDays: days ?? null,
+    old: clearOldStills(store, days ?? 30, false),
+  });
+  const tidy = async (): Promise<void> => {
+    if (converting === 'running') return;
+    converting = 'running';
+    converting = await convertStills(store).catch(() => undefined);
+    if (days) clearOldStills(store, days, true);
+  };
+  if (options.tidyStills !== false) {
+    const first = setTimeout(() => void tidy(), 5000);
+    first.unref();
+    const daily = setInterval(() => void tidy(), 86_400_000);
+    daily.unref();
+  }
+
 
   /** Builds the lane's app, walks the map's flows in the simulator, and logs one still per step. */
   async function capture(lane: Lane, udid: string, files?: ChangedFile[]): Promise<{ frames: number; problems: string[]; buildSeconds?: number; seconds: number }> {
@@ -220,6 +249,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (origin) res.setHeader('access-control-allow-origin', origin);
     try {
       if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(share ? { share: share.status } : {}), ...(broadcast ? { stream: broadcast.status } : {}) });
+      // How much the stills take, and what clearing old ones would free. For `avec status`.
+      if (req.method === 'GET' && url.pathname === '/stills') return json(res, 200, stillsStatus());
 
       // The agent's side: hooks, the idle long poll, and the two tools.
       if (req.method === 'POST' && url.pathname === '/hooks') {
@@ -415,7 +446,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return;
       }
       if (message.t !== 'propose') return; // A host's messages are for the room, not for a daemon.
-      const op = admit(message.op, store.state, me, (hash) => store.imagePath(hash) !== undefined, Date.now(), lanes.here);
+      const op = admit(message.op, store.state, me, (hash) => store.hasImage(hash), Date.now(), lanes.here);
       if (typeof op === 'string') return void send({ t: 'reject', id: message.id, reason: op });
       send({ t: 'ack', id: message.id, seq: store.append(me, op).seq });
     });
@@ -439,6 +470,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // The same canvas can watch this Mac's simulator. Nothing is sent until someone is watching.
   const broadcast = shareConfig ? new Broadcast(store, lanes, shareConfig, () => { const live = liveSimulator(); return live && { laneId: live.lane.id, sim: live.sim }; }) : undefined;
   broadcast?.start();
+  // The helper that makes smaller streams is built now, not when the first person starts watching.
+  if (broadcast) void rescaleHelper(store.dir);
 
   return {
     port, store, lanes, me, ...(share ? { share } : {}),
@@ -464,20 +497,21 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
  * fifth of an exact copy (measured on zwaailicht: 27 KB against 119 KB at 320 wide).
  */
 async function imageFile(store: Store, hash: string, width?: number): Promise<string | undefined> {
-  const original = store.imagePath(hash);
-  if (!original || !width) return original;
-  const bucket = thumbnailWidths.find((w) => w >= width);
-  if (!bucket) return original;
+  if (!store.hasImage(hash)) return undefined;
+  const bucket = width ? thumbnailWidths.find((w) => w >= width) : undefined;
+  if (!bucket) return store.exactFile(hash);
   const dir = join(store.dir, 'images', 'scaled');
   const scaled = join(dir, `${hash}@${bucket}q.webp`);
   if (existsSync(scaled)) return scaled;
   try {
-    if (bucket >= ((await sharp(original).metadata()).width ?? 0)) return original;
+    if (bucket >= ((await store.image(hash)!.metadata()).width ?? 0)) return store.exactFile(hash);
     mkdirSync(dir, { recursive: true });
-    await sharp(original).resize({ width: bucket }).webp({ quality: 82, effort: 4 }).toFile(scaled);
+    const making = `${scaled}.${process.pid}.making`;
+    await store.image(hash)!.resize({ width: bucket }).webp({ quality: 82, effort: 4 }).toFile(making);
+    renameSync(making, scaled);
     return scaled;
   } catch {
-    return original;
+    return store.exactFile(hash);
   }
 }
 

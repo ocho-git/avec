@@ -429,7 +429,7 @@ export class Lanes {
     if (!thread) throw new Error(`There is no thread ${threadId}.`);
     const frame = this.#frameFor(thread);
     const region = frame && thread.anchor.element ? frame.regions.find((r) => r.identifier === thread.anchor.element) : undefined;
-    const stored = frame ? this.store.imagePath(frame.image.hash) : undefined;
+    const stored = frame ? this.store.image(frame.image.hash) : undefined;
     // Pictures are handed over inside the lane's own folder. Anywhere else, the agent's harness asks its
     // owner for permission to read them, and an idle session woken by a comment would sit at that prompt.
     const lane = state.lanes[thread.anchor.laneId];
@@ -438,7 +438,7 @@ export class Lanes {
     if (stored && dir) {
       // Stills are stored as WebP. The agent gets a PNG, which every image reader takes.
       image = join(dir, `${threadId}-screen.png`);
-      await sharp(stored).png().toFile(image);
+      await stored.png().toFile(image);
     }
     return {
       thread: threadId,

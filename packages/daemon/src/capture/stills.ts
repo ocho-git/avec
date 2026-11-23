@@ -81,8 +81,8 @@ export function previousFrame(state: CanvasState, frame: Frame): Frame | undefin
 export async function markChange(store: Store, frame: Frame): Promise<void> {
   const before = previousFrame(store.state, frame);
   if (!before || before.image.hash === frame.image.hash) return;
-  const beforePath = store.imagePath(before.image.hash), afterPath = store.imagePath(frame.image.hash);
-  if (!beforePath || !afterPath) return;
-  const found = await compareStills(beforePath, afterPath, frame.image.scale, statusBarPoints);
+  const was = store.image(before.image.hash), is = store.image(frame.image.hash);
+  if (!was || !is) return;
+  const found = await compareStills(was, is, frame.image.scale, statusBarPoints);
   if (found.ratio > 0) frame.change = { fromFrameId: before.id, boxes: found.boxes, ratio: found.ratio };
 }

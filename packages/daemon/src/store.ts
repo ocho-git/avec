@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import sharp from 'sharp';
+import sharp, { type Sharp } from 'sharp';
+import { Tiles } from './tiles.ts';
 import { apply, emptyState, type Actor, type CanvasState, type LogEntry, type Op } from '@avec/protocol';
 
 /** Where Avec keeps its data. `AVEC_HOME` overrides it, which the tests use. */
@@ -14,6 +15,8 @@ export function avecHome(): string {
 
 export class Store {
   readonly dir: string;
+  /** Stills, kept as shared tiles. */
+  readonly tiles: Tiles;
   readonly state: CanvasState = emptyState();
   /** Names this log: made once, kept with it. A canvas uses it to tell this log from any other. */
   readonly logId: string;
@@ -31,6 +34,7 @@ export class Store {
   constructor(dir: string = avecHome()) {
     this.dir = dir;
     mkdirSync(join(dir, 'images'), { recursive: true });
+    this.tiles = new Tiles(dir);
     this.#db = new DatabaseSync(join(dir, 'canvas.sqlite'));
     this.#db.exec('pragma journal_mode = wal');
     this.#db.exec('create table if not exists log (seq integer primary key, at integer not null, actor text not null, op text not null)');
@@ -129,16 +133,21 @@ export class Store {
   }
 
   /**
-   * Stores a screenshot as lossless WebP: every pixel as the simulator gave it, at about half the size
-   * of the PNG. Named by the hash of what is stored.
+   * Stores a screenshot with every pixel as the simulator gave it, as tiles shared with every other still
+   * (tiles.ts): about a fifth of the PNG. Named by the hash of its pixels, so the same picture is stored once.
+   * A picture that cannot be kept that way exactly (a colour profile, more than 8 bits) is kept as lossless WebP.
    */
   async putStill(png: Uint8Array): Promise<{ hash: string; width: number; height: number }> {
+    if (await Tiles.fits(png)) {
+      const { hash, width, height } = await this.tiles.put(png);
+      return { hash, width, height };
+    }
     const { data, info } = await sharp(png).keepIccProfile().webp({ lossless: true, effort: 4 }).toBuffer({ resolveWithObject: true });
     return { hash: this.putImage(data, 'webp'), width: info.width, height: info.height };
   }
 
-  /** Path of a stored image, or undefined when there is none with that hash. */
-  imagePath(hash: string): string | undefined {
+  /** Path of an image stored as a file of its own, or undefined when there is none (it may be stored as tiles). */
+  filePath(hash: string): string | undefined {
     if (!/^[0-9a-f]{32}$/.test(hash)) return undefined;
     for (const extension of ['webp', 'png', 'jpg']) {
       const path = join(this.dir, 'images', `${hash}.${extension}`);
@@ -147,12 +156,26 @@ export class Store {
     return undefined;
   }
 
-  readImage(hash: string): Buffer | undefined {
-    const path = this.imagePath(hash);
-    return path ? readFileSync(path) : undefined;
+  hasImage(hash: string): boolean {
+    return /^[0-9a-f]{32}$/.test(hash) && (this.tiles.has(hash) || this.filePath(hash) !== undefined);
+  }
+
+  /** A stored image for sharp to read (a thumbnail, a crop, a comparison). A new one each call. */
+  image(hash: string): Sharp | undefined {
+    if (!/^[0-9a-f]{32}$/.test(hash)) return undefined;
+    const tiled = this.tiles.image(hash);
+    if (tiled) return tiled;
+    const path = this.filePath(hash);
+    return path ? sharp(path) : undefined;
+  }
+
+  /** The exact image as a file, to send as it is. */
+  async exactFile(hash: string): Promise<string | undefined> {
+    return this.filePath(hash) ?? (await this.tiles.file(hash));
   }
 
   close(): void {
+    this.tiles.close();
     this.#db.close();
   }
 }

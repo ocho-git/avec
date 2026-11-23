@@ -272,13 +272,15 @@ test('images are stored once by content and served scaled', async () => {
   assert.equal(smallRes.headers.get('content-type'), 'image/webp');
   const { default: sharp } = await import('sharp');
   assert.equal((await sharp(Buffer.from(await smallRes.arrayBuffer())).metadata()).width, 320, 'the next size up from what was asked');
-  // A still is kept as lossless WebP: smaller, and every pixel as it was.
+  // A still is kept as shared tiles: smaller, and every pixel as it was. Asked for whole, it comes as a PNG.
   const shot = solidPng(600, 400);
   const still = await daemon.store.putStill(shot);
   assert.deepEqual([still.width, still.height], [600, 400]);
-  assert.ok(daemon.store.imagePath(still.hash)!.endsWith('.webp'));
+  assert.ok(daemon.store.hasImage(still.hash) && daemon.store.tiles.has(still.hash) && !daemon.store.filePath(still.hash));
   const stored = await fetch(`${base}/images/${still.hash}`);
-  assert.equal(stored.headers.get('content-type'), 'image/webp');
+  assert.equal(stored.headers.get('content-type'), 'image/png');
+  const narrow = await fetch(`${base}/images/${still.hash}?w=300`);
+  assert.equal((await sharp(Buffer.from(await narrow.arrayBuffer())).metadata()).width, 320);
   const back = await sharp(Buffer.from(await stored.arrayBuffer())).raw().toBuffer(), was = await sharp(shot).raw().toBuffer();
   assert.ok(back.equals(was), 'no pixel changed');
   assert.equal((await daemon.store.putStill(shot)).hash, still.hash, 'the same picture is stored once');

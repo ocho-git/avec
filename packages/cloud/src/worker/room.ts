@@ -4,7 +4,7 @@
 // The room sleeps whenever nobody is sending anything, sockets still open, and costs nothing while it does.
 // So: no timers, nothing kept only in memory that matters, and pings answered without waking up.
 import { DurableObject } from 'cloudflare:workers';
-import { levelOn, parseClientMessage, type LogEntry, type ServerMessage } from '@avec/protocol';
+import { DEFAULT_RUNG, RUNGS, isRung, levelOn, parseClientMessage, rungOfByte, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
 import { Room, type RoomStorage, type Who } from '../core.ts';
 import { compose, due } from '../mail.ts';
 import { directory, type Env } from './auth.ts';
@@ -23,6 +23,8 @@ interface Attached {
   stream?: string;
   /** On a viewer of a stream: this one is driving. */
   driving?: boolean;
+  /** On a viewer of a stream: the size it asked for. */
+  rung?: Rung;
   /** On a Mac's stream connection: the simulator's screen size in points, for viewers who join later. */
   screen?: { width: number; height: number };
 }
@@ -113,6 +115,57 @@ export class CanvasRoom extends DurableObject<Env> {
     return this.ctx.getWebSockets(`sv:${host}`).filter((ws) => ws !== except);
   }
 
+  // What the room remembers about a stream while it runs. None of it is video, and none of it needs to outlive
+  // the room going to sleep: a room with a stream running does not sleep.
+  /** Each viewer's size, and whether it is waiting for a picture that stands on its own. */
+  #watching = new Map<WebSocket, { rung: Rung; waiting: boolean }>();
+  /** The decoder's description for each Mac and size, for someone who joins or changes size. */
+  #descriptions = new Map<string, Uint8Array>();
+  /** When a whole picture was last asked of a Mac for a size, so one viewer cannot make it send nothing else. */
+  #asked = new Map<string, number>();
+
+  #watch(ws: WebSocket): { rung: Rung; waiting: boolean } {
+    let watch = this.#watching.get(ws);
+    if (!watch) {
+      watch = { rung: (ws.deserializeAttachment() as Attached | null)?.rung ?? DEFAULT_RUNG, waiting: false };
+      this.#watching.set(ws, watch);
+    }
+    return watch;
+  }
+
+  /** Tells a Mac how many are watching, and how many at each size, so it makes only the sizes in use. */
+  #count(host: string, except?: WebSocket): void {
+    const viewers = this.#viewers(host, except);
+    const rungs: Record<Rung, number> = { '1x': 0, '2x': 0, '3x': 0 };
+    for (const ws of viewers) rungs[this.#watch(ws).rung]++;
+    this.#text(this.ctx.getWebSockets(`sh:${host}`), { t: 'viewers', count: viewers.length, rungs });
+  }
+
+  /** Starts a viewer on a size: the description if we have it, then nothing until a whole picture, which is asked for. */
+  #startOn(ws: WebSocket, host: string, rung: Rung): void {
+    const watch = this.#watch(ws);
+    watch.rung = rung;
+    watch.waiting = true;
+    const description = this.#descriptions.get(`${host}:${rung}`);
+    if (description) {
+      try {
+        ws.send(description);
+      } catch {
+        // Gone.
+      }
+    }
+    this.#whole(host, rung, !description);
+  }
+
+  /** Asks a Mac for a whole picture at a size. `fresh`: from the very start, description included. */
+  #whole(host: string, rung: Rung, fresh: boolean): void {
+    const key = `${host}:${rung}`;
+    const now = Date.now();
+    if (!fresh && now - (this.#asked.get(key) ?? 0) < 500) return;
+    this.#asked.set(key, now);
+    this.#text(this.ctx.getWebSockets(`sh:${host}`), { t: 'whole', rung, ...(fresh ? { fresh: true } : {}) });
+  }
+
   #text(sockets: WebSocket[], message: object): void {
     const text = JSON.stringify(message);
     for (const ws of sockets) {
@@ -136,15 +189,19 @@ export class CanvasRoom extends DurableObject<Env> {
     const host = attached.stream!;
     const senders = this.ctx.getWebSockets(`sh:${host}`);
     if (attached.who.kind === 'host') {
-      this.#text([ws], { t: 'viewers', count: this.#viewers(host).length });
+      // A Mac's stream starts from nothing: what we kept of an earlier one no longer fits.
+      for (const rung of RUNGS) this.#descriptions.delete(`${host}:${rung}`);
+      for (const viewer of this.#viewers(host)) this.#watch(viewer).waiting = true;
+      this.#count(host);
       this.#text(this.#viewers(host), { t: 'stream', live: true });
       return;
     }
     const screen = senders.map((s) => (s.deserializeAttachment() as Attached | null)?.screen).find(Boolean);
     this.#text([ws], { t: 'stream', live: senders.length > 0, you: attached.conn, ...(screen ? { screen } : {}) });
     this.#text([ws], { t: 'driver', driver: this.#driverOf(host) });
-    // Someone new is watching: the Mac starts sending, or starts again so the newcomer gets a whole picture.
-    this.#text(senders, { t: 'viewers', count: this.#viewers(host).length });
+    // Someone new is watching: the Mac starts sending their size if it was not, and gives a whole picture.
+    this.#count(host);
+    this.#startOn(ws, host, this.#watch(ws).rung);
   }
 
   #streamLeft(ws: WebSocket, attached: Attached): void {
@@ -154,7 +211,8 @@ export class CanvasRoom extends DurableObject<Env> {
       return;
     }
     const left = this.#viewers(host, ws);
-    this.#text(this.ctx.getWebSockets(`sh:${host}`), { t: 'viewers', count: left.length });
+    this.#watching.delete(ws);
+    this.#count(host, ws);
     if (attached.driving) this.#text([...left, ...this.ctx.getWebSockets(`sh:${host}`)], { t: 'driver', driver: null });
   }
 
@@ -163,9 +221,21 @@ export class CanvasRoom extends DurableObject<Env> {
     if (attached.who.kind === 'host') {
       // Video: straight on to whoever is watching.
       if (typeof raw !== 'string') {
+        // One byte in front says which size this piece is. A Mac that does not know about sizes sends none
+        // (its pieces start with a 0), and then everyone gets its one stream.
+        const all = new Uint8Array(raw);
+        const rung = rungOfByte(all[0]);
+        const chunk = rung ? all.subarray(1) : all;
+        const tag = chunk[4];
+        if (rung && tag === 1) this.#descriptions.set(`${host}:${rung}`, chunk.slice());
         for (const viewer of this.#viewers(host)) {
+          const watch = this.#watch(viewer);
+          if (rung && watch.rung !== rung) continue;
+          // Waiting for a picture that stands on its own: ones that build on earlier pictures are no use yet.
+          if (rung && watch.waiting && tag === 3) continue;
+          if (tag === 2) watch.waiting = false;
           try {
-            viewer.send(raw);
+            viewer.send(chunk);
           } catch {
             // Gone.
           }
@@ -192,7 +262,25 @@ export class CanvasRoom extends DurableObject<Env> {
       return;
     }
     const person = attached.who.person;
-    if (m.t === 'drive') {
+    if (m.t === 'rung') {
+      // Another size, because the panel changed or the connection could not keep up (or can do better again).
+      const want = (m as { want?: unknown }).want;
+      if (!isRung(want) || this.#watch(ws).rung === want) return;
+      ws.serializeAttachment({ ...attached, rung: want } satisfies Attached);
+      this.#watch(ws).rung = want;
+      this.#count(host);
+      this.#startOn(ws, host, want);
+      this.#text([ws], { t: 'rung', rung: want });
+    } else if (m.t === 'whole') {
+      // It fell behind and dropped what it had: nothing more until a whole picture, which the Mac is asked for.
+      const watch = this.#watch(ws);
+      watch.waiting = true;
+      this.#whole(host, watch.rung, false);
+    } else if (m.t === 'ping') {
+      // Answered down the same line as the video, so the time it takes says how much video is waiting on it.
+      const n = (m as { n?: unknown }).n;
+      this.#text([ws], { t: 'pong', ...(typeof n === 'number' ? { n } : {}) });
+    } else if (m.t === 'drive') {
       // Only someone who may prompt that Mac's agents may drive its simulator. Its owner always may.
       const room = this.#get(attached.canvasId);
       const lane = Object.values(room.state.lanes).find((l) => l.host === host);

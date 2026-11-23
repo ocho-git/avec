@@ -148,6 +148,12 @@ try {
     case 'status': {
       const state = await health();
       console.log(state ? `Running on ${base}: ${state.lanes} lane${state.lanes === 1 ? '' : 's'}, ${state.seq} log entries. ${state.listening ? 'An agent is listening for comments.' : 'No agent is listening: open Claude Code in the lane to pick up comments.'}` : 'Not running.');
+      const stills = state ? ((await fetch(`${base}/stills`, { signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.json() : undefined), () => undefined)) as { stills: number; tiles: number; bytes: number; files: number; keepDays: number | null; old: { stills: number; bytes: number } } | undefined) : undefined;
+      if (stills) {
+        const mb = (n: number) => `${(n / 1e6).toFixed(1)} MB`;
+        console.log(`Stills: ${stills.stills} kept as ${stills.tiles} shared tiles, ${mb(stills.bytes)}.${stills.files ? ` ${stills.files} still to move over.` : ''}`);
+        if (stills.old.stills) console.log(stills.keepDays ? `Stills older than ${stills.keepDays} days that nothing shows any more are cleared daily; ${stills.old.stills} are waiting (${mb(stills.old.bytes)}).` : `${stills.old.stills} stills are older than 30 days and shown nowhere; clearing them would free ${mb(stills.old.bytes)}. To clear such stills daily, set "keepStillsDays": 30 in settings.json.`);
+      }
       break;
     }
     case 'stop': {

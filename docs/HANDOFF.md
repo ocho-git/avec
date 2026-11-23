@@ -130,6 +130,17 @@ Sharing works on `https://avec.dev`: sign in, a canvas, invites, a linked Mac, l
 
 Run it: `avec share` in a lane links the Mac (agree in the browser); `avec unshare` stops; `avec pull` runs another lane's build. Deploy: `cd packages/cloud && npx wrangler deploy` (it ships `packages/canvas/dist` too, so build the canvas first). Firebase commands need Node 20 on this Mac.
 
+## Performance: what was built (23 November 2026)
+
+Research and measurements: `docs/research/performance.md`. Two parts are built; the other two complaints (the app crashes on mobile, navigation is heavy) wait for the canvas session's audit.
+
+| Part | State |
+| --- | --- |
+| A stream sized to the viewer: 1x, 2x and 3x, each made only while watched (`docs/build/P1-stream-ladder.md`) | The Mac and the room are built and tried against a local room. Not deployed. The viewer's side (choosing, stepping down and up, the readout) is with the canvas session. Nothing seen on a phone or a second laptop |
+| Stills as shared tiles (`docs/build/P2-stills-as-tiles.md`) | Built and running on this Mac's real stills: 2.1 times smaller than a WebP each, every pixel identical. Clearing old stills exists and is off |
+
+Deploying the ladder: the room and the canvas go out together (`npx wrangler deploy`), after the canvas side is done. A daemon and a room of different ages work together either way.
+
 ## Estimates and untested claims
 
 Checked by a spike on 22 November 2026:
