@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { Directory, type Sql } from '../src/directory.ts';
+
+/** The same statements D1 runs, on SQLite in memory, with the real migration. */
+function directory(clock = { now: 1_800_000_000_000 }) {
+  const db = new DatabaseSync(':memory:');
+  db.exec('pragma foreign_keys = on');
+  db.exec(readFileSync(new URL('../migrations/0001_people.sql', import.meta.url), 'utf8'));
+  const sql: Sql = {
+    run: async (text, ...params) => void db.prepare(text).run(...params),
+    // Rows as plain objects, which is how D1 gives them.
+    first: async <T>(text: string, ...params: (string | number | null)[]) => { const row = db.prepare(text).get(...params); return row && ({ ...row } as T); },
+    all: async <T>(text: string, ...params: (string | number | null)[]) => db.prepare(text).all(...params).map((row) => ({ ...row }) as T),
+  };
+  return { dir: new Directory(sql, () => clock.now), clock };
+}
+const jipIn = { uid: 'uid-jip', email: 'jip@example.com', emailVerified: true, name: 'Jip' };
+const annaIn = { uid: 'uid-anna', email: 'anna@example.com', emailVerified: true };
+
+test('signing in makes a person once; a canvas belongs to who made it', async () => {
+  const { dir } = directory();
+  const jip = await dir.signIn(jipIn);
+  assert.deepEqual(await dir.signIn(jipIn), jip, 'the same person the second time');
+  assert.equal((await dir.signIn(annaIn)).name, 'anna', 'a name from the address when the sign-in gives none');
+  const canvas = await dir.createCanvas(jip, '  zwaailicht ');
+  assert.equal(canvas.name, 'zwaailicht');
+  assert.match(canvas.id, /^[a-z0-9]{10}$/);
+  assert.deepEqual(await dir.canvasesOf(jip.id), [canvas]);
+  assert.equal(await dir.role(canvas.id, jip.id), 'owner');
+  assert.equal(await dir.role(canvas.id, 'p_nobody'), undefined);
+});
+
+test('an invite lets in the person it was written for, once, while it lasts', async () => {
+  const { dir, clock } = directory();
+  const jip = await dir.signIn(jipIn), anna = await dir.signIn(annaIn);
+  const mallory = await dir.signIn({ uid: 'uid-mallory', email: 'mallory@example.com', emailVerified: true });
+  const canvas = await dir.createCanvas(jip, 'zwaailicht');
+
+  assert.equal(await dir.invite(canvas.id, anna.id, 'x@example.com'), undefined, 'only someone on the canvas can invite');
+  assert.equal(await dir.invite(canvas.id, jip.id, 'not an address'), undefined);
+  const code = (await dir.invite(canvas.id, jip.id, ' Anna@Example.com '))!;
+  assert.ok(code.length >= 43);
+
+  assert.equal(typeof (await dir.acceptInvite('made-up', anna, annaIn)), 'string');
+  const wrong = await dir.acceptInvite(code, mallory, { email: 'mallory@example.com', emailVerified: true });
+  assert.match(wrong as string, /This invite is for a…@example\.com/, 'says who it is for without giving the whole address away');
+  assert.equal(typeof (await dir.acceptInvite(code, anna, { email: 'anna@example.com', emailVerified: false })), 'string', 'an address nobody confirmed does not count');
+  assert.equal(await dir.role(canvas.id, anna.id), undefined);
+
+  assert.deepEqual(await dir.acceptInvite(code, anna, annaIn), { canvas: canvas.id });
+  assert.equal(await dir.role(canvas.id, anna.id), 'member');
+  assert.deepEqual(await dir.acceptInvite(code, anna, annaIn), { canvas: canvas.id }, 'opening the link again is fine');
+  assert.deepEqual((await dir.members(canvas.id)).map((m) => [m.name, m.role]), [['Jip', 'owner'], ['anna', 'member']]);
+
+  const late = (await dir.invite(canvas.id, jip.id, 'mallory@example.com'))!;
+  clock.now += 8 * 86_400_000;
+  assert.match((await dir.acceptInvite(late, mallory, { email: 'mallory@example.com', emailVerified: true })) as string, /run out/);
+});
+
+test('linking a Mac: it asks, its owner agrees in the browser, it collects its secret once', async () => {
+  const { dir, clock } = directory();
+  const jip = await dir.signIn(jipIn), anna = await dir.signIn(annaIn);
+  const canvas = await dir.createCanvas(jip, 'zwaailicht');
+
+  const link = await dir.startLink("Jip's MacBook");
+  assert.match(link.user, /^[a-z0-9]{4}-[a-z0-9]{4}$/);
+  assert.equal(await dir.collectLink(link.device), 'waiting');
+  assert.deepEqual(await dir.link(link.user.toUpperCase()), { hostName: "Jip's MacBook" });
+  assert.equal(await dir.approveLink(link.user, anna.id, canvas.id), false, 'someone who is not on the canvas cannot attach a Mac to it');
+  assert.equal(await dir.approveLink(link.user, jip.id, canvas.id), true);
+  assert.equal(await dir.approveLink(link.user, jip.id, canvas.id), false, 'a code is agreed to once');
+
+  const linked = await dir.collectLink(link.device);
+  assert.ok(typeof linked === 'object');
+  assert.deepEqual([linked.canvas, linked.owner], [canvas.id, jip]);
+  assert.equal(await dir.collectLink(link.device), 'gone', 'the secret is handed over once');
+  assert.deepEqual(await dir.hostByToken(linked.token), { host: linked.host, canvas: canvas.id, owner: jip });
+  assert.equal(await dir.hostByToken('made-up'), undefined);
+  assert.equal(await dir.hostByToken(''), undefined);
+
+  await dir.revokeHost(linked.host, anna.id);
+  assert.ok(await dir.hostByToken(linked.token), 'only its owner can unlink a Mac');
+  await dir.revokeHost(linked.host, jip.id);
+  assert.equal(await dir.hostByToken(linked.token), undefined);
+
+  const slow = await dir.startLink('Another Mac');
+  clock.now += 16 * 60_000;
+  assert.equal(await dir.approveLink(slow.user, jip.id, canvas.id), false, 'a link nobody agreed to in time is gone');
+  assert.equal(await dir.collectLink(slow.device), 'gone');
+});
