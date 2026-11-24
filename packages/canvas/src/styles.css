@@ -5649,94 +5649,109 @@ button:disabled {
   pointer-events: none;
 }
 
-/* Sharing: you, the people, and how to bring in more. */
-.sharing-body {
+/* Sharing: you at the top (staying there while the rest scrolls), the people, then bringing people in. */
+.share {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  padding: 4px 8px 20px;
+  gap: 22px;
+  padding: 0 8px 20px;
 }
 
-.sharing-body p {
+.share p {
   margin: 0;
 }
 
-.sharing-me {
+.share-me {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 12px;
-  border-radius: 12px;
-  background: var(--press);
+  gap: 2px;
+  margin: 0 -8px;
+  padding: 4px 8px 10px;
+  background: var(--panel);
+  box-shadow: 0 1px 0 var(--hairline);
 }
 
-.sharing-me-top {
+.share-me-card {
   display: flex;
   align-items: center;
   gap: 12px;
+  padding: 6px 4px;
 }
 
-.sharing-me-who {
+.share-who {
   display: flex;
   flex: 1;
   min-width: 0;
   flex-direction: column;
+  line-height: 1.3;
 }
 
-.sharing-me-who strong,
-.sharing-person-who strong {
+.share-who strong {
   overflow: hidden;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.sharing-me-who span,
-.sharing-person-who span {
+.share-who > span {
   overflow: hidden;
   color: var(--dim);
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.sharing-me-rows {
-  display: flex;
-  flex-direction: column;
-  margin-top: 8px;
-  border-top: 1px solid var(--hairline);
+.share-you {
+  color: var(--dim);
+  font-weight: 400;
 }
 
-.sharing-row-line {
+.share-email {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 40px;
+  gap: 8px;
+  padding: 0 4px;
   color: var(--dim);
 }
 
-.sharing-row-line + .sharing-row-line {
-  border-top: 1px solid var(--hairline);
+.share-email svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
 }
 
-.sharing-row-line select {
-  max-width: 190px;
+.share-email select {
+  min-width: 0;
+  height: 28px;
+  margin-left: -4px;
+  padding: 0 4px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
-  color: var(--text);
+  color: var(--dim);
   font: inherit;
-  text-align: right;
 }
 
-.sharing-section {
+.share-section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
 }
 
-.sharing-section h3 {
-  margin: 0 4px;
+.share-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.share-head h3,
+.share-col {
+  margin: 0;
   color: var(--faint);
   font-size: 11px;
   font-weight: 600;
@@ -5744,13 +5759,23 @@ button:disabled {
   text-transform: uppercase;
 }
 
-.sharing-quiet {
-  margin: 0 4px;
-  color: var(--dim);
-  line-height: 1.5;
+.share-col {
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: 500;
 }
 
-.sharing-people {
+.share-quiet {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 4px;
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.share-people {
   display: flex;
   flex-direction: column;
   margin: 0;
@@ -5758,199 +5783,237 @@ button:disabled {
   list-style: none;
 }
 
-.sharing-person {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 4px;
+.share-person {
+  padding: 6px 4px;
+  border-radius: 10px;
 }
 
-.sharing-person + .sharing-person {
-  border-top: 1px solid var(--hairline);
-}
-
-.sharing-person-line {
+.share-line {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-height: 40px;
 }
 
-.sharing-face {
+.share-face {
   position: relative;
   display: grid;
   flex: 0 0 auto;
 }
 
-.sharing-person-who {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  flex-direction: column;
-}
-
-.sharing-you {
-  color: var(--dim);
-  font-weight: 400;
-}
-
-.sharing-chip {
-  flex: 0 0 auto;
-  padding: 2px 8px;
-  border-radius: 999px;
+.share-face-empty {
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
   background: var(--press);
+  color: var(--faint);
+}
+
+.share-face-empty svg {
+  width: 14px;
+  height: 14px;
+  transform: rotate(45deg);
+}
+
+.share-here {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 2px var(--panel);
+}
+
+.share-waiting .share-who strong {
   color: var(--dim);
-  font-size: 11px;
   font-weight: 500;
 }
 
-.sharing-switch {
-  margin-left: 48px;
+.share-chip {
+  flex: 0 0 auto;
+  color: var(--faint);
+  font-size: 12px;
 }
 
-.sharing-button {
+/* The prompt switch: a switch alone, its meaning in the column's name and one line under the list. */
+.share-switch {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 32px;
+  border-radius: 8px;
+}
+
+.share-switch .switch-track {
+  width: 30px;
+  height: 18px;
+  border-radius: 9px;
+}
+
+.share-switch .switch-track::after {
+  width: 14px;
+  height: 14px;
+}
+
+.share-switch[aria-checked='true'] .switch-track {
+  background: var(--accent);
+}
+
+.share-switch[aria-checked='true'] .switch-track::after {
+  transform: translateX(12px);
+}
+
+.share-switch:disabled {
+  opacity: 0.6;
+}
+
+.share-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--dim);
+}
+
+.share-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* Taking someone off waits under the pointer (always there on a touch screen). */
+@media (hover: hover) {
+  .share-remove {
+    opacity: 0;
+  }
+
+  .share-person:hover .share-remove,
+  .share-remove:focus-visible {
+    opacity: 1;
+  }
+
+  .share-icon:hover,
+  .share-quiet-button:not(:disabled):hover {
+    background: var(--press);
+    color: var(--text);
+  }
+
+  .share-remove:hover {
+    color: var(--red);
+  }
+}
+
+.share-quiet-button {
   flex: 0 0 auto;
   height: 30px;
-  padding: 0 12px;
+  padding: 0 10px;
   border-radius: 8px;
-  background: var(--press);
-  color: var(--text);
+  color: var(--dim);
   font-weight: 500;
   white-space: nowrap;
 }
 
-.sharing-button:disabled {
+.share-quiet-button:disabled {
   opacity: 0.5;
 }
 
-.sharing-primary {
-  background: var(--text);
-  color: var(--surface);
+.share-danger {
+  color: var(--red);
 }
 
-.sharing-danger {
-  background: var(--red);
-  color: #fff;
+.share-strong {
+  color: var(--text);
 }
 
-.sharing-link {
-  align-self: flex-start;
-  padding: 4px;
-  margin: -4px;
-  border-radius: 6px;
+.share-ask {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 2px 44px;
   color: var(--dim);
+  font-size: 12px;
 }
 
-.sharing-remove {
-  align-self: center;
-  flex: 0 0 auto;
-}
-
-@media (hover: hover) {
-  .sharing-link:hover {
-    color: var(--text);
-  }
-
-  .sharing-button:not(.sharing-primary):not(.sharing-danger):not(:disabled):hover {
-    background: color-mix(in srgb, var(--text) 14%, transparent);
-  }
-}
-
-.sharing-confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border-radius: 10px;
-  background: var(--press);
-}
-
-.sharing-confirm p {
-  line-height: 1.5;
-}
-
-.sharing-confirm-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.sharing-invite,
-.sharing-linkrow {
-  display: flex;
-  gap: 8px;
-}
-
-.sharing-invite input,
-.sharing-linkrow input {
+.share-ask p {
   flex: 1;
   min-width: 0;
-  height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 10px;
-  outline: 0;
+  line-height: 1.4;
+}
+
+.share-person[data-asking] {
   background: var(--press);
+}
+
+.share-invite,
+.share-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  padding: 0 4px 0 12px;
+  border-radius: 10px;
+  background: var(--press);
+}
+
+.share-invite:focus-within {
+  box-shadow: inset 0 0 0 1px var(--faint);
+}
+
+.share-invite input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
   color: var(--text);
   font: inherit;
 }
 
-.sharing-invite input:focus-visible,
-.sharing-linkrow input:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--faint);
+.share-send {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--panel);
 }
 
-.sharing-invite .sharing-button,
-.sharing-linkrow .sharing-button {
-  height: 36px;
-  border-radius: 10px;
+.share-send svg {
+  width: 16px;
+  height: 16px;
 }
 
-.sharing-note {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0 4px;
-  color: var(--dim);
-  line-height: 1.5;
+.share-send:disabled {
+  background: transparent;
+  color: var(--faint);
 }
 
-.sharing-list {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.sharing-list li {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 4px;
-}
-
-.sharing-list li + li {
-  border-top: 1px solid var(--hairline);
-}
-
-.sharing-list small {
+.share-field-icon {
+  display: grid;
   flex: 0 0 auto;
   color: var(--faint);
-  font-size: 12px;
 }
 
-.sharing-list li > span {
+.share-field-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.share-field-text {
+  flex: 1;
   min-width: 0;
+  margin-left: 4px;
   overflow: hidden;
+  color: var(--dim);
   text-overflow: ellipsis;
-}
-
-.sharing-email {
-  color: var(--faint);
-  font-size: 12px;
-}
-
-.sharing-body section + section {
-  margin-top: 0;
+  white-space: nowrap;
+  user-select: all;
 }

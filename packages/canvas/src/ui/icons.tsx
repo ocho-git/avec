@@ -187,3 +187,28 @@ export const ControlIcon = () => (
     <path d="M5.9772 2.76754C3.98919 2.08778 2.08777 3.98917 2.76754 5.97719L7.68519 20.3592C8.43653 22.5565 11.5045 22.663 12.4064 20.523L14.7382 14.9899C14.786 14.8764 14.8764 14.786 14.9899 14.7382L20.523 12.4064C22.663 11.5045 22.5565 8.43653 20.3592 7.68519L5.9772 2.76754Z" />
   </Icon>
 );
+
+/** Drawn as a line (stroke 2, round), the way the filled ones are drawn. */
+function LineIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {children}
+    </svg>
+  );
+}
+
+/** Two sheets: copy. */
+export const CopyIcon = () => (
+  <LineIcon>
+    <rect x="8.5" y="8.5" width="12" height="12" rx="3" />
+    <path d="M15.5 5.5V5.5C15.5 4.4 14.6 3.5 13.5 3.5H6.5C4.84 3.5 3.5 4.84 3.5 6.5V13.5C3.5 14.6 4.4 15.5 5.5 15.5" />
+  </LineIcon>
+);
+
+/** An arrow round: make a new one. */
+export const RenewIcon = () => (
+  <LineIcon>
+    <path d="M20 12a8 8 0 1 1-2.34-5.66" />
+    <path d="M20 4v4.5h-4.5" />
+  </LineIcon>
+);

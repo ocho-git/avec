@@ -2,10 +2,10 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { CanvasState, Op } from '@avec/protocol';
 import type { EmailMode, Me, Member, Profile, RoomApi, Roster } from '../../auth/api.ts';
 import type { ProposeResult } from '../../store/source.ts';
-import { timeAgo } from '../../model/time.ts';
 import { signOut } from './Account.tsx';
 import { ProfileSheet } from './ProfileSheet.tsx';
 import { Avatar } from '../People.tsx';
+import { BellIcon, CheckIcon, CopyIcon, LinkIcon, PenIcon, RenewIcon, SendIcon, TrashIcon } from '../icons.tsx';
 
 interface PeoplePanelProps {
   api: RoomApi;
@@ -22,45 +22,52 @@ interface PeoplePanelProps {
 
 const stamp = (t: number | string): number => (typeof t === 'number' ? t : Date.parse(t));
 
-/** "in 6 days", "in 3 h", "soon", or "expired". */
-function untilLabel(t: number | string, now: number): string {
-  const d = stamp(t) - now;
-  if (!Number.isFinite(d)) return '';
-  if (d <= 0) return 'Expired';
-  const hours = d / 3_600_000;
-  if (hours < 1) return 'Expires soon';
-  if (hours < 48) return `Expires in ${Math.round(hours)} h`;
-  return `Expires in ${Math.round(hours / 24)} days`;
+/** "6 days left", "3 h left". */
+function left(t: number | string, now: number): string {
+  const hours = (stamp(t) - now) / 3_600_000;
+  if (!Number.isFinite(hours) || hours <= 0) return 'Expired';
+  return hours < 48 ? `${Math.max(1, Math.round(hours))} h left` : `${Math.round(hours / 24)} days left`;
 }
 
-/** A button that copies a text and says so for a moment. */
-function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
+/** A Mac's name without the network's part: "jips-macbook-pro-2-4.home" is "jips-macbook-pro-2-4". */
+const macName = (name: string): string => name.replace(/\.(home|local|lan)$/i, '');
+
+/** The link as it reads, without the scheme. */
+const shown = (link: string): string => link.replace(/^https?:\/\//, '');
+
+function useCopied(): [boolean, (text: string) => void] {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(false), 1600);
     return () => clearTimeout(timer);
   }, [copied]);
+  return [copied, (text) => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => setCopied(false))];
+}
+
+/** A link on one line, copied with one press. */
+function LinkField({ link, label, children }: { link: string; label: string; children?: React.ReactNode }) {
+  const [copied, copy] = useCopied();
   return (
-    <button
-      type="button"
-      className="sharing-button"
-      onClick={() => {
-        void navigator.clipboard.writeText(text).then(
-          () => setCopied(true),
-          () => setCopied(false),
-        );
-      }}
-    >
-      {copied ? 'Copied' : label}
-    </button>
+    <div className="share-field">
+      <span className="share-field-icon">
+        <LinkIcon />
+      </span>
+      <span className="share-field-text" title={link}>
+        {shown(link)}
+      </span>
+      <button type="button" className="share-icon" onClick={() => copy(link)} aria-label={copied ? 'Copied' : `Copy ${label}`} title={copied ? 'Copied' : 'Copy'}>
+        {copied ? <CheckIcon /> : <CopyIcon />}
+      </button>
+      {children}
+    </div>
   );
 }
 
 /**
- * Sharing: you at the top (your profile, how you are emailed, signing out), then each person on this canvas with their
- * own row, then how to bring in more: an email invite, a link anyone can join by (the owner can make it a new one if
- * it leaked) and the people who were taken off. Only the owner sees the link, the pending invites and the removed.
+ * Sharing. You, kept at the top while the rest scrolls: your picture, name, how you are emailed, edit and sign
+ * out. Then the people on this canvas, one row each: whether their @claude reaches your agent straight away, and
+ * for the owner a way to take them off. Then bringing people in: an invite by email, and the join link.
  */
 export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: PeoplePanelProps) {
   const [roster, setRoster] = useState<Roster | null>(null);
@@ -103,7 +110,7 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
     }
   };
 
-  // Who may prompt the agents on my Macs: mine to say, per person.
+  // Whose @claude reaches the agents on my Macs straight away: mine to say, per person.
   const myHosts = me ? me.hosts.filter((h) => h.canvas === canvasId) : [];
   const mayPrompt = (host: string, person: string) => {
     const grant = state.grants[host]?.[person];
@@ -118,7 +125,7 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
     if (!result.ok) setProblem(result.reason);
   };
 
-  // Taking someone off: asked once, in the row, before it is done.
+  // Taking someone off: asked once, in their row.
   const [removing, setRemoving] = useState<string | null>(null);
   const [removeBusy, setRemoveBusy] = useState(false);
   const remove = async (person: string) => {
@@ -131,14 +138,11 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
     await load();
   };
 
-  // Inviting by email.
+  // Inviting by email (also how someone taken off is let back).
   const [email, setEmail] = useState('');
   const [inviteBusy, setInviteBusy] = useState(false);
   const [sent, setSent] = useState<{ email: string; link: string; sent: boolean } | null>(null);
-  const invite = async (e: FormEvent) => {
-    e.preventDefault();
-    const address = email.trim();
-    if (!address) return;
+  const send = async (address: string) => {
     setInviteBusy(true);
     setProblem(null);
     const answer = await api.invite(canvasId, address);
@@ -148,17 +152,21 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
     setEmail('');
     await load();
   };
+  const invite = (e: FormEvent) => {
+    e.preventDefault();
+    if (email.trim()) void send(email.trim());
+  };
 
   // The join link: a new one makes the old one stop.
-  const [askRotate, setAskRotate] = useState(false);
-  const [rotating, setRotating] = useState(false);
-  const rotate = async () => {
-    setRotating(true);
+  const [askRenew, setAskRenew] = useState(false);
+  const [renewing, setRenewing] = useState(false);
+  const renew = async () => {
+    setRenewing(true);
     setProblem(null);
     const answer = await api.rotateJoinLink(canvasId);
-    setRotating(false);
+    setRenewing(false);
     if (!answer.ok) return setProblem(answer.reason);
-    setAskRotate(false);
+    setAskRenew(false);
     setRoster((r) => (r ? { ...r, joinLink: answer.value.joinLink } : r));
   };
 
@@ -175,187 +183,188 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
     );
   }
 
+  const others = members?.filter((m) => m.id !== me?.person.id) ?? [];
+  const showPrompt = myHosts.length > 0 && others.length > 0;
+
   return (
     <div className="dock-pane people" aria-label="Sharing">
-      <div className="dock-body sharing-body">
+      <div className="dock-body share">
         {profile && (
-          <section className="sharing-me" aria-label="You">
-            <div className="sharing-me-top">
-              <Avatar id={profile.id} name={profile.name} size={44} />
-              <div className="sharing-me-who">
+          <section className="share-me" aria-label="You">
+            <div className="share-me-card">
+              <Avatar id={profile.id} name={profile.name} size={40} />
+              <span className="share-who">
                 <strong>{profile.name}</strong>
-                <span>{profile.username ? `@${profile.username}` : 'No username yet'}</span>
-              </div>
-              <button type="button" className="sharing-button" onClick={() => setEditing(true)}>
-                Edit profile
+                <span>{profile.username ? `@${profile.username}` : 'No username'}</span>
+              </span>
+              <button type="button" className="share-icon" onClick={() => setEditing(true)} aria-label="Edit profile" title="Edit profile">
+                <PenIcon />
+              </button>
+              <button type="button" className="share-quiet-button" onClick={() => void signOut(api)}>
+                Sign out
               </button>
             </div>
-            <div className="sharing-me-rows">
-              {emailMode && (
-                <label className="sharing-row-line">
-                  <span>Email me</span>
-                  <select value={emailMode} onChange={(e) => void changeEmail(e.target.value as EmailMode)}>
-                    <option value="smart">Only what I have not seen</option>
-                    <option value="always">Everything for me</option>
-                    <option value="never">Never</option>
-                  </select>
-                </label>
-              )}
-              <div className="sharing-row-line">
-                <span>Signed in</span>
-                <button type="button" className="sharing-link" onClick={() => void signOut(api)}>
-                  Sign out
-                </button>
-              </div>
-            </div>
-          </section>
-        )}
-
-        <section className="sharing-section" aria-label="People">
-          <h3>People{members ? ` · ${members.length}` : ''}</h3>
-          {members === null && !problem && <p className="sharing-quiet">Loading</p>}
-          <ul className="sharing-people">
-            {members?.map((m) => {
-              const mine = me?.person.id === m.id;
-              const asking = removing === m.id;
-              return (
-                <li key={m.id} className="sharing-person">
-                  <div className="sharing-person-line">
-                    <span className="sharing-face">
-                      <Avatar id={m.id} name={m.name} size={36} />
-                      {(here?.has(m.id) || mine) && <span className="people-here" title="Here now" />}
-                    </span>
-                    <span className="sharing-person-who">
-                      <strong>
-                        {m.name}
-                        {mine && <span className="sharing-you"> (you)</span>}
-                      </strong>
-                      {m.username && <span>@{m.username}</span>}
-                    </span>
-                    {m.role === 'owner' && <span className="sharing-chip">Owner</span>}
-                    {owner && !mine && m.role !== 'owner' && !asking && (
-                      <button type="button" className="sharing-link sharing-remove" onClick={() => setRemoving(m.id)}>
-                        Remove
-                      </button>
-                    )}
-                  </div>
-                  {asking && (
-                    <div className="sharing-confirm" role="alertdialog" aria-label={`Remove ${m.name}`}>
-                      <p>
-                        Remove {m.name}? They are let go at once and cannot come back, by link or by signing in, until you invite them again by email.
-                      </p>
-                      <div className="sharing-confirm-actions">
-                        <button type="button" className="sharing-button" onClick={() => setRemoving(null)} disabled={removeBusy}>
-                          Cancel
-                        </button>
-                        <button type="button" className="sharing-button sharing-danger" onClick={() => void remove(m.id)} disabled={removeBusy}>
-                          {removeBusy ? 'Removing' : 'Remove'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  {!mine &&
-                    myHosts.map((h) => {
-                      const on = mayPrompt(h.id, m.id);
-                      return (
-                        <button
-                          key={h.id}
-                          type="button"
-                          role="switch"
-                          className="switch people-switch sharing-switch"
-                          aria-checked={on}
-                          disabled={pending === `${h.id}:${m.id}`}
-                          onClick={() => void setPrompt(h.id, m.id, !on)}
-                        >
-                          <span className="switch-track" aria-hidden="true" />
-                          May prompt agents on {h.name}
-                        </button>
-                      );
-                    })}
-                </li>
-              );
-            })}
-          </ul>
-          {myHosts.length > 0 && members && members.length > 1 && (
-            <p className="sharing-quiet">Someone who may prompt can ask your agent to change code on that Mac. You still approve which tools it uses. Without it, each request waits for you to allow it.</p>
-          )}
-        </section>
-
-        <section className="sharing-section" aria-label="Invite">
-          <h3>Invite</h3>
-          <form className="sharing-invite" onSubmit={(e) => void invite(e)}>
-            <input type="email" inputMode="email" autoComplete="off" placeholder="friend@example.com" aria-label="Email address to invite" value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
-            <button type="submit" className="sharing-button sharing-primary" disabled={inviteBusy || !email.trim()}>
-              {inviteBusy ? 'Sending' : 'Send invite'}
-            </button>
-          </form>
-          {sent && (
-            <div className="sharing-note" role="status">
-              {sent.sent ? (
-                <p>Invite sent to {sent.email}. The link in it works once, for that address, for a week.</p>
-              ) : (
-                <>
-                  <p>The email could not be sent. Send this link to {sent.email} yourself: it works once, for that address, for a week.</p>
-                  <div className="sharing-linkrow">
-                    <input readOnly value={sent.link} aria-label="Invite link" onFocus={(e) => e.currentTarget.select()} />
-                    <CopyButton text={sent.link} />
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-          {owner && roster?.invited && roster.invited.length > 0 && (
-            <ul className="sharing-list" aria-label="Invites waiting">
-              {roster.invited.map((i) => (
-                <li key={i.email}>
-                  <span>{i.email}</span>
-                  <small>{untilLabel(i.expires, now)}</small>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        {owner && roster?.joinLink && (
-          <section className="sharing-section" aria-label="Join link">
-            <h3>Join link</h3>
-            <p className="sharing-quiet">Anyone who signs in with this link joins the canvas. Share it only with people you trust.</p>
-            <div className="sharing-linkrow">
-              <input readOnly value={roster.joinLink} aria-label="Join link" onFocus={(e) => e.currentTarget.select()} />
-              <CopyButton text={roster.joinLink} />
-            </div>
-            {askRotate ? (
-              <div className="sharing-confirm" role="alertdialog" aria-label="Make a new join link">
-                <p>Make a new link? The old one stops working at once. People already on the canvas stay.</p>
-                <div className="sharing-confirm-actions">
-                  <button type="button" className="sharing-button" onClick={() => setAskRotate(false)} disabled={rotating}>
-                    Cancel
-                  </button>
-                  <button type="button" className="sharing-button sharing-primary" onClick={() => void rotate()} disabled={rotating}>
-                    {rotating ? 'Making' : 'Make a new link'}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button type="button" className="sharing-link" onClick={() => setAskRotate(true)}>
-                Make a new link
-              </button>
+            {emailMode && (
+              <label className="share-email" title="Emails about this canvas">
+                <BellIcon />
+                <select value={emailMode} onChange={(e) => void changeEmail(e.target.value as EmailMode)} aria-label="Email me">
+                  <option value="smart">Email what I miss</option>
+                  <option value="always">Email everything for me</option>
+                  <option value="never">No email</option>
+                </select>
+              </label>
             )}
           </section>
         )}
 
+        <section className="share-section" aria-label="People">
+          <header className="share-head">
+            <h3>People{members ? ` · ${members.length}` : ''}</h3>
+            {showPrompt && <span className="share-col">Prompts Claude</span>}
+          </header>
+          {members === null && !problem && <p className="share-quiet">Loading</p>}
+          <ul className="share-people">
+            {members?.map((m) => {
+              const mine = me?.person.id === m.id;
+              const asking = removing === m.id;
+              return (
+                <li key={m.id} className="share-person" data-asking={asking || undefined}>
+                  <div className="share-line">
+                    <span className="share-face">
+                      <Avatar id={m.id} name={m.name} size={32} />
+                      {(here?.has(m.id) || mine) && <span className="share-here" title="Here now" />}
+                    </span>
+                    <span className="share-who">
+                      <strong>
+                        {m.name}
+                        {mine && <span className="share-you"> · you</span>}
+                      </strong>
+                      {m.username && <span>@{m.username}</span>}
+                    </span>
+                    {owner && !mine && m.role !== 'owner' && !asking && (
+                      <button type="button" className="share-icon share-remove" onClick={() => setRemoving(m.id)} aria-label={`Remove ${m.name}`} title="Remove">
+                        <TrashIcon />
+                      </button>
+                    )}
+                    {m.role === 'owner' && <span className="share-chip">Owner</span>}
+                    {!mine &&
+                      myHosts.map((h) => {
+                        const on = mayPrompt(h.id, m.id);
+                        return (
+                          <button
+                            key={h.id}
+                            type="button"
+                            role="switch"
+                            className="share-switch"
+                            aria-checked={on}
+                            aria-label={`${m.name}'s @claude goes straight to your agent on ${macName(h.name)}`}
+                            title={myHosts.length > 1 ? macName(h.name) : undefined}
+                            disabled={pending === `${h.id}:${m.id}`}
+                            onClick={() => void setPrompt(h.id, m.id, !on)}
+                          >
+                            <span className="switch-track" aria-hidden="true" />
+                          </button>
+                        );
+                      })}
+                  </div>
+                  {asking && (
+                    <div className="share-ask" role="alertdialog" aria-label={`Remove ${m.name}`}>
+                      <p>Remove {m.name}? Only a new email invite lets them back.</p>
+                      <button type="button" className="share-quiet-button" onClick={() => setRemoving(null)} disabled={removeBusy}>
+                        Cancel
+                      </button>
+                      <button type="button" className="share-quiet-button share-danger" onClick={() => void remove(m.id)} disabled={removeBusy}>
+                        {removeBusy ? 'Removing' : 'Remove'}
+                      </button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+            {owner &&
+              roster?.invited?.map((i) => (
+                <li key={`invited:${i.email}`} className="share-person share-waiting">
+                  <div className="share-line">
+                    <span className="share-face share-face-empty" aria-hidden="true">
+                      <SendIcon />
+                    </span>
+                    <span className="share-who">
+                      <strong>{i.email}</strong>
+                      <span>Invited · {left(i.expires, now)}</span>
+                    </span>
+                  </div>
+                </li>
+              ))}
+          </ul>
+          {showPrompt && <p className="share-quiet">On: their @claude goes straight to your agent. Off: you allow each one first.</p>}
+        </section>
+
+        <section className="share-section" aria-label="Invite">
+          <header className="share-head">
+            <h3>Invite</h3>
+          </header>
+          <form className="share-invite" onSubmit={invite}>
+            <input type="email" inputMode="email" autoComplete="off" placeholder="Email address" aria-label="Email address to invite" value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+            <button type="submit" className="share-send" disabled={inviteBusy || !email.trim()} aria-label="Send invite" title="Send invite">
+              <SendIcon />
+            </button>
+          </form>
+          {sent && (
+            <div className="share-quiet" role="status">
+              {sent.sent ? (
+                <p>Sent to {sent.email}.</p>
+              ) : (
+                <>
+                  <p>Could not email {sent.email}. Send them this link:</p>
+                  <LinkField link={sent.link} label="invite link" />
+                </>
+              )}
+            </div>
+          )}
+          {owner && roster?.joinLink && (
+            <>
+              <LinkField link={roster.joinLink} label="join link">
+                <button type="button" className="share-icon" onClick={() => setAskRenew(true)} aria-label="New join link" title="New link: the old one stops working">
+                  <RenewIcon />
+                </button>
+              </LinkField>
+              {askRenew && (
+                <div className="share-ask" role="alertdialog" aria-label="New join link">
+                  <p>New link? The old one stops working.</p>
+                  <button type="button" className="share-quiet-button" onClick={() => setAskRenew(false)} disabled={renewing}>
+                    Cancel
+                  </button>
+                  <button type="button" className="share-quiet-button share-strong" onClick={() => void renew()} disabled={renewing}>
+                    {renewing ? 'Making' : 'New link'}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+
         {owner && roster?.removed && roster.removed.length > 0 && (
-          <section className="sharing-section" aria-label="Removed">
-            <h3>Removed</h3>
-            <p className="sharing-quiet">They cannot join again, by link or by signing in, until you invite them by email.</p>
-            <ul className="sharing-list">
+          <section className="share-section" aria-label="Removed">
+            <header className="share-head">
+              <h3>Removed · {roster.removed.length}</h3>
+            </header>
+            <ul className="share-people">
               {roster.removed.map((r) => (
-                <li key={`${r.person}:${r.email ?? ''}`}>
-                  <span>
-                    {r.name}
-                    {r.email && <small className="sharing-email"> · {r.email}</small>}
-                  </span>
-                  <small>{timeAgo(stamp(r.at), now)}</small>
+                <li key={`${r.person}:${r.email ?? ''}`} className="share-person share-waiting">
+                  <div className="share-line">
+                    <span className="share-face">
+                      <Avatar id={r.person} name={r.name ?? r.email ?? '?'} size={32} />
+                    </span>
+                    <span className="share-who">
+                      <strong>{r.name ?? r.email}</strong>
+                      {r.email && <span>{r.email}</span>}
+                    </span>
+                    {r.email && (
+                      <button type="button" className="share-quiet-button" onClick={() => void send(r.email!)} disabled={inviteBusy}>
+                        Invite
+                      </button>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>
