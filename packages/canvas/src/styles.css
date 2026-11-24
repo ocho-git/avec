@@ -4473,7 +4473,8 @@ button:disabled {
   border-radius: calc(var(--r) + var(--rim) + var(--bezel));
   /* A dark titanium rim: lighter where light catches the corners, darker along the sides. */
   background: linear-gradient(135deg, #8d8d92 0%, #3b3b3f 14%, #1d1d20 40%, #2b2b2f 60%, #4a4a4f 86%, #8a8a8f 100%);
-  box-shadow: 0 calc(var(--w) * 0.03) calc(var(--w) * 0.09) rgba(0, 0, 0, 0.28), 0 1px 2px rgba(0, 0, 0, 0.3);
+  /* A hairline edge, then a tight soft shadow: a wide blur makes a dark frame look smeared, most on a light page. */
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 calc(var(--w) * 0.012) calc(var(--w) * 0.035) rgba(0, 0, 0, 0.2);
 }
 
 /* The black glass between the rim and the screen. */
@@ -4516,40 +4517,20 @@ button:disabled {
   position: absolute;
   /* Behind the frame: it shows only where it stands out of it. */
   z-index: -1;
-  width: calc(var(--w) * 0.013);
+  width: var(--bw);
   /* Rounded where it stands out, flat where it meets the rim. */
-  border-radius: calc(var(--w) * 0.008) 0 0 calc(var(--w) * 0.008);
-  background: linear-gradient(90deg, #4d4d52 0%, #34343a 45%, #232326 100%);
-  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.14), -1px 0 1px rgba(0, 0, 0, 0.35);
+  border-radius: calc(var(--bw) * 0.6) 0 0 calc(var(--bw) * 0.6);
+  background: linear-gradient(90deg, #4d4d52 0%, #36363b 50%, #232326 100%);
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.5);
 }
 
 .sim-btn[data-side='left'] {
-  left: calc(var(--w) * -0.011);
+  left: calc(var(--bo) * -1);
 }
 
 .sim-btn[data-side='right'] {
-  right: calc(var(--w) * -0.011);
+  right: calc(var(--bo) * -1);
   transform: scaleX(-1);
-}
-
-.sim-btn[data-kind='action'] {
-  top: 12.5%;
-  height: 3.8%;
-}
-
-.sim-btn[data-kind='up'] {
-  top: 20.5%;
-  height: 7%;
-}
-
-.sim-btn[data-kind='down'] {
-  top: 30%;
-  height: 7%;
-}
-
-.sim-btn[data-kind='power'] {
-  top: 26.5%;
-  height: 12%;
 }
 
 /* The right panel's left edge: pulled to make it wider or narrower. */

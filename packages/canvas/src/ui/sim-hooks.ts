@@ -48,7 +48,8 @@ export function useDockFit(screen: { width: number; height: number }, reserve = 
   // The device is the screen plus a frame of `k` of its width on every side: widths and heights both grow with it.
   const width = Math.max(0, Math.min((box.width - DOCK_PAD_X * 2) / (1 + 2 * k), (box.height - DOCK_PAD_Y * 2 - reserve) / (ratio + 2 * k)));
   const w = Math.floor(width);
-  return { ref, width: w, height: Math.floor(w * ratio), rim: Math.max(2, w * RIM_K), bezel: Math.max(4, w * BEZEL_K) };
+  return { ref, width: w, height: Math.floor(w * ratio), // Whole pixels, so the frame's edges are crisp and not smeared across two.
+    rim: Math.max(2, Math.round(w * RIM_K)), bezel: Math.max(4, Math.round(w * BEZEL_K)) };
 }
 
 /**
