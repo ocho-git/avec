@@ -125,9 +125,9 @@ async function frames(m: Extract<ToWorker, { type: 'frames' }>) {
       // The picture first, so a slow detection never holds a frame back.
       const crop = follower.frame(t);
       if (m.trace) crops.push([t, crop.x + crop.width / 2, crop.y + crop.height / 2, crop.width, follower.state === 'move' ? 1 : 0]);
+      // Sent the right way round: others see a raised left hand on the left. Only my own view of it is mirrored, on
+      // the page (`Face`), as a mirror is what people expect of themselves.
       ctx.save();
-      ctx.translate(m.side, 0);
-      ctx.scale(-1, 1);
       ctx.drawImage(frame, crop.x, crop.y, crop.width, crop.height, 0, 0, m.side, m.side);
       ctx.restore();
       const due = detector && t - lastDetect >= DETECT_MS;

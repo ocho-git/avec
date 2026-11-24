@@ -17,7 +17,7 @@ export function TrackVideo({ track, className, mirror }: { track: MediaStreamTra
       el.srcObject = null;
     };
   }, [track]);
-  return <video ref={ref} className={className} muted playsInline autoPlay data-mirror={mirror || undefined} />;
+  return <video ref={ref} className={className} muted playsInline autoPlay data-mirror={mirror || undefined} style={mirror ? { transform: 'scaleX(-1)' } : undefined} />;
 }
 
 /** One round face: the cropped video when the camera is on, else initials in their colour; a ring when speaking. */
@@ -25,7 +25,7 @@ export function Face({ person, speaking, size = 44, origin, onReframe }: { perso
   const name = useDirectory().get(person.personId)?.name || person.name;
   return (
     <span className="huddle-face" data-speaking={speaking || undefined} data-muted={person.muted || undefined} style={{ '--c': colourFor(person.personId), '--s': `${size}px`, ...(origin ? { transformOrigin: origin } : {}) } as CSSProperties} title={`${name}${person.self ? ' (you)' : ''}${person.muted ? ', muted' : ''}`}>
-      {person.face ? <TrackVideo track={person.face} /> : <FaceFill id={person.personId} name={person.name} initialsClass="huddle-initials" />}
+      {person.face ? <TrackVideo track={person.face} mirror={person.self} /> : <FaceFill id={person.personId} name={person.name} initialsClass="huddle-initials" />}
       {onReframe && person.face && size >= 44 && (
         <button type="button" className="huddle-reframe" onClick={onReframe} aria-label="Reframe" title="Reframe: centre your face now">
           <ReframeIcon />

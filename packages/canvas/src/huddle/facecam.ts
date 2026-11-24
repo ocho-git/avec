@@ -161,9 +161,9 @@ async function onPage(input: MediaStreamTrack, camera: MediaStream, worker: Work
       follower.follow = followOn;
     }
     const crop = follower.frame(now);
+    // Sent the right way round: others see a raised left hand on the left. Only my own view of it is mirrored, on
+    // the page (`Face`), as a mirror is what people expect of themselves.
     ctx.save();
-    ctx.translate(SIDE, 0);
-    ctx.scale(-1, 1);
     ctx.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, SIDE, SIDE);
     ctx.restore();
     if (lastWrite !== null) writes.push(now - lastWrite);
