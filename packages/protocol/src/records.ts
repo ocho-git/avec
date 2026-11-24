@@ -223,6 +223,12 @@ export interface Media {
   createdAt: Time;
 }
 
+export interface TurnEdit {
+  path: string;
+  at: Time;
+  stills?: string[];
+}
+
 /** A turn that is running or has ended. */
 export interface Turn {
   id: Id;
@@ -232,6 +238,8 @@ export interface Turn {
   endedAt?: Time;
   /** Files reported by edit hooks so far. */
   touched: string[];
+  /** Every edit so far, in order: what was changed, when, and the stills whose code ran in it, when known. */
+  edits?: TurnEdit[];
   versionId?: Id;
 }
 

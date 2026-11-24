@@ -8,7 +8,11 @@ export type Op =
   | { type: 'lane.registered'; lane: Lane }
   // What an agent does. Each harness gets an adapter that turns its own events into these.
   | { type: 'turn.started'; turnId: Id; laneId: Id; sessionId: string }
-  | { type: 'file.changed'; laneId: Id; sessionId: string; path: string; tool: string }
+  /**
+   * `stills`: subject keys of the stills whose code ran in this file when they were last drawn (from the
+   * compiler's coverage on the agent's Mac). Absent when nothing is known, as on a web lane.
+   */
+  | { type: 'file.changed'; laneId: Id; sessionId: string; path: string; tool: string; stills?: string[] }
   | { type: 'agent.message'; laneId: Id; sessionId: string; text: string }
   | { type: 'approval.needed'; laneId: Id; sessionId: string; requestId: Id; tool: string; summary: string }
   | { type: 'turn.ended'; laneId: Id; sessionId: string; versionId?: Id; summary: string }

@@ -7,6 +7,9 @@
     "PostToolUse": [
       { "matcher": "Edit|Write|NotebookEdit", "hooks": [{ "type": "http", "url": "http://127.0.0.1:4747/hooks", "timeout": 5 }] }
     ],
+    "StopFailure": [
+      { "hooks": [{ "type": "http", "url": "http://127.0.0.1:4747/hooks", "timeout": 5 }] }
+    ],
     "Stop": [
       {
         "hooks": [

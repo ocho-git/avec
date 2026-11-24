@@ -74,7 +74,10 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     }
     case 'file.changed': {
       const turn = state.turns[state.running[op.sessionId] ?? ''];
-      if (turn && !turn.touched.includes(op.path)) turn.touched.push(op.path);
+      if (turn) {
+        if (!turn.touched.includes(op.path)) turn.touched.push(op.path);
+        (turn.edits ??= []).push({ path: op.path, at: entry.at, ...(op.stills ? { stills: op.stills } : {}) });
+      }
       break;
     }
     case 'agent.message':

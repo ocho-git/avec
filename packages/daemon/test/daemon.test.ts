@@ -441,6 +441,29 @@ test('a turn whose session vanished is ended, so the lane does not look busy for
   assert.equal(daemon.store.state.running['s-gone'], undefined);
 });
 
+test('a turn that fails (out of usage, an API error) ends at once, keeping what it changed', async () => {
+  const count = daemon.store.state.laneVersions[lane.id]!.length;
+  await hook('UserPromptSubmit', 's-fail');
+  assert.ok(daemon.store.state.running['s-fail']);
+  writeFileSync(join(repo, 'Half.swift'), 'let half = true\n');
+  await hook('StopFailure', 's-fail', { error: 'billing_error', last_assistant_message: "You're out of usage credits" });
+  const state = daemon.store.state;
+  assert.equal(state.running['s-fail'], undefined);
+  const ended = Object.values(state.turns).filter((t) => t.sessionId === 's-fail').at(-1)!;
+  assert.ok(ended.endedAt !== undefined);
+  assert.equal(state.laneVersions[lane.id]!.length, count + 1, 'what it changed before failing is a version');
+  assert.equal(ended.versionId, state.laneVersions[lane.id]!.at(-1));
+  assert.equal(state.activity[lane.id]!.text, "You're out of usage credits");
+
+  // Saying nothing, it is named by its error. A failure with no turn running logs nothing.
+  await hook('UserPromptSubmit', 's-fail');
+  await hook('StopFailure', 's-fail', { error: 'rate_limit' });
+  assert.equal(state.activity[lane.id]!.text, 'Stopped: rate_limit');
+  const seq = state.seq;
+  await hook('StopFailure', 's-fail', { error: 'rate_limit' });
+  assert.equal(daemon.store.state.seq, seq);
+});
+
 test('a log has a name that lasts as long as it does, and no other log shares it', async () => {
   const first = temp('home-a'), second = temp('home-b');
   const a = new Store(first); const idA = a.logId; a.close();

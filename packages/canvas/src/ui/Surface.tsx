@@ -12,6 +12,7 @@ import type { ViewportController } from '../viewport/controller.ts';
 import { attachInput, type PressHandler } from '../viewport/input.ts';
 import { contains, fitRect, intersects, sameViewport, toPage, toWorld, visibleRect, type Insets, type Point, type Size, type Viewport } from '../viewport/math.ts';
 import { FrameView } from './FrameView.tsx';
+import { AgentCursors } from './AgentCursors.tsx';
 import { Cursors } from './Cursors.tsx';
 import type { PresenceHub } from '../store/presence.ts';
 import type { Selected } from '../model/presence.ts';
@@ -926,6 +927,7 @@ export function Surface(props: SurfaceProps) {
           />
         ))}
         {selection?.kind === 'place' && <div className="pin" data-look="draft" style={{ left: selection.x, top: selection.y, '--stack': 0 } as CSSProperties} />}
+        <AgentCursors state={state} laneId={lane?.id} layout={layout} pins={pins} />
         {props.presence && <Cursors hub={props.presence} view={layout.view} speaking={props.speaking} faces={props.cursorFaces} />}
       </div>
     </div>

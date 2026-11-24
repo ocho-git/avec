@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { ScreenMap } from '@avec/protocol';
-import { functionsOf, narrowTo, parseDiff, previewBlocks, Records, retakeReason, retakes, subjectsOf, type FileChange, type Ranges, type Sources } from '../src/capture/coverage.ts';
+import { functionsOf, narrowTo, parseDiff, previewBlocks, Records, retakeReason, retakes, stillsThatRan, subjectsOf, type FileChange, type Ranges, type Sources } from '../src/capture/coverage.ts';
 
 // One view file as it was when the stills were drawn. Line numbers matter below.
 const detail = `import SwiftUI
@@ -146,6 +146,22 @@ test('against real git trees: each still is compared with the source it was draw
     assert.equal(retakes(repo, records, t1, subjects).get('screen:List/list'), undefined, 'nothing changed since it was drawn');
   } finally {
     rmSync(repo, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('an edit shows in the stills that ran code in its file, and only those', () => {
+  const home = mkdtempSync(join(tmpdir(), 'avec-cov-home-'));
+  try {
+    const records = new Records(home, 'lane_1');
+    records.put('screen:Detail/one', 't', { all, ran: ranDetail });
+    records.put('screen:List/list', 't', { all, ran: ranList });
+    const subjects = ['screen:Detail/one', 'screen:List/list', 'screen:Detail/long'];
+    // The list draws the detail's badge, so an edit to the detail's file shows on the list too.
+    assert.deepEqual(stillsThatRan(records, subjects, 'App/Detail.swift'), ['screen:Detail/one', 'screen:List/list']);
+    assert.deepEqual(stillsThatRan(records, subjects, 'App/List.swift'), ['screen:List/list']);
+    assert.deepEqual(stillsThatRan(records, subjects, 'App/Nowhere.swift'), []);
+  } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });

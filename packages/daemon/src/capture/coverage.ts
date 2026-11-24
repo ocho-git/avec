@@ -304,6 +304,14 @@ export function retakes(root: string, records: Records, tree: string, subjects: 
   return answers;
 }
 
+/**
+ * The stills whose code ran in a file when they were last drawn: where an edit to that file shows. Only subject
+ * keys leave this Mac (in `file.changed`); the records themselves stay here.
+ */
+export function stillsThatRan(records: Records, subjects: readonly string[], path: string): string[] {
+  return subjects.filter((key) => (records.get(key)?.ran[path]?.length ?? 0) > 0);
+}
+
 /** Every still the map asks for: one per state with a preview, one per flow step. */
 export function subjectsOf(map: ScreenMap): { key: string; preview?: { file: string; name: string }; screenId?: string; stateId?: string; flowId?: string }[] {
   return [

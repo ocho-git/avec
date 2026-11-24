@@ -3113,6 +3113,63 @@ button:disabled {
   animation: arrive 160ms var(--ease);
 }
 
+/* A lane's agent while it works: drawn like a person's cursor, in the agent's colour. It moves slowly, and a soft
+   dot beside its name says it is busy. Zoomed far out the dot holds still, like everything on the canvas. */
+.agent-cursor {
+  z-index: 29;
+  --c: #3a3a3c;
+  animation: agent-arrive 300ms var(--ease);
+}
+
+.agent-cursor[data-agent='claude'] {
+  --c: #d97757;
+}
+
+.agent-cursor[data-held] {
+  visibility: hidden;
+  animation: none;
+}
+
+.agent-cursor[data-leaving] {
+  opacity: 0;
+}
+
+.agent-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.agent-working {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #fff;
+  animation: agent-breathe 2400ms ease-in-out infinite;
+}
+
+@keyframes agent-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes agent-arrive {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-working {
+    animation: none;
+  }
+}
+
 /* What someone else selected: a thin outline in their colour. */
 .peer-outline {
   position: absolute;

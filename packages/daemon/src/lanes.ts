@@ -7,6 +7,7 @@ import {
   capReply, commentsOf, mayReachAgent, taggedAgents,
   type Actor, type AgentKind, type Comment, type ElementRegion, type Frame, type Here, type Id, type Lane, type LogEntry, type ReplyStatus, type Thread,
 } from '@avec/protocol';
+import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
 import { currentBranch, diffTrees, headSubject, keepTree, repoRoot, snapshot } from './git.ts';
 import { newId } from './ids.ts';
@@ -23,7 +24,12 @@ export interface HookPayload {
   tool_name?: string;
   tool_input?: { file_path?: string };
   last_assistant_message?: string;
+  /** On `StopFailure`: why the turn ended, such as `rate_limit` or `billing_error`. */
+  error?: string;
 }
+
+/** The first line that says something, short enough for a summary. */
+const firstLine = (text: string | undefined): string => (text ?? '').split('\n').find((line) => line.trim())?.trim().slice(0, 200) ?? '';
 
 interface Session {
   laneId: Id;
@@ -193,14 +199,22 @@ export class Lanes {
       }
       case 'PostToolUse': {
         const path = e.tool_input?.file_path;
-        if (path) this.store.append(actor, { type: 'file.changed', laneId: lane.id, sessionId: e.session_id, path: relative(lane.repoRoot, path), tool: e.tool_name ?? 'Edit' });
+        if (!path) return undefined;
+        const rel = relative(lane.repoRoot, path);
+        const stills = this.#stillsFor(lane, rel);
+        this.store.append(actor, { type: 'file.changed', laneId: lane.id, sessionId: e.session_id, path: rel, tool: e.tool_name ?? 'Edit', ...(stills.length ? { stills } : {}) });
+        return undefined;
+      }
+      // Sent instead of `Stop` when the turn ends on an error (out of usage, an API error). Without it the turn would
+      // read as running until `endStaleTurns`, an hour later. What it changed before failing is still a version.
+      case 'StopFailure': {
+        if (!this.store.state.running[e.session_id]) return undefined;
+        const said = firstLine(e.last_assistant_message);
+        this.#endTurn(lane, actor, e.session_id, session, said || `Stopped: ${e.error ?? 'an error'}`);
         return undefined;
       }
       case 'Stop': {
-        const summary = (e.last_assistant_message ?? '').split('\n').find((line) => line.trim())?.trim().slice(0, 200) ?? '';
-        const versionId = this.#snapshotTurn(lane, e.session_id, session, summary);
-        this.store.append(actor, { type: 'turn.ended', laneId: lane.id, sessionId: e.session_id, ...(versionId ? { versionId } : {}), summary });
-        session.baseTree = undefined;
+        this.#endTurn(lane, actor, e.session_id, session, firstLine(e.last_assistant_message));
         // The agent maintains the screen map. If it just left the map broken, say so before it goes idle.
         const problems = this.syncMap(lane);
         if (!problems.length) return undefined;
@@ -209,6 +223,24 @@ export class Lanes {
       default:
         return undefined;
     }
+  }
+
+  /** The stills an edit to this file shows in, from what each still ran when it was last drawn. Empty when unknown. */
+  #stillsFor(lane: Lane, path: string): string[] {
+    const map = this.store.state.maps[lane.id];
+    if (!map) return [];
+    try {
+      return stillsThatRan(new Records(this.store.dir, lane.id), subjectsOf(map).map((s) => s.key), path);
+    } catch {
+      return [];
+    }
+  }
+
+  /** Logs the end of a session's turn, with a version when the working copy changed during it. */
+  #endTurn(lane: Lane, actor: Actor, sessionId: string, session: Session, summary: string): void {
+    const versionId = this.#snapshotTurn(lane, sessionId, session, summary);
+    this.store.append(actor, { type: 'turn.ended', laneId: lane.id, sessionId, ...(versionId ? { versionId } : {}), summary });
+    session.baseTree = undefined;
   }
 
   /** Makes a version if the working copy changed during the turn. Returns its id. */
