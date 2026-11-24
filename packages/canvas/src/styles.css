@@ -3195,13 +3195,15 @@ button:disabled {
 .following {
   position: absolute;
   left: 50%;
-  top: calc(var(--bar) + env(safe-area-inset-top) + 10px);
+  /* Level with the two panel heads: they are 52 tall and 12 from the top. */
+  top: calc(env(safe-area-inset-top) + 18px);
   transform: translateX(-50%);
   z-index: 16;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 6px 4px 5px;
+  height: 40px;
+  padding: 0 6px 0 6px;
   border-radius: 999px;
   background: var(--c);
   color: #fff;
@@ -4205,7 +4207,7 @@ button:disabled {
   gap: 8px;
   flex: 0 0 auto;
   min-height: 52px;
-  padding: 8px 12px;
+  padding: 8px;
 }
 
 .rail-left .rail-head > .icon-button {
@@ -4713,15 +4715,15 @@ button:disabled {
   align-items: center;
   gap: 4px;
   height: 36px;
-  padding: 0 6px 0 0;
+  padding: 0 4px 0 0;
   border: 1px solid var(--panel-line);
-  border-radius: 10px;
+  border-radius: 18px;
 }
 
 .rail-people .huddle-join {
   height: 34px;
-  padding: 0 10px;
-  border-radius: 9px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
   box-shadow: none;
 }
 

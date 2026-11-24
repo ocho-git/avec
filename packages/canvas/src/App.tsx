@@ -1407,7 +1407,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         <>
           <div className="following-frame" style={{ '--c': colourFor(following.personId) } as React.CSSProperties} aria-hidden="true" />
           <div className="following" style={{ '--c': colourFor(following.personId) } as React.CSSProperties} role="status">
-            <Avatar id={following.personId} name={following.name} size={22} />
+            <Avatar id={following.personId} name={following.name} size={28} />
             <span>Following {following.name}</span>
             <button type="button" className="text-button" onClick={() => followPerson(null)}>
               Stop

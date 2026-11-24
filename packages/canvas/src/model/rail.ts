@@ -1,6 +1,7 @@
 // How wide the right panel is. Pulled by its left edge; kept in this browser, and the page works without it.
-export const RAIL_DEFAULT = 320;
-export const RAIL_MIN = 280;
+export const RAIL_DEFAULT = 380;
+/** Narrow enough to show the tabs, the open tab's name and the huddle in one row; no narrower. */
+export const RAIL_MIN = 360;
 export const RAIL_MAX = 720;
 const KEY = 'avec.rail.right.v1';
 
@@ -20,7 +21,8 @@ export function clampRailWidth(width: number, page: number, leftEdge: number): n
 export function loadRailWidth(): number {
   try {
     const v = Number(localStorage.getItem(KEY));
-    return Number.isFinite(v) && v >= RAIL_MIN && v <= RAIL_MAX ? Math.round(v) : RAIL_DEFAULT;
+    // A width kept from when the minimum was lower is taken up to the new one.
+    return Number.isFinite(v) && v > 0 && v <= RAIL_MAX ? Math.max(RAIL_MIN, Math.round(v)) : RAIL_DEFAULT;
   } catch {
     return RAIL_DEFAULT;
   }
