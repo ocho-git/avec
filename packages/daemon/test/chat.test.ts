@@ -47,6 +47,20 @@ test('tool lines and comment blocks', () => {
   assert.deepEqual(commentsIn(`${block('A', 'one')}\n\n${block('B', 'two')}`), [{ who: 'A', text: 'one' }, { who: 'B', text: 'two' }]);
 });
 
+test('a transcript made large by screenshots is read from its start', () => {
+  const home = mkdtempSync(join(tmpdir(), 'avec-chat-big-'));
+  dirs.push(home);
+  const store = new Store(join(home, 'avec'));
+  store.append({ kind: 'system' }, { type: 'lane.registered', lane: { id: 'lane_b', title: 'app', platform: 'ios', repoRoot: root, branch: 'main', owner: 'p_me', createdAt: 0 } });
+  const dir = transcriptDir(root, home);
+  mkdirSync(dir, { recursive: true });
+  const picture = line({ type: 'user', uuid: 'img', message: { content: [{ type: 'tool_result', content: [{ type: 'image', source: { data: 'x'.repeat(3_000_000) } }] }] } });
+  writeFileSync(join(dir, 'big.jsonl'), [line({ type: 'user', uuid: 'u1', promptSource: 'typed', message: { content: 'first words' } }), picture, line({ type: 'assistant', uuid: 'a1', message: { content: [{ type: 'text', text: 'last words' }] } })].join('\n') + '\n');
+  const chats = new Chats(store, { home });
+  assert.deepEqual(chats.history('lane_b').map((i) => i.text), ['first words', 'last words']);
+  store.close();
+});
+
 test('following: new lines as they are written, a new session from its start', async () => {
   const home = mkdtempSync(join(tmpdir(), 'avec-chat-'));
   dirs.push(home);

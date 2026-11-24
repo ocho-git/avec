@@ -115,7 +115,7 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
   })();
   // Above the box, only when what you send will not be read at once.
   const footnote =
-    presence.kind === 'offline' ? 'What you send waits until it is back.' : presence.kind === 'away' && !mayWake ? `${name} reads this once ${owner} opens ${agentApp(agent)} in ${laneFolder(lane)}.` : null;
+    presence.kind === 'offline' ? 'What you send waits until it is back.' : presence.kind === 'working' && pending.length > 0 ? `${name} is in the middle of a turn. What you sent goes next.` : presence.kind === 'away' && !mayWake ? `${name} reads this once ${owner} opens ${agentApp(agent)} in ${laneFolder(lane)}.` : null;
 
   return (
     <div className="dock-pane talk" aria-label={`${name}'s conversation`}>
@@ -160,13 +160,15 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
           atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }}
       >
+        {/* A note in place of the history when there is none to show. What I sent shows whatever it says. */}
         {view.closed ? (
           <p className="talk-empty">{view.closed}</p>
         ) : !view.loaded && !offline ? (
-          <p className="talk-empty">{slow ? `${mac} has not answered. It may need Avec restarted there: avec stop, then avec open in ${laneFolder(lane)}.` : 'Loading'}</p>
+          <p className="talk-empty">{slow ? `${mac} has not sent the conversation. It may need Avec restarted there: avec stop, then avec open in ${laneFolder(lane)}. What you send still reaches ${name}, and its reply shows in Comments.` : 'Loading'}</p>
         ) : blocks.length === 0 && pending.length === 0 ? (
           <p className="talk-empty">{offline ? `${mac} is offline.` : `Nothing yet. What you ask ${name} here, and what it says back, shows up here.`}</p>
-        ) : (
+        ) : null}
+        {!view.closed && (
           <>
             {blocks.map((b) =>
               b.kind === 'person' ? (

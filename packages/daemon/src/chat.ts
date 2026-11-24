@@ -9,8 +9,11 @@ import { join, relative } from 'node:path';
 import { CHAT_MAX_ITEMS, CHAT_MAX_TEXT, type ChatItem, type Id } from '@avec/protocol';
 import type { Store } from './store.ts';
 
-/** How much of the end of a transcript is read for the history. */
-const TAIL_BYTES = 2_000_000;
+/**
+ * How much of the end of a transcript is read for the history. Transcripts hold screenshots inline, so a short
+ * conversation can be megabytes; reading less would cut off its start.
+ */
+const TAIL_BYTES = 48_000_000;
 
 /** Where Claude Code keeps the transcripts of sessions run in `root`. */
 export function transcriptDir(root: string, home = homedir()): string {
