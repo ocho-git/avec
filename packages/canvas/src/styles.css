@@ -540,6 +540,16 @@ body {
   box-shadow: 0 0 0 1.5px var(--pin-ring);
 }
 
+/* The comment open in front of me: white in the dark, black in the light. */
+.pin[data-open] {
+  --fill: var(--text);
+}
+
+.pin[data-open]::before {
+  background: var(--text);
+  opacity: 1;
+}
+
 .pin[data-detached]::before {
   outline: 1.5px dashed var(--faint);
   outline-offset: 3px;

@@ -897,6 +897,7 @@ export function Surface(props: SurfaceProps) {
             data-resolved={pin.resolved || undefined}
             data-detached={pin.detached || undefined}
             data-active={pin.threadId === openThread || pin.key === hoverPin || undefined}
+            data-open={pin.threadId === openThread || undefined}
             style={{ left: pin.x, top: pin.y, '--stack': pin.stack } as CSSProperties}
           />
         ))}
