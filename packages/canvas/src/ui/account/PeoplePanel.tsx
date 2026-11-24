@@ -5,7 +5,8 @@ import type { ProposeResult } from '../../store/source.ts';
 import { signOut } from './Account.tsx';
 import { ProfileSheet } from './ProfileSheet.tsx';
 import { Avatar } from '../People.tsx';
-import { BellIcon, ChainLinkIcon, CheckIcon, ChevronDown, CopyIcon, PaperPlaneIcon, PenIcon, RenewIcon, SignOutIcon, TrashIcon } from '../icons.tsx';
+import { AtIcon, BellIcon, ChainLinkIcon, CheckIcon, CopyIcon, PaperPlaneIcon, PenIcon, RenewIcon, SignOutIcon, TrashIcon } from '../icons.tsx';
+import { Select } from '../Select.tsx';
 import { Tooltip } from '../Tooltip.tsx';
 
 interface PeoplePanelProps {
@@ -50,11 +51,11 @@ function useCopied(): [boolean, (text: string) => void] {
 function LinkField({ link, label, children }: { link: string; label: string; children?: React.ReactNode }) {
   const [copied, copy] = useCopied();
   return (
-    <div className="share-field">
-      <span className="share-field-icon">
+    <div className="invite-row">
+      <span className="invite-lead">
         <ChainLinkIcon />
       </span>
-      <span className="share-field-text">{shown(link)}</span>
+      <span className="invite-link">{shown(link)}</span>
       <Tooltip tip={copied ? 'Copied' : 'Copy link'}>
         <button type="button" className="share-icon" onClick={() => copy(link)} aria-label={copied ? 'Copied' : `Copy ${label}`}>
           {copied ? <CheckIcon /> : <CopyIcon />}
@@ -210,15 +211,17 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
               </Tooltip>
             </div>
             {emailMode && (
-              <label className="share-select">
-                <BellIcon />
-                <select value={emailMode} onChange={(e) => void changeEmail(e.target.value as EmailMode)} aria-label="Email me about this canvas">
-                  <option value="smart">Email what I miss</option>
-                  <option value="always">Email everything for me</option>
-                  <option value="never">No email</option>
-                </select>
-                <ChevronDown />
-              </label>
+              <Select
+                label="Email me about this canvas"
+                icon={<BellIcon />}
+                value={emailMode}
+                onChange={(next) => void changeEmail(next)}
+                options={[
+                  { value: 'smart', label: 'Email what I miss' },
+                  { value: 'always', label: 'Email everything for me' },
+                  { value: 'never', label: 'No email' },
+                ]}
+              />
             )}
           </section>
         )}
@@ -312,32 +315,24 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
           </ul>
         </section>
 
-        <section className="share-section share-card" aria-label="Invite">
-          <header className="share-head">
-            <h3>Invite</h3>
+        <section className="invite" aria-label="Invite">
+          <header className="invite-head">
+            <h3>Invite people</h3>
+            <p>{owner && roster?.joinLink ? 'Send an email invite, or share the link.' : 'They get an email with a link to join.'}</p>
           </header>
-          <form className="share-invite" onSubmit={invite}>
-            <input type="email" inputMode="email" autoComplete="off" placeholder="Email address" aria-label="Email address to invite" value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
-            <Tooltip tip="Send invite">
-              <button type="submit" className="share-send" disabled={inviteBusy || !email.trim()} aria-label="Send invite">
-                <PaperPlaneIcon />
-              </button>
-            </Tooltip>
-          </form>
-          {sent && (
-            <div className="share-quiet" role="status">
-              {sent.sent ? (
-                <p>Sent to {sent.email}.</p>
-              ) : (
-                <>
-                  <p>Could not email {sent.email}. Send them this link:</p>
-                  <LinkField link={sent.link} label="invite link" />
-                </>
-              )}
-            </div>
-          )}
-          {owner && roster?.joinLink && (
-            <>
+          <div className="invite-group">
+            <form className="invite-row" onSubmit={invite}>
+              <span className="invite-lead">
+                <AtIcon />
+              </span>
+              <input type="email" inputMode="email" autoComplete="off" placeholder="name@example.com" aria-label="Email address to invite" value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+              <Tooltip tip="Send invite">
+                <button type="submit" className="invite-send" data-ready={(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim()) && !inviteBusy) || undefined} disabled={inviteBusy || !email.trim()} aria-label="Send invite">
+                  <PaperPlaneIcon />
+                </button>
+              </Tooltip>
+            </form>
+            {owner && roster?.joinLink && (
               <LinkField link={roster.joinLink} label="join link">
                 <Tooltip tip="New link: the old one stops working">
                   <button type="button" className="share-icon" onClick={() => setAskRenew(true)} aria-label="New join link">
@@ -345,18 +340,34 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
                   </button>
                 </Tooltip>
               </LinkField>
-              {askRenew && (
-                <div className="share-ask" role="alertdialog" aria-label="New join link">
-                  <p>New link? The old one stops working.</p>
-                  <button type="button" className="share-quiet-button" onClick={() => setAskRenew(false)} disabled={renewing}>
-                    Cancel
-                  </button>
-                  <button type="button" className="share-quiet-button share-strong" onClick={() => void renew()} disabled={renewing}>
-                    {renewing ? 'Making' : 'New link'}
-                  </button>
-                </div>
+            )}
+          </div>
+          {sent && (
+            <div className="invite-note" role="status">
+              {sent.sent ? (
+                <p>
+                  <CheckIcon /> Sent to {sent.email}
+                </p>
+              ) : (
+                <>
+                  <p>Could not email {sent.email}. Send them this link:</p>
+                  <div className="invite-group">
+                    <LinkField link={sent.link} label="invite link" />
+                  </div>
+                </>
               )}
-            </>
+            </div>
+          )}
+          {askRenew && (
+            <div className="share-ask" role="alertdialog" aria-label="New join link">
+              <p>New link? The old one stops working.</p>
+              <button type="button" className="share-quiet-button" onClick={() => setAskRenew(false)} disabled={renewing}>
+                Cancel
+              </button>
+              <button type="button" className="share-quiet-button share-strong" onClick={() => void renew()} disabled={renewing}>
+                {renewing ? 'Making' : 'New link'}
+              </button>
+            </div>
           )}
         </section>
 

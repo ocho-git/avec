@@ -5653,7 +5653,7 @@ button:disabled {
 .share {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
   padding: 0 8px 20px;
 }
 
@@ -5669,7 +5669,7 @@ button:disabled {
   flex-direction: column;
   gap: 8px;
   margin: 0 -16px;
-  padding: 4px 16px 14px;
+  padding: 4px 16px 12px;
   background: var(--panel);
   box-shadow: 0 1px 0 var(--hairline);
 }
@@ -5709,47 +5709,10 @@ button:disabled {
   font-weight: 400;
 }
 
-/* A choice in a box of its own: an icon, the choice, a chevron. */
-.share-select {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 10px;
-  border-radius: 10px;
-  background: var(--press);
-  color: var(--dim);
-}
-
-.share-select svg {
-  flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  pointer-events: none;
-}
-
-.share-select select {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: 0;
-  outline: 0;
-  appearance: none;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  cursor: pointer;
-}
-
-.share-select:focus-within {
-  box-shadow: inset 0 0 0 1px var(--faint);
-}
-
 .share-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
 }
 
 .share-head {
@@ -5952,10 +5915,6 @@ button:disabled {
   color: var(--text);
 }
 
-.share-card .share-ask {
-  margin-left: 2px;
-}
-
 .share-ask {
   display: flex;
   align-items: center;
@@ -5975,87 +5934,6 @@ button:disabled {
   background: var(--press);
 }
 
-/* Inviting: one box with the email field and the join link in it. */
-.share-card {
-  gap: 10px;
-  padding: 12px;
-  border-radius: 14px;
-  background: var(--press);
-}
-
-.share-card .share-head {
-  padding: 0 2px;
-}
-
-.share-invite,
-.share-field {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  height: 40px;
-  padding: 0 4px 0 12px;
-  border-radius: 10px;
-  background: var(--panel);
-  box-shadow: 0 0 0 1px var(--panel-line);
-}
-
-.share-invite:focus-within {
-  box-shadow: inset 0 0 0 1px var(--faint);
-}
-
-.share-invite input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-}
-
-.share-send {
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  background: var(--text);
-  color: var(--panel);
-}
-
-.share-send svg {
-  width: 17px;
-  height: 17px;
-}
-
-.share-send:disabled {
-  background: transparent;
-  color: var(--faint);
-}
-
-.share-field-icon {
-  display: grid;
-  flex: 0 0 auto;
-  color: var(--faint);
-}
-
-.share-field-icon svg {
-  width: 16px;
-  height: 16px;
-}
-
-.share-field-text {
-  flex: 1;
-  min-width: 0;
-  margin-left: 4px;
-  overflow: hidden;
-  color: var(--dim);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  user-select: all;
-}
 
 /* Our own tooltip (ui/Tooltip.tsx): a small label above or below what it explains, on the page, not on the canvas. */
 .tip {
@@ -6106,4 +5984,285 @@ button:disabled {
   .tip {
     animation: none;
   }
+}
+
+/* Our own dropdown (ui/Select.tsx): a button with the choice, and a menu that opens from it. */
+.select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: var(--press);
+  color: var(--text);
+  text-align: left;
+  transition: background-color 120ms var(--ease);
+}
+
+.select-icon,
+.select-chevron {
+  display: grid;
+  flex: 0 0 auto;
+  color: var(--dim);
+}
+
+.select-icon svg,
+.select-chevron svg {
+  width: 16px;
+  height: 16px;
+}
+
+.select-chevron {
+  transition: transform 180ms var(--ease);
+}
+
+.select[data-open] .select-chevron {
+  transform: rotate(180deg);
+}
+
+.select-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select:focus-visible {
+  outline: 0;
+  box-shadow: inset 0 0 0 1px var(--faint);
+}
+
+@media (hover: hover) {
+  .select:hover,
+  .select[data-open] {
+    background: color-mix(in srgb, var(--text) 10%, transparent);
+  }
+}
+
+.select-menu {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  outline: 0;
+  box-shadow: 0 0 0 1px var(--panel-line), 0 12px 32px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.08);
+  transform-origin: top left;
+  animation: select-in 170ms var(--ease);
+}
+
+.select-menu[data-above] {
+  transform-origin: bottom left;
+}
+
+@keyframes select-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(-4px);
+  }
+}
+
+.select-menu[data-above] {
+  animation-name: select-in-above;
+}
+
+@keyframes select-in-above {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+}
+
+.select-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px 0 6px;
+  border-radius: 8px;
+  cursor: default;
+  user-select: none;
+}
+
+.select-option[data-active] {
+  background: var(--press);
+}
+
+.select-check {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 20px;
+  color: var(--accent);
+}
+
+.select-check svg {
+  width: 18px;
+  height: 18px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .select-menu {
+    background: #2c2c2e;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .select-menu,
+  .select-chevron {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* Inviting people: a card with a title, one line, and the email field and join link as one grouped list. */
+.invite {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--press);
+}
+
+.invite-head h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-transform: none;
+}
+
+.invite-head p {
+  margin: 2px 0 0;
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.invite-group {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel) 72%, transparent);
+}
+
+.invite-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 44px;
+  padding: 0 6px 0 12px;
+}
+
+/* A line between rows, starting where the text starts. */
+.invite-row + .invite-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 40px;
+  right: 0;
+  border-top: 1px solid var(--hairline);
+}
+
+.invite-row:focus-within {
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+.invite-lead {
+  display: grid;
+  flex: 0 0 auto;
+  width: 20px;
+  place-items: center;
+  color: var(--faint);
+}
+
+.invite-lead svg {
+  width: 17px;
+  height: 17px;
+}
+
+.invite-row input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.invite-row input::placeholder {
+  color: var(--faint);
+}
+
+.invite-link {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: all;
+}
+
+.invite-send {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--faint);
+  transition: background-color 160ms var(--ease), color 160ms var(--ease), transform 160ms var(--ease);
+}
+
+.invite-send svg {
+  width: 16px;
+  height: 16px;
+}
+
+.invite-send[data-ready] {
+  background: var(--accent);
+  color: #fff;
+}
+
+.invite-send[data-ready]:active {
+  transform: scale(0.92);
+}
+
+.invite-note {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.invite-note p {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.invite-note p svg {
+  width: 16px;
+  height: 16px;
+  color: var(--green);
+}
+
+.invite .share-ask {
+  margin: 0;
 }
