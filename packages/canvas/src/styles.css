@@ -5270,3 +5270,32 @@ button:disabled {
   left: calc(-8px / var(--k, 1));
   bottom: calc(-8px / var(--k, 1));
 }
+
+/* The lane's name opens and closes the left panel. */
+.bar-title-button {
+  padding: 4px 6px;
+  margin: 0 0 0 4px;
+  border-radius: 8px;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease);
+}
+
+@media (hover: hover) {
+  .bar-title-button:hover {
+    background: var(--press);
+  }
+}
+
+.bar-title-button[aria-expanded='true'] {
+  background: none;
+}
+
+/* The logo leads the left head, on the same line as what is below it. */
+.rail-left .bar-logo {
+  margin: 0 8px 0 4px;
+}

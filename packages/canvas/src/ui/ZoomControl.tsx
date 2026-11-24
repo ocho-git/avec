@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { INK } from '../model/ink.ts';
 import type { ViewportController } from '../viewport/controller.ts';
-import { FitIcon, MinusIcon, NoteIcon, PenIcon, PlusIcon, UndoIcon } from './icons.tsx';
+import { MinusIcon, NoteIcon, PenIcon, PlusIcon, UndoIcon } from './icons.tsx';
 import type { Tool } from './Surface.tsx';
 
 interface ToolsProps {
@@ -60,15 +60,17 @@ export function Tools({ controller, onFit, tool, onTool, ink, onInk, onUndo }: T
         <button type="button" className="icon-button" onClick={() => controller.stepZoom(1 / 1.5)} aria-label="Zoom out" title="Zoom out  −">
           <MinusIcon />
         </button>
-        <button type="button" className="zoom-level" onClick={() => controller.zoomToActual()} aria-label={`Zoom ${percent} percent. Show at 100 percent`} title="Zoom to 100%  0">
+        <button
+          type="button"
+          className="zoom-level"
+          onClick={() => (percent === 100 ? onFit() : controller.zoomToActual())}
+          aria-label={percent === 100 ? 'Zoom 100 percent. Zoom to fit' : `Zoom ${percent} percent. Show at 100 percent`}
+          title={percent === 100 ? 'Zoom to fit  1' : 'Zoom to 100%  0'}
+        >
           {percent}%
         </button>
         <button type="button" className="icon-button" onClick={() => controller.stepZoom(1.5)} aria-label="Zoom in" title="Zoom in  +">
           <PlusIcon />
-        </button>
-        <span className="zoom-rule" />
-        <button type="button" className="icon-button" onClick={onFit} aria-label="Zoom to fit" title="Zoom to fit  1">
-          <FitIcon />
         </button>
       </div>
     </div>

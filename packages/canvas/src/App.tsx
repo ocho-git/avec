@@ -20,7 +20,7 @@ import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
 import type { CanvasStore } from './store/store.ts';
 import { CommentsPanel } from './ui/CommentsPanel.tsx';
-import { ChevronDown, CloseIcon, CommentsIcon, PeopleIcon, PhoneIcon, SidebarIcon } from './ui/icons.tsx';
+import { ChevronDown, CloseIcon, CommentsIcon, PeopleIcon, PhoneIcon } from './ui/icons.tsx';
 import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
@@ -1249,13 +1249,14 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       />
       <aside ref={leftRail} className="dock rail rail-left" data-open={leftShown} aria-label="Canvas">
         <header className="rail-head">
-          {!empty && (
-            <button type="button" className="icon-button" aria-expanded={panels.navigator} onClick={() => togglePanel('navigator')} aria-label="Navigator" title="Navigator  [">
-              <SidebarIcon />
+          <Logo />
+          {empty ? (
+            <span className="bar-title">{lane?.title ?? 'Avec'}</span>
+          ) : (
+            <button type="button" className="bar-title bar-title-button" aria-expanded={panels.navigator} onClick={() => togglePanel('navigator')} title="Screens and flows  [">
+              {lane?.title ?? 'Avec'}
             </button>
           )}
-          <Logo />
-          <span className="bar-title">{lane?.title ?? 'Avec'}</span>
           {shownVersion !== undefined && (
             <button type="button" className="bar-version" aria-expanded={leftOpen && panels.versions} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title="Versions  V">
               v{shownVersion}
