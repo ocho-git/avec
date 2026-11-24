@@ -6905,3 +6905,16 @@ button:disabled {
 .rail-people:has(.huddle-join:focus-visible) {
   border-color: var(--accent);
 }
+
+/* Online (listening or at work): the face is filled with Claude's colour and the symbol is white. Away or offline it
+   stays quiet and grey. */
+.agent-face[data-presence='listening'],
+.agent-face[data-presence='working'] {
+  background: #d97757;
+  color: #fff;
+}
+
+.agent-face .agent-mark {
+  width: 16px;
+  height: 16px;
+}
