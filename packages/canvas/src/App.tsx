@@ -1419,8 +1419,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           </div>
         </>
       )}
-      {hs.status === 'joined' && <ScreenPips state={hs} />}
-      {hs.status === 'joined' && !huddleOptions.facesOnCursors && <FaceCluster state={hs} tint={huddleOptions.tint} onReframe={() => huddle.reframe()} />}
+      {/* With the faces in the cluster, a shared screen is a tile there; the corner pictures are for faces on cursors. */}
+      {hs.status === 'joined' && huddleOptions.facesOnCursors && <ScreenPips state={hs} onStop={() => void huddle.setSharing(false)} />}
+      {hs.status === 'joined' && !huddleOptions.facesOnCursors && <FaceCluster state={hs} tint={huddleOptions.tint} onReframe={() => huddle.reframe()} onStopSharing={() => void huddle.setSharing(false)} />}
       {hs.status === 'joined' && floatAt && <FloatStrip target={floatAt} state={hs} onMute={(m) => void huddle.setMuted(m)} />}
       {chatAt && (
         <ChatField

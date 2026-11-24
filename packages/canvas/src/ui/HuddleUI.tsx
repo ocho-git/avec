@@ -35,6 +35,37 @@ export function Face({ person, speaking, size = 44, origin, onReframe }: { perso
   );
 }
 
+/**
+ * Someone sharing their screen takes the place of their face in the cluster: the screen, with their face as a small
+ * round bubble in its corner. Your own has a Stop button. Under the pointer it grows, away from the window's edges
+ * like a face, to a size that can be read.
+ */
+function ScreenTile({ person, speaking, size, origin, onStop }: { person: HuddlePerson; speaking: boolean; size: number; origin: string; onStop?: (() => void) | undefined }) {
+  const name = useDirectory().get(person.personId)?.name || person.name;
+  const settings = person.screen!.getSettings();
+  const aspect = settings.width && settings.height ? settings.width / settings.height : 16 / 10;
+  const width = Math.round(size * aspect);
+  return (
+    <span
+      className="screen-tile"
+      style={{ '--c': colourFor(person.personId), width, height: size, transformOrigin: origin, '--grow': Math.max(1.6, Math.min(5, 380 / width)) } as CSSProperties}
+      title={`${person.self ? 'Your screen' : `${name}’s screen`}`}
+    >
+      <span className="screen-tile-video">
+        <TrackVideo track={person.screen!} />
+      </span>
+      <span className="screen-tile-face">
+        <Face person={person} speaking={speaking} size={Math.max(24, Math.round(size * 0.42))} />
+      </span>
+      {onStop && (
+        <button type="button" className="screen-tile-stop" onClick={onStop}>
+          Stop sharing
+        </button>
+      )}
+    </span>
+  );
+}
+
 export interface HuddleOptions {
   facesOnCursors: boolean;
   tint: boolean;
@@ -216,7 +247,7 @@ function clearOfTools(at: { x: number; y: number }, width: number, height: numbe
  * corner. Always fully in view: kept inside while dragged or resized, and eased back inside when the window, the
  * panels or the number of faces change. Place, size and direction are remembered per person in this browser.
  */
-export function FaceCluster({ state, tint, onReframe }: { state: HuddleState; tint: boolean; onReframe?: () => void }) {
+export function FaceCluster({ state, tint, onReframe, onStopSharing }: { state: HuddleState; tint: boolean; onReframe?: () => void; onStopSharing?: () => void }) {
   const [place, setPlace] = useState<ClusterPlace>(loadCluster);
   const box = useRef<HTMLDivElement>(null);
   const grab = useRef<{ id: number; dx: number; dy: number; resize: boolean; from: number; startX: number; startY: number } | null>(null);
@@ -236,7 +267,7 @@ export function FaceCluster({ state, tint, onReframe }: { state: HuddleState; ti
       window.removeEventListener('resize', onResize);
     };
   });
-  const faces = state.people.filter((p) => p.face || !p.self);
+  const faces = state.people.filter((p) => p.face || !p.self || p.screen);
   if (faces.length === 0) return null;
   const room = floatRoom();
   // As large as asked, but never larger than fits: a smaller window or more people shrink the faces, not push the
@@ -316,9 +347,13 @@ export function FaceCluster({ state, tint, onReframe }: { state: HuddleState; ti
       onPointerCancel={up}
       aria-label="Faces in the huddle"
     >
-      {faces.map((p, i) => (
-        <Face key={p.peerId} person={p} speaking={state.speaking.has(p.personId)} size={size} origin={growFrom(i)} onReframe={p.self ? onReframe : undefined} />
-      ))}
+      {faces.map((p, i) =>
+        p.screen ? (
+          <ScreenTile key={p.peerId} person={p} speaking={state.speaking.has(p.personId)} size={size} origin={growFrom(i)} onStop={p.self ? onStopSharing : undefined} />
+        ) : (
+          <Face key={p.peerId} person={p} speaking={state.speaking.has(p.personId)} size={size} origin={growFrom(i)} onReframe={p.self ? onReframe : undefined} />
+        ),
+      )}
       <button type="button" className="face-cluster-turn" onClick={turn} aria-label={place.column ? 'Faces in a row' : 'Faces in a column'} title={place.column ? 'Faces in a row' : 'Faces in a column'}>
         <TurnIcon />
       </button>
@@ -335,10 +370,11 @@ const PIP_LARGE = 960;
  * Shared screens as small pictures in the bottom-left corner of the window, fixed to the interface (they do not pan
  * or zoom with the canvas), stacked when there are several. The one under the pointer grows to a readable size,
  * anchored to its corner, and shrinks back when the pointer leaves; a tap toggles it on touch; a pin keeps it open.
- * Always fully in view, small or open. Your own share is not shown back to you.
+ * Always fully in view, small or open. Your own share is among them, as "Your screen" with a Stop sharing button, so you
+ * see what the others see and can end it from there.
  */
-export function ScreenPips({ state }: { state: HuddleState }) {
-  const sharing = state.people.filter((p) => p.screen && !p.self);
+export function ScreenPips({ state, onStop }: { state: HuddleState; onStop(): void }) {
+  const sharing = state.people.filter((p) => p.screen);
   const [open, setOpen] = useState<string | null>(null);
   const [pinned, setPinned] = useState<string | null>(null);
   const [, relayout] = useState(0);
@@ -382,7 +418,12 @@ export function ScreenPips({ state }: { state: HuddleState }) {
             }}
           >
             <TrackVideo track={p.screen!} />
-            <span className="screen-pip-name">{p.name.split(' ')[0]}’s screen</span>
+            <span className="screen-pip-name">{p.self ? 'Your screen' : `${p.name.split(' ')[0]}’s screen`}</span>
+            {p.self && (
+              <button type="button" className="screen-pip-stop" onClick={onStop}>
+                Stop sharing
+              </button>
+            )}
             {isOpen && (
               <button
                 type="button"
