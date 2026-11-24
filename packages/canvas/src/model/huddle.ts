@@ -56,3 +56,103 @@ export function clusterFaceSize(want: number, count: number, column: boolean, ro
   const fits = Math.min((along - 12 - 8 * (n - 1)) / n, across - 12);
   return Math.max(min, Math.floor(Math.min(want, fits)));
 }
+
+/** Away this long, with nobody speaking, and the huddle is left: a tab forgotten in the background costs minutes. */
+export const AWAY_MS = 10 * 60_000;
+
+/**
+ * Whether to leave the huddle now: the page has been hidden for `AWAY_MS` and nobody has spoken since it was
+ * hidden (or for `AWAY_MS`, whichever is less). Never while the huddle floats in a window of its own, since
+ * that window is still in front of someone.
+ */
+export function awayTooLong(a: { hiddenSince: number | null; lastVoice: number; floating: boolean; now: number }): boolean {
+  if (a.hiddenSince === null || a.floating) return false;
+  return a.now - a.hiddenSince >= AWAY_MS && a.now - a.lastVoice >= AWAY_MS;
+}
+
+// Echo from someone's speakers. Browsers cancel the voices they play from their own microphone, but not always: loud
+// or external speakers, Bluetooth delay, a microphone on another device. Then the others hear themselves back,
+// a moment late. Seen from the leaking side, the sign is plain: its microphone rises and falls with the other voices.
+// When that is seen, its microphone is held quiet while others speak, unless it is clearly someone talking over them.
+
+/** About seven seconds of levels, read 14 times a second. */
+const ECHO_WINDOW = 100;
+/** Enough of others speaking to judge by: about two seconds. */
+const ECHO_MIN_TICKS = 28;
+/** How closely the microphone must follow the others to be called echo. */
+const ECHO_FOLLOW = 0.6;
+/** Talking over someone: this much louder than their echo would be. */
+const OVER_ECHO = 3;
+/** The microphone stays held this long after the others stop, for the tail of the echo. */
+const ECHO_TAIL_MS = 250;
+const VOICE_ON = 0.035;
+
+export interface EchoState {
+  /** Recent levels, oldest first: this microphone, and the loudest of the others. */
+  mine: number[];
+  others: number[];
+  /** Echo has been seen on this microphone (it stays so for the rest of the huddle). */
+  leaking: boolean;
+  /** How loud the echo is next to the voices it comes from, once seen. */
+  ratio: number;
+  /** When the others were last speaking (ms). */
+  othersAt: number;
+}
+
+export const quietEcho: EchoState = { mine: [], others: [], leaking: false, ratio: 0, othersAt: -Infinity };
+
+/** Pearson correlation of two series, `b` shifted `lag` steps later; NaN when either is flat. */
+function follows(a: readonly number[], b: readonly number[], lag: number, keep: readonly boolean[]): number {
+  let n = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+  for (let i = 0; i + lag < b.length; i++) {
+    if (!keep[i]) continue;
+    const x = a[i]!, y = b[i + lag]!;
+    n++;
+    sa += x;
+    sb += y;
+    saa += x * x;
+    sbb += y * y;
+    sab += x * y;
+  }
+  if (n < 2) return NaN;
+  const cov = sab / n - (sa / n) * (sb / n);
+  const va = saa / n - (sa / n) ** 2, vb = sbb / n - (sb / n) ** 2;
+  return va > 1e-9 && vb > 1e-9 ? cov / Math.sqrt(va * vb) : NaN;
+}
+
+/**
+ * One reading: this microphone's level and the loudest other voice's. Returns the new state, and whether the
+ * microphone should send now (`open`). Until echo is seen it always sends.
+ */
+export function echoStep(was: EchoState, mine: number, others: number, now: number): { state: EchoState; open: boolean } {
+  const state: EchoState = {
+    ...was,
+    mine: [...was.mine, mine].slice(-ECHO_WINDOW),
+    others: [...was.others, others].slice(-ECHO_WINDOW),
+    othersAt: others >= VOICE_ON ? now : was.othersAt,
+  };
+  if (!state.leaking) {
+    const keep = state.others.map((o) => o >= VOICE_ON);
+    if (keep.filter(Boolean).length >= ECHO_MIN_TICKS) {
+      // Echo comes back up to a few readings late: try each delay and take the best.
+      let best = -1;
+      for (let lag = 0; lag <= 4; lag++) best = Math.max(best, follows(state.others, state.mine, lag, keep) || -1);
+      let sumMine = 0, sumOthers = 0;
+      keep.forEach((k, i) => {
+        if (!k) return;
+        sumMine += state.mine[i]!;
+        sumOthers += state.others[i]!;
+      });
+      const ratio = sumOthers > 0 ? sumMine / sumOthers : 0;
+      // Following closely, and quieter than the voices themselves: their echo, not someone answering.
+      if (best >= ECHO_FOLLOW && ratio > 0.02 && ratio < 1) {
+        state.leaking = true;
+        state.ratio = ratio;
+      }
+    }
+  }
+  if (!state.leaking) return { state, open: true };
+  const othersSpeaking = now - state.othersAt <= ECHO_TAIL_MS;
+  const talkingOver = mine >= Math.max(VOICE_ON, others * state.ratio * OVER_ECHO);
+  return { state, open: !othersSpeaking || talkingOver };
+}

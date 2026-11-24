@@ -2,7 +2,7 @@
 // per canvas; the room hands each person a pass. Everything here is off until Join is pressed: no microphone or
 // camera is asked for before that.
 import type { RoomApi } from '../auth/api.ts';
-import { speakingNow } from '../model/huddle.ts';
+import { awayTooLong, echoStep, quietEcho, speakingNow, type EchoState } from '../model/huddle.ts';
 import { startFaceCam, type FaceCam } from './facecam.ts';
 import { VoiceMeter } from './meter.ts';
 
@@ -33,9 +33,11 @@ export interface HuddleState {
   sharing: boolean;
   /** People sitting together: no sound is played here, so the room does not echo. */
   sameRoom: boolean;
+  /** Something to tell this person once, not a problem: "You left the huddle while you were away." */
+  notice: string | null;
 }
 
-const idle: HuddleState = { status: 'idle', problem: null, people: [], speaking: new Set(), muted: false, camera: 'off', noDetector: false, sharing: false, sameRoom: false };
+const idle: HuddleState = { status: 'idle', problem: null, people: [], speaking: new Set(), muted: false, camera: 'off', noDetector: false, sharing: false, sameRoom: false, notice: null };
 
 type Meeting = Awaited<ReturnType<(typeof import('@cloudflare/realtimekit'))['default']['init']>>;
 type Participant = { id: string; name: string; customParticipantId?: string; audioTrack?: MediaStreamTrack; videoTrack?: MediaStreamTrack; audioEnabled?: boolean; videoEnabled?: boolean; screenShareEnabled?: boolean; screenShareTracks?: { video?: MediaStreamTrack; audio?: MediaStreamTrack } };
@@ -54,6 +56,15 @@ export class Huddle {
   /** Speaking measured from each voice's own level (the main source); activeSpeaker adds to it. */
   #meter: VoiceMeter | null = null;
   #levelSpeaking: ReadonlySet<string> = new Set();
+  /** Echo from this person's speakers (`echoStep`): watched on a copy of the microphone, held on the one sent. */
+  #echo: EchoState = quietEcho;
+  #me: { personId: string; sent: MediaStreamTrack; measured: MediaStreamTrack } | null = null;
+  /** When anyone in the huddle last spoke (performance.now()), and when this page was hidden, or null. */
+  #lastVoice = 0;
+  #hiddenSince: number | null = null;
+  #awayTimer: ReturnType<typeof setInterval> | undefined;
+  /** Left because this page was away; said when it is looked at again. */
+  #leftAway = false;
   /** The last activeSpeaker events, as they came, for checking in a real meeting. */
   #events: { at: number; payload: unknown }[] = [];
 
@@ -75,13 +86,19 @@ export class Huddle {
 
   async join(api: RoomApi, canvasId: string): Promise<void> {
     if (this.#state.status !== 'idle') return;
-    this.#set({ status: 'joining', problem: null });
+    this.#set({ status: 'joining', problem: null, notice: null });
+    this.#leftAway = false;
+    this.#lastVoice = performance.now();
+    this.#watchAway();
     // Made here, in the click that joins, so the browser lets it measure.
     this.#meter?.stop();
-    this.#meter = new VoiceMeter((speaking) => {
-      this.#levelSpeaking = speaking;
-      this.#speaking();
-    });
+    this.#meter = new VoiceMeter(
+      (speaking) => {
+        this.#levelSpeaking = speaking;
+        this.#speaking();
+      },
+      (levels, now) => this.#checkEcho(levels, now),
+    );
     (window as unknown as { __avecHuddle?: unknown }).__avecHuddle = { check: () => this.check() };
     const pass = await api.huddlePass(canvasId);
     if (!pass.ok) {
@@ -124,6 +141,7 @@ export class Huddle {
   }
 
   async leave(): Promise<void> {
+    this.#unwatchAway();
     const meeting = this.#meeting;
     this.#meeting = null;
     this.#face?.stop();
@@ -131,6 +149,9 @@ export class Huddle {
     this.#meter?.stop();
     this.#meter = null;
     this.#levelSpeaking = new Set();
+    this.#me?.measured.stop();
+    this.#me = null;
+    this.#echo = quietEcho;
     for (const a of this.#audio.values()) a.remove();
     this.#audio.clear();
     clearTimeout(this.#speakTimer);
@@ -148,6 +169,8 @@ export class Huddle {
     if (!self) return;
     if (muted) await self.disableAudio();
     else await self.enableAudio();
+    // Never come back from mute still held by the echo check.
+    if (!muted && this.#me) this.#me.sent.enabled = true;
     this.#set({ muted });
     this.#sync();
   }
@@ -224,11 +247,66 @@ export class Huddle {
     const now = performance.now();
     const speaking = speakingNow(this.#lastSpoke, now);
     for (const id of this.#levelSpeaking) speaking.add(id);
+    if (speaking.size > 0) this.#lastVoice = now;
     const same = speaking.size === this.#state.speaking.size && [...speaking].every((s) => this.#state.speaking.has(s));
     if (!same) this.#set({ speaking });
     clearTimeout(this.#speakTimer);
     // While someone is speaking, look again soon to let the ring go; nothing runs once everyone is quiet.
     if ([...this.#lastSpoke.values()].some((at) => now - at < 900)) this.#speakTimer = setTimeout(() => this.#speaking(), 300);
+  }
+
+  // A huddle forgotten in a background tab: left after a while hidden with nobody speaking (`awayTooLong`). Hidden
+  // tabs run timers once a minute at most, which is plenty here.
+  #onVisibility = (): void => {
+    if (document.visibilityState === 'hidden') {
+      this.#hiddenSince ??= performance.now();
+      return;
+    }
+    this.#hiddenSince = null;
+    if (this.#leftAway) {
+      this.#leftAway = false;
+      this.#set({ notice: 'You left the huddle while you were away.' });
+    }
+  };
+
+  #watchAway(): void {
+    this.#unwatchAway();
+    this.#hiddenSince = document.visibilityState === 'hidden' ? performance.now() : null;
+    document.addEventListener('visibilitychange', this.#onVisibility);
+    this.#awayTimer = setInterval(() => {
+      if (this.#state.status !== 'joined') return;
+      const floating = !!(window as unknown as { documentPictureInPicture?: { window: Window | null } }).documentPictureInPicture?.window;
+      if (!awayTooLong({ hiddenSince: this.#hiddenSince, lastVoice: this.#lastVoice, floating, now: performance.now() })) return;
+      void this.leave().then(() => {
+        // Told when they look again; the listener is put back for that one message.
+        this.#leftAway = true;
+        document.addEventListener('visibilitychange', this.#onVisibility, { once: true });
+      });
+    }, 30_000);
+  }
+
+  #unwatchAway(): void {
+    clearInterval(this.#awayTimer);
+    this.#awayTimer = undefined;
+    document.removeEventListener('visibilitychange', this.#onVisibility);
+    this.#hiddenSince = null;
+  }
+
+  #checkEcho(levels: ReadonlyMap<string, number>, now: number): void {
+    const me = this.#me;
+    if (!me || this.#state.muted) return;
+    let others = 0;
+    for (const [id, level] of levels) if (id !== me.personId) others = Math.max(others, level);
+    const was = this.#echo.leaking;
+    const { state, open } = echoStep(this.#echo, levels.get(me.personId) ?? 0, others, now);
+    this.#echo = state;
+    if (me.sent.enabled !== open) me.sent.enabled = open;
+    if (!was && state.leaking) this.#set({ notice: 'Others were hearing themselves through your speakers. Your microphone now stays quiet while they speak. Headphones avoid this.' });
+  }
+
+  /** The notice has been shown. */
+  clearNotice(): void {
+    if (this.#state.notice) this.#set({ notice: null });
   }
 
   #people(): HuddlePerson[] {
@@ -279,7 +357,14 @@ export class Huddle {
     const voices = new Map<string, MediaStreamTrack>();
     for (const p of people) if (p.audio) voices.set(p.personId, p.audio);
     const me = people.find((p) => p.self);
-    if (me && self?.audioTrack && self.audioEnabled && !this.#state.muted) voices.set(me.personId, self.audioTrack);
+    if (me && self?.audioTrack && self.audioEnabled && !this.#state.muted) {
+      // Measured on a copy: the echo check may hold the sent track quiet, and must still hear this microphone.
+      if (this.#me?.sent !== self.audioTrack) {
+        this.#me?.measured.stop();
+        this.#me = { personId: me.personId, sent: self.audioTrack, measured: self.audioTrack.clone() };
+      }
+      voices.set(me.personId, this.#me.measured);
+    }
     this.#meter?.set(voices);
     this.#set({ people });
   }

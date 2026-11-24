@@ -320,7 +320,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const say = useCallback((text: string, tone?: 'error') => setToast({ text, ...(tone ? { tone } : {}) }), []);
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), toast.tone === 'error' ? 6000 : 2400);
+    // Long enough to read: a short note goes quickly, a sentence or two stays.
+    const timer = setTimeout(() => setToast(null), toast.tone === 'error' ? 6000 : Math.min(9000, Math.max(2400, toast.text.length * 55)));
     return () => clearTimeout(timer);
   }, [toast]);
 
@@ -777,6 +778,11 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   useEffect(() => {
     if (hs.problem) say(hs.problem, 'error');
   }, [hs.problem, say]);
+  useEffect(() => {
+    if (!hs.notice) return;
+    say(hs.notice);
+    huddle.clearNotice();
+  }, [hs.notice, say, huddle]);
   useEffect(() => {
     const go = () => void huddle.leave();
     window.addEventListener('pagehide', go);

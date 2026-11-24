@@ -45,3 +45,46 @@ test('faces in the cluster are as large as asked, but never larger than fits in 
   assert.equal(clusterFaceSize(224, 1, false, { left: 0, top: 0, right: 1000, bottom: 150 }), 138);
   assert.equal(clusterFaceSize(224, 30, false, { left: 0, top: 0, right: 400, bottom: 300 }), 32);
 });
+
+test('a huddle is left after ten minutes hidden with nobody speaking, and only then', async () => {
+  const { awayTooLong, AWAY_MS } = await import('../src/model/huddle.ts');
+  const now = 1_000_000_000;
+  const quiet = now - AWAY_MS;
+  assert.equal(awayTooLong({ hiddenSince: quiet, lastVoice: quiet - 1, floating: false, now }), true);
+  assert.equal(awayTooLong({ hiddenSince: null, lastVoice: 0, floating: false, now }), false, 'in front of someone');
+  assert.equal(awayTooLong({ hiddenSince: quiet + 1, lastVoice: 0, floating: false, now }), false, 'not hidden long enough');
+  assert.equal(awayTooLong({ hiddenSince: quiet, lastVoice: now - 60_000, floating: false, now }), false, 'someone spoke a minute ago');
+  assert.equal(awayTooLong({ hiddenSince: quiet, lastVoice: 0, floating: true, now }), false, 'floating in its own window');
+});
+
+test('echo: a microphone that follows the others is held quiet while they speak, and only then', async () => {
+  const { echoStep, quietEcho } = await import('../src/model/huddle.ts');
+  // Someone else speaks in bursts; this microphone hears them back at a fifth, one reading late.
+  const voice = (i: number) => (Math.sin(i / 3) > 0 ? 0.08 + 0.04 * Math.sin(i * 1.7) : 0.005);
+  let s = quietEcho;
+  let opened = 0;
+  for (let i = 0; i < 120; i++) {
+    const r = echoStep(s, i > 0 ? voice(i - 1) * 0.2 : 0, voice(i), i * 70);
+    s = r.state;
+    if (i > 80 && voice(i) > 0.05 && r.open) opened++;
+  }
+  assert.equal(s.leaking, true);
+  assert.equal(opened, 0, 'held while they speak');
+  // They stop: the microphone sends again after the tail.
+  let r = echoStep(s, 0.001, 0.001, 200 * 70);
+  assert.equal(r.open, true);
+  // Talking over them, loudly: it sends.
+  r = echoStep(r.state, 0.2, 0.08, 201 * 70);
+  assert.equal(r.open, true);
+});
+
+test('echo: two people simply talking is not echo', async () => {
+  const { echoStep, quietEcho } = await import('../src/model/huddle.ts');
+  let s = quietEcho;
+  for (let i = 0; i < 120; i++) {
+    const them = Math.sin(i / 3) > 0 ? 0.09 : 0.004;
+    const me = Math.sin(i / 5 + 2) > 0.3 ? 0.1 + 0.03 * Math.cos(i) : 0.003;
+    s = echoStep(s, me, them, i * 70).state;
+  }
+  assert.equal(s.leaking, false);
+});

@@ -17,13 +17,15 @@ export class VoiceMeter {
   readonly #meters = new Map<string, Meter>();
   #timer: ReturnType<typeof setInterval> | undefined;
   readonly #onChange: (speaking: ReadonlySet<string>) => void;
+  readonly #onLevels: ((levels: ReadonlyMap<string, number>, now: number) => void) | undefined;
   #speaking = new Set<string>();
 
-  /** Made in the click that joins, so the browser lets it run. */
-  constructor(onChange: (speaking: ReadonlySet<string>) => void) {
+  /** Made in the click that joins, so the browser lets it run. `onLevels` hears every reading (for the echo check). */
+  constructor(onChange: (speaking: ReadonlySet<string>) => void, onLevels?: (levels: ReadonlyMap<string, number>, now: number) => void) {
     this.#ctx = new AudioContext();
     void this.#ctx.resume().catch(() => undefined);
     this.#onChange = onChange;
+    this.#onLevels = onLevels;
   }
 
   /** The voices to measure now, by person id (a muted or missing voice is left out). */
@@ -69,12 +71,15 @@ export class VoiceMeter {
   #tick(): void {
     const now = performance.now();
     const speaking = new Set<string>();
+    const levels = new Map<string, number>();
     for (const [id, m] of this.#meters) {
       m.analyser.getFloatTimeDomainData(m.samples);
       m.level = rms(m.samples);
+      levels.set(id, m.level);
       m.voice = voiceStep(m.voice, m.level, now);
       if (m.voice.speaking) speaking.add(id);
     }
+    this.#onLevels?.(levels, now);
     this.#emit(speaking);
   }
 
