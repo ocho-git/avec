@@ -6657,6 +6657,8 @@ button:disabled {
   position: relative;
   display: flex;
   flex: 0 0 auto;
+  /* Its ring (2px, 4px when open) is drawn outside it: room so the ring sits as far from the panel's edge as the tabs do on the left. */
+  margin-right: 4px;
 }
 
 .agent-face {
