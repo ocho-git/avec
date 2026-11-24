@@ -101,7 +101,7 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
   };
 
   return (
-    <div className="dock-pane people" aria-label="People">
+    <div className="dock-pane people" aria-label="Sharing">
       {editing && (
         <header className="dock-head">
           <h2>Your profile</h2>

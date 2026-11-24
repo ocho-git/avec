@@ -4846,3 +4846,33 @@ button:disabled {
 .rail[data-closing] .rail-head .rail-people .huddle-join {
   padding: 0 12px 0 10px;
 }
+
+/* Joined: the controls are a row of their own across the head, and the faces stay in the top row. */
+.rail-huddle {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+.rail-huddle .huddle-controls {
+  width: 100%;
+  height: 40px;
+  gap: 0;
+  padding: 0 6px 0 14px;
+  justify-content: space-between;
+  border-radius: 10px;
+}
+
+.rail-huddle .huddle-controls .icon-button {
+  width: 36px;
+  height: 32px;
+  border-radius: 8px;
+}
+
+.rail-huddle .huddle-leave {
+  height: 32px;
+  padding: 0 12px;
+}
+
+.rail-people:not(:has(.huddle-join)):not(:has(.huddle-controls)) {
+  padding: 0 6px;
+}

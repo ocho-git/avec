@@ -1059,6 +1059,24 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   if (rightTab !== null) rightLast.current = rightTab;
   const rightShown = useRailMotion(rightRail, rightTab !== null);
   const rightNow = rightTab ?? (rightShown ? rightLast.current : null);
+  // Joined, on a wide page, the huddle's controls are a row of their own under the tabs; otherwise the join button sits by the faces.
+  const joinedWide = hs.status === 'joined' && !narrow;
+  const huddleBar = room ? (
+    <HuddleControls
+        state={hs}
+        options={huddleOptions}
+        onJoin={() => void huddle.join(roomApi, canvasId)}
+        onLeave={() => void huddle.leave()}
+        onMute={(m) => void huddle.setMuted(m)}
+        onCamera={(on) => void huddle.setCamera(on)}
+        onShare={(on) => void huddle.setSharing(on)}
+        onSameRoom={(on) => huddle.setSameRoom(on)}
+        onOptions={chooseHuddleOptions}
+        compact={narrow}
+        others={huddlePeople.map((p) => p.name)}
+        onFloat={canFloat() ? () => void float() : undefined}
+    />
+  ) : null;
   const openCount = threads.filter((t) => t.status === 'open').length;
   const shownVersion = picked ?? newest;
   const toolHint = tool === 'note' && !selection ? 'Click empty space to leave a note' : tool === 'pen' ? (narrow ? 'Draw with one finger, then say what it is about' : 'Draw on a still, then say what it is about') : null;
@@ -1228,9 +1246,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                 </button>
               )}
               {room && (
-                <button type="button" className="icon-button" aria-pressed={peopleOpen} onClick={togglePeople} aria-label="People" title="People and invites">
+                <button type="button" className="icon-button" aria-pressed={peopleOpen} onClick={togglePeople} aria-label="Sharing" title="Sharing: who is on this canvas, and invites">
                   <PeopleIcon />
-                  <span className="tab-label" aria-hidden="true"><span><span>People</span></span></span>
+                  <span className="tab-label" aria-hidden="true"><span><span>Sharing</span></span></span>
                 </button>
               )}
             </div>
@@ -1241,23 +1259,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
             </span>
             {room && (
               <div className="rail-people">
-              {room && (
-                <HuddleControls
-                  state={hs}
-                  options={huddleOptions}
-                  onJoin={() => void huddle.join(roomApi, canvasId)}
-                  onLeave={() => void huddle.leave()}
-                  onMute={(m) => void huddle.setMuted(m)}
-                  onCamera={(on) => void huddle.setCamera(on)}
-                  onShare={(on) => void huddle.setSharing(on)}
-                  onSameRoom={(on) => huddle.setSameRoom(on)}
-                  onOptions={chooseHuddleOptions}
-                  compact={narrow}
-                  others={huddlePeople.map((p) => p.name)}
-                  onFloat={canFloat() ? () => void float() : undefined}
-                />
-              )}
-              {room && !narrow && <Faces speaking={hs.speaking} inHuddle={inHuddleIds} people={people.filter((p) => p.person.id !== viewer.me)} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
+              {!joinedWide && huddleBar}
+              {!narrow && <Faces speaking={hs.speaking} inHuddle={inHuddleIds} people={people.filter((p) => p.person.id !== viewer.me)} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
               </div>
             )}
             {!room && source === 'daemon' && (
@@ -1266,6 +1269,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
               </button>
             )}
           </div>
+          {room && joinedWide && <div className="rail-huddle">{huddleBar}</div>}
         </header>
         {rightNow === 'people' && room && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onProfile={profileSaved} />}
         {rightNow === 'share' && <SharePane />}
