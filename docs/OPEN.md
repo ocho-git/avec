@@ -16,9 +16,11 @@ What is half done, waiting, unproven or not started. Updated 23 November 2026. K
 | Profiles (avatar, name, username) | Live | Jip's verdict |
 | Email-link sign-in | Switched on in Firebase on 23 November after a friend hit "not switched on yet" | Confirm with that friend that the link arrives and signs in |
 | Notification email | One test landed in spam | See one real notification arrive; look at why spam (new domain, no history) |
+| Iterations (`docs/build/I1-iterations.md`) | First slice built and tried on zwaailicht with a stand-in agent, on a private daemon. Not in the room, not on Jip's running daemon | A real agent run (Claude's CLI is out of credits until 29 November; Codex 0.142.5 needs an upgrade for its model); deploy the room; restart the daemon. Then blind picks, play a take in the simulator |
 
 ## Never proven
 
+- Takes built by a real agent: how long the directions and the parallel runs take, and whether three takes come out really different.
 - A friend on another network: opening a canvas, commenting, watching and driving the simulator.
 - A second Mac: linking it, pulling a build onto it.
 - Stream delay over distance, and on a poor connection.

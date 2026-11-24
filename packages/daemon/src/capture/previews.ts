@@ -12,7 +12,7 @@ import type { Simulator } from './simulator.ts';
 export const defaultClock = '2026-01-15T09:41:00+01:00';
 
 /** Opens every state's preview in the host, one after another, and logs a frame for each. */
-export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }): Promise<{ frames: Id[]; problems: string[] }> {
+export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id): Promise<{ frames: Id[]; problems: string[] }> {
   const host = map.app.previewHost;
   if (!host) return { frames: [], problems: [] };
   const versionId = store.state.laneVersions[lane.id]?.at(-1);
@@ -20,7 +20,7 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
   return sim.queue.run(async () => {
     await sim.ready();
     const problems: string[] = [];
-    const stills = new Stills(store, lane, versionId);
+    const stills = new Stills(store, lane, versionId, baseline);
     const tree = store.state.versions[versionId]?.tree;
     // A fixed moment for every preview, so sample data that says "15 minutes ago" always shows the same clock time.
     const now = map.app.clock ?? defaultClock;

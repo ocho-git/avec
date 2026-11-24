@@ -1,0 +1,372 @@
+// Iterations: one screen tried a few ways at once. Each take is a git worktree forked from the lane's newest
+// version, built by its own headless agent run, kept on a private ref, and photographed like a version.
+// Picking one brings its change into the lane's working copy as a new version; the rest stay as refs.
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { levelOn, type Actor, type Here, type Id, type Iteration, type Lane, type LogEntry, type MapScreen, type ScreenMap, type Take } from '@avec/protocol';
+import { readMap } from './capture/flows.ts';
+import { diffTrees, git, keepTree, snapshot } from './git.ts';
+import { newId } from './ids.ts';
+import type { Lanes } from './lanes.ts';
+import type { Store } from './store.ts';
+
+const run = promisify(execFile);
+const system: Actor = { kind: 'system' };
+const LETTERS = ['A', 'B', 'C', 'D'];
+
+/**
+ * Who builds the takes. `claude` and `codex` are the agents' own command lines, run headless under this Mac's
+ * own logins. `command` is any program: it gets the prompt on stdin and `AVEC_STEP` (`plan` or `take`) in its
+ * environment, and answers on stdout. Set by the Mac's owner in `settings.json` as `takeAgent`, never from a canvas.
+ */
+export type TakeAgent = 'claude' | 'codex' | { command: string[] };
+
+export interface IterationsOptions {
+  /** Where the takes' worktrees go. Outside any project, so no other project's instructions reach the agent. */
+  takesDir?: string;
+  agent?: () => TakeAgent;
+  /** Takes the stills of a take's version. Resolves when they are in the log. */
+  capture: (lane: Lane, take: Take, root: string, tree: string, anchor: Iteration['anchor']) => Promise<{ frames: number; problems: string[] }>;
+  /** Where the takes' builds go, per take id, so they can be cleared with the take. */
+  derivedDir?: string;
+}
+
+export class Iterations {
+  readonly store: Store;
+  readonly lanes: Lanes;
+  readonly takesDir: string;
+  #options: IterationsOptions;
+  /** Iterations being worked on here, so one is never started twice. */
+  #working = new Set<Id>();
+
+  constructor(store: Store, lanes: Lanes, options: IterationsOptions) {
+    this.store = store;
+    this.lanes = lanes;
+    this.#options = options;
+    this.takesDir = options.takesDir ?? join(homedir(), '.avec', 'takes');
+    store.subscribe((entry) => this.#onEntry(entry));
+  }
+
+  #here(): Here {
+    return this.lanes.here;
+  }
+
+  /** A lane hosted by this Mac. */
+  #local(lane: Lane | undefined): lane is Lane {
+    return !!lane && (lane.host === undefined || lane.host === this.#here().host);
+  }
+
+  /**
+   * Iterations left half way when the daemon last stopped: their agent runs died with it. They are ended, and
+   * their worktrees cleared; the takes that finished keep their refs and stills.
+   */
+  endStale(): number {
+    let ended = 0;
+    for (const it of Object.values(this.store.state.iterations)) {
+      if (!this.#local(this.store.state.lanes[it.laneId])) continue;
+      if (it.status === 'planning' || it.status === 'running') {
+        this.store.append(system, { type: 'iteration.ended', iterationId: it.id, outcome: 'failed', note: 'This Mac’s daemon stopped while the takes were being built.' });
+        this.#clear(it);
+        ended++;
+      }
+    }
+    return ended;
+  }
+
+  #onEntry(entry: LogEntry): void {
+    const op = entry.op;
+    if (op.type === 'iteration.asked') {
+      const it = this.store.state.iterations[op.iteration.id];
+      if (it && this.#local(this.store.state.lanes[it.laneId]) && !this.#working.has(it.id)) {
+        this.#working.add(it.id);
+        void this.#start(it.id).catch((error) => this.#fail(it.id, error)).finally(() => this.#working.delete(it.id));
+      }
+    }
+    if (op.type === 'iteration.decided') {
+      const it = this.store.state.iterations[op.iterationId];
+      if (it && this.#local(this.store.state.lanes[it.laneId])) void this.#decide(it.id).catch((error) => this.#note(it.id, error));
+    }
+  }
+
+  #fail(id: Id, error: unknown): void {
+    const it = this.store.state.iterations[id];
+    if (!it || it.status === 'picked' || it.status === 'dropped' || it.status === 'failed') return;
+    const note = oneLine(error instanceof Error ? error.message : String(error));
+    console.error(`${new Date().toISOString()} iteration ${id} failed: ${note}`);
+    this.store.append(system, { type: 'iteration.ended', iterationId: id, outcome: 'failed', note });
+    this.#clear(it);
+  }
+
+  #note(id: Id, error: unknown): void {
+    this.store.append(system, { type: 'iteration.noted', iterationId: id, note: oneLine(error instanceof Error ? error.message : String(error)) });
+  }
+
+  // Starting: check, fork, plan, build.
+
+  async #start(id: Id): Promise<void> {
+    const state = this.store.state;
+    const it = state.iterations[id]!;
+    const lane = state.lanes[it.laneId]!;
+    // This Mac checks for itself, whatever the room let in.
+    if (it.author.kind !== 'person' || levelOn(state, lane, it.author.id, this.#here()) < 2) throw new Error('Only people who may prompt this Mac’s agent can ask for takes.');
+    const read = readMap(lane.repoRoot);
+    if (!read || 'problems' in read) throw new Error('This lane has no usable screen map.');
+    const screen = read.map.screens.find((s) => s.id === it.anchor.screenId);
+    if (!screen) throw new Error(`The screen map has no screen "${it.anchor.screenId}".`);
+
+    // The takes start from the working copy as it is now, as a version of the lane.
+    this.lanes.syncVersion(lane);
+    const fromId = this.store.state.laneVersions[lane.id]?.at(-1);
+    const from = this.store.state.versions[fromId ?? ''];
+    if (!from) throw new Error('The lane has no version yet. Take its stills once first.');
+    const base = from.ref ?? keepTree(lane.repoRoot, from.tree, `${lane.id}/${from.n}`, `avec version ${from.n}`);
+
+    const letters = LETTERS.slice(0, it.count);
+    const dirs = letters.map((letter) => join(this.takesDir, id, letter));
+    mkdirSync(join(this.takesDir, id), { recursive: true });
+    for (const dir of dirs) git(lane.repoRoot, ['worktree', 'add', '--detach', dir, base]);
+
+    const started = Date.now();
+    const directions = await this.#plan(it, read.map, screen, dirs[0]!);
+    console.log(`${new Date().toISOString()} iteration ${id}: ${directions.length} directions in ${Math.round((Date.now() - started) / 1000)} s`);
+    const takes = letters.map((letter, i) => ({ id: newId('tk'), letter, direction: directions[i]! }));
+    this.store.append(system, { type: 'iteration.planned', iterationId: id, fromVersionId: from.id, takes });
+
+    // Every take's agent at once; their stills one after another, in the lane's one simulator.
+    await Promise.all(takes.map((take, i) => this.#build(id, lane, read.map, screen, take.id, dirs[i]!, from.tree)));
+  }
+
+  async #plan(it: Iteration, map: ScreenMap, screen: MapScreen, cwd: string): Promise<string[]> {
+    const state = it.anchor.stateId ? screen.states.find((s) => s.id === it.anchor.stateId) : undefined;
+    const source = screen.source && existsSync(join(cwd, screen.source)) ? readFileSync(join(cwd, screen.source), 'utf8').slice(0, 40_000) : '';
+    const prompt = [
+      `You are planning ${it.count} takes on one screen of the app ${map.app.name}. Do not change anything.`,
+      '',
+      `Screen: ${screen.title}${screen.source ? ` (${screen.source})` : ''}${state ? `, in the state "${state.title}"` : ''}.`,
+      `What the person asked for: """${it.prompt}"""`,
+      '',
+      `Write ${it.count} directions, one per take. Each is one line of at most 80 characters: a name of two to four words, a colon, then what that take does. Make them clearly different from each other, and each a real answer to what was asked.`,
+      '',
+      `Answer with only a JSON array of ${it.count} strings.`,
+      ...(source ? ['', 'The screen’s source:', '```', source, '```'] : []),
+    ].join('\n');
+    const answer = await runAgent(this.#agent(), 'plan', cwd, prompt, {}, 4 * 60_000);
+    const list = parseDirections(answer, it.count);
+    if (!list) throw new Error(`The agent did not answer with ${it.count} directions.`);
+    return list;
+  }
+
+  async #build(id: Id, lane: Lane, map: ScreenMap, screen: MapScreen, takeId: Id, dir: string, fromTree: string): Promise<void> {
+    const take = () => this.store.state.iterations[id]?.takes.find((t) => t.id === takeId);
+    const update = (status: Take['status'], extra: { note?: string; versionId?: Id } = {}) =>
+      this.store.append(system, { type: 'take.updated', iterationId: id, takeId, status, ...extra });
+    const it = this.store.state.iterations[id]!;
+    const me = take()!;
+    try {
+      update('building');
+      const started = Date.now();
+      const state = it.anchor.stateId ? screen.states.find((s) => s.id === it.anchor.stateId) : undefined;
+      const others = it.takes.filter((t) => t.id !== takeId).map((t) => `${t.letter}: ${t.direction}`);
+      const prompt = [
+        `You are building take ${me.letter} of ${it.takes.length} for one screen of the app ${map.app.name}. The other takes are being built at the same time in other folders; yours must stay true to its own direction.`,
+        '',
+        `Screen: ${screen.title}${screen.source ? ` (${screen.source})` : ''}${state ? `, in the state "${state.title}"` : ''}.`,
+        `What the person asked for: """${it.prompt}"""`,
+        `Your direction: ${me.direction}`,
+        ...(others.length ? [`The other takes: ${others.join('; ')}`] : []),
+        '',
+        '- Change only what this needs, and keep the app compiling.',
+        '- Keep the accessibility identifiers that exist, and give new elements one in the same style.',
+        '- Keep every #Preview working: the stills are taken from them.',
+        '- Do not commit, and do not run builds.',
+        '',
+        'When you are done, answer with one line of at most 100 characters saying what you did.',
+      ].join('\n');
+      const said = oneLine(await runAgent(this.#agent(), 'take', dir, prompt, { AVEC_TAKE_LETTER: me.letter, AVEC_TAKE_DIRECTION: me.direction }, 20 * 60_000), 140);
+      const tree = snapshot(dir);
+      if (tree === fromTree) return void update('failed', { note: said ? `Nothing changed. ${said}` : 'The agent changed nothing.' });
+      const files = diffTrees(dir, fromTree, tree).map((f) => ({ ...f, source: 'git' as const }));
+      const versionId = newId('v');
+      this.store.append(system, {
+        type: 'version.created',
+        version: { id: versionId, laneId: takeId, n: 1, kind: 'turn', tree, ref: keepTree(dir, tree, `takes/${id}/${me.letter}`, `avec take ${me.letter}: ${me.direction}`), files, summary: said || me.direction, createdAt: Date.now() },
+      });
+      console.log(`${new Date().toISOString()} iteration ${id}: take ${me.letter} built in ${Math.round((Date.now() - started) / 1000)} s, ${files.length} files`);
+      update('capturing', { versionId, ...(said ? { note: said } : {}) });
+      // A take that built is worth picking even when some of its stills did not come: say so, and keep it.
+      try {
+        const shot = await this.#options.capture(lane, take()!, dir, tree, it.anchor);
+        if (shot.problems.length) console.log(`${new Date().toISOString()} iteration ${id}: take ${me.letter}: ${shot.problems.join(' ')}`);
+        update('ready');
+      } catch (error) {
+        const why = oneLine(error instanceof Error ? error.message : String(error), 160);
+        console.error(`${new Date().toISOString()} iteration ${id}: take ${me.letter}: stills failed: ${why}`);
+        update('ready', { note: `${said ? `${said} ` : ''}Some stills did not come: ${why}` });
+      }
+    } catch (error) {
+      update('failed', { note: oneLine(error instanceof Error ? error.message : String(error), 200) });
+    }
+  }
+
+  #agent(): TakeAgent {
+    return this.#options.agent?.() ?? 'claude';
+  }
+
+  // Deciding: bring one take into the lane, or none.
+
+  async #decide(id: Id): Promise<void> {
+    const it = this.store.state.iterations[id];
+    if (!it || it.picking === undefined) return;
+    const lane = this.store.state.lanes[it.laneId]!;
+    if (levelOn(this.store.state, lane, it.pickingBy ?? '', this.#here()) < 2) throw new Error('Only people who may prompt this Mac’s agent can pick.');
+    if (it.picking === null) {
+      this.store.append(system, { type: 'iteration.ended', iterationId: id, outcome: 'dropped' });
+      this.#clear(it);
+      return;
+    }
+    const take = it.takes.find((t) => t.id === it.picking);
+    const version = this.store.state.versions[take?.versionId ?? ''];
+    const from = this.store.state.versions[it.fromVersionId ?? ''];
+    if (!take || !version || !from) throw new Error('That take has nothing to bring in.');
+    const state = this.store.state;
+    if (Object.values(state.turns).some((t) => t.laneId === lane.id && t.endedAt === undefined && state.running[t.sessionId] === t.id)) throw new Error('The lane’s agent is working. Pick again when it is done.');
+
+    // The take's change, applied to the working copy only: the person's index and branch are left alone.
+    const patch = (await run('git', ['diff', '--binary', '--no-renames', from.tree, version.tree], { cwd: lane.repoRoot, maxBuffer: 200_000_000 })).stdout;
+    try {
+      await applyPatch(lane.repoRoot, patch);
+    } catch {
+      throw new Error(`${take.letter} could not be brought in: the lane has changed the same lines since the takes started.`);
+    }
+    const tree = snapshot(lane.repoRoot);
+    const versions = this.store.state.laneVersions[lane.id] ?? [];
+    const last = this.store.state.versions[versions.at(-1) ?? ''];
+    const files = diffTrees(lane.repoRoot, last?.tree ?? from.tree, tree).map((f) => ({ ...f, source: 'git' as const }));
+    const n = versions.length + 1, versionId = newId('v');
+    // A turn's kind, so the lane's stills are taken again for it like after any agent turn.
+    this.store.append(system, {
+      type: 'version.created',
+      version: { id: versionId, laneId: lane.id, n, kind: 'turn', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`), files, summary: `Picked ${take.letter}: ${take.direction}`, createdAt: Date.now() },
+    });
+    this.store.append(system, { type: 'iteration.ended', iterationId: id, outcome: 'picked', takeId: take.id, versionId });
+    this.#clear(it);
+  }
+
+  /** Removes the takes' worktrees and builds. Their refs and stills stay. */
+  #clear(it: Iteration): void {
+    const lane = this.store.state.lanes[it.laneId];
+    const dir = join(this.takesDir, it.id);
+    if (lane && existsSync(dir)) {
+      for (const letter of LETTERS) {
+        const path = join(dir, letter);
+        if (!existsSync(path)) continue;
+        try {
+          git(lane.repoRoot, ['worktree', 'remove', '--force', path]);
+        } catch {
+          rmSync(path, { recursive: true, force: true });
+        }
+      }
+      try {
+        git(lane.repoRoot, ['worktree', 'prune']);
+      } catch {
+        // Nothing to prune.
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+    const derived = this.#options.derivedDir;
+    const takes = this.store.state.iterations[it.id]?.takes ?? it.takes;
+    if (derived) for (const t of takes) rmSync(join(derived, t.id), { recursive: true, force: true });
+  }
+}
+
+async function applyPatch(root: string, patch: string): Promise<void> {
+  if (!patch.trim()) return;
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn('git', ['apply', '--whitespace=nowarn', '-'], { cwd: root, stdio: ['pipe', 'ignore', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', (d) => (err += d));
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(err.trim() || `git apply exited ${code}`))));
+    child.stdin.end(patch);
+  });
+}
+
+/**
+ * Runs the agent once, headless, in `cwd`, and returns its last message. A take may edit files and read; it
+ * may not run commands (Claude) or only inside its folder, with no network (Codex's sandbox). Nobody can
+ * approve a tool from here, so nothing that needs approval is offered.
+ */
+export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number): Promise<string> {
+  if (agent === 'claude') {
+    const args = ['-p', '--output-format', 'json', '--permission-mode', step === 'plan' ? 'default' : 'acceptEdits', '--tools', step === 'plan' ? '' : 'Read,Edit,Write,Glob,Grep'];
+    if (step === 'plan') args.push('--no-session-persistence', '--effort', 'medium');
+    const out = await spawnWith('claude', args, cwd, prompt, env, timeout);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(out);
+    } catch {
+      throw new Error(`Claude answered with something that is not JSON: ${oneLine(out, 160)}`);
+    }
+    const result = (Array.isArray(parsed) ? parsed.findLast((e) => e?.type === 'result') : parsed) as { is_error?: boolean; result?: string } | undefined;
+    if (!result) throw new Error('Claude ended without a result.');
+    if (result.is_error) throw new Error(`Claude: ${oneLine(result.result ?? 'failed', 200)}`);
+    return result.result ?? '';
+  }
+  if (agent === 'codex') {
+    const file = join(tmpdir(), `avec-take-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
+    try {
+      await spawnWith('codex', ['exec', '-s', step === 'plan' ? 'read-only' : 'workspace-write', '--skip-git-repo-check', '-o', file, '-'], cwd, prompt, env, timeout);
+      return existsSync(file) ? readFileSync(file, 'utf8') : '';
+    } finally {
+      rmSync(file, { force: true });
+    }
+  }
+  const [command, ...args] = agent.command;
+  if (!command) throw new Error('The take agent command is empty.');
+  return spawnWith(command, args, cwd, prompt, { ...env, AVEC_STEP: step }, timeout);
+}
+
+function spawnWith(command: string, args: string[], cwd: string, input: string, env: Record<string, string>, timeout: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    const timer = setTimeout(() => child.kill('SIGTERM'), timeout);
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(new Error(`${command} could not start: ${error.message}`));
+    });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      if (signal) return reject(new Error(`${command} took too long and was stopped.`));
+      // Claude reports its own errors in the JSON on stdout, with a non-zero exit: let the caller read them.
+      if (code !== 0 && !(command === 'claude' && out.trim())) return reject(new Error(`${command} exited ${code}: ${oneLine(err || out, 200)}`));
+      resolve(out.trim());
+    });
+    child.stdin.end(input);
+  });
+}
+
+/** A JSON array of `count` short strings, found anywhere in the answer. */
+export function parseDirections(answer: string, count: number): string[] | undefined {
+  const start = answer.indexOf('['), end = answer.lastIndexOf(']');
+  if (start < 0 || end <= start) return undefined;
+  try {
+    const list = JSON.parse(answer.slice(start, end + 1)) as unknown;
+    if (!Array.isArray(list)) return undefined;
+    const lines = list.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map((s) => oneLine(s, 120));
+    return lines.length >= count ? lines.slice(0, count) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The last non-empty line, trimmed and cut to `max` characters. */
+export function oneLine(text: string, max = 300): string {
+  const line = text.split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? '';
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}

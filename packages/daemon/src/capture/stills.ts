@@ -27,11 +27,14 @@ export class Stills {
   #versionId: Id;
   #tail: Promise<void> = Promise.resolve();
   #failure: unknown;
+  #baseline: Id | undefined;
 
-  constructor(store: Store, lane: Lane, versionId: Id) {
+  /** `baseline`: a lane whose newest still of the same subject a frame is compared with when it has no earlier one of its own (a take, against its lane). */
+  constructor(store: Store, lane: Lane, versionId: Id, baseline?: Id) {
     this.#store = store;
     this.#lane = lane;
     this.#versionId = versionId;
+    this.#baseline = baseline;
   }
 
   /** Queues one capture. Returns at once. */
@@ -51,7 +54,7 @@ export class Stills {
           frame.viewport = capture.screen;
           frame.pinned = capture.pinned;
         }
-        await markChange(this.#store, frame);
+        await markChange(this.#store, frame, this.#baseline);
         this.#store.append({ kind: 'system' }, { type: 'frame.captured', frame });
         this.frames.push(frame.id);
       } catch (error) {
@@ -77,9 +80,12 @@ export function previousFrame(state: CanvasState, frame: Frame): Frame | undefin
     .sort((a, b) => n(b.versionId) - n(a.versionId) || b.capturedAt - a.capturedAt)[0];
 }
 
-/** Sets `frame.change` when the still differs from the same subject in the version before. */
-export async function markChange(store: Store, frame: Frame): Promise<void> {
-  const before = previousFrame(store.state, frame);
+/**
+ * Sets `frame.change` when the still differs from the same subject in the version before, or, with nothing
+ * before it, from the newest still of the same subject in `baseline`.
+ */
+export async function markChange(store: Store, frame: Frame, baseline?: Id): Promise<void> {
+  const before = previousFrame(store.state, frame) ?? (baseline ? store.state.frames[store.state.current[baseline]?.[subjectKey(frame.subject)] ?? ''] : undefined);
   if (!before || before.image.hash === frame.image.hash) return;
   const was = store.image(before.image.hash), is = store.image(frame.image.hash);
   if (!was || !is) return;

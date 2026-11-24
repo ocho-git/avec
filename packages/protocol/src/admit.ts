@@ -3,7 +3,7 @@
 import { mayPropose, type Op } from './ops.ts';
 import type { Actor, Anchor } from './records.ts';
 import type { CanvasState } from './state.ts';
-import { ownsLane, type Here } from './permissions.ts';
+import { levelOn, ownsLane, type Here } from './permissions.ts';
 import { parseMentions } from './text.ts';
 
 /**
@@ -95,6 +95,32 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
     }
     case 'media.removed':
       return state.media[proposed.mediaId] ? { type: 'media.removed', mediaId: proposed.mediaId } : 'There is no such picture.';
+    case 'iteration.asked': {
+      // Takes start several agent runs on the lane's Mac: only for people who may prompt its agent.
+      const i = proposed.iteration;
+      const lane = state.lanes[typeof i?.laneId === 'string' ? i.laneId : ''];
+      const body = text(i?.prompt);
+      const short = (v: unknown) => (typeof v === 'string' && v.length > 0 && v.length <= 200 ? v : undefined);
+      const screenId = short(i?.anchor?.screenId), stateId = short(i?.anchor?.stateId);
+      if (!idOk(i?.id) || state.iterations[i.id]) return 'Bad or reused id.';
+      if (!lane) return 'There is no such lane.';
+      if (!screenId) return 'Say which screen to try.';
+      if (!body) return 'Say what to try, in at most 4000 characters.';
+      if (!Number.isInteger(i.count) || i.count < 2 || i.count > 4) return 'Ask for 2 to 4 takes.';
+      if (me.kind !== 'person' || levelOn(state, lane, me.id, here) < 2) return 'Only people who may prompt this Mac’s agent can ask for takes.';
+      return { type: 'iteration.asked', iteration: { id: i.id, laneId: lane.id, anchor: { screenId, ...(stateId ? { stateId } : {}) }, prompt: body, count: i.count } };
+    }
+    case 'iteration.decided': {
+      const it = state.iterations[proposed.iterationId];
+      if (!it) return 'There is no such iteration.';
+      if (it.status === 'picked' || it.status === 'dropped' || it.status === 'failed') return 'This iteration is over.';
+      if (me.kind !== 'person' || levelOn(state, state.lanes[it.laneId], me.id, here) < 2) return 'Only people who may prompt this Mac’s agent can pick.';
+      if (proposed.takeId === null) return { type: 'iteration.decided', iterationId: it.id, takeId: null };
+      const take = it.takes.find((t) => t.id === proposed.takeId);
+      if (!take) return 'There is no such take.';
+      if (take.status !== 'ready') return 'That take is not ready.';
+      return { type: 'iteration.decided', iterationId: it.id, takeId: take.id };
+    }
     default:
       return 'A canvas cannot send this.';
   }

@@ -243,6 +243,57 @@ export interface Turn {
   versionId?: Id;
 }
 
+/**
+ * One way of doing what an iteration asked, built by its own agent run in its own git worktree.
+ * Its id stands in for a lane id: its version and its stills carry it as `laneId`, so they sit beside the
+ * lane's own and never mix with them (`laneVersions[take.id]`, `current[take.id]`).
+ */
+export interface Take {
+  id: Id;
+  /** A, B, C or D. */
+  letter: string;
+  /** One line: what this take tries. */
+  direction: string;
+  status: 'waiting' | 'building' | 'capturing' | 'ready' | 'failed';
+  /** The agent's one line on what it did, or why the take failed. */
+  note?: string;
+  versionId?: Id;
+}
+
+/**
+ * Someone asked for a screen to be tried a few ways. The lane's Mac plans one direction per take, builds the
+ * takes side by side, and takes stills of what each one changed. Picking one brings it into the lane.
+ */
+export interface Iteration {
+  id: Id;
+  laneId: Id;
+  /** The screen it is about. */
+  anchor: { screenId: string; stateId?: string };
+  prompt: string;
+  /** How many takes were asked for, 2 to 4. */
+  count: number;
+  author: Actor;
+  /** The lane's version the takes start from. */
+  fromVersionId?: Id;
+  /**
+   * `planning`: the directions are being written. `running`: takes are being built. `ready`: every take is done
+   * or failed. `picked`, `dropped`, `failed`: it is over.
+   */
+  status: 'planning' | 'running' | 'ready' | 'picked' | 'dropped' | 'failed';
+  takes: Take[];
+  /** Set once a pick has been asked for, until it is done or refused. */
+  picking?: Id | null;
+  /** Who asked for that pick. */
+  pickingBy?: Id;
+  picked?: Id;
+  /** The lane's version that brought the picked take in. */
+  versionId?: Id;
+  /** Why it failed, or why a pick could not be done. */
+  note?: string;
+  createdAt: Time;
+  endedAt?: Time;
+}
+
 /** The stable key of what a frame shows, for lining frames up across versions. */
 export function subjectKey(s: FrameSubject): string {
   if (s.flowId !== undefined) return `flow:${s.flowId}#${s.stepIndex ?? 0}`;

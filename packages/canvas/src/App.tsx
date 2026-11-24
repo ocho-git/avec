@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Logo } from './ui/Logo';
 import { SharePane } from './ui/SharePane.tsx';
 import { ShortcutSheet } from './ui/ShortcutSheet.tsx';
+import { Takes } from './ui/Takes.tsx';
+import { iterationLine, iterationsOn, openIterations } from './model/takes.ts';
 import { useRailMotion } from './ui/rail-morph.ts';
 import { clampRailWidth, loadRailWidth, RAIL_DEFAULT, saveRailWidth } from './model/rail.ts';
 import type { Anchor, Frame, Id, Rect, Stroke, Thread } from '@avec/protocol';
@@ -108,6 +110,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const [side, setSide] = useState<'people' | 'share' | null>(null);
   // The shortcut sheet, and what was open when every panel was put away (to bring it back).
   const [helpOpen, setHelpOpen] = useState(false);
+  /** The iteration whose takes are open over the canvas. */
+  const [takesOpen, setTakesOpen] = useState<string | null>(null);
   const putAway = useRef<{ panels: Panels; side: 'people' | 'share' | null; sim: boolean } | null>(null);
   // How wide the right panel is: pulled by its left edge, kept in this browser.
   const [railPulled, setRailW] = useState(loadRailWidth);
@@ -152,6 +156,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const lane = Object.values(state.lanes)[0];
   const laneId = lane?.id;
   const map = laneId ? state.maps[laneId] : undefined;
+  /** The newest iteration still being built or waiting for a pick. */
+  const activeTakes = openIterations(state, laneId)[0];
   const viewKey = `${laneId ?? ''}:${view}`;
 
   // The state is changed in place, so `rev` is what says it changed.
@@ -322,6 +328,14 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   }, [tool, narrow]);
 
   const say = useCallback((text: string, tone?: 'error') => setToast({ text, ...(tone ? { tone } : {}) }), []);
+  const askTakes = useCallback(async (screenId: string, stateId: string | undefined, prompt: string, count: number): Promise<string | null> => {
+    if (!laneId) return 'There is no lane here.';
+    const id = newId('it');
+    const result = await propose({ type: 'iteration.asked', iteration: { id, laneId, anchor: { screenId, ...(stateId ? { stateId } : {}) }, prompt, count } });
+    if (!result.ok) return result.reason;
+    setTakesOpen(id);
+    return null;
+  }, [laneId, propose]);
   useEffect(() => {
     if (!toast) return;
     // Long enough to read: a short note goes quickly, a sentence or two stays.
@@ -1465,11 +1479,14 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                   : undefined
               }
               onClose={() => setSelection(null)}
+              iterations={laneId ? iterationsOn(state, laneId, selectedFrame.frame.subject.screenId) : []}
+              onAskTakes={lane ? (prompt, count) => askTakes(selectedFrame.frame.subject.screenId, selectedFrame.frame.subject.stateId, prompt, count) : undefined}
+              onOpenTakes={setTakesOpen}
             />
           ) : null}
         </Anchored>
       )}
-      {(raised || running.length > 0 || huddleNotice) && (
+      {(raised || running.length > 0 || huddleNotice || (activeTakes && !takesOpen)) && (
         <div className="mac-notices" role="status">
           {huddleNotice && (
             <div className="mac-notice">
@@ -1480,6 +1497,17 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
               </button>
               <button type="button" className="icon-button" onClick={() => setHuddleNotice(null)} aria-label="Dismiss">
                 <CloseIcon />
+              </button>
+            </div>
+          )}
+          {activeTakes && !takesOpen && (
+            <div className="mac-notice" data-quiet={activeTakes.status !== 'ready' || undefined}>
+              <span className="dot" data-kind={activeTakes.status === 'ready' ? 'done' : 'working'} />
+              <span className="mac-notice-text">
+                {map?.screens.find((sc) => sc.id === activeTakes.anchor.screenId)?.title ?? activeTakes.anchor.screenId}: {iterationLine(activeTakes)}
+              </span>
+              <button type="button" className="text-button" data-strong onClick={() => setTakesOpen(activeTakes.id)}>
+                Open
               </button>
             </div>
           )}
@@ -1514,6 +1542,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         </>
       )}
       {/* With the faces in the cluster, a shared screen is a tile there; the corner pictures are for faces on cursors. */}
+      {takesOpen && state.iterations[takesOpen] && (
+        <Takes state={state} iteration={state.iterations[takesOpen]} map={map} imageBase={imageBase} propose={propose} say={say} onClose={() => setTakesOpen(null)} />
+      )}
       {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} room={room} />}
       {hs.status === 'joined' && huddleOptions.facesOnCursors && <ScreenPips state={hs} onStop={() => void huddle.setSharing(false)} />}
       {hs.status === 'joined' && !huddleOptions.facesOnCursors && <FaceCluster state={hs} tint={huddleOptions.tint} onReframe={() => huddle.reframe()} onStopSharing={() => void huddle.setSharing(false)} controls={{ muted: hs.muted, camera: hs.camera, sharing: hs.sharing, onMute: (m) => void huddle.setMuted(m), onCamera: (on) => void huddle.setCamera(on), onShare: (on) => void huddle.setSharing(on) }} />}

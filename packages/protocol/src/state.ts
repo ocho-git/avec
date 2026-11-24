@@ -2,7 +2,7 @@
 // no clock, no random ids. Two replays of the same log give the same state.
 import type { ScreenMap } from './map.ts';
 import type { LogEntry } from './ops.ts';
-import { subjectKey, type Comment, type Frame, type Id, type Lane, type Level, type Media, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
+import { subjectKey, type Comment, type Frame, type Id, type Iteration, type Lane, type Take, type Level, type Media, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
 
 export interface CanvasState {
   /** Sequence number of the last entry applied. */
@@ -37,12 +37,16 @@ export interface CanvasState {
   running: Record<string, Id>;
   /** The last thing each lane's agent said. */
   activity: Record<Id, { at: Time; text: string }>;
+  /** Screens tried a few ways. A take's versions and stills are under its own id in `laneVersions` and `current`. */
+  iterations: Record<Id, Iteration>;
+  /** Take id to the id of its iteration. */
+  takeOf: Record<Id, Id>;
 }
 
 export function emptyState(): CanvasState {
   return {
     seq: 0, lanes: {}, versions: {}, laneVersions: {}, maps: {}, frames: {}, current: {},
-    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {},
+    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {}, iterations: {}, takeOf: {},
   };
 }
 
@@ -187,6 +191,68 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     case 'media.removed':
       delete state.media[op.mediaId];
       break;
+    case 'iteration.asked': {
+      const i = op.iteration;
+      if (state.iterations[i.id]) break;
+      state.iterations[i.id] = {
+        id: i.id, laneId: i.laneId, anchor: i.anchor, prompt: i.prompt, count: i.count, author: entry.actor,
+        status: 'planning', takes: [], createdAt: entry.at,
+      };
+      break;
+    }
+    case 'iteration.planned': {
+      const it = state.iterations[op.iterationId];
+      if (!it || it.takes.length) break;
+      it.fromVersionId = op.fromVersionId;
+      it.takes = op.takes.map((t) => ({ ...t, status: 'waiting' }));
+      it.status = 'running';
+      for (const t of op.takes) {
+        state.takeOf[t.id] = it.id;
+        state.laneVersions[t.id] ??= [];
+        state.current[t.id] ??= {};
+      }
+      break;
+    }
+    case 'take.updated': {
+      const it = state.iterations[op.iterationId];
+      const take = it?.takes.find((t) => t.id === op.takeId);
+      if (!it || !take) break;
+      take.status = op.status;
+      if (op.note !== undefined) take.note = op.note;
+      if (op.versionId !== undefined) take.versionId = op.versionId;
+      if (it.status === 'running' && it.takes.every((t) => t.status === 'ready' || t.status === 'failed')) it.status = 'ready';
+      break;
+    }
+    case 'iteration.noted': {
+      const it = state.iterations[op.iterationId];
+      if (it) {
+        it.note = op.note;
+        delete it.picking;
+        delete it.pickingBy;
+      }
+      break;
+    }
+    case 'iteration.decided': {
+      const it = state.iterations[op.iterationId];
+      if (it && (it.status === 'running' || it.status === 'ready' || it.status === 'planning')) {
+        it.picking = op.takeId;
+        if (entry.actor.kind === 'person') it.pickingBy = entry.actor.id;
+        delete it.note;
+      }
+      break;
+    }
+    case 'iteration.ended': {
+      const it = state.iterations[op.iterationId];
+      if (!it) break;
+      it.status = op.outcome;
+      it.endedAt = entry.at;
+      delete it.picking;
+      delete it.pickingBy;
+      if (op.takeId !== undefined) it.picked = op.takeId;
+      if (op.versionId !== undefined) it.versionId = op.versionId;
+      if (op.note !== undefined) it.note = op.note;
+      break;
+    }
     default:
       op satisfies never;
   }
@@ -201,6 +267,18 @@ export function replay(entries: Iterable<LogEntry>, into: CanvasState = emptySta
 /** The newest frame of every subject in a lane. */
 export function currentFrames(state: CanvasState, laneId: Id): Frame[] {
   return Object.values(state.current[laneId] ?? {}).map((id) => state.frames[id]).filter((f): f is Frame => f !== undefined);
+}
+
+/** The lane a take belongs to, when `id` is a take's. */
+export function laneOfTake(state: CanvasState, id: Id): Id | undefined {
+  return state.iterations[state.takeOf[id] ?? '']?.laneId;
+}
+
+/** A take and its iteration, when `id` is a take's. */
+export function takeById(state: CanvasState, id: Id): { iteration: Iteration; take: Take } | undefined {
+  const iteration = state.iterations[state.takeOf[id] ?? ''];
+  const take = iteration?.takes.find((t) => t.id === id);
+  return iteration && take ? { iteration, take } : undefined;
 }
 
 /** A thread's comments, oldest first. */

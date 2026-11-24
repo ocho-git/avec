@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import type { Anchor, CanvasState, Lane, Op, Thread, ViewMode } from '@avec/protocol';
+import { useState, type ReactNode } from 'react';
+import type { Anchor, CanvasState, Iteration, Lane, Op, Thread, ViewMode } from '@avec/protocol';
 import type { FrameLines } from '../chrome.ts';
 import type { PlacedFrame } from '../layout/index.ts';
 import { agentState, agentStateLine, anchorFor, newId } from '../model/threads.ts';
@@ -9,6 +9,7 @@ import type { ProposeResult } from '../store/source.ts';
 import { Composer } from './Composer.tsx';
 import { useListening } from './listening.ts';
 import { requestLine } from '../model/asks.ts';
+import { isOver, iterationLine } from '../model/takes.ts';
 import { CloseIcon, LinkIcon, LiveIcon } from './icons.tsx';
 import { CommentText } from './ThreadView.tsx';
 
@@ -28,6 +29,11 @@ interface InspectorProps {
   onCopyLink(): void;
   /** Opens this screen and state live in the simulator, when it can be. */
   onOpenLive?: (() => void) | undefined;
+  /** Takes asked for on this screen, newest first. */
+  iterations?: readonly Iteration[];
+  /** Asks for this screen to be tried a few ways. Resolves with why not, or null. */
+  onAskTakes?: ((prompt: string, count: number) => Promise<string | null>) | undefined;
+  onOpenTakes?: (iterationId: string) => void;
 }
 
 /**
@@ -35,7 +41,8 @@ interface InspectorProps {
  * element is (kind, identifier, label, frame) is folded away under Details.
  */
 export function Inspector(props: InspectorProps) {
-  const { state, lane, placed, region, screenTitle, lines, threads, onOpenThread, propose, onClose, onCopyLink, onOpenLive } = props;
+  const { state, lane, placed, region, screenTitle, lines, threads, onOpenThread, propose, onClose, onCopyLink, onOpenLive, iterations = [], onAskTakes, onOpenTakes } = props;
+  const [asking, setAsking] = useState(false);
   const where = [screenTitle, lines.title !== screenTitle ? lines.title : '', lines.state].filter(Boolean).join(' · ');
   const change = changeLabel(placed.frame);
   // Only an element with our own identifier can carry a comment that survives a re-render.
@@ -97,7 +104,23 @@ export function Inspector(props: InspectorProps) {
         </ul>
       )}
 
-      {pinnable ? (
+      {iterations.length > 0 && (
+        <ul className="thread-list" aria-label="Takes">
+          {iterations.map((it) => (
+            <li key={it.id}>
+              <button type="button" onClick={() => onOpenTakes?.(it.id)}>
+                <span className="dot" data-kind={it.status === 'failed' ? 'not_done' : isOver(it) || it.status === 'ready' ? 'done' : 'working'} />
+                <span className="thread-list-text">{it.takes.length || it.count} takes: {it.prompt}</span>
+                <span className="thread-list-state">{isOver(it) ? iterationLine(it) : it.status === 'ready' ? 'Ready' : 'Working'}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {asking && onAskTakes ? (
+        <AskTakes onAsk={onAskTakes} onCancel={() => setAsking(false)} onDone={() => setAsking(false)} />
+      ) : pinnable ? (
         <Composer
           draftKey={`new:${placed.frame.subject.screenId}:${placed.frame.subject.stateId ?? ''}:${region?.identifier ?? ''}`}
           placeholder={region ? 'Comment on this element' : 'Comment on this screen'}
@@ -108,6 +131,12 @@ export function Inspector(props: InspectorProps) {
         />
       ) : (
         <p className="panel-note">This element has no identifier of ours, so a comment could not follow it. Comment on the screen, or ask the agent to give it one.</p>
+      )}
+
+      {!asking && onAskTakes && (
+        <button type="button" className="text-button iterate-open" onClick={() => setAsking(true)} title="Have the agent build this screen a few ways, side by side">
+          Try a few ways…
+        </button>
       )}
 
       <details className="details">
@@ -222,5 +251,62 @@ function Row({ name, children }: { name: string; children: ReactNode }) {
       <dt>{name}</dt>
       <dd>{children}</dd>
     </>
+  );
+}
+
+/** What to try, and how many takes. The agent writes one direction per take before it builds them. */
+function AskTakes({ onAsk, onCancel, onDone }: { onAsk(prompt: string, count: number): Promise<string | null>; onCancel(): void; onDone(): void }) {
+  const [text, setText] = useState('');
+  const [count, setCount] = useState(3);
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const trimmed = text.trim();
+  const start = async () => {
+    if (!trimmed || sending) return;
+    setSending(true);
+    const why = await onAsk(trimmed, count);
+    setSending(false);
+    if (why) setError(why);
+    else onDone();
+  };
+  return (
+    <form className="iterate-form composer" onSubmit={(e) => { e.preventDefault(); void start(); }}>
+      <div className="composer-field">
+        <textarea
+          value={text}
+          rows={3}
+          placeholder="What should the takes try?"
+          autoFocus
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              void start();
+            }
+            if (e.key === 'Escape') onCancel();
+          }}
+        />
+      </div>
+      <div className="iterate-row">
+        <div className="segmented" role="radiogroup" aria-label="How many takes">
+          {[2, 3, 4].map((n) => (
+            <button key={n} type="button" role="radio" aria-checked={count === n} onClick={() => setCount(n)}>
+              {n} takes
+            </button>
+          ))}
+        </div>
+        <span className="ask-buttons">
+          <button type="button" className="text-button" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="submit" className="text-button" data-strong disabled={!trimmed || sending}>
+            Start
+          </button>
+        </span>
+      </div>
+      <p className="composer-hint" role={error ? 'alert' : undefined}>
+        {error ?? 'Each take is built by its own agent run, in its own copy of the code.'}
+      </p>
+    </form>
   );
 }

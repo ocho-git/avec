@@ -10,7 +10,7 @@
 //   and a reopen), the state goes by their times, not by their place in the log (state.ts).
 import type { LogEntry, Op } from './ops.ts';
 import type { Actor, Id } from './records.ts';
-import type { CanvasState } from './state.ts';
+import { laneOfTake, type CanvasState } from './state.ts';
 
 /** What a host sends up: its own entries only, never ones it copied down, with nothing private in them. */
 export function forShare(entry: LogEntry): LogEntry | undefined {
@@ -29,7 +29,9 @@ type Person = Actor & { kind: 'person' };
  * Returns the entry to append (the room gives it its own number), or why it is refused.
  */
 export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: Person): Omit<LogEntry, 'seq'> | string {
-  const mine = (laneId: Id | undefined): boolean => laneId !== undefined && state.lanes[laneId]?.host === host;
+  // A take's id stands in for a lane id: it is this Mac's when its iteration's lane is.
+  const mine = (laneId: Id | undefined): boolean => laneId !== undefined && (state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''])?.host === host;
+  const iterationMine = (id: Id): boolean => mine(state.iterations[id]?.laneId);
   // A person on a host's local page is that Mac's owner, whatever the local page called them.
   const who = (actor: Actor): Actor | string => {
     if (actor.kind === 'person') return owner;
@@ -104,6 +106,15 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       if (state.media[op.media.id]) return 'Bad or reused id.';
       return accept({ ...op, media: { ...op.media, author: owner } });
     }
+    case 'iteration.asked':
+      if (state.iterations[op.iteration.id]) return 'Bad or reused id.';
+      return mine(op.iteration.laneId) ? accept(op) : 'Not a lane of this Mac.';
+    case 'iteration.planned':
+    case 'take.updated':
+    case 'iteration.noted':
+    case 'iteration.decided':
+    case 'iteration.ended':
+      return iterationMine(op.iterationId) ? accept(op) : 'Not an iteration on a lane of this Mac.';
     default:
       op satisfies never;
       return 'A host cannot send this.';

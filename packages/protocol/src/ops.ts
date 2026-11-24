@@ -1,6 +1,6 @@
 // Everything that happens on a canvas is one of these, appended to one log per canvas.
 // The local daemon holds the log in private mode; the shared room will hold the same log later.
-import type { Actor, Comment, Frame, Id, Lane, Level, Media, Stroke, Thread, Time, Version } from './records.ts';
+import type { Actor, Comment, Frame, Id, Lane, Level, Media, Stroke, Take, Thread, Time, Version } from './records.ts';
 import type { ScreenMap } from './map.ts';
 
 export type Op =
@@ -48,7 +48,18 @@ export type Op =
   | { type: 'stroke.removed'; strokeId: Id }
   // Pictures pasted or dropped onto the canvas. The bytes are uploaded first; the op carries their hash.
   | { type: 'media.added'; media: Media }
-  | { type: 'media.removed'; mediaId: Id };
+  | { type: 'media.removed'; mediaId: Id }
+  // Iterations: one screen, tried a few ways at once.
+  /** A person asks for takes. The lane's Mac checks they may prompt its agent before anything runs. */
+  | { type: 'iteration.asked'; iteration: { id: Id; laneId: Id; anchor: { screenId: string; stateId?: string }; prompt: string; count: number } }
+  /** The Mac has written one direction per take and forked the lane's version for them. */
+  | { type: 'iteration.planned'; iterationId: Id; fromVersionId: Id; takes: { id: Id; letter: string; direction: string }[] }
+  | { type: 'take.updated'; iterationId: Id; takeId: Id; status: Take['status']; note?: string; versionId?: Id }
+  /** A note from the Mac, such as why a pick could not be done. Leaves the iteration open. */
+  | { type: 'iteration.noted'; iterationId: Id; note: string }
+  /** A person picks a take to bring into the lane, or none (`takeId: null`) to let them all go. */
+  | { type: 'iteration.decided'; iterationId: Id; takeId: Id | null }
+  | { type: 'iteration.ended'; iterationId: Id; outcome: 'picked' | 'dropped' | 'failed'; takeId?: Id; versionId?: Id; note?: string };
 
 export type OpType = Op['type'];
 
@@ -82,6 +93,8 @@ const personOps: ReadonlySet<OpType> = new Set([
   'stroke.removed',
   'media.added',
   'media.removed',
+  'iteration.asked',
+  'iteration.decided',
 ]);
 
 /**

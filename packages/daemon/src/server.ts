@@ -11,13 +11,14 @@ import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   admit, parseClientMessage, subjectKey, thumbnailWidths,
-  type Actor, type ChangedFile, type Lane, type LogEntry, type ServerMessage,
+  type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type ServerMessage, type Take,
 } from '@avec/protocol';
 import { buildAndInstall } from './capture/build.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { Simulator } from './capture/simulator.ts';
+import { Iterations, type TakeAgent } from './iterate.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
 import { parseInput } from './live.ts';
 import { readShareConfig, Share, type ShareConfig } from './share.ts';
@@ -34,6 +35,7 @@ export interface Daemon {
   port: number;
   store: Store;
   lanes: Lanes;
+  iterations: Iterations;
   /** Set when this Mac shares its canvas with a room. */
   share?: Share;
   me: Actor & { kind: 'person' };
@@ -51,6 +53,8 @@ export interface DaemonOptions {
   tidyStills?: boolean;
   /** Share the canvas with this room. Defaults to what `share.json` in the home folder says, if it is there. */
   share?: ShareConfig;
+  /** Where takes' worktrees go. Defaults to `~/.avec/takes`. */
+  takesDir?: string;
 }
 
 /** The Mac's owner. In private mode there is one person. */
@@ -84,7 +88,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   // Which simulator each lane captures in, remembered across restarts.
   const settingsFile = join(store.dir, 'settings.json');
-  const settings: { devices: Record<string, string>; trusted?: string[]; keepStillsDays?: number } = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : { devices: {} };
+  const settings: { devices: Record<string, string>; trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent } = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : { devices: {} };
   /** People whose builds this Mac's owner has agreed to run here. */
   const trusted: string[] = settings.trusted ?? [];
 
@@ -201,6 +205,43 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     }
     return undefined;
   }
+
+  /**
+   * The stills of one take: the anchor screen's states, and every other state whose code the take changed (from
+   * the lane's coverage records). Previews only; flows are walked on the lane itself. The take's preview host
+   * is built from its own worktree and installed over the lane's, so takes are photographed one at a time.
+   */
+  let takeShots: Promise<unknown> = Promise.resolve();
+  function captureTake(lane: Lane, take: Take, root: string, tree: string, anchor: Iteration['anchor']): Promise<{ frames: number; problems: string[] }> {
+    const turn = takeShots.then(async () => {
+      const udid = settings.devices[lane.id];
+      if (!udid) throw new Error('This lane has no simulator yet. Run `avec capture` in it once.');
+      const read = readMap(root);
+      if (!read || 'problems' in read) throw new Error('The take left the screen map broken.');
+      const host = read.map.app.previewHost;
+      if (!host) return { frames: 0, problems: ['The map names no preview host.'] };
+      const subjects = subjectsOf(read.map);
+      const reasons = retakes(root, new Records(store.dir, lane.id), tree, subjects);
+      const keys = new Set(subjects.filter((s) => s.preview && (s.screenId === anchor.screenId || reasons.get(s.key) !== undefined)).map((s) => s.key));
+      const map = { ...narrowTo(read.map, keys), flows: [] };
+      const sim = simulators.get(udid) ?? new Simulator(udid);
+      simulators.set(udid, sim);
+      const takeLane: Lane = { ...lane, id: take.id, repoRoot: root };
+      await sim.queue.run(() => sim.ready());
+      await sim.queue.run(() => buildAndInstall(store.dir, takeLane, map, sim, host));
+      const shot = await capturePreviews(store, takeLane, map, sim, undefined, lane.id);
+      return { frames: shot.frames.length, problems: shot.problems };
+    });
+    takeShots = turn.catch(() => undefined);
+    return turn;
+  }
+  const iterations = new Iterations(store, lanes, {
+    capture: captureTake,
+    agent: () => settings.takeAgent ?? 'claude',
+    derivedDir: join(store.dir, 'derived'),
+    ...(options.takesDir ? { takesDir: options.takesDir } : {}),
+  });
+  iterations.endStale();
 
   // After a turn that changed the app, take the stills again, so the new version has its own pictures to compare.
   const recapturing = new Set<string>();
@@ -481,7 +522,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   if (broadcast) void rescaleHelper(store.dir);
 
   return {
-    port, store, lanes, me, ...(share ? { share } : {}),
+    port, store, lanes, iterations, me, ...(share ? { share } : {}),
     close: () =>
       new Promise<void>((resolve) => {
         share?.stop();
