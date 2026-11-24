@@ -5,7 +5,8 @@ import type { ProposeResult } from '../../store/source.ts';
 import { signOut } from './Account.tsx';
 import { ProfileSheet } from './ProfileSheet.tsx';
 import { Avatar } from '../People.tsx';
-import { BellIcon, CheckIcon, CopyIcon, LinkIcon, PenIcon, RenewIcon, SendIcon, TrashIcon } from '../icons.tsx';
+import { BellIcon, ChainLinkIcon, CheckIcon, ChevronDown, CopyIcon, PaperPlaneIcon, PenIcon, RenewIcon, SignOutIcon, TrashIcon } from '../icons.tsx';
+import { Tooltip } from '../Tooltip.tsx';
 
 interface PeoplePanelProps {
   api: RoomApi;
@@ -51,14 +52,14 @@ function LinkField({ link, label, children }: { link: string; label: string; chi
   return (
     <div className="share-field">
       <span className="share-field-icon">
-        <LinkIcon />
+        <ChainLinkIcon />
       </span>
-      <span className="share-field-text" title={link}>
-        {shown(link)}
-      </span>
-      <button type="button" className="share-icon" onClick={() => copy(link)} aria-label={copied ? 'Copied' : `Copy ${label}`} title={copied ? 'Copied' : 'Copy'}>
-        {copied ? <CheckIcon /> : <CopyIcon />}
-      </button>
+      <span className="share-field-text">{shown(link)}</span>
+      <Tooltip tip={copied ? 'Copied' : 'Copy link'}>
+        <button type="button" className="share-icon" onClick={() => copy(link)} aria-label={copied ? 'Copied' : `Copy ${label}`}>
+          {copied ? <CheckIcon /> : <CopyIcon />}
+        </button>
+      </Tooltip>
       {children}
     </div>
   );
@@ -197,21 +198,26 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
                 <strong>{profile.name}</strong>
                 <span>{profile.username ? `@${profile.username}` : 'No username'}</span>
               </span>
-              <button type="button" className="share-icon" onClick={() => setEditing(true)} aria-label="Edit profile" title="Edit profile">
-                <PenIcon />
-              </button>
-              <button type="button" className="share-quiet-button" onClick={() => void signOut(api)}>
-                Sign out
-              </button>
+              <Tooltip tip="Edit profile">
+                <button type="button" className="share-icon" onClick={() => setEditing(true)} aria-label="Edit profile">
+                  <PenIcon />
+                </button>
+              </Tooltip>
+              <Tooltip tip="Sign out">
+                <button type="button" className="share-icon share-signout" onClick={() => void signOut(api)} aria-label="Sign out">
+                  <SignOutIcon />
+                </button>
+              </Tooltip>
             </div>
             {emailMode && (
-              <label className="share-email" title="Emails about this canvas">
+              <label className="share-select">
                 <BellIcon />
-                <select value={emailMode} onChange={(e) => void changeEmail(e.target.value as EmailMode)} aria-label="Email me">
+                <select value={emailMode} onChange={(e) => void changeEmail(e.target.value as EmailMode)} aria-label="Email me about this canvas">
                   <option value="smart">Email what I miss</option>
                   <option value="always">Email everything for me</option>
                   <option value="never">No email</option>
                 </select>
+                <ChevronDown />
               </label>
             )}
           </section>
@@ -219,8 +225,14 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
 
         <section className="share-section" aria-label="People">
           <header className="share-head">
-            <h3>People{members ? ` · ${members.length}` : ''}</h3>
-            {showPrompt && <span className="share-col">Prompts Claude</span>}
+            <h3>{members ? `${members.length} ${members.length === 1 ? 'Person' : 'People'}` : 'People'}</h3>
+            {showPrompt && (
+              <Tooltip wide tip="On: their @claude goes straight to the agent on your Mac. Off: you allow each request first.">
+                <span className="share-col" tabIndex={0}>
+                  Can edit
+                </span>
+              </Tooltip>
+            )}
           </header>
           {members === null && !problem && <p className="share-quiet">Loading</p>}
           <ul className="share-people">
@@ -242,28 +254,30 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
                       {m.username && <span>@{m.username}</span>}
                     </span>
                     {owner && !mine && m.role !== 'owner' && !asking && (
-                      <button type="button" className="share-icon share-remove" onClick={() => setRemoving(m.id)} aria-label={`Remove ${m.name}`} title="Remove">
-                        <TrashIcon />
-                      </button>
+                      <Tooltip tip="Remove">
+                        <button type="button" className="share-icon share-remove" onClick={() => setRemoving(m.id)} aria-label={`Remove ${m.name}`}>
+                          <TrashIcon />
+                        </button>
+                      </Tooltip>
                     )}
                     {m.role === 'owner' && <span className="share-chip">Owner</span>}
                     {!mine &&
                       myHosts.map((h) => {
                         const on = mayPrompt(h.id, m.id);
                         return (
-                          <button
-                            key={h.id}
-                            type="button"
-                            role="switch"
-                            className="share-switch"
-                            aria-checked={on}
-                            aria-label={`${m.name}'s @claude goes straight to your agent on ${macName(h.name)}`}
-                            title={myHosts.length > 1 ? macName(h.name) : undefined}
-                            disabled={pending === `${h.id}:${m.id}`}
-                            onClick={() => void setPrompt(h.id, m.id, !on)}
-                          >
-                            <span className="switch-track" aria-hidden="true" />
-                          </button>
+                          <Tooltip key={h.id} tip={`${on ? `${m.name} can edit` : `${m.name} asks first`}${myHosts.length > 1 ? ` on ${macName(h.name)}` : ''}`}>
+                            <button
+                              type="button"
+                              role="switch"
+                              className="share-switch"
+                              aria-checked={on}
+                              aria-label={`${m.name} can edit through your agent on ${macName(h.name)}`}
+                              disabled={pending === `${h.id}:${m.id}`}
+                              onClick={() => void setPrompt(h.id, m.id, !on)}
+                            >
+                              <span className="switch-track" aria-hidden="true" />
+                            </button>
+                          </Tooltip>
                         );
                       })}
                   </div>
@@ -286,7 +300,7 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
                 <li key={`invited:${i.email}`} className="share-person share-waiting">
                   <div className="share-line">
                     <span className="share-face share-face-empty" aria-hidden="true">
-                      <SendIcon />
+                      <PaperPlaneIcon />
                     </span>
                     <span className="share-who">
                       <strong>{i.email}</strong>
@@ -296,18 +310,19 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
                 </li>
               ))}
           </ul>
-          {showPrompt && <p className="share-quiet">On: their @claude goes straight to your agent. Off: you allow each one first.</p>}
         </section>
 
-        <section className="share-section" aria-label="Invite">
+        <section className="share-section share-card" aria-label="Invite">
           <header className="share-head">
             <h3>Invite</h3>
           </header>
           <form className="share-invite" onSubmit={invite}>
             <input type="email" inputMode="email" autoComplete="off" placeholder="Email address" aria-label="Email address to invite" value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
-            <button type="submit" className="share-send" disabled={inviteBusy || !email.trim()} aria-label="Send invite" title="Send invite">
-              <SendIcon />
-            </button>
+            <Tooltip tip="Send invite">
+              <button type="submit" className="share-send" disabled={inviteBusy || !email.trim()} aria-label="Send invite">
+                <PaperPlaneIcon />
+              </button>
+            </Tooltip>
           </form>
           {sent && (
             <div className="share-quiet" role="status">
@@ -324,9 +339,11 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
           {owner && roster?.joinLink && (
             <>
               <LinkField link={roster.joinLink} label="join link">
-                <button type="button" className="share-icon" onClick={() => setAskRenew(true)} aria-label="New join link" title="New link: the old one stops working">
-                  <RenewIcon />
-                </button>
+                <Tooltip tip="New link: the old one stops working">
+                  <button type="button" className="share-icon" onClick={() => setAskRenew(true)} aria-label="New join link">
+                    <RenewIcon />
+                  </button>
+                </Tooltip>
               </LinkField>
               {askRenew && (
                 <div className="share-ask" role="alertdialog" aria-label="New join link">
