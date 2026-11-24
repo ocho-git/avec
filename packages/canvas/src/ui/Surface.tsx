@@ -4,7 +4,7 @@ import { CHROME_HEIGHT, detailFor, frameLines } from '../chrome.ts';
 import { imageUrl, pickDensity, pickWidth, pictureBudget, withinBudget } from '../images.ts';
 import type { Layout, PlacedFrame } from '../layout/index.ts';
 import { firstLook } from '../layout/view.ts';
-import { INK_WIDTH, polygonPath, smoothStroke, STEADY, strokeBox, strokeOutline, type InkPoint, type PlacedStroke } from '../model/ink.ts';
+import { distanceToStroke, INK_WIDTH, polygonPath, smoothStroke, STEADY, strokeBox, strokeOutline, type InkPoint, type PlacedStroke } from '../model/ink.ts';
 import { bandOf as tallBand, bandOfRect, clampScroll, pictureBox, scrollToShow, shiftOf, tallOf, toFrame, toPicture, type Tall } from '../model/tall.ts';
 import { regionAt, visibleRegions, type VisibleRegion } from '../regions.ts';
 import type { PinView, Selection } from '../selection.ts';
@@ -296,6 +296,26 @@ export function Surface(props: SurfaceProps) {
     [controller],
   );
 
+  // A drawing is part of its comment: a press on its line is a press on that comment.
+  const drawingAt = useCallback(
+    (at: Point): { threadId: string; key: string } | null => {
+      const { strokes: list, state: st } = latest.current;
+      const k = controller.viewport.k;
+      const w = toWorld(controller.viewport, at);
+      let best: { id: string; key: string; d: number } | null = null;
+      for (const s of list) {
+        const owner = Object.values(st.threads).find((t) => t.strokes?.includes(s.stroke.id));
+        if (!owner) continue;
+        // The line, and a few pixels either side of it, at any zoom.
+        const tol = (s.stroke.width / 2 + 8) / k;
+        const d = distanceToStroke(s.stroke.points, s.dx, s.dy, w);
+        if (d <= tol && (!best || d < best.d)) best = { id: owner.id, key: s.key, d };
+      }
+      return best ? { threadId: best.id, key: best.key } : null;
+    },
+    [controller],
+  );
+
   const mediaAt = useCallback(
     (at: Point): Media | null => {
       const w = toWorld(controller.viewport, at);
@@ -552,6 +572,11 @@ export function Surface(props: SurfaceProps) {
           onSelect({ kind: 'frame', frameId: header.placed.frame.id, key: header.placed.key, region: null });
           return;
         }
+        const drawing = drawingAt(at);
+        if (drawing) {
+          onSelect({ kind: 'thread', threadId: drawing.threadId });
+          return;
+        }
         const picture = mediaAt(at);
         if (picture) {
           onSelect({ kind: 'media', mediaId: picture.id });
@@ -588,7 +613,7 @@ export function Surface(props: SurfaceProps) {
         else controller.animateTo(target);
       },
     });
-  }, [controller, hit, pinAt, markAt, headerAt, isSelected, markStill, mediaAt, wipeTo, showWipe, drawing, tallUnder, scrollFor, setScroll]);
+  }, [controller, hit, pinAt, drawingAt, markAt, headerAt, isSelected, markStill, mediaAt, wipeTo, showWipe, drawing, tallUnder, scrollFor, setScroll]);
 
   const k = 2 ** (band / 4);
   const headroom = layout.headroom * k;

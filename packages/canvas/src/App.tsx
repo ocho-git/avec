@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Logo } from './ui/Logo';
 import { SharePane } from './ui/SharePane.tsx';
+import { ShortcutSheet } from './ui/ShortcutSheet.tsx';
 import { useRailMotion } from './ui/rail-morph.ts';
 import { clampRailWidth, loadRailWidth, RAIL_DEFAULT, saveRailWidth } from './model/rail.ts';
 import type { Anchor, Frame, Id, Rect, Stroke, Thread } from '@avec/protocol';
@@ -9,7 +10,7 @@ import { layouts, VIEWS, type BuiltView, type Layout } from './layout/index.ts';
 import { anchorStroke, INK, INK_WIDTH, inkOnFrame, placeStrokes, sameDrawing, strokeBox, strokesToShow, type InkPoint } from './model/ink.ts';
 import { pictureProblem, placePicture } from './model/pictures.ts';
 import { frameMatches, linkHash, parseLink, type CanvasLink } from './model/link.ts';
-import { needsYou, threadRows, type InboxFilter } from './model/inbox.ts';
+import { filterRows, needsYou, threadRows, type InboxFilter } from './model/inbox.ts';
 import { outline as outlineOf, type OutlineRow } from './model/outline.ts';
 import { loadPlace, savePlace, type Panels } from './model/place.ts';
 import { changedSinceLook, createSeenStore } from './model/seen.ts';
@@ -105,6 +106,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // A shared canvas's people: on the right, in place of the comments.
   // The right side holds one of: comments (a saved panel, with what needs me at its top), people, or sharing.
   const [side, setSide] = useState<'people' | 'share' | null>(null);
+  // The shortcut sheet, and what was open when every panel was put away (to bring it back).
+  const [helpOpen, setHelpOpen] = useState(false);
+  const putAway = useRef<{ panels: Panels; side: 'people' | 'share' | null; sim: boolean } | null>(null);
   // How wide the right panel is: pulled by its left edge, kept in this browser.
   const [railPulled, setRailW] = useState(loadRailWidth);
   const leftRail = useRef<HTMLElement>(null);
@@ -913,6 +917,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       const t = e.target;
       const typing = t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
       if (typing && e.code !== 'Escape') return;
+      // Keys that belong to what has the focus (a button, a link) stay with it.
+      const onPage = !(t instanceof HTMLElement) || t === document.body || !!t.closest('.surface');
       // The simulator's screen has the keys while it has focus (it stops them itself; this is the second guard).
       if (t instanceof HTMLElement && t.closest('.sim-screen')) return;
       if (e.altKey) return;
@@ -923,8 +929,15 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         e.preventDefault();
         return;
       }
-      // With cmd or ctrl, only take the zoom keys, in place of the browser's own page zoom.
-      if (command && !['Equal', 'Minus', 'Digit0', 'NumpadAdd', 'NumpadSubtract'].includes(e.code)) return;
+      // Share a screen in the huddle (the browser's own save is not wanted here).
+      if (command && e.shiftKey && e.code === 'KeyS') {
+        if (hs.status !== 'joined') return;
+        void huddle.setSharing(!hs.sharing);
+        e.preventDefault();
+        return;
+      }
+      // With cmd or ctrl, only take the zoom keys, in place of the browser's own page zoom, and the panel keys.
+      if (command && !['Equal', 'Minus', 'Digit0', 'NumpadAdd', 'NumpadSubtract', 'Slash', 'Backslash'].includes(e.code)) return;
       const step = e.shiftKey ? 400 : 80;
       switch (e.code) {
         case 'Digit1':
@@ -983,13 +996,82 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           setTool((on) => (on === 'pen' ? 'select' : 'pen'));
           break;
         case 'Slash':
+          // The list of shortcuts (cmd and /, or ?).
+          if (command || e.shiftKey) {
+            setHelpOpen((o) => !o);
+            break;
+          }
           // Cursor chat: a short line beside our cursor for the others on this canvas.
-          if (!room || !cursorPage.current || command || e.shiftKey) return;
+          if (!room || !cursorPage.current) return;
           setChatAt({ ...cursorPage.current });
           break;
         case 'KeyS':
           if (!canSim) return;
           showSim(!sim?.open);
+          break;
+        case 'Backslash': {
+          // Every panel away, and back: the canvas alone.
+          if (!command) return;
+          if (e.shiftKey) {
+            const was = putAway.current;
+            if (!was) return;
+            putAway.current = null;
+            setPanels(was.panels);
+            setSide(was.side);
+            if (was.sim) showSim(true);
+          } else {
+            if (!panels.navigator && rightTab === null) return;
+            putAway.current = { panels, side, sim: sim?.open === true };
+            setPanels({ navigator: false, comments: false, versions: false });
+            setSide(null);
+            showSim(false);
+          }
+          break;
+        }
+        case 'Tab': {
+          // The next still, or the one before; the focus stays where it was when it is on a control.
+          if (command || !onPage || layout.frames.length === 0) return;
+          const list = layout.frames;
+          const at = selectedFrame ? list.findIndex((p) => p.key === selectedFrame.key) : -1;
+          const next = list[(at + (e.shiftKey ? -1 : 1) + list.length) % list.length]!;
+          select({ kind: 'frame', frameId: next.frame.id, key: next.key, region: null });
+          controller.animateTo(fitRect(next, controller.viewSize, insets));
+          break;
+        }
+        case 'Enter': {
+          // Write on the selected still.
+          if (command || !onPage || !selectedFrame) return;
+          const field = document.querySelector<HTMLTextAreaElement>('.anchor textarea');
+          if (!field) return;
+          field.focus();
+          break;
+        }
+        case 'Period':
+        case 'Comma': {
+          // The next comment, or the one before, in the list as it is filtered.
+          if (command) return;
+          const list = filterRows(rows, inboxFilter);
+          if (list.length === 0) return;
+          const at = selection?.kind === 'thread' ? list.findIndex((r) => r.threadId === selection.threadId) : -1;
+          const dir = e.code === 'Period' ? 1 : -1;
+          const next = list[at < 0 ? (dir > 0 ? 0 : list.length - 1) : (at + dir + list.length) % list.length]!;
+          openThreadFromList(next.threadId);
+          break;
+        }
+        case 'KeyR': {
+          // Resolve the open comment; again to reopen it.
+          if (command || !selectedThread) return;
+          void propose({ type: selectedThread.status === 'resolved' ? 'thread.reopened' : 'thread.resolved', threadId: selectedThread.id });
+          break;
+        }
+        case 'KeyM':
+          if (command || hs.status !== 'joined') return;
+          void huddle.setMuted(!hs.muted);
+          break;
+        case 'KeyH':
+          if (command || !room || hs.status === 'joining') return;
+          if (hs.status === 'joined') void huddle.leave();
+          else void huddle.join(roomApi, canvasId);
           break;
         case 'Backspace':
         case 'Delete':
@@ -997,6 +1079,10 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           void deleteMedia(selectedMedia.id);
           break;
         case 'Escape':
+          if (helpOpen) {
+            setHelpOpen(false);
+            break;
+          }
           // The panel first (a thread closes and leaves its stills as they are), then before and after.
           if (draft) setDraft(null);
           else if (tool !== 'select') setTool('select');
@@ -1010,7 +1096,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim]);
+  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim, helpOpen, hs, huddle, roomApi, canvasId, layout, select, rows, inboxFilter, openThreadFromList, selectedThread, propose, panels, side, rightTab]);
 
 
   // What the open panel belongs to: it floats 20 px right of that (a still, a picture, a drawing, a spot), never
@@ -1426,6 +1512,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         </>
       )}
       {/* With the faces in the cluster, a shared screen is a tile there; the corner pictures are for faces on cursors. */}
+      {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} room={room} />}
       {hs.status === 'joined' && huddleOptions.facesOnCursors && <ScreenPips state={hs} onStop={() => void huddle.setSharing(false)} />}
       {hs.status === 'joined' && !huddleOptions.facesOnCursors && <FaceCluster state={hs} tint={huddleOptions.tint} onReframe={() => huddle.reframe()} onStopSharing={() => void huddle.setSharing(false)} />}
       {hs.status === 'joined' && floatAt && <FloatStrip target={floatAt} state={hs} onMute={(m) => void huddle.setMuted(m)} />}

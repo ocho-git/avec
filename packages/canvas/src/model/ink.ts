@@ -214,3 +214,18 @@ export function strokesToShow(strokes: readonly Stroke[], threads: readonly { id
     return !t || t.status === 'open' || t.id === selectedThread;
   });
 }
+
+/** How far a point is from a stroke's line, in the stroke's own units (a stroke of one point is a dot). */
+export function distanceToStroke(points: readonly (readonly number[])[], dx: number, dy: number, at: { x: number; y: number }): number {
+  let best = Infinity;
+  for (let i = 0; i < points.length; i++) {
+    const ax = points[i]![0]! + dx, ay = points[i]![1]! + dy;
+    const next = points[i + 1];
+    const bx = next ? next[0]! + dx : ax, by = next ? next[1]! + dy : ay;
+    const vx = bx - ax, vy = by - ay;
+    const len2 = vx * vx + vy * vy;
+    const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((at.x - ax) * vx + (at.y - ay) * vy) / len2));
+    best = Math.min(best, Math.hypot(at.x - (ax + t * vx), at.y - (ay + t * vy)));
+  }
+  return best;
+}

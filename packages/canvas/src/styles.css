@@ -4960,3 +4960,82 @@ button:disabled {
     transform-origin: right bottom;
   }
 }
+
+/* The shortcut sheet. */
+.shortcuts-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.32);
+  animation: rail-in 160ms var(--ease) backwards;
+}
+
+.shortcuts {
+  width: min(760px, calc(100% - 32px));
+  max-height: calc(100% - 48px);
+  overflow: auto;
+  padding: 20px 24px 24px;
+  border: 1px solid var(--panel-line);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.shortcuts h2 {
+  margin: 0 0 16px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.shortcuts-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 22px 28px;
+}
+
+.shortcuts h3 {
+  margin: 0 0 8px;
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.shortcuts dl {
+  margin: 0;
+}
+
+.shortcuts dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.shortcuts dt {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  order: 2;
+}
+
+.shortcuts dd {
+  margin: 0;
+  color: var(--dim);
+  order: 1;
+}
+
+.shortcuts kbd {
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--press);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: center;
+}
