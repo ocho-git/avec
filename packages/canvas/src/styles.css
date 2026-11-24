@@ -6973,3 +6973,157 @@ button:disabled {
   width: 16px;
   height: 16px;
 }
+
+/* The lane's conversation with its agent, in the side panel. */
+.chat-head {
+  padding-top: 10px;
+}
+
+.chat-state {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.chat-state[data-presence='listening'] {
+  color: var(--green);
+}
+
+.chat-share {
+  align-self: flex-start;
+  margin: 0 6px 6px;
+}
+
+.chat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px 12px 16px;
+}
+
+.chat-empty {
+  margin: 24px 4px 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dim);
+  text-align: center;
+}
+
+.chat-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-text + .chat-text {
+  margin-top: 8px;
+}
+
+.chat-text code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--press);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 12px;
+}
+
+.chat-person {
+  align-self: flex-start;
+  max-width: 88%;
+  padding: 8px 11px;
+  border-radius: 14px 14px 14px 4px;
+  background: var(--placeholder);
+}
+
+.chat-person[data-mine] {
+  align-self: flex-end;
+  border-radius: 14px 14px 4px 14px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel));
+}
+
+.chat-person[data-pending] {
+  opacity: 0.6;
+}
+
+.chat-who {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dim);
+}
+
+.chat-agent {
+  padding: 0 2px;
+}
+
+.chat-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 2px 0 10px;
+  border-left: 2px solid var(--hairline);
+}
+
+.chat-tool {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-more {
+  align-self: flex-start;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.chat-more:hover {
+  color: var(--text);
+}
+
+.chat-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.chat-status,
+.chat-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
+.chat-note {
+  color: var(--orange);
+}
+
+.chat-wake {
+  align-self: flex-start;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--panel);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.chat-wake:disabled {
+  opacity: 0.45;
+}
+
+.chat-ask {
+  background: var(--panel);
+}
+
+.agent-face[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px color-mix(in srgb, #d97757 55%, transparent);
+}

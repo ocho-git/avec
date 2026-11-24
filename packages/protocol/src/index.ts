@@ -9,3 +9,4 @@ export * from './share.ts';
 export * from './permissions.ts';
 export * from './pings.ts';
 export * from './stream.ts';
+export * from './chat.ts';

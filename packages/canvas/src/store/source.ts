@@ -1,6 +1,6 @@
 // Where log entries come from. The store does not care which: a fixture file in development,
 // the daemon's WebSocket in private mode, the shared room later.
-import type { LogEntry, Op, Presence } from '@avec/protocol';
+import type { ChatItem, LogEntry, Op, Presence } from '@avec/protocol';
 
 /** Where the log comes from: a fixture file, the daemon on this Mac, or the shared room. */
 export type SourceName = 'fixture' | 'daemon' | 'room';
@@ -37,6 +37,8 @@ export interface SourceSink {
   you?(you: You | null): void;
   /** Other people on a shared canvas: who is here, where they point, who left; `drop` when the connection went. */
   people?(event: PeopleEvent): void;
+  /** Part of a lane's conversation with its agent, or why it cannot be shown. */
+  chat?(laneId: string, items: readonly ChatItem[], reset: boolean, closed?: string): void;
 }
 
 export type PeopleEvent =
@@ -64,6 +66,8 @@ export interface SourceHandle {
   propose(op: Op): Promise<ProposeResult>;
   /** Tells others on a shared canvas where we are. False when it could not go (not connected, or not a room). */
   sendPresence?(presence: Presence): boolean;
+  /** Asks for a lane's conversation with its agent, as it happens (null: stop). */
+  sendChat?(laneId: string | null): boolean;
 }
 
 export interface LogSource {

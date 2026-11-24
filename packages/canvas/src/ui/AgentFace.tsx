@@ -26,6 +26,27 @@ interface Props {
   propose(op: Op): Promise<{ ok: true } | { ok: false; reason: string }>;
   /** A prompt went out as this thread. */
   onSent(threadId: string): void;
+  /** When I may see the conversation: the face opens it in the side panel instead of the card. */
+  chat?: { open: boolean; toggle(): void };
+}
+
+/** What I may do with a lane's agent: 1 comment, 2 prompt it, 3 also wake it. Nobody known (a sample): everything. */
+export function levelWith(state: CanvasState, lane: Lane, viewer: Viewer): number {
+  return viewer.me === null ? 3 : levelOn(state, lane, viewer.me, viewer.here);
+}
+
+/**
+ * Asks the lane's agent something: a comment on the lane, tagged, so the usual rule decides whether it reaches it.
+ * `wake`: also ask its Mac to wake it. Returns the thread, or why not.
+ */
+export async function askAgent(propose: Props['propose'], lane: Lane, text: string, wake: boolean): Promise<{ threadId: string } | { problem: string }> {
+  const agent = lane.agent ?? 'claude';
+  const thread = { id: newId('th'), anchor: { laneId: lane.id }, status: 'open' as const, createdAt: 0 };
+  const comment = { id: newId('cm'), threadId: thread.id, author: { kind: 'system' as const }, text: promptText(text, agent), mentions: [], createdAt: 0 };
+  const result = await propose({ type: 'thread.opened', thread, comment });
+  if (!result.ok) return { problem: result.reason };
+  if (wake) await propose({ type: 'agent.wakeAsked', laneId: lane.id });
+  return { threadId: thread.id };
 }
 
 export function AgentFace(props: Props) {
@@ -70,10 +91,10 @@ export function AgentFace(props: Props) {
         type="button"
         className="agent-face"
         data-presence={presence.kind}
-        aria-expanded={open}
+        {...(props.chat ? { 'aria-pressed': props.chat.open } : { 'aria-expanded': open })}
         aria-label={`${name}, ${presenceLine(presence, props.mac).toLowerCase()}`}
         title={`${name} · ${presenceLine(presence, props.mac)}`}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => (props.chat ? props.chat.toggle() : setOpen((o) => !o))}
       >
         <AgentMark />
         <span className="agent-face-dot" aria-hidden="true" />
@@ -95,8 +116,7 @@ function AgentCard({ state, lane, viewer, owner, mac, presence, name, propose, o
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const agent = lane.agent ?? 'claude';
-  // Nobody known (a sample canvas): say nothing extra and offer everything.
-  const level = viewer.me === null ? 3 : levelOn(state, lane, viewer.me, viewer.here);
+  const level = levelWith(state, lane, viewer);
   const mayWake = level >= 3 && agent === 'claude';
   const asleep = presence.kind === 'away';
   const folder = laneFolder(lane);
@@ -116,15 +136,11 @@ function AgentCard({ state, lane, viewer, owner, mac, presence, name, propose, o
     if (!text.trim() || busy) return;
     setBusy(true);
     setProblem(null);
-    const thread = { id: newId('th'), anchor: { laneId: lane.id }, status: 'open' as const, createdAt: 0 };
-    const comment = { id: newId('cm'), threadId: thread.id, author: { kind: 'system' as const }, text: promptText(text, agent), mentions: [], createdAt: 0 };
-    const result = await propose({ type: 'thread.opened', thread, comment });
-    // Away, and allowed to: the prompt wakes it too.
-    if (result.ok && asleep && mayWake) await propose({ type: 'agent.wakeAsked', laneId: lane.id });
+    const result = await askAgent(propose, lane, text, asleep && mayWake);
     setBusy(false);
-    if (!result.ok) return setProblem(result.reason);
+    if ('problem' in result) return setProblem(result.problem);
     setText('');
-    onSent(thread.id);
+    onSent(result.threadId);
     onClose();
   };
 

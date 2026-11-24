@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Logo } from './ui/Logo';
 import { AgentFace } from './ui/AgentFace.tsx';
+import { ChatPanel } from './ui/ChatPanel.tsx';
 import { macOf } from './model/agentpresence.ts';
 import { SharePane } from './ui/SharePane.tsx';
 import { ShortcutSheet } from './ui/ShortcutSheet.tsx';
@@ -29,7 +30,7 @@ import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
-import { isSeen, ownsLane, pingsFor } from '@avec/protocol';
+import { isSeen, maySeeChat, ownsLane, pingsFor } from '@avec/protocol';
 import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
 import { ChatField } from './ui/ChatField.tsx';
@@ -109,12 +110,12 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const [panels, setPanels] = useState<Panels>(saved.panels ?? { navigator: false, comments: false, versions: false });
   // A shared canvas's people: on the right, in place of the comments.
   // The right side holds one of: comments (a saved panel, with what needs me at its top), people, or sharing.
-  const [side, setSide] = useState<'people' | 'share' | null>(null);
+  const [side, setSide] = useState<'people' | 'share' | 'chat' | null>(null);
   // The shortcut sheet, and what was open when every panel was put away (to bring it back).
   const [helpOpen, setHelpOpen] = useState(false);
   /** The iteration whose takes are open over the canvas. */
   const [takesOpen, setTakesOpen] = useState<string | null>(null);
-  const putAway = useRef<{ panels: Panels; side: 'people' | 'share' | null; sim: boolean } | null>(null);
+  const putAway = useRef<{ panels: Panels; side: 'people' | 'share' | 'chat' | null; sim: boolean } | null>(null);
   // How wide the right panel is: pulled by its left edge, kept in this browser.
   const [railPulled, setRailW] = useState(loadRailWidth);
   const leftRail = useRef<HTMLElement>(null);
@@ -230,7 +231,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const panelOpen = selection !== null;
   // Page pixels the docked panels take: the left one (screens, or the versions) and the right one.
   // The right side holds one tab at a time: comments, what is for me, people, or the simulator.
-  const rightTab: 'comments' | 'people' | 'share' | 'simulator' | null = side ?? (panels.comments ? 'comments' : sim?.open === true ? 'simulator' : null);
+  const rightTab: 'comments' | 'people' | 'share' | 'chat' | 'simulator' | null = side ?? (panels.comments ? 'comments' : sim?.open === true ? 'simulator' : null);
   const dock = useMemo(() => ({
     left: panels.navigator && !narrow ? 344 : 0,
     right: rightTab !== null && !narrow ? railW + 24 : 0,
@@ -641,7 +642,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     });
     if (narrow) setSelection(null);
   }, [narrow, remember, showSim]);
-  const toggleSide = useCallback((which: 'people' | 'share') => {
+  const toggleSide = useCallback((which: 'people' | 'share' | 'chat') => {
     showSim(false);
     setSide((now) => {
       if (now !== which) setPanels((p) => (narrow ? { navigator: false, comments: false, versions: false } : { ...p, comments: false }));
@@ -1389,6 +1390,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                   // Its reply shows in Comments. A canvas with no stills yet has no Comments to show.
                   if (!empty && !panels.comments) togglePanel('comments');
                 }}
+                {...(viewer.me === null || maySeeChat(state, lane, viewer.me, viewer.here) ? { chat: { open: rightTab === 'chat', toggle: () => toggleSide('chat') } } : {})}
               />
             )}
             {room && (others.length > 0 || hs.status !== 'idle') && (
@@ -1407,6 +1409,21 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         </header>
         {rightNow === 'people' && room && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onProfile={profileSaved} />}
         {rightNow === 'share' && <SharePane />}
+        {rightNow === 'chat' && lane && (
+          <ChatPanel
+            store={store}
+            state={state}
+            lane={lane}
+            listening={listening}
+            offline={laneOffline(lane, viewer)}
+            viewer={viewer}
+            owner={ownerName(state, lane, viewer)}
+            mac={macOf(ownerName(state, lane, viewer), viewer.me !== null && ownsLane(lane, viewer.me, viewer.here))}
+            now={now}
+            shared={room || you !== null}
+            propose={propose}
+          />
+        )}
         {rightNow === 'comments' && !empty && (
           <CommentsPanel rows={rows} needs={needs} needed={needed} filter={inboxFilter} onFilter={setInboxFilter} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
         )}
@@ -1438,7 +1455,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         </div>
       )}
 
-      {empty && status !== 'connecting' && (
+      {empty && status !== 'connecting' && !(narrow && rightTab !== null) && (
         <div className="empty">
           <p className="empty-title">{status === 'failed' ? 'Nothing to show' : 'No stills yet'}</p>
           <p>

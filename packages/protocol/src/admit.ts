@@ -128,6 +128,12 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (me.kind !== 'person' || levelOn(state, lane, me.id, here) < 3) return 'Only people who may start processes on this Mac can wake its agent.';
       return { type: 'agent.wakeAsked', laneId: lane.id };
     }
+    case 'lane.chatShared': {
+      const lane = state.lanes[typeof proposed.laneId === 'string' ? proposed.laneId : ''];
+      if (!lane) return 'There is no such lane.';
+      if (me.kind !== 'person' || !ownsLane(lane, me.id, here)) return 'Only the owner of this Mac can share its conversation.';
+      return { type: 'lane.chatShared', laneId: lane.id, shared: proposed.shared === true };
+    }
     default:
       return 'A canvas cannot send this.';
   }

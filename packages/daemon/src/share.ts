@@ -10,8 +10,9 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { WebSocket } from 'ws';
-import { forShare, parseServerMessage, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
+import { forShare, maySeeChat, parseServerMessage, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import type { Lanes } from './lanes.ts';
+import type { Chats } from './chat.ts';
 import type { Store } from './store.ts';
 
 export interface ShareConfig {
@@ -71,13 +72,17 @@ export class Share {
   batch = 50;
 
   #localOwner: string;
+  /** Lanes' conversations, for people on the shared canvas who may see them. */
+  #chats: Chats | undefined;
+  #chatStops = new Map<string, () => void>();
 
   /** `localOwner` is the id this Mac's own page gives its owner. */
-  constructor(store: Store, lanes: Lanes, config: ShareConfig, localOwner = 'p_local') {
+  constructor(store: Store, lanes: Lanes, config: ShareConfig, localOwner = 'p_local', chats?: Chats) {
     this.#store = store;
     this.#lanes = lanes;
     this.config = config;
     this.#localOwner = localOwner;
+    this.#chats = chats;
   }
 
   get status(): ShareStatus {
@@ -94,6 +99,8 @@ export class Share {
     this.#stopped = true;
     for (const off of this.#unsubscribe) off();
     for (const timer of this.#timers) clearTimeout(timer);
+    for (const stop of this.#chatStops.values()) stop();
+    this.#chatStops.clear();
     this.#ws?.terminate();
   }
 
@@ -156,6 +163,14 @@ export class Share {
       } else if (message.t === 'entries') {
         // Someone else's comment, another Mac's lane. Copying it down is what wakes this Mac's agent.
         for (const entry of message.entries) this.#store.copyDown(entry);
+      } else if (message.t === 'chatWant') {
+        // Someone opened a lane's conversation. The room checked who may; this Mac checks again before any of it leaves.
+        const lane = this.#store.state.lanes[message.laneId];
+        if (!this.#chats || !lane || !maySeeChat(this.#store.state, lane, message.person, this.#lanes.here)) return;
+        this.#say({ t: 'chatItems', laneId: message.laneId, items: this.#chats.history(message.laneId), reset: true, to: message.to });
+      } else if (message.t === 'chatWatch') {
+        // Follow the lanes someone is watching, and only those.
+        this.#chats?.watchOnly(message.lanes, (laneId, u) => this.#say({ t: 'chatItems', laneId, items: u.items, ...(u.reset ? { reset: true } : {}) }), this.#chatStops);
       }
     });
     ws.on('unexpected-response', (_request, response) => {

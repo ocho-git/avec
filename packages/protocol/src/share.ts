@@ -117,6 +117,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       return iterationMine(op.iterationId) ? accept(op) : 'Not an iteration on a lane of this Mac.';
     case 'agent.wakeAsked':
     case 'agent.awake':
+    case 'lane.chatShared':
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     default:
       op satisfies never;

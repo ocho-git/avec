@@ -19,6 +19,7 @@ import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { Simulator } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
+import { Chats } from './chat.ts';
 import { Iterations, type TakeAgent } from './iterate.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
 import { parseInput } from './live.ts';
@@ -246,6 +247,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     ...(options.takesDir ? { takesDir: options.takesDir } : {}),
   });
   iterations.endStale();
+  // Lanes' conversations with their agents, read from the transcripts on this Mac for whoever may see them.
+  const chats = new Chats(store);
   // Agents woken from the canvas. Anyone awake when the daemon last stopped is asleep now: say so.
   const wakes = new Wakes(store, lanes, options.wakeRun ? { run: options.wakeRun } : {});
   // Only this Mac's own lanes: one born here carries no host in this Mac's log.
@@ -481,9 +484,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const send = (message: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(message));
     let unsubscribe: (() => void) | undefined;
     let unlisten: (() => void) | undefined;
+    let unchat: (() => void) | undefined;
     ws.on('message', (raw) => {
       const message = parseClientMessage(String(raw));
       if (!message) return;
+      // This Mac's own page is its owner's: the conversation of any lane here.
+      if (message.t === 'chat') {
+        unchat?.();
+        unchat = undefined;
+        if (!message.laneId) return;
+        const laneId = message.laneId;
+        send({ t: 'chat', laneId, items: chats.history(laneId), reset: true });
+        unchat = chats.watch(laneId, (u) => send({ t: 'chat', laneId, items: u.items, ...(u.reset ? { reset: true } : {}) }));
+        return;
+      }
       if (message.t === 'hello') {
         unsubscribe?.();
         // When this Mac shares its canvas, its own page is told which Mac it is there and who its owner is.
@@ -511,6 +525,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     ws.on('close', () => {
       unsubscribe?.();
       unlisten?.();
+      unchat?.();
     });
   }
 
@@ -523,7 +538,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   // A shared canvas: follow the local log up to its room, and bring others' entries down.
   const shareConfig = options.share ?? readShareConfig(store.dir);
-  const share = shareConfig ? new Share(store, lanes, shareConfig, me.id) : undefined;
+  const share = shareConfig ? new Share(store, lanes, shareConfig, me.id, chats) : undefined;
   share?.start();
   // The same canvas can watch this Mac's simulator. Nothing is sent until someone is watching.
   const broadcast = shareConfig ? new Broadcast(store, lanes, shareConfig, () => { const live = liveSimulator(); return live && { laneId: live.lane.id, sim: live.sim }; }) : undefined;
@@ -536,6 +551,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     close: () =>
       new Promise<void>((resolve) => {
         wakes.stop();
+        chats.stop();
         share?.stop();
         broadcast?.stop();
         for (const ws of [...sockets.clients, ...touches.clients]) ws.terminate();

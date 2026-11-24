@@ -177,6 +177,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             sink.hosts?.(message.online);
           } else if (message.t === 'here' || message.t === 'presence' || message.t === 'left') {
             sink.people?.(message);
+          } else if (message.t === 'chat') {
+            sink.chat?.(message.laneId, message.items, message.reset === true, message.closed);
           } else if (message.t === 'ack') {
             settle(message.id, { ok: true, seq: message.seq });
           } else if (message.t === 'reject') {
@@ -199,6 +201,15 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             socket?.close();
           } catch {
             // Already closed.
+          }
+        },
+        sendChat(laneId: string | null): boolean {
+          if (!live || !socket) return false;
+          try {
+            socket.send(JSON.stringify({ t: 'chat', laneId } satisfies ClientMessage));
+            return true;
+          } catch {
+            return false;
           }
         },
         sendPresence(presence: Presence): boolean {

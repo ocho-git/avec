@@ -67,7 +67,9 @@ export type Op =
    * The Mac says where its agent stands: awake until `until` (it runs a turn for anything that reaches it until
    * then), or asleep again (`until: null`). `note` says why it could not wake, when it could not.
    */
-  | { type: 'agent.awake'; laneId: Id; until: Time | null; note?: string };
+  | { type: 'agent.awake'; laneId: Id; until: Time | null; note?: string }
+  /** The lane's owner lets people who may prompt its agent see its conversation on the canvas, or stops. */
+  | { type: 'lane.chatShared'; laneId: Id; shared: boolean };
 
 export type OpType = Op['type'];
 
@@ -104,6 +106,7 @@ const personOps: ReadonlySet<OpType> = new Set([
   'iteration.asked',
   'iteration.decided',
   'agent.wakeAsked',
+  'lane.chatShared',
 ]);
 
 /**

@@ -43,6 +43,8 @@ export interface CanvasState {
   takeOf: Record<Id, Id>;
   /** Per lane: the last time someone asked to wake its agent, and what its Mac said. */
   wakes: Record<Id, Wake>;
+  /** Lanes whose owner lets people who may prompt its agent see its conversation. */
+  chatShared: Record<Id, boolean>;
 }
 
 export interface Wake {
@@ -58,7 +60,7 @@ export interface Wake {
 export function emptyState(): CanvasState {
   return {
     seq: 0, lanes: {}, versions: {}, laneVersions: {}, maps: {}, frames: {}, current: {},
-    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {}, iterations: {}, takeOf: {}, wakes: {},
+    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {}, iterations: {}, takeOf: {}, wakes: {}, chatShared: {},
   };
 }
 
@@ -282,6 +284,9 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       else delete wake.note;
       break;
     }
+    case 'lane.chatShared':
+      if (state.lanes[op.laneId]) state.chatShared[op.laneId] = op.shared;
+      break;
     default:
       op satisfies never;
   }

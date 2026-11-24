@@ -46,3 +46,13 @@ export function mayReachAgent(state: CanvasState, comment: Comment, here: Here =
   if (answer && ownsLane(lane, answer.by, here)) return answer.answer === 'approved' ? 'yes' : 'rejected';
   return 'waiting';
 }
+
+/**
+ * May this person see the lane's conversation with its agent? Its owner always. Anyone else only once the owner
+ * has shared it, and only if they may prompt that agent: what it says shows what they could ask of it anyway.
+ */
+export function maySeeChat(state: CanvasState, lane: Lane | undefined, person: Id, here: Here = {}): boolean {
+  if (!lane) return false;
+  if (ownsLane(lane, person, here)) return true;
+  return state.chatShared[lane.id] === true && levelOn(state, lane, person, here) >= 2;
+}

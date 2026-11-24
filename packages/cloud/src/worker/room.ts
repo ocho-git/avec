@@ -4,7 +4,7 @@
 // The room sleeps whenever nobody is sending anything, sockets still open, and costs nothing while it does.
 // So: no timers, nothing kept only in memory that matters, and pings answered without waking up.
 import { DurableObject } from 'cloudflare:workers';
-import { DEFAULT_RUNG, RUNGS, isRung, levelOn, parseClientMessage, rungOfByte, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
+import { DEFAULT_RUNG, RUNGS, isRung, levelOn, maySeeChat, parseClientMessage, rungOfByte, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
 import { Room, type RoomStorage, type Who } from '../core.ts';
 import { coverOf, sameGlance, type Glance } from '../glance.ts';
 import { compose, due } from '../mail.ts';
@@ -28,6 +28,8 @@ interface Attached {
   rung?: Rung;
   /** On a Mac's stream connection: the simulator's screen size in points, for viewers who join later. */
   screen?: { width: number; height: number };
+  /** On a person's connection: the lane whose conversation with its agent they have open. */
+  chat?: string;
 }
 
 interface Row extends Record<string, SqlStorageValue> {
@@ -348,6 +350,18 @@ export class CanvasRoom extends DurableObject<Env> {
     this.ctx.waitUntil(directory(this.env).setGlance(room.canvasId, glance).catch((error) => console.warn(`canvas ${room.canvasId}: could not keep its glance: ${error instanceof Error ? error.message : error}`)));
   }
 
+  /** Tells each Mac which of its lanes someone who may see the conversation has open, so it follows only those. */
+  #tellChatWatch(room: Room, leaving?: WebSocket): void {
+    const watched = new Map<string, Set<string>>();
+    for (const ws of this.ctx.getWebSockets('person')) {
+      const a = ws === leaving ? null : (ws.deserializeAttachment() as Attached | null);
+      const lane = a?.chat ? room.state.lanes[a.chat] : undefined;
+      if (!a?.ready || a.who.kind !== 'person' || !lane?.host || !maySeeChat(room.state, lane, a.who.person.id)) continue;
+      (watched.get(lane.host) ?? watched.set(lane.host, new Set()).get(lane.host)!).add(lane.id);
+    }
+    for (const host of this.#online()) this.#text(this.ctx.getWebSockets(`host:${host}`), { t: 'chatWatch', lanes: [...(watched.get(host) ?? [])].sort() });
+  }
+
   #send(ws: WebSocket, message: ServerMessage | undefined): void {
     if (!message) return;
     try {
@@ -452,6 +466,22 @@ export class CanvasRoom extends DurableObject<Env> {
     const room = this.#get(attached.canvasId);
 
     if (who.kind === 'person') {
+      if (message.t === 'chat') {
+        // A lane's conversation with its agent: only for its owner, or people it was shared with who may prompt it.
+        const { chat: _was, ...rest } = attached;
+        ws.serializeAttachment({ ...rest, ...(message.laneId ? { chat: message.laneId } : {}) } satisfies Attached);
+        const lane = message.laneId ? room.state.lanes[message.laneId] : undefined;
+        if (message.laneId && lane?.host) {
+          if (!maySeeChat(room.state, lane, who.person.id)) {
+            const reason = room.state.chatShared[lane.id] ? 'Ask the owner of this Mac to let you prompt its agent.' : 'Only its owner sees this conversation. They can share it from here.';
+            this.#send(ws, { t: 'chat', laneId: lane.id, items: [], reset: true, closed: reason });
+          } else {
+            this.#text(this.ctx.getWebSockets(`host:${lane.host}`), { t: 'chatWant', laneId: lane.id, person: who.person.id, to: attached.conn });
+          }
+        }
+        this.#tellChatWatch(room);
+        return;
+      }
       if (message.t === 'hello') {
         ws.serializeAttachment({ ...attached, ready: true } satisfies Attached);
         for (const answer of room.hello(message.since)) this.#send(ws, answer);
@@ -478,11 +508,28 @@ export class CanvasRoom extends DurableObject<Env> {
       ws.serializeAttachment({ ...attached, ready: true } satisfies Attached);
       for (const answer of room.hostHello(who.host, message.have, who.owner)) this.#send(ws, answer);
       this.#tellOnline();
+      // Back after a drop: what is being watched, and the history for each who is watching.
+      this.#tellChatWatch(room);
+      for (const other of this.ctx.getWebSockets('person')) {
+        const a = other.deserializeAttachment() as Attached | null;
+        const lane = a?.chat ? room.state.lanes[a.chat] : undefined;
+        if (a?.ready && a.who.kind === 'person' && lane?.host === who.host && maySeeChat(room.state, lane, a.who.person.id)) this.#send(ws, { t: 'chatWant', laneId: lane.id, person: a.who.person.id, to: a.conn });
+      }
     } else if (message.t === 'forward') {
       const { reply, appended, refused } = room.forward(who.host, who.owner, message.entries);
       for (const no of refused) console.warn(`canvas ${attached.canvasId}: refused entry ${no.seq} from ${who.host}: ${no.reason}`);
       this.#send(ws, reply);
       this.#broadcast(room, appended);
+    } else if (message.t === 'chatItems') {
+      // Part of a lane's conversation, from its Mac: to whoever has it open and may see it, checked again here.
+      const lane = room.state.lanes[message.laneId];
+      if (lane?.host !== who.host) return;
+      for (const other of this.ctx.getWebSockets('person')) {
+        const a = other.deserializeAttachment() as Attached | null;
+        if (!a?.ready || a.chat !== lane.id || a.who.kind !== 'person' || (message.to && a.conn !== message.to)) continue;
+        if (!maySeeChat(room.state, lane, a.who.person.id)) continue;
+        this.#send(other, { t: 'chat', laneId: lane.id, items: message.items, ...(message.reset ? { reset: true } : {}) });
+      }
     } else if (message.t === 'listening') {
       ws.serializeAttachment({ ...attached, listening: message.lanes } satisfies Attached);
       if (room.setListening(who.host, message.lanes)) {
@@ -507,6 +554,7 @@ export class CanvasRoom extends DurableObject<Env> {
     if (attached?.who.kind === 'person' && attached.ready) {
       this.#toOthers(ws, { t: 'left', conn: attached.conn });
       this.#glance(this.#get(attached.canvasId), ws);
+      if (attached.chat) this.#tellChatWatch(this.#get(attached.canvasId), ws);
     }
     if (attached?.who.kind !== 'host') return;
     const host = attached.who.host;

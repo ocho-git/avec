@@ -1,5 +1,6 @@
 // The canvas's copy of the log, replayed into a state. One interface whatever the source.
 import { apply, emptyState, LogGapError, type CanvasState, type LogEntry, type Op, type Presence } from '@avec/protocol';
+import { ChatHub } from './chat.ts';
 import { PresenceHub } from './presence.ts';
 import type { LogSource, ProposeResult, SourceHandle, SourceName, SourceSink, SourceStatus, UploadResult, You } from './source.ts';
 
@@ -29,6 +30,8 @@ export class CanvasStore {
   private stopCurrent: (() => void) | null = null;
   /** Other people on a shared canvas. Beside the log, never in it. */
   readonly presence = new PresenceHub();
+  /** A lane's conversation with its agent, while the page has it open. Beside the log, never in it. */
+  readonly chat = new ChatHub();
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -81,6 +84,8 @@ export class CanvasStore {
       },
       status: (status) => {
         if (!live) return;
+        // Connected again: ask again for the conversation that was open.
+        if (status === 'ready' && this.snapshot.status !== 'ready' && this.chat.want) this.handle?.sendChat?.(this.chat.want);
         if (status !== this.snapshot.status) this.set({ status });
         onStatus?.(status);
       },
@@ -102,6 +107,9 @@ export class CanvasStore {
         else if (event.t === 'presence') this.presence.presence(event.conn, event.person, event.presence);
         else if (event.t === 'left') this.presence.left(event.conn);
         else this.presence.reset();
+      },
+      chat: (laneId, items, reset, closed) => {
+        if (live) this.chat.receive(laneId, items, reset, closed);
       },
       you: (you) => {
         if (!live) return;
@@ -130,6 +138,12 @@ export class CanvasStore {
   propose(op: Op): Promise<ProposeResult> {
     if (!this.handle) return Promise.resolve({ ok: false, reason: 'Not connected.' });
     return this.handle.propose(op);
+  }
+
+  /** Opens a lane's conversation with its agent (null: closes it). */
+  openChat(laneId: string | null): void {
+    this.chat.open(laneId);
+    this.handle?.sendChat?.(laneId);
   }
 
   /** Tells others on a shared canvas where we are. */

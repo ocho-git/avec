@@ -1,5 +1,6 @@
 // Messages on the WebSocket between a canvas and whoever holds the log:
 // the local daemon in private mode, the shared room later. Same messages both ways.
+import { parseChatItems, type ChatItem } from './chat.ts';
 import type { LogEntry, Op } from './ops.ts';
 import type { ViewMode } from './records.ts';
 
@@ -34,7 +35,14 @@ export type ClientMessage =
   /** From a host: the lanes where an idle agent session is listening. The room passes it on to people. */
   | { t: 'listening'; lanes: string[] }
   /** From a person: where they are now. Sent only when it changes, at most about 30 times a second. */
-  | { t: 'presence'; presence: Presence };
+  | { t: 'presence'; presence: Presence }
+  /** From a person: show me this lane's conversation with its agent, as it happens (null: stop). */
+  | { t: 'chat'; laneId: string | null }
+  /**
+   * From a host: part of a lane's conversation. `reset`: everything shown so far is replaced by these. `to`: for
+   * one connection only (the history it asked for); without it, for everyone watching that lane.
+   */
+  | { t: 'chatItems'; laneId: string; items: ChatItem[]; reset?: boolean; to?: string };
 
 export type ServerMessage =
   /**
@@ -65,7 +73,18 @@ export type ServerMessage =
    * tagged for the agent wakes it at once. Sent after `welcome` and whenever it changes. A lane with a turn
    * running is not listed; the log says that. A lane in neither has nobody to pick a comment up.
    */
-  | { t: 'listening'; lanes: string[] };
+  | { t: 'listening'; lanes: string[] }
+  /**
+   * A lane's conversation with its agent: to a person watching it. `closed`: it cannot be shown, and why.
+   * `reset`: replace what is shown with these.
+   */
+  | { t: 'chat'; laneId: string; items: ChatItem[]; reset?: boolean; closed?: string }
+  /**
+   * To a host: someone allowed to see a lane's conversation opened it (`to` names their connection; send them
+   * the history), or how many are watching each lane now (follow those, and only those).
+   */
+  | { t: 'chatWant'; laneId: string; person: string; to: string }
+  | { t: 'chatWatch'; lanes: string[] };
 
 /** Looks like a log entry: a number, a time, someone who did it, and an op with a type. Its content is checked by whoever applies it. */
 function isEntry(e: unknown): boolean {
@@ -117,6 +136,11 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     const presence = parsePresence(o.presence);
     return presence && { t: 'presence', presence };
   }
+  if (o.t === 'chat' && (o.laneId === null || (typeof o.laneId === 'string' && o.laneId.length <= 200))) return { t: 'chat', laneId: o.laneId };
+  if (o.t === 'chatItems' && typeof o.laneId === 'string') {
+    const items = parseChatItems(o.items);
+    return items && { t: 'chatItems', laneId: o.laneId, items, ...(o.reset === true ? { reset: true } : {}), ...(typeof o.to === 'string' ? { to: o.to } : {}) };
+  }
   return null;
 }
 
@@ -155,5 +179,11 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   if (o.t === 'ack' && typeof o.id === 'string' && Number.isInteger(o.seq)) return { t: 'ack', id: o.id, seq: o.seq as number };
   if (o.t === 'reject' && typeof o.id === 'string' && typeof o.reason === 'string') return { t: 'reject', id: o.id, reason: o.reason };
   if (o.t === 'listening' && Array.isArray(o.lanes) && o.lanes.every((l) => typeof l === 'string')) return { t: 'listening', lanes: o.lanes as string[] };
+  if (o.t === 'chat' && typeof o.laneId === 'string') {
+    const items = parseChatItems(o.items);
+    return items && { t: 'chat', laneId: o.laneId, items, ...(o.reset === true ? { reset: true } : {}), ...(typeof o.closed === 'string' ? { closed: o.closed } : {}) };
+  }
+  if (o.t === 'chatWant' && typeof o.laneId === 'string' && typeof o.person === 'string' && typeof o.to === 'string') return { t: 'chatWant', laneId: o.laneId, person: o.person, to: o.to };
+  if (o.t === 'chatWatch' && Array.isArray(o.lanes) && o.lanes.every((l) => typeof l === 'string')) return { t: 'chatWatch', lanes: o.lanes as string[] };
   return null;
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { admit, apply, emptyState, fromHost, levelOn, mayReachAgent, type Actor, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
+import { admit, apply, emptyState, fromHost, levelOn, mayReachAgent, maySeeChat, parseClientMessage, parseServerMessage, type Actor, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
 
 type Person = Actor & { kind: 'person' };
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
@@ -122,4 +122,26 @@ test('waking an agent: only people who may start processes on its Mac; only that
   const awake: LogEntry = { seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'agent.awake', laneId: 'lane_zw', until: 5 } };
   assert.equal(typeof fromHost(awake, state, 'host_mac', jip), 'object');
   assert.match(fromHost(awake, state, 'host_other', bo) as string, /Not a lane of this Mac/);
+});
+
+test('the conversation: its owner always; others only once shared, and only if they may prompt', () => {
+  const { state, propose, lane } = room();
+  assert.equal(maySeeChat(state, lane, 'p_jip'), true);
+  assert.equal(maySeeChat(state, lane, 'p_anna'), false);
+  assert.match(propose(anna, { type: 'lane.chatShared', laneId: 'lane_zw', shared: true }) ?? '', /Only the owner/);
+  assert.equal(propose(jip, { type: 'lane.chatShared', laneId: 'lane_zw', shared: true }), undefined);
+  assert.equal(maySeeChat(state, lane, 'p_anna'), false, 'shared, but level 1');
+  propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 });
+  assert.equal(maySeeChat(state, lane, 'p_anna'), true);
+  propose(jip, { type: 'lane.chatShared', laneId: 'lane_zw', shared: false });
+  assert.equal(maySeeChat(state, lane, 'p_anna'), false, 'unshared again');
+});
+
+test('chat messages on the wire are checked', () => {
+  assert.deepEqual(parseClientMessage(JSON.stringify({ t: 'chat', laneId: null })), { t: 'chat', laneId: null });
+  const item = { id: 'a:0', at: 1, kind: 'agent', text: 'hi' };
+  assert.deepEqual(parseClientMessage(JSON.stringify({ t: 'chatItems', laneId: 'l', items: [item], to: 'c1' })), { t: 'chatItems', laneId: 'l', items: [item], to: 'c1' });
+  assert.equal(parseClientMessage(JSON.stringify({ t: 'chatItems', laneId: 'l', items: [{ ...item, kind: 'html' }] })), null);
+  assert.deepEqual(parseServerMessage(JSON.stringify({ t: 'chat', laneId: 'l', items: [], closed: 'no' })), { t: 'chat', laneId: 'l', items: [], closed: 'no' });
+  assert.deepEqual(parseServerMessage(JSON.stringify({ t: 'chatWatch', lanes: ['l'] })), { t: 'chatWatch', lanes: ['l'] });
 });
