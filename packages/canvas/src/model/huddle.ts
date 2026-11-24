@@ -137,6 +137,20 @@ function follows(a: readonly number[], b: readonly number[], lag: number, keep: 
 }
 
 /**
+ * On speakers: how loud this microphone hears the others, from the quieter readings while they speak (a third of
+ * the way up), so that moments of talking over them do not count. Null until there are enough readings.
+ */
+export function echoRatio(state: EchoState): number | null {
+  const ratios: number[] = [];
+  state.others.forEach((o, i) => {
+    if (o >= VOICE_ON) ratios.push(state.mine[i]! / o);
+  });
+  if (ratios.length < ECHO_MIN_TICKS) return null;
+  ratios.sort((a, b) => a - b);
+  return ratios[Math.floor(ratios.length / 3)]!;
+}
+
+/**
  * One reading: this microphone's level and the loudest other voice's. Returns the new state, and whether the
  * microphone should send now (`open`). Until echo is seen it always sends.
  */
@@ -170,8 +184,10 @@ export function echoStep(was: EchoState, mine: number, others: number, now: numb
   }
   if (!state.leaking && !state.speakers) return { state, open: true };
   const othersSpeaking = now - state.othersAt <= ECHO_TAIL_MS;
-  // On speakers before any echo is measured, assume the worst that still lets someone talk over: a loud voice.
-  const echoLevel = state.leaking ? others * state.ratio * OVER_ECHO : Math.max(others * 0.8, VOICE_ON * 2);
+  // How loud this microphone hears the others: measured once echo was seen, else learned on the way (`echoRatio`),
+  // and until there is enough to learn from, assumed loud. Talking over them means clearly louder than that.
+  const learned = state.leaking ? state.ratio : echoRatio(state);
+  const echoLevel = learned !== null ? others * Math.max(learned, 0.03) * OVER_ECHO : Math.max(others * 0.8, VOICE_ON * 2);
   const talkingOver = mine >= Math.max(VOICE_ON, echoLevel);
   const open = !othersSpeaking || talkingOver;
   if (!open) state.held++;

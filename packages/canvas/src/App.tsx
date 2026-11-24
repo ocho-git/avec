@@ -1165,6 +1165,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         onSameRoom={(on) => huddle.setSameRoom(on)}
         onOptions={chooseHuddleOptions}
         compact={narrow}
+        slim={joinedWide && !huddleOptions.facesOnCursors}
         others={huddlePeople.map((p) => p.name)}
         onFloat={canFloat() ? () => void float() : undefined}
     />

@@ -35,21 +35,81 @@ export function Face({ person, speaking, size = 44, origin, onReframe }: { perso
   );
 }
 
+/** What you can do from your own face: the microphone, the camera, a screen. They show while the pointer is on it. */
+export interface SelfControls {
+  muted: boolean;
+  camera: HuddleState['camera'];
+  sharing: boolean;
+  onMute(muted: boolean): void;
+  onCamera(on: boolean): void;
+  onShare(on: boolean): void;
+}
+
+function SelfFaceControls({ size, controls: c }: { size: number; controls: SelfControls }) {
+  const b = Math.max(24, Math.min(34, Math.round(size * 0.3)));
+  return (
+    <span className="face-controls" style={{ '--b': `${b}px` } as CSSProperties}>
+      <button type="button" aria-pressed={c.muted} onClick={() => c.onMute(!c.muted)} aria-label={c.muted ? 'Unmute' : 'Mute'} title={c.muted ? 'Unmute' : 'Mute'}>
+        {c.muted ? <MicOffIcon /> : <MicIcon />}
+      </button>
+      <button type="button" aria-pressed={c.camera !== 'off'} disabled={c.camera === 'starting'} onClick={() => c.onCamera(c.camera === 'off')} aria-label={c.camera === 'off' ? 'Show my face' : 'Hide my face'} title={c.camera === 'off' ? 'Show your face' : 'Hide your face'}>
+        <CameraIcon />
+      </button>
+      <button type="button" aria-pressed={c.sharing} onClick={() => c.onShare(!c.sharing)} aria-label={c.sharing ? 'Stop sharing' : 'Share a screen'} title={c.sharing ? 'Stop sharing' : 'Share a screen onto the canvas'}>
+        <ScreenIcon />
+      </button>
+    </span>
+  );
+}
+
 /**
  * Someone sharing their screen takes the place of their face in the cluster: the screen, with their face as a small
  * round bubble in its corner. Your own has a Stop button. Under the pointer it grows, away from the window's edges
  * like a face, to a size that can be read.
  */
-function ScreenTile({ person, speaking, size, origin, onStop }: { person: HuddlePerson; speaking: boolean; size: number; origin: string; onStop?: (() => void) | undefined }) {
+function ScreenTile({ person, speaking, size, origin: _edge, onStop }: { person: HuddlePerson; speaking: boolean; size: number; origin: string; onStop?: (() => void) | undefined }) {
   const name = useDirectory().get(person.personId)?.name || person.name;
   const settings = person.screen!.getSettings();
   const aspect = settings.width && settings.height ? settings.width / settings.height : 16 / 10;
   const width = Math.round(size * aspect);
+  const box = useRef<HTMLSpanElement>(null);
+  const [hot, setHot] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [grow, setGrow] = useState({ k: 1, origin: 'center' });
+  const big = hot || pinned;
+  // Opened from where it sits, toward the middle of the window: from the corner nearest an edge, as large as the room
+  // between that corner and the far side allows (and never past a readable size).
+  const measure = () => {
+    const r = box.current?.getBoundingClientRect();
+    if (!r || big) return;
+    const left = r.left + r.width / 2 < window.innerWidth / 2;
+    const top = r.top + r.height / 2 < window.innerHeight / 2;
+    const roomW = (left ? window.innerWidth - r.left : r.right) - 16;
+    const roomH = (top ? window.innerHeight - r.top : r.bottom) - 16;
+    setGrow({ k: Math.max(1, Math.min(roomW / r.width, roomH / r.height, 10)), origin: `${left ? 'left' : 'right'} ${top ? 'top' : 'bottom'}` });
+  };
   return (
     <span
+      ref={box}
       className="screen-tile"
-      style={{ '--c': colourFor(person.personId), width, height: size, transformOrigin: origin, '--grow': Math.max(1.6, Math.min(5, 380 / width)) } as CSSProperties}
+      data-big={big || undefined}
+      data-pinned={pinned || undefined}
+      style={{ '--c': colourFor(person.personId), '--k': grow.k, width, height: size, transformOrigin: grow.origin } as CSSProperties}
       title={`${person.self ? 'Your screen' : `${name}’s screen`}`}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'touch') return;
+        measure();
+        setHot(true);
+      }}
+      onPointerLeave={(e) => e.pointerType !== 'touch' && setHot(false)}
+      onClick={(e) => {
+        // On touch a tap opens it and a second tap closes it.
+        if ((e.target as HTMLElement).closest('button')) return;
+        if ((e.nativeEvent as PointerEvent).pointerType === 'touch' || !matchMedia('(hover: hover)').matches) {
+          measure();
+          setPinned((v) => !v);
+        }
+      }}
     >
       <span className="screen-tile-video">
         <TrackVideo track={person.screen!} />
@@ -57,6 +117,19 @@ function ScreenTile({ person, speaking, size, origin, onStop }: { person: Huddle
       <span className="screen-tile-face">
         <Face person={person} speaking={speaking} size={Math.max(24, Math.round(size * 0.42))} />
       </span>
+      <button
+        type="button"
+        className="screen-tile-pin"
+        aria-pressed={pinned}
+        onClick={() => {
+          if (!pinned) measure();
+          setPinned((v) => !v);
+        }}
+        aria-label={pinned ? 'Let it close' : 'Keep it open'}
+        title={pinned ? 'Let it close' : 'Keep it open'}
+      >
+        <PinIcon />
+      </button>
       {onStop && (
         <button type="button" className="screen-tile-stop" onClick={onStop}>
           Stop sharing
@@ -75,9 +148,9 @@ export interface HuddleOptions {
 
 /**
  * The huddle in the bar: one quiet "Join" until someone joins; then mute, camera, share, a few options, and leave.
- * Nothing is asked of the microphone or camera before Join.
+ * Nothing is asked of the microphone or camera before Join; joining turns on both.
  */
-export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCamera, onShare, onSameRoom, onOptions, onFloat, compact = false, others: inside = [] }: {
+export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCamera, onShare, onSameRoom, onOptions, onFloat, compact = false, slim = false, others: inside = [] }: {
   state: HuddleState;
   options: HuddleOptions;
   onJoin(): void;
@@ -91,6 +164,8 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
   onFloat?: (() => void) | undefined;
   /** A phone's bar: mute, and everything else in the menu. */
   compact?: boolean;
+  /** Mic, camera and screen are on your own face, so the bar keeps only the count, the menu and Leave. */
+  slim?: boolean;
   /** Who else on the canvas is in the huddle now, for the Join button. */
   others?: readonly string[];
 }) {
@@ -105,7 +180,7 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
         onClick={onJoin}
         disabled={state.status === 'joining'}
         aria-label={inside.length ? `Join the huddle with ${inside.join(', ')}` : 'Join the huddle'}
-        title={inside.length ? `In the huddle: ${inside.join(', ')}. Join them.` : 'Join the huddle: voice with the people on this canvas'}
+        title={inside.length ? `In the huddle: ${inside.join(', ')}. Join them.` : 'Join the huddle: voice and your face, with the people on this canvas'}
       >
         <HeadphonesIcon />
         {!compact && <span className="huddle-label"><span><span>{state.status === 'joining' ? 'Joining' : inside.length ? `Huddle · ${inside.length}` : 'Huddle'}</span></span></span>}
@@ -145,15 +220,19 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
         <HeadphonesIcon />
         {others.length === 0 ? '1' : state.people.length}
       </span>
-      <button type="button" className="icon-button" aria-pressed={state.muted} onClick={() => onMute(!state.muted)} aria-label={state.muted ? 'Unmute' : 'Mute'} title={state.muted ? 'Unmute' : 'Mute'}>
-        {state.muted ? <MicOffIcon /> : <MicIcon />}
-      </button>
-      <button type="button" className="icon-button" aria-pressed={state.camera !== 'off'} disabled={state.camera === 'starting'} onClick={() => onCamera(state.camera === 'off')} aria-label={state.camera === 'off' ? 'Show my face' : 'Hide my face'} title={state.camera === 'off' ? 'Show your face (only a small circle is sent)' : 'Hide your face'}>
-        <CameraIcon />
-      </button>
-      <button type="button" className="icon-button" aria-pressed={state.sharing} onClick={() => onShare(!state.sharing)} aria-label={state.sharing ? 'Stop sharing' : 'Share a screen'} title={state.sharing ? 'Stop sharing' : 'Share a screen onto the canvas'}>
-        <ScreenIcon />
-      </button>
+      {!slim && (
+        <>
+          <button type="button" className="icon-button" aria-pressed={state.muted} onClick={() => onMute(!state.muted)} aria-label={state.muted ? 'Unmute' : 'Mute'} title={state.muted ? 'Unmute' : 'Mute'}>
+            {state.muted ? <MicOffIcon /> : <MicIcon />}
+          </button>
+          <button type="button" className="icon-button" aria-pressed={state.camera !== 'off'} disabled={state.camera === 'starting'} onClick={() => onCamera(state.camera === 'off')} aria-label={state.camera === 'off' ? 'Show my face' : 'Hide my face'} title={state.camera === 'off' ? 'Show your face (only a small circle is sent)' : 'Hide your face'}>
+            <CameraIcon />
+          </button>
+          <button type="button" className="icon-button" aria-pressed={state.sharing} onClick={() => onShare(!state.sharing)} aria-label={state.sharing ? 'Stop sharing' : 'Share a screen'} title={state.sharing ? 'Stop sharing' : 'Share a screen onto the canvas'}>
+            <ScreenIcon />
+          </button>
+        </>
+      )}
       <span className="huddle-more">
         <button type="button" className="icon-button" aria-expanded={menu} onClick={() => setMenu((m) => !m)} aria-label="Huddle options" title="Options">
           <MoreIcon />
@@ -201,6 +280,17 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
 }
 
 const CLUSTER_KEY = 'avec.huddle.cluster.v3';
+/** The space between faces: it grows with the face, so large faces do not crowd. */
+export const faceGap = (size: number): number => Math.max(8, Math.round(size * 0.22));
+
+/** The face size that fits the room with that gap (the model's own fit counts a gap of 8). */
+function fitFaceSize(want: number, count: number, column: boolean, room: { left: number; top: number; right: number; bottom: number }): number {
+  let size = clusterFaceSize(want, count, column, room, FACE_MIN);
+  const along = column ? room.bottom - room.top : room.right - room.left;
+  while (size > FACE_MIN && 12 + count * size + (count - 1) * faceGap(size) > along) size -= 1;
+  return size;
+}
+
 /** Faces in the cluster, in page pixels: the smallest that still reads as a face, and the largest (smaller when it does not fit). */
 export const FACE_MIN = 32;
 export const FACE_MAX = 224;
@@ -229,9 +319,7 @@ function loadCluster(): ClusterPlace {
 export function floatRoom(): { left: number; top: number; right: number; bottom: number } {
   const app = document.querySelector('.app');
   const dock = (name: string) => (app ? parseFloat(getComputedStyle(app).getPropertyValue(name)) || 0 : 0);
-  // Below the two panels' heads (12 from the top, 52 tall).
-  const barBottom = 64;
-  return { left: 8 + dock('--dock-left'), top: barBottom + 6, right: window.innerWidth - 8 - dock('--dock-right'), bottom: window.innerHeight - 8 - dock('--dock-bottom') };
+  return { left: 8 + dock('--dock-left'), top: 8, right: window.innerWidth - 8 - dock('--dock-right'), bottom: window.innerHeight - 8 - dock('--dock-bottom') };
 }
 
 /** Never over the zoom and drawing tools in the bottom-right corner: a cluster that would cover them sits just above. */
@@ -247,7 +335,7 @@ function clearOfTools(at: { x: number; y: number }, width: number, height: numbe
  * corner. Always fully in view: kept inside while dragged or resized, and eased back inside when the window, the
  * panels or the number of faces change. Place, size and direction are remembered per person in this browser.
  */
-export function FaceCluster({ state, tint, onReframe, onStopSharing }: { state: HuddleState; tint: boolean; onReframe?: () => void; onStopSharing?: () => void }) {
+export function FaceCluster({ state, tint, onReframe, onStopSharing, controls }: { state: HuddleState; tint: boolean; onReframe?: () => void; onStopSharing?: () => void; controls?: SelfControls }) {
   const [place, setPlace] = useState<ClusterPlace>(loadCluster);
   const box = useRef<HTMLDivElement>(null);
   const grab = useRef<{ id: number; dx: number; dy: number; resize: boolean; from: number; startX: number; startY: number } | null>(null);
@@ -272,9 +360,10 @@ export function FaceCluster({ state, tint, onReframe, onStopSharing }: { state: 
   const room = floatRoom();
   // As large as asked, but never larger than fits: a smaller window or more people shrink the faces, not push the
   // cluster out of view. The size asked for is kept, so it comes back when there is room again.
-  const size = clusterFaceSize(place.size, faces.length, place.column, room, FACE_MIN);
-  const width = measured.width || (place.column ? size + 12 : faces.length * (size + 8) + 4);
-  const height = measured.height || (place.column ? faces.length * (size + 8) + 4 : size + 12);
+  const size = fitFaceSize(place.size, faces.length, place.column, room);
+  const gap = faceGap(size);
+  const width = measured.width || (place.column ? size + 12 : faces.length * (size + gap) + 4);
+  const height = measured.height || (place.column ? faces.length * (size + gap) + 4 : size + 12);
   const wanted = place.at ?? { x: (room.left + room.right - width) / 2, y: room.top + 4 };
   const { x: left, y: top } = clearOfTools(keepInside({ x: wanted.x, y: wanted.y, width, height }, room), width, height, room);
   // A face under the pointer grows a little over its neighbours (styles.css). It grows away from the window's
@@ -310,7 +399,7 @@ export function FaceCluster({ state, tint, onReframe, onStopSharing }: { state: 
       const across = place.column ? e.clientX - g.startX : e.clientY - g.startY;
       const grow = Math.max(along / Math.max(1, faces.length), across);
       // No larger than fits in the room.
-      const fits = clusterFaceSize(FACE_MAX, faces.length, place.column, room, FACE_MIN);
+      const fits = fitFaceSize(FACE_MAX, faces.length, place.column, room);
       setPlace((p) => ({ ...p, at: { x: left, y: top }, size: Math.round(Math.min(FACE_MAX, fits, Math.max(FACE_MIN, g.from + grow))) }));
     } else {
       // Kept inside while dragged: it never goes past an edge, nor over the tools.
@@ -340,7 +429,7 @@ export function FaceCluster({ state, tint, onReframe, onStopSharing }: { state: 
       data-tint={tint || undefined}
       data-column={place.column || undefined}
       data-dragging={dragging || undefined}
-      style={{ left, top }}
+      style={{ left, top, gap }}
       onPointerDown={down(false)}
       onPointerMove={move}
       onPointerUp={up}
@@ -351,7 +440,10 @@ export function FaceCluster({ state, tint, onReframe, onStopSharing }: { state: 
         p.screen ? (
           <ScreenTile key={p.peerId} person={p} speaking={state.speaking.has(p.personId)} size={size} origin={growFrom(i)} onStop={p.self ? onStopSharing : undefined} />
         ) : (
-          <Face key={p.peerId} person={p} speaking={state.speaking.has(p.personId)} size={size} origin={growFrom(i)} onReframe={p.self ? onReframe : undefined} />
+          <span key={p.peerId} className="face-slot">
+            <Face person={p} speaking={state.speaking.has(p.personId)} size={size} origin={growFrom(i)} onReframe={p.self ? onReframe : undefined} />
+            {p.self && controls && <SelfFaceControls size={size} controls={controls} />}
+          </span>
         ),
       )}
       <button type="button" className="face-cluster-turn" onClick={turn} aria-label={place.column ? 'Faces in a row' : 'Faces in a column'} title={place.column ? 'Faces in a row' : 'Faces in a column'}>

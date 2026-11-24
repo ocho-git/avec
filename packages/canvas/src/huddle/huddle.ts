@@ -87,6 +87,9 @@ export class Huddle {
   async join(api: RoomApi, canvasId: string): Promise<void> {
     if (this.#state.status !== 'idle') return;
     this.#set({ status: 'joining', problem: null, notice: null });
+    // Players for the others' voices, started here in the click: joining takes seconds, and by then a browser may no
+    // longer count it as the person's own doing and refuse to play sound (heard only after a mute and unmute).
+    this.#players = Array.from({ length: 8 }, () => this.#unlockedPlayer());
     this.#leftAway = false;
     this.#lastVoice = performance.now();
     this.#watchAway();
@@ -132,6 +135,9 @@ export class Huddle {
       await meeting.join();
       this.#set({ status: 'joined' });
       this.#sync();
+      // Joining is with voice and face: the camera starts with it. If it is not allowed, the huddle goes on with voice
+      // alone and says so.
+      void this.setCamera(true);
       void this.#readOutput(true);
       navigator.mediaDevices?.addEventListener?.('devicechange', this.#onDevices);
     } catch (error) {
@@ -157,6 +163,7 @@ export class Huddle {
     this.#echo = quietEcho;
     for (const a of this.#audio.values()) a.remove();
     this.#audio.clear();
+    this.#players = [];
     clearTimeout(this.#speakTimer);
     this.#lastSpoke.clear();
     this.#set({ ...idle, sameRoom: this.#state.sameRoom });
@@ -313,6 +320,31 @@ export class Huddle {
     if (speakers && (!was || joining) && this.#state.people.length > 1) this.#set({ notice: 'You are on speakers, so your microphone pauses while others talk. Headphones give you a full conversation.' });
   }
 
+  /** Unused players for voices, each started inside the join click (see `join`). */
+  #players: HTMLAudioElement[] = [];
+  #waitingForTouch = false;
+
+  #unlockedPlayer(): HTMLAudioElement {
+    const el = document.createElement('audio');
+    el.autoplay = true;
+    el.srcObject = new MediaStream();
+    void el.play().catch(() => undefined);
+    return el;
+  }
+
+  #playOnNextTouch(): void {
+    if (this.#waitingForTouch) return;
+    this.#waitingForTouch = true;
+    const go = (): void => {
+      this.#waitingForTouch = false;
+      window.removeEventListener('pointerdown', go, true);
+      window.removeEventListener('keydown', go, true);
+      for (const el of this.#audio.values()) void el.play().catch(() => undefined);
+    };
+    window.addEventListener('pointerdown', go, true);
+    window.addEventListener('keydown', go, true);
+  }
+
   #checkEcho(levels: ReadonlyMap<string, number>, now: number): void {
     const me = this.#me;
     if (!me || this.#state.muted) return;
@@ -363,7 +395,7 @@ export class Huddle {
       if (!p.audio) continue;
       let el = this.#audio.get(p.peerId);
       if (!el) {
-        el = document.createElement('audio');
+        el = this.#players.pop() ?? document.createElement('audio');
         el.autoplay = true;
         this.#holder.append(el);
         this.#audio.set(p.peerId, el);
@@ -371,7 +403,8 @@ export class Huddle {
       const current = (el.srcObject as MediaStream | null)?.getAudioTracks()[0];
       if (current !== p.audio) el.srcObject = new MediaStream([p.audio]);
       el.muted = this.#state.sameRoom;
-      void el.play().catch(() => undefined);
+      // Refused all the same: play on the next click or key anywhere on the page.
+      void el.play().catch(() => this.#playOnNextTouch());
     }
     // Each voice measured: everyone else's, and my own microphone while I am not muted.
     const self = this.#meeting?.self as unknown as Participant | undefined;

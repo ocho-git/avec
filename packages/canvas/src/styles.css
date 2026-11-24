@@ -5006,17 +5006,6 @@ button:disabled {
   white-space: nowrap;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .face-cluster:not([data-dragging]) .screen-tile:hover {
-    z-index: 2;
-    transform: scale(var(--grow, 2));
-  }
-
-  .face-cluster:not([data-dragging]) .screen-tile:hover .screen-tile-stop {
-    transform: scale(calc(1 / var(--grow, 2)));
-    transform-origin: right bottom;
-  }
-}
 
 /* The shortcut sheet. */
 .shortcuts-backdrop {
@@ -5095,4 +5084,189 @@ button:disabled {
   font: inherit;
   font-size: 12px;
   text-align: center;
+}
+
+/* A face with its own controls on it. */
+.face-slot {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+}
+
+.face-controls {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--b) * -0.5);
+  z-index: 3;
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--panel-line), var(--shadow);
+  opacity: 0;
+  transform: translate(-50%, 4px);
+  pointer-events: none;
+  transition: opacity 140ms var(--ease), transform 140ms var(--ease);
+}
+
+.face-controls button {
+  display: grid;
+  place-items: center;
+  width: var(--b);
+  height: var(--b);
+  border-radius: 50%;
+  color: var(--dim);
+}
+
+.face-controls button[aria-pressed='true'] {
+  background: var(--text);
+  color: var(--surface);
+}
+
+.face-controls button:disabled {
+  opacity: 0.5;
+}
+
+@media (hover: hover) {
+  .face-slot:hover .face-controls,
+  .face-controls:focus-within {
+    opacity: 1;
+    transform: translate(-50%, 0);
+    pointer-events: auto;
+  }
+
+  .face-controls button:not([aria-pressed='true']):hover {
+    background: var(--press);
+    color: var(--text);
+  }
+}
+
+@media (hover: none) {
+  .face-controls {
+    opacity: 1;
+    transform: translate(-50%, 0);
+    pointer-events: auto;
+  }
+}
+
+/* A shared screen under the pointer, or pinned: as large as the room toward the window's middle allows. */
+.screen-tile[data-big] {
+  z-index: 5;
+  transform: scale(var(--k, 1));
+  box-shadow: 0 0 0 calc(2px / var(--k, 1)) var(--c), 0 12px 40px rgba(0, 0, 0, 0.3);
+}
+
+.screen-tile-pin {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transform-origin: right top;
+  transition: opacity 120ms var(--ease);
+}
+
+.screen-tile[data-big] .screen-tile-pin,
+.screen-tile-pin[aria-pressed='true'] {
+  opacity: 1;
+}
+
+.screen-tile-pin[aria-pressed='true'] {
+  background: var(--c);
+}
+
+/* The little controls keep their size while the tile is large. */
+.screen-tile[data-big] .screen-tile-pin {
+  transform: scale(calc(1 / var(--k, 1)));
+}
+
+.screen-tile[data-big] .screen-tile-stop {
+  transform: scale(calc(1 / var(--k, 1)));
+  transform-origin: right bottom;
+}
+
+.screen-tile[data-big] .screen-tile-face {
+  transform: scale(calc(1 / var(--k, 1)));
+  transform-origin: left bottom;
+}
+
+/* Faces on cursors: much larger, the name a badge floating over the bottom of the face. */
+.peer-face {
+  width: 72px;
+  height: 72px;
+  box-shadow: 0 0 0 3px #fff, 0 2px 10px rgba(0, 0, 0, 0.22);
+}
+
+.peer-cursor[data-speaking] .peer-face {
+  box-shadow: 0 0 0 3px #fff, 0 0 0 6px var(--c);
+}
+
+.peer-face + .peer-name {
+  position: relative;
+  align-self: center;
+  margin-top: -12px;
+  box-shadow: 0 0 0 2px #fff;
+}
+
+.peer-label:has(.peer-face) {
+  align-items: stretch;
+}
+
+/* No selecting what is only a control: the bars, the tools, faces, tiles and cursors. Text that is read stays
+   selectable: comments, the lists in the panels, and anything typed into. */
+.app,
+.rail-head,
+.tools,
+.face-cluster,
+.screen-tile,
+.screen-pip,
+.peer-cursor,
+.following,
+.hint {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.comment-text,
+.inbox-text,
+.dock-pane p,
+.dock-body li,
+.thread-state,
+.shortcuts,
+.app input,
+.app textarea,
+.app [contenteditable] {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.app button,
+.app .nav-row,
+.app .segmented,
+.app .dock-head h2 {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Their offsets from the corners shrink with the scale too, so they stay where they were. */
+.screen-tile[data-big] .screen-tile-pin {
+  right: calc(6px / var(--k, 1));
+  top: calc(6px / var(--k, 1));
+}
+
+.screen-tile[data-big] .screen-tile-stop {
+  right: calc(6px / var(--k, 1));
+  bottom: calc(6px / var(--k, 1));
+}
+
+.screen-tile[data-big] .screen-tile-face {
+  left: calc(-8px / var(--k, 1));
+  bottom: calc(-8px / var(--k, 1));
 }

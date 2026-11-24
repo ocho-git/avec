@@ -102,3 +102,12 @@ test('echo: on speakers the microphone is held while others speak from the start
   assert.equal(echoStep(s, 0.02, 0.001, 1000).open, true, 'nobody else speaking');
   assert.equal(echoStep(quietEcho, 0.02, 0.09, 0).open, true, 'headphones: never held');
 });
+
+test('echo: on speakers, what this microphone hears of the others is learned, so a normal voice gets through', async () => {
+  const { echoStep, quietEcho } = await import('../src/model/huddle.ts');
+  let s = { ...quietEcho, speakers: true };
+  // Three seconds of the others speaking, heard back faintly (a tenth), with now and then a word of mine on top.
+  for (let i = 0; i < 45; i++) s = echoStep(s, i % 9 === 0 ? 0.06 : 0.008, 0.08, i * 70).state;
+  assert.equal(echoStep(s, 0.05, 0.08, 46 * 70).open, true, 'a normal voice over them gets through');
+  assert.equal(echoStep(s, 0.012, 0.08, 47 * 70).open, false, 'their echo does not');
+});
