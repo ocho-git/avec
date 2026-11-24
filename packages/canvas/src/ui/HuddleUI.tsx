@@ -77,7 +77,7 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
         title={inside.length ? `In the huddle: ${inside.join(', ')}. Join them.` : 'Join the huddle: voice with the people on this canvas'}
       >
         <HeadphonesIcon />
-        {!compact && <span>{state.status === 'joining' ? 'Joining' : inside.length ? `Huddle · ${inside.length}` : 'Huddle'}</span>}
+        {!compact && <span className="huddle-label"><span><span>{state.status === 'joining' ? 'Joining' : inside.length ? `Huddle · ${inside.length}` : 'Huddle'}</span></span></span>}
       </button>
     );
   }
