@@ -12,6 +12,7 @@ import type { CanvasStore } from '../store/store.ts';
 import { AgentMark, askAgent, levelWith } from './AgentFace.tsx';
 import { BurstIcon, ChevronDown, MicIcon, PeopleIcon, ReturnIcon } from './icons.tsx';
 import { useDictation } from './dictation.ts';
+import { Avatar, useDirectory } from './People.tsx';
 import { Select } from './Select.tsx';
 
 interface Props {
@@ -46,6 +47,9 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
   const mine = viewer.me === null || ownsLane(lane, viewer.me, viewer.here);
   const mayWake = level >= 3 && agent === 'claude';
   const onMac = mac === 'Your Mac' ? 'your Mac' : mac;
+  // The conversation names people; their picture and colour are found by that name among the canvas's people.
+  const people = useDirectory();
+  const idOf = (who: string) => [...people].find(([, shown]) => shown.name === who)?.[0] ?? who;
 
   // Open while shown; closed when the panel goes.
   useEffect(() => {
@@ -172,8 +176,13 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
           <>
             {blocks.map((b) =>
               b.kind === 'person' ? (
-                <div key={b.id} className="talk-person">
-                  {b.who !== 'You' && <span className="talk-who">{b.who}</span>}
+                <div key={b.id} className="talk-person" data-other={b.who !== 'You' || undefined}>
+                  {b.who !== 'You' && (
+                    <span className="talk-who">
+                      <Avatar id={idOf(b.who)} name={b.who} size={16} />
+                      {b.who}
+                    </span>
+                  )}
                   <div className="talk-bubble">
                     <Text text={b.text} />
                   </div>
