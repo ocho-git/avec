@@ -4783,7 +4783,7 @@ button:disabled {
 
 .rail-people .huddle-join {
   height: 34px;
-  padding: 0 12px 0 10px;
+  padding: 0 6px 0 10px;
   border-radius: 999px;
   box-shadow: none;
 }
@@ -4905,7 +4905,7 @@ button:disabled {
 }
 
 .rail[data-closing] .rail-head .rail-people .huddle-join {
-  padding: 0 12px 0 10px;
+  padding: 0 6px 0 10px;
 }
 
 /* Joined: the controls are a row of their own across the head, and the faces stay in the top row. */
