@@ -167,7 +167,7 @@ body {
 }
 
 .frame[data-rounded] .frame-still {
-  border-radius: 36px;
+  border-radius: var(--corner, 36px);
 }
 
 .frame[data-selected] .frame-still {

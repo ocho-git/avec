@@ -3,6 +3,8 @@ import { subjectKey, type Frame } from '@avec/protocol';
 import type { Detail, FrameLines } from '../chrome.ts';
 import { imageUrl, pickWidth } from '../images.ts';
 import type { PlacedFrame } from '../layout/index.ts';
+import { frameSize } from '../layout/types.ts';
+import { cornerRadius } from '../model/corner.ts';
 import { tallOf, type Tall } from '../model/tall.ts';
 import { changeMarks } from '../model/versions.ts';
 import { WipeLayers } from './Wipe.tsx';
@@ -45,6 +47,11 @@ export const FrameView = memo(function FrameView({ placed, lines, detail, device
   const src = srcFor(frame, imageBase, devicePixels, bust);
   const marks = useMemo(() => changeMarks(frame), [frame]);
   const comparing = compareWith !== undefined;
+  // The screen's own corners: the device's radius, in points, so they scale with the still.
+  const corner = useMemo(() => {
+    const { width, height } = frameSize(frame);
+    return cornerRadius(width, height);
+  }, [frame]);
   const tall = useMemo(() => tallOf(frame), [frame]);
   const beforeTall = useMemo(() => (compareWith ? tallOf(compareWith.frame) : null), [compareWith]);
   // An older still of one screen, against a tall one: laid out with the tall one's bands, so it scrolls along, and
@@ -67,7 +74,7 @@ export const FrameView = memo(function FrameView({ placed, lines, detail, device
       data-rounded={rounded || undefined}
       data-comparing={comparing || undefined}
       data-tall={tall ? true : undefined}
-      style={{ left: placed.x, top: placed.y, width: placed.width, height: placed.height, '--w': placed.width, ...(tall ? { '--scroll': scroll, '--max': tall.max || 1, '--h': placed.height, '--th': Math.max(24, (placed.height * tall.window) / tall.content) } : {}) } as CSSProperties}
+      style={{ left: placed.x, top: placed.y, width: placed.width, height: placed.height, '--w': placed.width, '--corner': `${corner}px`, ...(tall ? { '--scroll': scroll, '--max': tall.max || 1, '--h': placed.height, '--th': Math.max(24, (placed.height * tall.window) / tall.content) } : {}) } as CSSProperties}
     >
       {compareWith ? (
         <div className="frame-still wipe" data-ready>
