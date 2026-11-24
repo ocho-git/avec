@@ -97,9 +97,25 @@ export interface EchoState {
   ratio: number;
   /** When the others were last speaking (ms). */
   othersAt: number;
+  /** Sound comes out of speakers, not headphones: hold the microphone while others speak from the start. */
+  speakers: boolean;
+  /** For the trace: the closest the microphone came to following the others, and how often it was held. */
+  best: number;
+  held: number;
 }
 
-export const quietEcho: EchoState = { mine: [], others: [], leaking: false, ratio: 0, othersAt: -Infinity };
+export const quietEcho: EchoState = { mine: [], others: [], leaking: false, ratio: 0, othersAt: -Infinity, speakers: false, best: 0, held: 0 };
+
+/**
+ * Whether sound plays out of speakers, from the name of the output device ("Default - MacBook Pro Speakers
+ * (Built-in)"). Headphones and headsets are not speakers; a name we cannot read is not known (`null`).
+ */
+export function onSpeakers(outputLabel: string | undefined): boolean | null {
+  if (!outputLabel) return null;
+  if (/head(phone|set)|airpods|buds|beats|bose|sony wh|jabra|earpods|hands-free/i.test(outputLabel)) return false;
+  if (/speaker|built-in|display audio|monitor|studio display|hdmi|displayport/i.test(outputLabel)) return true;
+  return null;
+}
 
 /** Pearson correlation of two series, `b` shifted `lag` steps later; NaN when either is flat. */
 function follows(a: readonly number[], b: readonly number[], lag: number, keep: readonly boolean[]): number {
@@ -137,6 +153,7 @@ export function echoStep(was: EchoState, mine: number, others: number, now: numb
       // Echo comes back up to a few readings late: try each delay and take the best.
       let best = -1;
       for (let lag = 0; lag <= 4; lag++) best = Math.max(best, follows(state.others, state.mine, lag, keep) || -1);
+      state.best = Math.max(state.best, best);
       let sumMine = 0, sumOthers = 0;
       keep.forEach((k, i) => {
         if (!k) return;
@@ -151,8 +168,12 @@ export function echoStep(was: EchoState, mine: number, others: number, now: numb
       }
     }
   }
-  if (!state.leaking) return { state, open: true };
+  if (!state.leaking && !state.speakers) return { state, open: true };
   const othersSpeaking = now - state.othersAt <= ECHO_TAIL_MS;
-  const talkingOver = mine >= Math.max(VOICE_ON, others * state.ratio * OVER_ECHO);
-  return { state, open: !othersSpeaking || talkingOver };
+  // On speakers before any echo is measured, assume the worst that still lets someone talk over: a loud voice.
+  const echoLevel = state.leaking ? others * state.ratio * OVER_ECHO : Math.max(others * 0.8, VOICE_ON * 2);
+  const talkingOver = mine >= Math.max(VOICE_ON, echoLevel);
+  const open = !othersSpeaking || talkingOver;
+  if (!open) state.held++;
+  return { state, open };
 }

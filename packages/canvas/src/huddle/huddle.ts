@@ -2,7 +2,7 @@
 // per canvas; the room hands each person a pass. Everything here is off until Join is pressed: no microphone or
 // camera is asked for before that.
 import type { RoomApi } from '../auth/api.ts';
-import { awayTooLong, echoStep, quietEcho, speakingNow, type EchoState } from '../model/huddle.ts';
+import { awayTooLong, echoStep, onSpeakers, quietEcho, speakingNow, type EchoState } from '../model/huddle.ts';
 import { startFaceCam, type FaceCam } from './facecam.ts';
 import { VoiceMeter } from './meter.ts';
 
@@ -132,6 +132,8 @@ export class Huddle {
       await meeting.join();
       this.#set({ status: 'joined' });
       this.#sync();
+      void this.#readOutput(true);
+      navigator.mediaDevices?.addEventListener?.('devicechange', this.#onDevices);
     } catch (error) {
       this.#meeting = null;
       this.#meter?.stop();
@@ -142,6 +144,7 @@ export class Huddle {
 
   async leave(): Promise<void> {
     this.#unwatchAway();
+    navigator.mediaDevices?.removeEventListener?.('devicechange', this.#onDevices);
     const meeting = this.#meeting;
     this.#meeting = null;
     this.#face?.stop();
@@ -292,6 +295,24 @@ export class Huddle {
     this.#hiddenSince = null;
   }
 
+  /** The output device's name, for telling speakers from headphones. Browsers that do not say (Safari) leave it out. */
+  #output = '';
+  #onDevices = (): void => void this.#readOutput(false);
+
+  async #readOutput(joining: boolean): Promise<void> {
+    try {
+      const outputs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
+      const used = outputs.find((d) => d.deviceId === 'default') ?? outputs[0];
+      this.#output = used?.label ?? '';
+    } catch {
+      this.#output = '';
+    }
+    const speakers = onSpeakers(this.#output) === true;
+    const was = this.#echo.speakers;
+    this.#echo = { ...this.#echo, speakers };
+    if (speakers && (!was || joining) && this.#state.people.length > 1) this.#set({ notice: 'You are on speakers, so your microphone pauses while others talk. Headphones give you a full conversation.' });
+  }
+
   #checkEcho(levels: ReadonlyMap<string, number>, now: number): void {
     const me = this.#me;
     if (!me || this.#state.muted) return;
@@ -370,8 +391,21 @@ export class Huddle {
   }
 
   /** For checking in a real meeting: who speaks by level and by activeSpeaker, the levels, and the last events. */
-  check(): { levels: Record<string, number>; speaking: string[]; activeSpeakerEvents: { at: number; payload: unknown }[]; people: { personId: string; name: string; audio: boolean; self: boolean }[] } {
+  check(): { levels: Record<string, number>; speaking: string[]; activeSpeakerEvents: { at: number; payload: unknown }[]; people: { personId: string; name: string; audio: boolean; self: boolean }[]; echo: Record<string, unknown> } {
+    const mic = this.#me?.sent.getSettings() as (MediaTrackSettings & { voiceIsolation?: boolean }) | undefined;
     return {
+      // For finding out why someone hears themselves: what this microphone does, and what the echo check sees.
+      echo: {
+        browser: navigator.userAgent.match(/(Edg|Arc|Chrome|Firefox|Version)\/[\d.]+/g)?.join(' ') ?? navigator.userAgent.slice(0, 80),
+        output: this.#output,
+        speakers: this.#echo.speakers,
+        leaking: this.#echo.leaking,
+        ratio: Math.round(this.#echo.ratio * 1000) / 1000,
+        best: Math.round(this.#echo.best * 100) / 100,
+        held: this.#echo.held,
+        sending: this.#me?.sent.enabled ?? null,
+        mic: mic ? { echoCancellation: mic.echoCancellation, noiseSuppression: mic.noiseSuppression, autoGainControl: mic.autoGainControl, sampleRate: mic.sampleRate, channelCount: mic.channelCount, voiceIsolation: mic.voiceIsolation } : null,
+      },
       levels: this.#meter?.levels() ?? {},
       speaking: [...this.#state.speaking],
       activeSpeakerEvents: this.#events.slice(-10),

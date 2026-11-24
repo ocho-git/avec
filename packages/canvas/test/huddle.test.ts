@@ -88,3 +88,17 @@ test('echo: two people simply talking is not echo', async () => {
   }
   assert.equal(s.leaking, false);
 });
+
+test('echo: on speakers the microphone is held while others speak from the start, unless someone talks over them', async () => {
+  const { echoStep, quietEcho, onSpeakers } = await import('../src/model/huddle.ts');
+  assert.equal(onSpeakers('Default - MacBook Pro Speakers (Built-in)'), true);
+  assert.equal(onSpeakers('AirPods Pro'), false);
+  assert.equal(onSpeakers('External Headphones'), false);
+  assert.equal(onSpeakers('Studio Display Speakers'), true);
+  assert.equal(onSpeakers(''), null);
+  const s = { ...quietEcho, speakers: true };
+  assert.equal(echoStep(s, 0.02, 0.09, 0).open, false, 'their echo, held');
+  assert.equal(echoStep(s, 0.12, 0.09, 0).open, true, 'talking over them');
+  assert.equal(echoStep(s, 0.02, 0.001, 1000).open, true, 'nobody else speaking');
+  assert.equal(echoStep(quietEcho, 0.02, 0.09, 0).open, true, 'headphones: never held');
+});

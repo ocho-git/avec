@@ -63,6 +63,15 @@ export function startTrace(): void {
       canvases: document.getElementsByTagName('canvas').length,
       videos: document.getElementsByTagName('video').length,
       ...(heap ? { heapMB: Math.round(heap / 1e6) } : {}),
+      // In a huddle: how the microphone is set up and what the echo check sees (huddle.ts, check()).
+      ...((): Record<string, unknown> => {
+        try {
+          const h = (window as unknown as { __avecHuddle?: { check(): { echo: unknown; levels: unknown } } }).__avecHuddle?.check();
+          return h ? { echo: h.echo, levels: h.levels } : {};
+        } catch {
+          return {};
+        }
+      })(),
     });
   };
   look();
