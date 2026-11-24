@@ -88,7 +88,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   // Which simulator each lane captures in, remembered across restarts.
   const settingsFile = join(store.dir, 'settings.json');
-  const settings: { devices: Record<string, string>; trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent } = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : { devices: {} };
+  const settings: { devices: Record<string, string>; trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent; takeModel?: string } = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : { devices: {} };
   /** People whose builds this Mac's owner has agreed to run here. */
   const trusted: string[] = settings.trusted ?? [];
 
@@ -238,6 +238,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const iterations = new Iterations(store, lanes, {
     capture: captureTake,
     agent: () => settings.takeAgent ?? 'claude',
+    model: () => settings.takeModel,
     derivedDir: join(store.dir, 'derived'),
     ...(options.takesDir ? { takesDir: options.takesDir } : {}),
   });

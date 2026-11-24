@@ -16,6 +16,8 @@ import type { Store } from './store.ts';
 const run = promisify(execFile);
 const system: Actor = { kind: 'system' };
 const LETTERS = ['A', 'B', 'C', 'D'];
+/** Claude's model for takes when `takeModel` is not set. */
+export const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-5';
 
 /**
  * Who builds the takes. `claude` and `codex` are the agents' own command lines, run headless under this Mac's
@@ -28,6 +30,11 @@ export interface IterationsOptions {
   /** Where the takes' worktrees go. Outside any project, so no other project's instructions reach the agent. */
   takesDir?: string;
   agent?: () => TakeAgent;
+  /**
+   * The model for `claude` and `codex` runs (`takeModel` in `settings.json`). Without it Claude takes run on Opus 5.5,
+   * not on whatever the person's own Claude settings default to; Codex on its own default.
+   */
+  model?: () => string | undefined;
   /** Takes the stills of a take's version. Resolves when they are in the log. */
   capture: (lane: Lane, take: Take, root: string, tree: string, anchor: Iteration['anchor']) => Promise<{ frames: number; problems: string[] }>;
   /** Where the takes' builds go, per take id, so they can be cleared with the take. */
@@ -153,7 +160,7 @@ export class Iterations {
       `Answer with only a JSON array of ${it.count} strings.`,
       ...(source ? ['', 'The screen’s source:', '```', source, '```'] : []),
     ].join('\n');
-    const answer = await runAgent(this.#agent(), 'plan', cwd, prompt, {}, 4 * 60_000);
+    const answer = await runAgent(this.#agent(), 'plan', cwd, prompt, {}, 4 * 60_000, this.#options.model?.());
     const list = parseDirections(answer, it.count);
     if (!list) throw new Error(`The agent did not answer with ${it.count} directions.`);
     return list;
@@ -185,7 +192,7 @@ export class Iterations {
         '',
         'When you are done, answer with one line of at most 100 characters saying what you did.',
       ].join('\n');
-      const said = oneLine(await runAgent(this.#agent(), 'take', dir, prompt, { AVEC_TAKE_LETTER: me.letter, AVEC_TAKE_DIRECTION: me.direction }, 20 * 60_000), 140);
+      const said = oneLine(await runAgent(this.#agent(), 'take', dir, prompt, { AVEC_TAKE_LETTER: me.letter, AVEC_TAKE_DIRECTION: me.direction }, 20 * 60_000, this.#options.model?.()), 140);
       const tree = snapshot(dir);
       if (tree === fromTree) return void update('failed', { note: said ? `Nothing changed. ${said}` : 'The agent changed nothing.' });
       const files = diffTrees(dir, fromTree, tree).map((f) => ({ ...f, source: 'git' as const }));
@@ -299,9 +306,9 @@ async function applyPatch(root: string, patch: string): Promise<void> {
  * may not run commands (Claude) or only inside its folder, with no network (Codex's sandbox). Nobody can
  * approve a tool from here, so nothing that needs approval is offered.
  */
-export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number): Promise<string> {
+export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number, model?: string): Promise<string> {
   if (agent === 'claude') {
-    const args = ['-p', '--output-format', 'json', '--permission-mode', step === 'plan' ? 'default' : 'acceptEdits', '--tools', step === 'plan' ? '' : 'Read,Edit,Write,Glob,Grep'];
+    const args = ['-p', '--output-format', 'json', '--model', model ?? DEFAULT_CLAUDE_MODEL, '--permission-mode', step === 'plan' ? 'default' : 'acceptEdits', '--tools', step === 'plan' ? '' : 'Read,Edit,Write,Glob,Grep'];
     if (step === 'plan') args.push('--no-session-persistence', '--effort', 'medium');
     const out = await spawnWith('claude', args, cwd, prompt, env, timeout);
     let parsed: unknown;
@@ -318,7 +325,7 @@ export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: str
   if (agent === 'codex') {
     const file = join(tmpdir(), `avec-take-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
     try {
-      await spawnWith('codex', ['exec', '-s', step === 'plan' ? 'read-only' : 'workspace-write', '--skip-git-repo-check', '-o', file, '-'], cwd, prompt, env, timeout);
+      await spawnWith('codex', ['exec', ...(model ? ['-m', model] : []), '-s', step === 'plan' ? 'read-only' : 'workspace-write', '--skip-git-repo-check', '-o', file, '-'], cwd, prompt, env, timeout);
       return existsSync(file) ? readFileSync(file, 'utf8') : '';
     } finally {
       rmSync(file, { force: true });

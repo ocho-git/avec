@@ -23,7 +23,7 @@ Words: an **iteration** is the ask; its **takes** are A, B, C and D.
 | `Iteration`, `Take`; the ops; the reducer | `packages/protocol/src/records.ts`, `ops.ts`, `state.ts` |
 | Who may ask and pick | `admit.ts` (canvas to log holder), `share.ts` (host to room) |
 | Worktrees, directions, parallel runs, refs, pick, clean-up | `packages/daemon/src/iterate.ts` |
-| The agent drivers: `claude`, `codex`, or any command | `runAgent` in `iterate.ts`; chosen by `takeAgent` in `settings.json` |
+| The agent drivers: `claude`, `codex`, or any command | `runAgent` in `iterate.ts`; chosen by `takeAgent` in `settings.json`, the model by `takeModel` (Claude defaults to `claude-opus-5-5`, never the person's own default) |
 | Stills of a take | `captureTake` in `packages/daemon/src/server.ts`; `baseline` in `capture/stills.ts` |
 | Rows, status lines | `packages/canvas/src/model/takes.ts` |
 | The takes view, the ask form, the notice | `packages/canvas/src/ui/Takes.tsx`, `Inspector.tsx`, `App.tsx` |
@@ -33,7 +33,7 @@ Words: an **iteration** is the ask; its **takes** are A, B, C and D.
 
 24 November 2026, on the `avec/canvas` worktree, simulator "Avec · zwaailicht" (iPhone, iOS 27), M4 Max.
 
-**No real agent could run.** This Mac's `claude` answers "out of usage credits" until 29 November, and Codex 0.142.5 refuses its configured model (needs a newer CLI; older models are refused on a ChatGPT login). So the try used the `command` driver with a stand-in script: three fixed directions, and one fixed edit per take to the live status pill on the incident screen (a big number; plain grey words; a solid green pill with a stopwatch). Everything else was real: the ask from the canvas, worktrees, refs, builds, stills, the takes view, the pick.
+**No real agent could run at the time.** This Mac's `claude` answered "out of usage credits" (found later: it was the terminal's own Claude, 2.1.170 from Homebrew, defaulting to Fable from `~/.claude/settings.json`; only Fable said that, the plan's limits were fine, and that CLI was too old for Opus 5.5), and Codex 0.142.5 refuses its configured model (needs a newer CLI; older models are refused on a ChatGPT login). So the try used the `command` driver with a stand-in script: three fixed directions, and one fixed edit per take to the live status pill on the incident screen (a big number; plain grey words; a solid green pill with a stopwatch). Everything else was real: the ask from the canvas, worktrees, refs, builds, stills, the takes view, the pick.
 
 It ran on a second, private daemon (its own data folder, port 4848, not shared), so Jip's running daemon and avec.dev were not touched. That daemon's first capture of the lane: 49 stills in 367 s, clean build with coverage.
 
@@ -53,6 +53,10 @@ What it showed:
 - **One take failed its stills once** ("the operation was aborted due to timeout": the simulator's accessibility tree took over 15 s). A take that built now stays pickable, with a note that some stills did not come.
 - The pick changed only the working copy, not the index. All three refs stayed (`refs/avec/takes/<iteration>/A…C`), `~/.avec/takes` was left empty, and `git worktree list` was back to the two it had before. The stand-in's edit was then undone by hand in zwaailicht, so the testbed is as it was.
 
+## Fixed after the try
+
+The Homebrew CLI was upgraded to 2.1.331 and takes now ask for Opus 5.5 by name. A headless planning run then took 4 s and a one-line take 11 s, on a toy repository. No real take of zwaailicht has been built yet.
+
 ## Not built yet
 
 - Blind picks by everyone on the canvas, revealed by the asker.
@@ -62,4 +66,3 @@ What it showed:
 - "@claude 3 ways" in a comment.
 - "Keep as lane": a take carried on as a lane of its own (step 5).
 - A comment on a take's still ("@claude this, in B").
-- This Mac's running daemon: it still runs the code from before this. Until it is restarted, an ask from avec.dev reaches it but nothing happens (it does not know the op). It also needs an agent that can run: `takeAgent` in its `settings.json`, or Claude with credits.
