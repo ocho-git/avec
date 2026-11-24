@@ -53,6 +53,16 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
     return () => store.openChat(null);
   }, [store, lane.id]);
 
+  // A Mac that is connected but never answers runs an Avec from before this panel. Say so, after a moment.
+  const [slow, setSlow] = useState(false);
+  const waiting = !view.loaded && !offline;
+  useEffect(() => {
+    setSlow(false);
+    if (!waiting) return;
+    const timer = setTimeout(() => setSlow(true), 6000);
+    return () => clearTimeout(timer);
+  }, [waiting, lane.id]);
+
   const items = view.laneId === lane.id ? view.items : [];
   const myName = viewer.me ? viewer.names.get(viewer.me) : undefined;
   const blocks = useMemo(() => chatBlocks(items, mine ? 'You' : owner, myName), [items, mine, owner, myName]);
@@ -152,7 +162,7 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
         {view.closed ? (
           <p className="talk-empty">{view.closed}</p>
         ) : !view.loaded && !offline ? (
-          <p className="talk-empty">Loading</p>
+          <p className="talk-empty">{slow ? `${mac} has not answered. It may need Avec restarted there: avec stop, then avec open in ${laneFolder(lane)}.` : 'Loading'}</p>
         ) : blocks.length === 0 && pending.length === 0 ? (
           <p className="talk-empty">{offline ? `${mac} is offline.` : `Nothing yet. What you ask ${name} here, and what it says back, shows up here.`}</p>
         ) : (
