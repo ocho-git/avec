@@ -206,5 +206,5 @@ export const FLAT_BELOW = 0.3;
 
 /** The dotted grid on the page: its spacing in world units, and the zoom it is fully shown from and gone below. */
 export const DOT_GAP = 32;
-const DOTS_FULL = 0.7;
-const DOTS_GONE = 0.25;
+const DOTS_FULL = 0.9;
+const DOTS_GONE = 0.4;
