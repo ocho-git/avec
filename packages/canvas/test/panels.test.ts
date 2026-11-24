@@ -97,14 +97,14 @@ test('the comments list: every thread, newest activity first, with who, what, wh
   assert.equal(rows.find((r) => r.threadId === 't4')!.stateText, 'Waiting for Claude');
 });
 
-test('new is what this viewer has not seen; the filters pick open, the agent\'s, new and resolved', () => {
+test('new is what this viewer has not seen; the filters pick all, the agent\'s and new, and resolved ones show only when asked for', () => {
   const seen = new Set(['c1', 'c2', 'c4', 'c5']);
   const rows = threadRows(state, 'lane', seen);
   assert.deepEqual(filterRows(rows, 'new').map((r) => r.threadId), ['t1'], 'the reply is new');
-  assert.deepEqual(filterRows(rows, 'open').map((r) => r.threadId), ['t4', 't1', 't2']);
+  assert.deepEqual(filterRows(rows, 'all').map((r) => r.threadId), ['t4', 't1', 't2'], 'resolved ones are left out');
   assert.deepEqual(filterRows(rows, 'agent').map((r) => r.threadId), ['t4', 't1']);
-  assert.deepEqual(filterRows(rows, 'resolved').map((r) => r.threadId), ['t3']);
-  assert.equal(filterRows(rows, 'all').length, 4);
+  assert.equal(filterRows(rows, 'all', true).length, 4, 'and come back when asked for');
+  assert.deepEqual(filterRows(rows, 'all', true).filter((r) => r.state === 'resolved').map((r) => r.threadId), ['t3']);
 });
 
 test('which panels are open is remembered, and nothing else sneaks in', () => {

@@ -245,3 +245,12 @@ export const MicIcon = () => (
     <path d="M11.9998 2C14.7612 2.0001 16.9998 4.23864 16.9998 7V10.5C16.9998 13.2614 14.7612 15.4999 11.9998 15.5C9.23839 15.5 6.99982 13.2614 6.99982 10.5V7C6.99982 4.23858 9.23839 2 11.9998 2Z" />
   </Icon>
 );
+
+/** Rays out from a centre: wake the agent. */
+export const BurstIcon = () => (
+  <Icon>
+    <g stroke="currentColor" strokeWidth="2" strokeLinecap="round" fill="none">
+      <path d="M12 2.5v4.5M12 17v4.5M2.5 12H7M17 12h4.5M5.3 5.3l3.2 3.2M15.5 15.5l3.2 3.2M18.7 5.3l-3.2 3.2M8.5 15.5l-3.2 3.2" />
+    </g>
+  </Icon>
+);

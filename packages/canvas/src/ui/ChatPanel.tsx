@@ -10,7 +10,7 @@ import { chatBlocks, inline, paragraphs, stillPending } from '../model/chatview.
 import { agentName, laneFolder, agentApp } from '../model/threads.ts';
 import type { CanvasStore } from '../store/store.ts';
 import { AgentMark, askAgent, levelWith } from './AgentFace.tsx';
-import { ChevronDown, MicIcon, PeopleIcon, ReturnIcon } from './icons.tsx';
+import { BurstIcon, ChevronDown, MicIcon, PeopleIcon, ReturnIcon } from './icons.tsx';
 import { useDictation } from './dictation.ts';
 import { Select } from './Select.tsx';
 
@@ -132,6 +132,7 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
           </span>
           {presence.kind === 'away' && mayWake && (
             <button type="button" className="talk-wake" disabled={busy} onClick={() => void wake()} title={`Runs it on ${onMac} for 30 minutes. It can read and edit files and reply; no shell.`}>
+              <BurstIcon />
               Wake
             </button>
           )}
@@ -144,8 +145,8 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
             value={state.chatShared[lane.id] ? 'shared' : 'owner'}
             onChange={(next) => void propose({ type: 'lane.chatShared', laneId: lane.id, shared: next === 'shared' })}
             options={[
-              { value: 'owner', label: 'Only you can read this' },
-              { value: 'shared', label: `Everyone who can prompt ${name} can read this` },
+              { value: 'owner', label: 'Only I can view and interact' },
+              { value: 'shared', label: 'All editors can view and interact' },
             ]}
           />
         )}

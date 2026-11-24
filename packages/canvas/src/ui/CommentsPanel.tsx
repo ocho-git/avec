@@ -14,6 +14,9 @@ interface CommentsPanelProps {
   needed: readonly ThreadRow[];
   filter: InboxFilter;
   onFilter(filter: InboxFilter): void;
+  /** Resolved threads are listed, and their pins shown on the canvas. */
+  showResolved: boolean;
+  onShowResolved(on: boolean): void;
   /** The thread open beside its still, shown here. */
   openThreadId: string | undefined;
   now: number;
@@ -21,11 +24,9 @@ interface CommentsPanelProps {
 }
 
 const FILTERS: { id: InboxFilter; label: string }[] = [
-  { id: 'open', label: 'Open' },
+  { id: 'all', label: 'All' },
   { id: 'agent', label: 'Claude’s' },
   { id: 'new', label: 'New' },
-  { id: 'resolved', label: 'Resolved' },
-  { id: 'all', label: 'All' },
 ];
 
 const fromName = (p: Ping, dir: Directory) => (p.from.kind === 'person' ? nameNow(dir, p.from.id, p.from.name) : p.from.kind === 'agent' ? agentName(p.from.agent) : 'Avec');
@@ -35,11 +36,12 @@ const fromName = (p: Ping, dir: Directory) => (p.from.kind === 'person' ? nameNo
  * first, then tags and replies you have not seen. A press goes to its still and opens it beside it, which counts
  * as seen.
  */
-export function CommentsPanel({ rows, needs, needed, filter, onFilter, openThreadId, now, onOpen }: CommentsPanelProps) {
+export function CommentsPanel({ rows, needs, needed, filter, onFilter, showResolved, onShowResolved, openThreadId, now, onOpen }: CommentsPanelProps) {
   const dir = useDirectory();
   const top = needRows(needed, needs);
-  const shown = filterRows(rows, filter).filter((r) => !needs.has(r.threadId));
-  const count = (f: InboxFilter) => filterRows(rows, f).length;
+  const shown = filterRows(rows, filter, showResolved).filter((r) => !needs.has(r.threadId));
+  const count = (f: InboxFilter) => filterRows(rows, f, showResolved).length;
+  const resolvedCount = rows.filter((r) => r.state === 'resolved').length;
   const row = (row: ThreadRow) => {
     const need = needs.get(row.threadId);
     return (
@@ -80,7 +82,7 @@ export function CommentsPanel({ rows, needs, needed, filter, onFilter, openThrea
         {FILTERS.map((f) => (
           <button key={f.id} type="button" role="radio" aria-checked={filter === f.id} onClick={() => onFilter(f.id)}>
             {f.label}
-            {f.id !== 'all' && f.id !== 'resolved' && count(f.id) > 0 && <span className="count">{count(f.id)}</span>}
+            {f.id !== 'all' && count(f.id) > 0 && <span className="count">{count(f.id)}</span>}
           </button>
         ))}
       </div>
@@ -92,7 +94,7 @@ export function CommentsPanel({ rows, needs, needed, filter, onFilter, openThrea
           </section>
         )}
         {shown.length === 0 ? (
-          top.length === 0 && <p className="dock-empty">{filter === 'new' ? 'Nothing new since you last looked.' : filter === 'agent' ? 'No threads with Claude.' : filter === 'resolved' ? 'Nothing resolved yet.' : 'No comments yet.'}</p>
+          top.length === 0 && <p className="dock-empty">{filter === 'new' ? 'Nothing new since you last looked.' : filter === 'agent' ? 'No threads with Claude.' : 'No open comments.'}</p>
         ) : (
           <section>
             {top.length > 0 && <h3>Everything else</h3>}
@@ -100,6 +102,10 @@ export function CommentsPanel({ rows, needs, needed, filter, onFilter, openThrea
           </section>
         )}
       </div>
+      <button type="button" role="switch" className="switch dock-switch" aria-checked={showResolved} onClick={() => onShowResolved(!showResolved)} title="List resolved comments, and show their pins on the canvas">
+        <span className="switch-track" aria-hidden="true" />
+        Show resolved{resolvedCount > 0 && <span className="faint"> · {resolvedCount}</span>}
+      </button>
     </div>
   );
 }

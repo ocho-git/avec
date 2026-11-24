@@ -185,12 +185,13 @@ body {
   left: 0;
   bottom: 100%;
   width: calc(var(--w) * var(--k) * 1px);
-  padding: 0 2px 8px;
+  padding: 0 2px 6px;
   transform-origin: 0 100%;
   transform: scale(var(--inv));
   white-space: nowrap;
 }
 
+/* One line: the name, its state, the file it comes from (the first to be cut when short), and the version last. */
 .frame-line {
   display: flex;
   align-items: baseline;
@@ -210,96 +211,28 @@ body {
 }
 
 .frame-state {
-  flex: 0 100000 auto;
+  flex: 0 100 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--dim);
 }
 
-.frame-marks {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  margin-left: auto;
-  padding-left: 6px;
-  flex: 0 0 auto;
+.frame-source {
+  flex: 0 100000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 11px/16px var(--mono);
+  color: var(--faint);
 }
 
 .frame-version {
-  color: var(--faint);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Changed: a quiet word, with a dot while this viewer has not looked. Re-captured: quieter still. */
-.frame-change {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 18px;
-  margin: -1px -6px -1px 0;
-  padding: 0 6px;
-  border-radius: 5px;
-  color: var(--dim);
-  font-variant-numeric: tabular-nums;
-  transition: background-color 120ms var(--ease), color 120ms var(--ease), box-shadow 120ms var(--ease);
-}
-
-.frame-change-glyph {
   flex: 0 0 auto;
-  opacity: 0.7;
-}
-
-/* A still that changed: the word reads in full colour, so the mark is found without shouting. */
-.frame-change[data-kind='changed'] {
-  color: var(--text);
-}
-
-/* Not looked at yet: a dot before the mark. */
-.frame-change[data-unseen]::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  margin-right: -1px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-/* A re-captured flow still: quieter, and still a control. */
-.frame-change[data-kind='recaptured'] {
+  margin-left: auto;
+  padding-left: 6px;
   color: var(--faint);
-}
-
-.frame-change[data-hover] {
-  background: var(--press);
-  color: var(--text);
-}
-
-.frame-change[data-hover] .frame-change-glyph {
-  opacity: 1;
-}
-
-/* On: the still shows before and after. Plainly a state, in the accent, with a hairline round it. */
-.frame-change[data-on] {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
-}
-
-.frame-change[data-on] .frame-change-glyph {
-  opacity: 1;
-}
-
-.surface[data-over='mark'] {
-  cursor: pointer;
-}
-
-.frame-source {
-  height: 15px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font: 11px/15px var(--mono);
-  color: var(--faint);
+  font-variant-numeric: tabular-nums;
 }
 
 /* The screen's name, above the first of its frames and above that frame's own lines. */
@@ -308,15 +241,12 @@ body {
   position: absolute;
   width: 0;
   height: 0;
-  --lines: 8px;
+  --lines: 6px;
 }
 
-.group[data-detail='title'] {
-  --lines: 24px;
-}
-
+.group[data-detail='title'],
 .group[data-detail='full'] {
-  --lines: 39px;
+  --lines: 22px;
 }
 
 .group-title {
@@ -324,7 +254,7 @@ body {
   left: 0;
   bottom: 0;
   width: calc(var(--w) * var(--k) * 1px);
-  padding: 0 2px calc(var(--lines) + 4px);
+  padding: 0 2px calc(var(--lines) + 1px);
   transform-origin: 0 100%;
   transform: scale(var(--inv));
   overflow: hidden;
@@ -545,7 +475,7 @@ body {
   cursor: ew-resize;
 }
 
-/* Pins. Placed in points, drawn in page pixels: a dot on a ring, coloured by what the thread waits on. */
+/* Pins. Placed in points, drawn in page pixels: blue when there is something unread or it needs me, gray once read. A resolved one has none. */
 
 .pin {
   position: absolute;
@@ -571,33 +501,13 @@ body {
   transition: width 120ms var(--ease), height 120ms var(--ease);
 }
 
-.pin[data-look='note'] {
-  --fill: var(--dim);
+/* Read: near the page, so it recedes until there is something new. */
+.pin[data-look='read'] {
+  --fill: var(--faint);
 }
 
-.pin[data-look='waiting']::before {
-  background: var(--pin-ring);
-  box-shadow: inset 0 0 0 2.5px var(--accent), 0 0 0 2px var(--pin-ring), 0 1px 4px rgba(0, 0, 0, 0.25);
-}
-
-.pin[data-look='working'] {
+.pin[data-look='unread'] {
   --fill: var(--accent);
-}
-
-.pin[data-look='done'] {
-  --fill: var(--green);
-}
-
-.pin[data-look='partly'] {
-  --fill: var(--orange);
-}
-
-.pin[data-look='not_done'] {
-  --fill: var(--red);
-}
-
-.pin[data-look='question'] {
-  --fill: var(--purple);
 }
 
 .pin[data-look='draft']::before {
@@ -612,6 +522,7 @@ body {
 
 .pin[data-resolved]::before {
   background: var(--faint);
+  opacity: 0.55;
   box-shadow: 0 0 0 1.5px var(--pin-ring);
 }
 
@@ -977,7 +888,8 @@ button:disabled {
   transition: background-color 120ms var(--ease), color 120ms var(--ease);
 }
 
-.icon-button[aria-pressed='true'] {
+.icon-button[aria-pressed='true'],
+.tool-group .icon-button[aria-checked='true'] {
   background: var(--text);
   color: var(--panel);
 }
@@ -1021,7 +933,7 @@ button:disabled {
     color: var(--text);
   }
 
-  .icon-button:not([aria-pressed='true']):hover,
+  .icon-button:not([aria-pressed='true'], [aria-checked='true']):hover,
   .text-button:hover,
   .zoom-level:hover,
   .segmented button:not([aria-checked='true']):hover {
@@ -2240,6 +2152,11 @@ button:disabled {
 }
 
 /* Comments list */
+.dock-switch {
+  align-self: flex-start;
+  margin: 0 8px 8px;
+}
+
 .dock-chips {
   display: flex;
   flex-wrap: wrap;
@@ -7001,14 +6918,22 @@ button:disabled {
 }
 
 .talk-wake {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex: 0 0 auto;
-  height: 30px;
-  padding: 0 14px;
-  border-radius: 999px;
+  height: 36px;
+  padding: 0 14px 0 11px;
+  border-radius: 10px;
   background: var(--text);
   color: var(--panel);
   font-size: 13px;
   font-weight: 500;
+}
+
+.talk-wake svg {
+  width: 18px;
+  height: 18px;
 }
 
 .talk-wake:disabled {

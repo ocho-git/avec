@@ -4,7 +4,7 @@ import type { Detail, FrameLines } from '../chrome.ts';
 import { imageUrl, pickWidth } from '../images.ts';
 import type { PlacedFrame } from '../layout/index.ts';
 import { tallOf, type Tall } from '../model/tall.ts';
-import { changeLabel, changeMarks } from '../model/versions.ts';
+import { changeMarks } from '../model/versions.ts';
 import { WipeLayers } from './Wipe.tsx';
 
 interface FrameViewProps {
@@ -16,8 +16,6 @@ interface FrameViewProps {
   imageBase: string;
   rounded: boolean;
   selected: boolean;
-  /** Not looked at by this viewer yet. */
-  unseen: boolean;
   /** Shown as a wipe against this frame (the same subject, the version before). */
   compareWith?: { frame: Frame; label: string } | undefined;
   /** How far a tall still's content is scrolled, in points. */
@@ -41,21 +39,10 @@ const release = (el: HTMLImageElement | null) => () => {
   el?.removeAttribute('src');
 };
 
-/** Two halves of a square: the mark that turns before and after on. */
-function CompareGlyph() {
-  return (
-    <svg className="frame-change-glyph" width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
-      <rect x="0.75" y="0.75" width="9.5" height="9.5" rx="2.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M5.5 0.75v9.5H2.6a1.85 1.85 0 0 1-1.85-1.85V2.6A1.85 1.85 0 0 1 2.6 0.75z" fill="currentColor" />
-    </svg>
-  );
-}
-
 /** One still on the surface, with its lines above it. Positions are in world units; the layer does the zoom. */
-export const FrameView = memo(function FrameView({ placed, lines, detail, devicePixels, imageBase, rounded, selected, unseen, compareWith, scroll = 0, bust }: FrameViewProps) {
+export const FrameView = memo(function FrameView({ placed, lines, detail, devicePixels, imageBase, rounded, selected, compareWith, scroll = 0, bust }: FrameViewProps) {
   const { frame } = placed;
   const src = srcFor(frame, imageBase, devicePixels, bust);
-  const change = changeLabel(frame);
   const marks = useMemo(() => changeMarks(frame), [frame]);
   const comparing = compareWith !== undefined;
   const tall = useMemo(() => tallOf(frame), [frame]);
@@ -68,8 +55,6 @@ export const FrameView = memo(function FrameView({ placed, lines, detail, device
     const imageHeight = (img.height / (img.scale > 0 ? img.scale : 1)) * (tall.width / (img.width / (img.scale > 0 ? img.scale : 1)));
     return { ...tall, imageHeight, content: Math.max(0, imageHeight - tall.top - tall.bottom), max: Math.max(0, imageHeight - tall.height) };
   }, [beforeTall, tall, compareWith]);
-  // The mark is a control: the surface finds it by `data-key` when it is clicked or tapped.
-  const showMark = change && (detail === 'full' || (detail === 'title' && (change.kind === 'changed' || comparing)));
 
   return (
     <div
@@ -108,27 +93,13 @@ export const FrameView = memo(function FrameView({ placed, lines, detail, device
           <div className="frame-line">
             <span className="frame-title">{lines.title}</span>
             {detail === 'full' && lines.state && <span className="frame-state">{lines.state}</span>}
-            <span className="frame-marks">
-              {showMark && (
-                <span
-                  className="frame-change"
-                  data-key={placed.key}
-                  data-kind={change.kind}
-                  data-on={comparing || undefined}
-                  data-unseen={(unseen && !comparing && change.kind === 'changed') || undefined}
-                >
-                  <CompareGlyph />
-                  {comparing ? `${compareWith.label} · ${lines.version || 'now'}` : change.text}
-                </span>
-              )}
-              {detail === 'full' && lines.version && !comparing && <span className="frame-version">{lines.version}</span>}
-            </span>
+            {detail === 'full' && lines.source && (
+              <span className="frame-source" title={lines.sourcePath || undefined}>
+                {lines.source}
+              </span>
+            )}
+            {detail === 'full' && lines.version && <span className="frame-version">{lines.version}</span>}
           </div>
-          {detail === 'full' && (
-            <div className="frame-source" title={lines.sourcePath || undefined}>
-              {lines.source || ' '}
-            </div>
-          )}
         </div>
       )}
     </div>

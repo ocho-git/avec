@@ -25,14 +25,15 @@ const groups = (room: boolean): Group[] => [
   {
     title: 'Comments',
     rows: [
-      ['N', 'Note'],
-      ['P', 'Pen'],
+      ['D', 'Diff: what changed on every screen'],
+      ['N', 'Comment'],
+      ['P', 'Annotate'],
       ['↩', 'Write on the selected still'],
       ['.  ,', 'Next, previous comment'],
       ['R', 'Resolve, reopen the open comment'],
-      ['C', 'Before and after'],
+      ['C', 'Before and after on the selected screen'],
       [`${CMD}Z`, 'Undo the last stroke'],
-      ['Esc', 'Let go'],
+      ['Esc', 'Let go, back to the cursor'],
     ],
   },
   {

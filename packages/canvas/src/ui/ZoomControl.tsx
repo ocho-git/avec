@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { INK } from '../model/ink.ts';
 import type { ViewportController } from '../viewport/controller.ts';
-import { MinusIcon, NoteIcon, PenIcon, PlusIcon, UndoIcon } from './icons.tsx';
+import { CompareIcon, ControlIcon, MinusIcon, NoteIcon, PenIcon, PlusIcon, UndoIcon } from './icons.tsx';
 import type { Tool } from './Surface.tsx';
 
 interface ToolsProps {
@@ -15,11 +15,17 @@ interface ToolsProps {
   onUndo: (() => void) | undefined;
 }
 
-/** Bottom right: the tools (note, pen), the pen's colours while it is on, and zoom. */
+const MODES: { id: Tool; label: string; title: string; key: string; icon: ReactNode }[] = [
+  { id: 'select', label: 'Select', title: 'Select', key: 'Esc', icon: <ControlIcon /> },
+  { id: 'diff', label: 'Show what changed on every screen', title: 'Diff', key: 'D', icon: <CompareIcon /> },
+  { id: 'note', label: 'Comment: leave a note in empty space', title: 'Comment', key: 'N', icon: <NoteIcon /> },
+  { id: 'pen', label: 'Annotate: draw, then say what it is about', title: 'Annotate', key: 'P', icon: <PenIcon /> },
+];
+
+/** Bottom right: the four modes (cursor, diff, comment, annotate; one is always on), the pen's colours while it is on, and zoom. */
 export function Tools({ controller, onFit, tool, onTool, ink, onInk, onUndo }: ToolsProps) {
   const [percent, setPercent] = useState(() => Math.round(controller.viewport.k * 100));
   useEffect(() => controller.subscribe((v) => setPercent(Math.round(v.k * 100))), [controller]);
-  const toggle = (t: Tool) => onTool(tool === t ? 'select' : t);
   const inking = tool === 'pen';
 
   return (
@@ -48,13 +54,12 @@ export function Tools({ controller, onFit, tool, onTool, ink, onInk, onUndo }: T
           </button>
         </div>
       )}
-      <div className="tool-group" role="group" aria-label="Tools">
-        <button type="button" className="icon-button" aria-pressed={tool === 'note'} onClick={() => toggle('note')} aria-label="Leave a note in empty space" title="Note  N">
-          <NoteIcon />
-        </button>
-        <button type="button" className="icon-button" aria-pressed={tool === 'pen'} onClick={() => toggle('pen')} aria-label="Draw, then say what it is about" title="Draw and comment  P">
-          <PenIcon />
-        </button>
+      <div className="tool-group" role="radiogroup" aria-label="Mode">
+        {MODES.map((m) => (
+          <button key={m.id} type="button" role="radio" className="icon-button" aria-checked={tool === m.id} onClick={() => onTool(m.id)} aria-label={m.label} title={`${m.title}  ${m.key}`}>
+            {m.icon}
+          </button>
+        ))}
       </div>
       <div className="tool-group zoom-group" role="group" aria-label="Zoom">
         <button type="button" className="icon-button" onClick={() => controller.stepZoom(1 / 1.5)} aria-label="Zoom out" title="Zoom out  −">

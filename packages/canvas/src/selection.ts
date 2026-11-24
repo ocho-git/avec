@@ -13,8 +13,8 @@ export type Selection =
   /** A spot in empty canvas space, for a note. World units of the current view's layout. */
   | { kind: 'place'; x: number; y: number };
 
-/** How a pin looks: what its thread is waiting on, and whether it is done with. */
-export type PinLook = 'note' | 'waiting' | 'working' | 'done' | 'partly' | 'not_done' | 'question';
+/** How a pin looks: blue when it is unread or needs this viewer, gray when read and still open. A resolved one is hidden. */
+export type PinLook = 'unread' | 'read';
 
 export interface PinView {
   threadId: Id;

@@ -23,7 +23,8 @@ export interface Compare {
   label: string;
 }
 
-export type Tool = 'select' | 'note' | 'pen';
+/** What a click does: select, show what changed on every still (diff), leave a note, or draw. One is always on. */
+export type Tool = 'select' | 'diff' | 'note' | 'pen';
 
 interface SurfaceProps {
   layout: Layout;
@@ -45,9 +46,7 @@ interface SurfaceProps {
   /** Stills shown as before and after, by frame id. */
   compares: ReadonlyMap<Id, Compare>;
   /** The mark in a changed still's header was pressed. */
-  onToggleCompare(frameId: Id): void;
   /** Frames this viewer has not looked at. */
-  unseen: ReadonlySet<Id>;
   tool: Tool;
   inkColor: string;
   /** A finished stroke, in world units. */
@@ -102,7 +101,7 @@ const placedKeyOf = (key: string) => (key.includes('@') ? key.slice(key.indexOf(
 const isPicture = (f: File) => f.type === 'image/png' || f.type === 'image/jpeg';
 
 export function Surface(props: SurfaceProps) {
-  const { layout, viewKey, savedViewport, state, lane, imageBase, controller, insets, selection, pins, strokes, media, compares, unseen, tool, inkColor } = props;
+  const { layout, viewKey, savedViewport, state, lane, imageBase, controller, insets, selection, pins, strokes, media, compares, tool, inkColor } = props;
   const root = useRef<HTMLDivElement>(null);
   const framesLayer = useRef<HTMLDivElement>(null);
   const overlayLayer = useRef<HTMLDivElement>(null);
@@ -345,22 +344,6 @@ export function Surface(props: SurfaceProps) {
     [controller, regionsOf, scrollFor],
   );
 
-  /** The compare mark in a still's header under a page point, given a little extra room for a finger. */
-  const markAt = useCallback((at: Point, pointerType = 'mouse'): { key: string; frameId: Id; el: HTMLElement } | null => {
-    const box = root.current?.getBoundingClientRect();
-    if (!box) return null;
-    const room = pointerType === 'touch' ? 12 : 4;
-    for (const el of framesLayer.current?.querySelectorAll<HTMLElement>('.frame-change[data-key]') ?? []) {
-      const r = el.getBoundingClientRect();
-      const x = at.x + box.left, y = at.y + box.top;
-      if (x >= r.left - room && x <= r.right + room && y >= r.top - room && y <= r.bottom + room) {
-        const placed = latest.current.layout.frames.find((p) => p.key === el.dataset.key);
-        if (placed) return { key: placed.key, frameId: placed.frame.id, el };
-      }
-    }
-    return null;
-  }, []);
-  const hoveredMark = useRef<HTMLElement | null>(null);
 
   /**
    * The lines above a still (title, state, file, version) and a group's title, as targets for selecting the
@@ -486,17 +469,12 @@ export function Surface(props: SurfaceProps) {
       onHover(at) {
         latest.current.onCursor?.(at);
         const t = latest.current.tool;
-        const pin = at && t === 'select' ? pinAt(at) : null;
+        const browsing = t === 'select' || t === 'diff';
+        const pin = at && browsing ? pinAt(at) : null;
         setHoverPin(pin?.key ?? null);
-        const mark = at && !pin && t === 'select' ? markAt(at) : null;
-        if (hoveredMark.current !== (mark?.el ?? null)) {
-          delete hoveredMark.current?.dataset.hover;
-          if (mark) mark.el.dataset.hover = '';
-          hoveredMark.current = mark?.el ?? null;
-        }
-        const header = at && !pin && !mark && t === 'select' ? headerAt(at) : null;
-        el.dataset.over = pin ? 'pin' : mark ? 'mark' : header ? 'header' : '';
-        const wipe = at && !pin && !mark && !header && t !== 'pen' ? wipeTo(at) : null;
+        const header = at && !pin && browsing ? headerAt(at) : null;
+        el.dataset.over = pin ? 'pin' : header ? 'header' : '';
+        const wipe = at && !pin && !header && t !== 'pen' ? wipeTo(at) : null;
         showWipe(wipe);
         if (!at || pin || t === 'pen' || wipe) {
           markStill(null);
@@ -526,7 +504,7 @@ export function Surface(props: SurfaceProps) {
       onPress(at, pointerType, pressure) {
         const t = latest.current.tool;
         if (t === 'pen') return drawing(at, pointerType, pressure);
-        if (pinAt(at) || markAt(at, pointerType)) return null;
+        if (pinAt(at)) return null;
         const scroller = tallUnder(at);
         if (scroller && (pointerType === 'mouse' || !latest.current.compares.has(scroller.placed.frame.id))) {
           // A drag on the selected tall still scrolls it; what is left over at either end, and sideways, pans.
@@ -560,11 +538,6 @@ export function Surface(props: SurfaceProps) {
         const pin = pinAt(at);
         if (pin) {
           onSelect({ kind: 'thread', threadId: pin.threadId, key: pin.key });
-          return;
-        }
-        const mark = markAt(at, pointerType);
-        if (mark) {
-          latest.current.onToggleCompare(mark.frameId);
           return;
         }
         // The lines above a still, or a group's title: the screen.
@@ -604,7 +577,7 @@ export function Surface(props: SurfaceProps) {
         return true;
       },
       onDoubleTap(at) {
-        if (latest.current.tool === 'pen' || pinAt(at) || markAt(at)) return;
+        if (latest.current.tool === 'pen' || pinAt(at)) return;
         const found = hit(at);
         if (!found) return;
         const { insets: i, layout: l } = latest.current;
@@ -614,7 +587,7 @@ export function Surface(props: SurfaceProps) {
         else controller.animateTo(target);
       },
     });
-  }, [controller, hit, pinAt, drawingAt, markAt, headerAt, isSelected, markStill, mediaAt, wipeTo, showWipe, drawing, tallUnder, scrollFor, setScroll]);
+  }, [controller, hit, pinAt, drawingAt, headerAt, isSelected, markStill, mediaAt, wipeTo, showWipe, drawing, tallUnder, scrollFor, setScroll]);
 
   const k = 2 ** (band / 4);
   const headroom = layout.headroom * k;
@@ -824,7 +797,6 @@ export function Surface(props: SurfaceProps) {
               imageBase={imageBase}
               rounded={platform === 'ios'}
               selected={selectedPlaced?.key === placed.key}
-              unseen={unseen.has(placed.frame.id)}
               compareWith={comparing ? { frame: comparing.before, label: comparing.label } : undefined}
               scroll={tallFor(placed.frame) ? scrolls.current.get(placed.key) ?? 0 : 0}
               bust={copy}

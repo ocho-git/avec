@@ -19,7 +19,7 @@ import { filterRows, needsYou, threadRows, type InboxFilter } from './model/inbo
 import { outline as outlineOf, type OutlineRow } from './model/outline.ts';
 import { loadPlace, savePlace, type Panels } from './model/place.ts';
 import { changedSinceLook, createSeenStore } from './model/seen.ts';
-import { agentState, framesWithOpenThreads, lastAgentReply, matchFrame, newId, placePins, threadsOf } from './model/threads.ts';
+import { framesWithOpenThreads, lastAgentReply, matchFrame, newId, placePins, threadsOf } from './model/threads.ts';
 import { compareFor, framesAsOf, stillsForReply, versionsOf, versionToShow } from './model/versions.ts';
 import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
@@ -88,9 +88,13 @@ function useNow(): number {
   return now;
 }
 
-function lookOf(thread: Thread, state: Parameters<typeof agentState>[0]): PinLook {
-  const s = agentState(state, thread.id);
-  return s.kind === 'replied' ? s.status : s.kind;
+const RESOLVED_KEY = 'avec.resolved.v1';
+function loadShowResolved(): boolean {
+  try {
+    return localStorage.getItem(RESOLVED_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function App({ store, controller }: { store: CanvasStore; controller: ViewportController }) {
@@ -145,7 +149,17 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // The simulator is the last tab of the right panel. Its saved place is from when it floated, and only its `open` is used.
   const [sim, setSim] = useState<SimPlace | undefined>(saved.sim);
   const peopleOpen = side === 'people';
-  const [inboxFilter, setInboxFilter] = useState<InboxFilter>('open');
+  const [inboxFilter, setInboxFilter] = useState<InboxFilter>('all');
+  // Resolved comments are out of sight (no pin, not in the list) unless this is on. Kept in this browser.
+  const [showResolved, setShowResolvedNow] = useState(loadShowResolved);
+  const setShowResolved = useCallback((on: boolean) => {
+    setShowResolvedNow(on);
+    try {
+      localStorage.setItem(RESOLVED_KEY, on ? '1' : '0');
+    } catch {
+      // Not kept: it holds for this page.
+    }
+  }, []);
   const [toast, setToast] = useState<{ text: string; tone?: 'error' } | null>(null);
   // Strokes sent and not yet back in the log, so a stroke never blinks out when the pen lifts.
   // The drawing being made: its strokes stay in this page until it is sent with what it is about.
@@ -186,17 +200,23 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     return layouts[view]!({ frames: shown, map, known: frames });
   }, [laneId, frames, filter, changed, openFrames, map, view]);
 
-  const pins = useMemo<PinView[]>(() => {
+  const openThreadKey = selection?.kind === 'thread' ? selection.threadId : undefined;
+  // Where pins go. How each one looks (unread or read) is settled further down, once what needs me is known.
+  const basePins = useMemo<PinView[]>(() => {
     if (!laneId) return [];
     const places = placePins(threads.filter((t) => !t.anchor.place), layout.frames, (p) => visibleRegions(p.frame.regions, pictureBox(p), lane?.platform), state.strokes);
-    const out: PinView[] = places.map((p) => {
+    // A resolved thread has no pin, unless they are switched on, or it is the one open in front of me.
+    const shownPin = (t: Thread) => t.status !== 'resolved' || showResolved || t.id === openThreadKey;
+    const out: PinView[] = [];
+    for (const p of places) {
       const thread = state.threads[p.threadId]!;
-      return { threadId: p.threadId, key: `${p.threadId}@${p.placedKey}`, x: p.x, y: p.y, stack: 0, detached: p.detached, look: lookOf(thread, state), resolved: thread.status === 'resolved', box: p.box };
-    });
+      if (!shownPin(thread)) continue;
+      out.push({ threadId: p.threadId, key: `${p.threadId}@${p.placedKey}`, x: p.x, y: p.y, stack: 0, detached: p.detached, look: 'read', resolved: thread.status === 'resolved', box: p.box });
+    }
     if (filter === 'all') {
       for (const t of threads) {
-        if (t.anchor.place?.view !== view) continue;
-        out.push({ threadId: t.id, key: t.id, x: t.anchor.place.x, y: t.anchor.place.y, stack: 0, detached: false, look: lookOf(t, state), resolved: t.status === 'resolved' });
+        if (t.anchor.place?.view !== view || !shownPin(t)) continue;
+        out.push({ threadId: t.id, key: t.id, x: t.anchor.place.x, y: t.anchor.place.y, stack: 0, detached: false, look: 'read', resolved: t.status === 'resolved' });
       }
     }
     // Pins on one spot sit side by side; open ones first.
@@ -209,7 +229,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [laneId, threads, layout, state, rev, filter, lane?.platform, view]);
+  }, [laneId, threads, layout, state, rev, filter, lane?.platform, view, showResolved, openThreadKey]);
 
   /* eslint-disable react-hooks/exhaustive-deps */
   const strokes = useMemo(() => {
@@ -224,7 +244,6 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const media = useMemo(() => Object.values(state.media).filter((m) => m.laneId === laneId && m.place.view === view), [state, rev, laneId, view]);
   /* eslint-enable react-hooks/exhaustive-deps */
 
-  const unseen = useMemo(() => new Set(layout.frames.filter((p) => !seen.has(p.frame.id)).map((p) => p.frame.id)), [layout, seen, seenRev]);
 
   // Page pixels kept clear when fitting: the bar (and the filter row on a phone), the lines above the first row,
   // and the panel when one is open (beside the canvas on a wide page, over its lower half on a phone).
@@ -260,14 +279,16 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 
   const compares = useMemo(() => {
     const out = new Map<Id, Compare>();
-    for (const id of comparing) {
+    // Diff: every still that changed, shown against the one before it. Otherwise only those turned on one by one.
+    const ids: Iterable<Id> = tool === 'diff' ? layout.frames.filter((p) => p.frame.change).map((p) => p.frame.id) : comparing;
+    for (const id of ids) {
       const frame = state.frames[id];
       const c = frame ? compareFor(state, frame) : null;
       if (c) out.set(id, { frameId: id, ...c });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [comparing, state, rev]);
+  }, [comparing, tool, layout, state, rev]);
   const toggleCompare = useCallback((frameId: Id, on?: boolean) => {
     setComparing((now) => {
       const next = new Set(now);
@@ -314,7 +335,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const select = useCallback((next: Selection | null) => {
     setSelection(next);
     if (next?.kind === 'frame') seen.add([next.frameId]);
-    if (next && next.kind !== 'place') setTool('select');
+    if (next && next.kind !== 'place') setTool((on) => (on === 'diff' ? on : 'select'));
   }, [seen]);
 
   const fitAll = useCallback(() => controller.fit(layout.bounds, insets), [controller, layout, insets]);
@@ -323,7 +344,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // A tool's hint shows for a moment when the tool is picked, then gets out of the way.
   const [hintShown, setHintShown] = useState<string | null>(null);
   useEffect(() => {
-    if (tool === 'select') return setHintShown(null);
+    if (tool === 'select' || tool === 'diff') return setHintShown(null);
     const text = tool === 'note' ? 'Click empty space to leave a note' : narrow ? 'Draw with one finger, then say what it is about' : 'Draw on a still, then say what it is about';
     setHintShown(text);
     const timer = setTimeout(() => setHintShown(null), 2600);
@@ -539,7 +560,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     }
     const thread = state.threads[link.threadId];
     if (!thread || thread.anchor.laneId !== lane.id) return done('That comment is not on this canvas.');
-    const pin = pins.find((p) => p.threadId === thread.id);
+    const pin = basePins.find((p) => p.threadId === thread.id);
     setSelection({ kind: 'thread', threadId: thread.id, ...(pin ? { key: pin.key } : {}) });
     const at = pin ? pin.key.indexOf('@') : -1;
     const placed = pin && at >= 0 ? layout.frames.find((p) => p.key === pin.key.slice(at + 1)) : undefined;
@@ -547,7 +568,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     else if (pin) controller.animateTo(fitRect({ x: pin.x - 200, y: pin.y - 200, width: 400, height: 400 }, controller.viewSize, room));
     return done();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkSeq, layout, lane, status, frames.length, picked, filter, newest, pins]);
+  }, [linkSeq, layout, lane, status, frames.length, picked, filter, newest, basePins]);
 
   /** Puts the link to what is selected on the clipboard. */
   const copyLink = useCallback(async () => {
@@ -839,6 +860,12 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // What needs me, by thread, shown at the top of Comments. Its count is the Comments tab's badge.
   const needs = useMemo(() => needsYou(myPings), [myPings]);
   const urgent = useMemo(() => [...needs.values()].some((p) => p.kind === 'asked'), [needs]);
+  // Blue: something in the thread I have not read, or it needs me. Gray: read, still open.
+  const pins = useMemo<PinView[]>(() => {
+    const unread = (id: Id) => needs.has(id) || (state.threadComments[id] ?? []).some((c) => !seen.has(c));
+    return basePins.map((p) => ({ ...p, look: (p.resolved || !unread(p.threadId) ? 'read' : 'unread') as PinLook }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [basePins, needs, state, rev, seen, seenRev]);
 
   // Seen: a thread open in front of me, in a tab I can see, with something newer than my last look. Once per change.
   const seenSent = useRef(new Map<string, number>());
@@ -1008,11 +1035,14 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           if (!selectedFrame?.frame.change) return;
           toggleCompare(selectedFrame.frame.id);
           break;
+        case 'KeyD':
+          setTool('diff');
+          break;
         case 'KeyN':
-          setTool((on) => (on === 'note' ? 'select' : 'note'));
+          setTool('note');
           break;
         case 'KeyP':
-          setTool((on) => (on === 'pen' ? 'select' : 'pen'));
+          setTool('pen');
           break;
         case 'Slash':
           // The list of shortcuts (cmd and /, or ?).
@@ -1069,7 +1099,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         case 'Comma': {
           // The next comment, or the one before, in the list as it is filtered.
           if (command) return;
-          const list = filterRows(rows, inboxFilter);
+          const list = filterRows(rows, inboxFilter, showResolved);
           if (list.length === 0) return;
           const at = selection?.kind === 'thread' ? list.findIndex((r) => r.threadId === selection.threadId) : -1;
           const dir = e.code === 'Period' ? 1 : -1;
@@ -1115,7 +1145,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim, helpOpen, hs, huddle, roomApi, canvasId, layout, select, rows, inboxFilter, openThreadFromList, selectedThread, propose, panels, side, rightTab]);
+  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim, helpOpen, hs, huddle, roomApi, canvasId, layout, select, rows, inboxFilter, showResolved, openThreadFromList, selectedThread, propose, panels, side, rightTab]);
 
 
   // What the open panel belongs to: it floats 20 px right of that (a still, a picture, a drawing, a spot), never
@@ -1255,8 +1285,6 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         strokes={strokes}
         media={media}
         compares={compares}
-        onToggleCompare={toggleCompare}
-        unseen={unseen}
         tool={tool}
         inkColor={ink}
         onStroke={onStroke}
@@ -1425,7 +1453,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           />
         )}
         {rightNow === 'comments' && !empty && (
-          <CommentsPanel rows={rows} needs={needs} needed={needed} filter={inboxFilter} onFilter={setInboxFilter} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
+          <CommentsPanel rows={rows} needs={needs} needed={needed} filter={inboxFilter} onFilter={setInboxFilter} showResolved={showResolved} onShowResolved={setShowResolved} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
         )}
         {rightNow === 'simulator' && room && lane?.host && (
           <SharedSimPanel

@@ -88,20 +88,18 @@ export function threadRows(state: CanvasState, laneId: Id, seen: { has(id: Id): 
   return rows.sort((a, b) => b.at - a.at || (a.threadId < b.threadId ? -1 : 1));
 }
 
-export type InboxFilter = 'all' | 'open' | 'agent' | 'new' | 'resolved';
+export type InboxFilter = 'all' | 'agent' | 'new';
 
-export function filterRows(rows: readonly ThreadRow[], filter: InboxFilter): ThreadRow[] {
+/** Resolved threads are left out unless asked for (the "Show resolved" switch). */
+export function filterRows(rows: readonly ThreadRow[], filter: InboxFilter, resolved = false): ThreadRow[] {
+  const base = resolved ? [...rows] : rows.filter((r) => r.state !== 'resolved');
   switch (filter) {
     case 'all':
-      return [...rows];
-    case 'open':
-      return rows.filter((r) => r.state !== 'resolved');
+      return base;
     case 'agent':
-      return rows.filter((r) => r.agent !== undefined && r.state !== 'resolved');
+      return base.filter((r) => r.agent !== undefined);
     case 'new':
-      return rows.filter((r) => r.isNew);
-    case 'resolved':
-      return rows.filter((r) => r.state === 'resolved');
+      return base.filter((r) => r.isNew);
   }
 }
 
