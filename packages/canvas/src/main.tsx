@@ -9,6 +9,7 @@ import { Account } from './ui/account/Account.tsx';
 import { CanvasStore } from './store/store.ts';
 import { ViewportController } from './viewport/controller.ts';
 import { startTrace } from './trace.ts';
+import { fixtureSource } from './store/fixture.ts';
 import './styles.css';
 
 // ?trace in the address: send a trail of what the page is doing to the room (see trace.ts).
@@ -19,12 +20,15 @@ const controller = new ViewportController();
 /** The room's pages outside a canvas render instead of the canvas. */
 let account = false;
 
-if (import.meta.env.DEV) {
+if (location.pathname === '/demo' || location.pathname === '/demo/') {
+  // The canvas on the front page: a real stretch of one, kept with the page. Comments stay in this tab.
+  store.use(fixtureSource({ url: '/demo/log.json', imageBase: '/demo' }));
+} else if (import.meta.env.DEV) {
   // Development: the daemon if it answers, else the fixture.
   //   ?source=fixture or ?source=daemon picks one.
   //   ?daemon=4757 talks to a daemon on another port (a test one).
   //   ?frames=100 repeats the fixture's stills until there are that many, for checking speed.
-  const [{ fixtureSource }, { installBench }] = await Promise.all([import('./store/fixture.ts'), import('./bench.ts')]);
+  const { installBench } = await import('./bench.ts');
   const params = new URLSearchParams(location.search);
   const frames = Number(params.get('frames')) || undefined;
   const pick = frames ? 'fixture' : params.get('source');

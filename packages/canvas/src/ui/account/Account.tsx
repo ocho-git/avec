@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { CanvasSummary, Me, RoomApi } from '../../auth/api.ts';
 import type { Route } from '../../route.ts';
 import { Home } from './Home.tsx';
+import { Landing } from './Landing.tsx';
 import { SignIn, type SignedIn } from './SignIn.tsx';
 
 /** What a friend reads first, on the sign-in screen. */
@@ -51,13 +52,8 @@ export function Account({ api, route, me: first }: { api: RoomApi; route: Exclud
   };
   if (route.page === 'join') return <Join api={api} me={me} code={route.code} />;
   if (route.page === 'link') return <LinkMac api={api} me={me} code={route.code} onSignedIn={() => void reload()} />;
-  if (!me) {
-    return (
-      <AccountPage title="Sign in">
-        <SignIn api={api} intro={WHAT} onSignedIn={() => void reload()} />
-      </AccountPage>
-    );
-  }
+  // Not signed in: the front page, which says what Avec is and signs you in.
+  if (!me) return <Landing api={api} onSignedIn={() => void reload()} />;
   return <Home api={api} me={me} />;
 }
 

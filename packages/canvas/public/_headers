@@ -1,0 +1,4 @@
+# The stills of the canvas on the front page are named by their hash, with no extension.
+/demo/images/*
+  Content-Type: image/webp
+  Cache-Control: public, max-age=31536000, immutable

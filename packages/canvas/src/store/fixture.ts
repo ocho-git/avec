@@ -5,16 +5,16 @@ import { repeatFrames } from './stress.ts';
 const ME: Actor = { kind: 'person', id: 'p_local', name: 'You' };
 
 /**
- * The fixture log, served by the dev server next to its images. Development only.
+ * The fixture log, served by the dev server next to its images; or the demo on the front page (`/demo/log.json`).
  * `frames` repeats the stills until there are that many, for checking speed.
  * Proposals are appended in the page itself, the way the daemon would (author, time and tags set here),
  * so comments can be tried without a daemon. They are gone on reload.
  */
-export function fixtureSource(options: { url?: string; frames?: number; changed?: boolean } = {}): LogSource {
+export function fixtureSource(options: { url?: string; imageBase?: string; frames?: number; changed?: boolean } = {}): LogSource {
   const url = options.url ?? '/fixture/log.json';
   return {
     name: 'fixture',
-    imageBase: '',
+    imageBase: options.imageBase ?? '',
     start(sink) {
       const abort = new AbortController();
       sink.status('connecting');

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { firebaseReady } from '../../auth/config.ts';
 import type { RoomApi } from '../../auth/api.ts';
+import { AtIcon, PaperPlaneIcon } from '../icons.tsx';
 import { isEmailSignInLink, isLocalHost, withoutSignInParams } from '../../route.ts';
 
 /** What signing in came to: the Worker's answer to the session, for the page to carry on from. */
@@ -15,6 +16,8 @@ interface SignInProps {
   intro: string;
   /** An invite to use in the same step. */
   invite?: string | undefined;
+  /** Whether to offer the development sign-in on this Mac (default yes; the front page leaves it out). */
+  dev?: boolean;
   onSignedIn(result: SignedIn): void;
 }
 
@@ -22,7 +25,7 @@ interface SignInProps {
  * The first thing a friend sees: what this is, and two ways in (Google, or a link by email; no passwords). On
  * this machine only, a development sign-in as well. Firebase is loaded only when one of the two is used.
  */
-export function SignIn({ api, intro, invite, onSignedIn }: SignInProps) {
+export function SignIn({ api, intro, invite, dev = true, onSignedIn }: SignInProps) {
   const [busy, setBusy] = useState<'google' | 'email' | 'link' | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [email, setEmail] = useState('');
@@ -108,7 +111,8 @@ export function SignIn({ api, intro, invite, onSignedIn }: SignInProps) {
     location.assign(`/dev/login?${params}`);
   };
 
-  const local = isLocalHost(location.hostname);
+  const local = dev && isLocalHost(location.hostname);
+  const ready = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
 
   return (
     <div className="signin">
@@ -133,22 +137,33 @@ export function SignIn({ api, intro, invite, onSignedIn }: SignInProps) {
             <label className="account-label" htmlFor="signin-email">
               {confirm ? 'To finish, the address the link was sent to' : 'Or a sign-in link by email'}
             </label>
-            <div className="account-row">
-              <input
-                id="signin-email"
-                className="account-input"
-                type="email"
-                autoComplete="email"
-                inputMode="email"
-                placeholder="you@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                disabled={!firebaseReady || busy !== null}
-                required
-              />
-              <button type="submit" className="account-button" data-quiet disabled={!firebaseReady || busy !== null || !email.trim()}>
-                {confirm ? (busy === 'link' ? 'Signing in' : 'Sign in') : busy === 'email' ? 'Sending' : 'Email me a link'}
-              </button>
+            <div className="invite-group signin-email">
+              <div className="invite-row">
+                <span className="invite-lead">
+                  <AtIcon />
+                </span>
+                <input
+                  id="signin-email"
+                  type="email"
+                  autoComplete="email"
+                  inputMode="email"
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  disabled={!firebaseReady || busy !== null}
+                  required
+                />
+                <button
+                  type="submit"
+                  className="invite-send"
+                  data-ready={(ready && firebaseReady && busy === null) || undefined}
+                  disabled={!firebaseReady || busy !== null || !email.trim()}
+                  aria-label={confirm ? 'Sign in' : busy === 'email' ? 'Sending' : 'Email me a link'}
+                  title={confirm ? 'Sign in' : 'Email me a link'}
+                >
+                  <PaperPlaneIcon />
+                </button>
+              </div>
             </div>
           </form>
           {busy === 'link' && !confirm && <p className="account-quiet" role="status">Signing in</p>}
