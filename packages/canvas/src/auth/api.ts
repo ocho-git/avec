@@ -11,6 +11,27 @@ export interface CanvasSummary {
   name: string;
   role: 'owner' | 'member';
 }
+
+/** A canvas's picture for its card: the screen that changed last, as kept by its room. */
+export interface CanvasCover {
+  hash: string;
+  width: number;
+  height: number;
+  scale: number;
+  /** On a still taller than the screen: the screen's size in points. */
+  viewport?: { width: number; height: number };
+  lane: string;
+  title: string;
+}
+
+/** A canvas as the home page shows it. Absent fields: a room older than cards. */
+export interface CanvasCard extends CanvasSummary {
+  cover?: CanvasCover;
+  activeAt?: number;
+  here?: Profile[];
+  listening?: number;
+  members?: number;
+}
 /** How a person shows up to others: a name, a username @ tags them by, a picture (its key under /api/avatars/). */
 export interface Profile {
   id: string;
@@ -39,7 +60,7 @@ export interface Me {
   person: Person;
   /** Absent from a room older than profiles. */
   profile?: Profile;
-  canvases: CanvasSummary[];
+  canvases: CanvasCard[];
   hosts: { id: string; name: string; canvas: string }[];
 }
 

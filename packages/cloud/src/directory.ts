@@ -2,6 +2,7 @@
 // interface so the same statements run on SQLite in the tests.
 import { hashSecret, newSecret, type SignedIn } from './identity.ts';
 import type { Person } from './core.ts';
+import type { Cover, Glance } from './glance.ts';
 
 export interface Sql {
   run(sql: string, ...params: (string | number | null)[]): Promise<void>;
@@ -27,6 +28,16 @@ export interface Canvas {
   id: string;
   name: string;
   role: 'owner' | 'member';
+}
+
+/** A canvas as the home page shows it. */
+export interface CanvasCard extends Canvas {
+  cover?: Cover;
+  activeAt?: number;
+  /** People with it open now. */
+  here: Profile[];
+  listening: number;
+  members: number;
 }
 
 export class Directory {
@@ -67,6 +78,50 @@ export class Directory {
 
   canvasesOf(personId: string): Promise<Canvas[]> {
     return this.#sql.all<Canvas>('select c.id, c.name, m.role from members m join canvases c on c.id = m.canvas where m.person = ? order by c.created_at', personId);
+  }
+
+  /** The canvases a person is on, with what their cards show. Most recently active first. */
+  async cardsOf(personId: string): Promise<CanvasCard[]> {
+    const rows = await this.#sql.all<{ id: string; name: string; role: 'owner' | 'member'; created_at: number; cover: string | null; active_at: number | null; here: string | null; listening: number | null; members: number }>(
+      `select c.id, c.name, m.role, c.created_at, g.cover, g.active_at, g.here, g.listening,
+         (select count(*) from members n where n.canvas = c.id) as members
+       from members m join canvases c on c.id = m.canvas left join glances g on g.canvas = c.id
+       where m.person = ?`,
+      personId,
+    );
+    const parse = <T>(text: string | null, fallback: T): T => {
+      try {
+        return text ? (JSON.parse(text) as T) : fallback;
+      } catch {
+        return fallback;
+      }
+    };
+    const ids = [...new Set(rows.flatMap((r) => parse<string[]>(r.here, [])))];
+    const people = new Map<string, Profile>();
+    for (const id of ids) {
+      const profile = await this.profile(id);
+      if (profile) people.set(id, profile);
+    }
+    return rows
+      .map((r): CanvasCard => {
+        const cover = parse<Cover | undefined>(r.cover, undefined);
+        return {
+          id: r.id, name: r.name, role: r.role, members: r.members, listening: r.listening ?? 0,
+          here: parse<string[]>(r.here, []).flatMap((id): Profile[] => { const p = people.get(id); return p ? [p] : []; }),
+          ...(cover ? { cover } : {}),
+          ...(r.active_at ?? r.created_at ? { activeAt: r.active_at ?? r.created_at } : {}),
+        };
+      })
+      .sort((a, b) => (b.activeAt ?? 0) - (a.activeAt ?? 0));
+  }
+
+  /** Keeps what a canvas's card shows. Written by its room. */
+  async setGlance(canvasId: string, glance: Glance): Promise<void> {
+    await this.#sql.run(
+      `insert into glances (canvas, cover, active_at, here, listening, updated_at) values (?, ?, ?, ?, ?, ?)
+       on conflict (canvas) do update set cover = excluded.cover, active_at = excluded.active_at, here = excluded.here, listening = excluded.listening, updated_at = excluded.updated_at`,
+      canvasId, glance.cover ? JSON.stringify(glance.cover) : null, glance.activeAt ?? null, JSON.stringify(glance.here), glance.listening, this.#now(),
+    );
   }
 
   async role(canvasId: string, personId: string): Promise<'owner' | 'member' | undefined> {

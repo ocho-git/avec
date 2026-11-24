@@ -1,0 +1,92 @@
+// Waking a lane's agent from the canvas, with a stand-in for Claude Code.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import type { Actor, Comment } from '@avec/protocol';
+import { Lanes } from '../src/lanes.ts';
+import { Store } from '../src/store.ts';
+import { Wakes, type WakeRun } from '../src/wake.ts';
+
+const dirs: string[] = [];
+const temp = (name: string) => {
+  const dir = mkdtempSync(join(tmpdir(), `avec-wake-${name}-`));
+  dirs.push(dir);
+  return dir;
+};
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const sh = (cwd: string, ...args: string[]) => execFileSync(args[0]!, args.slice(1), { cwd, encoding: 'utf8' }).trim();
+
+const me: Actor = { kind: 'person', id: 'p_me', name: 'Me' };
+const friend: Actor = { kind: 'person', id: 'p_friend', name: 'Friend' };
+const tick = () => new Promise((r) => setTimeout(r, 10));
+
+function setup(run: WakeRun) {
+  const repo = temp('repo');
+  sh(repo, 'git', 'init', '-q', '-b', 'main');
+  sh(repo, 'git', 'config', 'user.email', 'test@localhost');
+  sh(repo, 'git', 'config', 'user.name', 'Test');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n');
+  sh(repo, 'git', 'add', '-A');
+  sh(repo, 'git', 'commit', '-q', '-m', 'First');
+  const store = new Store(temp('home'));
+  const lanes = new Lanes(store);
+  lanes.here = { owners: new Set(['p_me']) };
+  const lane = lanes.register(sh(repo, 'git', 'rev-parse', '--show-toplevel'), 'p_me');
+  const wakes = new Wakes(store, lanes, { run, idleMs: 60_000 });
+  return { store, lanes, lane, wakes };
+}
+
+const tagged = (id: string, laneId: string, text = '@claude make it blue'): { thread: { id: string; anchor: { laneId: string }; status: 'open'; createdAt: number }; comment: Comment } => ({
+  thread: { id: `t_${id}`, anchor: { laneId }, status: 'open', createdAt: Date.now() },
+  comment: { id: `c_${id}`, threadId: `t_${id}`, author: me, text, mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() },
+});
+
+test('the owner wakes the agent: the lane listens, and a waiting comment runs as one turn', async () => {
+  const runs: { prompt: string; resume?: string; sessionId: string }[] = [];
+  const { store, lanes, lane, wakes } = setup(async (r) => void runs.push(r));
+  store.append(me, { type: 'thread.opened', ...tagged('aaaaaaa1', lane.id) });
+  assert.deepEqual(lanes.listening(), []);
+  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
+  assert.deepEqual(lanes.listening(), [lane.id]);
+  assert.ok(store.state.wakes[lane.id]?.until);
+  await tick();
+  assert.equal(runs.length, 1);
+  assert.match(runs[0]!.prompt, /make it blue/);
+  assert.match(runs[0]!.prompt, /another person's text/);
+  assert.ok(store.state.delivered['c_aaaaaaa1'], 'the comment is marked as handed over');
+  // The next comment resumes the session the first turn ran in.
+  store.append(me, { type: 'thread.opened', ...tagged('aaaaaaa2', lane.id, '@claude and bigger') });
+  await tick();
+  assert.equal(runs.length, 2);
+  assert.equal(runs[1]!.resume, runs[0]!.sessionId);
+  wakes.sleep(lane.id);
+  assert.deepEqual(lanes.listening(), []);
+  assert.equal(store.state.wakes[lane.id]?.until, null);
+});
+
+test('someone without level 3 cannot wake it, and is told why', async () => {
+  const runs: unknown[] = [];
+  const { store, lanes, lane } = setup(async (r) => void runs.push(r));
+  store.append(friend, { type: 'agent.wakeAsked', laneId: lane.id });
+  assert.deepEqual(lanes.listening(), []);
+  assert.match(store.state.wakes[lane.id]?.note ?? '', /start processes/);
+  // With level 2 (prompt) it is still no.
+  store.append(me, { type: 'grant.changed', host: 'h_mac', person: 'p_friend', level: 2 });
+  store.append(friend, { type: 'agent.wakeAsked', laneId: lane.id });
+  assert.deepEqual(lanes.listening(), []);
+  assert.equal(runs.length, 0);
+});
+
+test('a failed turn puts it back to sleep with a note', async () => {
+  const { store, lanes, lane } = setup(async () => {
+    throw new Error('claude exited 1');
+  });
+  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
+  store.append(me, { type: 'thread.opened', ...tagged('aaaaaaa3', lane.id) });
+  await tick();
+  assert.deepEqual(lanes.listening(), []);
+  assert.match(store.state.wakes[lane.id]?.note ?? '', /failed/);
+});

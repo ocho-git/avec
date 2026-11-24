@@ -41,12 +41,24 @@ export interface CanvasState {
   iterations: Record<Id, Iteration>;
   /** Take id to the id of its iteration. */
   takeOf: Record<Id, Id>;
+  /** Per lane: the last time someone asked to wake its agent, and what its Mac said. */
+  wakes: Record<Id, Wake>;
+}
+
+export interface Wake {
+  askedAt?: Time;
+  askedBy?: Id;
+  /** Awake until then, as the Mac said. Null or absent: asleep. */
+  until?: Time | null;
+  note?: string;
+  /** When the Mac last said anything about it. */
+  at?: Time;
 }
 
 export function emptyState(): CanvasState {
   return {
     seq: 0, lanes: {}, versions: {}, laneVersions: {}, maps: {}, frames: {}, current: {},
-    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {}, iterations: {}, takeOf: {},
+    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {}, iterations: {}, takeOf: {}, wakes: {},
   };
 }
 
@@ -251,6 +263,23 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       if (op.takeId !== undefined) it.picked = op.takeId;
       if (op.versionId !== undefined) it.versionId = op.versionId;
       if (op.note !== undefined) it.note = op.note;
+      break;
+    }
+    case 'agent.wakeAsked': {
+      if (!state.lanes[op.laneId]) break;
+      const wake = (state.wakes[op.laneId] ??= {});
+      wake.askedAt = entry.at;
+      if (entry.actor.kind === 'person') wake.askedBy = entry.actor.id;
+      delete wake.note;
+      break;
+    }
+    case 'agent.awake': {
+      if (!state.lanes[op.laneId]) break;
+      const wake = (state.wakes[op.laneId] ??= {});
+      wake.until = op.until;
+      wake.at = entry.at;
+      if (op.note !== undefined) wake.note = op.note;
+      else delete wake.note;
       break;
     }
     default:

@@ -6,6 +6,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { DEFAULT_RUNG, RUNGS, isRung, levelOn, parseClientMessage, rungOfByte, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
 import { Room, type RoomStorage, type Who } from '../core.ts';
+import { coverOf, sameGlance, type Glance } from '../glance.ts';
 import { compose, due } from '../mail.ts';
 import { directory, type Env } from './auth.ts';
 
@@ -40,6 +41,8 @@ interface Row extends Record<string, SqlStorageValue> {
 
 export class CanvasRoom extends DurableObject<Env> {
   #room: Room | undefined;
+  /** What the directory was last told about this canvas, and when (glance.ts). */
+  #told: { glance: Glance; at: number } | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -321,6 +324,30 @@ export class CanvasRoom extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Tells the directory what this canvas's card shows. Who is here and who is listening go at once; new entries
+   * at most every 15 seconds, so a busy canvas is not a write per entry. `leaving` is a socket on its way out.
+   */
+  #glance(room: Room, leaving?: WebSocket, soon = false): void {
+    const here = new Set<string>();
+    for (const ws of this.ctx.getWebSockets('person')) {
+      const a = ws === leaving ? null : (ws.deserializeAttachment() as Attached | null);
+      if (a?.ready && a.who.kind === 'person') here.add(a.who.person.id);
+    }
+    const glance: Glance = {
+      ...(room.lastAt ? { activeAt: room.lastAt } : {}),
+      here: [...here].sort(), listening: room.listening().length,
+    };
+    const cover = coverOf(room.state);
+    if (cover) glance.cover = cover;
+    const told = this.#told;
+    if (sameGlance(told?.glance, glance)) return;
+    const onlyTime = !!told && JSON.stringify({ ...told.glance, activeAt: 0, cover: told.glance.cover?.hash }) === JSON.stringify({ ...glance, activeAt: 0, cover: glance.cover?.hash });
+    if (soon && onlyTime && Date.now() - told.at < 15_000) return;
+    this.#told = { glance, at: Date.now() };
+    this.ctx.waitUntil(directory(this.env).setGlance(room.canvasId, glance).catch((error) => console.warn(`canvas ${room.canvasId}: could not keep its glance: ${error instanceof Error ? error.message : error}`)));
+  }
+
   #send(ws: WebSocket, message: ServerMessage | undefined): void {
     if (!message) return;
     try {
@@ -365,6 +392,7 @@ export class CanvasRoom extends DurableObject<Env> {
   #broadcast(room: Room, entries: LogEntry[]): void {
     if (!entries.length) return;
     void this.#remind(entries);
+    this.#glance(room, undefined, true);
     for (const ws of this.ctx.getWebSockets()) {
       const attached = ws.deserializeAttachment() as Attached | null;
       if (attached?.ready) this.#send(ws, room.deliver(attached.who, entries));
@@ -433,6 +461,7 @@ export class CanvasRoom extends DurableObject<Env> {
           .filter((a): a is Attached & { who: { kind: 'person' } } => !!a?.ready && a.who.kind === 'person').map((a) => ({ conn: a.conn, person: { id: a.who.person.id, name: a.who.person.name } }));
         this.#send(ws, { t: 'here', you: attached.conn, people });
         if (!attached.ready) this.#toOthers(ws, { t: 'presence', conn: attached.conn, person: { id: who.person.id, name: who.person.name }, presence: {} });
+        this.#glance(room);
       } else if (message.t === 'propose') {
         // A pasted picture is uploaded first; the op only names it. Look before admitting.
         const op = message.op as { type?: string; media?: { image?: { hash?: unknown } } };
@@ -456,7 +485,10 @@ export class CanvasRoom extends DurableObject<Env> {
       this.#broadcast(room, appended);
     } else if (message.t === 'listening') {
       ws.serializeAttachment({ ...attached, listening: message.lanes } satisfies Attached);
-      if (room.setListening(who.host, message.lanes)) this.#tellListening(room);
+      if (room.setListening(who.host, message.lanes)) {
+        this.#tellListening(room);
+        this.#glance(room);
+      }
     }
   }
 
@@ -472,13 +504,19 @@ export class CanvasRoom extends DurableObject<Env> {
   #gone(ws: WebSocket): void {
     const attached = ws.deserializeAttachment() as Attached | null;
     if (attached?.stream) return this.#streamLeft(ws, attached);
-    if (attached?.who.kind === 'person' && attached.ready) this.#toOthers(ws, { t: 'left', conn: attached.conn });
+    if (attached?.who.kind === 'person' && attached.ready) {
+      this.#toOthers(ws, { t: 'left', conn: attached.conn });
+      this.#glance(this.#get(attached.canvasId), ws);
+    }
     if (attached?.who.kind !== 'host') return;
     const host = attached.who.host;
     const others = this.ctx.getWebSockets(`host:${host}`).filter((other) => other !== ws);
     const room = this.#get(attached.canvasId);
     this.#tellOnline(ws);
     const still = others.map((other) => (other.deserializeAttachment() as Attached | null)?.listening).find((lanes) => lanes);
-    if (room.setListening(host, still)) this.#tellListening(room);
+    if (room.setListening(host, still)) {
+      this.#tellListening(room);
+      this.#glance(room);
+    }
   }
 }

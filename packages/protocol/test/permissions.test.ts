@@ -105,3 +105,21 @@ test('a Mac forwards its owner\'s grants and answers for itself only', () => {
   assert.ok(typeof answered === 'object');
   assert.deepEqual(answered.actor, jip, 'and it is written as the Mac\'s owner');
 });
+
+test('waking an agent: only people who may start processes on its Mac; only that Mac says how it went', () => {
+  const { state, propose } = room();
+  const wake: Op = { type: 'agent.wakeAsked', laneId: 'lane_zw' };
+  assert.match(propose(anna, wake) ?? '', /start processes/, 'level 1');
+  propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 });
+  assert.match(propose(anna, wake) ?? '', /start processes/, 'level 2 may prompt, not wake');
+  propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 3 });
+  assert.equal(propose(anna, wake), undefined, 'level 3');
+  assert.equal(state.wakes.lane_zw?.askedBy, 'p_anna');
+  assert.equal(propose(jip, wake), undefined, 'the owner');
+  assert.match(propose(jip, { type: 'agent.wakeAsked', laneId: 'lane_nope' }) ?? '', /no such lane/);
+  // A person cannot say the agent is awake; its Mac can, for its own lanes only.
+  assert.match(propose(jip, { type: 'agent.awake', laneId: 'lane_zw', until: 5 }) ?? '', /cannot send/);
+  const awake: LogEntry = { seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'agent.awake', laneId: 'lane_zw', until: 5 } };
+  assert.equal(typeof fromHost(awake, state, 'host_mac', jip), 'object');
+  assert.match(fromHost(awake, state, 'host_other', bo) as string, /Not a lane of this Mac/);
+});

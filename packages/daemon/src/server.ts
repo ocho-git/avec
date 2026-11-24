@@ -18,6 +18,7 @@ import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { Simulator } from './capture/simulator.ts';
+import { Wakes, type WakeRun } from './wake.ts';
 import { Iterations, type TakeAgent } from './iterate.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
 import { parseInput } from './live.ts';
@@ -55,6 +56,8 @@ export interface DaemonOptions {
   share?: ShareConfig;
   /** Where takes' worktrees go. Defaults to `~/.avec/takes`. */
   takesDir?: string;
+  /** How a woken agent's turn runs. Tests put a stand-in here; the default is Claude Code, headless. */
+  wakeRun?: WakeRun;
 }
 
 /** The Mac's owner. In private mode there is one person. */
@@ -243,6 +246,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     ...(options.takesDir ? { takesDir: options.takesDir } : {}),
   });
   iterations.endStale();
+  // Agents woken from the canvas. Anyone awake when the daemon last stopped is asleep now: say so.
+  const wakes = new Wakes(store, lanes, options.wakeRun ? { run: options.wakeRun } : {});
+  // Only this Mac's own lanes: one born here carries no host in this Mac's log.
+  for (const [laneId, wake] of Object.entries(store.state.wakes)) {
+    if (wake.until && store.state.lanes[laneId] && store.state.lanes[laneId]!.host === undefined) store.append({ kind: 'system' }, { type: 'agent.awake', laneId, until: null });
+  }
 
   // After a turn that changed the app, take the stills again, so the new version has its own pictures to compare.
   const recapturing = new Set<string>();
@@ -526,6 +535,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     port, store, lanes, iterations, me, ...(share ? { share } : {}),
     close: () =>
       new Promise<void>((resolve) => {
+        wakes.stop();
         share?.stop();
         broadcast?.stop();
         for (const ws of [...sockets.clients, ...touches.clients]) ws.terminate();

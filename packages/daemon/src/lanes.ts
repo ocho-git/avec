@@ -65,6 +65,11 @@ export class Lanes {
   #letGo = new Map<Id, number>();
   #listening = '';
   #listeners = new Set<(lanes: Id[]) => void>();
+  /**
+   * Per lane: who stands in for an open session while the agent is woken from the canvas (wake.ts). The lane
+   * counts as listening, and comments that find no idle session are handed to it.
+   */
+  #standIns = new Map<Id, (laneId: Id) => void>();
   /** Per lane: the Claude model its agent's session last answered with, read from the session's transcript. */
   #models = new Map<Id, string>();
   /** Per lane: the text of the map file as last read, so it is logged and checked only when it changes. */
@@ -351,7 +356,11 @@ export class Lanes {
     const idle = [...this.#sessions]
       .filter(([id, session]) => session.laneId === laneId && this.#waiters.has(id))
       .sort((a, b) => b[1].lastSeen - a[1].lastSeen)[0];
-    if (!idle) return; // Nobody idle: the comments go out at the next prompt or the next stop.
+    if (!idle) {
+      // Nobody idle: the comments go out at the next prompt or the next stop, or to the woken agent.
+      this.#standIns.get(laneId)?.(laneId);
+      return;
+    }
     const lane = this.store.state.lanes[laneId];
     const actor: Actor = { kind: 'agent', agent: lane?.agent ?? 'claude', laneId, sessionId: idle[0] };
     this.#waiters.get(idle[0])!.finish({ status: 200, text: this.#present(this.#take(laneId, actor, idle[0])) });
@@ -395,7 +404,32 @@ export class Lanes {
       if (laneId) lanes.add(laneId);
     }
     for (const [laneId, at] of this.#letGo) if (Date.now() - at < this.graceMs) lanes.add(laneId);
+    for (const laneId of this.#standIns.keys()) lanes.add(laneId);
     return [...lanes].sort();
+  }
+
+  /** Whether an open session holds a long poll in this lane right now: someone has the agent open and idle. */
+  sessionListening(laneId: Id): boolean {
+    for (const sessionId of this.#waiters.keys()) if (this.#sessions.get(sessionId)?.laneId === laneId) return true;
+    return false;
+  }
+
+  /** Puts a stand-in for the lane's agent in place, or takes it away (`undefined`). */
+  standIn(laneId: Id, handler: ((laneId: Id) => void) | undefined): void {
+    if (handler) this.#standIns.set(laneId, handler);
+    else this.#standIns.delete(laneId);
+    this.#announce();
+    if (handler) this.#flush(laneId);
+  }
+
+  /**
+   * For a stand-in: takes what is waiting for the lane's agent, records that `sessionId` has it, and returns the
+   * text to prompt the agent with. Undefined when nothing is waiting.
+   */
+  handOver(laneId: Id, sessionId: string): string | undefined {
+    const lane = this.store.state.lanes[laneId];
+    const comments = this.#take(laneId, { kind: 'agent', agent: lane?.agent ?? 'claude', laneId, sessionId }, sessionId);
+    return comments.length ? this.#present(comments) : undefined;
   }
 
   /** Calls `listener` whenever the lanes that are listening change. Returns how to stop. */

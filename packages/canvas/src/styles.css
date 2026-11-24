@@ -789,7 +789,31 @@ body {
   color: var(--text);
 }
 
+/* On a shared canvas the wordmark goes home, to your canvases. */
+.bar-logo-link {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin: -6px 0 -6px -6px;
+  padding: 6px 0 6px 6px;
+  border-radius: 6px;
+  color: var(--text);
+  transition: opacity 120ms var(--ease);
+}
+
+.bar-logo-link:hover {
+  opacity: 0.65;
+}
+
+.bar-logo-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+
 @media (max-width: 640px) {
+  .bar-logo-link {
+    display: none;
+  }
   .bar-logo {
     display: none;
   }
@@ -6267,6 +6291,599 @@ button:disabled {
 
 .invite .share-ask {
   margin: 0;
+}
+
+
+/* Home on avec.dev, signed in: your canvases as cards, each with its app's latest screen in a phone, and how to
+   start with Avec in Claude Code. A page, not the canvas: free to move. */
+.home {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  overflow: auto;
+  background: var(--surface);
+  color: var(--text);
+  --card: #ebebea;
+  --stage: #e3e3e1;
+  --bezel: #1d1d1f;
+}
+
+@media (prefers-color-scheme: dark) {
+  .home {
+    --card: #222222;
+    --stage: #2a2a2a;
+    --bezel: #0b0b0c;
+  }
+}
+
+.home-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 56px;
+  padding: 0 max(16px, env(safe-area-inset-left)) 0 max(16px, env(safe-area-inset-right));
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  -webkit-backdrop-filter: saturate(1.6) blur(16px);
+  backdrop-filter: saturate(1.6) blur(16px);
+}
+
+.home-logo {
+  display: inline-flex;
+  color: var(--text);
+}
+
+.home-logo .bar-logo {
+  display: block;
+  height: 16px;
+  margin: 0;
+}
+
+.home-me {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.home-me-name {
+  color: var(--text);
+}
+
+.home-me .link {
+  color: var(--dim);
+}
+
+.home-column {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 32px 16px 80px;
+}
+
+.home-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.home-title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.home-new {
+  max-width: 420px;
+  margin: 0 0 24px;
+}
+
+.cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 20px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 22px;
+  background: var(--card);
+  color: var(--text);
+  text-decoration: none;
+  overflow: hidden;
+  transition: transform 200ms var(--ease), box-shadow 200ms var(--ease);
+}
+
+.card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.card-stage {
+  position: relative;
+  margin: 8px 8px 0;
+  aspect-ratio: 4 / 3;
+  border-radius: 16px;
+  background: var(--stage);
+  overflow: hidden;
+}
+
+/* The phone stands in the middle and runs off the bottom, so its top, where the screen's title is, shows. */
+.phone {
+  position: absolute;
+  left: 50%;
+  top: 13%;
+  width: 46%;
+  aspect-ratio: var(--ratio);
+  transform: translateX(-50%);
+  padding: 2.4%;
+  border-radius: 15% / calc(15% * var(--ratio));
+  background: var(--bezel);
+  box-shadow: 0 0 0 1px var(--still-edge), 0 12px 32px rgba(0, 0, 0, 0.14);
+  transition: transform 260ms var(--ease);
+}
+
+.phone-screen {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 13% / calc(13% * var(--ratio));
+  overflow: hidden;
+  background: var(--placeholder);
+}
+
+.phone-screen img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+
+.phone-island {
+  position: absolute;
+  top: 3.2%;
+  left: 50%;
+  width: 30%;
+  height: 0;
+  padding-bottom: 8.6%;
+  border-radius: 999px;
+  transform: translateX(-50%);
+  background: #000;
+}
+
+.phone-empty {
+  position: absolute;
+  inset: 30% 0 auto;
+  text-align: center;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.card-faces {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+}
+
+.card-faces .avatar {
+  box-shadow: 0 0 0 2px var(--stage);
+}
+
+.card-faces .avatar + .avatar {
+  margin-left: -6px;
+}
+
+.card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 18px 18px;
+  min-width: 0;
+}
+
+.card-name {
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 18px;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.card-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.card-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+}
+
+@media (hover: hover) {
+  .card:hover .phone {
+    transform: translateX(-50%) translateY(-6px);
+  }
+}
+
+.card:active {
+  transform: scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .phone {
+    transition: none;
+  }
+  .card:hover .phone {
+    transform: translateX(-50%);
+  }
+}
+
+/* Getting started. */
+.start {
+  margin-top: 56px;
+  max-width: 640px;
+}
+
+.start-title {
+  margin: 0 0 16px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.start-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.start-step {
+  display: flex;
+  gap: 14px;
+}
+
+.start-n {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--card);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.start-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  padding-top: 2px;
+}
+
+.start-step-title {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.start-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+
+.start-command {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.start-command code {
+  flex: 1;
+  min-width: 0;
+  padding-top: 3px;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.start-copy {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--dim);
+}
+
+.start-copy:hover {
+  background: var(--press);
+  color: var(--text);
+}
+
+.start-copy svg {
+  width: 15px;
+  height: 15px;
+}
+
+@media (max-width: 640px) {
+  .home-me-name {
+    display: none;
+  }
+  .home-column {
+    padding-top: 20px;
+  }
+  .home-title {
+    font-size: 24px;
+  }
+  .cards {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+}
+
+/* The lane's agent beside the people: its mark, and a dot for where it is. A panel, not the canvas. */
+.agent-face-box {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+}
+
+.agent-face {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: color-mix(in srgb, #d97757 14%, var(--panel));
+  color: #d97757;
+  box-shadow: 0 0 0 2px var(--surface);
+  transition: transform 120ms var(--ease), opacity 160ms var(--ease);
+}
+
+.agent-face:active {
+  transform: scale(0.94);
+}
+
+.agent-face[aria-expanded='true'] {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px color-mix(in srgb, #d97757 55%, transparent);
+}
+
+.agent-face[data-presence='away'],
+.agent-face[data-presence='offline'] {
+  background: var(--placeholder);
+  color: var(--faint);
+}
+
+.agent-mark {
+  width: 14px;
+  height: 14px;
+}
+
+.agent-face[data-presence='working'] .agent-mark {
+  animation: agent-turn 2.4s linear infinite;
+}
+
+@keyframes agent-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.agent-face-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--surface);
+  background: var(--faint);
+}
+
+.agent-face[data-presence='listening'] .agent-face-dot {
+  background: var(--green);
+}
+
+.agent-face[data-presence='working'] .agent-face-dot {
+  background: #d97757;
+}
+
+.agent-face[data-presence='waking'] .agent-face-dot {
+  background: var(--orange);
+  animation: agent-wait 1.2s var(--ease) infinite alternate;
+}
+
+.agent-face[data-presence='offline'] .agent-face-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--faint), 0 0 0 2px var(--surface);
+}
+
+@keyframes agent-wait {
+  to {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-face[data-presence='working'] .agent-mark,
+  .agent-face[data-presence='waking'] .agent-face-dot {
+    animation: none;
+  }
+}
+
+.agent-card-layer {
+  position: fixed;
+  z-index: 60;
+}
+
+.agent-card {
+  width: min(300px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--panel-line), var(--shadow);
+  text-align: left;
+  cursor: auto;
+}
+
+.agent-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agent-card-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.agent-card-state {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.agent-card-state[data-presence='listening'] {
+  color: var(--green);
+}
+
+.agent-card-line,
+.agent-card-note,
+.agent-card-fine {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
+.agent-card-note {
+  color: var(--orange);
+}
+
+.agent-card-fine {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.agent-card-wake {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.agent-card-button {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--panel);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.agent-card-button:disabled {
+  opacity: 0.45;
+}
+
+.agent-card-ask {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 6px 6px 6px 10px;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.agent-card-ask:focus-within {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.agent-card-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  max-height: 140px;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  resize: none;
+  outline: none;
+  field-sizing: content;
+}
+
+.agent-card-send {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+}
+
+.agent-card-send:disabled {
+  background: var(--placeholder);
+  color: var(--faint);
+}
+
+.agent-card-send svg {
+  width: 15px;
+  height: 15px;
 }
 
 /* Pointing at the huddle button: the outline of its container turns the accent, solid. */

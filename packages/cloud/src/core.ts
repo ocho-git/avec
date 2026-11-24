@@ -40,8 +40,12 @@ export class Room {
     return this.state.seq;
   }
 
+  /** When the newest entry was made. */
+  lastAt: number | undefined;
+
   #take(entry: LogEntry): void {
     apply(this.state, structuredClone(entry));
+    this.lastAt = Math.max(this.lastAt ?? 0, entry.at);
     this.#entries.push(entry);
     if (entry.origin) this.#marks.set(entry.origin.host, Math.max(this.#marks.get(entry.origin.host) ?? 0, entry.origin.seq));
   }

@@ -121,6 +121,13 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (take.status !== 'ready') return 'That take is not ready.';
       return { type: 'iteration.decided', iterationId: it.id, takeId: take.id };
     }
+    case 'agent.wakeAsked': {
+      // Waking runs the agent on the lane's Mac: only for people who may start processes there.
+      const lane = state.lanes[typeof proposed.laneId === 'string' ? proposed.laneId : ''];
+      if (!lane) return 'There is no such lane.';
+      if (me.kind !== 'person' || levelOn(state, lane, me.id, here) < 3) return 'Only people who may start processes on this Mac can wake its agent.';
+      return { type: 'agent.wakeAsked', laneId: lane.id };
+    }
     default:
       return 'A canvas cannot send this.';
   }

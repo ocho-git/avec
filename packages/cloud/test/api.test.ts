@@ -11,7 +11,7 @@ const origin = 'https://avec.dev';
 /** The API over a real directory on SQLite, with a signing key of our own standing in for Google's. */
 async function world() {
   const db = new DatabaseSync(':memory:');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     first: async <T>(text: string, ...params: (string | number | null)[]) => { const row = db.prepare(text).get(...params); return row && ({ ...row } as T); },
@@ -51,7 +51,7 @@ test('sign in, make a canvas, invite a friend, and the friend gets in', async ()
   assert.match(signedIn.set!, /^avec_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure$/);
 
   const canvas = (await jip('POST', '/api/canvases', { name: 'zwaailicht' })).body;
-  assert.deepEqual((await jip('GET', '/api/me')).body.canvases, [canvas]);
+  assert.deepEqual((await jip('GET', '/api/me')).body.canvases.map(({ id, name, role }: { id: string; name: string; role: string }) => ({ id, name, role })), [canvas]);
   const invite = await jip('POST', `/api/c/${canvas.id}/invites`, { email: 'anna@example.com' });
   assert.match(invite.body.link, /^https:\/\/avec\.dev\/join\/[A-Za-z0-9_-]{43}$/);
   const code = invite.body.link.split('/').at(-1);

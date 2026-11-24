@@ -97,7 +97,7 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
     return new Response(null, { status: 204 });
   }
 
-  if (route === 'GET /api/me') return json(200, { person: me, profile: await deps.dir.profile(me.id), canvases: await deps.dir.canvasesOf(me.id), hosts: await deps.dir.hostsOf(me.id) });
+  if (route === 'GET /api/me') return json(200, { person: me, profile: await deps.dir.profile(me.id), canvases: await deps.dir.cardsOf(me.id), hosts: await deps.dir.hostsOf(me.id) });
   // How this person shows up to others: their name, and a username to be tagged by.
   if (route === 'POST /api/me') {
     const changed = await deps.dir.setProfile(me.id, await body(request));

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { CanvasSummary, Me, RoomApi } from '../../auth/api.ts';
 import type { Route } from '../../route.ts';
+import { Home } from './Home.tsx';
 import { SignIn, type SignedIn } from './SignIn.tsx';
 
 /** What a friend reads first, on the sign-in screen. */
@@ -57,38 +58,10 @@ export function Account({ api, route, me: first }: { api: RoomApi; route: Exclud
       </AccountPage>
     );
   }
-  return <Home api={api} me={me} list={route.list} />;
+  return <Home api={api} me={me} />;
 }
 
-/** Your canvases, and a new one. With only one, it opens straight away. */
-function Home({ api, me, list }: { api: RoomApi; me: Me; list: boolean }) {
-  const only = me.canvases.length === 1 && !list ? me.canvases[0] : undefined;
-  useEffect(() => {
-    if (only) location.replace(canvasPath(only.id));
-  }, [only]);
-  if (only) return <AccountPage title={only.name}>{<p className="account-quiet">Opening</p>}</AccountPage>;
-  return (
-    <AccountPage title="Your canvases" foot={<SignedInAs api={api} me={me} />}>
-      {me.canvases.length > 0 ? (
-        <ul className="account-list">
-          {me.canvases.map((c) => (
-            <li key={c.id}>
-              <a href={canvasPath(c.id)}>
-                <span>{c.name}</span>
-                {c.role === 'owner' && <span className="account-quiet">Yours</span>}
-              </a>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="account-lead">No canvases yet. Make one, then share a Mac to it with avec share.</p>
-      )}
-      <NewCanvas api={api} onMade={(c) => location.assign(canvasPath(c.id))} />
-    </AccountPage>
-  );
-}
-
-function NewCanvas({ api, onMade, label = 'New canvas' }: { api: RoomApi; onMade(c: CanvasSummary): void; label?: string }) {
+export function NewCanvas({ api, onMade, label = 'New canvas' }: { api: RoomApi; onMade(c: CanvasSummary): void; label?: string }) {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -301,7 +274,7 @@ export function RoomGate({ api }: { api: RoomApi }) {
       <AccountPage title="You are not on this canvas">
         <p className="account-lead">Ask someone on it for an invite.</p>
         <p className="account-quiet">
-          <a href="/?list">Your canvases</a>
+          <a href="/">Your canvases</a>
         </p>
       </AccountPage>
     );

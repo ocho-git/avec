@@ -357,7 +357,7 @@ export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: str
   return spawnWith(command, args, cwd, prompt, { ...env, AVEC_STEP: step }, timeout);
 }
 
-function spawnWith(command: string, args: string[], cwd: string, input: string, env: Record<string, string>, timeout: number): Promise<string> {
+export function spawnWith(command: string, args: string[], cwd: string, input: string, env: Record<string, string>, timeout: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '', err = '';

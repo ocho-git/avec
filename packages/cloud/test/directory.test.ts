@@ -8,7 +8,7 @@ import { Directory, type Sql } from '../src/directory.ts';
 function directory(clock = { now: 1_800_000_000_000 }) {
   const db = new DatabaseSync(':memory:');
   db.exec('pragma foreign_keys = on');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     // Rows as plain objects, which is how D1 gives them.
@@ -90,4 +90,28 @@ test('linking a Mac: it asks, its owner agrees in the browser, it collects its s
   clock.now += 16 * 60_000;
   assert.equal(await dir.approveLink(slow.user, jip.id, canvas.id), false, 'a link nobody agreed to in time is gone');
   assert.equal(await dir.collectLink(slow.device), 'gone');
+});
+
+test('cards: each canvas with its picture, who is in it now, newest activity first', async () => {
+  const { dir, clock } = directory();
+  const jip = await dir.signIn(jipIn), anna = await dir.signIn(annaIn);
+  const quiet = await dir.createCanvas(jip, 'quiet');
+  clock.now += 1000;
+  const busy = await dir.createCanvas(jip, 'busy');
+  let cards = await dir.cardsOf(jip.id);
+  assert.deepEqual(cards.map((c) => c.name), ['busy', 'quiet'], 'never touched: by when it was made');
+  assert.equal(cards[0]!.here.length, 0);
+  const cover = { hash: 'a'.repeat(32), width: 1206, height: 2622, scale: 3, lane: 'zwaailicht', title: 'Home' };
+  await dir.setGlance(quiet.id, { cover, activeAt: clock.now + 5000, here: [anna.id, 'p_gone'], listening: 1 });
+  cards = await dir.cardsOf(jip.id);
+  assert.deepEqual(cards.map((c) => c.name), ['quiet', 'busy']);
+  assert.deepEqual(cards[0]!.cover, cover);
+  assert.deepEqual(cards[0]!.here.map((p) => p.name), ['anna'], 'someone unknown is left out');
+  assert.equal(cards[0]!.listening, 1);
+  assert.equal(cards[0]!.members, 1);
+  // Written again: replaced, not added.
+  await dir.setGlance(quiet.id, { here: [], listening: 0 });
+  cards = await dir.cardsOf(jip.id);
+  assert.equal(cards.find((c) => c.id === quiet.id)!.cover, undefined);
+  assert.deepEqual(await dir.cardsOf(anna.id), [], 'only canvases they are on');
 });

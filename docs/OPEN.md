@@ -17,6 +17,8 @@ What is half done, waiting, unproven or not started. Updated 23 November 2026. K
 | Email-link sign-in | Switched on in Firebase on 23 November after a friend hit "not switched on yet" | Confirm with that friend that the link arrives and signs in |
 | Notification email | One test landed in spam | See one real notification arrive; look at why spam (new domain, no history) |
 | Iterations (`docs/build/I1-iterations.md`) | First slice built, deployed to avec.dev, running on Jip's daemon. Tried on zwaailicht with a stand-in agent only | Jip asks for takes on a real screen (Claude on Opus 5.5 runs now); measure it. Codex 0.142.5 needs an upgrade before `takeAgent: "codex"` works. Then blind picks, play a take in the simulator |
+| Waking Claude from the canvas (`packages/daemon/src/wake.ts`) | Built. Claude's face sits beside the people; its card wakes it (level 3) and takes a prompt (level 2, a comment on the lane). Awake means the daemon runs each request as a headless turn of the lane's session (resumed and forked, edits only, no shell) for 30 minutes. Tried through the local room with a stand-in for Claude, and the exact `claude` flags tried alone. Not deployed | Jip wakes zwaailicht's Claude from avec.dev and asks for one change; check the reply and the version arrive. Then Codex |
+| Home page on avec.dev (`ui/account/Home.tsx`) | Built: canvases as cards with the latest changed screen in a phone, who else is in each now, an agent listening, and steps to start. Rooms keep this in D1 (`glances`, migration 0006). Not deployed | Deploy with the migration; a room writes its card the first time someone opens it after that |
 
 ## Never proven
 
@@ -55,4 +57,7 @@ Asked for by Jip, to do after performance:
 - `wrangler` says an update is available (4.166 to 4.167).
 - After a deploy the room keeps running the old code for a minute or two. A check right after deploying can mislead.
 - The Simulator button is missing for a few seconds right after a Mac reconnects.
-- The npm package name and GitHub organisation are still to be chosen (see `docs/HANDOFF.md`, "Open items").
+- The npm package name and GitHub organisation are still to be chosen (see `docs/HANDOFF.md`, "Open items"). The home page's steps install from the repository until then.
+- In the local room, connections from pages that were closed long ago still count as "here" (three of Jip's on one canvas). Look whether avec.dev does the same; if so, close connections that stop pinging. The home page's "who is here" shows the same thing.
+- A woken turn also sees the owner's claude.ai connector tools. It cannot use one unless the owner's own settings allow it without asking.
+- On a phone the wordmark is hidden in the canvas, so there is no tap back to the home page there yet.

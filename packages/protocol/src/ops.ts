@@ -59,7 +59,15 @@ export type Op =
   | { type: 'iteration.noted'; iterationId: Id; note: string }
   /** A person picks a take to bring into the lane, or none (`takeId: null`) to let them all go. */
   | { type: 'iteration.decided'; iterationId: Id; takeId: Id | null }
-  | { type: 'iteration.ended'; iterationId: Id; outcome: 'picked' | 'dropped' | 'failed'; takeId?: Id; versionId?: Id; note?: string };
+  | { type: 'iteration.ended'; iterationId: Id; outcome: 'picked' | 'dropped' | 'failed'; takeId?: Id; versionId?: Id; note?: string }
+  // Waking a lane's agent from the canvas, when nobody has it open on the Mac.
+  /** A person asks the lane's Mac to wake its agent. The Mac checks they may start processes on it before anything runs. */
+  | { type: 'agent.wakeAsked'; laneId: Id }
+  /**
+   * The Mac says where its agent stands: awake until `until` (it runs a turn for anything that reaches it until
+   * then), or asleep again (`until: null`). `note` says why it could not wake, when it could not.
+   */
+  | { type: 'agent.awake'; laneId: Id; until: Time | null; note?: string };
 
 export type OpType = Op['type'];
 
@@ -95,6 +103,7 @@ const personOps: ReadonlySet<OpType> = new Set([
   'media.removed',
   'iteration.asked',
   'iteration.decided',
+  'agent.wakeAsked',
 ]);
 
 /**

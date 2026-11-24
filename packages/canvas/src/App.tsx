@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Logo } from './ui/Logo';
+import { AgentFace } from './ui/AgentFace.tsx';
+import { macOf } from './model/agentpresence.ts';
 import { SharePane } from './ui/SharePane.tsx';
 import { ShortcutSheet } from './ui/ShortcutSheet.tsx';
 import { Takes } from './ui/Takes.tsx';
@@ -27,7 +29,7 @@ import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
-import { isSeen, pingsFor } from '@avec/protocol';
+import { isSeen, ownsLane, pingsFor } from '@avec/protocol';
 import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
 import { ChatField } from './ui/ChatField.tsx';
@@ -1262,7 +1264,13 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       />
       <aside ref={leftRail} className="dock rail rail-left" data-open={leftShown} aria-label="Canvas">
         <header className="rail-head">
-          <Logo />
+          {room ? (
+            <a href="/" className="bar-logo-link" aria-label="Your canvases" title="Your canvases">
+              <Logo />
+            </a>
+          ) : (
+            <Logo />
+          )}
           {empty ? (
             <span className="bar-title">{lane?.title ?? 'Avec'}</span>
           ) : (
@@ -1364,6 +1372,23 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
             <span className="bar-note" role="status">
               {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
             </span>
+            {lane && source !== 'fixture' && (
+              <AgentFace
+                state={state}
+                lane={lane}
+                listening={listening}
+                offline={laneOffline(lane, viewer)}
+                viewer={viewer}
+                owner={ownerName(state, lane, viewer)}
+                mac={macOf(ownerName(state, lane, viewer), viewer.me !== null && ownsLane(lane, viewer.me, viewer.here))}
+                now={now}
+                propose={propose}
+                onSent={() => {
+                  // Its reply shows in Comments. A canvas with no stills yet has no Comments to show.
+                  if (!empty && !panels.comments) togglePanel('comments');
+                }}
+              />
+            )}
             {room && (
               <div className="rail-people">
               {!joinedWide && huddleBar}
