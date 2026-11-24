@@ -388,7 +388,7 @@ export class CanvasRoom extends DurableObject<Env> {
       // Marked first: an email that fails is lost, which is better than one that is sent again and again.
       for (const key of email.keys) sql.exec('insert or ignore into emailed (key, at) values (?, ?)', key, Date.now());
       try {
-        await this.env.EMAIL?.send({ to: email.to.email!, from: { email: 'notifications@avec.dev', name: 'Avec' }, ...compose(canvas, this.env.ORIGIN ?? 'https://avec.dev', email.pings) });
+        await this.env.EMAIL?.send({ to: email.to.email!, from: { email: 'notifications@avec.dev', name: 'Avec' }, ...compose(canvas, this.env.ORIGIN ?? 'https://avec.dev', email.pings, email.to.mode) });
       } catch (error) {
         console.warn(`canvas ${canvasId}: an email could not be sent: ${error instanceof Error ? error.message : error}`);
       }
