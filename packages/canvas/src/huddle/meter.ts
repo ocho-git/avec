@@ -55,6 +55,18 @@ export class VoiceMeter {
     }
   }
 
+  /**
+   * Whether it is measuring. A browser can hold the measuring back like it holds back sound, until the person
+   * clicks; then every level reads as silence and nobody gets a ring.
+   */
+  get running(): boolean {
+    return this.#ctx.state === 'running';
+  }
+
+  resume(): void {
+    void this.#ctx.resume().catch(() => undefined);
+  }
+
   /** The last levels measured, by person id: for checking. */
   levels(): Record<string, number> {
     return Object.fromEntries([...this.#meters].map(([id, m]) => [id, Math.round(m.level * 1000) / 1000]));

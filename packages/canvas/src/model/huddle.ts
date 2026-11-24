@@ -26,16 +26,28 @@ export interface VoiceState {
   speaking: boolean;
   /** When the voice was last above the "on" level. */
   lastLoud: number;
+  /** The quiet between words (it drops at once and rises slowly), and the loudest lately (it fades slowly). */
+  floor?: number;
+  peak?: number;
 }
 
 /**
- * Speaking from the level of a voice, measured a dozen times a second: on at once above `on`, and off only after
- * it has stayed below `off` for `holdMs`, so the ring follows speech without flickering between words.
+ * Speaking from the level of a voice, measured a dozen times a second: on at once above its "on" level, and off
+ * only after it has stayed below its "off" level for `holdMs`, so the ring follows speech without flickering.
+ *
+ * The levels are each voice's own. Microphones differ a lot: a quiet one never reached a fixed bar, and a noisy
+ * room crossed it all the time. So each voice keeps its own quiet (`floor`) and its own loud (`peak`), and it is
+ * speaking when clearly above its quiet and not far below its loud. `max` caps the bar for the loudest rooms.
  */
-export function voiceStep(was: VoiceState, level: number, now: number, { on = 0.035, off = 0.018, holdMs = 450 } = {}): VoiceState {
-  if (level >= on) return { speaking: true, lastLoud: now };
-  if (was.speaking && (level >= off || now - was.lastLoud < holdMs)) return { speaking: true, lastLoud: level >= off ? now : was.lastLoud };
-  return { speaking: false, lastLoud: was.lastLoud };
+export function voiceStep(was: VoiceState, level: number, now: number, { min = 0.006, max = 0.035, holdMs = 450 } = {}): VoiceState {
+  const f0 = was.floor ?? level;
+  const floor = Math.max(0.0005, level < f0 ? f0 + (level - f0) * 0.3 : f0 + (level - f0) * 0.005);
+  const peak = Math.max(level, (was.peak ?? 0) * 0.998);
+  const on = Math.min(max, Math.max(min, floor * 3, peak * 0.2));
+  const off = Math.max(on * 0.55, floor * 1.8);
+  if (level >= on) return { speaking: true, lastLoud: now, floor, peak };
+  if (was.speaking && (level >= off || now - was.lastLoud < holdMs)) return { speaking: true, lastLoud: level >= off ? now : was.lastLoud, floor, peak };
+  return { speaking: false, lastLoud: was.lastLoud, floor, peak };
 }
 
 /** A box kept fully inside a room (all in page pixels): moved, never resized; a box larger than the room keeps its top left inside. */

@@ -360,6 +360,7 @@ export class Huddle {
       window.removeEventListener('pointerdown', go, true);
       window.removeEventListener('keydown', go, true);
       for (const el of this.#audio.values()) void el.play().catch(() => undefined);
+      this.#meter?.resume();
     };
     window.addEventListener('pointerdown', go, true);
     window.addEventListener('keydown', go, true);
@@ -440,6 +441,7 @@ export class Huddle {
       voices.set(me.personId, this.#me.measured);
     }
     this.#meter?.set(voices);
+    if (this.#meter && !this.#meter.running) this.#playOnNextTouch();
     this.#set({ people });
   }
 
@@ -457,6 +459,7 @@ export class Huddle {
         best: Math.round(this.#echo.best * 100) / 100,
         held: this.#echo.held,
         sending: this.#me?.sent.enabled ?? null,
+        measuring: this.#meter?.running ?? null,
         mic: mic ? { echoCancellation: mic.echoCancellation, noiseSuppression: mic.noiseSuppression, autoGainControl: mic.autoGainControl, sampleRate: mic.sampleRate, channelCount: mic.channelCount, voiceIsolation: mic.voiceIsolation } : null,
       },
       levels: this.#meter?.levels() ?? {},

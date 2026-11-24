@@ -111,3 +111,19 @@ test('echo: on speakers, what this microphone hears of the others is learned, so
   assert.equal(echoStep(s, 0.05, 0.08, 46 * 70).open, true, 'a normal voice over them gets through');
   assert.equal(echoStep(s, 0.012, 0.08, 47 * 70).open, false, 'their echo does not');
 });
+
+test('speaking: a quiet microphone is heard, and a noisy room is not mistaken for speech', async () => {
+  const { voiceStep } = await import('../src/model/huddle.ts');
+  // A quiet microphone: room at 0.002, words at about 0.02 (under the old fixed bar of 0.035).
+  let v = { speaking: false, lastLoud: 0 };
+  for (let i = 0; i < 40; i++) v = voiceStep(v, 0.002, i * 70);
+  assert.equal(v.speaking, false, 'room');
+  v = voiceStep(v, 0.02, 41 * 70);
+  assert.equal(v.speaking, true, 'a quiet word is speech');
+  // A noisy room: steady hum at 0.012, which the old bar of 0.035 ignored too, and which must stay quiet here.
+  let n = { speaking: false, lastLoud: 0 };
+  for (let i = 0; i < 200; i++) n = voiceStep(n, 0.012 + (i % 3) * 0.001, i * 70);
+  assert.equal(n.speaking, false, 'hum is not speech');
+  n = voiceStep(n, 0.06, 201 * 70);
+  assert.equal(n.speaking, true, 'a word over the hum is');
+});
