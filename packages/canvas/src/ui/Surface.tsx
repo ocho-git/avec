@@ -82,7 +82,7 @@ const CHROME_ROOM = 72;
 /** Page pixels around a pin's centre that count as on it. */
 const PIN_HIT = 13;
 /** Page pixels between pins stacked on one spot. */
-export const PIN_GAP = 24;
+export const PIN_GAP = 20;
 /** A frame drawn at least this wide on the page, for this long, counts as looked at. */
 const LOOK_WIDTH = 200;
 const LOOK_MS = 900;
@@ -285,8 +285,8 @@ export function Surface(props: SurfaceProps) {
       let bestD = PIN_HIT;
       for (const pin of shownRef.current) {
         const p = toPage(v, pin);
-        // The pin is drawn up and to the right of its spot, 18 px square; more on the same spot stack downward.
-        const d = Math.hypot(at.x - (p.x + 9), at.y - (p.y - 9 + pin.stack * PIN_GAP));
+        // The pin is drawn up and to the right of its spot, 16 px square; more on the same spot stack downward.
+        const d = Math.hypot(at.x - (p.x + 8), at.y - (p.y - 8 + pin.stack * PIN_GAP));
         if (d <= bestD) {
           best = pin;
           bestD = d;
