@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { SimMessage } from '../model/sim.ts';
 import { SimFoot } from './SimFoot.tsx';
-import { BEZEL, DOCK_PAD_X, DOCK_PAD_Y, FOOT_H, useDockFit, useSimInput } from './sim-hooks.ts';
+import { SimDevice } from './SimDevice.tsx';
+import { DOCK_PAD_X, DOCK_PAD_Y, FOOT_H, useDockFit, useSimInput } from './sim-hooks.ts';
 export { roomNow } from './sim-hooks.ts';
 import { simInfo, streamUrl, TouchLine, type SimInfo } from '../store/sim.ts';
 import { AppIcon, HomeIcon, KeepIcon } from './icons.tsx';
@@ -123,7 +124,7 @@ export function SimPanel({ base, opening, poke, laneName, onBackToApp, onKeep }:
             {status.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}
           </p>
         ) : (
-          <div className="sim-device" style={{ width: fit.width + BEZEL * 2, height: fit.height + BEZEL * 2, '--r': `${Math.round(fit.width * 0.135)}px`, '--bezel': `${BEZEL}px` } as CSSProperties}>
+          <SimDevice width={fit.width} height={fit.height} rim={fit.rim} bezel={fit.bezel}>
             <div
               className="sim-screen"
               style={{ width: fit.width, height: fit.height, '--r': `${Math.round(fit.width * 0.135)}px` } as CSSProperties}
@@ -133,7 +134,7 @@ export function SimPanel({ base, opening, poke, laneName, onBackToApp, onKeep }:
             >
               <img ref={img} alt="The simulator, live" draggable={false} onLoad={() => setFrameIn(true)} />
             </div>
-          </div>
+          </SimDevice>
         )}
       </div>
       {info?.kind === 'live' && (

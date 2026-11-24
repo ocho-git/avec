@@ -14,11 +14,13 @@ export function roomNow() {
 /**
  * The phone's size in the right panel: as wide as the panel allows (with room at the sides), as tall as the room
  * under the head allows, in the device's own proportions. `ref` goes on the element that holds it, padded by
- * `DOCK_PAD_X` at the sides and `DOCK_PAD_Y` above and below. `reserve` is the foot under the stage. The frame is `BEZEL` thick all round; the numbers returned are for the screen.
+ * `DOCK_PAD_X` at the sides and `DOCK_PAD_Y` above and below. `reserve` is the foot under the stage. The frame is in proportion to the screen, so it grows and shrinks with it: a metal rim and a black bezel, each a fixed share of the width. The numbers returned are for the screen.
  */
 export const DOCK_PAD_X = 32;
 export const DOCK_PAD_Y = 12;
-export const BEZEL = 10;
+/** The metal rim and the black glass bezel, as shares of the screen's width (a phone's are about 1.6% and 3.2%). */
+export const RIM_K = 0.016;
+export const BEZEL_K = 0.032;
 /** The height under the phone: its buttons and hint, and on the shared simulator the line about who controls it. */
 export const FOOT_H = 82;
 /** The same, when the line under the phone stays (the shared simulator says who controls it). */
@@ -36,8 +38,11 @@ export function useDockFit(screen: { width: number; height: number }, reserve = 
     return () => watch.disconnect();
   }, []);
   const ratio = screen.height / screen.width;
-  const width = Math.max(0, Math.min(box.width - DOCK_PAD_X * 2 - BEZEL * 2, (box.height - DOCK_PAD_Y * 2 - BEZEL * 2 - reserve) / ratio));
-  return { ref, width: Math.floor(width), height: Math.floor(width * ratio) };
+  const k = RIM_K + BEZEL_K;
+  // The device is the screen plus a frame of `k` of its width on every side: widths and heights both grow with it.
+  const width = Math.max(0, Math.min((box.width - DOCK_PAD_X * 2) / (1 + 2 * k), (box.height - DOCK_PAD_Y * 2 - reserve) / (ratio + 2 * k)));
+  const w = Math.floor(width);
+  return { ref, width: w, height: Math.floor(w * ratio), rim: Math.max(2, w * RIM_K), bezel: Math.max(4, w * BEZEL_K) };
 }
 
 /**

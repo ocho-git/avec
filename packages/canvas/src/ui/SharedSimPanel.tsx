@@ -6,7 +6,8 @@ import { driving, emptyStream, type StreamState } from '../model/stream.ts';
 import { canDecode, RoomStream, type StreamStats } from '../store/stream.ts';
 import { ControlIcon, HomeIcon } from './icons.tsx';
 import { SimFoot } from './SimFoot.tsx';
-import { BEZEL, DOCK_PAD_X, DOCK_PAD_Y, FOOT_LINE_H, useDockFit, useSimInput } from './sim-hooks.ts';
+import { SimDevice } from './SimDevice.tsx';
+import { DOCK_PAD_X, DOCK_PAD_Y, FOOT_LINE_H, useDockFit, useSimInput } from './sim-hooks.ts';
 
 interface SharedSimPanelProps {
   canvasId: string;
@@ -191,7 +192,7 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: Shar
         {!decodes ? (
           <p className="sim-none">This browser cannot show the shared simulator: it has no video decoding (WebCodecs). A recent Chrome, Edge or Safari can.</p>
         ) : (
-          <div className="sim-device" style={{ width: fit.width + BEZEL * 2, height: fit.height + BEZEL * 2, '--r': `${Math.round(fit.width * 0.135)}px`, '--bezel': `${BEZEL}px` } as CSSProperties}>
+          <SimDevice width={fit.width} height={fit.height} rim={fit.rim} bezel={fit.bezel}>
             <div
               className="sim-screen"
               style={{ width: fit.width, height: fit.height, '--r': `${Math.round(fit.width * 0.135)}px` } as CSSProperties}
@@ -204,7 +205,7 @@ export function SharedSimPanel({ canvasId, host, owner, online, mayDrive }: Shar
               {touch && touch.type !== 'end' && <span className="sim-touch" style={{ left: `${touch.x * 100}%`, top: `${touch.y * 100}%` }} aria-hidden="true" />}
               {readout && <Readout stream={stream} />}
             </div>
-          </div>
+          </SimDevice>
         )}
       </div>
       {decodes && (

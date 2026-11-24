@@ -4468,33 +4468,84 @@ button:disabled {
 .sim-device {
   position: relative;
   flex: 0 0 auto;
-  padding: var(--bezel);
-  border-radius: calc(var(--r) + var(--bezel));
-  background: #0c0c0d;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.06), 0 6px 18px rgba(0, 0, 0, 0.18);
+  padding: calc(var(--rim) + var(--bezel));
+  border-radius: calc(var(--r) + var(--rim) + var(--bezel));
+  /* A dark titanium rim: lighter where light catches the corners, darker along the sides. */
+  background: linear-gradient(135deg, #8d8d92 0%, #3b3b3f 14%, #1d1d20 40%, #2b2b2f 60%, #4a4a4f 86%, #8a8a8f 100%);
+  box-shadow: 0 calc(var(--w) * 0.03) calc(var(--w) * 0.09) rgba(0, 0, 0, 0.28), 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 
-.sim-device::before,
+/* The black glass between the rim and the screen. */
+.sim-device::before {
+  content: '';
+  position: absolute;
+  inset: var(--rim);
+  border-radius: calc(var(--r) + var(--bezel));
+  background: #030304;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+/* The rim's thin highlight along its outer edge. */
 .sim-device::after {
   content: '';
   position: absolute;
-  width: 3px;
-  border-radius: 2px;
-  background: #0c0c0d;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+  pointer-events: none;
 }
 
-/* Volume on the left, power on the right. */
-.sim-device::before {
-  left: -4px;
-  top: 16%;
-  height: 11%;
+.sim-device .sim-screen {
+  position: relative;
+  z-index: 1;
 }
 
-.sim-device::after {
-  right: -4px;
-  top: 22%;
-  height: 16%;
+/* A faint sheen over the glass; it never takes a touch. */
+.sim-screen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(118deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0) 38%);
+  pointer-events: none;
+}
+
+/* Side buttons: the action button and the two volume keys on the left, the side button on the right. Their place and
+   size are shares of the device, and they stand out of the rim by a share of its width. */
+.sim-btn {
+  position: absolute;
+  width: calc(var(--w) * 0.014);
+  border-radius: calc(var(--w) * 0.007);
+  background: linear-gradient(90deg, #17171a, #4a4a4f 55%, #2a2a2e);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.sim-btn[data-side='left'] {
+  left: calc(var(--w) * -0.011);
+}
+
+.sim-btn[data-side='right'] {
+  right: calc(var(--w) * -0.011);
+  transform: scaleX(-1);
+}
+
+.sim-btn[data-kind='action'] {
+  top: 13%;
+  height: 3.6%;
+}
+
+.sim-btn[data-kind='up'] {
+  top: 20%;
+  height: 6.4%;
+}
+
+.sim-btn[data-kind='down'] {
+  top: 28.6%;
+  height: 6.4%;
+}
+
+.sim-btn[data-kind='power'] {
+  top: 26%;
+  height: 10.5%;
 }
 
 /* The right panel's left edge: pulled to make it wider or narrower. */

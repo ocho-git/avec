@@ -758,6 +758,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     return () => clearTimeout(t);
   }, [huddleNotice]);
   const people = usePeople(hub);
+  // Everyone else on this canvas now. With nobody else here there is no one to huddle with, so no Huddle button.
+  const others = useMemo(() => people.filter((p) => p.person.id !== viewer.me), [people, viewer.me]);
   const peerMarks = usePeerMarks(hub);
   const onFollowView = useCallback((v: string) => {
     if ((VIEW_IDS as readonly string[]).includes(v)) switchView(v as BuiltView);
@@ -1389,10 +1391,10 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                 }}
               />
             )}
-            {room && (
+            {room && (others.length > 0 || hs.status !== 'idle') && (
               <div className="rail-people">
               {!joinedWide && huddleBar}
-              {!narrow && <Faces speaking={hs.speaking} inHuddle={inHuddleIds} people={people.filter((p) => p.person.id !== viewer.me)} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
+              {!narrow && <Faces speaking={hs.speaking} inHuddle={inHuddleIds} people={others} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
               </div>
             )}
             {!room && source === 'daemon' && (
