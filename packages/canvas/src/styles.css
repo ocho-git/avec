@@ -6127,6 +6127,8 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  /* In line with the people above it: their pictures and their switches. */
+  margin: 0 4px;
   padding: 16px;
   border-radius: 16px;
   background: var(--press);
@@ -6265,4 +6267,24 @@ button:disabled {
 
 .invite .share-ask {
   margin: 0;
+}
+
+/* Pointing at the huddle button: the outline of its container turns the accent, solid. */
+.rail-people {
+  transition: border-color 160ms var(--ease);
+}
+
+@media (hover: hover) {
+  .rail-people:has(.huddle-join:hover:not(:disabled)) {
+    border-color: var(--accent);
+  }
+
+  .rail-people .huddle-join:hover:not(:disabled) {
+    color: var(--text);
+    background: transparent;
+  }
+}
+
+.rail-people:has(.huddle-join:focus-visible) {
+  border-color: var(--accent);
 }
