@@ -3,6 +3,24 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 const EASE = 'cubic-bezier(0.2, 0, 0, 1)';
 const MS = 280;
 
+/**
+ * The size a panel has closed, when it has not been seen closed yet (it opened with the page): its head alone, laid out
+ * closed in a copy kept out of sight.
+ */
+function measureClosed(el: HTMLElement): { w: number; h: number } {
+  const copy = el.cloneNode(true) as HTMLElement;
+  copy.dataset.open = 'false';
+  delete copy.dataset.closing;
+  copy.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;width:auto;height:auto;';
+  for (const child of Array.from(copy.children)) if (!child.classList.contains('rail-head')) child.remove();
+  copy.querySelectorAll('[aria-pressed]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+  copy.querySelector('.rail-head')?.removeAttribute('data-tab');
+  el.parentElement?.appendChild(copy);
+  const b = copy.getBoundingClientRect();
+  copy.remove();
+  return { w: b.width, h: b.height };
+}
+
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /**
@@ -30,9 +48,14 @@ export function useRailMotion(ref: RefObject<HTMLElement | null>, open: boolean)
   const closed = useRef<{ w: number; h: number } | null>(null);
   const run = useRef<Animation | null>(null);
 
-  // Every size the panel has, as it has it; its closed size is remembered for the way back.
+  // Every size the panel has, as it has it; its closed size is remembered for the way back. The panel may not be on the
+  // page at the first render, so this looks again after each render and watches whatever is there.
+  const watched = useRef<{ el: HTMLElement; watch: ResizeObserver } | null>(null);
   useLayoutEffect(() => {
     const el = ref.current;
+    if (el === (watched.current?.el ?? null)) return;
+    watched.current?.watch.disconnect();
+    watched.current = null;
     if (!el) return;
     const watch = new ResizeObserver(() => {
       const b = el.getBoundingClientRect();
@@ -40,8 +63,9 @@ export function useRailMotion(ref: RefObject<HTMLElement | null>, open: boolean)
       if (!shownNow.current) closed.current = { w: b.width, h: b.height };
     });
     watch.observe(el);
-    return () => watch.disconnect();
-  }, [ref]);
+    watched.current = { el, watch };
+  });
+  useLayoutEffect(() => () => watched.current?.watch.disconnect(), []);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -58,11 +82,13 @@ export function useRailMotion(ref: RefObject<HTMLElement | null>, open: boolean)
       return;
     }
     if (closing && from) {
-      const head = el.querySelector<HTMLElement>('.rail-head');
-      const to = closed.current ?? { w: from.w, h: (head?.offsetHeight ?? 44) + 2 };
+      const to = closed.current ?? measureClosed(el);
       const anim = el.animate([{ width: `${from.w}px`, height: `${from.h}px` }, { width: `${to.w}px`, height: `${to.h}px` }], { duration: MS, easing: EASE, fill: 'forwards' });
       run.current = anim;
       anim.finished.then(() => setClosing(false), () => {});
+      // A page nobody is looking at pauses its animations; the panel is still put away.
+      const late = setTimeout(() => setClosing(false), MS * 3);
+      anim.finished.then(() => clearTimeout(late), () => clearTimeout(late));
     } else if (!closing) {
       // Laid out closed now: the animation that held the size can go.
       run.current?.cancel();

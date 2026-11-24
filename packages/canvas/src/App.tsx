@@ -1174,7 +1174,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           </>
         )}
       </aside>
-      <aside ref={rightRail} className="dock rail rail-right" data-open={rightShown} aria-label="Panels">
+      <aside ref={rightRail} className="dock rail rail-right" data-open={rightShown} data-closing={(rightShown && rightTab === null) || undefined} aria-label="Panels">
         {rightShown && !narrow && (
           <div
             className="rail-grip"

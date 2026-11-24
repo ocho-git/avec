@@ -4836,3 +4836,13 @@ button:disabled {
 .huddle-join {
   gap: 0;
 }
+
+/* While the panel shrinks shut, the huddle's name is already back, so the pill it becomes does not change width when it lands. */
+.rail[data-closing] .rail-head .huddle-label {
+  grid-template-columns: 1fr;
+  opacity: 1;
+}
+
+.rail[data-closing] .rail-head .rail-people .huddle-join {
+  padding: 0 12px 0 10px;
+}
