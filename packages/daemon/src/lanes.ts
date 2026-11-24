@@ -1,6 +1,6 @@
 // Lanes and their attached agent sessions: turn snapshots in, comments out.
 // Consolidates spikes 1 and 2 (docs/spikes/1-turn-snapshot.md, 2-comment-wake.md).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import sharp from 'sharp';
 import {
@@ -26,6 +26,7 @@ export interface HookPayload {
   last_assistant_message?: string;
   /** On `StopFailure`: why the turn ended, such as `rate_limit` or `billing_error`. */
   error?: string;
+  transcript_path?: string;
 }
 
 /** The first line that says something, short enough for a summary. */
@@ -64,6 +65,8 @@ export class Lanes {
   #letGo = new Map<Id, number>();
   #listening = '';
   #listeners = new Set<(lanes: Id[]) => void>();
+  /** Per lane: the Claude model its agent's session last answered with, read from the session's transcript. */
+  #models = new Map<Id, string>();
   /** Per lane: the text of the map file as last read, so it is logged and checked only when it changes. */
   #mapText = new Map<Id, string>();
 
@@ -175,6 +178,11 @@ export class Lanes {
     return root ? this.#laneAtRoot(root) : undefined;
   }
 
+  /** The Claude model the lane's agent last answered with, when this daemon has seen it work since it started. */
+  agentModel(laneId: Id): string | undefined {
+    return this.#models.get(laneId);
+  }
+
   // Hooks: agent to canvas
 
   /** Handles one hook call. Returns the JSON to answer with, if any. */
@@ -187,6 +195,10 @@ export class Lanes {
     session.lastSeen = Date.now();
     this.#sessions.set(e.session_id, session);
     const actor: Actor = { kind: 'agent', agent: lane.agent ?? 'claude', laneId: lane.id, sessionId: e.session_id };
+    if (e.transcript_path && (e.hook_event_name === 'Stop' || e.hook_event_name === 'UserPromptSubmit')) {
+      const model = lastModel(e.transcript_path);
+      if (model) this.#models.set(lane.id, model);
+    }
 
     switch (e.hook_event_name) {
       case 'UserPromptSubmit': {
@@ -563,4 +575,22 @@ function contextDir(root: string): string {
   const lines = existsSync(ignore) ? readFileSync(ignore, 'utf8').split('\n') : [];
   if (!lines.includes('context/')) writeFileSync(ignore, [...lines.filter(Boolean), 'context/', ''].join('\n'));
   return dir;
+}
+
+/** The model of the newest assistant message in a Claude Code transcript, read from its last 256 KB. */
+export function lastModel(path: string): string | undefined {
+  try {
+    const fd = openSync(path, 'r');
+    try {
+      const size = fstatSync(fd).size, length = Math.min(size, 256_000);
+      const buffer = Buffer.alloc(length);
+      readSync(fd, buffer, 0, length, size - length);
+      const models = [...buffer.toString('utf8').matchAll(/"model":"(claude-[A-Za-z0-9.\-\[\]]+)"/g)].map((m) => m[1]!);
+      return models.at(-1);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
 }

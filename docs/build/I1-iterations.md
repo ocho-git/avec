@@ -55,7 +55,9 @@ What it showed:
 
 ## Fixed after the try
 
-The Homebrew CLI was upgraded to 2.1.331 and takes now ask for Opus 5.5 by name. A headless planning run then took 4 s and a one-line take 11 s, on a toy repository. No real take of zwaailicht has been built yet.
+The Homebrew CLI was upgraded to 2.1.331. Claude takes now run at medium effort on `takeModel` if it is set, else on the model the lane's own agent last answered with (read from its session's transcript, which the hooks point to), else Opus 5.5. When Claude refuses a model nobody named (a Fable limit, or a model too new for the CLI), that run is done again on Opus 5.5.
+
+Measured with real Claude on a toy SwiftUI repository, the lane's model set to Fable (refused, so Opus 5.5): 2 takes in 22 s, the directions in 6 s and both takes side by side in about 15 s. The two came out really different (a live ticking timer; "Actief sinds 14:32" from a new start date). No real take of zwaailicht has been built yet.
 
 ## Not built yet
 

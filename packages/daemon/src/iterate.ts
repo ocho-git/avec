@@ -31,8 +31,8 @@ export interface IterationsOptions {
   takesDir?: string;
   agent?: () => TakeAgent;
   /**
-   * The model for `claude` and `codex` runs (`takeModel` in `settings.json`). Without it Claude takes run on Opus 5.5,
-   * not on whatever the person's own Claude settings default to; Codex on its own default.
+   * The model for `claude` and `codex` runs (`takeModel` in `settings.json`). Without it, Claude takes run on the
+   * model the lane's own agent last used, or Opus 5.5; never on the person's default from their own Claude settings.
    */
   model?: () => string | undefined;
   /** Takes the stills of a take's version. Resolves when they are in the log. */
@@ -160,7 +160,7 @@ export class Iterations {
       `Answer with only a JSON array of ${it.count} strings.`,
       ...(source ? ['', 'The screen’s source:', '```', source, '```'] : []),
     ].join('\n');
-    const answer = await runAgent(this.#agent(), 'plan', cwd, prompt, {}, 4 * 60_000, this.#options.model?.());
+    const answer = await this.#run(it.laneId, 'plan', cwd, prompt, {}, 4 * 60_000);
     const list = parseDirections(answer, it.count);
     if (!list) throw new Error(`The agent did not answer with ${it.count} directions.`);
     return list;
@@ -192,7 +192,7 @@ export class Iterations {
         '',
         'When you are done, answer with one line of at most 100 characters saying what you did.',
       ].join('\n');
-      const said = oneLine(await runAgent(this.#agent(), 'take', dir, prompt, { AVEC_TAKE_LETTER: me.letter, AVEC_TAKE_DIRECTION: me.direction }, 20 * 60_000, this.#options.model?.()), 140);
+      const said = oneLine(await this.#run(lane.id, 'take', dir, prompt, { AVEC_TAKE_LETTER: me.letter, AVEC_TAKE_DIRECTION: me.direction }, 20 * 60_000), 140);
       const tree = snapshot(dir);
       if (tree === fromTree) return void update('failed', { note: said ? `Nothing changed. ${said}` : 'The agent changed nothing.' });
       const files = diffTrees(dir, fromTree, tree).map((f) => ({ ...f, source: 'git' as const }));
@@ -220,6 +220,26 @@ export class Iterations {
 
   #agent(): TakeAgent {
     return this.#options.agent?.() ?? 'claude';
+  }
+
+  /**
+   * One agent run. Claude runs on `takeModel`, else on the model the lane's agent last used, else Opus 5.5. When
+   * Claude refuses a model that was not asked for by name (out of credits, or too new for this CLI), the run is done
+   * again on Opus 5.5.
+   */
+  async #run(laneId: Id, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number): Promise<string> {
+    const agent = this.#agent();
+    const named = this.#options.model?.();
+    if (agent !== 'claude') return runAgent(agent, step, cwd, prompt, env, timeout, named);
+    const model = named ?? this.lanes.agentModel(laneId) ?? DEFAULT_CLAUDE_MODEL;
+    try {
+      return await runAgent(agent, step, cwd, prompt, env, timeout, model);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (named || model === DEFAULT_CLAUDE_MODEL || !/usage credits|limit|does not support this model|model/i.test(message)) throw error;
+      console.log(`${new Date().toISOString()} ${model} refused (${oneLine(message, 120)}); running on ${DEFAULT_CLAUDE_MODEL} instead`);
+      return runAgent(agent, step, cwd, prompt, env, timeout, DEFAULT_CLAUDE_MODEL);
+    }
   }
 
   // Deciding: bring one take into the lane, or none.
@@ -308,8 +328,9 @@ async function applyPatch(root: string, patch: string): Promise<void> {
  */
 export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number, model?: string): Promise<string> {
   if (agent === 'claude') {
-    const args = ['-p', '--output-format', 'json', '--model', model ?? DEFAULT_CLAUDE_MODEL, '--permission-mode', step === 'plan' ? 'default' : 'acceptEdits', '--tools', step === 'plan' ? '' : 'Read,Edit,Write,Glob,Grep'];
-    if (step === 'plan') args.push('--no-session-persistence', '--effort', 'medium');
+    // Medium effort: a take is one focused change, and three of them run at once.
+    const args = ['-p', '--output-format', 'json', '--model', model ?? DEFAULT_CLAUDE_MODEL, '--effort', 'medium', '--permission-mode', step === 'plan' ? 'default' : 'acceptEdits', '--tools', step === 'plan' ? '' : 'Read,Edit,Write,Glob,Grep'];
+    if (step === 'plan') args.push('--no-session-persistence');
     const out = await spawnWith('claude', args, cwd, prompt, env, timeout);
     let parsed: unknown;
     try {
