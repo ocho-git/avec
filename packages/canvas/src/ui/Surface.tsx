@@ -285,8 +285,8 @@ export function Surface(props: SurfaceProps) {
       let bestD = PIN_HIT;
       for (const pin of shownRef.current) {
         const p = toPage(v, pin);
-        // The pin is drawn up and to the right of its spot, 18 px square.
-        const d = Math.hypot(at.x - (p.x + 9 + pin.stack * PIN_GAP), at.y - (p.y - 9));
+        // The pin is drawn up and to the right of its spot, 18 px square; more on the same spot stack downward.
+        const d = Math.hypot(at.x - (p.x + 9), at.y - (p.y - 9 + pin.stack * PIN_GAP));
         if (d <= bestD) {
           best = pin;
           bestD = d;

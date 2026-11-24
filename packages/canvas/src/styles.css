@@ -508,8 +508,8 @@ body {
   height: var(--size);
   border-radius: 50% 50% 50% 2px;
   transform-origin: 0 0;
-  /* The pointed corner sits on the spot; the pin leans up and to the right of it. */
-  transform: scale(var(--inv)) translate(calc(var(--stack) * 24px), calc(var(--size) * -1));
+  /* The pointed corner sits on the spot; the pin leans up and to the right of it. Several on one spot stack downward. */
+  transform: scale(var(--inv)) translate(0, calc(var(--size) * -1 + var(--stack) * 24px));
   background: var(--fill);
   box-shadow: 0 0 0 2px var(--pin-ring), 0 1px 4px rgba(0, 0, 0, 0.25);
   transition: width 120ms var(--ease), height 120ms var(--ease);
@@ -3152,7 +3152,7 @@ button:disabled {
   border-radius: 50%;
   box-shadow: 0 0 0 2px var(--c);
   transform-origin: 0 0;
-  transform: scale(var(--inv)) translate(calc(var(--stack) * 24px - 4px), -22px);
+  transform: scale(var(--inv)) translate(-4px, calc(var(--stack) * 24px - 22px));
 }
 
 /* Who is here: faces in the bar; a click follows them. */
