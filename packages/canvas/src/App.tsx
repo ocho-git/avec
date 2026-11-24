@@ -1179,7 +1179,6 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         onSameRoom={(on) => huddle.setSameRoom(on)}
         onOptions={chooseHuddleOptions}
         compact={narrow}
-        slim={joinedWide && !huddleOptions.facesOnCursors}
         others={huddlePeople.map((p) => p.name)}
         onFloat={canFloat() ? () => void float() : undefined}
     />
@@ -1377,7 +1376,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
               </button>
             )}
           </div>
-          {room && joinedWide && <div className="rail-huddle">{huddleBar}</div>}
+          {room && joinedWide && huddleOptions.facesOnCursors && <div className="rail-huddle">{huddleBar}</div>}
         </header>
         {rightNow === 'people' && room && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onProfile={profileSaved} />}
         {rightNow === 'share' && <SharePane />}
@@ -1547,7 +1546,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       )}
       {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} room={room} />}
       {hs.status === 'joined' && huddleOptions.facesOnCursors && <ScreenPips state={hs} onStop={() => void huddle.setSharing(false)} />}
-      {hs.status === 'joined' && !huddleOptions.facesOnCursors && <FaceCluster state={hs} tint={huddleOptions.tint} onReframe={() => huddle.reframe()} onStopSharing={() => void huddle.setSharing(false)} controls={{ muted: hs.muted, camera: hs.camera, sharing: hs.sharing, onMute: (m) => void huddle.setMuted(m), onCamera: (on) => void huddle.setCamera(on), onShare: (on) => void huddle.setSharing(on) }} />}
+      {hs.status === 'joined' && !huddleOptions.facesOnCursors && <FaceCluster state={hs} tint={huddleOptions.tint} onReframe={() => huddle.reframe()} onStopSharing={() => void huddle.setSharing(false)} onMutePerson={(id, muted) => huddle.setPersonMuted(id, muted)} controls={{ muted: hs.muted, camera: hs.camera, sharing: hs.sharing, onMute: (m) => void huddle.setMuted(m), onCamera: (on) => void huddle.setCamera(on), onShare: (on) => void huddle.setSharing(on), onLeave: () => void huddle.leave(), state: hs, options: huddleOptions, onSameRoom: (on) => huddle.setSameRoom(on), onOptions: chooseHuddleOptions, onFloat: canFloat() ? () => void float() : undefined }} />}
       {hs.status === 'joined' && floatAt && <FloatStrip target={floatAt} state={hs} onMute={(m) => void huddle.setMuted(m)} />}
       {chatAt && (
         <ChatField

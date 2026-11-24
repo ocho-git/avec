@@ -3798,8 +3798,12 @@ button:disabled {
   .face-cluster .huddle-face[data-speaking] {
     transition-duration: 180ms, 80ms;
   }
-  .face-cluster:not([data-dragging]) .huddle-face:hover {
-    z-index: 1;
+  /* The face and what hangs from it grow together, from the side away from the window's edge. */
+  .face-slot {
+    transition: transform 180ms var(--ease);
+  }
+  .face-cluster:not([data-dragging]) .face-slot:hover {
+    z-index: 4;
     transform: scale(1.2);
   }
 }
@@ -5584,9 +5588,10 @@ button:disabled {
 
 /* The lane's name opens and closes the left panel. */
 .bar-title-button {
-  padding: 4px 6px;
-  margin: 0 0 0 4px;
-  border-radius: 8px;
+  height: 36px;
+  padding: 0 12px;
+  margin: 0;
+  border-radius: 10px;
   color: inherit;
   font: inherit;
   font-weight: 600;
@@ -5608,5 +5613,38 @@ button:disabled {
 
 /* The logo leads the left head, on the same line as what is below it. */
 .rail-left .bar-logo {
-  margin: 0 8px 0 4px;
+  margin: 0 0 0 4px;
+}
+
+/* Leaving, on your own face. */
+.face-controls .face-leave {
+  width: auto;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: var(--red);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.face-controls .huddle-more {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+/* Someone you have muted: a small mark on their face, so you know why it is quiet. */
+.face-hushed {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--dim);
+  box-shadow: 0 0 0 1px var(--panel-line);
+  pointer-events: none;
 }

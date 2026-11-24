@@ -35,7 +35,7 @@ export function Face({ person, speaking, size = 44, origin, onReframe }: { perso
   );
 }
 
-/** What you can do from your own face: the microphone, the camera, a screen. They show while the pointer is on it. */
+/** What you can do from your own face: the microphone, the camera, a screen, the options and leaving. They show while the pointer is on it. */
 export interface SelfControls {
   muted: boolean;
   camera: HuddleState['camera'];
@@ -43,9 +43,16 @@ export interface SelfControls {
   onMute(muted: boolean): void;
   onCamera(on: boolean): void;
   onShare(on: boolean): void;
+  onLeave(): void;
+  state: HuddleState;
+  options: HuddleOptions;
+  onSameRoom(on: boolean): void;
+  onOptions(o: HuddleOptions): void;
+  onFloat?: (() => void) | undefined;
 }
 
 function SelfFaceControls({ size, controls: c }: { size: number; controls: SelfControls }) {
+  const [menu, setMenu] = useState(false);
   const b = Math.max(24, Math.min(34, Math.round(size * 0.3)));
   return (
     <span className="face-controls" style={{ '--b': `${b}px` } as CSSProperties}>
@@ -57,6 +64,28 @@ function SelfFaceControls({ size, controls: c }: { size: number; controls: SelfC
       </button>
       <button type="button" aria-pressed={c.sharing} onClick={() => c.onShare(!c.sharing)} aria-label={c.sharing ? 'Stop sharing' : 'Share a screen'} title={c.sharing ? 'Stop sharing' : 'Share a screen onto the canvas'}>
         <ScreenIcon />
+      </button>
+      <span className="huddle-more">
+        <button type="button" aria-expanded={menu} onClick={() => setMenu((m) => !m)} aria-label="Huddle options" title="Options">
+          <MoreIcon />
+        </button>
+        {menu && <HuddleMenu state={c.state} options={c.options} onSameRoom={c.onSameRoom} onOptions={c.onOptions} onFloat={c.onFloat} onClose={() => setMenu(false)} />}
+      </span>
+      <button type="button" className="face-leave" onClick={c.onLeave}>
+        Leave
+      </button>
+    </span>
+  );
+}
+
+/** What you can do from someone else's face: not hear them (only here, only you). */
+function OtherFaceControls({ size, name, hushed, onHush }: { size: number; name: string; hushed: boolean; onHush(on: boolean): void }) {
+  const b = Math.max(24, Math.min(34, Math.round(size * 0.3)));
+  const who = name.split(' ')[0] ?? name;
+  return (
+    <span className="face-controls" style={{ '--b': `${b}px` } as CSSProperties}>
+      <button type="button" aria-pressed={hushed} onClick={() => onHush(!hushed)} aria-label={hushed ? `Unmute ${who}` : `Mute ${who} for you`} title={hushed ? `Unmute ${who}` : `Mute ${who}, for you only`}>
+        {hushed ? <SpeakerOffIcon /> : <SpeakerIcon />}
       </button>
     </span>
   );
@@ -146,11 +175,56 @@ export interface HuddleOptions {
   keepStill?: boolean;
 }
 
+/** The huddle's options: sound, where faces are shown, and the floating strip. */
+function HuddleMenu({ state, options, onSameRoom, onOptions, onFloat, onClose }: {
+  state: HuddleState;
+  options: HuddleOptions;
+  onSameRoom(on: boolean): void;
+  onOptions(o: HuddleOptions): void;
+  onFloat?: (() => void) | undefined;
+  onClose(): void;
+}) {
+  return (
+  <div className="huddle-menu" role="menu" onMouseLeave={onClose}>
+    <label>
+      <input type="checkbox" checked={state.sameRoom} onChange={(e) => onSameRoom(e.target.checked)} />
+      <span>
+        Same room
+        <small>Play no sound here, for people sitting together</small>
+      </span>
+    </label>
+    <label>
+      <input type="checkbox" checked={options.facesOnCursors} onChange={(e) => onOptions({ ...options, facesOnCursors: e.target.checked })} />
+      <span>Faces on cursors</span>
+    </label>
+    <label>
+      <input type="checkbox" checked={options.keepStill === true} onChange={(e) => onOptions({ ...options, keepStill: e.target.checked })} />
+      <span>
+        Keep my picture still
+        <small>It recentres only when you choose Reframe on your face</small>
+      </span>
+    </label>
+    <label>
+      <input type="checkbox" checked={options.tint} onChange={(e) => onOptions({ ...options, tint: e.target.checked })} />
+      <span>
+        Quiet faces
+        <small>Tint video so it recedes while you work</small>
+      </span>
+    </label>
+    {onFloat && (
+      <button type="button" className="huddle-menu-row" onClick={() => { onClose(); onFloat(); }}>
+        Float faces outside the tab
+      </button>
+    )}
+  </div>
+  );
+}
+
 /**
  * The huddle in the bar: one quiet "Join" until someone joins; then mute, camera, share, a few options, and leave.
  * Nothing is asked of the microphone or camera before Join; joining turns on both.
  */
-export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCamera, onShare, onSameRoom, onOptions, onFloat, compact = false, slim = false, others: inside = [] }: {
+export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCamera, onShare, onSameRoom, onOptions, onFloat, compact = false, others: inside = [] }: {
   state: HuddleState;
   options: HuddleOptions;
   onJoin(): void;
@@ -164,8 +238,6 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
   onFloat?: (() => void) | undefined;
   /** A phone's bar: mute, and everything else in the menu. */
   compact?: boolean;
-  /** Mic, camera and screen are on your own face, so the bar keeps only the count, the menu and Leave. */
-  slim?: boolean;
   /** Who else on the canvas is in the huddle now, for the Join button. */
   others?: readonly string[];
 }) {
@@ -220,56 +292,21 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
         <HeadphonesIcon />
         {others.length === 0 ? '1' : state.people.length}
       </span>
-      {!slim && (
-        <>
-          <button type="button" className="icon-button" aria-pressed={state.muted} onClick={() => onMute(!state.muted)} aria-label={state.muted ? 'Unmute' : 'Mute'} title={state.muted ? 'Unmute' : 'Mute'}>
-            {state.muted ? <MicOffIcon /> : <MicIcon />}
-          </button>
-          <button type="button" className="icon-button" aria-pressed={state.camera !== 'off'} disabled={state.camera === 'starting'} onClick={() => onCamera(state.camera === 'off')} aria-label={state.camera === 'off' ? 'Show my face' : 'Hide my face'} title={state.camera === 'off' ? 'Show your face (only a small circle is sent)' : 'Hide your face'}>
-            <CameraIcon />
-          </button>
-          <button type="button" className="icon-button" aria-pressed={state.sharing} onClick={() => onShare(!state.sharing)} aria-label={state.sharing ? 'Stop sharing' : 'Share a screen'} title={state.sharing ? 'Stop sharing' : 'Share a screen onto the canvas'}>
-            <ScreenIcon />
-          </button>
-        </>
-      )}
+      <button type="button" className="icon-button" aria-pressed={state.muted} onClick={() => onMute(!state.muted)} aria-label={state.muted ? 'Unmute' : 'Mute'} title={state.muted ? 'Unmute' : 'Mute'}>
+        {state.muted ? <MicOffIcon /> : <MicIcon />}
+      </button>
+      <button type="button" className="icon-button" aria-pressed={state.camera !== 'off'} disabled={state.camera === 'starting'} onClick={() => onCamera(state.camera === 'off')} aria-label={state.camera === 'off' ? 'Show my face' : 'Hide my face'} title={state.camera === 'off' ? 'Show your face (only a small circle is sent)' : 'Hide your face'}>
+        <CameraIcon />
+      </button>
+      <button type="button" className="icon-button" aria-pressed={state.sharing} onClick={() => onShare(!state.sharing)} aria-label={state.sharing ? 'Stop sharing' : 'Share a screen'} title={state.sharing ? 'Stop sharing' : 'Share a screen onto the canvas'}>
+        <ScreenIcon />
+      </button>
       <span className="huddle-more">
         <button type="button" className="icon-button" aria-expanded={menu} onClick={() => setMenu((m) => !m)} aria-label="Huddle options" title="Options">
           <MoreIcon />
         </button>
         {menu && (
-          <div className="huddle-menu" role="menu" onMouseLeave={() => setMenu(false)}>
-            <label>
-              <input type="checkbox" checked={state.sameRoom} onChange={(e) => onSameRoom(e.target.checked)} />
-              <span>
-                Same room
-                <small>Play no sound here, for people sitting together</small>
-              </span>
-            </label>
-            <label>
-              <input type="checkbox" checked={options.facesOnCursors} onChange={(e) => onOptions({ ...options, facesOnCursors: e.target.checked })} />
-              <span>Faces on cursors</span>
-            </label>
-            <label>
-              <input type="checkbox" checked={options.keepStill === true} onChange={(e) => onOptions({ ...options, keepStill: e.target.checked })} />
-              <span>
-                Keep my picture still
-                <small>It recentres only when you choose Reframe on your face</small>
-              </span>
-            </label>
-            <label>
-              <input type="checkbox" checked={options.tint} onChange={(e) => onOptions({ ...options, tint: e.target.checked })} />
-              <span>
-                Quiet faces
-                <small>Tint video so it recedes while you work</small>
-              </span>
-            </label>
-            {onFloat && (
-              <button type="button" className="huddle-menu-row" onClick={() => { setMenu(false); onFloat(); }}>
-                Float faces outside the tab
-              </button>
-            )}
-          </div>
+          <HuddleMenu state={state} options={options} onSameRoom={onSameRoom} onOptions={onOptions} onFloat={onFloat} onClose={() => setMenu(false)} />
         )}
       </span>
       <button type="button" className="text-button huddle-leave" onClick={onLeave}>
@@ -281,7 +318,7 @@ export function HuddleControls({ state, options, onJoin, onLeave, onMute, onCame
 
 const CLUSTER_KEY = 'avec.huddle.cluster.v3';
 /** The space between faces: it grows with the face, so large faces do not crowd. */
-export const faceGap = (size: number): number => Math.max(8, Math.round(size * 0.22));
+export const faceGap = (size: number): number => Math.max(8, Math.min(28, Math.round(size * 0.08)));
 
 /** The face size that fits the room with that gap (the model's own fit counts a gap of 8). */
 function fitFaceSize(want: number, count: number, column: boolean, room: { left: number; top: number; right: number; bottom: number }): number {
@@ -335,7 +372,7 @@ function clearOfTools(at: { x: number; y: number }, width: number, height: numbe
  * corner. Always fully in view: kept inside while dragged or resized, and eased back inside when the window, the
  * panels or the number of faces change. Place, size and direction are remembered per person in this browser.
  */
-export function FaceCluster({ state, tint, onReframe, onStopSharing, controls }: { state: HuddleState; tint: boolean; onReframe?: () => void; onStopSharing?: () => void; controls?: SelfControls }) {
+export function FaceCluster({ state, tint, onReframe, onStopSharing, controls, onMutePerson }: { state: HuddleState; tint: boolean; onReframe?: () => void; onStopSharing?: () => void; controls?: SelfControls; onMutePerson?: (personId: string, muted: boolean) => void }) {
   const [place, setPlace] = useState<ClusterPlace>(loadCluster);
   const box = useRef<HTMLDivElement>(null);
   const grab = useRef<{ id: number; dx: number; dy: number; resize: boolean; from: number; startX: number; startY: number } | null>(null);
@@ -355,7 +392,8 @@ export function FaceCluster({ state, tint, onReframe, onStopSharing, controls }:
       window.removeEventListener('resize', onResize);
     };
   });
-  const faces = state.people.filter((p) => p.face || !p.self || p.screen);
+  // You are always among them when the controls are on your face, with initials if the camera is off.
+  const faces = state.people.filter((p) => p.face || !p.self || p.screen || !!controls);
   if (faces.length === 0) return null;
   const room = floatRoom();
   // As large as asked, but never larger than fits: a smaller window or more people shrink the faces, not push the
@@ -440,9 +478,15 @@ export function FaceCluster({ state, tint, onReframe, onStopSharing, controls }:
         p.screen ? (
           <ScreenTile key={p.peerId} person={p} speaking={state.speaking.has(p.personId)} size={size} origin={growFrom(i)} onStop={p.self ? onStopSharing : undefined} />
         ) : (
-          <span key={p.peerId} className="face-slot">
-            <Face person={p} speaking={state.speaking.has(p.personId)} size={size} origin={growFrom(i)} onReframe={p.self ? onReframe : undefined} />
+          <span key={p.peerId} className="face-slot" style={{ transformOrigin: growFrom(i) }} data-hushed={(!p.self && state.mutedByMe.has(p.personId)) || undefined}>
+            <Face person={p} speaking={state.speaking.has(p.personId)} size={size} onReframe={p.self ? onReframe : undefined} />
             {p.self && controls && <SelfFaceControls size={size} controls={controls} />}
+            {!p.self && onMutePerson && <OtherFaceControls size={size} name={p.name} hushed={state.mutedByMe.has(p.personId)} onHush={(on) => onMutePerson(p.personId, on)} />}
+            {!p.self && state.mutedByMe.has(p.personId) && (
+              <span className="face-hushed" title="You have muted them" aria-hidden="true">
+                <SpeakerOffIcon />
+              </span>
+            )}
           </span>
         ),
       )}
@@ -585,6 +629,16 @@ const MicIcon = () => (
 const MicOffIcon = () => (
   <Svg>
     <path d="M10.25 6.5V4a2.25 2.25 0 0 0-4.4-.66M5.75 6.75v1a2.25 2.25 0 0 0 3.6 1.8M3.5 7.75a4.5 4.5 0 0 0 7.2 3.6M12.5 7.75a4.5 4.5 0 0 1-.3 1.6M8 12.25v2M2.5 2.5l11 11" />
+  </Svg>
+);
+const SpeakerIcon = () => (
+  <Svg>
+    <path d="M2.5 6.25h2.5l3.5-3v9.5l-3.5-3H2.5zM11 5.5a3.5 3.5 0 0 1 0 5" />
+  </Svg>
+);
+const SpeakerOffIcon = () => (
+  <Svg>
+    <path d="M2.5 6.25h2.5l3.5-3v9.5l-3.5-3H2.5zM11.25 6l3 4M14.25 6l-3 4" />
   </Svg>
 );
 const CameraIcon = () => (

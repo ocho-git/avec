@@ -35,9 +35,11 @@ export interface HuddleState {
   sameRoom: boolean;
   /** Something to tell this person once, not a problem: "You left the huddle while you were away." */
   notice: string | null;
+  /** People this viewer has muted for themselves (person ids). Only this page stops playing them. */
+  mutedByMe: ReadonlySet<string>;
 }
 
-const idle: HuddleState = { status: 'idle', problem: null, people: [], speaking: new Set(), muted: false, camera: 'off', noDetector: false, sharing: false, sameRoom: false, notice: null };
+const idle: HuddleState = { status: 'idle', problem: null, people: [], speaking: new Set(), muted: false, camera: 'off', noDetector: false, sharing: false, sameRoom: false, notice: null, mutedByMe: new Set() };
 
 type Meeting = Awaited<ReturnType<(typeof import('@cloudflare/realtimekit'))['default']['init']>>;
 type Participant = { id: string; name: string; customParticipantId?: string; audioTrack?: MediaStreamTrack; videoTrack?: MediaStreamTrack; audioEnabled?: boolean; videoEnabled?: boolean; screenShareEnabled?: boolean; screenShareTracks?: { video?: MediaStreamTrack; audio?: MediaStreamTrack } };
@@ -166,7 +168,8 @@ export class Huddle {
     this.#players = [];
     clearTimeout(this.#speakTimer);
     this.#lastSpoke.clear();
-    this.#set({ ...idle, sameRoom: this.#state.sameRoom });
+    // Who I muted stays muted if I come back: I chose not to hear them.
+    this.#set({ ...idle, sameRoom: this.#state.sameRoom, mutedByMe: this.#state.mutedByMe });
     try {
       await meeting?.leave();
     } catch {
@@ -242,8 +245,25 @@ export class Huddle {
   }
 
   setSameRoom(sameRoom: boolean): void {
-    for (const a of this.#audio.values()) a.muted = sameRoom;
     this.#set({ sameRoom });
+    this.#applyMutes();
+  }
+
+  /** Stops (or starts again) playing one person's voice on this page only. They are not told, and others still hear them. */
+  setPersonMuted(personId: string, muted: boolean): void {
+    const mutedByMe = new Set(this.#state.mutedByMe);
+    if (muted) mutedByMe.add(personId);
+    else mutedByMe.delete(personId);
+    this.#set({ mutedByMe });
+    this.#applyMutes();
+  }
+
+  /** Each voice is silent here when we sit in the same room, or when this viewer muted that person. */
+  #applyMutes(): void {
+    for (const [peerId, el] of this.#audio) {
+      const personId = this.#state.people.find((p) => p.peerId === peerId)?.personId;
+      el.muted = this.#state.sameRoom || (personId !== undefined && this.#state.mutedByMe.has(personId));
+    }
   }
 
   #spoke(peerId: string): void {
@@ -402,7 +422,7 @@ export class Huddle {
       }
       const current = (el.srcObject as MediaStream | null)?.getAudioTracks()[0];
       if (current !== p.audio) el.srcObject = new MediaStream([p.audio]);
-      el.muted = this.#state.sameRoom;
+      el.muted = this.#state.sameRoom || this.#state.mutedByMe.has(p.personId);
       // Refused all the same: play on the next click or key anywhere on the page.
       void el.play().catch(() => this.#playOnNextTouch());
     }
