@@ -25,7 +25,7 @@ import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
 import type { CanvasStore } from './store/store.ts';
 import { CommentsPanel } from './ui/CommentsPanel.tsx';
-import { ChevronDown, CloseIcon, CommentsIcon, PeopleIcon, PhoneIcon } from './ui/icons.tsx';
+import { ChevronDown, CloseIcon, CommentsIcon, PeopleIcon, PhoneIcon, ShareIcon } from './ui/icons.tsx';
 import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
@@ -1429,6 +1429,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
             )}
             {!room && source === 'daemon' && (
               <button type="button" className="text-button rail-share" aria-pressed={side === 'share'} onClick={() => toggleSide('share')} title="Share this canvas with friends">
+                <ShareIcon />
                 Share
               </button>
             )}

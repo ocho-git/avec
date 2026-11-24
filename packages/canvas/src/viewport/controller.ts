@@ -26,6 +26,7 @@ export class ViewportController {
   private size: Size = { width: 0, height: 0 };
   private root: HTMLElement | null = null;
   private layers: HTMLElement[] = [];
+  private dots: HTMLElement | null = null;
   private frame = 0;
   private writtenK = 0;
   private move: Move | null = null;
@@ -42,9 +43,10 @@ export class ViewportController {
   }
 
   /** `root` carries the zoom as CSS variables; every layer gets the same transform. */
-  attach(root: HTMLElement, layers: HTMLElement[]): void {
+  attach(root: HTMLElement, layers: HTMLElement[], dots: HTMLElement | null = null): void {
     this.root = root;
     this.layers = layers;
+    this.dots = dots;
     this.writtenK = 0;
     this.write();
   }
@@ -54,6 +56,7 @@ export class ViewportController {
     this.frame = 0;
     this.root = null;
     this.layers = [];
+    this.dots = null;
   }
 
   subscribe(listener: Listener): () => void {
@@ -172,6 +175,20 @@ export class ViewportController {
     const transform = k < FLAT_BELOW ? `translate(${tx}px, ${ty}px) scale(${k})` : `translate3d(${tx}px, ${ty}px, 0) scale(${k})`;
     for (const layer of this.layers) layer.style.transform = transform;
     this.root.toggleAttribute('data-flat', k < FLAT_BELOW);
+    if (this.dots) {
+      // A dot every `DOT_GAP` world units, so they move with the screens. The element is a tile larger than the
+      // page and is only shifted (by whole tiles back), so a pan moves one transform and repaints nothing.
+      const gap = DOT_GAP * k;
+      const at = (t: number) => (((t - gap / 2) % gap) + gap) % gap - gap;
+      this.dots.style.transform = `translate(${at(tx)}px, ${at(ty)}px)`;
+      if (k !== this.writtenK) {
+        // Full from `DOTS_FULL` up, gone by `DOTS_GONE`, in between by degrees. Hidden, it is not drawn at all.
+        const o = Math.min(1, Math.max(0, (k - DOTS_GONE) / (DOTS_FULL - DOTS_GONE)));
+        this.dots.style.setProperty('--ds', `${gap}px`);
+        this.dots.style.opacity = String(o);
+        this.dots.style.visibility = o > 0.01 ? 'visible' : 'hidden';
+      }
+    }
     if (k !== this.writtenK) {
       this.writtenK = k;
       // Chrome inside the layers is scaled back by --inv, so it stays one size on the page.
@@ -186,3 +203,8 @@ export class ViewportController {
  * screens' worth of canvas, which is what it held without trouble before; less zoom than that grows fast.
  */
 export const FLAT_BELOW = 0.3;
+
+/** The dotted grid on the page: its spacing in world units, and the zoom it is fully shown from and gone below. */
+export const DOT_GAP = 24;
+const DOTS_FULL = 0.7;
+const DOTS_GONE = 0.25;

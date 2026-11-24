@@ -254,3 +254,13 @@ export const BurstIcon = () => (
     </g>
   </Icon>
 );
+
+/** An arrow up out of a box: share. */
+export const ShareIcon = () => (
+  <Icon>
+    <g stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none">
+      <path d="M8.5 10H8a3 3 0 0 0-3 3v4a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-4a3 3 0 0 0-3-3h-.5" />
+      <path d="M12 14V3.5M8.5 7 12 3.5 15.5 7" />
+    </g>
+  </Icon>
+);

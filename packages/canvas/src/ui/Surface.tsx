@@ -104,6 +104,7 @@ export function Surface(props: SurfaceProps) {
   const { layout, viewKey, savedViewport, state, lane, imageBase, controller, insets, selection, pins, strokes, media, compares, tool, inkColor } = props;
   const root = useRef<HTMLDivElement>(null);
   const framesLayer = useRef<HTMLDivElement>(null);
+  const dotsRef = useRef<HTMLDivElement>(null);
   const overlayLayer = useRef<HTMLDivElement>(null);
   const hoverBox = useRef<HTMLDivElement>(null);
   const livePath = useRef<SVGPathElement>(null);
@@ -195,7 +196,7 @@ export function Surface(props: SurfaceProps) {
 
   useLayoutEffect(() => {
     const el = root.current!;
-    controller.attach(el, [framesLayer.current!, overlayLayer.current!]);
+    controller.attach(el, [framesLayer.current!, overlayLayer.current!], dotsRef.current);
     const measure = () => {
       controller.resize({ width: el.clientWidth, height: el.clientHeight });
       // A page can load before it has a size (a tab opened in the background). The first look waits for one.
@@ -729,6 +730,7 @@ export function Surface(props: SurfaceProps) {
         latest.current.onDropFiles(files, toWorld(controller.viewport, { x: e.clientX - box.left, y: e.clientY - box.top }));
       }}
     >
+      <div className="dots" ref={dotsRef} aria-hidden="true" />
       <div className="layer" ref={framesLayer}>
         {layout.groups.map((group) => {
           if (!shownGroups.has(group.id) || group.width * k < 44 || headroom < CHROME_HEIGHT.none) return null;
