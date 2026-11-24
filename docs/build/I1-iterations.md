@@ -1,6 +1,6 @@
 # Iterations: one screen, tried a few ways
 
-**Built, first slice.** 24 November 2026. Asked for by Jip: "suggest an iteration of a screen, that claude then builds as an A or B (or c, d...) that keeps both", and decide between them in some creative way. The proposal that led here is in the shared notes (`iterations-proposal.md`).
+**Built, first slice.** 24 November 2026. Deployed to avec.dev (b3b9dd5, version b180a92d). Asked for by Jip: "suggest an iteration of a screen, that claude then builds as an A or B (or c, d...) that keeps both", and decide between them in some creative way. The proposal that led here is in the shared notes (`iterations-proposal.md`).
 
 Words: an **iteration** is the ask; its **takes** are A, B, C and D.
 
@@ -62,4 +62,4 @@ What it showed:
 - "@claude 3 ways" in a comment.
 - "Keep as lane": a take carried on as a lane of its own (step 5).
 - A comment on a take's still ("@claude this, in B").
-- The room: not deployed with this. Until it is, the shared page cannot ask or pick (the room refuses both ops), and the room skips a host's iteration entries and take stills (refused one by one; nothing jams). The Mac's own page (`?local`) has all of it.
+- This Mac's running daemon: it still runs the code from before this. Until it is restarted, an ask from avec.dev reaches it but nothing happens (it does not know the op). It also needs an agent that can run: `takeAgent` in its `settings.json`, or Claude with credits.
