@@ -20,6 +20,7 @@ import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { Simulator } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
 import { Chats } from './chat.ts';
+import { Approvals } from './approvals.ts';
 import { Iterations, type TakeAgent } from './iterate.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
 import { parseInput } from './live.ts';
@@ -249,6 +250,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   iterations.endStale();
   // Lanes' conversations with their agents, read from the transcripts on this Mac for whoever may see them.
   const chats = new Chats(store);
+  // What a woken agent asks its owner to allow.
+  const approvals = new Approvals(store, lanes);
   // Agents woken from the canvas. Anyone awake when the daemon last stopped is asleep now: say so.
   const wakes = new Wakes(store, lanes, options.wakeRun ? { run: options.wakeRun } : {});
   // Only this Mac's own lanes: one born here carries no host in this Mac's log.
@@ -265,9 +268,42 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (!lane || !udid || recapturing.has(lane.id)) return;
     recapturing.add(lane.id);
     capture(lane, udid, op.version.files)
-      .catch((error) => console.error(`${new Date().toISOString()} capture after version ${op.version.n} failed: ${error instanceof Error ? error.message : error}`))
+      .then(() => failedBuilds.delete(lane.id))
+      .catch((error) => {
+        console.error(`${new Date().toISOString()} capture after version ${op.version.n} failed: ${error instanceof Error ? error.message : error}`);
+        afterTurnBuild(lane, error);
+      })
       .finally(() => recapturing.delete(lane.id));
   });
+  /** The lane's app, built as after a turn. Says what failed, briefly, so the agent can fix it. */
+  async function buildForAgent(lane: Lane): Promise<{ ok: boolean; seconds?: number; errors?: string }> {
+    const udid = settings.devices[lane.id];
+    const read = readMap(lane.repoRoot);
+    if (!udid) return { ok: false, errors: 'This lane has no simulator yet. Its owner sets one with avec capture.' };
+    if (!read || 'problems' in read) return { ok: false, errors: 'The screen map at .avec/map.json is missing or broken, and it names the app to build.' };
+    const sim = simulators.get(udid) ?? new Simulator(udid);
+    simulators.set(udid, sim);
+    try {
+      await sim.queue.run(() => sim.ready());
+      const built = await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim));
+      return built ? { ok: true, seconds: built.seconds } : { ok: false, errors: 'The screen map names no project and scheme to build.' };
+    } catch (error) {
+      return { ok: false, errors: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  // A build after a turn that fails is told to the agent, so it can fix it. At most twice in a row per lane, so a
+  // break it cannot fix does not loop.
+  const failedBuilds = new Map<string, number>();
+  function afterTurnBuild(lane: Lane, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!message.startsWith('The app did not build')) return;
+    const times = (failedBuilds.get(lane.id) ?? 0) + 1;
+    failedBuilds.set(lane.id, times);
+    if (times > 2) return;
+    lanes.tell(lane.id, `The build after your last turn failed. Fix it, then check with the avec tool build_app.\n${message}`);
+  }
+
   let port = options.port ?? defaultPort;
 
   /**
@@ -323,6 +359,29 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return json(res, 200, lanes.reply(String(body.thread ?? ''), String(body.text ?? ''), String(body.status ?? '')));
       }
       if (req.method === 'GET' && url.pathname === '/tools/context') return json(res, 200, await lanes.context(url.searchParams.get('thread') ?? ''));
+      // A woken agent asking its owner to allow something. Answered when the owner does, or no after a while; the
+      // tool asks again every 25 seconds until then (one request held for half an hour would be cut off).
+      if (req.method === 'POST' && url.pathname === '/tools/approve') {
+        const body = await readJson(req);
+        const lane = lanes.laneAt(String(body.cwd ?? ''));
+        if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
+        const input = typeof body.input === 'object' && body.input !== null ? (body.input as Record<string, unknown>) : {};
+        const id = approvals.ask(lane.id, String(body.session ?? ''), String(body.tool_name ?? 'a tool'), input);
+        const answer = await approvals.answer(id);
+        return json(res, 200, { id, ...(answer ? { answer } : {}) });
+      }
+      if (req.method === 'GET' && url.pathname === '/tools/approve') {
+        const answer = await approvals.answer(url.searchParams.get('id') ?? '');
+        return json(res, 200, answer ? { answer } : {});
+      }
+      // Building the app the way this Mac does after a turn, for the agent to check its work. A fixed build of the
+      // lane's own scheme: no command comes from the agent. It waits its turn behind the simulator's other work.
+      if (req.method === 'POST' && url.pathname === '/tools/build') {
+        const body = await readJson(req);
+        const lane = lanes.laneAt(String(body.cwd ?? ''));
+        if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
+        return json(res, 200, await buildForAgent(lane));
+      }
 
       // The owner's side: registering a checkout as a lane.
       if (req.method === 'POST' && url.pathname === '/lanes') {
@@ -552,6 +611,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       new Promise<void>((resolve) => {
         wakes.stop();
         chats.stop();
+        approvals.stop();
         share?.stop();
         broadcast?.stop();
         for (const ws of [...sockets.clients, ...touches.clients]) ws.terminate();

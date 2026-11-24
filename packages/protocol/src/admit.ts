@@ -128,6 +128,15 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (me.kind !== 'person' || levelOn(state, lane, me.id, here) < 3) return 'Only people who may start processes on this Mac can wake its agent.';
       return { type: 'agent.wakeAsked', laneId: lane.id };
     }
+    case 'approval.answered': {
+      // Letting an agent do something on a Mac is its owner's alone, never granted to anyone else.
+      const a = state.approvals[typeof proposed.requestId === 'string' ? proposed.requestId : ''];
+      if (!a) return 'There is no such request.';
+      if (a.answer) return 'That request was already answered.';
+      if (me.kind !== 'person' || !ownsLane(state.lanes[a.laneId], me.id, here)) return 'Only the owner of this Mac can allow what its agent does.';
+      if (proposed.answer !== 'allow' && proposed.answer !== 'deny') return 'Answer allow or deny.';
+      return { type: 'approval.answered', requestId: a.id, answer: proposed.answer };
+    }
     case 'lane.chatShared': {
       const lane = state.lanes[typeof proposed.laneId === 'string' ? proposed.laneId : ''];
       if (!lane) return 'There is no such lane.';

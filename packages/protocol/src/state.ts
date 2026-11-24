@@ -45,6 +45,20 @@ export interface CanvasState {
   wakes: Record<Id, Wake>;
   /** Lanes whose owner lets people who may prompt its agent see its conversation. */
   chatShared: Record<Id, boolean>;
+  /** What agents asked the owner to allow, by request id, and the answer once there is one. */
+  approvals: Record<Id, Approval>;
+}
+
+export interface Approval {
+  id: Id;
+  laneId: Id;
+  sessionId: string;
+  tool: string;
+  summary: string;
+  at: Time;
+  answer?: 'allow' | 'deny' | 'expired';
+  answeredAt?: Time;
+  answeredBy?: Id;
 }
 
 export interface Wake {
@@ -60,7 +74,7 @@ export interface Wake {
 export function emptyState(): CanvasState {
   return {
     seq: 0, lanes: {}, versions: {}, laneVersions: {}, maps: {}, frames: {}, current: {},
-    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {}, iterations: {}, takeOf: {}, wakes: {}, chatShared: {},
+    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {}, iterations: {}, takeOf: {}, wakes: {}, chatShared: {}, approvals: {},
   };
 }
 
@@ -102,7 +116,18 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       state.activity[op.laneId] = { at: entry.at, text: op.text };
       break;
     case 'approval.needed':
-      break; // Shown from the log itself; answering is the owner's, outside this state.
+      if (!state.approvals[op.requestId]) state.approvals[op.requestId] = { id: op.requestId, laneId: op.laneId, sessionId: op.sessionId, tool: op.tool, summary: op.summary, at: entry.at };
+      break;
+    case 'approval.answered': {
+      const a = state.approvals[op.requestId];
+      // The first answer stands.
+      if (a && !a.answer) {
+        a.answer = op.answer;
+        a.answeredAt = entry.at;
+        if (entry.actor.kind === 'person') a.answeredBy = entry.actor.id;
+      }
+      break;
+    }
     case 'turn.ended': {
       const turn = state.turns[state.running[op.sessionId] ?? ''];
       if (turn) {

@@ -14,7 +14,13 @@ export type Op =
    */
   | { type: 'file.changed'; laneId: Id; sessionId: string; path: string; tool: string; stills?: string[] }
   | { type: 'agent.message'; laneId: Id; sessionId: string; text: string }
+  /**
+   * The lane's agent wants to do something nothing allows yet. `summary` is what it would do, as exactly as is
+   * safe to show (a command, with anything that looks like a key masked). Only the Mac's owner may answer.
+   */
   | { type: 'approval.needed'; laneId: Id; sessionId: string; requestId: Id; tool: string; summary: string }
+  /** The owner's answer, or the Mac saying nobody answered in time (`expired`, from the Mac only). */
+  | { type: 'approval.answered'; requestId: Id; answer: 'allow' | 'deny' | 'expired' }
   | { type: 'turn.ended'; laneId: Id; sessionId: string; versionId?: Id; summary: string }
   // What the app looks like
   | { type: 'version.created'; version: Version }
@@ -107,6 +113,7 @@ const personOps: ReadonlySet<OpType> = new Set([
   'iteration.decided',
   'agent.wakeAsked',
   'lane.chatShared',
+  'approval.answered',
 ]);
 
 /**

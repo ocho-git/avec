@@ -71,12 +71,14 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
   const myName = viewer.me ? viewer.names.get(viewer.me) : undefined;
   const blocks = useMemo(() => chatBlocks(items, mine ? 'You' : owner, myName), [items, mine, owner, myName]);
   const pending = useMemo(() => stillPending(sent, items), [sent, items]);
+  // What it waits for the Mac's owner to allow, oldest first. Only the owner can answer.
+  const asks = Object.values(state.approvals).filter((a) => a.laneId === lane.id && !a.answer).sort((a, b) => a.at - b.at);
 
   // Stays at the newest line, unless someone scrolled up to read.
   useLayoutEffect(() => {
     const el = list.current;
     if (el && atEnd.current) el.scrollTop = el.scrollHeight;
-  }, [blocks.length, pending.length, items.at(-1)?.id]);
+  }, [blocks.length, pending.length, items.at(-1)?.id, asks.length]);
 
   const wake = async () => {
     setBusy(true);
@@ -203,7 +205,10 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
                 <span className="talk-sent">{presence.kind === 'away' || presence.kind === 'offline' ? 'Waiting' : 'Sent'}</span>
               </div>
             ))}
-            {presence.kind === 'working' && (
+            {asks.map((a) => (
+              <Ask key={a.id} tool={a.tool} summary={a.summary} name={name} owner={owner} mine={mine} answer={(answer) => void propose({ type: 'approval.answered', requestId: a.id, answer })} />
+            ))}
+            {presence.kind === 'working' && asks.length === 0 && (
               <div className="talk-working" aria-label="Working">
                 <span className="talk-dots" aria-hidden="true">
                   <i />
@@ -277,6 +282,28 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
           </div>
         )}
       </footer>
+    </div>
+  );
+}
+
+/** Something the agent wants to do that only the Mac's owner can allow. */
+function Ask({ tool, summary, name, owner, mine, answer }: { tool: string; summary: string; name: string; owner: string; mine: boolean; answer(answer: 'allow' | 'deny'): void }) {
+  const [busy, setBusy] = useState(false);
+  const verb = tool === 'Bash' ? 'run' : tool === 'WebFetch' || tool === 'WebSearch' ? 'look this up' : 'do this';
+  return (
+    <div className="talk-ask" role="group" aria-label={`${name} asks to ${verb}`}>
+      <span className="talk-ask-title">{mine ? `${name} wants to ${verb}` : `${name} is waiting for ${owner} to allow this`}</span>
+      <code className="talk-ask-what">{summary}</code>
+      {mine ? (
+        <div className="talk-ask-buttons">
+          <button type="button" className="talk-ask-deny" disabled={busy} onClick={() => (setBusy(true), answer('deny'))}>
+            Deny
+          </button>
+          <button type="button" className="talk-ask-allow" disabled={busy} onClick={() => (setBusy(true), answer('allow'))}>
+            Allow
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

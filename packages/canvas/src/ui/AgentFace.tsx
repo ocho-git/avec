@@ -28,6 +28,8 @@ interface Props {
   onSent(threadId: string): void;
   /** When I may see the conversation: the face opens it in the side panel instead of the card. */
   chat?: { open: boolean; toggle(): void };
+  /** How many things it waits for me to allow (I own its Mac). */
+  asks?: number;
 }
 
 /** What I may do with a lane's agent: 1 comment, 2 prompt it, 3 also wake it. Nobody known (a sample): everything. */
@@ -92,12 +94,13 @@ export function AgentFace(props: Props) {
         className="agent-face"
         data-presence={presence.kind}
         {...(props.chat ? { 'aria-pressed': props.chat.open } : { 'aria-expanded': open })}
-        aria-label={`${name}, ${presenceLine(presence, props.mac).toLowerCase()}`}
+        aria-label={`${name}, ${presenceLine(presence, props.mac).toLowerCase()}${props.asks ? `, ${props.asks} waiting for you to allow` : ''}`}
         title={`${name} · ${presenceLine(presence, props.mac)}`}
         onClick={() => (props.chat ? props.chat.toggle() : setOpen((o) => !o))}
       >
         <AgentMark />
         <span className="agent-face-dot" aria-hidden="true" />
+        {(props.asks ?? 0) > 0 && <span className="agent-face-asks">{props.asks}</span>}
       </button>
       {open &&
         at &&

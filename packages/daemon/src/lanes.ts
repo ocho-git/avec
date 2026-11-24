@@ -70,6 +70,8 @@ export class Lanes {
    * counts as listening, and comments that find no idle session are handed to it.
    */
   #standIns = new Map<Id, (laneId: Id) => void>();
+  /** Per lane: things this Mac has to tell the agent (a build that failed after its turn), handed over like comments. */
+  #notes = new Map<Id, string[]>();
   /** Per lane: the Claude model its agent's session last answered with, read from the session's transcript. */
   #models = new Map<Id, string>();
   /** Per lane: the text of the map file as last read, so it is logged and checked only when it changes. */
@@ -210,9 +212,9 @@ export class Lanes {
         // The "before" picture. Without it, a person's own edits between turns would be credited to the agent.
         session.baseTree = snapshot(lane.repoRoot);
         this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
-        const waiting = this.#take(lane.id, actor, e.session_id);
-        if (!waiting.length) return undefined;
-        return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: this.#present(waiting) } };
+        const waiting = this.#takeText(lane.id, actor, e.session_id);
+        if (!waiting) return undefined;
+        return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: waiting } };
       }
       case 'PostToolUse': {
         const path = e.tool_input?.file_path;
@@ -350,9 +352,26 @@ export class Lanes {
     return waiting;
   }
 
+  /**
+   * Tells the lane's agent something from this Mac, not from a person: handed over with the next comments, or on
+   * its own to an idle session or a woken agent.
+   */
+  tell(laneId: Id, text: string): void {
+    this.#notes.set(laneId, [...(this.#notes.get(laneId) ?? []), text]);
+    this.#flush(laneId);
+  }
+
+  /** Comments waiting for the agent and this Mac's notes, taken and recorded as handed over. Undefined when there is nothing. */
+  #takeText(laneId: Id, actor: Actor, sessionId: string): string | undefined {
+    const comments = this.#take(laneId, actor, sessionId);
+    const notes = this.#notes.get(laneId) ?? [];
+    this.#notes.delete(laneId);
+    return comments.length || notes.length ? this.#present(comments, notes) : undefined;
+  }
+
   /** Hands waiting comments to the lane's idle session, if one is holding a long poll. */
   #flush(laneId: Id): void {
-    if (!this.waitingFor(laneId).length) return;
+    if (!this.waitingFor(laneId).length && !this.#notes.get(laneId)?.length) return;
     const idle = [...this.#sessions]
       .filter(([id, session]) => session.laneId === laneId && this.#waiters.has(id))
       .sort((a, b) => b[1].lastSeen - a[1].lastSeen)[0];
@@ -363,7 +382,7 @@ export class Lanes {
     }
     const lane = this.store.state.lanes[laneId];
     const actor: Actor = { kind: 'agent', agent: lane?.agent ?? 'claude', laneId, sessionId: idle[0] };
-    this.#waiters.get(idle[0])!.finish({ status: 200, text: this.#present(this.#take(laneId, actor, idle[0])) });
+    this.#waiters.get(idle[0])!.finish({ status: 200, text: this.#takeText(laneId, actor, idle[0]) ?? '' });
   }
 
   /**
@@ -414,6 +433,11 @@ export class Lanes {
     return false;
   }
 
+  /** Whether something has this session open now: it is listening, or a turn of it is running. */
+  sessionOpen(sessionId: string): boolean {
+    return this.#waiters.has(sessionId) || this.store.state.running[sessionId] !== undefined;
+  }
+
   /** Puts a stand-in for the lane's agent in place, or takes it away (`undefined`). */
   standIn(laneId: Id, handler: ((laneId: Id) => void) | undefined): void {
     if (handler) this.#standIns.set(laneId, handler);
@@ -428,8 +452,7 @@ export class Lanes {
    */
   handOver(laneId: Id, sessionId: string): string | undefined {
     const lane = this.store.state.lanes[laneId];
-    const comments = this.#take(laneId, { kind: 'agent', agent: lane?.agent ?? 'claude', laneId, sessionId }, sessionId);
-    return comments.length ? this.#present(comments) : undefined;
+    return this.#takeText(laneId, { kind: 'agent', agent: lane?.agent ?? 'claude', laneId, sessionId }, sessionId);
   }
 
   /** Calls `listener` whenever the lanes that are listening change. Returns how to stop. */
@@ -462,7 +485,7 @@ export class Lanes {
    * What the agent is shown. Text from another person is untrusted: it is quoted, labelled,
    * and can never approve tool use.
    */
-  #present(comments: Comment[]): string {
+  #present(comments: Comment[], notes: string[] = []): string {
     const state = this.store.state;
     const blocks = comments.map((comment) => {
       const thread = state.threads[comment.threadId];
@@ -475,8 +498,9 @@ export class Lanes {
       ].join('\n');
     });
     return [
+      ...notes.map((note) => `From Avec on this Mac: ${note}`),
       ...blocks,
-      'For each thread: call the avec tool read_comment_context for the full thread and a picture of the element, do the work if it is reasonable, then call reply_to_comment with one line.',
+      ...(blocks.length ? ['For each thread: call the avec tool read_comment_context for the full thread and a picture of the element, do the work if it is reasonable, then call reply_to_comment with one line.'] : []),
     ].join('\n\n');
   }
 

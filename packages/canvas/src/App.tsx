@@ -515,7 +515,15 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     return null;
   }, [selection, selectedFrame, laneId, picked]);
   const incoming = useRef<CanvasLink | null>(parseLink(location.hash));
+  // From an approval email: open the agent's conversation, where its owner answers, signed in here.
+  const approvalLink = useRef(/^#approval=/.test(location.hash));
   const [linkSeq, setLinkSeq] = useState(0);
+  useEffect(() => {
+    if (!approvalLink.current || !lane || status !== 'ready') return;
+    approvalLink.current = false;
+    setSide('chat');
+    history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+  }, [lane, status]);
   useEffect(() => {
     const onHash = () => {
       const link = parseLink(location.hash);
@@ -858,7 +866,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     [state, rev, meWho, viewer],
   );
   // What needs me, by thread, shown at the top of Comments. Its count is the Comments tab's badge.
-  const needs = useMemo(() => needsYou(myPings), [myPings]);
+  // Approvals are not threads: they show on Claude's face and in its conversation, not in Comments.
+  const needs = useMemo(() => needsYou(myPings.filter((p) => p.ping.kind !== 'approval')), [myPings]);
   const urgent = useMemo(() => [...needs.values()].some((p) => p.kind === 'asked'), [needs]);
   // Blue: something in the thread I have not read, or it needs me. Gray: read, still open.
   const pins = useMemo<PinView[]>(() => {
@@ -890,7 +899,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const met = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (!meWho || !ready) return;
-    const wanted = myPings.filter((p) => !p.seen && (p.ping.kind === 'asked' || p.ping.kind === 'answered')).map((p) => p.ping);
+    const wanted = myPings.filter((p) => !p.seen && (p.ping.kind === 'asked' || p.ping.kind === 'answered' || p.ping.kind === 'approval')).map((p) => p.ping);
     if (met.current === null) {
       met.current = new Set();
       freshPings(wanted, met.current);
@@ -904,7 +913,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         const n = new Notification(`${from} ${pingWords(p.kind)}`, { body: p.text.split('\n')[0], tag: `avec-${p.commentId}` });
         n.onclick = () => {
           window.focus();
-          follow({ kind: 'thread', threadId: p.threadId });
+          // An approval is answered in the agent's conversation.
+          if (p.kind === 'approval') setSide('chat');
+          else follow({ kind: 'thread', threadId: p.threadId });
           n.close();
         };
       }
@@ -1419,6 +1430,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                   if (!empty && !panels.comments) togglePanel('comments');
                 }}
                 {...(viewer.me === null || maySeeChat(state, lane, viewer.me, viewer.here) ? { chat: { open: rightTab === 'chat', toggle: () => toggleSide('chat') } } : {})}
+                asks={myPings.filter((p) => p.ping.kind === 'approval' && state.approvals[p.ping.commentId]?.laneId === lane.id).length}
               />
             )}
             {room && (others.length > 0 || hs.status !== 'idle') && (

@@ -398,7 +398,7 @@ export class CanvasRoom extends DurableObject<Env> {
 
   /** Something was said that someone may need to hear about: look again once it has had time to be seen. */
   async #remind(entries: LogEntry[]): Promise<void> {
-    if (!entries.some((entry) => entry.op.type === 'thread.opened' || entry.op.type === 'comment.added')) return;
+    if (!entries.some((entry) => entry.op.type === 'thread.opened' || entry.op.type === 'comment.added' || entry.op.type === 'approval.needed')) return;
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 5000);
   }
 

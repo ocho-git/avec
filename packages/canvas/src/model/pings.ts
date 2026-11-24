@@ -4,7 +4,7 @@ import { commentsOf, handlesOf, type CanvasState, type Id, type Ping } from '@av
 
 /** What a ping says after the name of who it is from. */
 export function pingWords(kind: Ping['kind']): string {
-  return kind === 'tagged' ? 'tagged you' : kind === 'answered' ? 'replied' : 'is waiting for you to allow this';
+  return kind === 'tagged' ? 'tagged you' : kind === 'answered' ? 'replied' : kind === 'approval' ? 'wants to do something only you can allow' : 'is waiting for you to allow this';
 }
 
 /**

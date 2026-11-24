@@ -8,8 +8,10 @@ export interface Ping {
   /**
    * `tagged`: someone wrote @you. `answered`: an agent replied in a thread you wrote in.
    * `asked`: someone needs your say-so before their comment reaches your Mac's agent.
+   * `approval`: your Mac's agent wants to do something only you can allow (`commentId` and `threadId` are the
+   * request's id; it counts as seen once answered).
    */
-  kind: 'tagged' | 'answered' | 'asked';
+  kind: 'tagged' | 'answered' | 'asked' | 'approval';
   commentId: Id;
   threadId: Id;
   at: Time;
@@ -42,11 +44,16 @@ export function pingsFor(state: CanvasState, me: { id: Id; name: string; usernam
       }
     }
   }
+  for (const a of Object.values(state.approvals)) {
+    const lane = state.lanes[a.laneId];
+    if (!a.answer && ownsLane(lane, me.id, here)) pings.push({ kind: 'approval', commentId: a.id, threadId: a.id, at: a.at, from: { kind: 'agent', agent: lane?.agent ?? 'claude', laneId: a.laneId }, text: a.summary });
+  }
   return pings.sort((a, b) => b.at - a.at);
 }
 
 /** Whether the person has looked at the thread since this was said. */
 export function isSeen(state: CanvasState, personId: Id, ping: Ping): boolean {
+  if (ping.kind === 'approval') return state.approvals[ping.commentId]?.answer !== undefined;
   return (state.seen[personId]?.[ping.threadId] ?? 0) >= ping.at;
 }
 

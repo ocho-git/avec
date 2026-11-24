@@ -27,9 +27,46 @@ const tools = [
       required: ['thread', 'text', 'status'],
     },
   },
+  {
+    name: 'build_app',
+    description:
+      'Build this lane\'s app for the simulator, exactly as Avec builds it after a turn, to check your work. Takes a while (often under a minute). Returns ok, or the first build errors to fix. No command of your own runs: it is the lane\'s own scheme.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'approve',
+    description:
+      'Used by Claude Code itself when a woken session wants to do something its permissions do not allow yet: asks the Mac\'s owner on the Avec canvas and waits for their answer. Do not call it yourself.',
+    inputSchema: { type: 'object', properties: { tool_name: { type: 'string' }, input: { type: 'object' } }, additionalProperties: true },
+  },
 ];
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Asks the owner, then asks again every 25 seconds (the daemon holds each request that long) until they answer. */
+async function approve(args) {
+  const input = args?.input ?? {};
+  let response = await fetch(`${base}/tools/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd: process.cwd(), session: process.env.AVEC_SESSION ?? '', tool_name: args?.tool_name, input }) });
+  let body = await response.json();
+  if (!response.ok) return { behavior: 'deny', message: body.error ?? 'Avec could not ask the owner.' };
+  const id = body.id;
+  while (!body.answer) {
+    await sleep(200);
+    response = await fetch(`${base}/tools/approve?id=${encodeURIComponent(id)}`);
+    body = response.ok ? await response.json() : {};
+  }
+  if (body.answer === 'allow') return { behavior: 'allow', updatedInput: input };
+  return { behavior: 'deny', message: body.answer === 'expired' ? 'The owner of this Mac did not answer in time. Carry on without it, and say what is left.' : 'The owner of this Mac said no. Carry on without it.' };
+}
+
 async function call(name, args) {
+  if (name === 'approve') return JSON.stringify(await approve(args));
+  if (name === 'build_app') {
+    const response = await fetch(`${base}/tools/build`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd: process.cwd() }) });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error ?? `The daemon answered ${response.status}.`);
+    return body.ok ? `Built in ${body.seconds ?? '?'} s.` : `The build failed:\n${body.errors}`;
+  }
   let response;
   if (name === 'read_comment_context') response = await fetch(`${base}/tools/context?thread=${encodeURIComponent(args?.thread ?? '')}`);
   else if (name === 'reply_to_comment') response = await fetch(`${base}/tools/reply`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args ?? {}) });
@@ -58,12 +95,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'tools/list') {
     send({ jsonrpc: '2.0', id, result: { tools } });
   } else if (method === 'tools/call') {
-    try {
-      send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: await call(params?.name, params?.arguments) }] } });
-    } catch (error) {
-      const text = error?.cause?.code === 'ECONNREFUSED' ? 'The Avec daemon is not running on this Mac. Start it with `avec`.' : String(error?.message ?? error);
-      send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], isError: true } });
-    }
+    // Not awaited: an approval can wait half an hour, and other calls must not wait behind it.
+    call(params?.name, params?.arguments).then(
+      (text) => send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } }),
+      (error) => {
+        const text = error?.cause?.code === 'ECONNREFUSED' ? 'The Avec daemon is not running on this Mac. Start it with `avec`.' : String(error?.message ?? error);
+        send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], isError: true } });
+      },
+    );
   } else {
     send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown method ${method}.` } });
   }

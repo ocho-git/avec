@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { admit, apply, emptyState, fromHost, levelOn, mayReachAgent, maySeeChat, parseClientMessage, parseServerMessage, type Actor, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
+import { admit, apply, emptyState, fromHost, levelOn, mayReachAgent, maySeeChat, parseClientMessage, parseServerMessage, pingsFor, isSeen, type Actor, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
 
 type Person = Actor & { kind: 'person' };
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
@@ -144,4 +144,20 @@ test('chat messages on the wire are checked', () => {
   assert.equal(parseClientMessage(JSON.stringify({ t: 'chatItems', laneId: 'l', items: [{ ...item, kind: 'html' }] })), null);
   assert.deepEqual(parseServerMessage(JSON.stringify({ t: 'chat', laneId: 'l', items: [], closed: 'no' })), { t: 'chat', laneId: 'l', items: [], closed: 'no' });
   assert.deepEqual(parseServerMessage(JSON.stringify({ t: 'chatWatch', lanes: ['l'] })), { t: 'chatWatch', lanes: ['l'] });
+});
+
+test('approvals: only the owner answers; it is a ping for them until answered', () => {
+  const { state, propose } = room();
+  apply(state, { seq: state.seq + 1, at: 5000, actor: { kind: 'system' }, op: { type: 'approval.needed', laneId: 'lane_zw', sessionId: 's', requestId: 'ap_123456', tool: 'Bash', summary: 'make test' } });
+  propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 3 });
+  assert.match(propose(anna, { type: 'approval.answered', requestId: 'ap_123456', answer: 'allow' }) ?? '', /Only the owner/, 'not even at level 3');
+  assert.match(propose(jip, { type: 'approval.answered', requestId: 'ap_123456', answer: 'expired' }) ?? '', /allow or deny/, 'a person cannot say it expired');
+  const ping = pingsFor(state, { id: 'p_jip', name: 'Jip' }).find((p) => p.kind === 'approval');
+  assert.equal(ping?.text, 'make test');
+  assert.equal(isSeen(state, 'p_jip', ping!), false);
+  assert.equal(pingsFor(state, { id: 'p_anna', name: 'Anna' }).some((p) => p.kind === 'approval'), false, 'only the owner is asked');
+  assert.equal(propose(jip, { type: 'approval.answered', requestId: 'ap_123456', answer: 'deny' }), undefined);
+  assert.equal(state.approvals.ap_123456?.answer, 'deny');
+  assert.match(propose(jip, { type: 'approval.answered', requestId: 'ap_123456', answer: 'allow' }) ?? '', /already answered/);
+  assert.equal(pingsFor(state, { id: 'p_jip', name: 'Jip' }).some((p) => p.kind === 'approval'), false, 'answered: no longer a ping');
 });

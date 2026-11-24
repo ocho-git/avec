@@ -7299,3 +7299,81 @@ button:disabled {
 .agent-face[aria-pressed='true'] {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px color-mix(in srgb, #d97757 55%, transparent);
 }
+
+/* Something Claude wants to do that only the Mac's owner can allow, in its conversation. */
+.talk-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 16px;
+  background: color-mix(in srgb, #d97757 9%, var(--panel));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #d97757 28%, transparent);
+}
+
+.talk-ask-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.talk-ask-what {
+  display: block;
+  max-height: 160px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.talk-ask-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.talk-ask-deny,
+.talk-ask-allow {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.talk-ask-deny {
+  background: var(--press);
+  color: var(--text);
+}
+
+.talk-ask-allow {
+  background: var(--text);
+  color: var(--panel);
+}
+
+.talk-ask-deny:disabled,
+.talk-ask-allow:disabled {
+  opacity: 0.45;
+}
+
+/* On Claude's face: how many things wait for its owner to allow. */
+.agent-face-asks {
+  position: absolute;
+  top: -5px;
+  right: -6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #d97757;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--surface);
+}

@@ -2,11 +2,14 @@
 //
 // Someone who may start processes on this Mac (level 3) asks; this Mac checks that itself, whatever the room
 // says. While awake, the daemon stands in for an open session: the lane counts as listening, and whatever
-// reaches the agent is run as one headless turn of the lane's own Claude session (resumed, forked so an open
-// window of it is never written to twice). After a while with nothing to do, it goes back to sleep.
+// reaches the agent is run as one headless turn of the lane's own Claude session: that session itself when nothing
+// has it open (so `claude --resume` at the Mac carries on from there), a fork of it when something does (so a
+// window is never written to by two programs). After a while with nothing to do, it goes back to sleep.
 //
-// What such a turn may do is fixed here, never by the canvas: read and edit files in the lane, and reply on the
-// canvas. No shell, nothing that would need someone to approve it: approving stays with the owner at the Mac.
+// A turn is a normal session with the owner's own settings, in the normal permission mode (measured: `auto`
+// went ahead with `rm -rf` outside the project and a POST to another server, since the prompt asked for them,
+// and here the prompt is someone else's comment). Reading and editing the project, the Avec tools and read-only
+// git just run; anything else is asked of the Mac's owner on the canvas (approvals.ts), who alone can allow it.
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +23,7 @@ const system = { kind: 'system' } as const;
 export const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'plugin');
 
 /** One headless turn: given the lane's folder, the session to resume (if any), a new session id and the prompt. */
-export type WakeRun = (run: { cwd: string; resume?: string; sessionId: string; prompt: string; model?: string }) => Promise<void>;
+export type WakeRun = (run: { cwd: string; resume?: string; fork: boolean; sessionId: string; prompt: string; model?: string }) => Promise<void>;
 
 export interface WakeOptions {
   /** How long the agent stays awake with nothing to do. */
@@ -49,7 +52,8 @@ export class Wakes {
   constructor(store: Store, lanes: Lanes, options: WakeOptions = {}) {
     this.store = store;
     this.lanes = lanes;
-    this.#options = { idleMs: 30 * 60_000, turnMs: 20 * 60_000, now: Date.now, run: claudeTurn, ...options };
+    // A turn may wait up to half an hour on the owner's answer, so it is given an hour.
+    this.#options = { idleMs: 30 * 60_000, turnMs: 60 * 60_000, now: Date.now, run: claudeTurn, ...options };
     store.subscribe((entry) => this.#onEntry(entry));
   }
 
@@ -120,13 +124,15 @@ export class Wakes {
     try {
       for (;;) {
         if (this.#awake.get(laneId) !== awake) return;
-        const sessionId = randomUUID();
+        const resume = awake.session ?? lastSession(this.store, laneId);
+        // The session itself unless something has it open; a new one when there is none.
+        const fork = !!resume && this.lanes.sessionOpen(resume);
+        const sessionId = resume && !fork ? resume : randomUUID();
         const prompt = this.lanes.handOver(laneId, sessionId);
         if (!prompt) return;
-        const resume = awake.session ?? lastSession(this.store, laneId);
         const model = this.lanes.agentModel(laneId) ?? DEFAULT_CLAUDE_MODEL;
         try {
-          await this.#options.run({ cwd: lane.repoRoot, ...(resume ? { resume } : {}), sessionId, prompt, model });
+          await this.#options.run({ cwd: lane.repoRoot, ...(resume ? { resume } : {}), fork, sessionId, prompt, model });
           awake.session = sessionId;
         } catch (error) {
           console.log(`${new Date().toISOString()} woken turn in ${lane.title} failed: ${error instanceof Error ? error.message : error}`);
@@ -151,17 +157,28 @@ export function lastSession(store: Store, laneId: Id): string | undefined {
 }
 
 /** Claude Code, headless, in the lane's folder, with the Avec plugin so the turn becomes a version and replies reach the canvas. */
-const claudeTurn: WakeRun = async ({ cwd, resume, sessionId, prompt, model }) => {
+/**
+ * What a woken turn may do without asking anyone. Everything else goes to the Mac's owner. Read-only shell commands
+ * only: Claude Code checks each part of a compound command against these, so `git status && rm x` still asks.
+ */
+export const WAKE_ALLOWED = [
+  'Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep', 'TodoWrite',
+  'mcp__plugin_avec_avec__read_comment_context', 'mcp__plugin_avec_avec__reply_to_comment', 'mcp__plugin_avec_avec__build_app',
+  'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(ls:*)', 'Bash(pwd)',
+];
+
+/** Claude Code, headless, in the lane's folder, with the Avec plugin so the turn becomes a version and replies reach the canvas. */
+export const claudeTurn: WakeRun = async ({ cwd, resume, fork, sessionId, prompt, model }) => {
   const args = [
     '-p', '--output-format', 'json',
-    ...(resume ? ['--resume', resume, '--fork-session'] : []),
-    '--session-id', sessionId,
+    ...(resume ? ['--resume', resume] : []),
+    ...(fork ? ['--fork-session', '--session-id', sessionId] : resume ? [] : ['--session-id', sessionId]),
     '--plugin-dir', PLUGIN_DIR,
     ...(model ? ['--model', model] : []),
-    // Edits go through without asking; anything else that would ask is refused, since nobody is there to answer.
-    '--permission-mode', 'acceptEdits',
-    '--tools', 'Read,Edit,Write,Glob,Grep',
-    '--allowedTools', 'mcp__plugin_avec_avec__read_comment_context', 'mcp__plugin_avec_avec__reply_to_comment',
+    '--permission-mode', 'default',
+    '--permission-prompt-tool', 'mcp__plugin_avec_avec__approve',
+    '--allowedTools', ...WAKE_ALLOWED,
   ];
-  await spawnWith('claude', args, cwd, prompt, { AVEC_WOKEN: '1' }, 20 * 60_000);
+  // The approval tool may wait half an hour for the owner: Claude Code's own limit on a tool call is raised past it.
+  await spawnWith('claude', args, cwd, prompt, { AVEC_WOKEN: '1', AVEC_SESSION: sessionId, MCP_TOOL_TIMEOUT: String(35 * 60_000) }, 60 * 60_000);
 };
