@@ -1,6 +1,6 @@
 # Step 4, M8: the agent's cursor
 
-**Built and tried on this Mac's page, against a copy of the canvas. Not deployed, so not on avec.dev yet. The real `@claude` turn stopped at the start: the zwaailicht session was out of usage.** 24 November 2026.
+**Built and tried on this Mac's page, against a copy of the canvas. Deployed to avec.dev (630772b, version 58ede60e), but not yet seen there during a turn. The real `@claude` turn stopped at the start: the zwaailicht session was out of usage.** 24 November 2026.
 
 While a lane's agent works, a cursor named "Claude" (or "Codex") walks the canvas: from the comment it was given, to the stills its edits show in, to the new stills. It looks like a person's cursor, in the agent's colour, with a soft dot beside its name while the turn runs.
 
@@ -42,7 +42,7 @@ While a lane's agent works, a cursor named "Claude" (or "Codex") walks the canva
 ## Not checked
 
 - **The glide by eye.** The browser pane was hidden, which pauses animation frames, so I saw the stops but not the motion.
-- **avec.dev**, where others would see it: it needs the page deployed.
+- **avec.dev during a turn.** The page is deployed and loads cleanly, but no agent has worked since.
 - **The element stop** and **the new-still stop**, live. Both are covered by tests only. The canvas's comment tool picked whole screens, and the copy has no simulator to capture new stills.
 - **Codex**, and a phone.
 
