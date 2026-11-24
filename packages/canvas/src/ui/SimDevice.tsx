@@ -9,7 +9,7 @@ export function SimDevice({ width, height, rim, bezel, children }: { width: numb
   const style = {
     width: width + frame * 2,
     height: height + frame * 2,
-    '--r': `${Math.round(width * 0.135)}px`,
+    '--r': `${Math.round(width * 0.154)}px`,
     '--rim': `${rim}px`,
     '--bezel': `${bezel}px`,
     '--w': `${width}px`,

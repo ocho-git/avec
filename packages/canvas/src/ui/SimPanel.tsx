@@ -127,7 +127,7 @@ export function SimPanel({ base, opening, poke, laneName, onBackToApp, onKeep }:
           <SimDevice width={fit.width} height={fit.height} rim={fit.rim} bezel={fit.bezel}>
             <div
               className="sim-screen"
-              style={{ width: fit.width, height: fit.height, '--r': `${Math.round(fit.width * 0.135)}px` } as CSSProperties}
+              style={{ width: fit.width, height: fit.height, '--r': `${Math.round(fit.width * 0.154)}px` } as CSSProperties}
               data-in={frameIn || undefined}
               aria-label="The simulator's screen. Click to type into it; Escape to stop."
               {...screenInput}

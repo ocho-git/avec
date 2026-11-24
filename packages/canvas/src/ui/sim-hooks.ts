@@ -18,9 +18,15 @@ export function roomNow() {
  */
 export const DOCK_PAD_X = 32;
 export const DOCK_PAD_Y = 12;
-/** The metal rim and the black glass bezel, as shares of the screen's width (a phone's are about 1.6% and 3.2%). */
-export const RIM_K = 0.016;
-export const BEZEL_K = 0.032;
+/**
+ * The metal rim and the black glass bezel, as shares of the screen's width. From Apple's dimensional drawing of the
+ * iPhone 16 Pro (the 17 and 18 Pro share its screen: 2622 by 1206 pixels): the screen is 66.57 mm wide in a body
+ * 71.45 mm wide, so each side holds 2.44 mm, 3.67% of the screen's width: about 1.1% of metal and 2.6% of glass.
+ */
+export const RIM_K = 0.011;
+export const BEZEL_K = 0.0257;
+/** The screen's corner radius as a share of its width: 62 pt on a 402 pt screen (as designers measure it). */
+export const CORNER_K = 0.154;
 /** The height under the phone: its buttons and hint, and on the shared simulator the line about who controls it. */
 export const FOOT_H = 82;
 /** The same, when the line under the phone stays (the shared simulator says who controls it). */

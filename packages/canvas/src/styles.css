@@ -4467,6 +4467,7 @@ button:disabled {
 /* The phone: a dark frame round the screen, with the buttons on its sides. */
 .sim-device {
   position: relative;
+  isolation: isolate;
   flex: 0 0 auto;
   padding: calc(var(--rim) + var(--bezel));
   border-radius: calc(var(--r) + var(--rim) + var(--bezel));
@@ -4513,10 +4514,13 @@ button:disabled {
    size are shares of the device, and they stand out of the rim by a share of its width. */
 .sim-btn {
   position: absolute;
-  width: calc(var(--w) * 0.014);
-  border-radius: calc(var(--w) * 0.007);
-  background: linear-gradient(90deg, #17171a, #4a4a4f 55%, #2a2a2e);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  /* Behind the frame: it shows only where it stands out of it. */
+  z-index: -1;
+  width: calc(var(--w) * 0.013);
+  /* Rounded where it stands out, flat where it meets the rim. */
+  border-radius: calc(var(--w) * 0.008) 0 0 calc(var(--w) * 0.008);
+  background: linear-gradient(90deg, #4d4d52 0%, #34343a 45%, #232326 100%);
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.14), -1px 0 1px rgba(0, 0, 0, 0.35);
 }
 
 .sim-btn[data-side='left'] {
@@ -4529,23 +4533,23 @@ button:disabled {
 }
 
 .sim-btn[data-kind='action'] {
-  top: 13%;
-  height: 3.6%;
+  top: 12.5%;
+  height: 3.8%;
 }
 
 .sim-btn[data-kind='up'] {
-  top: 20%;
-  height: 6.4%;
+  top: 20.5%;
+  height: 7%;
 }
 
 .sim-btn[data-kind='down'] {
-  top: 28.6%;
-  height: 6.4%;
+  top: 30%;
+  height: 7%;
 }
 
 .sim-btn[data-kind='power'] {
-  top: 26%;
-  height: 10.5%;
+  top: 26.5%;
+  height: 12%;
 }
 
 /* The right panel's left edge: pulled to make it wider or narrower. */
