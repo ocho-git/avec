@@ -25,6 +25,16 @@ export interface Member {
   username?: string;
   avatar?: string;
 }
+/** What the owner also sees of a canvas's people: invites not used yet, who was taken off, and the join link. */
+export interface Roster {
+  members: Member[];
+  /** Invites sent and not used yet. `expires` is when the invite stops working. */
+  invited?: { email: string; expires: number | string }[];
+  /** People taken off this canvas: they cannot come back until the owner invites them again by email. */
+  removed?: { person: string; name: string; email?: string; at: number | string }[];
+  /** A link anyone signed in can join by; made on the first ask. */
+  joinLink?: string;
+}
 export interface Me {
   person: Person;
   /** Absent from a room older than profiles. */
@@ -98,7 +108,7 @@ export class RoomApi {
   approveLink(code: string, canvas: string): Promise<Answer<object>> {
     return this.#ask('POST', '/api/link/approve', { user: code, canvas });
   }
-  members(canvasId: string): Promise<Answer<{ members: Member[] }>> {
+  members(canvasId: string): Promise<Answer<Roster>> {
     return this.#ask('GET', `/api/c/${encodeURIComponent(canvasId)}/members`);
   }
   /** How this person wants to be emailed about this canvas. */
@@ -112,8 +122,17 @@ export class RoomApi {
   huddlePass(canvasId: string): Promise<Answer<{ token: string }>> {
     return this.#ask('POST', `/api/c/${encodeURIComponent(canvasId)}/huddle`);
   }
-  invite(canvasId: string, email: string): Promise<Answer<{ link: string }>> {
+  /** Invites one address: the room emails the link (`sent`), or says it could not and the link is there to pass on. */
+  invite(canvasId: string, email: string): Promise<Answer<{ link: string; sent?: boolean }>> {
     return this.#ask('POST', `/api/c/${encodeURIComponent(canvasId)}/invites`, { email });
+  }
+  /** A new join link; the old one stops working. The owner's. */
+  rotateJoinLink(canvasId: string): Promise<Answer<{ joinLink: string }>> {
+    return this.#ask('POST', `/api/c/${encodeURIComponent(canvasId)}/join-link`);
+  }
+  /** Takes someone off the canvas at once. The owner's; not oneself. */
+  removeMember(canvasId: string, personId: string): Promise<Answer<object>> {
+    return this.#ask('DELETE', `/api/c/${encodeURIComponent(canvasId)}/members/${encodeURIComponent(personId)}`);
   }
 }
 

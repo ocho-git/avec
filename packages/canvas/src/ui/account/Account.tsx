@@ -117,7 +117,7 @@ function NewCanvas({ api, onMade, label = 'New canvas' }: { api: RoomApi; onMade
   );
 }
 
-/** An invite: sign in with the address it was sent to (the code goes along), or, signed in, accept it. */
+/** An invite or a join link: sign in (the code goes along), or, signed in, accept it. */
 function Join({ api, me, code }: { api: RoomApi; me: Me | null; code: string }) {
   const [problem, setProblem] = useState<string | null>(null);
   // Signed in already: try a fresh token from Firebase in this browser; without one, sign in again.
@@ -153,7 +153,7 @@ function Join({ api, me, code }: { api: RoomApi; me: Me | null; code: string }) 
   }, [api, code, me]);
 
   return (
-    <AccountPage title="An invite" foot={me ? <SignedInAs api={api} me={me} /> : undefined}>
+    <AccountPage title="Join" foot={me ? <SignedInAs api={api} me={me} /> : undefined}>
       {problem ? (
         <>
           <p className="account-problem" role="alert">{problem}</p>
@@ -166,7 +166,7 @@ function Join({ api, me, code }: { api: RoomApi; me: Me | null; code: string }) 
       ) : needSignIn ? (
         <SignIn
           api={api}
-          intro={me ? 'Sign in again with the address the invite was sent to.' : `${WHAT} Sign in with the address the invite was sent to.`}
+          intro={me ? 'Sign in again to join.' : `${WHAT} Sign in to join.`}
           invite={code}
           onSignedIn={done}
         />
