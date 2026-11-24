@@ -4753,18 +4753,34 @@ button:disabled {
   top: calc(env(safe-area-inset-top) + 72px);
 }
 
-/* An open panel is too narrow for the open tab's name and the huddle's name side by side: the huddle button keeps its
-   icon. (Only while open: a closed panel is as wide as its content, and containment would take that away.) */
+/* (The huddle's name and the open tab's name, side by side. Only while open: a closed panel is as wide as its content, and containment would take that away.) */
 .rail[data-open='true'] .rail-head {
   container-type: inline-size;
 }
 
-@container (max-width: 440px) {
-  .rail-people .huddle-join > span {
+/* The huddle keeps its name unless the open tab's own name is long enough that they would not fit side by side. The
+   longer the name, the wider the panel has to be (the numbers are the head's width, a panel's width less its border). */
+@container (max-width: 384px) {
+  .rail-head[data-tab='comments'] .rail-people .huddle-join > span {
     display: none;
   }
+}
 
-  .rail-people .huddle-join {
+@container (max-width: 366px) {
+  .rail-head[data-tab='simulator'] .rail-people .huddle-join > span {
+    display: none;
+  }
+}
+
+@container (max-width: 384px) {
+  .rail-head[data-tab='comments'] .rail-people .huddle-join {
+    gap: 0;
+    padding: 0 9px;
+  }
+}
+
+@container (max-width: 366px) {
+  .rail-head[data-tab='simulator'] .rail-people .huddle-join {
     gap: 0;
     padding: 0 9px;
   }

@@ -1211,7 +1211,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
             }}
           />
         )}
-        <header className="rail-head">
+        <header className="rail-head" data-tab={rightNow ?? undefined}>
           {(!empty || (room && status === 'ready')) && (
             <div className="bar-panels" role="group" aria-label="Panels">
               {!empty && (
