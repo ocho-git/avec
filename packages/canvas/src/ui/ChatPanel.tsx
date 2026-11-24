@@ -9,8 +9,10 @@ import type { Viewer } from '../model/asks.ts';
 import { chatBlocks, inline, paragraphs, stillPending } from '../model/chatview.ts';
 import { agentName, laneFolder, agentApp } from '../model/threads.ts';
 import type { CanvasStore } from '../store/store.ts';
-import { askAgent, levelWith } from './AgentFace.tsx';
-import { SendIcon } from './icons.tsx';
+import { AgentMark, askAgent, levelWith } from './AgentFace.tsx';
+import { ChevronDown, MicIcon, PeopleIcon, ReturnIcon } from './icons.tsx';
+import { useDictation } from './dictation.ts';
+import { Select } from './Select.tsx';
 
 interface Props {
   store: CanvasStore;
@@ -34,6 +36,8 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
+  // What is said settles into the text, after what was typed.
+  const dictation = useDictation((said) => setText((t) => (t && !/\s$/.test(t) ? `${t} ${said}` : `${t}${said}`)));
   const atEnd = useRef(true);
   const agent = lane.agent ?? 'claude';
   const name = agentName(agent);
@@ -79,69 +83,90 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
     if ('problem' in result) return setProblem(result.problem);
     setSent((s) => [...s, promptText(body, agent)]);
     setText('');
+    dictation.stop();
     atEnd.current = true;
   };
 
-  const status = (() => {
+  const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  // One line under the name: where it is.
+  const line = (() => {
     switch (presence.kind) {
       case 'offline':
-        return `${mac} is offline. What you send waits until it is back.`;
+        return `${mac} is offline`;
       case 'working':
-        return 'Working. What you send goes next.';
+        return 'Working';
       case 'listening':
-        return presence.until ? `Woken from the canvas, until ${new Date(presence.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}.` : null;
+        return presence.until ? `Listening · woken until ${clock(presence.until)}` : `Listening on ${onMac}`;
       case 'waking':
-        return `Asking ${onMac} to wake it.`;
+        return `Waking on ${onMac}`;
       case 'away':
-        return mayWake ? `Not open on ${onMac}.` : `Not open on ${onMac}. It reads this once ${owner} opens ${agentApp(agent)} in ${laneFolder(lane)}.`;
+        return `Away · not open on ${onMac}`;
     }
   })();
+  // Above the box, only when what you send will not be read at once.
+  const footnote =
+    presence.kind === 'offline' ? 'What you send waits until it is back.' : presence.kind === 'away' && !mayWake ? `${name} reads this once ${owner} opens ${agentApp(agent)} in ${laneFolder(lane)}.` : null;
 
   return (
-    <div className="dock-pane chat" aria-label={`${name}'s conversation`}>
-      <header className="dock-head chat-head">
-        <h2>{name}</h2>
-        <span className="chat-state" data-presence={presence.kind}>
-          {presenceLine(presence, mac)}
-        </span>
-      </header>
-      {mine && shared && (
-        <button
-          type="button"
-          role="switch"
-          className="switch chat-share"
-          aria-checked={state.chatShared[lane.id] === true}
-          onClick={() => void propose({ type: 'lane.chatShared', laneId: lane.id, shared: state.chatShared[lane.id] !== true })}
-        >
-          <span className="switch-track" aria-hidden="true" />
-          {state.chatShared[lane.id] ? 'Shown to people who may prompt it' : 'Only you see this conversation'}
-        </button>
-      )}
+    <div className="dock-pane talk" aria-label={`${name}'s conversation`}>
+      <section className="talk-top" aria-label={name}>
+        <div className="talk-top-card">
+          <span className="talk-avatar" data-presence={presence.kind} aria-hidden="true">
+            <AgentMark />
+          </span>
+          <span className="share-who">
+            <strong>{name}</strong>
+            <span className="talk-line" data-presence={presence.kind}>
+              {line}
+            </span>
+          </span>
+          {presence.kind === 'away' && mayWake && (
+            <button type="button" className="talk-wake" disabled={busy} onClick={() => void wake()} title={`Runs it on ${onMac} for 30 minutes. It can read and edit files and reply; no shell.`}>
+              Wake
+            </button>
+          )}
+        </div>
+        {mine && shared && (
+          // Who besides the owner may read it. Off: nobody, not even people who may prompt Claude.
+          <Select
+            label="Who can read this conversation"
+            icon={<PeopleIcon />}
+            value={state.chatShared[lane.id] ? 'shared' : 'owner'}
+            onChange={(next) => void propose({ type: 'lane.chatShared', laneId: lane.id, shared: next === 'shared' })}
+            options={[
+              { value: 'owner', label: 'Only you can read this' },
+              { value: 'shared', label: `Everyone who can prompt ${name} can read this` },
+            ]}
+          />
+        )}
+      </section>
 
       <div
         ref={list}
-        className="dock-body chat-list"
+        className="dock-body talk-list"
         onScroll={(e) => {
           const el = e.currentTarget;
           atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }}
       >
         {view.closed ? (
-          <p className="chat-empty">{view.closed}</p>
+          <p className="talk-empty">{view.closed}</p>
         ) : !view.loaded && !offline ? (
-          <p className="chat-empty">Loading</p>
+          <p className="talk-empty">Loading</p>
         ) : blocks.length === 0 && pending.length === 0 ? (
-          <p className="chat-empty">{offline ? `${mac} is offline.` : `Nothing yet. What you ask ${name} here, and what it says back, shows up here.`}</p>
+          <p className="talk-empty">{offline ? `${mac} is offline.` : `Nothing yet. What you ask ${name} here, and what it says back, shows up here.`}</p>
         ) : (
           <>
             {blocks.map((b) =>
               b.kind === 'person' ? (
-                <div key={b.id} className="chat-person" data-mine={(b.who === 'You') || undefined}>
-                  <span className="chat-who">{b.who}</span>
-                  <Text text={b.text} />
+                <div key={b.id} className="talk-person">
+                  {b.who !== 'You' && <span className="talk-who">{b.who}</span>}
+                  <div className="talk-bubble">
+                    <Text text={b.text} />
+                  </div>
                 </div>
               ) : b.kind === 'agent' ? (
-                <div key={b.id} className="chat-agent">
+                <div key={b.id} className="talk-agent">
                   <Text text={b.text} />
                 </div>
               ) : (
@@ -149,47 +174,85 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
               ),
             )}
             {pending.map((p, i) => (
-              <div key={`pending-${i}`} className="chat-person" data-mine data-pending>
-                <span className="chat-who">You · {presence.kind === 'away' || presence.kind === 'offline' ? 'waiting' : 'sending'}</span>
-                <Text text={p} />
+              <div key={`pending-${i}`} className="talk-person" data-pending>
+                <div className="talk-bubble">
+                  <Text text={p} />
+                </div>
+                <span className="talk-sent">{presence.kind === 'away' || presence.kind === 'offline' ? 'Waiting' : 'Sent'}</span>
               </div>
             ))}
+            {presence.kind === 'working' && (
+              <div className="talk-working" aria-label="Working">
+                <span className="talk-dots" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              </div>
+            )}
           </>
         )}
       </div>
 
-      <footer className="chat-foot">
-        {status && <p className="chat-status">{status}</p>}
-        {presence.kind === 'away' && presence.note && <p className="chat-note">{presence.note}</p>}
-        {presence.kind === 'away' && mayWake && (
-          <button type="button" className="chat-wake" disabled={busy} onClick={() => void wake()} title={`Runs it on ${onMac} for 30 minutes. It can read and edit files and reply; no shell.`}>
-            Wake {name}
-          </button>
-        )}
-        {level >= 2 ? (
-          <form className="agent-card-ask chat-ask" onSubmit={(e) => void send(e)}>
-            <textarea
-              className="agent-card-input"
-              rows={1}
-              maxLength={3900}
-              placeholder={`Ask ${name}…`}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) void send(e);
-              }}
-            />
-            <button type="submit" className="agent-card-send" disabled={busy || !text.trim()} aria-label="Send">
-              <SendIcon />
-            </button>
-          </form>
-        ) : (
-          <p className="chat-status">To ask {name} something, tag @{agent} in a comment. It goes to {owner} first.</p>
-        )}
+      <footer className="talk-foot">
+        {presence.kind === 'away' && presence.note && <p className="talk-note">{presence.note}</p>}
         {problem && (
-          <p className="chat-note" role="alert">
+          <p className="talk-note" role="alert">
             {problem}
           </p>
+        )}
+        {footnote && <p className="talk-status">{footnote}</p>}
+        {dictation.problem && <p className="talk-note">{dictation.problem}</p>}
+        {level >= 2 ? (
+          <form className="talk-composer" data-listening={dictation.listening || undefined} onSubmit={(e) => void send(e)} onClick={(e) => (e.currentTarget.querySelector('textarea') as HTMLTextAreaElement | null)?.focus()}>
+            <div className="talk-field">
+              {/* Words still being heard show after the text, grey and slanted, until they settle into it. */}
+              <div className="talk-mirror" aria-hidden="true">
+                <span>{text}</span>
+                {dictation.interim && <i>{`${text && !/\s$/.test(text) ? ' ' : ''}${dictation.interim}`}</i>}
+                {'\u200b'}
+              </div>
+              <textarea
+                className="talk-input"
+                rows={1}
+                maxLength={3900}
+                placeholder={dictation.listening ? '' : `Reply to ${name}…`}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) void send(e);
+                }}
+              />
+            </div>
+            <button type="submit" className="talk-icon" disabled={busy || !text.trim()} aria-label="Send" title="Send  ↩">
+              <ReturnIcon />
+            </button>
+            {dictation.supported && (
+              <button
+                type="button"
+                className="talk-icon talk-mic"
+                aria-pressed={dictation.listening}
+                aria-label={dictation.listening ? 'Stop listening' : 'Speak'}
+                title={dictation.listening ? 'Stop listening' : 'Speak'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (dictation.listening) dictation.stop();
+                  else dictation.start();
+                }}
+              >
+                <MicIcon />
+              </button>
+            )}
+          </form>
+        ) : (
+          <p className="talk-status">To ask {name} something, tag @{agent} in a comment. It goes to {owner} first.</p>
+        )}
+        {dictation.listening && (
+          <div className="talk-meter" aria-hidden="true">
+            {dictation.levels.map((l, i) => (
+              <i key={i} style={{ height: `${Math.max(2, Math.round(l * 14))}px` }} />
+            ))}
+          </div>
         )}
       </footer>
     </div>
@@ -200,7 +263,7 @@ function Text({ text }: { text: string }) {
   return (
     <>
       {paragraphs(text).map((p, i) => (
-        <p key={i} className="chat-text">
+        <p key={i} className="talk-text">
           {inline(p).map((part, j) =>
             part.t === 'code' ? <code key={j}>{part.s}</code> : part.t === 'bold' ? <strong key={j}>{part.s}</strong> : <Fragment key={j}>{part.s}</Fragment>,
           )}
@@ -210,22 +273,27 @@ function Text({ text }: { text: string }) {
   );
 }
 
-/** What the agent did in a row: the last few, with the rest a tap away. */
+/** What the agent did in a row: one quiet line, open for the rest. */
 function Tools({ lines }: { lines: string[] }) {
-  const [all, setAll] = useState(false);
-  const shown = all || lines.length <= 3 ? lines : lines.slice(-3);
+  const [open, setOpen] = useState(false);
+  const last = lines.at(-1) ?? '';
+  const summary = lines.length === 1 ? last : `${last} and ${lines.length - 1} more`;
+  if (lines.length === 1) return <div className="talk-tools"><span className="talk-tool">{summary}</span></div>;
   return (
-    <div className="chat-tools">
-      {!all && lines.length > 3 && (
-        <button type="button" className="chat-more" onClick={() => setAll(true)}>
-          {lines.length - 3} more
-        </button>
+    <div className="talk-tools" data-open={open || undefined}>
+      <button type="button" className="talk-tool talk-tool-head" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <span>{summary}</span>
+        <ChevronDown />
+      </button>
+      {open && (
+        <div className="talk-tool-list">
+          {lines.map((l, i) => (
+            <span key={i} className="talk-tool">
+              {l}
+            </span>
+          ))}
+        </div>
       )}
-      {shown.map((l, i) => (
-        <span key={i} className="chat-tool">
-          {l}
-        </span>
-      ))}
     </div>
   );
 }
