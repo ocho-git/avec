@@ -64,3 +64,17 @@ export function compose(canvas: { id: string; name: string }, origin: string, pi
   ].join('');
   return { subject, text, html };
 }
+
+/** An invite by email: who asks, to which canvas, and the link that signs them in and takes them there. */
+export function composeInvite(canvasName: string, from: string, link: string): { subject: string; text: string; html: string } {
+  const subject = `${from} invited you to ${canvasName} on Avec`;
+  const text = `${from} invited you to ${canvasName} on Avec, where every branch of an app is open as it runs, with its agent and the people working on it.\n\nJoin: ${link}\n\nSign in with this email address. The link works for a week.`;
+  const html = [
+    '<div style="font:15px/1.5 -apple-system,system-ui,sans-serif;color:#1d1d1f;max-width:520px">',
+    `<p style="margin:0 0 12px"><b>${escape(from)}</b> invited you to <b>${escape(canvasName)}</b> on Avec, where every branch of an app is open as it runs, with its agent and the people working on it.</p>`,
+    `<p style="margin:0 0 22px"><a href="${escape(link)}" style="display:inline-block;padding:10px 18px;background:#0071e3;color:#fff;border-radius:10px;text-decoration:none;font-weight:600">Join ${escape(canvasName)}</a></p>`,
+    '<p style="margin:0;color:#86868b;font-size:13px">Sign in with this email address. The link works for a week.</p>',
+    '</div>',
+  ].join('');
+  return { subject, text, html };
+}

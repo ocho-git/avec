@@ -46,7 +46,12 @@ export const directory = (env: Env): Directory => new Directory(d1(env.DB));
 
 export function apiDeps(env: Env): ApiDeps {
   const huddle = env.REALTIME_ACCOUNT && env.REALTIME_APP && env.REALTIME_TOKEN ? { accountId: env.REALTIME_ACCOUNT, appId: env.REALTIME_APP, token: env.REALTIME_TOKEN, preset: env.REALTIME_PRESET ?? 'group_call_host' } : undefined;
-  return { dir: new Directory(d1(env.DB)), keys, projectId: env.FIREBASE_PROJECT ?? '', sessionSecret: env.SESSION_SECRET ?? '', secure: env.DEV !== '1', ...(huddle ? { huddle } : {}) };
+  const email = env.EMAIL;
+  return {
+    dir: new Directory(d1(env.DB)), keys, projectId: env.FIREBASE_PROJECT ?? '', sessionSecret: env.SESSION_SECRET ?? '', secure: env.DEV !== '1', ...(huddle ? { huddle } : {}),
+    ...(email ? { mail: (to: string, m: { subject: string; text: string; html: string }) => email.send({ to, from: { email: 'notifications@avec.dev', name: 'Avec' }, ...m }) } : {}),
+    kick: (canvasId: string, personId: string) => (env.ROOMS.get(env.ROOMS.idFromName(canvasId)) as unknown as { kick(personId: string): Promise<number> }).kick(personId),
+  };
 }
 
 const devPerson = (raw: string | null | undefined): Person | undefined => {

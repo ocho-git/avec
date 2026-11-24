@@ -52,6 +52,26 @@ export class CanvasRoom extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
+  /**
+   * Someone was taken off this canvas: every connection of theirs closes now (pages, streams, and their Macs).
+   * They cannot connect again, since the Worker checks the canvas's list on every connect. Returns how many closed.
+   */
+  async kick(personId: string): Promise<number> {
+    let closed = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      const who = (ws.deserializeAttachment() as Attached | null)?.who;
+      const theirs = who?.kind === 'person' ? who.person.id === personId : who?.kind === 'host' ? who.owner.id === personId : false;
+      if (!theirs) continue;
+      try {
+        ws.close(4003, 'Taken off this canvas.');
+      } catch {
+        // Already gone.
+      }
+      closed++;
+    }
+    return closed;
+  }
+
   /** The room, read from storage when it has just woken. */
   #get(canvasId: string): Room {
     if (this.#room) return this.#room;

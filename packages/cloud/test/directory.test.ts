@@ -8,7 +8,7 @@ import { Directory, type Sql } from '../src/directory.ts';
 function directory(clock = { now: 1_800_000_000_000 }) {
   const db = new DatabaseSync(':memory:');
   db.exec('pragma foreign_keys = on');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     // Rows as plain objects, which is how D1 gives them.

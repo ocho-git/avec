@@ -1,5 +1,6 @@
 // What the page and the daemon ask the Worker outside a canvas's room: signing in, canvases, invites, and
 // linking a Mac. Web-standard requests and responses only, so it is tested in Node with the real directory.
+import { composeInvite } from './mail.ts';
 import type { Person } from './core.ts';
 import type { Directory } from './directory.ts';
 import { joinHuddle, type HuddleConfig } from './huddle.ts';
@@ -17,6 +18,10 @@ export interface ApiDeps {
   secure: boolean;
   /** Set when the huddle is set up on this deployment. */
   huddle?: HuddleConfig;
+  /** Sends an email (invites). Without it an invite is a link to pass on by hand. */
+  mail?: (to: string, message: { subject: string; text: string; html: string }) => Promise<unknown>;
+  /** Closes every connection of someone taken off a canvas, at once. */
+  kick?: (canvasId: string, personId: string) => Promise<unknown>;
   now?: () => number;
 }
 
@@ -123,11 +128,32 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
     return json(200, {});
   }
 
-  const canvas = /^(GET|POST) \/api\/c\/([A-Za-z0-9_-]{1,64})\/(members|invites|settings|huddle)$/.exec(route);
+  // Taking someone off a canvas: its owner only. They are let go at once and stay out until invited again.
+  const removal = /^DELETE \/api\/c\/([A-Za-z0-9_-]{1,64})\/members\/(p_[A-Za-z0-9]{3,40})$/.exec(route);
+  if (removal) {
+    const done = await deps.dir.remove(removal[1]!, me.id, removal[2]!);
+    if (done !== true) return refuse(403, done);
+    await deps.kick?.(removal[1]!, removal[2]!).catch(() => undefined);
+    return json(200, {});
+  }
+
+  const canvas = /^(GET|POST) \/api\/c\/([A-Za-z0-9_-]{1,64})\/(members|invites|settings|huddle|join-link)$/.exec(route);
   if (canvas) {
     const [, method, canvasId, what] = canvas;
-    if (!(await deps.dir.role(canvasId!, me.id))) return refuse(404, 'No such canvas.'); // Not "forbidden": whether it exists is not theirs to know.
-    if (method === 'GET' && what === 'members') return json(200, { members: await deps.dir.members(canvasId!) });
+    const role = await deps.dir.role(canvasId!, me.id);
+    if (!role) return refuse(404, 'No such canvas.'); // Not "forbidden": whether it exists is not theirs to know.
+    if (method === 'GET' && what === 'members') {
+      // Everyone sees who is on it. The owner also sees who is on the way, who was taken off, and the join link.
+      const members = await deps.dir.members(canvasId!);
+      if (role !== 'owner') return json(200, { members });
+      const code = await deps.dir.joinCode(canvasId!, me.id);
+      return json(200, { members, invited: await deps.dir.pendingInvites(canvasId!), removed: await deps.dir.removedFrom(canvasId!), ...(code ? { joinLink: `${url.origin}/join/${code}` } : {}) });
+    }
+    // A new join link: the old one stops working. For a link that went somewhere it should not have.
+    if (method === 'POST' && what === 'join-link') {
+      const code = await deps.dir.rotateJoinCode(canvasId!, me.id);
+      return code ? json(200, { joinLink: `${url.origin}/join/${code}` }) : refuse(403, 'Only the owner of this canvas can make a new link.');
+    }
     // Joining the canvas's huddle: a pass for this person, for this canvas's meeting only.
     if (method === 'POST' && what === 'huddle') {
       if (!deps.huddle) return refuse(503, 'The huddle is not set up yet.');
@@ -142,9 +168,19 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
       await deps.dir.setEmailMode(canvasId!, me.id, mode);
       return json(200, { email: mode });
     }
+    // An invite goes out by email, with a link that signs them in and takes them to the canvas. The link comes back
+    // too, for when the email does not arrive.
     if (method === 'POST' && what === 'invites') {
-      const code = await deps.dir.invite(canvasId!, me.id, text((await body(request)).email, 200));
-      return code ? json(200, { link: `${url.origin}/join/${code}` }) : refuse(400, 'That is not an email address.');
+      const email = text((await body(request)).email, 200).trim().toLowerCase();
+      const code = await deps.dir.invite(canvasId!, me.id, email);
+      if (!code) return refuse(400, /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? 'They were taken off this canvas. Only its owner can invite them again.' : 'That is not an email address.');
+      const link = `${url.origin}/join/${code}`;
+      let sent = false;
+      if (deps.mail) {
+        const name = (await deps.dir.canvasName(canvasId!)) ?? 'a canvas';
+        sent = await deps.mail(email, composeInvite(name, me.name, link)).then(() => true, () => false);
+      }
+      return json(200, { link, sent });
     }
   }
   return refuse(404, 'Not found.');

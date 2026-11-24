@@ -11,7 +11,7 @@ const origin = 'https://avec.dev';
 /** The API over a real directory on SQLite, with a signing key of our own standing in for Google's. */
 async function world() {
   const db = new DatabaseSync(':memory:');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     first: async <T>(text: string, ...params: (string | number | null)[]) => { const row = db.prepare(text).get(...params); return row && ({ ...row } as T); },
@@ -143,4 +143,61 @@ test('a person sets how they show up: a name and a username nobody else has', as
   assert.equal((await anna('POST', '/api/me', { username: 'anna' }, 'https://evil.example')).status, 403, 'not from another site');
   assert.equal((await jip('POST', '/api/me', { username: '' })).body.profile.username, undefined, 'a username can be given up');
   assert.deepEqual((await jip('GET', `/api/c/${canvas.id}/members`)).body.members.map((m: { name: string }) => m.name), ['Jip van der Velde']);
+});
+
+test('sharing: an invite goes out by email, a join link can be shared and replaced, and someone taken off stays off', async () => {
+  const w = await world();
+  const sent: { to: string; subject: string; text: string }[] = [];
+  const kicked: string[] = [];
+  w.deps.mail = async (to, m) => void sent.push({ to, ...m });
+  w.deps.kick = async (canvasId, personId) => void kicked.push(`${canvasId}:${personId}`);
+  const jip = w.browser(), anna = w.browser(), bo = w.browser();
+  await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  await anna('POST', '/api/session', { idToken: await w.token('uid-anna', 'anna@example.com') });
+  await bo('POST', '/api/session', { idToken: await w.token('uid-bo', 'bo@example.com') });
+  const canvas = (await jip('POST', '/api/canvases', { name: 'zwaailicht' })).body;
+
+  // An email invite: the email carries the link.
+  const invite = await jip('POST', `/api/c/${canvas.id}/invites`, { email: 'Anna@Example.com' });
+  assert.equal(invite.body.sent, true);
+  assert.equal(sent[0]!.to, 'anna@example.com');
+  assert.match(sent[0]!.subject, /invited you to zwaailicht/);
+  assert.ok(sent[0]!.text.includes(invite.body.link));
+  assert.deepEqual((await jip('GET', `/api/c/${canvas.id}/members`)).body.invited.map((i: { email: string }) => i.email), ['anna@example.com']);
+
+  // The join link: anyone with it gets in.
+  const owner = (await jip('GET', `/api/c/${canvas.id}/members`)).body;
+  assert.match(owner.joinLink, /^https:\/\/avec\.dev\/join\/[A-Za-z0-9_-]{43}$/);
+  assert.equal((await jip('GET', `/api/c/${canvas.id}/members`)).body.joinLink, owner.joinLink, 'the same link until it is replaced');
+  const code = owner.joinLink.split('/').at(-1);
+  assert.equal((await bo('POST', '/api/invites/accept', { code, idToken: await w.token('uid-bo', 'bo@example.com') })).body.joined, canvas.id);
+  const asMember = (await bo('GET', `/api/c/${canvas.id}/members`)).body;
+  assert.equal(asMember.joinLink, undefined, 'only the owner sees the link');
+  assert.equal(asMember.removed, undefined);
+
+  // A new link: the old one stops working.
+  const fresh = (await jip('POST', `/api/c/${canvas.id}/join-link`)).body.joinLink;
+  assert.notEqual(fresh, owner.joinLink);
+  assert.equal((await bo('POST', `/api/c/${canvas.id}/join-link`)).status, 403, 'only the owner makes a new link');
+  assert.equal((await anna('POST', '/api/invites/accept', { code, idToken: await w.token('uid-anna', 'anna@example.com') })).status, 403, 'the old link');
+
+  // Taking Bo off: only the owner can, Bo is let go at once, and neither the link nor his invite gets him back.
+  const bob = (await jip('GET', `/api/c/${canvas.id}/members`)).body.members.find((m: { name: string }) => m.name === 'bo').id;
+  assert.equal((await bo('DELETE', `/api/c/${canvas.id}/members/${bob}`)).status, 403);
+  assert.equal((await jip('DELETE', `/api/c/${canvas.id}/members/${bob}`)).status, 200);
+  assert.deepEqual(kicked, [`${canvas.id}:${bob}`]);
+  assert.equal((await bo('GET', `/api/c/${canvas.id}/members`)).status, 404);
+  const back = await bo('POST', '/api/invites/accept', { code: fresh.split('/').at(-1), idToken: await w.token('uid-bo', 'bo@example.com') });
+  assert.equal(back.status, 403);
+  assert.match(back.body.error, /taken off/);
+  assert.deepEqual((await jip('GET', `/api/c/${canvas.id}/members`)).body.removed.map((r: { name: string }) => r.name), ['bo']);
+
+  // Only the owner can invite him again, and that invite lets him back in.
+  const annaIn = await anna('POST', '/api/invites/accept', { code: invite.body.link.split('/').at(-1), idToken: await w.token('uid-anna', 'anna@example.com') });
+  assert.equal(annaIn.body.joined, canvas.id);
+  assert.equal((await anna('POST', `/api/c/${canvas.id}/invites`, { email: 'bo@example.com' })).status, 400);
+  const again = await jip('POST', `/api/c/${canvas.id}/invites`, { email: 'bo@example.com' });
+  assert.equal((await bo('POST', '/api/invites/accept', { code: again.body.link.split('/').at(-1), idToken: await w.token('uid-bo', 'bo@example.com') })).body.joined, canvas.id);
+  assert.deepEqual((await jip('GET', `/api/c/${canvas.id}/members`)).body.removed, []);
+  assert.equal((await jip('DELETE', `/api/c/${canvas.id}/members/${(await jip('GET', '/api/me')).body.person.id}`)).status, 403, 'not yourself');
 });

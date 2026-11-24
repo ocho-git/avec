@@ -142,10 +142,18 @@ export class Directory {
     await this.#sql.run('insert into settings (person, canvas, email) values (?, ?, ?) on conflict (person, canvas) do update set email = excluded.email', personId, canvasId, mode);
   }
 
-  /** An invite for one email address, good for a week. Returns the code for the link, which is not kept. */
+  /**
+   * An invite for one email address, good for a week. Returns the code for the link, which is not kept.
+   * Someone taken off the canvas can only be invited back by its owner, and that invite is what lets them back.
+   */
   async invite(canvasId: string, by: string, email: string): Promise<string | undefined> {
     const address = email.trim().toLowerCase();
-    if (!(await this.role(canvasId, by)) || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address) || address.length > 200) return undefined;
+    const role = await this.role(canvasId, by);
+    if (!role || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address) || address.length > 200) return undefined;
+    if (await this.#wasRemoved(canvasId, { email: address })) {
+      if (role !== 'owner') return undefined;
+      await this.#sql.run('delete from removed where canvas = ? and (email = ? or person in (select id from people where lower(email) = ?))', canvasId, address, address);
+    }
     const code = newSecret();
     await this.#sql.run('insert into invites (code_hash, canvas, email, created_by, expires_at) values (?, ?, ?, ?, ?)', await hashSecret(code), canvasId, address, by, this.#now() + 7 * day);
     return code;
@@ -158,7 +166,7 @@ export class Directory {
   async acceptInvite(code: string, person: Person, who: Pick<SignedIn, 'email' | 'emailVerified'>): Promise<{ canvas: string } | string> {
     const hash = await hashSecret(code);
     const invite = await this.#sql.first<{ canvas: string; email: string; expires_at: number; used_by: string | null }>('select canvas, email, expires_at, used_by from invites where code_hash = ?', hash);
-    if (!invite) return 'This invite is not known.';
+    if (!invite) return this.#acceptJoinLink(code, person, who);
     if (invite.used_by === person.id || (await this.role(invite.canvas, person.id))) return { canvas: invite.canvas }; // Already in: opening the link again is fine.
     if (invite.used_by) return 'This invite has been used.';
     if (invite.expires_at <= this.#now()) return 'This invite has run out. Ask for a new one.';
@@ -169,6 +177,68 @@ export class Directory {
   }
 
   /** A Mac asks to be linked. `device` stays with the Mac; `user` is what its owner confirms in the browser. */
+  // The canvas's join link: whoever has it may join, unless they were taken off the canvas.
+
+  /** The join link's code, made the first time its owner asks. Only the owner sees it. */
+  async joinCode(canvasId: string, by: string): Promise<string | undefined> {
+    if ((await this.role(canvasId, by)) !== 'owner') return undefined;
+    const row = await this.#sql.first<{ join_code: string | null }>('select join_code from canvases where id = ?', canvasId);
+    return row?.join_code ?? this.rotateJoinCode(canvasId, by);
+  }
+
+  /** A new join link. The old one stops working at once: for a link that went somewhere it should not have. */
+  async rotateJoinCode(canvasId: string, by: string): Promise<string | undefined> {
+    if ((await this.role(canvasId, by)) !== 'owner') return undefined;
+    const code = newSecret();
+    await this.#sql.run('update canvases set join_code = ? where id = ?', code, canvasId);
+    return code;
+  }
+
+  async #acceptJoinLink(code: string, person: Person, who: Pick<SignedIn, 'email' | 'emailVerified'>): Promise<{ canvas: string } | string> {
+    if (!code) return 'This invite is not known.';
+    const canvas = await this.#sql.first<{ id: string }>('select id from canvases where join_code = ?', code);
+    if (!canvas) return 'This link no longer works. Ask for a new one.';
+    if (await this.role(canvas.id, person.id)) return { canvas: canvas.id };
+    const stored = await this.#sql.first<{ email: string | null }>('select email from people where id = ?', person.id);
+    const email = (who.emailVerified ? who.email : undefined) ?? stored?.email ?? undefined;
+    if (await this.#wasRemoved(canvas.id, { person: person.id, ...(email ? { email: email.toLowerCase() } : {}) })) return 'You were taken off this canvas. Ask its owner to invite you again.';
+    await this.#sql.run("insert or ignore into members (canvas, person, role, created_at) values (?, ?, 'member', ?)", canvas.id, person.id, this.#now());
+    return { canvas: canvas.id };
+  }
+
+  async #wasRemoved(canvasId: string, who: { person?: string; email?: string }): Promise<boolean> {
+    const row = await this.#sql.first<{ n: number }>('select count(*) as n from removed where canvas = ? and (person = ? or lower(email) = ?)', canvasId, who.person ?? '', who.email ?? '');
+    return (row?.n ?? 0) > 0;
+  }
+
+  /**
+   * Takes someone off a canvas. Only its owner can, and not themselves. They are let go at once (their Macs
+   * too), their open invites stop working, and neither the join link nor signing in another way gets them back:
+   * only a new invite from the owner, by email.
+   */
+  async remove(canvasId: string, by: string, personId: string): Promise<true | string> {
+    if ((await this.role(canvasId, by)) !== 'owner') return 'Only the owner of this canvas can take someone off it.';
+    if (personId === by) return 'You own this canvas.';
+    const person = await this.#sql.first<{ email: string | null }>('select p.email from members m join people p on p.id = m.person where m.canvas = ? and m.person = ?', canvasId, personId);
+    if (!person) return 'They are not on this canvas.';
+    const email = person.email?.toLowerCase() ?? null;
+    await this.#sql.run('insert into removed (canvas, person, email, removed_by, removed_at) values (?, ?, ?, ?, ?)', canvasId, personId, email, by, this.#now());
+    await this.#sql.run('delete from members where canvas = ? and person = ?', canvasId, personId);
+    await this.#sql.run('update hosts set revoked_at = ? where canvas = ? and person = ? and revoked_at is null', this.#now(), canvasId, personId);
+    if (email) await this.#sql.run('delete from invites where canvas = ? and lower(email) = ? and used_by is null', canvasId, email);
+    return true;
+  }
+
+  /** Invites not used yet and not run out, newest first: to show who is on the way. */
+  pendingInvites(canvasId: string): Promise<{ email: string; expires: number }[]> {
+    return this.#sql.all('select email, max(expires_at) as expires from invites where canvas = ? and used_by is null and expires_at > ? group by email order by expires desc', canvasId, this.#now());
+  }
+
+  /** Who was taken off, for the owner: by name when we know them. */
+  removedFrom(canvasId: string): Promise<{ person: string | null; name: string | null; email: string | null; at: number }[]> {
+    return this.#sql.all('select r.person, p.name, r.email, r.removed_at as at from removed r left join people p on p.id = r.person where r.canvas = ? order by r.removed_at desc', canvasId);
+  }
+
   async startLink(hostName: string): Promise<{ device: string; user: string; expires: number }> {
     const device = newSecret(), user = `${random(4)}-${random(4)}`, expires = this.#now() + 15 * 60_000;
     await this.#sql.run('insert into links (device_hash, user_code, host_name, expires_at) values (?, ?, ?, ?)', await hashSecret(device), user, hostName.trim().slice(0, 80) || 'A Mac', expires);
