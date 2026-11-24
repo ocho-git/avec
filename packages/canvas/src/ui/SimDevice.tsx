@@ -24,7 +24,7 @@ export function SimDevice({ width, height, rim, bezel, children }: { width: numb
     '--bezel': `${bezel}px`,
     '--w': `${width}px`,
     // A button: this wide, and standing this far out of the frame.
-    '--bw': `${Math.max(3, Math.round(width * 0.013))}px`,
+    '--bw': `${Math.max(4, Math.round(width * 0.018))}px`,
     '--bo': `${Math.max(2, Math.round(width * 0.0085))}px`,
   } as CSSProperties;
   return (
