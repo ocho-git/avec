@@ -335,3 +335,32 @@ test('the fixture takes proposals itself, setting the author and the tags', asyn
     store.close();
   }
 });
+
+test('welcome without its promised history reconnects instead of waiting forever', async () => {
+  const fake = fakeSocket();
+  const r = recorder();
+  const { stop } = daemonSource({ open: () => fake.socket, welcomeTimeoutMs: 5, retryMs: [1000] }).start(r.sink);
+  try {
+    fake.socket.onopen?.({});
+    fake.receive({ t: 'welcome', canvasId: 'local', head: 3 });
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(r.statuses.at(-1), 'reconnecting');
+    assert.ok(fake.closed());
+  } finally { stop(); }
+});
+
+test('partial replay stays visible when the remainder stalls', async () => {
+  const fake = fakeSocket();
+  const r = recorder();
+  const { stop } = daemonSource({ open: () => fake.socket, welcomeTimeoutMs: 5, retryMs: [1000] }).start(r.sink);
+  try {
+    fake.socket.onopen?.({});
+    fake.receive({ t: 'welcome', canvasId: 'local', head: 5 });
+    fake.receive({ t: 'entries', entries: entries.slice(0, 3) });
+    assert.equal(r.statuses.at(-1), 'ready');
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(r.statuses.at(-1), 'reconnecting');
+    assert.deepEqual(r.got.map(e => e.seq), [1, 2, 3]);
+    assert.equal(r.resets.count, 0);
+  } finally { stop(); }
+});

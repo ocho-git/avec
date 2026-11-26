@@ -95,3 +95,17 @@ test('listening is per host, only for its own lanes, and gone when the host goes
   assert.deepEqual(room.listening(), []);
   assert.deepEqual(room.hello(0).at(-1), { t: 'listening', lanes: [] });
 });
+
+test('initial canvas history arrives in bounded ordered batches and resumes without gaps', () => {
+  seq = 0;
+  const entries = [own({ type: 'lane.registered', lane }), ...Array.from({ length: 100 }, (_, i) => own(comment(`batch${i}`, 'hello')))];
+  const room = new Room('c1', storage(entries));
+  for (const since of [0, 17, 99, 101]) {
+    const messages = room.hello(since);
+    assert.equal(messages[0]!.t, 'welcome');
+    const batches = messages.filter(m => m.t === 'entries');
+    assert.ok(batches.every(m => m.entries.length <= 32));
+    assert.deepEqual(batches.flatMap(m => m.entries.map(e => e.seq)), entries.slice(since).map(e => e.seq));
+    assert.equal(messages.at(-1)!.t, 'listening');
+  }
+});

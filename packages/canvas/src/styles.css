@@ -8129,3 +8129,43 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .share-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .share-actions { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .share-body [role="alert"] { color: var(--text); }
+
+/* Keep initial sync inside the canvas. These are quiet placeholders, not a second page. */
+.canvas-scaffold {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 40px;
+  padding: 96px 40px 140px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.canvas-scaffold-group { flex: 0 0 280px; opacity: .65; }
+.canvas-scaffold-label { display: block; width: 84px; height: 7px; margin-bottom: 16px; border-radius: 4px; background: var(--press); }
+.canvas-scaffold-frames { display: flex; align-items: flex-start; gap: 12px; }
+.canvas-scaffold-frames > div { width: 204px; height: 144px; background: var(--placeholder); border: 1px solid var(--hairline); border-radius: 3px; }
+.canvas-scaffold-frames > div + div { width: 64px; }
+.canvas-connection {
+  position: absolute;
+  top: auto;
+  flex-direction: row;
+  animation: none;
+  left: 50%;
+  bottom: 84px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100% - 32px);
+  padding: 12px 16px;
+  border-radius: 14px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.canvas-connection small { display: block; margin-top: 3px; font-size: 12px; }
+.canvas-connection .text-button { flex: none; color: var(--text); }
+.canvas-connection-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); animation: canvas-connecting 1.6s ease-in-out infinite; }
+@keyframes canvas-connecting { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .canvas-connection-dot { animation: none; } }

@@ -65,9 +65,12 @@ export class Room {
   /** A canvas says hello: everything after what it already has. */
   hello(since: number): ServerMessage[] {
     const missed = this.#entries.slice(Math.max(0, since));
+    // Each message can be applied and painted without waiting for the entire history.
+    const batches: ServerMessage[] = [];
+    for (let i = 0; i < missed.length; i += 32) batches.push({ t: 'entries', entries: missed.slice(i, i + 32) });
     return [
       { t: 'welcome', workStatus: true, canvasId: this.canvasId, head: this.head, logId: this.#storage.logId() },
-      ...(missed.length ? [{ t: 'entries', entries: missed } satisfies ServerMessage] : []),
+      ...batches,
       { t: 'listening', lanes: this.listening() },
     ];
   }

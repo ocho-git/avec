@@ -90,6 +90,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
       const connect = () => {
         if (stopped) return;
         let welcomed = false;
+        let catchupHead = 0;
         let closed = false;
         let ws: Socket;
         try {
@@ -150,6 +151,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           }
         };
         ws.onmessage = (event) => {
+          if (closed || stopped) return;
           if (event.data === 'pong') return;
           const message = typeof event.data === 'string' ? parseServerMessage(event.data) : null;
           if (!message) return;
@@ -159,6 +161,9 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             live = true;
             tries = 0;
             clearTimeout(timer);
+            catchupHead = message.head;
+            // Welcome is not the data. A stalled initial replay must reconnect too.
+            if (message.head > sink.seq()) timer = setTimeout(end, welcomeTimeoutMs);
             // The log on the other side is not the one we hold: it was replaced while this page was open
             // (another name, or shorter than what we have). Everything here describes a canvas that is gone,
             // lanes included, so drop it and read the new log from the start.
@@ -166,6 +171,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             if (message.logId !== undefined) logId = message.logId;
             sink.you?.(message.you ?? null);
             if (replaced) {
+              clearTimeout(timer);
+              timer = setTimeout(end, welcomeTimeoutMs);
               sink.reset();
               send({ t: 'hello', canvasId, since: 0 });
               return;
@@ -176,7 +183,11 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             const fits = sink.entries(message.entries);
             // A gap means we missed something. Start again from what we have.
             if (!fits) end();
-            else sink.status('ready');
+            else {
+              clearTimeout(timer);
+              if (sink.seq() < catchupHead) timer = setTimeout(end, welcomeTimeoutMs);
+              sink.status('ready');
+            }
           } else if (message.t === 'listening') {
             sink.listening?.(message.lanes);
           } else if (message.t === 'hosts') {

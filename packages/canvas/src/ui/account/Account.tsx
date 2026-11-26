@@ -252,12 +252,12 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
  * A shared canvas that would not open: not signed in (sign in, then the page opens again), signed in but not on
  * it, or the room not answering. Never a blank page.
  */
-export function RoomGate({ api }: { api: RoomApi }) {
+export function RoomGate({ api, canvasId }: { api: RoomApi; canvasId: string }) {
   const [state, setState] = useState<'asking' | 'out' | 'not-member' | 'down'>('asking');
   useEffect(() => {
-    void api.me().then((answer) => setState(answer.ok ? 'not-member' : answer.status === 401 ? 'out' : 'down'));
-  }, [api]);
-  if (state === 'asking') return <div className="account" aria-busy="true" />;
+    void api.me().then((answer) => setState(answer.ok ? answer.value.canvases.some(c => c.id === canvasId) ? 'down' : 'not-member' : answer.status === 401 ? 'out' : 'down'));
+  }, [api, canvasId]);
+  if (state === 'asking') return null;
   if (state === 'out') {
     return (
       <AccountPage title="Sign in">
@@ -275,14 +275,6 @@ export function RoomGate({ api }: { api: RoomApi }) {
       </AccountPage>
     );
   }
-  return (
-    <AccountPage title="This canvas did not answer">
-      <p className="account-lead">Try again in a moment.</p>
-      <p>
-        <button type="button" className="account-button" data-quiet onClick={() => location.reload()}>
-          Try again
-        </button>
-      </p>
-    </AccountPage>
-  );
+  // The canvas already shows the connection failure and retry action.
+  return null;
 }

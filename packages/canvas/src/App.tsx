@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { projectId, projectStorage, projectUrl } from './model/projects.ts';
 import { LocalHome } from './ui/account/LocalHome.tsx';
 import { Logo } from './ui/Logo';
+import { CanvasWaiting } from './ui/CanvasWaiting.tsx';
 import { AgentFace } from './ui/AgentFace.tsx';
 import { ConversationsPanel } from './ui/ConversationsPanel.tsx';
 import { macOf } from './model/agentpresence.ts';
@@ -44,7 +45,7 @@ import { SharedSimPanel } from './ui/SharedSimPanel.tsx';
 import { Huddle } from './huddle/huddle.ts';
 import { canFloat, FaceCluster, FloatStrip, HuddleControls, openFloat, ScreenPips, type HuddleOptions } from './ui/HuddleUI.tsx';
 import { whereIsLog } from './store/where.ts';
-import { AccountPage, RoomGate } from './ui/account/Account.tsx';
+import { RoomGate } from './ui/account/Account.tsx';
 import { PeoplePanel } from './ui/account/PeoplePanel.tsx';
 import { Avatar, PeopleDirectory } from './ui/People.tsx';
 import { directoryOf } from './model/people.ts';
@@ -104,7 +105,7 @@ function loadShowResolved(storage: Pick<Storage, 'getItem'>): boolean {
 }
 
 export function App({ store, controller }: { store: CanvasStore; controller: ViewportController }) {
-  const { state, source, status, imageBase, online } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { state, source, status, imageBase } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [requested, setRequested] = useState(() => projectId(location.search, location.hash));
   useEffect(() => {
     const change = () => setRequested(projectId(location.search, location.hash));
@@ -115,7 +116,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const laneId = requested ?? (source === 'daemon' ? undefined : Object.keys(state.lanes)[0]);
   const lane = laneId ? state.lanes[laneId] : undefined;
   const viewport = useMemo(() => source === 'fixture' ? controller : new ViewportController(), [controller, laneId, source]);
-  useEffect(() => { document.title = lane ? `${lane.title} · Avec` : 'Projects · Avec'; }, [lane?.title]);
+  useEffect(() => { if (lane) document.title = `${lane.title} · Avec`; else if (source !== 'room') document.title = 'Projects · Avec'; }, [lane?.title, source]);
   useEffect(() => {
     if (source !== 'daemon' || !laneId) return;
     // Retain the project even when selection changes clear the fragment.
@@ -124,17 +125,13 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     url.searchParams.set('local', '');
     history.replaceState(history.state, '', url);
   }, [laneId, source]);
-  if (!lane && source === 'room') return <AccountPage title={status === 'failed' || requested && Object.keys(state.lanes).length ? 'Project unavailable' : status === 'connecting' ? 'Opening project…' : online?.length ? 'Syncing your project…' : 'Waiting for your project’s Mac…'}>
-    <p role="status">{status === 'failed' ? 'The connection could not be opened. Reload to try again.' : 'Your screens will appear automatically as they arrive. Keep Avec running on the project’s Mac.'}</p>
-    {status !== 'failed' && <progress aria-label="Receiving project" />}
-    <p><a href="/">Your projects</a></p>
-  </AccountPage>;
-  if (!lane && source !== 'fixture') return <LocalHome state={state} imageBase={imageBase} note={status === 'connecting' ? 'Connecting to Avec…' : requested ? 'This project is unavailable. Choose another project below.' : undefined} />;
+  if (!lane && source !== 'fixture' && source !== 'room') return <LocalHome state={state} imageBase={imageBase} note={status === 'connecting' ? 'Connecting to Avec…' : requested ? 'This project is unavailable. Choose another project below.' : undefined} />;
   return <ProjectCanvas key={laneId ?? 'fixture'} store={store} controller={viewport} project={laneId} />;
 }
 
 function ProjectCanvas({ store, controller, project }: { store: CanvasStore; controller: ViewportController; project: string | undefined }) {
   const { state, rev, source, status, imageBase, listening, online, you } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [openingTitle] = useState(() => document.title.replace(/\s*· Avec$/, '') || 'Project');
   const [storage] = useState(() => projectStorage(`${location.pathname}:${project ?? 'fixture'}`));
   const [seen] = useState(() => createSeenStore(storage));
   const seenRev = useSyncExternalStore(seen.subscribe, seen.version);
@@ -1282,6 +1279,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     ? (map?.screens.find((s) => s.id === selectedFrame.frame.subject.screenId)?.title ?? layout.groups.find((g) => g.id === selectedFrame.groupId)?.title ?? '')
     : '';
   const empty = frames.length === 0;
+  const awaitingScreens = empty && room && !Object.values(state.frames).some(f => f.laneId === laneId);
   const leftOpen = !empty && panels.navigator;
   // The panels stay drawn open while they shrink shut, showing what they showed.
   const leftShown = useRailMotion(leftRail, leftOpen);
@@ -1403,7 +1401,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           )}
           {source === 'daemon' && <a className="project-back" href={projectUrl(location.search)} title="All projects" aria-label="All projects">‹</a>}
           {empty ? (
-            <span className="bar-title">{lane?.title ?? 'Avec'}</span>
+            <span className="bar-title">{lane?.title ?? (source === 'room' ? openingTitle : 'Avec')}</span>
           ) : (
             <button type="button" className="bar-title bar-title-button" aria-expanded={panels.navigator} onClick={() => togglePanel('navigator')} title="Screens and flows  [">
               {lane?.title ?? 'Avec'}
@@ -1439,7 +1437,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           </>
         )}
       </aside>
-      <aside ref={rightRail} className="dock rail rail-right" data-open={rightShown} data-closing={(rightShown && rightTab === null) || undefined} aria-label="Panels">
+      <aside ref={rightRail} style={empty && !lane ? { visibility: 'hidden' } : undefined} className="dock rail rail-right" data-open={rightShown} data-closing={(rightShown && rightTab === null) || undefined} aria-label="Panels">
         {rightShown && !narrow && (
           <div
             className="rail-grip"
@@ -1590,13 +1588,12 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         </div>
       )}
 
-      {empty && status !== 'connecting' && !(narrow && rightTab !== null) && (
+      {awaitingScreens && !(narrow && rightTab !== null) && <CanvasWaiting status={status} online={online} unavailable={!!project && !lane && Object.keys(state.lanes).length > 0} />}
+      {empty && !awaitingScreens && status !== 'connecting' && !(narrow && rightTab !== null) && (
         <div className="empty">
-          <p className="empty-title">{status === 'failed' ? 'Nothing to show' : source === 'room' ? (online?.length ? 'Syncing your screens…' : 'Waiting for the project’s Mac…') : appearance === 'dark' ? 'No dark captures yet' : 'No stills yet'}</p>
+          <p className="empty-title">{status === 'failed' ? 'Nothing to show' : appearance === 'dark' ? 'No dark captures yet' : 'No stills yet'}</p>
           <p>
-            {source === 'room'
-              ? status === 'failed' ? 'This shared canvas did not answer. Try again in a moment.' : 'Screens appear automatically as they arrive. Keep Avec running on the project’s Mac.'
-              : source === 'daemon'
+            {source === 'room' ? 'This appearance has no captures yet. Choose another appearance below.' : source === 'daemon'
               ? status === 'failed' ? 'The Avec daemon on this Mac did not answer. Start it with avec in a checkout.' : 'Stills appear here after the agent’s next turn.'
               : 'There is no fixture. Run npm run fixture -w @avec/canvas, then reload.'}
           </p>
@@ -1737,7 +1734,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           }}
         />
       )}
-      {room && status === 'failed' && <RoomGate api={roomApi} />}
+      {room && !lane && status === 'failed' && <RoomGate api={roomApi} canvasId={canvasId} />}
     </div>
     </ListeningContext.Provider>
     </PeopleDirectory.Provider>
