@@ -1,0 +1,26 @@
+import type { CanvasState, Lane } from '@avec/protocol';
+import type { CanvasCard } from '../auth/api.ts';
+import { framesAsOf } from './versions.ts';
+import { projectUrl } from './projects.ts';
+
+export interface ProjectCard extends CanvasCard {
+  href: string;
+  imageBase: string;
+  detail?: string;
+  local?: boolean;
+  platform?: 'ios' | 'web';
+}
+export interface SharedProjects {
+  home: string;
+  projects: { id: string; name: string; href: string; connected: boolean }[];
+}
+export function localProjectCard(state: CanvasState, lane: Lane, search: string, imageBase: string): ProjectCard {
+  const frame = framesAsOf(state, lane.id).sort((a, b) => b.capturedAt - a.capturedAt)[0];
+  const version = state.versions[state.laneVersions[lane.id]?.at(-1) ?? ''];
+  const screen = frame && state.maps[lane.id]?.screens.find((s) => s.id === frame.subject.screenId);
+  return {
+    id: lane.id, name: lane.title, role: 'owner', href: projectUrl(search, lane.id), imageBase,
+    local: true, platform: lane.platform, detail: `On this Mac · ${lane.branch}`, activeAt: version?.createdAt ?? lane.createdAt,
+    ...(frame ? { cover: { ...frame.image, ...(frame.viewport ? { viewport: frame.viewport } : {}), lane: lane.title, title: screen?.title ?? frame.subject.screenId } } : {}),
+  };
+}

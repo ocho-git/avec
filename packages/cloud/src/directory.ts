@@ -124,6 +124,17 @@ export class Directory {
     );
   }
 
+  /** Minimal public metadata for someone holding a project or invitation URL. */
+  async previewName(canvasId: string): Promise<string | undefined> {
+    return (await this.#sql.first<{ name: string }>('select name from canvases where id = ?', canvasId))?.name;
+  }
+  async invitePreviewName(code: string): Promise<string | undefined> {
+    const joined = await this.#sql.first<{ name: string }>('select name from canvases where join_code = ?', code);
+    if (joined) return joined.name;
+    return (await this.#sql.first<{ name: string }>(`select c.name from invites i join canvases c on c.id = i.canvas
+      where i.code_hash = ? and i.expires_at > ? and i.used_by is null`, await hashSecret(code), this.#now()))?.name;
+  }
+
   async role(canvasId: string, personId: string): Promise<'owner' | 'member' | undefined> {
     return (await this.#sql.first<{ role: 'owner' | 'member' }>('select role from members where canvas = ? and person = ?', canvasId, personId))?.role;
   }

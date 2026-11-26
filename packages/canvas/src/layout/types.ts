@@ -18,6 +18,8 @@ export interface PlacedFrame {
   key: string;
   frame: Frame;
   groupId: string;
+  /** Expand the saved picture without changing its captured viewport. */
+  fullPage?: boolean;
   /** World units, which are points of the app's screens. */
   x: number;
   y: number;
@@ -62,6 +64,7 @@ export interface Layout {
   view: ViewMode;
   frames: PlacedFrame[];
   groups: PlacedGroup[];
+  sections?: { id:string; title:string; x:number; y:number; width:number; height:number }[];
   connectors: PlacedConnector[];
   missing: PlacedMissing[];
   /** Encloses every frame. Empty layouts have a zero rect. */

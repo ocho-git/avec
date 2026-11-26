@@ -133,6 +133,37 @@ export class Tiles {
     return this.#getStill.get(hash) !== undefined;
   }
 
+  /** Dimensions without decoding any pixels. */
+  metadata(hash: string): { width: number; height: number } | undefined {
+    const row = this.#getStill.get(hash) as StillRow | undefined;
+    return row && { width: row.width, height: row.height };
+  }
+
+  /** Decode only the storage tiles intersecting a requested rectangle. */
+  region(hash: string, rect: { left: number; top: number; width: number; height: number }): Pixels | undefined {
+    const row = this.#getStill.get(hash) as StillRow | undefined;
+    if (!row) return undefined;
+    const { left, top, width, height } = rect;
+    if (![left, top, width, height].every(Number.isInteger) || left < 0 || top < 0 || width <= 0 || height <= 0 || left + width > row.width || top + height > row.height) throw Error('Invalid image region');
+    const out = Buffer.allocUnsafe(width * height * row.channels);
+    const columns = Math.ceil(row.width / row.tile);
+    for (let y = Math.floor(top / row.tile) * row.tile; y < top + height; y += row.tile) {
+      for (let x = Math.floor(left / row.tile) * row.tile; x < left + width; x += row.tile) {
+        const tw = Math.min(row.tile, row.width - x), th = Math.min(row.tile, row.height - y);
+        const at = ((y / row.tile) * columns + x / row.tile) * NAME;
+        const stored = this.#getTile.get(row.tiles.subarray(at, at + NAME)) as { data: Uint8Array } | undefined;
+        if (!stored) throw Error(`Still ${hash} is missing a tile.`);
+        const raw = decodeTile(stored.data, tw, row.channels);
+        if (raw.length !== tw * th * row.channels) throw Error(`Still ${hash} has a damaged tile.`);
+        const x0 = Math.max(left, x), x1 = Math.min(left + width, x + tw);
+        for (let py = Math.max(top, y); py < Math.min(top + height, y + th); py++) {
+          raw.copy(out, ((py - top) * width + x0 - left) * row.channels, ((py - y) * tw + x0 - x) * row.channels, ((py - y) * tw + x1 - x) * row.channels);
+        }
+      }
+    }
+    return { data: out, width, height, channels: row.channels as 3 | 4 };
+  }
+
   /**
    * Whether a picture can be kept this way with nothing lost: 8 bits a channel and no colour profile.
    * Anything else (a pasted photo, say) stays the file it was.

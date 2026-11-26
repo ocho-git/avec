@@ -5,8 +5,12 @@ import type { ElementRegion, Platform, Rect } from '@avec/protocol';
 import type { Point, Size } from './viewport/math.ts';
 
 export interface VisibleRegion {
+  parent?: string;
+  component?: string;
+  source?: string;
   /** Position in the frame's own `regions` list. */
   index: number;
+  web?: import('@avec/protocol').WebAnchor;
   kind: string;
   label?: string;
   value?: string;
@@ -61,10 +65,10 @@ export function visibleRegions(regions: readonly ElementRegion[], size: Size, pl
     // A region that covers the whole screen says nothing and would swallow every click.
     if (rect.width >= size.width && rect.height >= size.height) return;
     if (isSystemElement(region, rect, platform)) return;
-    const v: VisibleRegion = { index, kind: region.kind, rect, frame: region.frame };
+    const v: VisibleRegion = { parent: region.parent, component: region.component, source: region.source, index, kind: region.kind, rect, frame: region.frame };
     if (region.label) v.label = region.label;
     if (region.value) v.value = region.value;
-    if (isOwnIdentifier(region.identifier)) v.identifier = region.identifier;
+    if (platform === 'web' || isOwnIdentifier(region.identifier)) v.identifier = region.identifier;
     out.push(v);
   });
   return out.sort((a, b) => a.rect.width * a.rect.height - b.rect.width * b.rect.height || a.index - b.index);

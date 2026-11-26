@@ -53,15 +53,30 @@ test('the grid leaves its gaps: between frames, between screens, and above every
   const layout = gridLayout({ frames, map });
   const at = (id: string) => layout.frames.find((p) => p.frame.id === id)!;
   assert.equal(at('list-empty').x - (at('list').x + at('list').width), GRID.frameGap);
-  const rows = [...new Set(layout.frames.map((p) => p.y))].sort((a, b) => a - b);
-  for (let i = 1; i < rows.length; i++) {
-    const above = layout.frames.filter((p) => p.y === rows[i - 1]);
-    const bottom = Math.max(...above.map((p) => p.y + p.height));
-    assert.equal(rows[i]! - bottom, GRID.rowGap);
+  for (const group of layout.groups) {
+    const cells = layout.frames.filter(p => p.groupId === group.id);
+    const rows = [...new Set(cells.map(p => p.y))].sort((a, b) => a - b);
+    for (let i = 1; i < rows.length; i++) {
+      const bottom = Math.max(...cells.filter(p => p.y === rows[i - 1]).map(p => p.y + p.height));
+      assert.equal(rows[i]! - bottom, GRID.rowGap);
+    }
   }
   assert.equal(layout.headroom, GRID.rowGap);
   const [first, second] = layout.groups;
   if (first && second && first.y === second.y) assert.equal(second.x - (first.x + first.width), GRID.groupGap);
+});
+
+test('large native sections wrap screens in pairs and filtering retains their positions', () => {
+  const screens = Array.from({length:20}, (_,i) => ({id:`S${i}`,title:`Screen ${i}`,layout:{section:i<10?'Browse':'Settings'},states:[{id:'default',title:'Default'}]}));
+  const map = {version:1 as const,app:{name:'Native'},screens,flows:[],transitions:[]};
+  const frames = screens.map(s=>frame(s.id,{screenId:s.id,stateId:'default'}));
+  const layout = gridLayout({frames,map});
+  assert.equal(layout.sections?.length,2);
+  assert.equal(layout.frames.length,20);
+  assert.equal(new Set(layout.groups.slice(0,10).map(g=>g.x)).size,2);
+  for(const a of layout.groups)for(const b of layout.groups)if(a!==b)assert(!intersects(a,b));
+  const filtered=gridLayout({frames:[frames[9]!],known:frames,map});
+  assert.deepEqual(filtered.frames[0],layout.frames.find(p=>p.frame.id===frames[9]!.id));
 });
 
 test('bounds enclose every frame and start at the origin', () => {
@@ -76,7 +91,7 @@ test('groups know their frames and their box', () => {
   const layout = gridLayout({ frames, map });
   const list = layout.groups.find((g) => g.id === 'List')!;
   assert.deepEqual(list.frameIds, ['list', 'list-empty', 'open-0', 'open-2']);
-  assert.equal(list.width, 402 * 4 + GRID.frameGap * 3);
+  assert.equal(list.width, 402 * 3 + GRID.frameGap * 2);
   for (const p of layout.frames.filter((f) => f.groupId === 'List')) {
     assert.ok(p.x >= list.x && p.x + p.width <= list.x + list.width);
   }
@@ -113,8 +128,8 @@ test('no frames gives an empty layout', () => {
   assert.deepEqual(layout.bounds, { x: 0, y: 0, width: 0, height: 0 });
 });
 
-test('grid and flows are the layouts built so far', () => {
-  assert.deepEqual(Object.keys(layouts), ['grid', 'flows']);
+test('the available layouts include full pages', () => {
+  assert.deepEqual(Object.keys(layouts), ['grid', 'full', 'flows']);
 });
 
 test('a first look shows everything when the stills stay readable', () => {
@@ -133,4 +148,15 @@ test('a first look on a phone starts at the top left with stills large enough to
   assert.ok(402 * v.k >= MIN_FIRST_LOOK, `frame is ${402 * v.k} px wide`);
   assert.equal(v.x, insets.left);
   assert.equal(v.y, insets.top);
+});
+
+test('web states align by viewport and wrap variants into rows without enormous horizontal strips',()=>{
+ const states=Array.from({length:12},(_,i)=>[1280,390].map(width=>({id:`s${i}-${width}`,title:`State ${i}`,web:{path:`/?state=${i}`,viewport:{width,height:800}}}))).flat();
+ const webMap={version:1 as const,app:{name:'Test'},screens:[{id:'Web',title:'Web',states}],flows:[],transitions:[]};
+ const webFrames=states.map(s=>frame(s.id,{screenId:'Web',stateId:s.id},{source:'web',web:s.web,image:{hash:'a',...s.web.viewport,scale:1}}));
+ const layout=gridLayout({frames:webFrames,map:webMap});assert.equal(layout.frames.length,24);assert.equal(layout.groups[0]!.width,1280+GRID.frameGap+390);
+ const desktop=layout.frames.filter(f=>f.width===1280),mobile=layout.frames.filter(f=>f.width===390);
+ assert.equal(new Set(desktop.map(f=>f.x)).size,1);assert.equal(new Set(mobile.map(f=>f.x)).size,1);assert.equal(new Set(desktop.map(f=>f.y)).size,12);
+ for(const a of layout.frames)for(const b of layout.frames)if(a!==b)assert(!intersects(a,b));
+ const filtered=gridLayout({frames:[webFrames[20]!],known:webFrames,map:webMap});assert.deepEqual(filtered.frames[0],layout.frames.find(f=>f.frame.id===webFrames[20]!.id));
 });

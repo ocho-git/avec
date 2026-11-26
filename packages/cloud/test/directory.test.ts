@@ -115,3 +115,22 @@ test('cards: each canvas with its picture, who is in it now, newest activity fir
   assert.equal(cards.find((c) => c.id === quiet.id)!.cover, undefined);
   assert.deepEqual(await dir.cardsOf(anna.id), [], 'only canvases they are on');
 });
+
+test('link previews reveal only names and never consume invitations; expired and rotated invitations lose their name', async () => {
+  const { dir, clock } = directory();
+  const owner = await dir.signIn(jipIn), guest = await dir.signIn(annaIn);
+  const canvas = await dir.createCanvas(owner, 'Preview project');
+  assert.equal(await dir.previewName(canvas.id), 'Preview project');
+  const code = (await dir.invite(canvas.id, owner.id, annaIn.email))!;
+  assert.equal(await dir.invitePreviewName(code), 'Preview project');
+  assert.equal(await dir.invitePreviewName(code), 'Preview project');
+  assert.deepEqual(await dir.acceptInvite(code, guest, annaIn), { canvas: canvas.id });
+  assert.equal(await dir.invitePreviewName(code), undefined);
+  const join = (await dir.joinCode(canvas.id, owner.id))!;
+  assert.equal(await dir.invitePreviewName(join), 'Preview project');
+  await dir.rotateJoinCode(canvas.id, owner.id);
+  assert.equal(await dir.invitePreviewName(join), undefined);
+  const expires = (await dir.invite(canvas.id, owner.id, 'next@example.com'))!;
+  clock.now += 8 * 86_400_000;
+  assert.equal(await dir.invitePreviewName(expires), undefined);
+});

@@ -99,7 +99,7 @@ test('reading a diff, preview blocks and the coverage export', () => {
 });
 
 const map: ScreenMap = {
-  version: 1, app: { name: 'App' },
+  version: 1, app: { name: 'App', appearances: ['light'] },
   screens: [
     { id: 'Detail', title: 'Detail', states: [{ id: 'one', title: 'One', preview: { file: 'App/Detail.swift', name: 'Detail' } }, { id: 'long', title: 'Long', preview: { file: 'App/Detail.swift', name: 'Detail, long' } }] },
     { id: 'List', title: 'List', states: [{ id: 'list', title: 'List', preview: { file: 'App/List.swift', name: 'List' } }] },

@@ -92,7 +92,7 @@ export class Simulator {
     // The same text size and appearance for every still, whatever someone last set on this simulator.
     // Other sizes and dark mode are states of their own to capture, not an accident of the device.
     await this.simctl('ui', this.udid, 'content_size', 'large').catch(() => undefined);
-    await this.simctl('ui', this.udid, 'appearance', 'light').catch(() => undefined);
+    // Capture jobs select and restore appearance inside the simulator queue.
     if (await this.#alive()) return;
     // No --allow-exec, ever: this server only needs the tree and touch input.
     // A port nothing else has: asking for one that another simulator's server holds makes serve-sim answer with

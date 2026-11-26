@@ -3,9 +3,13 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "dependencies": {
     "@avec/protocol": "*",
+    "@openai/codex": "0.169.1",
+    "playwright": "1.65.1",
     "serve-sim": "0.1.49",
     "sharp": "^0.35.5",
     "ws": "^8.23.0"

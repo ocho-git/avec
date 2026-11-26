@@ -22,7 +22,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (!idOk(proposed.thread?.id) || !idOk(proposed.comment?.id) || state.threads[proposed.thread.id] || state.comments[proposed.comment.id]) return 'Bad or reused id.';
       if (!body) return 'A comment needs text, at most 4000 characters.';
       if (!anchor) return 'The comment is not attached to a known lane.';
-      const versionId = state.laneVersions[anchor.laneId]?.at(-1);
+      const versionId = anchor.web?.versionId ?? state.laneVersions[anchor.laneId]?.at(-1);
       // Drawings the comment is about: only ones that exist, and not more than a handful.
       const drawn = Array.isArray(proposed.thread.strokes) ? proposed.thread.strokes.filter((id): id is string => typeof id === 'string' && !!state.strokes[id]).slice(0, 20) : [];
       return {
@@ -81,7 +81,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (!idOk(m?.id) || state.media[m.id]) return 'Bad or reused id.';
       if (typeof m.laneId !== 'string' || !state.lanes[m.laneId]) return 'The picture is not attached to a known lane.';
       const place = m.place as unknown as Record<string, unknown> | undefined;
-      if (!place || !['grid', 'flows', 'map', 'play'].includes(String(place.view)) || ![place.x, place.y, place.width].every((n) => Number.isFinite(n)) || !((place.width as number) > 0)) return 'The picture needs a place: a view, x, y and a width.';
+      if (!place || !['grid', 'flows', 'map', 'play', 'full'].includes(String(place.view)) || ![place.x, place.y, place.width].every((n) => Number.isFinite(n)) || !((place.width as number) > 0)) return 'The picture needs a place: a view, x, y and a width.';
       const image = m.image as unknown as Record<string, unknown> | undefined;
       if (!image || typeof image.hash !== 'string' || !hasImage(image.hash)) return 'Upload the picture first: its hash is not known here.';
       if (![image.width, image.height, image.scale].every((n) => Number.isFinite(n) && (n as number) > 0)) return 'The picture needs its width, height and scale.';
@@ -126,7 +126,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       const lane = state.lanes[typeof proposed.laneId === 'string' ? proposed.laneId : ''];
       if (!lane) return 'There is no such lane.';
       if (me.kind !== 'person' || levelOn(state, lane, me.id, here) < 3) return 'Only people who may start processes on this Mac can wake its agent.';
-      return { type: 'agent.wakeAsked', laneId: lane.id };
+      return { type: 'agent.wakeAsked', laneId: lane.id, ...(proposed.agent === 'codex' || proposed.agent === 'claude' ? { agent: proposed.agent } : {}) };
     }
     case 'approval.answered': {
       // Letting an agent do something on a Mac is its owner's alone, never granted to anyone else.
@@ -155,17 +155,38 @@ function anchorOf(input: unknown, state: CanvasState): Anchor | undefined {
   if (typeof a.laneId !== 'string' || !state.lanes[a.laneId]) return undefined;
   const short = (v: unknown) => (typeof v === 'string' && v.length > 0 && v.length <= 200 ? v : undefined);
   const anchor: Anchor = { laneId: a.laneId };
-  const screenId = short(a.screenId), stateId = short(a.stateId), element = short(a.element);
+  const screenId = short(a.screenId), stateId = short(a.stateId), element = typeof a.element === 'string' && a.element.length <= 500 ? a.element : undefined;
+  if (a.appearance !== undefined && a.appearance !== 'light' && a.appearance !== 'dark') return undefined;
+  if (a.appearance) anchor.appearance = a.appearance;
   if (screenId) anchor.screenId = screenId;
   if (stateId) anchor.stateId = stateId;
   if (element) anchor.element = element;
+  const w = a.web as Anchor['web'];
+  if (w) {
+    const recipe = state.maps[a.laneId]?.screens.find(s => s.id === screenId)?.states.find(s => s.id === stateId)?.web;
+    if (!recipe || typeof w.path !== 'string' || !/^\/(?!\/)/.test(w.path) || /[\\\r\n]/.test(w.path) || w.path.length > 2048 || !w.viewport || !w.scroll || !w.rect) return undefined;
+    if (![w.viewport.width, w.viewport.height].every(n => Number.isInteger(n) && n >= 240 && n <= 3840)) return undefined;
+    if (![w.scroll.x, w.scroll.y, w.rect.x, w.rect.y, w.rect.width, w.rect.height].every(n => Number.isFinite(n) && Math.abs(n) <= 10_000_000) || w.rect.width < 0 || w.rect.height < 0) return undefined;
+    anchor.web = { path: w.path, viewport: { width: w.viewport.width, height: w.viewport.height }, scroll: { x: w.scroll.x, y: w.scroll.y }, rect: { x: w.rect.x, y: w.rect.y, width: w.rect.width, height: w.rect.height }, ...(typeof w.label === 'string' ? { label: w.label.slice(0, 200) } : {}) };
+    if (w.mode === 'saved' || w.mode === 'live') anchor.web.mode = w.mode;
+    if (w.versionId && state.versions[w.versionId]?.laneId === a.laneId) anchor.web.versionId = w.versionId;
+    if (w.referenceFrameId) {
+      const frame = state.frames[w.referenceFrameId];
+      if (w.mode !== 'saved' || !frame || frame.web?.path !== w.path || frame.laneId !== a.laneId || frame.subject.screenId !== screenId || frame.subject.stateId !== stateId || frame.source !== 'web' || (frame.subject.appearance ?? 'light') !== (anchor.appearance ?? 'light')) return undefined;
+      const viewport = frame.viewport ?? frame.web?.viewport;
+      if (!viewport || viewport.width !== w.viewport.width || viewport.height !== w.viewport.height) return undefined;
+      anchor.web.referenceFrameId = frame.id;
+      anchor.web.versionId = frame.versionId;
+    }
+
+  }
   const flowId = short(a.flowId);
   if (flowId && Number.isInteger(a.stepIndex) && (a.stepIndex as number) >= 0) {
     anchor.flowId = flowId;
     anchor.stepIndex = a.stepIndex as number;
   }
   const place = a.place as Record<string, unknown> | undefined;
-  if (place && ['grid', 'flows', 'map', 'play'].includes(String(place.view)) && Number.isFinite(place.x) && Number.isFinite(place.y)) {
+  if (place && ['grid', 'flows', 'map', 'play', 'full'].includes(String(place.view)) && Number.isFinite(place.x) && Number.isFinite(place.y)) {
     anchor.place = { view: place.view as 'grid', x: place.x as number, y: place.y as number };
   }
   return anchor;

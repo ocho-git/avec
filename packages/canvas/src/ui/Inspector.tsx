@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import type { Anchor, CanvasState, Iteration, Lane, Op, Thread, ViewMode } from '@avec/protocol';
 import type { FrameLines } from '../chrome.ts';
 import type { PlacedFrame } from '../layout/index.ts';
@@ -18,6 +18,7 @@ interface InspectorProps {
   lane: Lane | undefined;
   placed: PlacedFrame;
   region: VisibleRegion | null;
+  onRegion?(region: VisibleRegion): void;
   screenTitle: string;
   lines: FrameLines;
   /** Threads on this element, or on this frame's screen and state. */
@@ -46,15 +47,37 @@ export function Inspector(props: InspectorProps) {
   const where = [screenTitle, lines.title !== screenTitle ? lines.title : '', lines.state].filter(Boolean).join(' · ');
   const change = changeLabel(placed.frame);
   // Only an element with our own identifier can carry a comment that survives a re-render.
-  const pinnable = region === null || region.identifier !== undefined;
+  const pinnable = region === null || region.web !== undefined || region.identifier !== undefined;
+  const ancestors: import('@avec/protocol').ElementRegion[] = [];
+  let current = region;
+  const visited = new Set<string>();
+  while (current && ancestors.length < 20) {
+    const parent = current.parent ? placed.frame.regions.find(r => r.identifier === current!.parent) : undefined;
+    if (!parent?.identifier || visited.has(parent.identifier)) break;
+    visited.add(parent.identifier); ancestors.unshift(parent); current = { ...parent, index: -1, rect: parent.frame };
+  }
+  const selectRegion = (r: import('@avec/protocol').ElementRegion) => {
+    const web = region?.web ? { ...region.web, rect: { ...r.frame, x: r.frame.x - region.web.scroll.x, y: r.frame.y - region.web.scroll.y }, label: r.label } : undefined;
+    props.onRegion?.({ ...r, index: placed.frame.regions.indexOf(r), frame: r.frame, rect: placed.fullPage || !web ? r.frame : web.rect, web });
+  };
   const listening = useListening();
   const held = (threadId: string) => {
     const r = listening.request(threadId);
     return r ? requestLine(r) : null;
   };
 
+  // Freeze at selection time; subsequent resizes or captures must not rewrite an open draft.
+  const anchor = useMemo(() => {
+    const base = anchorFor(placed.frame, region?.identifier);
+    if (region?.web) return { ...base, web: region.web };
+    if (!placed.frame.web) return base;
+    const reference = state.frames[placed.frame.referenceFrameId ?? placed.frame.id];
+    const viewport = reference?.web?.viewport ?? { width: placed.width, height: placed.height };
+    return { ...base, web: { path: reference?.web?.path ?? placed.frame.web.path, mode: reference ? 'saved' as const : 'live' as const,
+      ...(reference ? {referenceFrameId: reference.id} : {}), versionId: reference?.versionId ?? placed.frame.versionId,
+      viewport: {...viewport}, scroll: {x:0,y:0}, rect: {x:0,y:0,...viewport} } };
+  }, [placed.frame.id, region]);
   const send = async (text: string): Promise<string | null> => {
-    const anchor = anchorFor(placed.frame, region?.identifier);
     const thread = { id: newId('th'), anchor, status: 'open' as const, createdAt: 0 };
     const comment = { id: newId('cm'), threadId: thread.id, author: { kind: 'system' as const }, text, mentions: [], createdAt: 0 };
     const result = await propose({ type: 'thread.opened', thread, comment });
@@ -69,7 +92,7 @@ export function Inspector(props: InspectorProps) {
         <div className="panel-title">
           <h2>{region ? regionTitle(region) : where || placed.frame.title}</h2>
           <p className="panel-sub">
-            {region ? region.identifier ? <code>{region.identifier}</code> : 'No identifier of ours' : change ? change.text : 'Whole screen'}
+            {region?.web ? `${region.web.path} · ${region.web.viewport.width} × ${region.web.viewport.height}` : region ? region.identifier ? <code>{region.identifier}</code> : 'No identifier of ours' : change ? change.text : 'Whole screen'}
           </p>
         </div>
         {onOpenLive && (
@@ -139,10 +162,14 @@ export function Inspector(props: InspectorProps) {
         </button>
       )}
 
+      {!!ancestors.length && <nav className="element-parents" aria-label="Element hierarchy">{ancestors.map(r => <button key={r.identifier} onClick={() => selectRegion(r)} title={r.label || r.identifier}>{r.component || kindName(r.kind)}</button>)}<span>{region?.component || (region ? kindName(region.kind) : 'Page')}</span></nav>}
       <details className="details">
         <summary>Details</summary>
         {region ? (
           <dl>
+            <Row name="Appearance">{placed.frame.subject.appearance ?? 'light'}</Row>
+            {region.component && <Row name="Component">{region.component}</Row>}
+            {region.source && <Row name="Source"><code>{region.source}</code></Row>}
             <Row name="Kind">{kindName(region.kind)}</Row>
             <Row name="Identifier">{region.identifier ? <code>{region.identifier}</code> : <span className="none">None</span>}</Row>
             {region.label && <Row name="Label">{region.label}</Row>}
@@ -235,7 +262,7 @@ export function DrawingComposer({ lane, where, count, onSend, onClose }: {
 
 /** The anchor for a thread about a drawing on a still: the still's subject, with no element. */
 export function drawingAnchor(stroke: Anchor): Anchor {
-  const a: Anchor = { laneId: stroke.laneId };
+  const a: Anchor = { laneId: stroke.laneId, appearance: stroke.appearance };
   if (stroke.screenId !== undefined) a.screenId = stroke.screenId;
   if (stroke.stateId !== undefined) a.stateId = stroke.stateId;
   if (stroke.flowId !== undefined) {

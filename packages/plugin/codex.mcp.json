@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "avec": { "command": "node", "args": ["bin/tools.mjs"], "cwd": ".", "env": { "AVEC_AGENT": "codex" } }
+  }
+}

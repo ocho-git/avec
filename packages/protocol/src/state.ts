@@ -5,6 +5,8 @@ import type { LogEntry } from './ops.ts';
 import { subjectKey, type Comment, type Frame, type Id, type Iteration, type Lane, type Take, type Level, type Media, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
 
 export interface CanvasState {
+  work?: Record<string, { commentIds: Id[]; phase: 'sending' | 'queued' | 'received' | 'paused' | 'review' | 'replied'; at: Time }>;
+  captures?: Record<Id, { versionId: Id; phase: 'updating' | 'ready' | 'failed'; note?: string; at: Time }>;
   /** Sequence number of the last entry applied. */
   seq: number;
   lanes: Record<Id, Lane>;
@@ -22,6 +24,7 @@ export interface CanvasState {
   threadComments: Record<Id, Id[]>;
   /** Tagged comments that have reached an agent: comment id to when and which session. */
   delivered: Record<Id, { at: Time; sessionId: string }>;
+  deliveredByAgent: Record<string, { at: Time; sessionId: string }>;
   /** Per Mac, per person: what its owner lets them do there. Nobody listed means level 1. */
   grants: Record<Id, Record<Id, { level: Level; by: Id; at: Time }>>;
   /** The owner's answer to a comment that asked an agent for something without the right to. */
@@ -74,7 +77,7 @@ export interface Wake {
 export function emptyState(): CanvasState {
   return {
     seq: 0, lanes: {}, versions: {}, laneVersions: {}, maps: {}, frames: {}, current: {},
-    threads: {}, comments: {}, threadComments: {}, delivered: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {}, iterations: {}, takeOf: {}, wakes: {}, chatShared: {}, approvals: {},
+    threads: {}, comments: {}, threadComments: {}, delivered: {}, deliveredByAgent: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {}, iterations: {}, takeOf: {}, wakes: {}, chatShared: {}, approvals: {},
   };
 }
 
@@ -94,13 +97,19 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
   state.seq = entry.seq;
   const op = entry.op;
   switch (op.type) {
+    case 'work.updated':
+      (state.work ??= {})[`${op.laneId}:${op.agent}`] = { commentIds: op.commentIds, phase: op.phase, at: entry.at };
+      break;
+    case 'capture.updated':
+      (state.captures ??= {})[op.laneId] = { versionId: op.versionId, phase: op.phase, ...(op.note ? { note: op.note } : {}), at: entry.at };
+      break;
     case 'lane.registered':
       state.lanes[op.lane.id] = op.lane;
       state.laneVersions[op.lane.id] ??= [];
       state.current[op.lane.id] ??= {};
       break;
     case 'turn.started': {
-      state.turns[op.turnId] = { id: op.turnId, laneId: op.laneId, sessionId: op.sessionId, startedAt: entry.at, touched: [] };
+      state.turns[op.turnId] = { id: op.turnId, laneId: op.laneId, sessionId: op.sessionId, ...(entry.actor.kind === 'agent' ? { agent: entry.actor.agent } : {}), startedAt: entry.at, touched: [] };
       state.running[op.sessionId] = op.turnId;
       break;
     }
@@ -171,6 +180,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     }
     case 'comment.delivered':
       state.delivered[op.commentId] = { at: entry.at, sessionId: op.sessionId };
+      state.deliveredByAgent[`${op.commentId}:${entry.actor.kind === 'agent' ? entry.actor.agent : 'claude'}`] = { at: entry.at, sessionId: op.sessionId };
       break;
     // The latest change wins by its time, not by its place in the log, for the same reason as above.
     case 'thread.resolved': {

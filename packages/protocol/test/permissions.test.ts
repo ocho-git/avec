@@ -29,6 +29,14 @@ function room() {
   return { state, propose, say, lane };
 }
 
+test('full-page notes retain a separate layout and presence can follow it', () => {
+  const { state, propose } = room();
+  assert.equal(propose(jip, { type: 'thread.opened', thread: { id: 'th_fullpage1', anchor: { laneId: 'lane_zw', place: { view: 'full', x: 200, y: 6000 } }, status: 'open', createdAt: 0 }, comment: { id: 'c_fullpage1', threadId: 'th_fullpage1', author: jip, text: 'A note beside the full page', mentions: [], createdAt: 0 } }), undefined);
+  assert.equal(state.threads.th_fullpage1!.anchor.place!.view, 'full');
+  const presence = { cursor: { view: 'full', x: 200, y: 6000 }, viewport: { view: 'full', x: 0, y: 0, zoom: 0.005 } };
+  assert.deepEqual(parseClientMessage(JSON.stringify({ t: 'presence', presence })), { t: 'presence', presence });
+});
+
 test('the owner may prompt; others wait for the owner, until granted or answered', () => {
   const { state, propose, say } = room();
   assert.equal(mayReachAgent(state, say(jip, 'jipp001', '@claude tidy this')), 'yes');

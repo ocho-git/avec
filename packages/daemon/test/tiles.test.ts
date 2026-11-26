@@ -9,6 +9,28 @@ import { Tiles, type Pixels } from '../src/tiles.ts';
 
 const home = (): string => mkdtempSync(join(tmpdir(), 'avec-tiles-'));
 
+test('region decoding matches exact crops across tile boundaries and ignores unrelated corrupt tiles', async () => {
+  const dir = home(), tiles = new Tiles(dir);
+  try {
+    for (const channels of [3, 4] as const) {
+      const p = picture(150, 210, channels);
+      const { hash } = await tiles.putPixels(p);
+      for (const rect of [{left:13,top:61,width:132,height:85},{left:128,top:192,width:22,height:18}]) {
+        const expected = await sharp(p.data,{raw:{width:p.width,height:p.height,channels}}).extract(rect).raw().toBuffer();
+        assert.deepEqual(tiles.region(hash,rect)!.data,expected);
+      }
+      assert.deepEqual(tiles.metadata(hash),{width:150,height:210});
+      assert.throws(()=>tiles.region(hash,{left:149,top:0,width:2,height:1}));
+      const db = new DatabaseSync(join(dir,'tiles.sqlite'));
+      const row = db.prepare('select tiles from still where hash = ?').get(hash) as {tiles:Uint8Array};
+      db.prepare('delete from tile where name = ?').run(row.tiles.subarray(row.tiles.length-12));
+      assert.equal(tiles.region(hash,{left:0,top:0,width:64,height:64})!.data.length,64*64*channels);
+      assert.throws(()=>tiles.pixels(hash));
+      db.close();
+    }
+  } finally {tiles.close();rmSync(dir,{recursive:true,force:true});}
+});
+
 /** A picture with flat areas, a gradient and noise, at a size that leaves part-tiles on both edges. */
 function picture(width = 150, height = 210, channels: 3 | 4 = 3, seed = 1): Pixels {
   const data = Buffer.alloc(width * height * channels);

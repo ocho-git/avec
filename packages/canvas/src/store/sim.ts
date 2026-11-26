@@ -26,7 +26,7 @@ export async function simInfo(base: string, signal?: AbortSignal): Promise<SimIn
 }
 
 /** Opens a state's preview live, or the app itself. Waits behind a capture, so it can take a while. */
-export async function openInSim(base: string, what: { screenId: string; stateId?: string | undefined } | { app: true }): Promise<{ ok: true } | { ok: false; reason: string }> {
+export async function openInSim(base: string, what: { screenId: string; stateId?: string | undefined; appearance?: 'light' | 'dark' } | { app: true }): Promise<{ ok: true } | { ok: false; reason: string }> {
   try {
     // Sent as plain text, like a picture upload: a simple request, with no preflight from the dev server's origin.
     const res = await fetch(`${base}/sim/open`, { method: 'POST', body: JSON.stringify(what) });
@@ -83,7 +83,9 @@ export class TouchLine {
 
   private socket(): WebSocket {
     if (this.ws && this.ws.readyState <= WebSocket.OPEN) return this.ws;
-    const url = this.base ? `${this.base.replace(/^http/, 'ws')}/sim/input` : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/sim/input`;
+    const target = new URL(`${this.base}/sim/input`, location.href);
+    target.protocol = target.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = target.href;
     const ws = new WebSocket(url);
     ws.onopen = () => {
       for (const text of this.queue) ws.send(text);

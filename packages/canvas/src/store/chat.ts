@@ -43,7 +43,13 @@ export class ChatHub {
   /** What came for a lane. Ignored when it is not the one asked for. */
   receive(laneId: string, items: readonly ChatItem[], reset: boolean, closed?: string): void {
     if (laneId !== this.#view.laneId) return;
-    const merged = reset ? [...items] : [...this.#view.items, ...items.filter((i) => !this.#view.items.some((h) => h.id === i.id))];
+    const merged = mergeItems(reset ? [] : this.#view.items, items);
     this.#set({ laneId, items: merged.slice(-KEEP), loaded: true, ...(closed ? { closed } : {}) });
   }
+}
+
+export function mergeItems(previous: readonly ChatItem[], next: readonly ChatItem[]): ChatItem[] {
+  const items = new Map(previous.map((i) => [i.id, i]));
+  for (const item of next) items.set(item.id, item);
+  return [...items.values()].slice(-KEEP);
 }

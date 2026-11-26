@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { filterOutline, type Outline, type OutlineRow } from '../model/outline.ts';
 import { LiveIcon } from './icons.tsx';
 
@@ -25,16 +25,21 @@ export function Navigator({ outline, selectedFrameId, onGo, liveFor }: Navigator
     row?.scrollIntoView({ block: 'nearest' });
   }, [selectedFrameId]);
 
-  const section = (title: string, rows: OutlineRow[]) =>
-    rows.length > 0 && (
+  const section = (title: string, rows: OutlineRow[]) => {
+    let previousSection: string | undefined;
+    return rows.length > 0 && (
       <section>
         <h3>{title}</h3>
         <ul>
           {rows.map((row) => {
+            const heading = row.section && row.section !== previousSection;
+            if (row.section) previousSection = row.section;
             const selected = (row.frameId !== undefined && row.frameId === selectedFrameId && (row.kind === 'state' || row.kind === 'step')) || undefined;
             const live = row.kind === 'state' ? liveFor?.(row) ?? null : null;
             return (
-            <li key={row.key} className="nav-item" data-selected={selected} data-live={live ? true : undefined}>
+            <Fragment key={row.key}>
+            {heading && <li className="nav-section"><h4>{row.section}</h4></li>}
+            <li className="nav-item" data-selected={selected} data-live={live ? true : undefined}>
               <button
                 type="button"
                 className="nav-row"
@@ -65,12 +70,13 @@ export function Navigator({ outline, selectedFrameId, onGo, liveFor }: Navigator
                   <LiveIcon />
                 </button>
               )}
-            </li>
+            </li></Fragment>
             );
           })}
         </ul>
       </section>
     );
+  };
 
   return (
     <div className="dock-pane" aria-label="Navigator">

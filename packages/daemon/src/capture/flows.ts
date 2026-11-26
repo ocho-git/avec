@@ -1,9 +1,10 @@
+import { withAppearance } from './appearance.ts';
 // Walks the flows of a screen map in the simulator: one picture and one tree per step.
 // A flow is stored as steps by element identifier, so it can be replayed here without the model.
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  matchesElement, subjectKey, validateMap,
+  captureAppearances, matchesElement, subjectKey, validateMap,
   type ElementRegion, type FrameSubject, type Id, type Lane, type MapFlow, type ScreenMap,
 } from '@avec/protocol';
 import type { Store } from '../store.ts';
@@ -108,13 +109,14 @@ function pick(regions: ElementRegion[], pattern: string): ElementRegion | undefi
 }
 
 /** Walks every flow and logs one frame per step, attached to the lane's newest version. */
-export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }): Promise<{ frames: Id[]; problems: string[] }> {
-  const versionId = store.state.laneVersions[lane.id]?.at(-1);
+export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, capturedVersion?: Id): Promise<{ frames: Id[]; problems: string[] }> {
+  const versionId = capturedVersion ?? store.state.laneVersions[lane.id]?.at(-1);
   if (!versionId) throw new Error('The lane has no version to attach stills to.');
   return sim.queue.run(async () => {
     await sim.ready();
     const problems: string[] = [];
     const stills = new Stills(store, lane, versionId);
+    for (const appearance of captureAppearances(map)) await withAppearance(sim, appearance, async () => {
     for (const flow of map.flows) {
       let steps: StepCapture[];
       try {
@@ -128,7 +130,7 @@ export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim
       for (const [stepIndex, planned] of flow.steps.entries()) {
         // Keep what ran for each step. A step the walk never got to keeps what had run where the walk stopped:
         // it is tried again when that code changes, not at every change.
-        const key = subjectKey({ screenId: planned.screen, flowId: flow.id, stepIndex });
+        const key = subjectKey({ screenId: planned.screen, flowId: flow.id, stepIndex, appearance });
         const reached = steps.find((s) => s.subject.stepIndex === stepIndex && !s.problem) ?? steps.find((s) => s.problem);
         if (coverage && tree && reached?.ran) coverage.records.put(key, tree, reached.ran);
         else coverage?.records.drop(key);
@@ -136,9 +138,10 @@ export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim
       for (const step of steps) {
         if (step.problem) problems.push(`Flow "${flow.id}", step ${(step.subject.stepIndex ?? 0) + 1}: ${step.problem}`);
         const sourceFile = map.screens.find((s) => s.id === step.subject.screenId)?.source;
-        stills.add({ subject: step.subject, source: 'flow', title: step.title, png: step.png, screen: step.screen, regions: step.regions, ...(sourceFile ? { sourceFile } : {}) });
+        stills.add({ subject: { ...step.subject, appearance }, source: 'flow', title: step.title, png: step.png, screen: step.screen, regions: step.regions, ...(sourceFile ? { sourceFile } : {}) });
       }
     }
+    });
     const frames = await stills.done();
     return { frames, problems };
   });

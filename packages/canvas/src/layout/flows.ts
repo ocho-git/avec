@@ -80,20 +80,22 @@ export const flowsLayout: LayoutFn = ({ frames, map, known }) => {
   let right = 0;
   const inFlows = new Set<string>();
 
-  for (const flow of flowsOf(all, map)) {
-    const group: PlacedGroup = { id: `flow:${flow.id}`, title: flow.title, x: 0, y, width: 0, height: 0, frameIds: [] };
+  for (const appearance of [...new Set(all.map(f => f.subject.appearance ?? 'light'))].sort().reverse()) for (const flow of flowsOf(all, map)) {
+    const suffix = appearance === 'dark' ? '@dark' : '';
+    const themed = frames.filter(f => (f.subject.appearance ?? 'light') === appearance);
+    const group: PlacedGroup = { id: `flow:${flow.id}${suffix}`, title: flow.title + (appearance === 'dark' ? ' · Dark' : ''), x: 0, y, width: 0, height: 0, frameIds: [] };
     const stacked = new Set<string>();
     let bottom = y;
     let x = 0;
     let shown = false;
     flow.steps.forEach((step, i) => {
       if (step.screen) inFlows.add(step.screen);
-      const atStep = (list: readonly Frame[]) => list.find((f) => f.subject.flowId === flow.id && (f.subject.stepIndex ?? 0) === i);
+      const atStep = (list: readonly Frame[]) => list.find((f) => (f.subject.appearance ?? 'light') === appearance && f.subject.flowId === flow.id && (f.subject.stepIndex ?? 0) === i);
       const frame = atStep(frames);
       const size = frame ? frameSize(frame) : usual;
       if (i > 0) {
         layout.connectors.push({
-          key: `${flow.id}#${i}`,
+          key: `${flow.id}${suffix}#${i}`,
           x: x - FLOWS.stepGap,
           y: y + FLOWS.connectorY,
           width: FLOWS.stepGap,
@@ -102,13 +104,13 @@ export const flowsLayout: LayoutFn = ({ frames, map, known }) => {
         });
       }
       if (frame) {
-        const placed: PlacedFrame = { key: `${flow.id}#${i}`, frame, groupId: group.id, x, y, width: size.width, height: size.height };
+        const placed: PlacedFrame = { key: `${flow.id}${suffix}#${i}`, frame, groupId: group.id, x, y, width: size.width, height: size.height };
         layout.frames.push(placed);
         group.frameIds.push(frame.id);
         shown = true;
       } else if (!atStep(all)) {
         // Never captured: the walk stopped before it. Its place says which screen it should have been.
-        const missing = { key: `${flow.id}#${i}`, x, y, width: usual.width, height: usual.height, title: screenTitle(step.screen) };
+        const missing = { key: `${flow.id}${suffix}#${i}`, x, y, width: usual.width, height: usual.height, title: screenTitle(step.screen) };
         const state = stateTitle(step.screen, step.state);
         layout.missing.push(state ? { ...missing, state } : missing);
         shown = true;
@@ -119,9 +121,9 @@ export const flowsLayout: LayoutFn = ({ frames, map, known }) => {
       if (step.screen && !stacked.has(step.screen)) {
         stacked.add(step.screen);
         let sy = y + size.height + FLOWS.stateGap;
-        for (const state of statesOf(step.screen, frames, map)) {
+        for (const state of statesOf(step.screen, themed, map)) {
           const s = frameSize(state);
-          layout.frames.push({ key: `${flow.id}#${i}/${state.id}`, frame: state, groupId: group.id, x, y: sy, width: s.width, height: s.height });
+          layout.frames.push({ key: `${flow.id}${suffix}#${i}/${state.id}`, frame: state, groupId: group.id, x, y: sy, width: s.width, height: s.height });
           group.frameIds.push(state.id);
           bottom = Math.max(bottom, sy + s.height);
           sy += s.height + FLOWS.stateGap;
@@ -132,7 +134,7 @@ export const flowsLayout: LayoutFn = ({ frames, map, known }) => {
     });
     if (!shown) {
       // Nothing of this flow passed the filter: leave the row out, and what it drew.
-      layout.connectors = layout.connectors.filter((c) => !c.key.startsWith(`${flow.id}#`));
+      layout.connectors = layout.connectors.filter((c) => !c.key.startsWith(`${flow.id}${suffix}#`));
       continue;
     }
     group.width = x - FLOWS.stepGap;

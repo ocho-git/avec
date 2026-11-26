@@ -24,7 +24,7 @@ export function newId(prefix: string, random: (n: number) => Uint8Array = (n) =>
 
 /** The anchor for a comment on a frame, or on one element of it. Never a pixel position. */
 export function anchorFor(frame: Frame, element?: string): Anchor {
-  const anchor: Anchor = { laneId: frame.laneId, screenId: frame.subject.screenId };
+  const anchor: Anchor = { laneId: frame.laneId, screenId: frame.subject.screenId, ...(frame.subject.appearance ? { appearance: frame.subject.appearance } : {}) };
   if (frame.subject.stateId !== undefined) anchor.stateId = frame.subject.stateId;
   if (element) anchor.element = element;
   return anchor;
@@ -33,7 +33,7 @@ export function anchorFor(frame: Frame, element?: string): Anchor {
 /** How a frame relates to an anchor: shows that very screen and state, the same screen in a state it cannot tell, or neither. */
 export function matchFrame(anchor: Anchor, frame: Frame): 'exact' | 'loose' | null {
   if (anchor.place || anchor.screenId === undefined || anchor.laneId !== frame.laneId) return null;
-  if (anchor.screenId !== frame.subject.screenId) return null;
+  if (anchor.screenId !== frame.subject.screenId || (anchor.appearance ?? 'light') !== (frame.subject.appearance ?? 'light')) return null;
   // A thread about a drawing on a flow step belongs to that step only: the step is a different picture.
   if (anchor.flowId !== undefined) {
     return frame.subject.flowId === anchor.flowId && (frame.subject.stepIndex ?? 0) === (anchor.stepIndex ?? 0) ? 'exact' : null;
@@ -184,7 +184,7 @@ export function agentState(state: CanvasState, threadId: Id): AgentState {
   let answer: Comment | null = null;
   for (const c of comments) {
     if (isAgentReply(c)) {
-      if (ask) answer = c;
+      if (ask && c.author.kind === 'agent' && c.author.agent === ask.agent && (!c.reply?.commentIds || c.reply.commentIds.includes(ask.comment.id))) answer = c;
       continue;
     }
     if (c.author.kind !== 'person') continue;

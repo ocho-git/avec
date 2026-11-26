@@ -1,7 +1,8 @@
+import { imageFile } from './image-files.ts';
 // The daemon's one local server: hooks and tools for the agent, the log and images for the canvas.
 // Binds to 127.0.0.1 only. Nothing here runs a command for a caller.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { userInfo } from 'node:os';
@@ -10,21 +11,32 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
-  admit, parseClientMessage, subjectKey, thumbnailWidths,
+  admit, parseClientMessage, subjectKey,
   type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type ServerMessage, type Take,
 } from '@avec/protocol';
 import { buildAndInstall } from './capture/build.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
-import { Simulator } from './capture/simulator.ts';
+import { Simulator, Queue } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
 import { Chats } from './chat.ts';
+import { Conversations, type CodexConnect } from './conversations.ts';
 import { Approvals } from './approvals.ts';
 import { Iterations, type TakeAgent } from './iterate.ts';
+import { newId } from './ids.ts';
+import { nativeMessage } from './native.ts';
+import { SourceRefresh, assertCaptureTree } from './refresh.ts';
+import { readiness } from './readiness.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
 import { parseInput } from './live.ts';
+import { sharedProjects } from './projects.ts';
+import { captureWeb, webSnapshotFailures } from './capture/web.ts';
+import { routeInventory } from './routes.ts';
+import { currentWebCapture, pendingWebSnapshots, webSnapshotSubjects, webSubjectKey } from './capture/web-budget.ts';
+import { WebProjects } from './web.ts';
 import { readShareConfig, Share, type ShareConfig } from './share.ts';
+import { ShareLink, projectShare, saveShareConfig } from './share-link.ts';
 import { clearOldStills, convertStills, type Converted } from './keep.ts';
 import { rescaleHelper } from './rescale.ts';
 import { Broadcast } from './stream.ts';
@@ -46,6 +58,7 @@ export interface Daemon {
 }
 
 export interface DaemonOptions {
+  codexConnect?: CodexConnect;
   port?: number;
   home?: string;
   /** Other origins a canvas may be served from, such as the Vite dev server. */
@@ -54,8 +67,12 @@ export interface DaemonOptions {
   canvasDir?: string;
   /** False in tests: do not move old stills into the tile store or clear old ones in the background. */
   tidyStills?: boolean;
+  /** Simulator transport override for isolated routing tests. */
+  simulator?: (udid: string) => Simulator;
   /** Share the canvas with this room. Defaults to what `share.json` in the home folder says, if it is there. */
   share?: ShareConfig;
+  /** Sharing service; configured on this Mac, never supplied by a web request. */
+  rooms?: string;
   /** Where takes' worktrees go. Defaults to `~/.avec/takes`. */
   takesDir?: string;
   /** How a woken agent's turn runs. Tests put a stand-in here; the default is Claude Code, headless. */
@@ -76,6 +93,8 @@ function localPerson(): Actor & { kind: 'person' } {
 export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> {
   const store = new Store(options.home ?? avecHome());
   const lanes = new Lanes(store);
+  const webCaptureAbort = new AbortController();
+  const web = new WebProjects(store.dir, () => [`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...(options.devOrigins ?? ['http://127.0.0.1:5173', 'http://localhost:5173'])], lane => lanes.syncMap(lane));
   lanes.endStaleTurns();
   const me = localPerson();
   // On this Mac's own page its owner is `me`. Once shared, the room has told us who that is there too.
@@ -89,6 +108,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   lanes.here = known ? { host: known.host, owners: new Set([me.id, known.owner.id]) } : { owners: new Set([me.id]) };
   const devOrigins = options.devOrigins ?? ['http://127.0.0.1:5173', 'http://localhost:5173'];
   const simulators = new Map<string, Simulator>();
+  const deviceJobs = new Map<string, Queue>();
+  const deviceQueue = (udid: string) => {
+    let queue = deviceJobs.get(udid);
+    if (!queue) { queue = new Queue(); deviceJobs.set(udid, queue); }
+    return queue;
+  };
+  const makeSimulator = (udid: string) => options.simulator?.(udid) ?? new Simulator(udid);
   const canvasDir = options.canvasDir ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'canvas', 'dist');
 
   // Which simulator each lane captures in, remembered across restarts.
@@ -123,7 +149,34 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
 
   /** Builds the lane's app, walks the map's flows in the simulator, and logs one still per step. */
-  async function capture(lane: Lane, udid: string, files?: ChangedFile[]): Promise<{ frames: number; problems: string[]; buildSeconds?: number; seconds: number }> {
+  function capture(lane: Lane, udid: string | undefined, files?: ChangedFile[], subjects?: ReadonlySet<string>): Promise<{ frames: number; problems: string[]; buildSeconds?: number; seconds: number }> {
+    return lanes.serial(lane.id, async () => {
+      lanes.syncMap(lane);
+      lanes.syncVersion(lane);
+      const versionId = store.state.laneVersions[lane.id]?.at(-1);
+      if (!versionId) throw new Error('No version to capture.');
+      store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating' });
+      try {
+        lanes.syncMap(lane);
+        const preview = web.status(lane);
+        if (!udid && !preview.origin) throw Error('The web preview stopped. Start it before taking snapshots.');
+        const abort = new AbortController();
+        if (!udid) webCaptures.set(lane.id, { versionId, abort });
+        const result = !udid ? await captureWeb(store, lane, preview.origin!, versionId, AbortSignal.any([webCaptureAbort.signal, abort.signal]), (done, total) => {
+          store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating', note: `Snapshots ${done} of ${total}` });
+        }, subjects).finally(() => { if (webCaptures.get(lane.id)?.abort === abort) webCaptures.delete(lane.id); }) : await deviceQueue(udid).run(() => captureCheckout(lane, udid, files));
+        store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: result.problems.length ? 'failed' : 'ready', ...(result.problems.length ? { note: result.problems.join('; ').slice(0, 500) } : {}) });
+        return result;
+      } catch (error) {
+        store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'failed', note: error instanceof Error ? error.message.slice(0, 500) : 'Screen refresh failed.' });
+        throw error;
+      }
+    });
+  }
+  async function captureCheckout(lane: Lane, udid: string, files?: ChangedFile[]): Promise<{ frames: number; problems: string[]; buildSeconds?: number; seconds: number }> {
+    const capturedVersion = store.state.laneVersions[lane.id]?.at(-1);
+    const capturedTree = store.state.versions[capturedVersion ?? '']?.tree;
+    assertCaptureTree(lane.repoRoot, capturedTree);
     lanes.syncMap(lane);
     const whole = readMap(lane.repoRoot);
     if (!whole) throw new Error('This lane has no .avec/map.json yet. The agent writes it.');
@@ -144,7 +197,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       console.log(`${new Date().toISOString()} ${lane.title}: ${files.length} changed file${files.length === 1 ? '' : 's'}, taking ${states(read.map)} of ${states(whole.map)} states and ${read.map.flows.length} of ${whole.map.flows.length} flows again${why ? ` (${why})` : ''}`);
     }
     if (!read.map.screens.length && !read.map.flows.length) return { frames: 0, problems: [], seconds: 0 };
-    const sim = simulators.get(udid) ?? new Simulator(udid);
+    const sim = simulators.get(udid) ?? makeSimulator(udid);
     simulators.set(udid, sim);
     const started = Date.now();
     await sim.queue.run(() => sim.ready()); // Boot it first: installing into a simulator that is shut down fails.
@@ -155,15 +208,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let previews: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
     if (host && (read.map.screens.length || (was && !('app' in was)))) {
       const built = await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim, host));
-      previews = await capturePreviews(store, lane, read.map, sim, built && { records, app: built.app });
+      assertCaptureTree(lane.repoRoot, capturedTree);
+      previews = await capturePreviews(store, lane, read.map, sim, built && { records, app: built.app }, undefined, capturedVersion);
     }
     let built: { seconds: number; app: string } | undefined;
     let flows: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
     if (read.map.flows.length || (was && 'app' in was)) {
       built = await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim));
-      flows = await captureFlows(store, lane, read.map, sim, built && { records, app: built.app });
+      assertCaptureTree(lane.repoRoot, capturedTree);
+      flows = await captureFlows(store, lane, read.map, sim, built && { records, app: built.app }, capturedVersion);
       // Others on a shared canvas can pull this build and run it in their own simulator.
-      const versionId = store.state.laneVersions[lane.id]?.at(-1);
+      const versionId = capturedVersion;
       if (built && share && versionId && read.map.app.bundleId) await share.publishBuild(lane.id, versionId, built.app, read.map.app.bundleId).catch((error) => console.error(`${new Date().toISOString()} the build was not published: ${error instanceof Error ? error.message : error}`));
     }
     // The capture borrowed the screen. Put back what someone was looking at, now running the new build.
@@ -175,10 +230,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   }
 
   /** What each simulator was last asked to show live, so it can be put back after a capture has used it. */
-  const showing = new Map<string, { app: true } | { screenId: string; stateId: string }>();
+  const showing = new Map<string, { app: true } | { screenId: string; stateId: string; appearance?: 'light' | 'dark' }>();
 
   /** Puts a state's preview, or the app itself, on the simulator's screen. Waits its turn behind a capture. */
-  async function openLive(lane: Lane, sim: Simulator, what: { app: true } | { screenId: string; stateId?: string }): Promise<string> {
+  async function openLive(lane: Lane, sim: Simulator, what: { app: true } | { screenId: string; stateId?: string; appearance?: 'light' | 'dark' }): Promise<string> {
     const read = readMap(lane.repoRoot);
     if (!read || 'problems' in read) throw new Error('This lane has no usable screen map.');
     const map = read.map;
@@ -193,22 +248,25 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const { preview } = state, host = map.app.previewHost;
     await sim.queue.run(async () => {
       await sim.ready();
+      await sim.simctl('ui', sim.udid, 'appearance', what.appearance ?? 'light');
       await sim.simctl('launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', preview.file, '-previewName', preview.name, '-avecNow', map.app.clock ?? defaultClock);
     });
-    showing.set(sim.udid, { screenId: what.screenId, stateId: state.id });
+    showing.set(sim.udid, { screenId: what.screenId, stateId: state.id, appearance: what.appearance });
     return `${what.screenId}/${state.id}`;
   }
 
-  /** The simulator of the first lane that has one. In private mode there is one lane to look at. */
-  function liveSimulator(): { lane: Lane; sim: Simulator } | undefined {
-    for (const [laneId, udid] of Object.entries(settings.devices)) {
-      const lane = store.state.lanes[laneId];
-      if (!lane) continue;
-      const sim = simulators.get(udid) ?? new Simulator(udid);
-      simulators.set(udid, sim);
-      return { lane, sim };
-    }
-    return undefined;
+  /** A local simulator is always selected by project. Legacy requests work only with one local project. */
+  function liveSimulator(requested?: string): { lane: Lane; sim: Simulator } | undefined {
+    const locals = Object.values(store.state.lanes).filter((lane) => !lane.host);
+    const lane = requested ? locals.find((lane) => lane.id === requested) : locals.length === 1 ? locals[0] : undefined;
+    if (!lane) return;
+    const udid = settings.devices[lane.id];
+    if (!udid) return;
+    // Captures may share a device serially, but live tabs cannot claim the same phone at once.
+    if (locals.some((other) => other.id !== lane.id && settings.devices[other.id] === udid)) return;
+    const sim = simulators.get(udid) ?? makeSimulator(udid);
+    simulators.set(udid, sim);
+    return { lane, sim };
   }
 
   /**
@@ -216,9 +274,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
    * the lane's coverage records). Previews only; flows are walked on the lane itself. The take's preview host
    * is built from its own worktree and installed over the lane's, so takes are photographed one at a time.
    */
-  let takeShots: Promise<unknown> = Promise.resolve();
   function captureTake(lane: Lane, take: Take, root: string, tree: string, anchor: Iteration['anchor']): Promise<{ frames: number; problems: string[] }> {
-    const turn = takeShots.then(async () => {
+    const turn = deviceQueue(settings.devices[lane.id] ?? lane.id).run(async () => {
       const udid = settings.devices[lane.id];
       if (!udid) throw new Error('This lane has no simulator yet. Run `avec capture` in it once.');
       const read = readMap(root);
@@ -229,7 +286,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const reasons = retakes(root, new Records(store.dir, lane.id), tree, subjects);
       const keys = new Set(subjects.filter((s) => s.preview && (s.screenId === anchor.screenId || reasons.get(s.key) !== undefined)).map((s) => s.key));
       const map = { ...narrowTo(read.map, keys), flows: [] };
-      const sim = simulators.get(udid) ?? new Simulator(udid);
+      const sim = simulators.get(udid) ?? makeSimulator(udid);
       simulators.set(udid, sim);
       const takeLane: Lane = { ...lane, id: take.id, repoRoot: root };
       await sim.queue.run(() => sim.ready());
@@ -237,7 +294,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const shot = await capturePreviews(store, takeLane, map, sim, undefined, lane.id);
       return { frames: shot.frames.length, problems: shot.problems };
     });
-    takeShots = turn.catch(() => undefined);
     return turn;
   }
   const iterations = new Iterations(store, lanes, {
@@ -250,6 +306,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   iterations.endStale();
   // Lanes' conversations with their agents, read from the transcripts on this Mac for whoever may see them.
   const chats = new Chats(store);
+  const conversations = new Conversations(store, lanes, () => `http://127.0.0.1:${port}`, options.codexConnect);
   // What a woken agent asks its owner to allow.
   const approvals = new Approvals(store, lanes);
   // Agents woken from the canvas. Anyone awake when the daemon last stopped is asleep now: say so.
@@ -261,31 +318,103 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   // After a turn that changed the app, take the stills again, so the new version has its own pictures to compare.
   const recapturing = new Set<string>();
-  store.subscribe((entry) => {
-    const op = entry.op;
-    if (op.type !== 'version.created' || op.version.kind !== 'turn') return;
-    const lane = store.state.lanes[op.version.laneId], udid = settings.devices[op.version.laneId];
-    if (!lane || !udid || recapturing.has(lane.id)) return;
+  const webCaptures = new Map<string, { versionId: string; abort: AbortController }>();
+  const webInterested = new Map<string, string[]>();
+  let closing = false;
+  const captureJobs = new Set<Promise<void>>();
+  const captureAgain = new Map<string, { native: boolean; files: ChangedFile[]; agent?: 'codex' | 'claude' }>();
+  const webRequested = new Map<string, Set<string>>();
+  const requestedWeb = (lane: Lane) => {
+    let keys=webRequested.get(lane.id);
+    if(!keys){try{keys=new Set(JSON.parse(store.meta(`web-capture-requested:${lane.id}`) ?? '[]'));}catch{keys=new Set();}webRequested.set(lane.id,keys!);}
+    return keys!;
+  };
+  const webRetries = new Map<string, Set<string> | 'all'>();
+  function applyWebRetries(lane: Lane) {
+    const retry=webRetries.get(lane.id);if(!retry)return;
+    webRetries.delete(lane.id);
+    const versionId=store.state.laneVersions[lane.id]?.at(-1);
+    const errors=webSnapshotFailures(store,lane.id,versionId);
+    for(const key of Object.keys(errors)) if(retry==='all'||retry.has(key))delete errors[key];
+    store.setMeta(`web-capture-errors:${lane.id}`,JSON.stringify({versionId,errors}));
+  }
+  const fullWebCapture = new Set<string>();
+  const webQueueBlocked = new Map<string, string | undefined>();
+  const webInterest = (lane: Lane) => [...requestedWeb(lane),...Object.values(store.state.threads).filter(t=>t.anchor.laneId===lane.id && t.status==='open' && t.anchor.screenId && t.anchor.stateId).map(t=>webSubjectKey(t.anchor.screenId!,t.anchor.stateId!,t.anchor.appearance)),...(webInterested.get(lane.id) ?? [])];
+  function webQueue(lane: Lane) {
+    const version = store.state.laneVersions[lane.id]?.at(-1);
+    const completed = new Set(Object.values(store.state.frames).filter(f=>f.laneId===lane.id && f.versionId===version && currentWebCapture(f)).map(f=>webSubjectKey(f.subject.screenId,f.subject.stateId ?? '',f.subject.appearance)));
+    const failed = new Set(Object.keys(webSnapshotFailures(store,lane.id,version)));
+    return {version,completed,failed,pending:pendingWebSnapshots(store.state.maps[lane.id],webInterest(lane),completed,failed,fullWebCapture.has(lane.id))};
+  }
+  const sourceRefresh = new SourceRefresh(lanes);
+  const refreshTimer = setInterval(() => {
+    if (closing) return;
+    lanes.refreshListening();
+    for (const lane of Object.values(store.state.lanes)) {
+      if ((!settings.devices[lane.id] && !web.status(lane).running) || (lane.host && lane.host !== lanes.here.host)) continue;
+      try { lanes.syncMap(lane); if (sourceRefresh.check(lane) && web.status(lane).running) void web.discover(lane);
+        if (web.status(lane).running && !recapturing.has(lane.id)) {
+          const q = webQueue(lane);
+          if (q.pending.size && (!webQueueBlocked.has(lane.id) || webQueueBlocked.get(lane.id)!==q.version)) requestCapture(lane,[],undefined,false,true);
+        } } catch { /* Removed or temporarily unavailable checkout. */ }
+    }
+  }, 5000);
+  refreshTimer.unref();
+  function requestCapture(lane: Lane, files: ChangedFile[] = [], agent?: 'codex' | 'claude', allWeb = false, background = false) {
+    if (closing) return;
+    if (allWeb) fullWebCapture.add(lane.id);
+    if (!background) webQueueBlocked.delete(lane.id);
+    const previous = webCaptures.get(lane.id);
+    if (previous && previous.versionId !== store.state.laneVersions[lane.id]?.at(-1)) previous.abort.abort(new Error('A newer version is ready. Capturing that version instead.'));
+    captureAgain.set(lane.id, { native: !background || captureAgain.get(lane.id)?.native === true, files, ...(agent ? { agent } : {}) });
+    if (recapturing.has(lane.id)) return;
     recapturing.add(lane.id);
-    capture(lane, udid, op.version.files)
-      .then(() => failedBuilds.delete(lane.id))
-      .catch((error) => {
-        console.error(`${new Date().toISOString()} capture after version ${op.version.n} failed: ${error instanceof Error ? error.message : error}`);
-        afterTurnBuild(lane, error);
-      })
-      .finally(() => recapturing.delete(lane.id));
+    const run = async () => {
+      while (!closing && captureAgain.has(lane.id)) {
+        const pending = captureAgain.get(lane.id)!; captureAgain.delete(lane.id);
+        try {
+          const udid = settings.devices[lane.id];
+          if (udid && pending.native) await capture(lane, udid, pending.files);
+          if (web.status(lane).running) {
+            applyWebRetries(lane);
+            const subjects = webQueue(lane).pending;
+            if (subjects.size) await capture(lane, undefined, undefined, subjects);
+            // Yield the lane lock between small batches so chat and other projects can work.
+            if (web.status(lane).running && webQueue(lane).pending.size) requestCapture(lane,[],undefined,false,true);
+            else fullWebCapture.delete(lane.id);
+          }
+          failedBuilds.delete(lane.id);
+        } catch (error) {
+          console.error(`${new Date().toISOString()} capture failed: ${error instanceof Error ? error.message : error}`);
+          webQueueBlocked.set(lane.id,store.state.laneVersions[lane.id]?.at(-1));
+          if (pending.agent) afterTurnBuild(lane, error, pending.agent);
+        }
+      }
+    };
+    const job = run().finally(() => { recapturing.delete(lane.id); captureJobs.delete(job); });
+    captureJobs.add(job);
+  }
+  store.subscribe((entry) => {
+    if (closing || entry.op.type !== 'version.created') return;
+    const version = entry.op.version, lane = store.state.lanes[version.laneId];
+    if (!lane || (!settings.devices[lane.id] && !web.status(lane).running)) return;
+    requestCapture(lane, version.files, version.sessionId ? version.sessionId.startsWith('codex:') ? 'codex' : 'claude' : undefined);
   });
   /** The lane's app, built as after a turn. Says what failed, briefly, so the agent can fix it. */
-  async function buildForAgent(lane: Lane): Promise<{ ok: boolean; seconds?: number; errors?: string }> {
+  async function buildForAgent(lane: Lane, runtime?: 'ios' | 'web'): Promise<{ ok: boolean; seconds?: number; errors?: string }> {
+    if ((runtime ?? lane.platform) === 'web') return web.build(lane);
     const udid = settings.devices[lane.id];
     const read = readMap(lane.repoRoot);
     if (!udid) return { ok: false, errors: 'This lane has no simulator yet. Its owner sets one with avec capture.' };
     if (!read || 'problems' in read) return { ok: false, errors: 'The screen map at .avec/map.json is missing or broken, and it names the app to build.' };
-    const sim = simulators.get(udid) ?? new Simulator(udid);
+    const sim = simulators.get(udid) ?? makeSimulator(udid);
     simulators.set(udid, sim);
     try {
-      await sim.queue.run(() => sim.ready());
-      const built = await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim));
+      const built = await deviceQueue(udid).run(async () => {
+        await sim.queue.run(() => sim.ready());
+        return sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim));
+      });
       return built ? { ok: true, seconds: built.seconds } : { ok: false, errors: 'The screen map names no project and scheme to build.' };
     } catch (error) {
       return { ok: false, errors: error instanceof Error ? error.message : String(error) };
@@ -295,13 +424,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // A build after a turn that fails is told to the agent, so it can fix it. At most twice in a row per lane, so a
   // break it cannot fix does not loop.
   const failedBuilds = new Map<string, number>();
-  function afterTurnBuild(lane: Lane, error: unknown): void {
+  function afterTurnBuild(lane: Lane, error: unknown, agent: 'claude' | 'codex' = 'claude'): void {
     const message = error instanceof Error ? error.message : String(error);
     if (!message.startsWith('The app did not build')) return;
     const times = (failedBuilds.get(lane.id) ?? 0) + 1;
     failedBuilds.set(lane.id, times);
     if (times > 2) return;
-    lanes.tell(lane.id, `The build after your last turn failed. Fix it, then check with the avec tool build_app.\n${message}`);
+    lanes.tell(lane.id, `The build after your last turn failed. Fix it, then check with the avec tool build_app.\n${message}`, agent);
   }
 
   let port = options.port ?? defaultPort;
@@ -339,10 +468,103 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (origin) res.setHeader('access-control-allow-origin', origin);
     try {
       if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(share ? { share: share.status } : {}), ...(broadcast ? { stream: broadcast.status } : {}) });
+      const shareRoute = /^\/projects\/([A-Za-z0-9_-]+)\/share(?:\/(start|cancel|stop))?$/.exec(url.pathname);
+      if (shareRoute) {
+        const laneId = shareRoute[1]!, action = shareRoute[2];
+        const lane = store.state.lanes[laneId];
+        if (!lane || (lane.host && lane.host !== lanes.here.host)) return json(res, 404, { error: 'Not a local project.' });
+        const other = (share && share.config.laneId !== laneId) || (['starting', 'waiting'].includes(link.state.phase) && link.laneId !== laneId);
+        if (req.method === 'GET' && !action) return json(res, 200, other
+          ? { phase: 'other', project: store.state.lanes[share?.config.laneId ?? link.laneId ?? '']?.title ?? 'another project' }
+          : share ? { phase: 'shared', url: `${share.config.url}/c/${encodeURIComponent(share.config.canvasId)}`, ...share.status }
+          : { ...(link.laneId === laneId ? link.state : { phase: 'idle' }), resume: !!projectShare(store.dir, laneId) });
+        if (req.method === 'POST' && action) {
+          if (other) return json(res, 409, { error: 'Stop the other project’s sharing before linking this project.' });
+          if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'Expected JSON.' });
+          await readJson(req);
+          if (action === 'start') { if (!share) {
+            const saved = projectShare(store.dir, laneId);
+            if (saved) { const config = { ...saved, paused: false }; saveShareConfig(store.dir, config); activateShare(config); }
+            else link.start(laneId);
+          } }
+          else if (action === 'cancel') link.cancel();
+          else { if (share) link.pause(share.config); else link.cancel(); activateShare(undefined); }
+          return json(res, 200, { ok: true });
+        }
+      }
+      const webRoute = /^\/projects\/([A-Za-z0-9_-]+)\/web(?:\/(start|stop|snapshots|discover|interest))?$/.exec(url.pathname);
+      if (webRoute) {
+        const lane = store.state.lanes[webRoute[1]!];
+        if (!lane || (lane.host && lane.host !== lanes.here.host)) return json(res, 404, { error: 'Not a local project.' });
+        if (req.method === 'GET' && !webRoute[2]) {
+          const map = store.state.maps[lane.id];
+          const version = store.state.laneVersions[lane.id]?.at(-1);
+          const current = new Set(Object.values(store.state.frames).filter(f => f.laneId === lane.id && f.versionId === version && currentWebCapture(f)).map(f => webSubjectKey(f.subject.screenId,f.subject.stateId ?? '',f.subject.appearance)));
+          const subjects = webSnapshotSubjects(map,webInterest(lane),fullWebCapture.has(lane.id));
+          return json(res, 200, { ...web.status(lane), ...(map?.app.web ? { routes: routeInventory(lane.repoRoot, map) } : {}), capture: store.state.captures?.[lane.id], snapshots: {queued:webQueue(lane).pending.size > 0, current: subjects.filter(k => current.has(k)).length,total:subjects.length,failures:Object.values(webSnapshotFailures(store,lane.id,version))} });
+        }
+        if (req.method === 'POST' && webRoute[2] === 'start') { lanes.syncMap(lane); const status = await web.start(lane);
+          // First stills are asynchronous: pages are usable while browser setup/capture finishes.
+          requestCapture(lane);
+          return json(res, 200, status); }
+        if (req.method === 'POST' && webRoute[2] === 'discover') {
+          if (!web.status(lane).running) return json(res,409,{error:'Start the web preview first.'});
+          void web.discover(lane); return json(res,202,web.status(lane));
+        }
+        if (req.method === 'POST' && webRoute[2] === 'stop') { webCaptures.get(lane.id)?.abort.abort(new Error('Preview stopped.')); captureAgain.delete(lane.id); fullWebCapture.delete(lane.id); await web.stop(lane.id); return json(res, 200, web.status(lane)); }
+        if (req.method === 'POST' && (webRoute[2] === 'snapshots' || webRoute[2] === 'interest')) {
+          if (!web.status(lane).running) return json(res, 409, {error:'Start the web preview first.'});
+          const body = await readJson(req);
+          if (body.subjects !== undefined) {
+            if (!Array.isArray(body.subjects) || body.subjects.length > 12 || body.subjects.some((s: any) => typeof s?.screenId !== 'string' || typeof s?.stateId !== 'string' || (s.appearance !== undefined && s.appearance !== 'light' && s.appearance !== 'dark') || !store.state.maps[lane.id]?.screens.some(screen => screen.id === s.screenId && screen.states.some(t => t.id === s.stateId && t.web)))) return json(res,400,{error:'Choose up to 12 mapped web states.'});
+            const keys = body.subjects.map((s: any) => webSubjectKey(s.screenId,s.stateId,s.appearance));
+            if(webRoute[2]==='snapshots') {
+              const requested=requestedWeb(lane);for(const key of keys)requested.add(key);
+              store.setMeta(`web-capture-requested:${lane.id}`,JSON.stringify([...requested]));
+            }
+            webInterested.set(lane.id,[...(webInterested.get(lane.id) ?? []).filter(k => !keys.includes(k)),...keys].slice(-12));
+          }
+          if (webRoute[2] === 'snapshots') {
+            // Apply after the active batch releases its failure snapshot, otherwise its next
+            // successful page can write the old failure back over this explicit retry.
+            const prior=webRetries.get(lane.id);
+            webRetries.set(lane.id,!body.subjects || prior==='all' ? 'all' : new Set([...(prior ?? []),...body.subjects.map((s:any)=>webSubjectKey(s.screenId,s.stateId,s.appearance))]));
+          }
+          requestCapture(lane, [], undefined, webRoute[2] === 'snapshots' && body.subjects === undefined, true); return json(res, 202, web.status(lane));
+        }
+        return json(res, 405, { error: 'Unsupported preview request.' });
+      }
+      if (req.method === 'GET' && url.pathname === '/projects/shared') return json(res, 200, sharedProjects(share?.config, share?.status.connected ?? false));
+      if (req.method === 'GET' && url.pathname === '/setup') return json(res, 200, readiness(lanes, url.searchParams.get('cwd') ?? '', lane => web.status(lane)));
+      if (req.method === 'POST' && url.pathname === '/connect') {
+        const body = await readJson(req);
+        const lane = lanes.laneAt(String(body.cwd ?? ''));
+        if (!lane) throw new Error('Run avec setup in this checkout first.');
+        const result = await conversations.command({ id: newId('connect'), target: { laneId: lane.id, agent: 'codex' }, action: 'link', threadId: String(body.thread ?? '') }, me);
+        return json(res, result.ok ? 200 : 400, result);
+      }
+      if (req.method === 'POST' && url.pathname === '/delivery') {
+        const body = await readJson(req);
+        const lane = lanes.laneAt(String(body.cwd ?? ''));
+        if (!lane) throw new Error('Not a registered checkout.');
+        const agent = body.agent === 'codex' ? 'codex' : 'claude';
+        if (body.action === 'pause') lanes.work.pause(lane.id, agent);
+        else if (body.action === 'resume') lanes.work.resume(lane.id, agent);
+        else throw new Error('Choose pause or resume.');
+        conversations.resumeWaiting();
+        return json(res, 200, { ok: true });
+      }
       // How much the stills take, and what clearing old ones would free. For `avec status`.
       if (req.method === 'GET' && url.pathname === '/stills') return json(res, 200, stillsStatus());
 
       // The agent's side: hooks, the idle long poll, and the two tools.
+      if (req.method === 'POST' && url.pathname === '/native') {
+        const body = await readJson(req);
+        const result = nativeMessage(store, lanes, `http://127.0.0.1:${port}`, body);
+        const lane = lanes.laneAt(String(body.cwd ?? ''));
+        if (lane) { conversations.refreshNative(lane.id); lanes.refreshListening(); }
+        return json(res, 200, result);
+      }
       if (req.method === 'POST' && url.pathname === '/hooks') {
         const answer = lanes.onHook((await readJson(req)) as HookPayload);
         return answer ? json(res, 200, answer) : void res.writeHead(200).end(); // An empty 2xx injects nothing.
@@ -356,9 +578,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
       if (req.method === 'POST' && url.pathname === '/tools/reply') {
         const body = await readJson(req);
-        return json(res, 200, lanes.reply(String(body.thread ?? ''), String(body.text ?? ''), String(body.status ?? '')));
+        const token = req.headers['x-avec-session'];
+        const identity = typeof token === 'string' ? conversations.identity(token) : undefined;
+        if (token && !identity) return json(res, 403, { error: 'This agent session has ended.' });
+        return json(res, 200, lanes.reply(String(body.thread ?? ''), String(body.text ?? ''), String(body.status ?? ''), identity ?? { agent: body.agent === 'codex' ? 'codex' : 'claude', ...(typeof body.session === 'string' ? { sessionId: body.session } : {}) }, typeof body.receipt === 'string' ? body.receipt : undefined));
       }
-      if (req.method === 'GET' && url.pathname === '/tools/context') return json(res, 200, await lanes.context(url.searchParams.get('thread') ?? ''));
+      if (req.method === 'GET' && url.pathname === '/tools/context') {
+        const thread = url.searchParams.get('thread') ?? '';
+        const token = req.headers['x-avec-session'];
+        if (token && (typeof token !== 'string' || conversations.identity(token)?.laneId !== store.state.threads[thread]?.anchor.laneId)) return json(res, 403, { error: 'That thread is not in this agent’s lane.' });
+        return json(res, 200, await lanes.context(thread, (typeof token === 'string' ? conversations.identity(token) : undefined) ?? { agent: url.searchParams.get('agent') === 'codex' ? 'codex' : 'claude', ...(url.searchParams.get('session') ? { sessionId: url.searchParams.get('session')! } : {}) }));
+      }
       // A woken agent asking its owner to allow something. Answered when the owner does, or no after a while; the
       // tool asks again every 25 seconds until then (one request held for half an hour would be cut off).
       if (req.method === 'POST' && url.pathname === '/tools/approve') {
@@ -380,13 +610,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
-        return json(res, 200, await buildForAgent(lane));
+        const token = req.headers['x-avec-session'];
+        if (token && (typeof token !== 'string' || conversations.identity(token)?.laneId !== lane.id)) return json(res, 403, { error: 'That build is not in this agent’s lane.' });
+        return json(res, 200, await buildForAgent(lane, body.runtime === 'web' ? 'web' : body.runtime === 'ios' ? 'ios' : undefined));
       }
 
       // The owner's side: registering a checkout as a lane.
       if (req.method === 'POST' && url.pathname === '/lanes') {
         const body = await readJson(req);
-        return json(res, 200, lanes.register(String(body.cwd ?? ''), me.id));
+        return json(res, 200, lanes.register(String(body.cwd ?? ''), me.id, body.agent === 'codex' ? 'codex' : 'claude'));
       }
 
       // Captures: build the lane's app, walk the map's flows in a simulator, log one still per step.
@@ -394,6 +626,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) throw new Error('That folder is not a lane. Run `avec` in it first.');
+        if (lane.platform === 'web' || body.runtime === 'web') { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
         const udid = String(body.device ?? '');
         if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to use as "device": its UDID.');
         settings.devices[lane.id] = udid;
@@ -421,32 +654,35 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         }
         const udid = String(body.device ?? Object.values(settings.devices)[0] ?? '');
         if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to run it in as "device": its UDID.');
-        const sim = simulators.get(udid) ?? new Simulator(udid);
+        const sim = simulators.get(udid) ?? makeSimulator(udid);
         simulators.set(udid, sim);
         const started = Date.now();
         const fetched = await share.fetchBuild(lane.id);
         try {
-          await sim.queue.run(async () => {
+          await deviceQueue(udid).run(() => sim.queue.run(async () => {
             await sim.ready();
             await sim.install(fetched.app);
             await sim.launch(fetched.bundleId);
-          });
+          }));
         } finally {
           rmSync(fetched.dir, { recursive: true, force: true });
         }
         return json(res, 200, { running: fetched.bundleId, seconds: Math.round((Date.now() - started) / 100) / 10 });
       }
 
+      const simRoute = /^\/projects\/([A-Za-z0-9_-]+)(\/sim(?:\/.*)?)$/.exec(url.pathname);
+      const requestedProject = simRoute ? simRoute[1]! : undefined;
+      if (simRoute) url.pathname = simRoute[2]!;
       // The lane's simulator, live in the canvas. It is the one captures run in, so while a capture runs it is busy.
       if (url.pathname === '/sim' || url.pathname.startsWith('/sim/')) {
-        const live = liveSimulator();
-        if (!live) return json(res, 404, { error: 'No simulator yet. Run `avec capture <simulator UDID>` in the lane once.' });
+        const live = liveSimulator(requestedProject);
+        if (!live) return json(res, 404, { error: 'Choose a project with its own simulator. Run `avec capture <simulator UDID>` in that project; simultaneous live projects need different simulators.' });
         const { lane, sim } = live;
         if (req.method === 'GET' && url.pathname === '/sim') {
           await sim.ready();
           // Reading the tree takes most of a second, so the size is read once and kept.
           const screen = sim.screen ?? (await sim.tree()).screen;
-          return json(res, 200, { lane: lane.id, busy: sim.queue.busy, screen, showing: showing.get(sim.udid) ?? null });
+          return json(res, 200, { lane: lane.id, busy: sim.queue.busy || deviceQueue(sim.udid).busy, screen, showing: showing.get(sim.udid) ?? null });
         }
         if (req.method === 'GET' && url.pathname === '/sim/stream.mjpeg') {
           await sim.ready();
@@ -460,7 +696,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         }
         if (req.method === 'POST' && url.pathname === '/sim/still') {
           // What is on the screen right now, kept as a picture. The canvas places it, like one that was pasted.
-          if (sim.queue.busy) return json(res, 409, { error: 'The simulator is taking stills. Try again when it is done.' });
+          if (sim.queue.busy || deviceQueue(sim.udid).busy) return json(res, 409, { error: 'The simulator is taking stills. Try again when it is done.' });
           await sim.ready();
           const still = await store.putStill(await sim.screenshot());
           const points = sim.screen ?? (await sim.tree()).screen;
@@ -469,8 +705,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (req.method === 'POST' && url.pathname === '/sim/open') {
           // Show one state's preview, live, or the app itself. Waits its turn behind a capture.
           const body = await readJson(req);
-          const what = body.app === true ? { app: true as const } : { screenId: String(body.screenId ?? ''), ...(typeof body.stateId === 'string' ? { stateId: body.stateId } : {}) };
-          return json(res, 200, { showing: await openLive(lane, sim, what) });
+          if (body.appearance !== undefined && body.appearance !== 'light' && body.appearance !== 'dark') return json(res, 400, { error: 'Choose light or dark appearance.' });
+          const what = body.app === true ? { app: true as const } : { screenId: String(body.screenId ?? ''), appearance: body.appearance as 'light' | 'dark' | undefined, ...(typeof body.stateId === 'string' ? { stateId: body.stateId } : {}) };
+          return json(res, 200, { showing: await deviceQueue(sim.udid).run(() => openLive(lane, sim, what)) });
         }
         return void res.writeHead(404).end();
       }
@@ -497,7 +734,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // The canvas's side: stored images. The log itself goes over the WebSocket.
       const image = /^\/images\/([0-9a-f]{32})$/.exec(url.pathname);
       if (req.method === 'GET' && image) {
-        const path = await imageFile(store, image[1]!, Number(url.searchParams.get('w')) || undefined);
+        const tile = url.searchParams.has('tile') ? Number(url.searchParams.get('tile')) : undefined;
+        if (tile !== undefined && (!Number.isInteger(tile) || tile < 0 || tile > 1000)) return void res.writeHead(400).end();
+        const top = url.searchParams.has('top') ? Number(url.searchParams.get('top')) : undefined;
+        const height = url.searchParams.has('height') ? Number(url.searchParams.get('height')) : undefined;
+        if ((top !== undefined || height !== undefined) && (tile !== undefined || !Number.isInteger(top) || top! < 0 || top! > 1000000 || !Number.isInteger(height) || height! <= 0 || height! > 32768)) return void res.writeHead(400).end();
+        const abort = new AbortController();
+        res.on('close', () => abort.abort());
+        const priority = Number(url.searchParams.get('priority'));
+        const path = await imageFile(store, image[1]!, Number(url.searchParams.get('w')) || undefined, { tile, top, height, priority: Number.isFinite(priority) ? Math.max(0, Math.min(20, priority)) : 10, signal: abort.signal });
+        if (res.destroyed) return;
         if (!path) return void res.writeHead(404).end();
         res.writeHead(200, { 'content-type': contentTypes[extname(path)] ?? 'application/octet-stream', 'cache-control': 'private, max-age=31536000, immutable' });
         return void res.end(readFileSync(path));
@@ -523,17 +769,23 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
     if (!allowed(req)) return void socket.destroy();
     if (url.pathname === '/sync') return void sockets.handleUpgrade(req, socket, head, (ws) => serve(ws));
-    if (url.pathname === '/sim/input') return void touches.handleUpgrade(req, socket, head, (ws) => drive(ws));
+    const simRoute = /^\/projects\/([A-Za-z0-9_-]+)\/sim\/input$/.exec(url.pathname);
+    const project = simRoute ? simRoute[1]! : undefined;
+    if (simRoute || url.pathname === '/sim/input') {
+      const live = liveSimulator(project);
+      if (!live) return void socket.destroy();
+      return void touches.handleUpgrade(req, socket, head, (ws) => drive(ws, live.lane.id));
+    }
     socket.destroy();
   });
 
   // Touches, keys and the home button from a canvas to the lane's simulator. Dropped while a capture has it.
   const touches = new WebSocketServer({ noServer: true });
-  function drive(ws: WebSocket): void {
+  function drive(ws: WebSocket, project?: string): void {
     ws.on('message', (raw) => {
       const input = parseInput(String(raw));
-      const live = liveSimulator();
-      if (!input || !live || live.sim.queue.busy) return;
+      const live = liveSimulator(project);
+      if (!input || !live || live.sim.queue.busy || deviceQueue(live.sim.udid).busy) return;
       const sent = input.type === 'key' ? live.sim.key(input.phase, input.usage) : input.type === 'button' ? live.sim.home() : live.sim.touch(input.type, input.x, input.y);
       sent.catch(() => undefined);
     });
@@ -544,9 +796,19 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let unsubscribe: (() => void) | undefined;
     let unlisten: (() => void) | undefined;
     let unchat: (() => void) | undefined;
+    let conversationStops: (() => void)[] = [];
     ws.on('message', (raw) => {
       const message = parseClientMessage(String(raw));
       if (!message) return;
+      if (message.t === 'conversations') {
+        for (const off of conversationStops) off();
+        conversationStops = message.targets.map((target) => conversations.watch(target, me.id, (update) => send({ t: 'conversation', update })));
+        return;
+      }
+      if (message.t === 'conversationCommand') {
+        void conversations.command(message.command, me).then((result) => send({ t: 'conversationResult', result }));
+        return;
+      }
       // This Mac's own page is its owner's: the conversation of any lane here.
       if (message.t === 'chat') {
         unchat?.();
@@ -585,6 +847,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       unsubscribe?.();
       unlisten?.();
       unchat?.();
+      for (const off of conversationStops) off();
     });
   }
 
@@ -595,20 +858,37 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const address = http.address();
   if (address && typeof address === 'object') port = address.port; // Port 0 in tests: use what the system gave.
 
+  conversations.resumeWaiting();
+
   // A shared canvas: follow the local log up to its room, and bring others' entries down.
-  const shareConfig = options.share ?? readShareConfig(store.dir);
-  const share = shareConfig ? new Share(store, lanes, shareConfig, me.id, chats) : undefined;
-  share?.start();
-  // The same canvas can watch this Mac's simulator. Nothing is sent until someone is watching.
-  const broadcast = shareConfig ? new Broadcast(store, lanes, shareConfig, () => { const live = liveSimulator(); return live && { laneId: live.lane.id, sim: live.sim }; }) : undefined;
-  broadcast?.start();
-  // The helper that makes smaller streams is built now, not when the first person starts watching.
-  if (broadcast) void rescaleHelper(store.dir);
+  let share: Share | undefined;
+  let broadcast: Broadcast | undefined;
+  const activateShare = (config: ShareConfig | undefined) => {
+    share?.stop(); broadcast?.stop();
+    share = config ? new Share(store, lanes, config, me.id, chats, conversations) : undefined;
+    broadcast = config ? new Broadcast(store, lanes, config, () => {
+      const configured = Object.keys(settings.devices).filter(id => (!config.laneId || config.laneId === id) && store.state.lanes[id] && !store.state.lanes[id]!.host);
+      const live = configured.length === 1 ? liveSimulator(configured[0]) : undefined;
+      return live && { laneId: live.lane.id, sim: live.sim };
+    }) : undefined;
+    share?.start(); broadcast?.start();
+    if (broadcast) void rescaleHelper(store.dir);
+  };
+  const link = new ShareLink(store.dir, options.rooms ?? process.env.AVEC_ROOMS ?? 'https://avec.dev', activateShare);
+  const savedShare = options.share ?? readShareConfig(store.dir);
+  // Legacy all-project links must be scoped explicitly before they can resume.
+  if (savedShare && !savedShare.paused && (savedShare.laneId || options.share)) activateShare(savedShare);
 
   return {
-    port, store, lanes, iterations, me, ...(share ? { share } : {}),
-    close: () =>
-      new Promise<void>((resolve) => {
+    port, store, lanes, iterations, me, get share() { return share; },
+    close: async () => {
+      closing = true; captureAgain.clear(); link.cancel();
+      clearInterval(refreshTimer);
+      webCaptureAbort.abort();
+      await web.close();
+      await conversations.stop();
+      await Promise.allSettled(captureJobs);
+      return new Promise<void>((resolve) => {
         wakes.stop();
         chats.stop();
         approvals.stop();
@@ -622,32 +902,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           store.close();
           resolve();
         });
-      }),
+      });
+    },
   };
-}
-
-/**
- * The stored image, or a narrower copy of it made once and kept. The original is exact, pixel for pixel: it is
- * what stills are compared by. A narrower copy is only ever looked at small, so it is packed for size: about a
- * fifth of an exact copy (measured on zwaailicht: 27 KB against 119 KB at 320 wide).
- */
-async function imageFile(store: Store, hash: string, width?: number): Promise<string | undefined> {
-  if (!store.hasImage(hash)) return undefined;
-  const bucket = width ? thumbnailWidths.find((w) => w >= width) : undefined;
-  if (!bucket) return store.exactFile(hash);
-  const dir = join(store.dir, 'images', 'scaled');
-  const scaled = join(dir, `${hash}@${bucket}q.webp`);
-  if (existsSync(scaled)) return scaled;
-  try {
-    if (bucket >= ((await store.image(hash)!.metadata()).width ?? 0)) return store.exactFile(hash);
-    mkdirSync(dir, { recursive: true });
-    const making = `${scaled}.${process.pid}.making`;
-    await store.image(hash)!.resize({ width: bucket }).webp({ quality: 82, effort: 4 }).toFile(making);
-    renameSync(making, scaled);
-    return scaled;
-  } catch {
-    return store.exactFile(hash);
-  }
 }
 
 const contentTypes: Record<string, string> = {
@@ -658,12 +915,13 @@ const contentTypes: Record<string, string> = {
 /** The shared canvas's address in its room, when a request for this Mac's page should go there instead. */
 export function roomPage(url: URL, share: Pick<Share, 'config' | 'status'> | undefined): string | undefined {
   if (!share?.status.connected || url.searchParams.has('local')) return undefined;
+  if (share.config.laneId && url.searchParams.get('project') !== share.config.laneId) return undefined;
   // The page only: a path that is not a file and not one of ours.
   if (extname(url.pathname) !== '' || OURS.test(url.pathname)) return undefined;
   return `${share.config.url.replace(/\/$/, '')}/c/${encodeURIComponent(share.config.canvasId)}`;
 }
 
-const OURS = /^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull|stills|touch)(\/|$)/;
+const OURS = /^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull|stills|touch|projects)(\/|$)/;
 
 /** Serves a file of the built canvas, or its index for any path that is not a file. False when there is no build. */
 function serveCanvas(dir: string, pathname: string, res: ServerResponse): boolean {

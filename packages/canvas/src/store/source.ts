@@ -1,6 +1,7 @@
 // Where log entries come from. The store does not care which: a fixture file in development,
 // the daemon's WebSocket in private mode, the shared room later.
 import type { ChatItem, LogEntry, Op, Presence } from '@avec/protocol';
+import type { ChatTarget, ConversationCommand, ConversationResult, ConversationUpdate } from '@avec/protocol';
 
 /** Where the log comes from: a fixture file, the daemon on this Mac, or the shared room. */
 export type SourceName = 'fixture' | 'daemon' | 'room';
@@ -16,6 +17,7 @@ export type SourceStatus =
   | 'failed';
 
 export interface SourceSink {
+  conversation?(update: ConversationUpdate): void;
   /** The last sequence number the store already has. */
   seq(): number;
   /**
@@ -59,6 +61,8 @@ export type ProposeResult = { ok: true; seq: number } | { ok: false; reason: str
 export type UploadResult = { ok: true; hash: string; width: number; height: number } | { ok: false; reason: string };
 
 export interface SourceHandle {
+  sendConversations?(targets: ChatTarget[]): boolean;
+  conversationCommand?(command: ConversationCommand): Promise<ConversationResult>;
   stop(): void;
   /** Stores a PNG or JPEG, so an op can name it by its hash. */
   upload(file: Blob): Promise<UploadResult>;

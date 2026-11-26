@@ -8,7 +8,27 @@ A self-run, multiplayer canvas where every git branch of an app is a living lane
 
 ## Where things stand
 
+- **Project sharing and link previews (26 November):** Share starts linking from the active project, syncs without restarting, supports cancellation/stop/resume, filters other projects before uploading, and publishes metadata/screens progressively. Project/invite URLs have server-rendered social metadata and distinct PNG cards. One active shared connection per daemon remains the current limit. See `docs/build/S4-M8-project-share.md`.
+
+- **Appearances and saved inspection (25 November):** Light/Dark/Both frames, independent live web themes, appearance-aware comments/history/links, and richer saved DOM selection with parent hierarchy. Native preview/flow capture supports both appearances with restoration; verified with a fake driver, not a simulator. See `docs/build/W9-appearance-inspection.md`.
+
+- **Viewport / Full page display (25 November):** per-project persisted views, top-aligned horizontal full-height rows for web and native stills, visible-only image bands, original breakpoint comments and viewport-sized live pages. Full-page background notes have a separate layout identity. See `docs/build/W8-full-page-view.md`.
+
+- **Faster local web previews (25 November):** direct stored-tile region reads, tiny overview crops, visible Retina bands, decoded-image handover and cancellable priority queues. Four cold bands improved from 1.65 s to 103 ms locally; all 167 displayed Sudoku previews loaded in the browser overview. See `docs/build/W7-web-preview-loading.md`.
+
+- **Organized web and native canvases (25 November):** navigation/route hierarchy for web, mapped flows/transitions/source groups for native, shared section ordering in the navigator and canvas, viewport matrices and bounded state grids. See `docs/build/W6-canvas-arrangement.md`.
+
+- **Scrollable web stills and viewport-aware comments (25 November):** bounded full-page capture, local image bands, immutable saved references and restoration of live/custom viewport comments. See `docs/build/W5-web-stills.md`.
+
+- **Web templates and complete previews (25 November):** dynamic examples are grouped without deleting anchors/history; background capture drains in small batches, prioritizes visible pages and resumes saved work. See `docs/build/W4-web-templates.md`.
+
+- **Concrete web pages and backend checks (25 November):** sitemap/navigation/prerender/catalog discovery, query-state grouping, explicit data checks, and Sudoku with remote staging data are implemented. See `docs/build/W3-web-discovery.md` for coverage and remaining authenticated-fixture boundaries.
+
+- **Large web catalogs (25 November):** full additive Next route discovery, a three-live-page budget, twelve-state automatic snapshot passes, on-demand/full captures, progress and persistent errors are implemented. The 200-page in-app browser benchmark and real Sudoku acceptance are recorded in `docs/build/W2-web-catalogs.md`.
+- **Native and live web runtimes (25 November):** platform-aware setup, interactive web frames, breakpoints, DOM comments, browser snapshots/history and automatic web refresh are implemented and tested on the latest Sudoku testbed. Native capture remains intact. See `docs/build/W1-web-frames.md` for evidence and the remote-live-web boundary.
+- **Multiple local projects (25 November):** one daemon, a project picker and independent project URLs/tabs are implemented; see `docs/build/M7-local-projects.md`.
 - **Open work is tracked in `docs/OPEN.md`:** what is half done, never proven, or not started.
+- **Claude/Codex integration (25 November):** native-chat delivery, burst queues, exact read/reply receipts, setup diagnostics and portable packaging are implemented. See the latest section of `docs/build/C1-codex.md` for live-test evidence and release boundaries, and `docs/USING-AVEC.md` for the user workflow.
 
 - **Planning is finished.** Every open choice in the plan has been decided.
 - **The six spikes have been run** (22 November 2026). Results are in `docs/spikes/`, throwaway code in `spikes/`. Five pass and one is partial (see "Spike results").

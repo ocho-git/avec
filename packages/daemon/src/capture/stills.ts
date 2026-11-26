@@ -9,6 +9,8 @@ import { compareStills, statusBarPoints } from './diff.ts';
 export interface Capture {
   subject: FrameSubject;
   source: Frame['source'];
+  web?: Frame['web'];
+  webCapture?: Frame['webCapture'];
   title: string;
   /** The screenshot as the simulator gave it. */
   png: Buffer;
@@ -49,6 +51,8 @@ export class Stills {
           regions: capture.regions,
           capturedAt,
         };
+        if (capture.web) frame.web = capture.web;
+        if (capture.webCapture) frame.webCapture = capture.webCapture;
         if (capture.sourceFile) frame.sourceFile = capture.sourceFile;
         if (capture.pinned) {
           frame.viewport = capture.screen;
@@ -87,8 +91,10 @@ export function previousFrame(state: CanvasState, frame: Frame): Frame | undefin
 export async function markChange(store: Store, frame: Frame, baseline?: Id): Promise<void> {
   const before = previousFrame(store.state, frame) ?? (baseline ? store.state.frames[store.state.current[baseline]?.[subjectKey(frame.subject)] ?? ''] : undefined);
   if (!before || before.image.hash === frame.image.hash) return;
+  // A density or capture-chrome upgrade is a new baseline, not an application change.
+  if (frame.source === 'web' && (before.image.scale !== frame.image.scale || before.webCapture?.chromeVersion !== frame.webCapture?.chromeVersion)) return;
   const was = store.image(before.image.hash), is = store.image(frame.image.hash);
   if (!was || !is) return;
-  const found = await compareStills(was, is, frame.image.scale, statusBarPoints);
+  const found = await compareStills(was, is, frame.image.scale, frame.source === 'web' ? 0 : statusBarPoints);
   if (found.ratio > 0) frame.change = { fromFrameId: before.id, boxes: found.boxes, ratio: found.ratio };
 }

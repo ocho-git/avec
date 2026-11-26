@@ -10,12 +10,14 @@ import { chatBlocks, inline, paragraphs, stillPending } from '../model/chatview.
 import { agentName, laneFolder, agentApp } from '../model/threads.ts';
 import type { CanvasStore } from '../store/store.ts';
 import { AgentMark, askAgent, levelWith } from './AgentFace.tsx';
-import { BurstIcon, ChevronDown, MicIcon, PeopleIcon, ReturnIcon } from './icons.tsx';
+import { BurstIcon, ChevronDown, PeopleIcon } from './icons.tsx';
+import { ChatComposer } from './ChatComposer.tsx';
 import { useDictation } from './dictation.ts';
 import { Avatar, useDirectory } from './People.tsx';
 import { Select } from './Select.tsx';
 
-interface Props {
+export interface ChatPanelProps {
+  active?: boolean;
   store: CanvasStore;
   state: CanvasState;
   lane: Lane;
@@ -30,7 +32,7 @@ interface Props {
   propose(op: Op): Promise<{ ok: true } | { ok: false; reason: string }>;
 }
 
-export function ChatPanel({ store, state, lane, listening, offline, viewer, owner, mac, now, shared, propose }: Props) {
+export function ChatPanel({ active = true, store, state, lane, listening, offline, viewer, owner, mac, now, shared, propose }: ChatPanelProps) {
   const view = useSyncExternalStore(store.chat.subscribe, store.chat.get);
   const [text, setText] = useState('');
   const [sent, setSent] = useState<string[]>([]);
@@ -39,10 +41,11 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
   const list = useRef<HTMLDivElement>(null);
   // What is said settles into the text, after what was typed.
   const dictation = useDictation((said) => setText((t) => (t && !/\s$/.test(t) ? `${t} ${said}` : `${t}${said}`)));
+  useEffect(() => { if (!active) dictation.stop(); }, [active, dictation.stop]);
   const atEnd = useRef(true);
   const agent = lane.agent ?? 'claude';
   const name = agentName(agent);
-  const presence = agentPresence(state, lane.id, listening, offline, now);
+  const presence = agentPresence(state, lane.id, listening, offline, now, agent);
   const level = levelWith(state, lane, viewer);
   const mine = viewer.me === null || ownsLane(lane, viewer.me, viewer.here);
   const mayWake = level >= 3 && agent === 'claude';
@@ -72,7 +75,7 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
   const blocks = useMemo(() => chatBlocks(items, mine ? 'You' : owner, myName), [items, mine, owner, myName]);
   const pending = useMemo(() => stillPending(sent, items), [sent, items]);
   // What it waits for the Mac's owner to allow, oldest first. Only the owner can answer.
-  const asks = Object.values(state.approvals).filter((a) => a.laneId === lane.id && !a.answer).sort((a, b) => a.at - b.at);
+  const asks = Object.values(state.approvals).filter((a) => a.laneId === lane.id && !a.sessionId.startsWith('codex:') && !a.answer).sort((a, b) => a.at - b.at);
 
   // Stays at the newest line, unless someone scrolled up to read.
   useLayoutEffect(() => {
@@ -83,7 +86,7 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
   const wake = async () => {
     setBusy(true);
     setProblem(null);
-    const result = await propose({ type: 'agent.wakeAsked', laneId: lane.id });
+    const result = await propose({ type: 'agent.wakeAsked', laneId: lane.id, agent: 'claude' });
     setBusy(false);
     if (!result.ok) setProblem(result.reason);
   };
@@ -231,56 +234,11 @@ export function ChatPanel({ store, state, lane, listening, offline, viewer, owne
         {footnote && <p className="talk-status">{footnote}</p>}
         {dictation.problem && <p className="talk-note">{dictation.problem}</p>}
         {level >= 2 ? (
-          <form className="talk-composer" data-listening={dictation.listening || undefined} onSubmit={(e) => void send(e)} onClick={(e) => (e.currentTarget.querySelector('textarea') as HTMLTextAreaElement | null)?.focus()}>
-            <div className="talk-field">
-              {/* Words still being heard show after the text, grey and slanted, until they settle into it. */}
-              <div className="talk-mirror" aria-hidden="true">
-                <span>{text}</span>
-                {dictation.interim && <i>{`${text && !/\s$/.test(text) ? ' ' : ''}${dictation.interim}`}</i>}
-                {'\u200b'}
-              </div>
-              <textarea
-                className="talk-input"
-                rows={1}
-                maxLength={3900}
-                placeholder={dictation.listening ? '' : `Reply to ${name}…`}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) void send(e);
-                }}
-              />
-            </div>
-            <button type="submit" className="talk-icon" disabled={busy || !text.trim()} aria-label="Send" title="Send  ↩">
-              <ReturnIcon />
-            </button>
-            {dictation.supported && (
-              <button
-                type="button"
-                className="talk-icon talk-mic"
-                aria-pressed={dictation.listening}
-                aria-label={dictation.listening ? 'Stop listening' : 'Speak'}
-                title={dictation.listening ? 'Stop listening' : 'Speak'}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (dictation.listening) dictation.stop();
-                  else dictation.start();
-                }}
-              >
-                <MicIcon />
-              </button>
-            )}
-          </form>
+          <ChatComposer name={name} text={text} onChange={setText} busy={busy} dictation={dictation} onSubmit={send} />
         ) : (
           <p className="talk-status">To ask {name} something, tag @{agent} in a comment. It goes to {owner} first.</p>
         )}
-        {dictation.listening && (
-          <div className="talk-meter" aria-hidden="true">
-            {dictation.levels.map((l, i) => (
-              <i key={i} style={{ height: `${Math.max(2, Math.round(l * 14))}px` }} />
-            ))}
-          </div>
-        )}
+
       </footer>
     </div>
   );
@@ -308,7 +266,7 @@ function Ask({ tool, summary, name, owner, mine, answer }: { tool: string; summa
   );
 }
 
-function Text({ text }: { text: string }) {
+export function Text({ text }: { text: string }) {
   return (
     <>
       {paragraphs(text).map((p, i) => (

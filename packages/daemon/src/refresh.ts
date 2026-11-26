@@ -1,0 +1,24 @@
+// Detect quiet source changes even when the chat cannot run lifecycle hooks.
+import type { Lane } from '@avec/protocol';
+import { snapshot } from './git.ts';
+import type { Lanes } from './lanes.ts';
+
+export class SourceRefresh {
+  #seen = new Map<string, { tree: string; since: number }>();
+  #lanes: Lanes;
+  constructor(lanes: Lanes) { this.#lanes = lanes; }
+  check(lane: Lane, now = Date.now(), settleMs = 5000): string | undefined {
+    const state = this.#lanes.store.state;
+    const tree = snapshot(lane.repoRoot);
+    const previous = this.#seen.get(lane.id);
+    if (!previous || previous.tree !== tree) { this.#seen.set(lane.id, { tree, since: now }); return; }
+    if (now - previous.since < settleMs) return;
+    if (state.versions[state.laneVersions[lane.id]?.at(-1) ?? '']?.tree === tree) return;
+    return this.#lanes.syncVersion(lane); // Does not invent an agent or attribute a person's edits to it.
+  }
+}
+
+/** Reject a build whose inputs changed while it ran, before publishing any stills for it. */
+export function assertCaptureTree(root: string, tree: string | undefined): void {
+  if (!tree || snapshot(root) !== tree) throw new Error('Source changed during the build. Waiting for the next quiet version; the previous screens remain visible.');
+}

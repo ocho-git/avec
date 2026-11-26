@@ -13,6 +13,7 @@ import { pictureBox } from './tall.ts';
  * names the step, because a flow step and the preview of the same screen and state are different pictures.
  */
 export function inkOnFrame(anchor: Anchor, frame: Frame): boolean {
+  if ((anchor.appearance ?? 'light') !== (frame.subject.appearance ?? 'light')) return false;
   if (anchor.place || anchor.laneId !== frame.laneId || anchor.screenId !== frame.subject.screenId) return false;
   if (anchor.stateId !== frame.subject.stateId) return false;
   if (anchor.flowId === undefined) return frame.subject.flowId === undefined;
@@ -144,7 +145,7 @@ export function anchorStroke(
   // More than half of it on one still: it is about that still.
   if (best && most * 2 > world.length) {
     const s = best.frame.subject;
-    const anchor: Anchor = { laneId, screenId: s.screenId };
+    const anchor: Anchor = { laneId, screenId: s.screenId, ...(s.appearance ? { appearance: s.appearance } : {}) };
     if (s.stateId !== undefined) anchor.stateId = s.stateId;
     if (s.flowId !== undefined) {
       anchor.flowId = s.flowId;

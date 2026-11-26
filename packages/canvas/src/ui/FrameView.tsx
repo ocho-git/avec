@@ -1,3 +1,5 @@
+import { FullPagePicture } from './FullPagePicture.tsx';
+import type { ViewportController } from '../viewport/controller.ts';
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { subjectKey, type Frame } from '@avec/protocol';
 import type { Detail, FrameLines } from '../chrome.ts';
@@ -10,6 +12,7 @@ import { changeMarks } from '../model/versions.ts';
 import { WipeLayers } from './Wipe.tsx';
 
 interface FrameViewProps {
+  tileController?: ViewportController;
   placed: PlacedFrame;
   lines: FrameLines;
   detail: Detail;
@@ -38,12 +41,15 @@ function srcFor(frame: Frame, base: string, devicePixels: number, bust?: string)
  * instead of whenever it gets round to it (Safari, above all, holds on).
  */
 const release = (el: HTMLImageElement | null) => () => {
-  el?.removeAttribute('src');
+  // Strict Mode and hot reload can detach and reattach refs without removing the
+  // element. Release only genuinely unmounted images, after that cycle settles.
+  queueMicrotask(() => { if (el && !el.isConnected) el.removeAttribute('src'); });
 };
 
 /** One still on the surface, with its lines above it. Positions are in world units; the layer does the zoom. */
-export const FrameView = memo(function FrameView({ placed, lines, detail, devicePixels, imageBase, rounded, selected, compareWith, scroll = 0, bust }: FrameViewProps) {
+export const FrameView = memo(function FrameView({ tileController, placed, lines, detail, devicePixels, imageBase, rounded, selected, compareWith, scroll = 0, bust }: FrameViewProps) {
   const { frame } = placed;
+  const host = useRef<HTMLDivElement>(null);
   const src = srcFor(frame, imageBase, devicePixels, bust);
   const marks = useMemo(() => changeMarks(frame), [frame]);
   const comparing = compareWith !== undefined;
@@ -52,8 +58,8 @@ export const FrameView = memo(function FrameView({ placed, lines, detail, device
     const { width, height } = frameSize(frame);
     return cornerRadius(width, height);
   }, [frame]);
-  const tall = useMemo(() => tallOf(frame), [frame]);
-  const beforeTall = useMemo(() => (compareWith ? tallOf(compareWith.frame) : null), [compareWith]);
+  const tall = useMemo(() => placed.fullPage ? null : tallOf(frame), [frame, placed.fullPage]);
+  const beforeTall = useMemo(() => (compareWith && !placed.fullPage ? tallOf(compareWith.frame) : null), [compareWith, placed.fullPage]);
   // An older still of one screen, against a tall one: laid out with the tall one's bands, so it scrolls along, and
   // below its end there is nothing to compare.
   const beforeAs = useMemo((): Tall | null => {
@@ -65,6 +71,7 @@ export const FrameView = memo(function FrameView({ placed, lines, detail, device
 
   return (
     <div
+      ref={host}
       className="frame"
       data-frame-id={frame.id}
       data-key={placed.key}
@@ -87,6 +94,8 @@ export const FrameView = memo(function FrameView({ placed, lines, detail, device
             note={tall && !beforeTall ? `${compareWith.label} was one screen` : marks.most ? 'Most of the screen moved' : undefined}
           />
         </div>
+      ) : placed.fullPage && tileController ? (
+        <div className="frame-still" data-loaded><FullPagePicture frame={frame} host={host} controller={tileController} imageBase={imageBase} devicePixels={devicePixels} detail={devicePixels >= placed.width * 0.7} /></div>
       ) : tall ? (
         <div className="frame-still" data-loaded>
           <TallLayers src={src} tall={tall} />

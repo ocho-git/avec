@@ -1,7 +1,13 @@
+import { representativeWebScreens, webTemplateGroups } from '@avec/protocol';
+import { withWebFrames } from './model/web.ts';
+import { WebCatalog } from './ui/WebFrame.tsx';
+import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { projectId, projectStorage, projectUrl } from './model/projects.ts';
+import { LocalHome } from './ui/account/LocalHome.tsx';
 import { Logo } from './ui/Logo';
 import { AgentFace } from './ui/AgentFace.tsx';
-import { ChatPanel } from './ui/ChatPanel.tsx';
+import { ConversationsPanel } from './ui/ConversationsPanel.tsx';
 import { macOf } from './model/agentpresence.ts';
 import { SharePane } from './ui/SharePane.tsx';
 import { ShortcutSheet } from './ui/ShortcutSheet.tsx';
@@ -38,7 +44,7 @@ import { SharedSimPanel } from './ui/SharedSimPanel.tsx';
 import { Huddle } from './huddle/huddle.ts';
 import { canFloat, FaceCluster, FloatStrip, HuddleControls, openFloat, ScreenPips, type HuddleOptions } from './ui/HuddleUI.tsx';
 import { whereIsLog } from './store/where.ts';
-import { RoomGate } from './ui/account/Account.tsx';
+import { AccountPage, RoomGate } from './ui/account/Account.tsx';
 import { PeoplePanel } from './ui/account/PeoplePanel.tsx';
 import { Avatar, PeopleDirectory } from './ui/People.tsx';
 import { directoryOf } from './model/people.ts';
@@ -56,7 +62,7 @@ import { laneFolder, nobodyListening } from './model/threads.ts';
 import { ThreadView } from './ui/ThreadView.tsx';
 import { Versions } from './ui/Versions.tsx';
 import { Tools } from './ui/ZoomControl.tsx';
-import type { ViewportController } from './viewport/controller.ts';
+import { ViewportController } from './viewport/controller.ts';
 import { fitRect, toWorld, type Insets, type Point, type Viewport } from './viewport/math.ts';
 
 const EMPTY: Layout = { view: 'grid', frames: [], groups: [], connectors: [], missing: [], bounds: { x: 0, y: 0, width: 0, height: 0 }, headroom: 0 };
@@ -89,20 +95,52 @@ function useNow(): number {
 }
 
 const RESOLVED_KEY = 'avec.resolved.v1';
-function loadShowResolved(): boolean {
+function loadShowResolved(storage: Pick<Storage, 'getItem'>): boolean {
   try {
-    return localStorage.getItem(RESOLVED_KEY) === '1';
+    return storage.getItem(RESOLVED_KEY) === '1';
   } catch {
     return false;
   }
 }
 
 export function App({ store, controller }: { store: CanvasStore; controller: ViewportController }) {
+  const { state, source, status, imageBase, online } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [requested, setRequested] = useState(() => projectId(location.search, location.hash));
+  useEffect(() => {
+    const change = () => setRequested(projectId(location.search, location.hash));
+    window.addEventListener('hashchange', change);
+    window.addEventListener('popstate', change);
+    return () => { window.removeEventListener('hashchange', change); window.removeEventListener('popstate', change); };
+  }, []);
+  const laneId = requested ?? (source === 'daemon' ? undefined : Object.keys(state.lanes)[0]);
+  const lane = laneId ? state.lanes[laneId] : undefined;
+  const viewport = useMemo(() => source === 'fixture' ? controller : new ViewportController(), [controller, laneId, source]);
+  useEffect(() => { document.title = lane ? `${lane.title} · Avec` : 'Projects · Avec'; }, [lane?.title]);
+  useEffect(() => {
+    if (source !== 'daemon' || !laneId) return;
+    // Retain the project even when selection changes clear the fragment.
+    const url = new URL(location.href);
+    url.searchParams.set('project', laneId);
+    url.searchParams.set('local', '');
+    history.replaceState(history.state, '', url);
+  }, [laneId, source]);
+  if (!lane && source === 'room') return <AccountPage title={status === 'failed' || requested && Object.keys(state.lanes).length ? 'Project unavailable' : status === 'connecting' ? 'Opening project…' : online?.length ? 'Syncing your project…' : 'Waiting for your project’s Mac…'}>
+    <p role="status">{status === 'failed' ? 'The connection could not be opened. Reload to try again.' : 'Your screens will appear automatically as they arrive. Keep Avec running on the project’s Mac.'}</p>
+    {status !== 'failed' && <progress aria-label="Receiving project" />}
+    <p><a href="/">Your projects</a></p>
+  </AccountPage>;
+  if (!lane && source !== 'fixture') return <LocalHome state={state} imageBase={imageBase} note={status === 'connecting' ? 'Connecting to Avec…' : requested ? 'This project is unavailable. Choose another project below.' : undefined} />;
+  return <ProjectCanvas key={laneId ?? 'fixture'} store={store} controller={viewport} project={laneId} />;
+}
+
+function ProjectCanvas({ store, controller, project }: { store: CanvasStore; controller: ViewportController; project: string | undefined }) {
   const { state, rev, source, status, imageBase, listening, online, you } = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const [seen] = useState(() => createSeenStore());
+  const [storage] = useState(() => projectStorage(`${location.pathname}:${project ?? 'fixture'}`));
+  const [seen] = useState(() => createSeenStore(storage));
   const seenRev = useSyncExternalStore(seen.subscribe, seen.version);
-  const [saved] = useState(() => loadPlace(VIEW_IDS));
+  const [saved] = useState(() => loadPlace(VIEW_IDS, storage));
   const [view, setView] = useState<BuiltView>(saved.view as BuiltView);
+  const display = view === 'full' ? 'full' : 'viewport';
   const [selection, setSelection] = useState<Selection | null>(null);
   const [asOf, setAsOf] = useState<number | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
@@ -115,13 +153,15 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   // A shared canvas's people: on the right, in place of the comments.
   // The right side holds one of: comments (a saved panel, with what needs me at its top), people, or sharing.
   const [side, setSide] = useState<'people' | 'share' | 'chat' | null>(null);
+  const [chatAgent, setChatAgent] = useState<'claude' | 'codex'>('claude');
+  const conversationViews = useSyncExternalStore(store.conversations.subscribe, store.conversations.get);
   // The shortcut sheet, and what was open when every panel was put away (to bring it back).
   const [helpOpen, setHelpOpen] = useState(false);
   /** The iteration whose takes are open over the canvas. */
   const [takesOpen, setTakesOpen] = useState<string | null>(null);
   const putAway = useRef<{ panels: Panels; side: 'people' | 'share' | 'chat' | null; sim: boolean } | null>(null);
   // How wide the right panel is: pulled by its left edge, kept in this browser.
-  const [railPulled, setRailW] = useState(loadRailWidth);
+  const [railPulled, setRailW] = useState(() => loadRailWidth(storage));
   const leftRail = useRef<HTMLElement>(null);
   const rightRail = useRef<HTMLElement>(null);
   // Where the left panel ends, and the page's width: the right panel never comes closer than the gap.
@@ -151,11 +191,11 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const peopleOpen = side === 'people';
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>('all');
   // Resolved comments are out of sight (no pin, not in the list) unless this is on. Kept in this browser.
-  const [showResolved, setShowResolvedNow] = useState(loadShowResolved);
+  const [showResolved, setShowResolvedNow] = useState(() => loadShowResolved(storage));
   const setShowResolved = useCallback((on: boolean) => {
     setShowResolvedNow(on);
     try {
-      localStorage.setItem(RESOLVED_KEY, on ? '1' : '0');
+      storage.setItem(RESOLVED_KEY, on ? '1' : '0');
     } catch {
       // Not kept: it holds for this page.
     }
@@ -169,20 +209,46 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const now = useNow();
   const propose = useCallback((op: Parameters<CanvasStore['propose']>[0]) => store.propose(op), [store]);
 
-  // One lane for now. A lane switcher comes with worktrees as lanes.
-  const lane = Object.values(state.lanes)[0];
+  // Every mounted canvas owns one project; URL changes remount its UI state.
+  const lane = project ? state.lanes[project] : Object.values(state.lanes)[0];
   const laneId = lane?.id;
+  useEffect(() => {
+    store.openConversations(laneId ? [{ laneId, agent: 'claude' }, { laneId, agent: 'codex' }] : []);
+    return () => store.openConversations([]);
+  }, [store, laneId]);
   const map = laneId ? state.maps[laneId] : undefined;
   /** The newest iteration still being built or waiting for a pick. */
   const activeTakes = openIterations(state, laneId)[0];
-  const viewKey = `${laneId ?? ''}:${view}`;
+  const [appearance, setAppearance] = useState<'light' | 'dark' | 'both'>(() => { const a = storage.getItem('appearance'); return a === 'dark' || a === 'both' ? a : 'light'; });
+  const viewKey = `${laneId ?? ''}:${view}:${appearance}`;
 
   // The state is changed in place, so `rev` is what says it changed.
   /* eslint-disable react-hooks/exhaustive-deps */
   const versions = useMemo(() => (laneId ? versionsOf(state, laneId) : []), [state, rev, laneId]);
   const newest = versions[0]?.n;
   const picked = asOf !== null && newest !== undefined && asOf < newest ? asOf : null;
-  const frames = useMemo(() => (laneId ? framesAsOf(state, laneId, picked ?? undefined) : []), [state, rev, laneId, picked]);
+  const [webSnapshots, setWebSnapshots] = useState(false);
+  const liveWeb = source === 'daemon' && picked === null && tool !== 'diff';
+  const [webMode, setWebMode] = useState<'browse' | 'comment'>('browse');
+  const [webSizes, setWebSizes] = useState<Record<string, { width: number; height: number }>>(() => { try { return JSON.parse(storage.getItem('web-sizes') ?? '{}'); } catch { return {}; } });
+  const webRuntime = useWebRuntime(imageBase, laneId, source === 'daemon' && !!map?.app.web);
+  const [webExamples, setWebExamples] = useState<Record<string,string>>(() => { try { return JSON.parse(storage.getItem(`web-examples:${laneId}`) ?? '{}'); } catch { return {}; } });
+  const exampleGroups = useMemo(()=>[...webTemplateGroups(map).entries()], [map]);
+  const chooseExample = useCallback((template:string,id:string)=>{
+    setWebExamples(old=>{const next={...old,[template]:id};storage.setItem(`web-examples:${laneId}`,JSON.stringify(next));return next;});
+    const screen=map?.screens.find(s=>s.id===id);
+    for(const state of screen?.states ?? []) if(state.web) webRuntime.preview(id,state.id);
+  },[laneId,map,webRuntime.preview]);
+  const shownScreens = useMemo(()=>source !== 'daemon' ? new Set(map?.screens.map(s=>s.id)) : representativeWebScreens(map,webExamples,new Set(Object.values(state.threads).filter(t=>t.anchor.laneId===laneId && (t.status==='open' || selection?.kind==='thread' && selection.threadId===t.id)).flatMap(t=>t.anchor.screenId ? [t.anchor.screenId] : []))),[map,webExamples,state,rev,laneId,selection,source]);
+  const outlineMap = useMemo(()=>map ? {...map,screens:map.screens.filter(s=>shownScreens.has(s.id))} : map,[map,shownScreens]);
+  const frames = useMemo(() => {
+    if (!laneId || !lane) return [];
+    let stills = framesAsOf(state, laneId, picked ?? undefined);
+    const reference = selection?.kind === 'thread' ? state.frames[state.threads[selection.threadId]?.anchor.web?.referenceFrameId ?? ''] : undefined;
+    if (reference && reference.laneId === laneId) stills = stills.map(f => f.subject.screenId === reference.subject.screenId && f.subject.stateId === reference.subject.stateId && (f.subject.appearance ?? 'light') === (reference.subject.appearance ?? 'light') && !f.subject.flowId ? reference : f);
+    const all = liveWeb ? withWebFrames(stills, map, lane, versions[0]?.id ?? '') : stills;
+    return all.filter(f => appearance === 'both' || (f.subject.appearance ?? 'light') === appearance).filter(f=>f.subject.flowId || !map?.screens.some(s=>s.id===f.subject.screenId && s.webTemplate) || shownScreens.has(f.subject.screenId)).map(f => f.web && webSizes[f.id] ? { ...f, viewport: webSizes[f.id]! } : f);
+  }, [state, rev, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance]);
   const threads = useMemo(() => (laneId ? threadsOf(state, laneId) : []), [state, rev, laneId]);
   // Since this viewer's last visit. Looking at a frame now clears its dot, not its place in this list.
   const changed = useMemo(() => changedSinceLook(state, frames, seen.atOpen), [state, rev, frames, seen]);
@@ -198,7 +264,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     if (!laneId) return EMPTY;
     const shown = filter === 'changed' ? frames.filter((f) => kept.current.has(f.id)) : filter === 'open' ? frames.filter((f) => openFrames.has(f.id)) : frames;
     return layouts[view]!({ frames: shown, map, known: frames });
-  }, [laneId, frames, filter, changed, openFrames, map, view]);
+  }, [laneId, frames, filter, changed, openFrames, map, view, display]);
 
   const openThreadKey = selection?.kind === 'thread' ? selection.threadId : undefined;
   // Where pins go. How each one looks (unread or read) is settled further down, once what needs me is known.
@@ -319,7 +385,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const place = useRef(saved);
   const remember = useCallback((patch: Partial<typeof saved>) => {
     place.current = { ...place.current, ...patch, viewports: { ...place.current.viewports, ...patch.viewports } };
-    savePlace(place.current);
+    savePlace(place.current, storage);
   }, []);
   const onRest = useCallback((v: Viewport) => remember({ viewports: { [viewKey]: v } }), [remember, viewKey]);
   const switchView = useCallback((next: BuiltView) => {
@@ -335,8 +401,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const select = useCallback((next: Selection | null) => {
     setSelection(next);
     if (next?.kind === 'frame') seen.add([next.frameId]);
-    if (next && next.kind !== 'place') setTool((on) => (on === 'diff' ? on : 'select'));
-  }, [seen]);
+    if (next?.kind === 'thread' && appearance !== 'both') { const a = state.threads[next.threadId]?.anchor.appearance ?? 'light'; setAppearance(a); storage.setItem('appearance', a); }
+    if (next && next.kind !== 'place') setTool((on) => (on === 'diff' || on === 'inspect' ? on : 'select'));
+  }, [seen, state, appearance, storage]);
 
   const fitAll = useCallback(() => controller.fit(layout.bounds, insets), [controller, layout, insets]);
   const onLooked = useCallback((ids: Id[]) => void seen.add(ids), [seen]);
@@ -345,7 +412,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const [hintShown, setHintShown] = useState<string | null>(null);
   useEffect(() => {
     if (tool === 'select' || tool === 'diff') return setHintShown(null);
-    const text = tool === 'note' ? 'Click empty space to leave a note' : narrow ? 'Draw with one finger, then say what it is about' : 'Draw on a still, then say what it is about';
+    const text = tool === 'inspect' ? 'Click an element on a saved screen. Use its hierarchy to select a parent.' : tool === 'note' ? 'Click empty space to leave a note' : narrow ? 'Draw with one finger, then say what it is about' : 'Draw on a still, then say what it is about';
     setHintShown(text);
     const timer = setTimeout(() => setHintShown(null), 2600);
     return () => clearTimeout(timer);
@@ -484,6 +551,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const going = useRef<Id | null>(null);
   const [goSeq, setGoSeq] = useState(0);
   const showCompare = useCallback((frame: Frame) => {
+    if (frame.source === 'web') setWebSnapshots(true);
     const placed = layout.frames.find((p) => p.frame.id === frame.id);
     if (placed) return arrive(placed);
     // Not on the canvas as it is: show the version the still belongs to (older or newer), with every still.
@@ -521,6 +589,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   useEffect(() => {
     if (!approvalLink.current || !lane || status !== 'ready') return;
     approvalLink.current = false;
+    setChatAgent('claude');
     setSide('chat');
     history.replaceState(history.state, '', `${location.pathname}${location.search}`);
   }, [lane, status]);
@@ -556,9 +625,14 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       setFilter('all');
       return;
     }
+    const linkedAppearance = link.kind === 'screen' ? link.subject.appearance ?? 'light' : state.threads[link.threadId]?.anchor.appearance ?? 'light';
+    if (appearance !== 'both' && appearance !== linkedAppearance) { setAppearance(linkedAppearance); storage.setItem('appearance', linkedAppearance); return; }
     // Room for the panel that will open beside the still.
     // (The insets count it already when a panel is open.)
     const room = { ...insets, right: insets.right + (narrow || panelOpen ? 0 : 360) };
+    const linkedScreen = link.kind === 'screen' ? link.subject.screenId : state.threads[link.threadId]?.anchor.screenId;
+    const hiddenExample = map?.screens.find(s=>s.id===linkedScreen && s.webTemplate && !shownScreens.has(s.id));
+    if (hiddenExample?.webTemplate) { chooseExample(hiddenExample.webTemplate,hiddenExample.id); return; }
     if (link.kind === 'screen') {
       const placed = layout.frames.find((p) => frameMatches(link.subject, p.frame));
       if (!placed) return done('That screen is not on the canvas any more.');
@@ -576,7 +650,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     else if (pin) controller.animateTo(fitRect({ x: pin.x - 200, y: pin.y - 200, width: 400, height: 400 }, controller.viewSize, room));
     return done();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkSeq, layout, lane, status, frames.length, picked, filter, newest, basePins]);
+  }, [linkSeq, layout, lane, status, frames.length, picked, filter, newest, basePins, appearance]);
 
   /** Puts the link to what is selected on the clipboard. */
   const copyLink = useCallback(async () => {
@@ -601,10 +675,10 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 
   // The simulator panel: floats over everything, where this viewer left it. Only when talking to a daemon.
   // The simulator lives with the daemon on this Mac; a shared canvas (the room) has none yet.
-  const simBase = source === 'daemon' ? imageBase : null;
+  const simBase = source === 'daemon' && laneId && (lane?.platforms ?? [lane?.platform]).includes('ios') ? `${imageBase}/projects/${encodeURIComponent(laneId)}` : null;
   // On a shared canvas: the simulator of the lane's Mac, watched through the room, while that Mac is online.
   const sharedHost = source === 'room' && lane?.host && online?.includes(lane.host) ? lane.host : null;
-  const canSim = simBase !== null || sharedHost !== null;
+  const canSim = (lane?.platforms ?? [lane?.platform]).includes('ios') && (simBase !== null || sharedHost !== null);
   const [opening, setOpening] = useState<string | null>(null);
   const [simPoke, setSimPoke] = useState(0);
   const showSim = useCallback((open: boolean) => {
@@ -625,7 +699,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     }
   }, [remember, narrow]);
   /** Opens a state's preview (or the app) live in the simulator and brings the panel forward. */
-  const openLive = useCallback(async (what: { screenId: string; stateId?: string | undefined } | { app: true }, label: string) => {
+  const openLive = useCallback(async (what: { screenId: string; stateId?: string | undefined; appearance?: 'light' | 'dark' } | { app: true }, label: string) => {
     if (simBase === null) return;
     showSim(true);
     setOpening(`Opening ${label}`);
@@ -651,8 +725,8 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     const s = row.state;
     if (simBase === null || !s || !canOpenLive(map, s.screenId, s.stateId)) return null;
     const title = map?.screens.find((x) => x.id === s.screenId)?.title ?? s.screenId;
-    return () => void openLive(s, `${title} · ${row.title}`);
-  }, [simBase, map, openLive]);
+    return () => void openLive({ ...s, appearance: frames.find(f => f.id === row.frameId)?.subject.appearance }, `${title} · ${row.title}`);
+  }, [simBase, map, openLive, frames]);
 
   // Panels. On a phone they are full-height sheets, one at a time, in place of whatever was selected.
   const togglePanel = useCallback((name: keyof Panels) => {
@@ -686,7 +760,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
   const canvasId = useMemo(() => whereIsLog(location).canvasId, []);
 
   /* eslint-disable react-hooks/exhaustive-deps */
-  const outline = useMemo(() => outlineOf(state, map, frames, threads), [state, rev, map, frames, threads]);
+  const outline = useMemo(() => outlineOf(state, outlineMap, frames, threads), [state, rev, outlineMap, frames, threads]);
   // Whether an agent picks up a comment in a lane now. The state is changed in place: `rev` says when.
   // Who is looking. On a shared canvas, the signed-in person (the room's /api/me) and nothing about any Mac; on a
   // Mac's own page, its owner ('p_local', the daemon's name for them) and, while it shares, which Mac this is.
@@ -721,6 +795,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     // A lane whose Mac is offline says that instead: it takes precedence over "nobody is listening".
     absent: (id) => !laneOffline(state.lanes[id], viewer) && nobodyListening(state, id, listening),
     folder: (id) => laneFolder(state.lanes[id]),
+    desktop: (id) => { const status = conversationViews.get(`${id}:codex`)?.status; return status?.mode === 'attached' ? status : undefined; },
     request: (threadId) => requestState(state, threadId, viewer),
     askedFirst: (id) => (mayPrompt(state, state.lanes[id], viewer) ? null : ownerName(state, state.lanes[id], viewer)),
     macOffline: (id) => (laneOffline(state.lanes[id], viewer) ? ownerName(state, state.lanes[id], viewer) : null),
@@ -728,7 +803,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     // On a shared canvas, its members; on a Mac's own page, everyone it knows of: names it was told, and who wrote.
     people: members.length ? members : peopleInLog(state, viewer.names),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [state, rev, listening, viewer, members]);
+  }), [state, rev, listening, viewer, members, conversationViews]);
   // On this Mac's own page: someone raised to prompt its agents (with Undo), and whose request is running here.
   const [raised, setRaised] = useState<{ person: string; name: string } | null>(null);
   const grantsBefore = useRef<Map<string, number> | null>(null);
@@ -914,7 +989,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         n.onclick = () => {
           window.focus();
           // An approval is answered in the agent's conversation.
-          if (p.kind === 'approval') setSide('chat');
+          if (p.kind === 'approval') { setChatAgent('claude'); setSide('chat'); }
           else follow({ kind: 'thread', threadId: p.threadId });
           n.close();
         };
@@ -946,11 +1021,11 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     setLinkSeq((n) => n + 1);
   }, [picked]);
   const goToRow = useCallback((row: OutlineRow) => {
-    const frame = row.frameId ? state.frames[row.frameId] : undefined;
+    const frame = row.frameId ? frames.find(f => f.id === row.frameId) : undefined;
     if (!frame) return;
     follow({ kind: 'screen', subject: frame.subject });
     if (narrow) setPanels((p) => ({ ...p, navigator: false }));
-  }, [state, follow, narrow]);
+  }, [frames, follow, narrow]);
   const openThreadFromList = useCallback((threadId: Id) => {
     follow({ kind: 'thread', threadId });
     if (narrow) {
@@ -1045,6 +1120,9 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           // Before and after on the selected still.
           if (!selectedFrame?.frame.change) return;
           toggleCompare(selectedFrame.frame.id);
+          break;
+        case 'KeyI':
+          setTool('inspect');
           break;
         case 'KeyD':
           setTool('diff');
@@ -1275,7 +1353,17 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       data-pulling={pulling || undefined}
       style={{ '--dock-left': `${dock.left}px`, '--dock-right': `${dock.right}px`, '--dock-bottom': `${dock.bottom}px`, '--rail-w-right': `${railW}px` } as React.CSSProperties}
     >
+      {map?.app.web && picked === null && <div className="web-controls" role="group" aria-label="Web preview">
+        {source === 'daemon' && <WebCatalog runtime={webRuntime.runtime} retry={webRuntime.retry} discover={webRuntime.discover} examples={exampleGroups} choices={webExamples} chooseExample={chooseExample} />}
+        <button aria-pressed={webSnapshots || tool === 'diff'} onClick={() => { setWebSnapshots(true); setTool('select'); }}>Snapshots</button>
+        <button aria-pressed={liveWeb && !webSnapshots && tool !== 'inspect' && webMode === 'browse'} onClick={() => { setWebSnapshots(false); setTool('select'); setWebMode('browse'); }}>Browse</button>
+        <button aria-pressed={liveWeb && !webSnapshots && tool !== 'inspect' && webMode === 'comment'} onClick={() => { setWebSnapshots(false); setTool('select'); setWebMode('comment'); }}>Comment</button>
+        {source === 'daemon' ? <button disabled={webRuntime.busy} onClick={webRuntime.runtime?.running ? webRuntime.stop : webRuntime.start}>{webRuntime.busy ? 'Working…' : webRuntime.runtime?.running ? 'Stop preview' : 'Start preview'}</button> : <span>Live pages are available on the project’s Mac</span>}
+        {webRuntime.error && <span role="status">{webRuntime.error}</span>}
+      </div>}
       <Surface
+        localImages={source === 'daemon'}
+        web={(liveWeb || display === 'full' && source === 'daemon' && picked === null && tool !== 'diff') && map?.app.web ? { ...webRuntime, savedOnly: webSnapshots || picked !== null || tool === 'inspect', enableLive: () => { setWebSnapshots(false); if (tool === 'inspect') { setTool('select'); setWebMode('browse'); } }, examples:exampleGroups, chooseExample, mode: tool === 'inspect' ? 'inspect' : webMode, browse: () => setWebMode('browse'), resize: (id, width, height) => { setWebSizes(s => { const next = { ...s, [id]: { width, height } }; storage.setItem('web-sizes', JSON.stringify(next)); return next; }); }, pick: (placed, region) => { select({ kind: 'frame', frameId: placed.frame.id, key: placed.key, region }); } } : undefined}
         presence={hub}
         speaking={hs.status === 'joined' ? hs.speaking : undefined}
         cursorFaces={cursorFaces}
@@ -1283,7 +1371,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         peerMarks={room ? peerMarks : undefined}
         layout={layout}
         viewKey={viewKey}
-        savedViewport={saved.viewports[viewKey]}
+        savedViewport={place.current.viewports[viewKey]}
         onRest={onRest}
         state={state}
         lane={lane}
@@ -1307,12 +1395,13 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
       <aside ref={leftRail} className="dock rail rail-left" data-open={leftShown} aria-label="Canvas">
         <header className="rail-head">
           {room ? (
-            <a href="/" className="bar-logo-link" aria-label="Your canvases" title="Your canvases">
+            <a href="/" className="bar-logo-link" aria-label="Your projects" title="Your projects">
               <Logo />
             </a>
           ) : (
             <Logo />
           )}
+          {source === 'daemon' && <a className="project-back" href={projectUrl(location.search)} title="All projects" aria-label="All projects">‹</a>}
           {empty ? (
             <span className="bar-title">{lane?.title ?? 'Avec'}</span>
           ) : (
@@ -1320,6 +1409,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
               {lane?.title ?? 'Avec'}
             </button>
           )}
+          {lane && <span className="project-branch" title={lane.repoRoot}>{lane.branch}</span>}
           {shownVersion !== undefined && (
             <button type="button" className="bar-version" aria-expanded={leftOpen && panels.versions} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title="Versions  V">
               v{shownVersion}
@@ -1374,7 +1464,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
               if (!g || g.id !== e.pointerId) return;
               gripRef.current = null;
               setPulling(false);
-              saveRailWidth(railPulled);
+              saveRailWidth(railPulled, storage);
             }}
             onPointerCancel={() => {
               gripRef.current = null;
@@ -1382,7 +1472,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
             }}
             onDoubleClick={() => {
               setRailW(RAIL_DEFAULT);
-              saveRailWidth(RAIL_DEFAULT);
+              saveRailWidth(RAIL_DEFAULT, storage);
             }}
           />
         )}
@@ -1414,11 +1504,13 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
             <span className="bar-note" role="status">
               {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
             </span>
-            {lane && source !== 'fixture' && (
+            {lane && source !== 'fixture' && (['claude', 'codex'] as const).map((agent) => (
               <AgentFace
+                key={agent}
                 state={state}
-                lane={lane}
-                listening={listening}
+                lane={{ ...lane, agent }}
+                listening={agent === 'claude' ? listening : []}
+                {...(agent === 'codex' ? { presence: laneOffline(lane, viewer) ? { kind: 'offline' as const } : (conversationViews.get(`${lane.id}:codex`)?.status?.canStop || Object.values(state.turns).some((t) => t.laneId === lane.id && t.agent === 'codex' && state.running[t.sessionId] === t.id)) ? { kind: 'working' as const } : conversationViews.get(`${lane.id}:codex`)?.status?.mode === 'attached' ? { kind: 'linked' as const } : conversationViews.get(`${lane.id}:codex`)?.status?.connected ? { kind: 'listening' as const } : { kind: 'away' as const } } : {})}
                 offline={laneOffline(lane, viewer)}
                 viewer={viewer}
                 owner={ownerName(state, lane, viewer)}
@@ -1429,10 +1521,10 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
                   // Its reply shows in Comments. A canvas with no stills yet has no Comments to show.
                   if (!empty && !panels.comments) togglePanel('comments');
                 }}
-                {...(viewer.me === null || maySeeChat(state, lane, viewer.me, viewer.here) ? { chat: { open: rightTab === 'chat', toggle: () => toggleSide('chat') } } : {})}
-                asks={myPings.filter((p) => p.ping.kind === 'approval' && state.approvals[p.ping.commentId]?.laneId === lane.id).length}
+                {...(viewer.me === null || maySeeChat(state, lane, viewer.me, viewer.here) ? { chat: { open: rightTab === 'chat' && chatAgent === agent, toggle: () => { if (rightTab === 'chat' && chatAgent !== agent) setChatAgent(agent); else { setChatAgent(agent); toggleSide('chat'); } } } } : {})}
+                asks={agent === 'codex' ? conversationViews.get(`${lane.id}:codex`)?.status?.requests?.length : myPings.filter((p) => p.ping.kind === 'approval' && state.approvals[p.ping.commentId]?.laneId === lane.id).length}
               />
-            )}
+            ))}
             {room && (others.length > 0 || hs.status !== 'idle') && (
               <div className="rail-people">
               {!joinedWide && huddleBar}
@@ -1449,9 +1541,11 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
           {room && joinedWide && huddleOptions.facesOnCursors && <div className="rail-huddle">{huddleBar}</div>}
         </header>
         {rightNow === 'people' && room && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onProfile={profileSaved} />}
-        {rightNow === 'share' && <SharePane />}
+        {rightNow === 'share' && lane && <SharePane key={lane.id} base={imageBase} laneId={lane.id} name={lane.title} />}
         {rightNow === 'chat' && lane && (
-          <ChatPanel
+          <ConversationsPanel
+            agent={chatAgent}
+            key={lane.id}
             store={store}
             state={state}
             lane={lane}
@@ -1498,10 +1592,10 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 
       {empty && status !== 'connecting' && !(narrow && rightTab !== null) && (
         <div className="empty">
-          <p className="empty-title">{status === 'failed' ? 'Nothing to show' : 'No stills yet'}</p>
+          <p className="empty-title">{status === 'failed' ? 'Nothing to show' : source === 'room' ? (online?.length ? 'Syncing your screens…' : 'Waiting for the project’s Mac…') : appearance === 'dark' ? 'No dark captures yet' : 'No stills yet'}</p>
           <p>
             {source === 'room'
-              ? status === 'failed' ? 'This shared canvas did not answer. Try again in a moment.' : 'Stills appear here once the owner’s lanes have them.'
+              ? status === 'failed' ? 'This shared canvas did not answer. Try again in a moment.' : 'Screens appear automatically as they arrive. Keep Avec running on the project’s Mac.'
               : source === 'daemon'
               ? status === 'failed' ? 'The Avec daemon on this Mac did not answer. Start it with avec in a checkout.' : 'Stills appear here after the agent’s next turn.'
               : 'There is no fixture. Run npm run fixture -w @avec/canvas, then reload.'}
@@ -1517,7 +1611,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
         </div>
       )}
 
-      {!empty && !(narrow && (panels.navigator || rightTab !== null)) && <Tools controller={controller} onFit={fitAll} tool={tool} onTool={setTool} ink={ink} onInk={chooseInk} onUndo={undoId ? undo : undefined} />}
+      {lane && !(narrow && (panels.navigator || rightTab !== null)) && <Tools appearance={appearance} onAppearance={a => { setAppearance(a); storage.setItem('appearance', a); select(null); }} display={display} onDisplay={next => switchView(next === 'full' ? 'full' : 'grid')} controller={controller} onFit={fitAll} tool={tool} onTool={setTool} ink={ink} onInk={chooseInk} onUndo={undoId ? undo : undefined} />}
       {toast ? (
         <div className="hint" data-tone={toast.tone} role={toast.tone === 'error' ? 'alert' : 'status'}>{toast.text}</div>
       ) : hint ? (
@@ -1547,6 +1641,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
             <PlaceComposer lane={lane} at={selection} view={view} propose={propose} onOpenThread={(id) => select({ kind: 'thread', threadId: id })} onClose={() => setSelection(null)} />
           ) : selectedFrame && selection?.kind === 'frame' ? (
             <Inspector
+              onRegion={region => select({ kind: 'frame', frameId: selectedFrame.frame.id, key: selectedFrame.key, region })}
               state={state}
               lane={lane}
               placed={selectedFrame}
@@ -1559,12 +1654,12 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
               onCopyLink={copyLink}
               onOpenLive={
                 simBase !== null && canOpenLive(map, selectedFrame.frame.subject.screenId, selectedFrame.frame.subject.stateId)
-                  ? () => void openLive({ screenId: selectedFrame.frame.subject.screenId, stateId: selectedFrame.frame.subject.stateId }, [screenTitle, frameLines(selectedFrame.frame, map, undefined, screenTitle).title].filter((t, i, all) => t && all.indexOf(t) === i).join(' · '))
+                  ? () => void openLive({ screenId: selectedFrame.frame.subject.screenId, stateId: selectedFrame.frame.subject.stateId, appearance: selectedFrame.frame.subject.appearance }, [screenTitle, frameLines(selectedFrame.frame, map, undefined, screenTitle).title].filter((t, i, all) => t && all.indexOf(t) === i).join(' · '))
                   : undefined
               }
               onClose={() => setSelection(null)}
               iterations={laneId ? iterationsOn(state, laneId, selectedFrame.frame.subject.screenId) : []}
-              onAskTakes={lane ? (prompt, count) => askTakes(selectedFrame.frame.subject.screenId, selectedFrame.frame.subject.stateId, prompt, count) : undefined}
+              onAskTakes={lane && !selectedFrame.frame.web ? (prompt, count) => askTakes(selectedFrame.frame.subject.screenId, selectedFrame.frame.subject.stateId, prompt, count) : undefined}
               onOpenTakes={setTakesOpen}
             />
           ) : null}

@@ -79,6 +79,7 @@ test('filtering the outline keeps a matching row\'s screen or flow, and every ro
   assert.deepEqual(filterOutline(o.flows, 'menu').map((r) => r.title), ['Open one', '2  Menu']);
   assert.deepEqual(filterOutline(o.screens, ''), o.screens);
   assert.deepEqual(filterOutline(o.screens, 'zzz'), []);
+  assert.deepEqual(filterOutline(o.screens, 'Nearby list'), o.screens, 'a section search includes its screens and states');
 });
 
 test('the comments list: every thread, newest activity first, with who, what, where and its state', () => {

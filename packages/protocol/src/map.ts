@@ -4,6 +4,10 @@ export interface ScreenMap {
   version: 1;
   app: {
     name: string;
+    /** Capture variants. Omit for both; use one for apps with a fixed appearance. */
+    appearances?: ('light' | 'dark')[];
+    /** Both runtimes may be present in one checkout. Web commands are local project configuration. */
+    web?: { theme?: { storageKey?: string; lightClass?: string; darkClass?: string; attribute?: string }; origin: string; command?: string[]; build?: string[]; cwd?: string; discover?: boolean; exclude?: string[] };
     bundleId?: string;
     /** Path of the Xcode project, relative to the repo root. */
     project?: string;
@@ -27,14 +31,20 @@ export interface ScreenMap {
      */
     clock?: string;
   };
+  /** Stable navigation evidence learned during discovery. Explicit screen layout overrides it. */
+  navigation?: { primary: string[]; secondary: string[]; parents?: Record<string, string> };
   screens: MapScreen[];
   transitions: MapTransition[];
   flows: MapFlow[];
 }
 
 export interface MapScreen {
+  /** Optional agent-authored organization, for native and web screens alike. Parent is a screen ID. */
+  layout?: { section?: string; sectionOrder?: number; order?: number; parent?: string };
   id: string;
   title: string;
+  /** Dynamic route shared by examples. false keeps a deliberately distinct screen separate. */
+  webTemplate?: string | false;
   /** Source file, relative to the repo root. */
   source?: string;
   states: MapState[];
@@ -43,6 +53,7 @@ export interface MapScreen {
 export interface MapState {
   id: string;
   title: string;
+  web?: { path: string; viewport: { width: number; height: number }; ready?: string; timeoutMs?: number; steps?: { selector: string; click?: boolean; fill?: string }[] };
   /** The `#Preview` that renders this state. `file` is Swift's `#fileID`: module and file name with no folders, e.g. `Zwaailicht/NearbySheet.swift`. */
   preview?: { file: string; name: string };
 }
@@ -92,6 +103,24 @@ export function validateMap(input: unknown): string[] {
   if (problems.length) return problems;
 
   const map = input as unknown as ScreenMap;
+  if (map.app.appearances !== undefined && (!Array.isArray(map.app.appearances) || !map.app.appearances.length || map.app.appearances.length > 2 || new Set(map.app.appearances).size !== map.app.appearances.length || map.app.appearances.some(a => a !== 'light' && a !== 'dark'))) problems.push('app.appearances must contain light, dark, or both.');
+  if (map.app.web !== undefined) {
+    const web = map.app.web;
+    if (!isObject(web)) return [...problems, '"app.web" must be an object.'];
+    try {
+      const url = new URL(web.origin);
+      if (url.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error();
+    } catch { problems.push('"app.web.origin" must be a local HTTP origin, such as http://127.0.0.1:3000.'); }
+    if (web.theme !== undefined && (!isObject(web.theme) || Object.entries(web.theme).some(([k,v]) => !['storageKey','lightClass','darkClass','attribute'].includes(k) || typeof v !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]{0,79}$/.test(v)))) problems.push('app.web.theme needs simple storageKey, lightClass, darkClass or attribute names.');
+    for (const key of ['command', 'build'] as const) if (web[key] !== undefined && (!Array.isArray(web[key]) || !web[key]!.length || web[key]!.some(v => typeof v !== 'string' || !v || v.includes('\0')))) problems.push(`"app.web.${key}" must be a nonempty list of command arguments.`);
+    if (web.cwd !== undefined && (typeof web.cwd !== 'string' || web.cwd.startsWith('/') || web.cwd.split(/[\\/]/).includes('..'))) problems.push('"app.web.cwd" must stay inside the checkout.');
+    if (web.discover !== undefined && typeof web.discover !== 'boolean') problems.push('"app.web.discover" must be true or false.');
+    if (web.exclude !== undefined && (!Array.isArray(web.exclude) || web.exclude.some(p => typeof p !== 'string' || !/^\/(?!\/)/.test(p) || /[\\\x00-\x20]/.test(p) || p.length > 2048))) problems.push('"app.web.exclude" must list route paths (use /section/* for a subtree).');
+  }
+  if (map.navigation !== undefined) {
+    const n=map.navigation, path=(v:unknown)=>typeof v==='string' && /^\/(?!\/)/.test(v) && v.length<=2048 && !/[\\\x00-\x20]/.test(v);
+    if (!isObject(n) || ![n.primary,n.secondary].every(a=>Array.isArray(a)&&a.length<=500&&a.every(path)) || n.parents!==undefined && (!isObject(n.parents)||Object.keys(n.parents).length>5000||Object.entries(n.parents).some(([a,b])=>!path(a)||!path(b)))) problems.push('navigation needs bounded local primary, secondary and parent paths.');
+  }
   const screens = new Map<string, Set<string>>();
   for (const [i, screen] of map.screens.entries()) {
     if (!isObject(screen) || !isText(screen.id) || !isText(screen.title)) {
@@ -99,6 +128,11 @@ export function validateMap(input: unknown): string[] {
       continue;
     }
     if (screens.has(screen.id)) problems.push(`Screen id "${screen.id}" is used twice.`);
+    if (screen.webTemplate !== undefined && screen.webTemplate !== false && (typeof screen.webTemplate !== 'string' || !/^\/(?!\/)/.test(screen.webTemplate) || screen.webTemplate.length > 2048)) problems.push(`Screen "${screen.id}" has an invalid webTemplate.`);
+    if (screen.layout !== undefined) {
+      const l=screen.layout;
+      if (!isObject(l) || (['section','parent'] as const).some(k=>l[k]!==undefined && (typeof l[k]!=='string'||!l[k]||l[k].length>200)) || (['order','sectionOrder'] as const).some(k=>l[k]!==undefined && (typeof l[k]!=='number'||!Number.isFinite(l[k])||Math.abs(l[k])>1_000_000))) problems.push(`Screen "${screen.id}" has an invalid layout.`);
+    }
     const states = new Set<string>();
     if (!Array.isArray(screen.states) || screen.states.length === 0) {
       problems.push(`Screen "${screen.id}" needs at least one state.`);
@@ -110,6 +144,14 @@ export function validateMap(input: unknown): string[] {
         }
         if (states.has(state.id)) problems.push(`State "${state.id}" of screen "${screen.id}" is used twice.`);
         states.add(state.id);
+        if (state.web !== undefined) {
+          const w = state.web;
+          if (!isObject(w) || typeof w.path !== 'string' || !/^\/(?!\/)/.test(w.path) || /[\\\r\n]/.test(w.path) || w.path.length > 2048 || !isObject(w.viewport) || ![w.viewport.width, w.viewport.height].every(n => typeof n === 'number' && Number.isInteger(n) && n >= 240 && n <= 3840)) problems.push(`Web state "${screen.id}/${state.id}" needs a local route and a viewport between 240 and 3840 pixels.`);
+          if (!map.app.web) problems.push('Web states need "app.web" configuration.');
+          if (isObject(w) && w.ready !== undefined && (typeof w.ready !== 'string' || w.ready.length > 500)) problems.push('Web readiness must be a CSS selector.');
+          if (isObject(w) && w.timeoutMs !== undefined && (typeof w.timeoutMs !== 'number' || !Number.isInteger(w.timeoutMs) || w.timeoutMs < 1000 || w.timeoutMs > 120000)) problems.push('Web capture timeout must be between 1000 and 120000 milliseconds.');
+          if (isObject(w) && w.steps !== undefined && (!Array.isArray(w.steps) || w.steps.length > 30 || w.steps.some(s => !isObject(s) || typeof s.selector !== 'string' || !s.selector || s.selector.length > 500 || (s.click !== undefined && typeof s.click !== 'boolean') || (s.fill !== undefined && (typeof s.fill !== 'string' || s.fill.length > 10000))))) problems.push('Web steps need selectors and optional click/fill actions (at most 30).');
+        }
         if (state.preview !== undefined && (!isObject(state.preview) || !isText(state.preview.file) || !isText(state.preview.name))) {
           problems.push(`The preview of "${screen.id}/${state.id}" needs a "file" and a "name".`);
         }
@@ -117,6 +159,8 @@ export function validateMap(input: unknown): string[] {
     }
     screens.set(screen.id, states);
   }
+
+  for (const screen of map.screens) if (screen.layout?.parent && !screens.has(screen.layout.parent)) problems.push(`Screen "${screen.id}" names an unknown layout parent.`);
 
   for (const t of map.transitions) {
     if (!isObject(t) || !isText(t.from) || !isText(t.element) || !isText(t.to)) {
@@ -151,3 +195,5 @@ export function validateMap(input: unknown): string[] {
   }
   return problems;
 }
+
+export const captureAppearances = (map: ScreenMap): ('light' | 'dark')[] => map.app.appearances ?? ['light', 'dark'];

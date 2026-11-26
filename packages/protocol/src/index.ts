@@ -1,5 +1,6 @@
 export * from './records.ts';
 export * from './map.ts';
+export * from './web-templates.ts';
 export * from './ops.ts';
 export * from './state.ts';
 export * from './wire.ts';
@@ -10,3 +11,5 @@ export * from './permissions.ts';
 export * from './pings.ts';
 export * from './stream.ts';
 export * from './chat.ts';
+export * from './conversation.ts';
+export * from './arrangement.ts';

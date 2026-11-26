@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
-import { subjectKey, type ScreenMap } from '@avec/protocol';
+import { captureAppearances, subjectKey, type ScreenMap } from '@avec/protocol';
 
 const run = promisify(execFile);
 
@@ -314,10 +314,10 @@ export function stillsThatRan(records: Records, subjects: readonly string[], pat
 
 /** Every still the map asks for: one per state with a preview, one per flow step. */
 export function subjectsOf(map: ScreenMap): { key: string; preview?: { file: string; name: string }; screenId?: string; stateId?: string; flowId?: string }[] {
-  return [
-    ...map.screens.flatMap((screen) => screen.states.filter((state) => state.preview).map((state) => ({ key: subjectKey({ screenId: screen.id, stateId: state.id }), preview: state.preview!, screenId: screen.id, stateId: state.id }))),
-    ...map.flows.flatMap((flow) => flow.steps.map((step, stepIndex) => ({ key: subjectKey({ screenId: step.screen, flowId: flow.id, stepIndex }), flowId: flow.id }))),
-  ];
+  return captureAppearances(map).flatMap(appearance => [
+    ...map.screens.flatMap((screen) => screen.states.filter((state) => state.preview).map((state) => ({ key: subjectKey({ screenId: screen.id, stateId: state.id, appearance }), preview: state.preview!, screenId: screen.id, stateId: state.id }))),
+    ...map.flows.flatMap((flow) => flow.steps.map((step, stepIndex) => ({ key: subjectKey({ screenId: step.screen, flowId: flow.id, stepIndex, appearance }), flowId: flow.id }))),
+  ]);
 }
 
 /** The part of the map to capture: the states to retake, and the flows with a step to retake. A flow is walked whole. */
@@ -325,8 +325,8 @@ export function narrowTo(map: ScreenMap, retake: ReadonlySet<string>): ScreenMap
   return {
     ...map,
     screens: map.screens
-      .map((screen) => ({ ...screen, states: screen.states.filter((state) => state.preview && retake.has(subjectKey({ screenId: screen.id, stateId: state.id }))) }))
+      .map((screen) => ({ ...screen, states: screen.states.filter((state) => state.preview && captureAppearances(map).some(appearance => retake.has(subjectKey({ screenId: screen.id, stateId: state.id, appearance })))) }))
       .filter((screen) => screen.states.length),
-    flows: map.flows.filter((flow) => flow.steps.some((step, stepIndex) => retake.has(subjectKey({ screenId: step.screen, flowId: flow.id, stepIndex })))),
+    flows: map.flows.filter((flow) => flow.steps.some((step, stepIndex) => captureAppearances(map).some(appearance => retake.has(subjectKey({ screenId: step.screen, flowId: flow.id, stepIndex, appearance }))))),
   };
 }

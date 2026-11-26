@@ -16,7 +16,7 @@ const PROMPT = `Set up Avec for this app.
 1. Clone ${GITHUB} into ~/avec and run \`npm install && npm run build -w @avec/canvas\` there.
 2. Make this app canvas-ready by following ~/avec/packages/plugin/skills/canvas-ready/SKILL.md.
 3. In this folder, run \`npx --prefix ~/avec avec open\`, then \`npx --prefix ~/avec avec capture <UDID>\` with a booted simulator.
-4. Run \`npx --prefix ~/avec avec share\` to put the canvas on avec.dev.
+4. Tell me to click Share in the project’s canvas to share it on avec.dev.
 5. Then tell me to restart you with \`claude --plugin-dir ~/avec/packages/plugin\`.`;
 
 /** One real change on the demo canvas: zwaailicht's AMBER alert, before and after Claude. */
@@ -90,7 +90,7 @@ export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void 
       </div>
       {signingIn && (
         <Sheet title="Sign in" onClose={() => setSigningIn(false)}>
-          <SignIn api={api} dev={false} intro="To your canvases, or the one you were invited to." onSignedIn={() => onSignedIn()} />
+          <SignIn api={api} dev={false} intro="To your projects, or the one you were invited to." onSignedIn={() => onSignedIn()} />
         </Sheet>
       )}
     </main>

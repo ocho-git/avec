@@ -204,7 +204,7 @@ test('a newer waiter replaces the older one for the same session', async () => {
 test('the agent reads the thread and replies in one line, attributed to the turn it worked in', async () => {
   const context = (await (await fetch(`${base}/tools/context?thread=th_wake0001`)).json()) as { pinnedTo: string; comments: { from: string; untrusted: boolean; text: string }[] };
   assert.equal(context.pinnedTo, 'screen IncidentDetail, element SheetHeader.backButton');
-  assert.deepEqual(context.comments, [{ from: daemon.me.name, untrusted: true, text: '@claude make the back button larger' }]);
+  assert.deepEqual(context.comments, [{ id: 'c_test0001', from: daemon.me.name, untrusted: true, text: '@claude make the back button larger' }]);
   // A thread on a screen with a still gets its pictures inside the lane's folder, ignored by git.
   const shot = solidPng(1206, 2622);
   daemon.store.append({ kind: 'system' }, { type: 'frame.captured', frame: {

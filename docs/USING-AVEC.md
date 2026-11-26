@@ -1,0 +1,106 @@
+# Using Avec with Claude Code or Codex
+
+Avec turns your app’s Git checkout into a canvas of real captured screens. Pin feedback to a screen or element, tag an agent, and continue working with that agent in the same chat. Canvas replies are short; the detailed conversation stays in your chat.
+
+## First setup
+
+Use a Mac with Xcode and an agent you have signed into. From a source checkout of Avec, run `npm ci` and `npm run build -w @avec/canvas` once (Node 26+). Add `packages/cli/src/main.ts` as `avec` on your path, or invoke it with Node using its absolute path. There is no public npm installation yet.
+
+A release can instead be built with `node scripts/package-release.mjs`. The resulting Mac archive includes Node, the pinned Codex runtime, production dependencies and the built canvas. Install it with `sh scripts/install-release.sh /path/to/archive.tar.gz`; keep the adjacent `.sha256` file. Put the printed `bin` folder on your PATH. Installs are versioned and repeatable; the current installation link changes atomically. Match the archive architecture to your Mac. Releases are built locally; they have not been published to avec.dev.
+
+In your **app checkout**, run `avec setup codex` or `avec setup claude`. This registers the project, starts Avec and installs the plugin. Running it again repairs setup. It does not replace your app’s source or grant blanket tool permissions.
+
+- Codex: when setup runs inside your chat, it uses `CODEX_THREAD_ID` to link that exact chat. Otherwise run `avec connect codex <chat-id>`. Review the plugin’s local hooks in Codex. Newly installed tools may require reloading or starting a new chat; setup cannot force an already running app to load them.
+- Claude: type `/reload-plugins` yourself, then `/avec-connect` in the intended chat. The native mod keeps canvas messages in that chat. A second chat cannot silently take over. New plugin MCP connections may need a new chat even after reloading.
+- Both: `avec context <thread> --agent codex` (or `claude`) and `avec reply <thread> --agent codex --receipt <receipt> --status done --text "…"` work without waiting for MCP discovery. Use the receipt from the read you acted on.
+
+Ask the agent to prepare stable accessibility identifiers, deterministic previews and `.avec/map.json`, following the canvas-ready skill. Then `avec capture <simulator-id>` builds and captures the first screens. This runs a simulator; choose it deliberately. `avec doctor` reports the project, linked chats, map, screenshots and a receipt-backed comment round trip separately. Installation alone is not an end-to-end pass. Click **Share → Share on avec.dev** in the project canvas when you want it accessible through avec.dev.
+
+## Working together
+
+1. Use canvas comments for precise visual feedback. Pin to an element and describe the intended result. Tag `@claude` or `@codex` once; subsequent replies go to that provider until you release the discussion.
+2. Leave several comments if useful. Native delivery collects short bursts and keeps one canvas batch active per checkout. Comments arriving during the work remain pending. A reply acknowledges only the comments the agent read.
+3. Keep chatting normally. Use the native chat for planning, code questions, private information and tool approvals. Canvas messages identify the author and screen and link back to the discussion. If requests conflict, the agent should ask rather than guess.
+4. Review both the answer and the pictures. “Queued” means the chat has an inbox item; “Received” means it read context. Neither means the change is complete. Screen refresh has its own status, including failure. An unchanged view may reuse an earlier still when coverage shows its code did not change.
+5. Stop the agent in its chat if needed. `avec pause codex` or `avec pause claude` pauses further canvas delivery; it cannot remove a message already submitted to the app. Claude’s native adapter also pauses on an observed interruption. Use `avec resume <agent>` after reviewing unfinished work. If the native app cannot report Stop, Avec does not pretend it observed it; the unfinished batch remains in the original chat.
+6. Keep the Mac, daemon and linked chat available. Pending work survives daemon restarts. If delivery was interrupted at an uncertain point, inspect the chat before retrying. Do not resend the same request merely because a screenshot is still updating.
+
+Linking both providers is supported, but their canvas batches run one at a time in a checkout. Avec cannot prevent direct chat commands or another terminal from editing that folder. Use separate Git worktrees for genuinely parallel edits.
+
+## What Avec does not do
+
+- A screenshot is a captured version, not proof that every screen or live device currently behaves that way. Review diffs, build and test as usual.
+- Avec does not infer all app states. Maintain the screen map and deterministic preview fixtures as the app changes.
+- Canvas comments cannot approve tools. Permissions remain with the Mac’s owner and the agent app.
+- Native chat history and private planning are not copied into public canvas comments. Share deliberately.
+- Git fallback detects quiet changes even without hooks and does not attribute them to an agent. A source change during a build prevents attaching its pictures to the wrong version.
+- Native iOS and local web previews use different runtimes. See the native/web section below for web behavior and its shared-preview boundary. Real-phone capture remains separate work.
+- Setup cannot bypass host trust prompts or promise every app supports plugin hot reload. CLI tools provide an immediate bridge while the app finishes loading the integration.
+
+## Several projects on one Mac
+
+Run `avec open` from each project's checkout. One daemon serves them all on port 4747; each command opens a URL with that project's stable `project` ID. Use `avec open --no-browser` to print the link without opening a tab. The local root page (`http://127.0.0.1:4747/?local`) lists your projects with an **Open in new tab** link. The back arrow beside the project name returns to that list.
+
+The **Projects** homepage uses the same cards as the signed-in website, with screen previews and local branch names. It also includes the shared project linked to this Mac. **All shared projects** opens the website, where your signed-in account lists the other shared projects you can access. Localhost cannot read the website's sign-in cookie, so those other memberships are not automatically listed locally. **New project** on localhost takes you to the setup prompt for another checkout.
+
+Keep as many project tabs open as you need. Each keeps its own project, versions, comments, agent subscriptions, viewport and panel settings. The tab title identifies the project and the canvas header shows its branch. Existing discussion links select the project they belong to. Closing a browser tab does not stop agents or queued work; `avec stop` stops the shared daemon for every local project.
+
+Each Git checkout is a project/lane; use separate worktrees for independent branches. Claude and Codex bindings and pause/resume apply to that checkout. Canvas work in one project does not block another project's agent queue.
+
+For simultaneous live apps, assign a different simulator to each project with `avec capture <simulator-id>`. All live viewing and input addresses name the project. Projects can share a device for serialized captures, but live controls are unavailable while the device is assigned to multiple projects: use separate devices to avoid controlling another app. Builds and captures targeting one device queue together. Three canvas tabs alone do not require three booted simulators.
+
+Sharing is scoped to the project open in the canvas. Click **Share → Share on avec.dev**, sign in and choose the shared destination. The daemon connects and syncs in the background without a restart. Other projects’ screenshots, comments and agent activity stay local. **Stop sharing** pauses uploads; already shared content remains on avec.dev. **Resume sharing** reuses the connection. Currently one project per local daemon can sync to a shared canvas at a time; other local tabs keep working. Older unscoped configurations require relinking explicitly. `avec share` in a checkout also scopes its link to that checkout.
+
+## Native and web projects
+
+Avec chooses the runtime per project. iOS uses the existing preview-host/simulator capture workflow. Web projects use the real development server, embedded as independent, scrollable pages. A mixed checkout can declare both in `.avec/map.json`.
+
+For Next.js or Vite, `avec open` creates a starting web map if one does not exist and starts the preview. Next.js routes, generated pages, sitemaps and public navigation are discovered automatically. Your agent completes content catalogs and meaningful states such as leaderboard types and filters; you should not need to supply example URLs by hand. Existing screen IDs, names and custom recipes are preserved. The page-count menu has **Discover pages**, data checks, unresolved private/data-dependent routes and moved/deleted sources. Ask your agent to connect the project’s normal development backend and verify actual data, not just a running server. It can attach to your working localhost server or configure the same environment for a new one. Empty local Cloudflare databases are not the remote Cloudflare data. The map format and discovery exclusions are in `packages/plugin/skills/canvas-ready/web.md`. Commands are argument arrays; use an explicit unique local port. Omit the start command to attach to an already-running server.
+
+Large catalogs use saved previews in the overview. Find a page with the screen-list filter and select **Open live**. Each canvas tab keeps at most three interactive pages; opening another pauses the least recently used page. Paused pages reload on reopening, so save unfinished form work first. Breakpoint changes and panning preserve a page while it remains live. Multiple canvas tabs each have their own three-page budget.
+
+Dynamic routes are grouped into one screen per template: `/u/[username]` shows one profile, not every player on the leaderboard. Use **Template examples** in the screen-count menu, or the frame's example picker, to switch examples. Examples with open comments remain visible; links to other examples reveal the exact original screen. Existing comments and history are preserved. Agents can keep genuinely distinct screens separate with `webTemplate: false`.
+
+Missing previews fill automatically in the background, four states at a time, prioritizing visible pages. The queue continues until each representative screen has previews; restarting resumes from saved successes. Failed pages show an error and wait for a retry or a new version, rather than being retried forever. **Capture all examples** additionally visits the alternative records. Captures publish progressively, and newer edits cancel obsolete work. Older previews stay visible while updating. Live browsing does not wait for snapshots.
+
+- **Browse** interacts with the actual page: links, forms, scrolling and the app's hot reload.
+- **Comment** selects a DOM element without activating it. Escape returns to Browse. Pins follow their elements as the page scrolls; their thread retains the route, actual viewport, selector and scroll position.
+- Each frame has mobile/tablet/desktop presets, custom dimensions, reload and open-page controls. Breakpoints are CSS-pixel sizes, not physical device emulation. Runtime edits to a frame's dimensions are local preferences; the agent maintains the shared defaults in the map.
+- **Snapshots** shows the saved stills for comparison; the version picker shows older captures. Live page state is not a historical artifact. Captures use a separate Chromium browser and optional deterministic setup steps, without the viewer's login/cookies.
+- `avec web start|stop|status|discover` controls one project's preview. Stopping it stops a server started by Avec; it leaves an externally managed server running. `avec capture --web` retakes snapshots. First capture installs the pinned Chromium browser automatically; `avec web install` can prepare it ahead of time.
+
+Claude and Codex use the same existing comment and chat paths on both platforms. The selected page's text is untrusted context. A reference snapshot may differ from a live interaction state; reproduce the route/viewport/selector supplied with the comment. No simulator is needed for web projects.
+
+Live web embedding currently runs on the project owner's Mac. Shared canvases receive versioned screenshots and comments; remote interactive webpages are not relayed. Popups, third-party login and browser permissions remain browser-controlled. Local previews use separate ports (isolating local storage); cookies on the same loopback host can still overlap, so use distinct development cookie names across projects.
+
+### Canvas organization
+
+Hold **Space** while dragging or scrolling to move only the canvas, even over a scrollable saved screen or live webpage. Release it to interact with the screen again. Space still types normally in text fields. Double-click empty canvas background to toggle between **100%** and **zoom to fit**, using the same behavior as the zoom percentage button; double-clicking a screen keeps its existing frame-focus behavior.
+
+The grid and navigator share named sections. Web sections follow discovered main navigation, then supporting pages, with legal, email and admin pages at the end. Route hierarchy, breadcrumbs and links from landing pages place details under their section. A sitemap supplies pages; its XML order is not treated as the site's navigation order.
+
+Native sections use mapped flows and forward transitions, falling back to source folders/files. Keep the map's entry screens, tabs and flows accurate. Native navigation is inferred from that map; Avec does not automatically parse every Swift navigation implementation. Your agent can set each screen's optional `layout` metadata (`section`, `sectionOrder`, `order`, `parent`) to express the intended product structure on either platform.
+
+Sections have a bounded grid of screens. Web states align desktop-to-mobile in columns and variants in rows; native states wrap at three columns. Search also matches section names. Changing All/Changed/Open filters keeps the remaining frames in place. Screen IDs and comment anchors stay unchanged. Changing the map's structure or frame dimensions can resize/reflow sections; this is automatic arrangement, not manually pinned coordinates.
+
+### Scrollable web previews and comment context
+
+Use **Viewport | Full page**, beside the zoom controls, to choose the display. Viewport keeps the organized grid with scrolling inside each screen. Full page lays captured pages in one horizontal row, aligned at the top, with each page's full saved height. Screen order and breakpoint grouping are retained. Pan the canvas to move along or down the pages; the zoom percentage toggles 100% and fit. Each project remembers its view and camera position. Native scrolling captures can expand too; ordinary native screenshots retain their original height.
+
+Full page changes presentation, not the captured breakpoint. A below-fold comment keeps its original browser size and a scroll position that can be reopened in either view. Live pages open at their real viewport dimensions; pausing restores the expanded capture. Loose canvas notes, drawings and pasted images belong to their chosen layout. Only visible image bands load locally, including in the full-page overview. Captures still end at their saved limit.
+
+Web stills are captured at **2× Retina density**: a 1280 CSS-pixel viewport saves 2560 image pixels across. Frame size, scrolling and comment positions remain in CSS pixels. Existing 1× previews stay visible until replaced by the background queue. This uses four times the image pixels during capture; local viewing still selects appropriate overview sizes and loads only nearby image bands. Historical comment references keep their original image.
+
+Web previews save the page at each mapped viewport and scroll inside the frame without running the site. Local previews request only nearby image bands. Old viewport-only captures are replaced automatically in the normal background queue. Pages stop at 16,000 pixels, with an end marker; lazy-loading is warmed with a bounded scroll pass. Infinite feeds and nested scroll regions still need the live page.
+
+Zoomed-out frames use tiny previews of their current scroll position. Zooming in loads Retina detail for the visible area plus a small scroll buffer; the rest of the page stays unloaded. Frames outside the browser viewport release their image work. Existing pixels remain visible while sharper replacements decode, and the page under your pointer or opened comment gets priority. New captures also prepare small overview copies. Missing captures still need the background capture queue to finish.
+
+Changing a breakpoint or entering custom dimensions opens the live page so its CSS can reflow. Pausing returns to the saved viewport; a bitmap cannot reflow. Comments preserve the actual width, height, page, scroll position and version at selection time. Opening a comment restores that context. A saved-preview comment retains its exact historical image, including through configured still-retention cleanup. Live comments record context but do not claim to capture transient form or application state. Claude and Codex receive the same context through `read_comment_context`.
+
+## Light, dark and inspecting saved pages
+
+Use **Light | Dark | Both** beside the zoom controls. These show real captured appearances, including native previews and web pages. Both places the variants together; your project remembers the choice. Existing light-only native screenshots need another capture before dark images appear. New web captures fill both variants automatically in the background.
+
+Choose **Inspect elements** (I) to select an element on a saved screenshot immediately. Hover to see its bounds; click to comment; use the hierarchy buttons to select the containing cell, row, section or component. This works below the fold and in Full page mode. Comments retain appearance, breakpoint, position and their saved reference image. Hold Space to pan as usual.
+
+Your agent can add `data-avec-component` and `data-avec-source` to identify web components precisely, and accessibility identifiers to native views. Avec knows the structure captured with the image: it cannot inspect children inside an opaque canvas, grouped native accessibility element or unrendered virtualized content. Older screenshots gain richer inspection on their next capture. For custom theme engines or apps with a fixed appearance, see [appearance setup](build/W9-appearance-inspection.md).

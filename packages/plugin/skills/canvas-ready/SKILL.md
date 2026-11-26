@@ -1,9 +1,14 @@
 ---
 name: canvas-ready
-description: Keep an iOS app ready for the Avec canvas. Use when adding or changing a screen, a state, a control or navigation in a SwiftUI app that has an `.avec` folder, when asked to add a screen to the canvas or fix the screen map, or when a stop is blocked because `.avec/map.json` has problems.
+description: Keep an iOS or web project ready for the Avec canvas. Use when changing screens, states, routes, controls or navigation in a project with an .avec folder, or when asked to prepare or repair its canvas map.
 ---
 
 # Keeping an app canvas-ready
+
+Choose the runtime from `.avec/map.json` and the project's code. A checkout can contain both native iOS and web states; preserve the other runtime when editing its map. People ask the agent to maintain the map rather than editing it themselves.
+
+- **Web:** read [web.md](web.md). Pages run in live frames, with DOM selectors and route/viewport recipes. No simulator or Swift preview host is needed.
+- **Native iOS:** follow the instructions below for previews, accessibility identifiers and simulator stills.
 
 The Avec canvas shows every screen of this app as a real still, lets people pin comments to elements, and walks flows in the simulator. It can only do that from three things you maintain in the repo. People do not edit these by hand: they ask you.
 
@@ -35,6 +40,14 @@ What the simulator's accessibility tree actually reports:
 - Keep existing accessibility labels. An identifier is not a label.
 
 ## The screen map
+
+Maintain sensible organization along with coverage. Map entry screens and forward navigation in `flows`/`transitions`; the canvas groups native screens from those relationships, then source folders/files. Keep primary states before edge cases in each screen's `states`. For tabs, features, ambiguous shared destinations or an intended order that inference cannot express, give screens optional `layout` metadata:
+
+```json
+"layout": { "section": "Nearby", "sectionOrder": 0, "order": 1, "parent": "NearbySheet" }
+```
+
+`parent` is an existing screen ID and orders that parent first within the same section. Lower numeric orders come first. Use consistent `sectionOrder` for members of a section. Keep IDs stable: reorganizing must not rename screens, states or element identifiers. The same section names and order appear in the navigator. Native states wrap in rows of up to three frames; screens are arranged in pairs inside each section. This metadata changes arrangement only; it does not add runnable navigation or capture fixtures.
 
 `.avec/map.json`, version 1:
 

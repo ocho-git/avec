@@ -5,7 +5,13 @@
 import { createInterface } from 'node:readline';
 
 const base = process.env.AVEC_DAEMON || 'http://127.0.0.1:4747';
+const headers = { 'content-type': 'application/json', ...(process.env.AVEC_TOKEN ? { 'x-avec-session': process.env.AVEC_TOKEN } : {}) };
+// Codex's compatibility plugin loader resolves cwd, but not ${PLUGIN_ROOT} in args.
+// That server runs from the plugin folder, so external chats must name their project for builds.
+const externalCodex = process.env.AVEC_AGENT === 'codex' && process.env.AVEC_MANAGED !== '1';
 
+const receipts = new Map();
+const session = process.env.AVEC_SESSION ?? (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : undefined);
 const tools = [
   {
     name: 'read_comment_context',
@@ -22,6 +28,7 @@ const tools = [
       properties: {
         thread: { type: 'string', description: 'Thread id' },
         text: { type: 'string', description: 'One line, at most 140 characters' },
+        receipt: { type: 'string', description: 'Receipt returned by read_comment_context. Acknowledges only the comments you read.' },
         status: { type: 'string', enum: ['done', 'partly', 'not_done', 'question'], description: 'done, partly done, not done (give the reason), or a question back' },
       },
       required: ['thread', 'text', 'status'],
@@ -30,8 +37,8 @@ const tools = [
   {
     name: 'build_app',
     description:
-      'Build this lane\'s app for the simulator, exactly as Avec builds it after a turn, to check your work. Takes a while (often under a minute). Returns ok, or the first build errors to fix. No command of your own runs: it is the lane\'s own scheme.',
-    inputSchema: { type: 'object', properties: {} },
+      'Build this project with its configured native iOS scheme or web build command. Returns ok or build errors. In a mixed project choose runtime ios or web; commands come from the project map, not tool arguments.',
+    inputSchema: { type: 'object', properties: { runtime: { type: 'string', enum: ['ios', 'web'], description: 'Optional runtime for a mixed project.' }, cwd: { type: 'string', description: 'Absolute working directory of the app checkout to build (the project folder, not the Avec plugin folder).' } }, ...(externalCodex ? { required: ['cwd'] } : {}) },
   },
   {
     name: 'approve',
@@ -60,19 +67,22 @@ async function approve(args) {
 }
 
 async function call(name, args) {
+  if (name === 'approve' && process.env.AVEC_AGENT === 'codex') throw new Error('Codex approvals are handled by its app server.');
   if (name === 'approve') return JSON.stringify(await approve(args));
   if (name === 'build_app') {
-    const response = await fetch(`${base}/tools/build`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd: process.cwd() }) });
+    if (externalCodex && (typeof args?.cwd !== 'string' || !args.cwd.startsWith('/'))) throw new Error('Pass the absolute app checkout directory as cwd.');
+    const response = await fetch(`${base}/tools/build`, { method: 'POST', headers, body: JSON.stringify({ cwd: args?.cwd ?? process.cwd(), ...(args?.runtime ? { runtime: args.runtime } : {}) }) });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error ?? `The daemon answered ${response.status}.`);
     return body.ok ? `Built in ${body.seconds ?? '?'} s.` : `The build failed:\n${body.errors}`;
   }
   let response;
-  if (name === 'read_comment_context') response = await fetch(`${base}/tools/context?thread=${encodeURIComponent(args?.thread ?? '')}`);
-  else if (name === 'reply_to_comment') response = await fetch(`${base}/tools/reply`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args ?? {}) });
+  if (name === 'read_comment_context') response = await fetch(`${base}/tools/context?thread=${encodeURIComponent(args?.thread ?? '')}&agent=${process.env.AVEC_AGENT ?? 'claude'}${session ? `&session=${encodeURIComponent(session)}` : ''}`, { headers });
+  else if (name === 'reply_to_comment') response = await fetch(`${base}/tools/reply`, { method: 'POST', headers, body: JSON.stringify({ ...args, receipt: args?.receipt ?? receipts.get(args?.thread), agent: process.env.AVEC_AGENT ?? 'claude', session: process.env.AVEC_SESSION ?? (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : undefined) }) });
   else throw new Error(`Unknown tool ${name}.`);
   const body = await response.json();
   if (!response.ok) throw new Error(body.error ?? `The daemon answered ${response.status}.`);
+  if (name === 'read_comment_context') receipts.set(args.thread, body.receipt);
   if (name === 'reply_to_comment') return `Posted (${body.status}): ${body.text}`;
   return JSON.stringify(body, null, 2);
 }
@@ -93,7 +103,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'ping') {
     send({ jsonrpc: '2.0', id, result: {} });
   } else if (method === 'tools/list') {
-    send({ jsonrpc: '2.0', id, result: { tools } });
+    send({ jsonrpc: '2.0', id, result: { tools: process.env.AVEC_AGENT === 'codex' ? tools.filter((t) => t.name !== 'approve') : tools } });
   } else if (method === 'tools/call') {
     // Not awaited: an approval can wait half an hour, and other calls must not wait behind it.
     call(params?.name, params?.arguments).then(

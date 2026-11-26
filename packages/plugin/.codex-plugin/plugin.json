@@ -1,0 +1,12 @@
+{
+  "name": "avec",
+  "version": "0.3.0",
+  "description": "Connect Codex to the Avec canvas: turn snapshots, addressed comments, screenshots and build checks.",
+  "skills": "./skills",
+  "mcpServers": "./codex.mcp.json",
+  "hooks": "./hooks/codex.json",
+  "interface": {
+    "displayName": "Avec",
+    "shortDescription": "Your app canvas beside Codex"
+  }
+}

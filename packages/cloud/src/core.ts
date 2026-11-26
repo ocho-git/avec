@@ -66,7 +66,7 @@ export class Room {
   hello(since: number): ServerMessage[] {
     const missed = this.#entries.slice(Math.max(0, since));
     return [
-      { t: 'welcome', canvasId: this.canvasId, head: this.head, logId: this.#storage.logId() },
+      { t: 'welcome', workStatus: true, canvasId: this.canvasId, head: this.head, logId: this.#storage.logId() },
       ...(missed.length ? [{ t: 'entries', entries: missed } satisfies ServerMessage] : []),
       { t: 'listening', lanes: this.listening() },
     ];
@@ -76,7 +76,7 @@ export class Room {
   hostHello(host: Id, have: number, owner?: Person): ServerMessage[] {
     const missed = this.#for({ kind: 'host', host, owner: { kind: 'person', id: '', name: '' } }, this.#entries.slice(Math.max(0, have)));
     return [
-      { t: 'welcome', canvasId: this.canvasId, head: this.head, logId: this.#storage.logId(), yours: this.#marks.get(host) ?? 0, ...(owner ? { you: { host, owner: { id: owner.id, name: owner.name } } } : {}) },
+      { t: 'welcome', workStatus: true, canvasId: this.canvasId, head: this.head, logId: this.#storage.logId(), yours: this.#marks.get(host) ?? 0, ...(owner ? { you: { host, owner: { id: owner.id, name: owner.name } } } : {}) },
       ...(missed.length ? [{ t: 'entries', entries: missed } satisfies ServerMessage] : []),
     ];
   }

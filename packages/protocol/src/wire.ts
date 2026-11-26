@@ -3,6 +3,8 @@
 import { parseChatItems, type ChatItem } from './chat.ts';
 import type { LogEntry, Op } from './ops.ts';
 import type { ViewMode } from './records.ts';
+import { parseChatTargets, parseConversationCommand, parseConversationUpdate, type ChatTarget, type ConversationCommand, type ConversationResult, type ConversationUpdate } from './conversation.ts';
+export interface ConversationWatcher { target: ChatTarget; person: { id: string; name: string }; to: string }
 
 /**
  * Where someone is on the canvas right now. Never logged and never stored: it is passed on as it arrives and
@@ -21,6 +23,10 @@ export interface Presence {
 }
 
 export type ClientMessage =
+  | { t: 'conversations'; targets: ChatTarget[] }
+  | { t: 'conversationCommand'; command: ConversationCommand }
+  | { t: 'conversationItems'; update: ConversationUpdate; to: string }
+  | { t: 'conversationResult'; result: ConversationResult; to: string }
   /** First message. `since` is the last sequence number the client already has (0 for none). */
   | { t: 'hello'; canvasId: string; since: number }
   /** Ask for an op to be appended. `id` is the client's own, echoed back in `ack` or `reject`. */
@@ -45,13 +51,17 @@ export type ClientMessage =
   | { t: 'chatItems'; laneId: string; items: ChatItem[]; reset?: boolean; to?: string };
 
 export type ServerMessage =
+  | { t: 'conversation'; update: ConversationUpdate }
+  | { t: 'conversationResult'; result: ConversationResult }
+  | { t: 'conversationWatch'; watchers: ConversationWatcher[] }
+  | { t: 'conversationCommand'; command: ConversationCommand; person: { id: string; name: string }; to: string }
   /**
    * `logId` names this log. It stays the same for the log's whole life and differs for any other log,
    * so a canvas that reconnects can tell when the log it was holding has been replaced, and start over.
    * To a host, `yours` is the number, in that host's own log, of its last entry the room already holds,
    * and `you` says which Mac the room takes it for and who its owner is.
    */
-  | { t: 'welcome'; canvasId: string; head: number; logId?: string; yours?: number; you?: { host: string; owner: { id: string; name: string } } }
+  | { t: 'welcome'; canvasId: string; head: number; logId?: string; yours?: number; workStatus?: boolean; you?: { host: string; owner: { id: string; name: string } } }
   /** Not part of the log: the Macs that are connected right now. A lane on a Mac that is not listed is offline. */
   | { t: 'hosts'; online: string[] }
   /**
@@ -94,7 +104,7 @@ function isEntry(e: unknown): boolean {
   return Number.isInteger(o.seq) && (o.seq as number) > 0 && typeof o.at === 'number' && typeof o.actor === 'object' && o.actor !== null && typeof op === 'object' && op !== null && typeof op.type === 'string';
 }
 
-const views: readonly string[] = ['grid', 'flows', 'map', 'play'];
+const views: readonly string[] = ['grid', 'flows', 'map', 'play', 'full'];
 const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) < 1e9;
 
 /** Keeps only what a presence may hold, each part checked. Null when it is not a presence at all. */
@@ -123,6 +133,10 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   }
   if (typeof m !== 'object' || m === null) return null;
   const o = m as Record<string, unknown>;
+  if (o.t === 'conversations') { const targets = parseChatTargets(o.targets); return targets && { t: 'conversations', targets }; }
+  if (o.t === 'conversationCommand') { const command = parseConversationCommand(o.command); return command && { t: 'conversationCommand', command }; }
+  if (o.t === 'conversationItems' && typeof o.to === 'string') { const update = parseConversationUpdate(o.update); return update && { t: 'conversationItems', update, to: o.to }; }
+  if (o.t === 'conversationResult' && typeof o.to === 'string') { const result = parseResult(o.result); return result && { t: 'conversationResult', result, to: o.to }; }
   if (o.t === 'hello' && typeof o.canvasId === 'string' && Number.isInteger(o.since) && (o.since as number) >= 0) {
     return { t: 'hello', canvasId: o.canvasId, since: o.since as number };
   }
@@ -153,10 +167,22 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   }
   if (typeof m !== 'object' || m === null) return null;
   const o = m as Record<string, unknown>;
+  if (o.t === 'conversation') { const update = parseConversationUpdate(o.update); return update && { t: 'conversation', update }; }
+  if (o.t === 'conversationResult') { const result = parseResult(o.result); return result && { t: 'conversationResult', result }; }
+  if (o.t === 'conversationCommand' && typeof o.to === 'string' && person(o.person)) { const command = parseConversationCommand(o.command); return command && { t: 'conversationCommand', command, person: o.person, to: o.to }; }
+  if (o.t === 'conversationWatch' && Array.isArray(o.watchers) && o.watchers.length <= 1000) {
+    const watchers: ConversationWatcher[] = [];
+    for (const w of o.watchers) {
+      const targets = parseChatTargets([w?.target]);
+      if (!targets?.[0] || !person(w.person) || typeof w.to !== 'string') return null;
+      watchers.push({ target: targets[0], person: w.person, to: w.to });
+    }
+    return { t: 'conversationWatch', watchers };
+  }
   if (o.t === 'welcome' && typeof o.canvasId === 'string' && Number.isInteger(o.head)) {
     const you = o.you as { host?: unknown; owner?: { id?: unknown; name?: unknown } } | undefined;
     const known = you && typeof you.host === 'string' && typeof you.owner?.id === 'string' && typeof you.owner.name === 'string' ? { you: { host: you.host, owner: { id: you.owner.id, name: you.owner.name } } } : {};
-    return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}), ...known };
+    return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(o.workStatus === true ? { workStatus: true } : {}), ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}), ...known };
   }
   if (o.t === 'entries' && Array.isArray(o.entries) && o.entries.every((e) => typeof e === 'object' && e !== null && Number.isInteger((e as { seq?: unknown }).seq))) {
     return { t: 'entries', entries: o.entries as LogEntry[] };
@@ -186,4 +212,13 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   if (o.t === 'chatWant' && typeof o.laneId === 'string' && typeof o.person === 'string' && typeof o.to === 'string') return { t: 'chatWant', laneId: o.laneId, person: o.person, to: o.to };
   if (o.t === 'chatWatch' && Array.isArray(o.lanes) && o.lanes.every((l) => typeof l === 'string')) return { t: 'chatWatch', lanes: o.lanes as string[] };
   return null;
+}
+
+function person(v: unknown): v is { id: string; name: string } {
+  const p = v as { id?: unknown; name?: unknown } | null;
+  return !!p && typeof p.id === 'string' && typeof p.name === 'string';
+}
+function parseResult(v: unknown): ConversationResult | null {
+  const r = v as { id?: unknown; ok?: unknown; reason?: unknown } | null;
+  return r && typeof r.id === 'string' && typeof r.ok === 'boolean' ? { id: r.id, ok: r.ok, ...(typeof r.reason === 'string' ? { reason: r.reason.slice(0, 2000) } : {}) } : null;
 }

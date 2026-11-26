@@ -69,16 +69,17 @@ export function loadPlace(views: readonly string[], from: StorageLike | null = s
   }
 }
 
-let timer: ReturnType<typeof setTimeout> | undefined;
+const timers = new WeakMap<StorageLike, ReturnType<typeof setTimeout>>();
 
 /** Saves a moment later, so a pan does not write on every frame. */
 export function savePlace(place: SavedPlace, to: StorageLike | null = storage()): void {
-  clearTimeout(timer);
-  timer = setTimeout(() => {
+  if (!to) return;
+  clearTimeout(timers.get(to));
+  timers.set(to, setTimeout(() => {
     try {
       to?.setItem(KEY, JSON.stringify(place));
     } catch {
       // Full or blocked: the place holds for this page.
     }
-  }, 250);
+  }, 250));
 }

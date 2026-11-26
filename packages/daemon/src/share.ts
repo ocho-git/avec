@@ -11,14 +11,19 @@ import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { WebSocket } from 'ws';
 import { forShare, maySeeChat, parseServerMessage, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
+import { projectOp } from './share-scope.ts';
 import type { Lanes } from './lanes.ts';
 import type { Chats } from './chat.ts';
+import type { Conversations } from './conversations.ts';
 import type { Store } from './store.ts';
 
 export interface ShareConfig {
   /** Where the rooms are, e.g. `https://avec.dev`. */
   url: string;
   canvasId: string;
+  /** Only this local project is shared. Absent only in legacy configurations. */
+  laneId?: string;
+  paused?: boolean;
   /** This Mac's own name in the room. */
   host: string;
   /** This Mac's secret, handed over once when its owner linked it (`avec share`). It never leaves this Mac. */
@@ -49,6 +54,7 @@ export interface ShareStatus {
   have: number;
   /** Pictures sent since the daemon started. */
   pictures: number;
+  syncing: boolean;
   problem?: string;
 }
 
@@ -72,26 +78,36 @@ export class Share {
   batch = 50;
 
   #localOwner: string;
+  #removed = new Map<string, string>();
+  includes(laneId: string): boolean { return !this.config.laneId || this.config.laneId === laneId; }
+  #remember(entry: LogEntry): void {
+    if (entry.op.type === 'stroke.added') this.#removed.set(entry.op.stroke.id, entry.op.stroke.anchor.laneId);
+    if (entry.op.type === 'media.added') this.#removed.set(entry.op.media.id, entry.op.media.laneId);
+  }
   /** Lanes' conversations, for people on the shared canvas who may see them. */
   #chats: Chats | undefined;
   #chatStops = new Map<string, () => void>();
+  #conversations?: Conversations;
+  #conversationStops: (() => void)[] = [];
 
   /** `localOwner` is the id this Mac's own page gives its owner. */
-  constructor(store: Store, lanes: Lanes, config: ShareConfig, localOwner = 'p_local', chats?: Chats) {
+  constructor(store: Store, lanes: Lanes, config: ShareConfig, localOwner = 'p_local', chats?: Chats, conversations?: Conversations) {
     this.#store = store;
     this.#lanes = lanes;
     this.config = config;
     this.#localOwner = localOwner;
     this.#chats = chats;
+    this.#conversations = conversations;
   }
 
   get status(): ShareStatus {
-    return { connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHead, pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}) };
+    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHead, pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}) };
   }
 
   start(): void {
-    this.#unsubscribe.push(this.#store.subscribe(() => void this.#pump()));
-    this.#unsubscribe.push(this.#lanes.onListening((lanes) => this.#say({ t: 'listening', lanes })));
+    for (const entry of this.#store.since(0)) this.#remember(entry);
+    this.#unsubscribe.push(this.#store.subscribe(entry => { this.#remember(entry); void this.#pump(); }));
+    this.#unsubscribe.push(this.#lanes.onListening((lanes) => this.#say({ t: 'listening', lanes: lanes.filter(id => this.includes(id)) })));
     this.#connect();
   }
 
@@ -101,6 +117,8 @@ export class Share {
     for (const timer of this.#timers) clearTimeout(timer);
     for (const stop of this.#chatStops.values()) stop();
     this.#chatStops.clear();
+    for (const off of this.#conversationStops) off();
+    this.#conversationStops = [];
     this.#ws?.terminate();
   }
 
@@ -124,6 +142,7 @@ export class Share {
     if (this.#welcomed && this.#ws?.readyState === WebSocket.OPEN) this.#ws.send(JSON.stringify(message));
   }
 
+  #workStatus = false;
   #connect(): void {
     if (this.#stopped) return;
     const { url, canvasId } = this.config;
@@ -154,23 +173,31 @@ export class Share {
           this.#store.setMeta('identity', JSON.stringify(message.you));
           this.#lanes.here = { host: message.you.host, owners: new Set([this.#localOwner, message.you.owner.id]) };
         }
+        this.#workStatus = message.workStatus === true;
         this.#sent = message.yours ?? 0;
         this.#welcomed = true;
         this.#retry = 1000;
         this.#problem = undefined;
-        this.#say({ t: 'listening', lanes: this.#lanes.listening() });
+        this.#say({ t: 'listening', lanes: this.#lanes.listening().filter(id => this.includes(id)) });
         void this.#pump();
       } else if (message.t === 'entries') {
         // Someone else's comment, another Mac's lane. Copying it down is what wakes this Mac's agent.
         for (const entry of message.entries) this.#store.copyDown(entry);
+      } else if (message.t === 'conversationWatch') {
+        for (const off of this.#conversationStops) off();
+        this.#conversationStops = message.watchers.filter(w => this.includes(w.target.laneId)).map((w) => this.#conversations?.watch(w.target, w.person.id, (update) => this.#say({ t: 'conversationItems', update, to: w.to })) ?? (() => {}));
+      } else if (message.t === 'conversationCommand') {
+        if (!this.includes(message.command.target.laneId)) return;
+        void this.#conversations?.command(message.command, message.person).then((result) => this.#say({ t: 'conversationResult', result, to: message.to }));
       } else if (message.t === 'chatWant') {
+        if (!this.includes(message.laneId)) return;
         // Someone opened a lane's conversation. The room checked who may; this Mac checks again before any of it leaves.
         const lane = this.#store.state.lanes[message.laneId];
         if (!this.#chats || !lane || !maySeeChat(this.#store.state, lane, message.person, this.#lanes.here)) return;
         this.#say({ t: 'chatItems', laneId: message.laneId, items: this.#chats.history(message.laneId), reset: true, to: message.to });
       } else if (message.t === 'chatWatch') {
         // Follow the lanes someone is watching, and only those.
-        this.#chats?.watchOnly(message.lanes, (laneId, u) => this.#say({ t: 'chatItems', laneId, items: u.items, ...(u.reset ? { reset: true } : {}) }), this.#chatStops);
+        this.#chats?.watchOnly(message.lanes.filter(id => this.includes(id)), (laneId, u) => this.#say({ t: 'chatItems', laneId, items: u.items, ...(u.reset ? { reset: true } : {}) }), this.#chatStops);
       }
     });
     ws.on('unexpected-response', (_request, response) => {
@@ -179,6 +206,8 @@ export class Share {
     });
     ws.on('error', () => undefined); // A close always follows.
     ws.on('close', () => {
+      for (const off of this.#conversationStops) off();
+      this.#conversationStops = [];
       clearInterval(beat);
       if (this.#ws === ws) this.#welcomed = false;
       if (this.#stopped) return;
@@ -192,7 +221,7 @@ export class Share {
    * in the log. The same build is not sent twice.
    */
   async publishBuild(laneId: string, versionId: string, app: string, bundleId: string): Promise<void> {
-    if (this.#store.state.builds[laneId]?.versionId === versionId) return;
+    if (!this.includes(laneId) || this.#store.state.builds[laneId]?.versionId === versionId) return;
     const dir = mkdtempSync(join(tmpdir(), 'avec-build-'));
     try {
       const zip = join(dir, 'app.zip');
@@ -236,15 +265,18 @@ export class Share {
           if (!this.#welcomed || !ws || ws.readyState !== WebSocket.OPEN) return;
           const next = this.#store.since(this.#sent, this.batch);
           if (!next.length) break;
-          const entries: LogEntry[] = [];
           for (const entry of next) {
+            if (!this.#workStatus && (entry.op.type === 'work.updated' || entry.op.type === 'capture.updated')) continue;
+            if (this.config.laneId && !projectOp(entry.op, this.config.laneId, this.#store.state, this.#removed, this.config.host)) continue;
             const shared = forShare(entry);
             if (!shared) continue;
             await this.#pictures_of(shared);
-            entries.push(shared);
+            if (this.#stopped || this.#ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+            // Publish metadata immediately, and each frame as soon as its image is available.
+            // A slow image must never hold the project header or earlier completed frames hostage.
+            ws.send(JSON.stringify({ t: 'forward', entries: [shared] } satisfies ClientMessage));
+            this.#sent = entry.seq;
           }
-          if (this.#ws !== ws || ws.readyState !== WebSocket.OPEN) return; // It dropped while pictures went up: the next welcome says where to resume.
-          if (entries.length) ws.send(JSON.stringify({ t: 'forward', entries } satisfies ClientMessage));
           this.#sent = next.at(-1)!.seq;
         }
       } while (this.#again);
@@ -273,19 +305,20 @@ export class Share {
     const picture = () => this.#store.image(hash)!;
     const base = `${this.config.url}/c/${this.config.canvasId}/images/${hash}`;
     const headers = this.#headers();
-    const there = await fetch(base, { method: 'HEAD', headers });
+    const there = await fetch(base, { method: 'HEAD', headers, signal: AbortSignal.timeout(30_000) });
     if (there.status === 401) throw new Error('The room did not accept this Mac. Share the canvas again.');
     if (!there.ok) {
       const put = async (to: string, bytes: Buffer) => {
-        const response = await fetch(to, { method: 'PUT', headers: { ...headers, 'content-type': 'image/webp', 'content-length': String(bytes.length) }, body: new Uint8Array(bytes) });
+        const response = await fetch(to, { method: 'PUT', headers: { ...headers, 'content-type': 'image/webp', 'content-length': String(bytes.length) }, body: new Uint8Array(bytes), signal: AbortSignal.timeout(60_000) });
         if (!response.ok) throw new Error(`A picture could not be sent (${response.status}).`);
       };
-      const width = (await picture().metadata()).width ?? 0;
+      const metadata = await picture().metadata();
+      const width = metadata.width ?? 0;
       // Narrow copies first, the full one last: its presence is what says "this picture is all here".
       for (const narrow of thumbnailWidths) {
         if (narrow < width) await put(`${base}@${narrow}`, await picture().resize({ width: narrow }).webp({ quality: 82, effort: 4 }).toBuffer());
       }
-      await put(base, await picture().webp({ quality: 90, effort: 4 }).toBuffer());
+      await put(base, await picture().resize({ width: Math.min(width || 16383, 16383), height: 16383, fit: 'inside', withoutEnlargement: true }).webp({ quality: 90, effort: 4 }).toBuffer());
       this.#pictures++;
     }
     this.#uploaded.add(hash);

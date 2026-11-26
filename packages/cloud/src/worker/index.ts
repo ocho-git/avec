@@ -1,6 +1,7 @@
 // The Worker in front of every shared canvas. It decides who a request is from, then hands sockets to the
 // canvas's room and pictures to R2. Everything else is a file of the canvas page.
 import { thumbnailWidths } from '@avec/protocol';
+import { socialPreview, withSocialHead } from '../social.ts';
 import { handleApi, signedIn } from '../api.ts';
 import { apiDeps, devLogin, identify, type Env } from './auth.ts';
 
@@ -55,6 +56,19 @@ export default {
     // Signing in, canvases, invites, linking a Mac.
     const api = await handleApi(request, apiDeps(env));
     if (api) return api;
+
+    // Metadata is in the initial HTML, so chat link crawlers need neither JavaScript nor sign-in.
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      const preview = await socialPreview(url, apiDeps(env).dir);
+      if (preview) {
+        const page = await env.ASSETS.fetch(new Request(new URL('/', url), { method: 'GET' }));
+        const headers = new Headers(page.headers);
+        headers.delete('content-length'); headers.delete('etag'); headers.delete('content-encoding');
+        headers.set('cache-control', 'private, no-store');
+        headers.set('referrer-policy', 'no-referrer');
+        return new Response(request.method === 'HEAD' ? null : withSocialHead(await page.text(), preview), { status: page.status, headers });
+      }
+    }
 
     const path = /^\/c\/([A-Za-z0-9_-]{1,64})(\/.*)?$/.exec(url.pathname);
     if (!path) return env.ASSETS.fetch(request);

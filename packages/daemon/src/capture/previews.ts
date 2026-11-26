@@ -1,7 +1,8 @@
+import { withAppearance } from './appearance.ts';
 // Takes one still per state of the screen map by opening that state's `#Preview` in the preview host.
 // The host runs the real view in the simulator, so a preview still gets the same picture and the same
 // accessibility tree as a flow step: it has element regions to pin comments to (docs/build/M3-stills.md).
-import { subjectKey, type Id, type Lane, type ScreenMap } from '@avec/protocol';
+import { captureAppearances, subjectKey, type Id, type Lane, type ScreenMap } from '@avec/protocol';
 import type { Store } from '../store.ts';
 import { profile, type Records } from './coverage.ts';
 import { Stills } from './stills.ts';
@@ -12,10 +13,10 @@ import type { Simulator } from './simulator.ts';
 export const defaultClock = '2026-01-15T09:41:00+01:00';
 
 /** Opens every state's preview in the host, one after another, and logs a frame for each. */
-export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id): Promise<{ frames: Id[]; problems: string[] }> {
+export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id): Promise<{ frames: Id[]; problems: string[] }> {
   const host = map.app.previewHost;
   if (!host) return { frames: [], problems: [] };
-  const versionId = store.state.laneVersions[lane.id]?.at(-1);
+  const versionId = capturedVersion ?? store.state.laneVersions[lane.id]?.at(-1);
   if (!versionId) throw new Error('The lane has no version to attach stills to.');
   return sim.queue.run(async () => {
     await sim.ready();
@@ -28,6 +29,7 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
     // and it ends up in the first still. So the app is closed and the home screen brought forward first.
     if (map.app.bundleId) await sim.simctl('terminate', sim.udid, map.app.bundleId).catch(() => undefined);
     await sim.simctl('launch', sim.udid, 'com.apple.springboard').catch(() => undefined);
+    for (const appearance of captureAppearances(map)) await withAppearance(sim, appearance, async () => {
     for (const screen of map.screens) {
       for (const state of screen.states) {
         if (!state.preview) continue;
@@ -45,7 +47,7 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
         }
         // The whole screen, scrolled and stitched when its content goes on below the fold.
         const shot = await captureTall(sim, 900);
-        const key = subjectKey({ screenId: screen.id, stateId: state.id });
+        const key = subjectKey({ screenId: screen.id, stateId: state.id, appearance });
         if (counters && coverage && tree) {
           const ran = await counters.read(coverage.app, lane.repoRoot);
           // A still with nothing on it is kept, but not believed: no record, so it is taken again next time.
@@ -60,12 +62,13 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
           continue;
         }
         stills.add({
-          subject: { screenId: screen.id, stateId: state.id }, source: 'preview',
+          subject: { screenId: screen.id, stateId: state.id, appearance }, source: 'preview',
           title: screen.states.length > 1 ? `${screen.title}: ${state.title}` : screen.title,
           png: shot.png, screen: shot.screen, regions: shot.regions, ...(screen.source ? { sourceFile: screen.source } : {}), ...(shot.pinned ? { pinned: shot.pinned } : {}),
         });
       }
     }
+    });
     const frames = await stills.done();
     await sim.simctl('terminate', sim.udid, host.bundleId).catch(() => undefined);
     return { frames, problems };

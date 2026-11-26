@@ -57,7 +57,7 @@ export function Account({ api, route, me: first }: { api: RoomApi; route: Exclud
   return <Home api={api} me={me} />;
 }
 
-export function NewCanvas({ api, onMade, label = 'New canvas' }: { api: RoomApi; onMade(c: CanvasSummary): void; label?: string }) {
+export function NewCanvas({ api, onMade, label = 'New project' }: { api: RoomApi; onMade(c: CanvasSummary): void; label?: string }) {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -127,7 +127,7 @@ function Join({ api, me, code }: { api: RoomApi; me: Me | null; code: string }) 
         <>
           <p className="account-problem" role="alert">{problem}</p>
           <p className="account-quiet">
-            <a href="/">Your canvases</a>
+            <a href="/">Your projects</a>
           </p>
         </>
       ) : working ? (
@@ -157,7 +157,7 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
     if (!me) return;
     setPick((p) => (p === 'new' ? (me.canvases.find((c) => c.role === 'owner')?.id ?? me.canvases[0]?.id ?? 'new') : p));
     if (!/^[a-z0-9]{4}-[a-z0-9]{4}$/.test(code)) {
-      setHost({ problem: 'This link has no code from a Mac. Run avec share on the Mac again.' });
+      setHost({ problem: 'This link has no code from a Mac. Open Share in your local Avec canvas and try again.' });
       return;
     }
     void api.linkInfo(code).then((answer) => setHost(answer.ok ? { name: answer.value.hostName } : { problem: answer.reason }));
@@ -166,7 +166,7 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
   if (!me) {
     return (
       <AccountPage title="Share a Mac">
-        <SignIn api={api} intro="A Mac asks to share its lanes. Sign in to say yes." onSignedIn={onSignedIn} />
+        <SignIn api={api} intro="Your Mac asks to share a project. Sign in to connect it." onSignedIn={onSignedIn} />
       </AccountPage>
     );
   }
@@ -197,8 +197,8 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
 
   if (done) {
     return (
-      <AccountPage title="Done. Go back to the terminal." foot={<SignedInAs api={api} me={me} />}>
-        <p className="account-lead">The Mac now sends its lanes and stills to {done.name}.</p>
+      <AccountPage title="Your Mac is connected." foot={<SignedInAs api={api} me={me} />}>
+        <p className="account-lead">The Mac now syncs your selected project to {done.name}.</p>
         <p>
           <a className="account-button" href={canvasPath(done.id)}>
             Open {done.name}
@@ -217,10 +217,10 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
       ) : (
         <form className="account-form" onSubmit={(e) => void agree(e)}>
           <p className="account-lead">
-            Agreeing lets this Mac send its lanes and their stills to the canvas you pick. Everyone on that canvas sees them, and can comment and ask its agents. You can unlink the Mac later.
+            Agreeing lets this Mac send the selected project and its stills to the shared project you pick. Everyone on that canvas sees them, and can comment and ask its agents. You can unlink the Mac later.
           </p>
           <fieldset className="account-choices">
-            <legend className="account-label">To which canvas</legend>
+            <legend className="account-label">To which project</legend>
             {me.canvases.map((c) => (
               <label key={c.id} className="account-choice">
                 <input type="radio" name="canvas" value={c.id} checked={pick === c.id} onChange={() => setPick(c.id)} />
@@ -230,15 +230,15 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
             ))}
             <label className="account-choice">
               <input type="radio" name="canvas" value="new" checked={pick === 'new'} onChange={() => setPick('new')} />
-              <span>A new canvas</span>
+              <span>A new project</span>
             </label>
             {pick === 'new' && (
-              <input className="account-input" aria-label="Name of the new canvas" placeholder="A name, such as the app's" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoFocus />
+              <input className="account-input" aria-label="Name of the new project" placeholder="A name, such as the app's" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoFocus />
             )}
           </fieldset>
           <div className="account-row">
             <button type="submit" className="account-button" disabled={busy || (pick === 'new' && !name.trim())}>
-              {busy ? 'Sharing' : 'Share this Mac'}
+              {busy ? 'Sharing' : 'Share project'}
             </button>
           </div>
           {problem && <p className="account-problem" role="alert">{problem}</p>}
@@ -270,7 +270,7 @@ export function RoomGate({ api }: { api: RoomApi }) {
       <AccountPage title="You are not on this canvas">
         <p className="account-lead">Ask someone on it for an invite.</p>
         <p className="account-quiet">
-          <a href="/">Your canvases</a>
+          <a href="/">Your projects</a>
         </p>
       </AccountPage>
     );

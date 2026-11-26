@@ -6,8 +6,10 @@ What is half done, waiting, unproven or not started. Updated 23 November 2026. K
 
 | What | Where it stands | Next |
 | --- | --- | --- |
+| Codex desktop chat routing (`docs/build/C1-codex.md`) | Linked `@codex` comments, untagged follow-ups, daemon restart and canvas replies verified end to end on localhost with the actual desktop chat. Owner link controls tested in the in-app browser. No separate sidebar session starts. Three native hooks now trusted with Jip's explicit approval; manual Siren recapture verified visually at v21 | Deploy the updated shared Worker/UI when requested; verify closed-app reopening. Already-loaded desktop chat still emitted no lifecycle events after trust: restart Codex and verify actual hook execution before claiming automatic before/after captures |
 | Stream sized to the viewer (`docs/build/P1-stream-ladder.md`) | Live on avec.dev: 1x, 2x and 3x, a viewer picks and steps by itself. Tried from one browser on the Mac's own network only | Jip opens the readout on his phone and a second laptop; numbers into the note; tune the thresholds from them |
-| Tall stills | Still decoded whole (up to 1206 × 6303) to show one screen of them | The daemon and the room crop a band on request (`?w=&y=&h=`); the page asks for the band it shows |
+| Native chat setup and queue (25 November, `docs/build/C1-codex.md`) | Shared durable batches, exact read receipts, native Claude mod, automatic Codex chat binding, CLI fallback, readiness checks, Git refresh fallback, shared status UI and a local Mac release archive implemented. Native Claude CLI round trip and follow-up observed | Publish the release and deploy Worker/UI together when requested. Validate Claude Desktop hot reload and a real simulator capture through the Git fallback; no zero-restart claim for unsupported app modes |
+| Tall stills | Local web previews request nearby 1024-pixel bands (W5); native/history/shared renderers still decode whole images | The daemon and the room crop a band on request (`?w=&y=&h=`); the page asks for the band it shows |
 | Loading a canvas | The whole log arrives as one message and is replayed at once: 1.1 s on a slow phone today, a 4 s freeze at ten times the log | Send in chunks and apply between frames; then current stills first; then keep the log in the browser and ask only for what is new |
 | Regions of old stills | Every superseded still keeps all its regions in memory | Drop them once a newer version of the same state exists; fetch on compare |
 | Clearing old stills (`docs/build/P2-stills-as-tiles.md`) | Built, switched off | Jip sets `"keepStillsDays": 30` in `settings.json` when he wants it. R2 copies are not cleared by anything yet |
@@ -42,7 +44,7 @@ From the plan (`docs/PLAN.md`):
 - A direct stream from the Mac to the viewer (WebRTC), or through Cloudflare's media servers. Today it is relayed through the room.
 - Reply to a notification by email.
 - A stop button for someone else's running request.
-- Web lanes (the sudokuadaycom testbed).
+- Local live web frames, browser captures, route/viewport recipes, DOM comments and web build/refresh are implemented; the header diff bug is fixed (`docs/build/W1-web-frames.md`). Remote interactive web relay through the authenticated tunnel remains open. Shared web canvases use captured stills. Authenticated sample states need project-specific recipes; mobile CSS breakpoints are not device emulation.
 - Step 5: lanes (several branches side by side, each with its own agent and app).
 - Step 7: a real phone, and the in-app kit.
 

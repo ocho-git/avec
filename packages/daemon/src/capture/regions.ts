@@ -32,13 +32,16 @@ export function namedElements(tree: AxNode[]): { screen: { width: number; height
   const root = tree[0];
   const screen = { width: root?.frame?.width ?? 0, height: root?.frame?.height ?? 0 };
   const elements: ElementRegion[] = [];
-  const walk = (nodes: AxNode[] | undefined) => {
+  const walk = (nodes: AxNode[] | undefined, parent?: string) => {
     for (const node of nodes ?? []) {
+      let childParent = parent;
       if (node !== root && node.frame) {
         const label = node.AXLabel?.trim() || undefined;
         const identifier = node.AXUniqueId && isOurs(node.AXUniqueId) ? node.AXUniqueId : undefined;
         if (identifier || (label && !systemLabel.test(label))) {
+          childParent = identifier ?? parent;
           elements.push({
+            ...(parent && parent !== identifier ? { parent } : {}),
             ...(identifier ? { identifier } : {}),
             ...(label ? { label } : {}),
             kind: node.type ?? 'Element',
@@ -47,7 +50,7 @@ export function namedElements(tree: AxNode[]): { screen: { width: number; height
           });
         }
       }
-      walk(node.children);
+      walk(node.children, childParent);
     }
   };
   walk(tree);
@@ -104,6 +107,7 @@ export function mergeByIdentifier(regions: ElementRegion[]): ElementRegion[] {
     const value = parts.find((p) => p.value)?.value;
     out.push({
       identifier,
+      ...(parts[0]?.parent && parts.every(p => p.parent === parts[0]!.parent) ? { parent: parts[0].parent } : {}),
       ...(labels.length ? { label: labels.join(', ') } : {}),
       kind: kinds.size === 1 ? parts[0]!.kind : 'Group',
       ...(value ? { value } : {}),

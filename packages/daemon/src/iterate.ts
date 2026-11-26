@@ -12,6 +12,7 @@ import { diffTrees, git, keepTree, snapshot } from './git.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
+import { codexCLI } from './codex/rpc.ts';
 
 const run = promisify(execFile);
 const system: Actor = { kind: 'system' };
@@ -346,7 +347,7 @@ export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: str
   if (agent === 'codex') {
     const file = join(tmpdir(), `avec-take-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
     try {
-      await spawnWith('codex', ['exec', ...(model ? ['-m', model] : []), '-s', step === 'plan' ? 'read-only' : 'workspace-write', '--skip-git-repo-check', '-o', file, '-'], cwd, prompt, env, timeout);
+      await spawnWith(process.execPath, [codexCLI(), 'exec', ...(model ? ['-m', model] : []), '-s', step === 'plan' ? 'read-only' : 'workspace-write', '--skip-git-repo-check', '-o', file, '-'], cwd, prompt, { ...env, AVEC_MANAGED: '1' }, timeout);
       return existsSync(file) ? readFileSync(file, 'utf8') : '';
     } finally {
       rmSync(file, { force: true });

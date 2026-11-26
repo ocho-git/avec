@@ -1,7 +1,7 @@
 // The canvas side of the log sync in `@avec/protocol` (wire.ts), against the contract in
 // docs/build/M0-protocol.md: say hello with the last sequence number we have, get `welcome`,
 // then entries in order, first to catch up and then as they happen. Proposals go the same way.
-import { parseServerMessage, type ClientMessage, type Op, type Presence } from '@avec/protocol';
+import { parseServerMessage, type ClientMessage, type ConversationResult, type Op, type Presence } from '@avec/protocol';
 import type { LogSource, ProposeResult, SourceHandle, SourceSink, UploadResult } from './source.ts';
 
 export const DAEMON_HTTP = 'http://127.0.0.1:4747';
@@ -69,6 +69,11 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let beat: ReturnType<typeof setInterval> | undefined;
       const pending = new Map<string, { resolve: (r: ProposeResult) => void; timer: ReturnType<typeof setTimeout> }>();
+      const commands = new Map<string, { resolve: (r: ConversationResult) => void; timer: ReturnType<typeof setTimeout> }>();
+      const commandDone = (result: ConversationResult) => {
+        const p = commands.get(result.id); if (!p) return;
+        clearTimeout(p.timer); commands.delete(result.id); p.resolve(result);
+      };
 
       const settle = (id: string, result: ProposeResult) => {
         const p = pending.get(id);
@@ -79,6 +84,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
       };
       const failAll = (reason: string) => {
         for (const id of [...pending.keys()]) settle(id, { ok: false, reason });
+        for (const id of commands.keys()) commandDone({ id, ok: false, reason });
       };
 
       const connect = () => {
@@ -177,6 +183,10 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             sink.hosts?.(message.online);
           } else if (message.t === 'here' || message.t === 'presence' || message.t === 'left') {
             sink.people?.(message);
+          } else if (message.t === 'conversation') {
+            sink.conversation?.(message.update);
+          } else if (message.t === 'conversationResult') {
+            commandDone(message.result);
           } else if (message.t === 'chat') {
             sink.chat?.(message.laneId, message.items, message.reset === true, message.closed);
           } else if (message.t === 'ack') {
@@ -192,6 +202,20 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
       sink.status('connecting');
       connect();
       return {
+        sendConversations(targets) {
+          if (!live || !socket) return false;
+          try { socket.send(JSON.stringify({ t: 'conversations', targets } satisfies ClientMessage)); return true; } catch { return false; }
+        },
+        conversationCommand(command) {
+          if (!live || !socket) return Promise.resolve({ id: command.id, ok: false, reason: 'Not connected to the Mac.' });
+          const ws = socket;
+          return new Promise((resolve) => {
+            const timer = setTimeout(() => commandDone({ id: command.id, ok: false, reason: 'No answer yet. Check the conversation before retrying.' }), proposeTimeoutMs);
+            commands.set(command.id, { resolve, timer });
+            try { ws.send(JSON.stringify({ t: 'conversationCommand', command } satisfies ClientMessage)); }
+            catch { commandDone({ id: command.id, ok: false, reason: 'The connection dropped. Check whether the message arrived.' }); }
+          });
+        },
         stop() {
           stopped = true;
           clearTimeout(timer);

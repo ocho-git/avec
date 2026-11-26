@@ -19,6 +19,7 @@ export function linkHash(link: CanvasLink): string {
   if (link.kind === 'thread') parts.push(['thread', link.threadId]);
   else {
     parts.push(['screen', link.subject.screenId]);
+    if (link.subject.appearance) parts.push(['appearance', link.subject.appearance]);
     if (link.subject.stateId !== undefined) parts.push(['state', link.subject.stateId]);
     if (link.subject.flowId !== undefined) {
       parts.push(['flow', link.subject.flowId]);
@@ -55,6 +56,8 @@ export function parseLink(hash: string): CanvasLink | null {
   const subject: FrameSubject = { screenId };
   const state = params.get('state');
   if (state) subject.stateId = state;
+  const appearance = params.get('appearance');
+  if (appearance === 'light' || appearance === 'dark') subject.appearance = appearance;
   const flow = params.get('flow');
   if (flow) {
     subject.flowId = flow;
@@ -67,5 +70,5 @@ export function parseLink(hash: string): CanvasLink | null {
 /** Whether a still shows what a link names: the same screen, state, and flow step. */
 export function frameMatches(subject: FrameSubject, frame: Frame): boolean {
   const s = frame.subject;
-  return s.screenId === subject.screenId && s.stateId === subject.stateId && s.flowId === subject.flowId && (s.stepIndex ?? 0) === (subject.stepIndex ?? 0);
+  return (s.appearance ?? 'light') === (subject.appearance ?? 'light') && s.screenId === subject.screenId && s.stateId === subject.stateId && s.flowId === subject.flowId && (s.stepIndex ?? 0) === (subject.stepIndex ?? 0);
 }

@@ -73,10 +73,7 @@ export class Wakes {
       this.#say(laneId, null, 'Only people who may start processes on this Mac can wake its agent.');
       return;
     }
-    if ((lane.agent ?? 'claude') !== 'claude') {
-      this.#say(laneId, null, 'Only Claude can be woken from the canvas for now.');
-      return;
-    }
+    if ((entry.op.agent ?? lane.agent ?? 'claude') !== 'claude') return;
     // Someone has it open and idle: it already hears everything.
     if (this.lanes.sessionListening(laneId) && !this.#awake.has(laneId)) return;
     this.#stayAwake(laneId);
@@ -132,7 +129,7 @@ export class Wakes {
         if (!prompt) return;
         const model = this.lanes.agentModel(laneId) ?? DEFAULT_CLAUDE_MODEL;
         try {
-          await this.#options.run({ cwd: lane.repoRoot, ...(resume ? { resume } : {}), fork, sessionId, prompt, model });
+          await this.lanes.serial(laneId, () => this.#options.run({ cwd: lane.repoRoot, ...(resume ? { resume } : {}), fork, sessionId, prompt, model }));
           awake.session = sessionId;
         } catch (error) {
           console.log(`${new Date().toISOString()} woken turn in ${lane.title} failed: ${error instanceof Error ? error.message : error}`);
@@ -151,7 +148,7 @@ export class Wakes {
 export function lastSession(store: Store, laneId: Id): string | undefined {
   let last: { at: number; sessionId: string } | undefined;
   for (const turn of Object.values(store.state.turns)) {
-    if (turn.laneId === laneId && (!last || turn.startedAt > last.at)) last = { at: turn.startedAt, sessionId: turn.sessionId };
+    if (turn.laneId === laneId && (turn.agent ?? 'claude') === 'claude' && (!last || turn.startedAt > last.at)) last = { at: turn.startedAt, sessionId: turn.sessionId };
   }
   return last?.sessionId;
 }

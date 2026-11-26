@@ -1,5 +1,6 @@
 // The Navigator: the lane as an outline from its screen map. Screens with their states, then flows with their
 // steps, each carrying what moved: changed, open comments, waiting on the agent. Pure.
+import { screenSections } from '@avec/protocol';
 import type { CanvasState, Frame, Id, ScreenMap, Thread } from '@avec/protocol';
 import { agentState, matchFrame } from './threads.ts';
 
@@ -7,6 +8,7 @@ export interface OutlineRow {
   key: string;
   kind: 'screen' | 'state' | 'flow' | 'step';
   title: string;
+  section?: string;
   /** For a step: its screen and state. */
   sub?: string;
   /** For a state: which one, whether or not it has a still yet. */
@@ -54,24 +56,30 @@ function marks(frame: Frame | undefined, threads: readonly Thread[], state: Canv
 export function outline(state: CanvasState, map: ScreenMap | undefined, frames: readonly Frame[], threads: readonly Thread[]): Outline {
   const previews = frames.filter((f) => f.subject.flowId === undefined);
   const screens: OutlineRow[] = [];
-  const order = [...(map?.screens ?? [])];
+  const sections = map ? screenSections(map) : [];
+  const labels = new Map(sections.flatMap(s=>s.screens.map(screen=>[screen.id,s.title] as const)));
+  const order = sections.flatMap(s=>s.screens);
   for (const f of previews) if (!order.some((s) => s.id === f.subject.screenId)) order.push({ id: f.subject.screenId, title: f.subject.screenId, states: [] });
 
   for (const screen of order) {
     const stateIds = screen.states.map((s) => s.id);
     for (const f of previews) if (f.subject.screenId === screen.id && f.subject.stateId !== undefined && !stateIds.includes(f.subject.stateId)) stateIds.push(f.subject.stateId);
-    const children: OutlineRow[] = stateIds.map((stateId) => {
-      const frame = previews.find((f) => f.subject.screenId === screen.id && f.subject.stateId === stateId);
+    const children: OutlineRow[] = stateIds.flatMap((stateId) => {
+      const variants = previews.filter(f => f.subject.screenId === screen.id && f.subject.stateId === stateId);
+      const appearances = variants.length ? [...new Set(variants.map(f => f.subject.appearance ?? 'light'))].sort().reverse() : ['light'];
+      return appearances.map(appearance => {
+      const frame = previews.find((f) => f.subject.screenId === screen.id && f.subject.stateId === stateId && (f.subject.appearance ?? 'light') === appearance);
       const row: OutlineRow = {
-        key: `state:${screen.id}/${stateId}`,
+        key: `state:${screen.id}/${stateId}${appearance === 'dark' ? '@dark' : ''}`,
         kind: 'state',
-        title: screen.states.find((s) => s.id === stateId)?.title ?? stateId,
+        title: (screen.states.find((s) => s.id === stateId)?.title ?? stateId) + (appearances.length > 1 ? ` · ${appearance === 'dark' ? 'Dark' : 'Light'}` : ''),
         state: { screenId: screen.id, stateId },
         ...marks(frame, threads, state),
       };
       if (frame) row.frameId = frame.id;
       else row.missing = true;
       return row;
+      });
     });
     // A screen without states in the map, but with a still of no state.
     const bare = previews.find((f) => f.subject.screenId === screen.id && f.subject.stateId === undefined);
@@ -80,6 +88,7 @@ export function outline(state: CanvasState, map: ScreenMap | undefined, frames: 
     const head: OutlineRow = {
       key: `screen:${screen.id}`,
       kind: 'screen',
+      section: labels.get(screen.id) ?? 'Other screens',
       title: screen.title,
       comments: children.reduce((n, c) => n + c.comments, 0) + (bare ? marks(bare, threads, state).comments : 0),
       waiting: children.some((c) => c.waiting),
@@ -130,7 +139,7 @@ export function filterOutline(rows: readonly OutlineRow[], query: string): Outli
   let headMatched = false;
   let headPushed = false;
   for (const row of rows) {
-    const text = fold(`${row.title} ${row.sub ?? ''}`);
+    const text = fold(`${row.title} ${row.sub ?? ''} ${row.section ?? ''}`);
     if (row.kind === 'screen' || row.kind === 'flow') {
       head = row;
       headMatched = text.includes(q);

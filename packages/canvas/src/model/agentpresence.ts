@@ -1,8 +1,9 @@
 // Where a lane's agent is, in one word, for its face in the bar and its card. Pure.
-import type { CanvasState, Id } from '@avec/protocol';
+import type { AgentKind, CanvasState, Id } from '@avec/protocol';
 import { laneTurnRunning } from './threads.ts';
 
 export type AgentPresence =
+  | { kind: 'linked' }
   /** Its Mac is not connected. Nothing reaches it until it is back. */
   | { kind: 'offline' }
   /** A turn is running. */
@@ -21,9 +22,9 @@ export const WAKE_WAIT = 30_000;
  * `listening`: lanes where an agent is listening, as the room or the daemon says; null when unknown (then it is
  * shown as listening, so nothing claims an absence nobody measured). `offline`: the lane's Mac is not connected.
  */
-export function agentPresence(state: CanvasState, laneId: Id, listening: readonly string[] | 'all' | null, offline: boolean, now: number): AgentPresence {
+export function agentPresence(state: CanvasState, laneId: Id, listening: readonly string[] | 'all' | null, offline: boolean, now: number, agent: AgentKind = state.lanes[laneId]?.agent ?? 'claude'): AgentPresence {
   if (offline) return { kind: 'offline' };
-  if (laneTurnRunning(state, laneId)) return { kind: 'working' };
+  if (Object.values(state.turns).some((t) => t.laneId === laneId && (t.agent ?? 'claude') === agent && state.running[t.sessionId] === t.id)) return { kind: 'working' };
   const wake = state.wakes[laneId];
   if (listening === null || listening === 'all' || listening.includes(laneId)) {
     return wake?.until && wake.until > now ? { kind: 'listening', until: wake.until } : { kind: 'listening' };
@@ -41,6 +42,8 @@ export function macOf(owner: string, mine: boolean): string {
 /** The presence in a few words, after the agent's name. `mac`: from `macOf`. */
 export function presenceLine(p: AgentPresence, mac: string): string {
   switch (p.kind) {
+    case 'linked':
+      return 'Linked to Codex app';
     case 'offline':
       return `${mac} is offline`;
     case 'working':

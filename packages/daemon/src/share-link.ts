@@ -1,0 +1,85 @@
+// Local-only linking coordinator. Device and host credentials never go to the canvas page.
+import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { join } from 'node:path';
+import type { ShareConfig } from './share.ts';
+
+export type LinkState =
+  | { phase: 'idle' }
+  | { phase: 'starting' }
+  | { phase: 'waiting'; url: string; expires: number }
+  | { phase: 'linked' }
+  | { phase: 'error'; problem: string };
+
+export class ShareLink {
+  laneId?: string;
+  state: LinkState = { phase: 'idle' };
+  #abort?: AbortController;
+  private home: string; private rooms: string; private activate: (config: ShareConfig) => void;
+  private request: typeof fetch; private interval: number;
+  constructor(home: string, rooms: string, activate: (config: ShareConfig) => void, request: typeof fetch = fetch, interval = 2000) {
+    this.home = home; this.rooms = rooms; this.activate = activate; this.request = request; this.interval = interval;
+  }
+
+  start(laneId: string): void {
+    if (this.state.phase === 'starting' || this.state.phase === 'waiting') return;
+    this.cancel();
+    this.laneId = laneId;
+    const abort = this.#abort = new AbortController();
+    this.state = { phase: 'starting' };
+    void this.#run(abort).catch(error => {
+      if (!abort.signal.aborted) this.state = { phase: 'error', problem: error instanceof Error ? error.message : 'Sharing could not start.' };
+    });
+  }
+  cancel(): void { this.#abort?.abort(); this.state = { phase: 'idle' }; }
+
+  async #run(abort: AbortController): Promise<void> {
+    const origin = new URL(this.rooms).origin;
+    const ask = (path: string, body: unknown) => this.request(origin + path, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(15_000)]), redirect: 'error',
+    });
+    const started = await ask('/api/link/start', { name: hostname().replace(/\.local$/, '') });
+    if (!started.ok) throw Error(`Sharing could not start (${started.status}). Try again.`);
+    const link = await started.json() as { device: string; url: string; expires: number };
+    if (typeof link.device !== 'string' || !Number.isFinite(link.expires) || new URL(link.url).origin !== origin) throw Error('The sharing service returned an invalid link.');
+    if (abort.signal.aborted) return;
+    this.state = { phase: 'waiting', url: link.url, expires: link.expires };
+    while (Date.now() < link.expires) {
+      await new Promise<void>(resolve => {
+        const done = () => { clearTimeout(timer); abort.signal.removeEventListener('abort', done); resolve(); };
+        const timer = setTimeout(done, this.interval); timer.unref();
+        abort.signal.addEventListener('abort', done, { once: true });
+      });
+      if (abort.signal.aborted) return;
+      const answer = await ask('/api/link/collect', { device: link.device });
+      if (answer.status === 202) continue;
+      if (answer.status !== 200) throw Error('This sharing link expired or was already used. Try again.');
+      const linked = await answer.json() as { host: string; token: string; canvas: string };
+      if (![linked.host, linked.token, linked.canvas].every(v => typeof v === 'string' && v.length > 0)) throw Error('The sharing service returned an incomplete connection.');
+      if (abort.signal.aborted) return;
+      const config = { laneId: this.laneId!, url: origin, canvasId: linked.canvas, host: linked.host, token: linked.token };
+      saveShareConfig(this.home, config);
+      this.activate(config);
+      this.state = { phase: 'linked' };
+      return;
+    }
+    throw Error('The sharing link expired. Try again.');
+  }
+  pause(config: ShareConfig): void { this.cancel(); saveShareConfig(this.home, { ...config, paused: true }); }
+}
+
+export function saveShareConfig(home: string, config: ShareConfig): void {
+  for (const name of ['share.json', ...(config.laneId ? [`share-${config.laneId}.json`] : [])]) {
+    const file = join(home, name), temp = file + '.tmp';
+    writeFileSync(temp, JSON.stringify(config, null, 2), { mode: 0o600 });
+    chmodSync(temp, 0o600); renameSync(temp, file);
+  }
+}
+export function projectShare(home: string, laneId: string): ShareConfig | undefined {
+  const file = join(home, `share-${laneId}.json`);
+  if (!existsSync(file)) return;
+  try { const config = JSON.parse(readFileSync(file, 'utf8')) as ShareConfig;
+    return config.laneId === laneId && typeof config.token === 'string' ? config : undefined;
+  } catch { return; }
+}

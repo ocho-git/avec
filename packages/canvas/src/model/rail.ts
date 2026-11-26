@@ -18,9 +18,9 @@ export function clampRailWidth(width: number, page: number, leftEdge: number): n
   return Math.round(Math.max(Math.min(RAIL_MIN, max), Math.min(max, width)));
 }
 
-export function loadRailWidth(): number {
+export function loadRailWidth(storage?: Pick<Storage, 'getItem'>): number {
   try {
-    const v = Number(localStorage.getItem(KEY));
+    const v = Number((storage ?? localStorage).getItem(KEY));
     // A width kept from when the minimum was lower is taken up to the new one.
     return Number.isFinite(v) && v > 0 && v <= RAIL_MAX ? Math.max(RAIL_MIN, Math.round(v)) : RAIL_DEFAULT;
   } catch {
@@ -28,9 +28,9 @@ export function loadRailWidth(): number {
   }
 }
 
-export function saveRailWidth(width: number): void {
+export function saveRailWidth(width: number, storage?: Pick<Storage, 'setItem'>): void {
   try {
-    localStorage.setItem(KEY, String(Math.round(width)));
+    (storage ?? localStorage).setItem(KEY, String(Math.round(width)));
   } catch {
     // Not saved: it is the default again next time.
   }

@@ -16,7 +16,7 @@ export function describeAnchor(anchor: Anchor, map: ScreenMap | undefined, drawi
   const screen = map?.screens.find((s) => s.id === anchor.screenId);
   const state = screen?.states.find((s) => s.id === anchor.stateId);
   const where = [screen?.title ?? anchor.screenId, state && screen && screen.states.length > 1 ? state.title : ''].filter(Boolean).join(' · ');
-  return { where: where || 'Canvas', what: anchor.element ?? (drawing ? 'A drawing' : 'Whole screen') };
+  return { where: where || 'Canvas', what: anchor.web ? [anchor.web.label, anchor.web.path, `${anchor.web.viewport.width} × ${anchor.web.viewport.height}`, `scroll ${Math.round(anchor.web.scroll.y)} px`, anchor.web.mode === 'saved' ? 'Saved preview' : 'Live page'].filter(Boolean).join(' · ') : anchor.element ?? (drawing ? 'A drawing' : 'Whole screen') };
 }
 
 export type RowState = 'note' | 'waiting' | 'working' | 'done' | 'partly' | 'not_done' | 'question' | 'resolved';

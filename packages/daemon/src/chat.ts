@@ -171,10 +171,20 @@ export class Chats {
     return lane && lane.host === undefined ? lane.repoRoot : undefined;
   }
 
+  #path(laneId: Id, root: string): string | undefined {
+    const binding = this.store.meta(`transcript:${laneId}:claude`);
+    if (binding) {
+      try { const { path } = JSON.parse(binding); return typeof path === 'string' && existsSync(path) ? path : undefined; }
+      catch { return undefined; }
+    }
+    // Before a hook has identified a session, retain compatibility with existing Claude installs.
+    return newestTranscript(transcriptDir(root, this.#home));
+  }
+
   /** The last part of the lane's conversation. Empty when there is none, or the lane is not this Mac's. */
   history(laneId: Id): ChatItem[] {
     const root = this.#root(laneId);
-    const path = root && newestTranscript(transcriptDir(root, this.#home));
+    const path = root && this.#path(laneId, root);
     if (!root || !path) return [];
     return parseTranscript(readFrom(path, 0).lines, root).slice(-CHAT_MAX_ITEMS);
   }
@@ -184,7 +194,7 @@ export class Chats {
     let w = this.#watching.get(laneId);
     if (!w) {
       const root = this.#root(laneId);
-      const path = root && newestTranscript(transcriptDir(root, this.#home));
+      const path = root && this.#path(laneId, root);
       const timer = setInterval(() => this.#poll(laneId), this.#pollMs);
       timer.unref();
       w = { listeners: new Set(), ...(path ? { path } : {}), next: path ? statSync(path).size : 0, timer };
@@ -212,7 +222,7 @@ export class Chats {
     const w = this.#watching.get(laneId);
     const root = this.#root(laneId);
     if (!w || !root) return;
-    const path = newestTranscript(transcriptDir(root, this.#home));
+    const path = this.#path(laneId, root);
     if (!path) return;
     let update: { items: ChatItem[]; reset: boolean } | undefined;
     if (path !== w.path) {

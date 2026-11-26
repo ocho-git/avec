@@ -38,6 +38,11 @@ export class ViewportController {
     return this.v;
   }
 
+  /** Panel placement must reserve space at the destination, without cancelling an in-flight zoom. */
+  get destination(): Viewport {
+    return this.move?.to ?? this.v;
+  }
+
   get viewSize(): Size {
     return this.size;
   }
@@ -89,6 +94,12 @@ export class ViewportController {
 
   zoomBy(at: Point, factor: number): void {
     this.set(zoomTo(this.v, at, this.v.k * factor));
+  }
+
+  /** Shared by the percentage button and an empty-canvas double-click. */
+  toggleActual(onFit: () => void): void {
+    if (Math.round(this.viewport.k * 100) === 100) onFit();
+    else this.zoomToActual();
   }
 
   /** Moves there over a short time, or at once when the person asked for less motion. */

@@ -4,7 +4,13 @@ import type { ViewportController } from '../viewport/controller.ts';
 import { CompareIcon, ControlIcon, MinusIcon, NoteIcon, PenIcon, PlusIcon, UndoIcon } from './icons.tsx';
 import type { Tool } from './Surface.tsx';
 
+const zoomPercent = (k: number) => k < 0.01 ? Math.round(k * 1000) / 10 : Math.round(k * 100);
+
 interface ToolsProps {
+  appearance: 'light' | 'dark' | 'both';
+  onAppearance(value: 'light' | 'dark' | 'both'): void;
+  display: 'viewport' | 'full';
+  onDisplay(mode: 'viewport' | 'full'): void;
   controller: ViewportController;
   onFit(): void;
   tool: Tool;
@@ -17,19 +23,27 @@ interface ToolsProps {
 
 const MODES: { id: Tool; label: string; title: string; key: string; icon: ReactNode }[] = [
   { id: 'select', label: 'Select', title: 'Select', key: 'Esc', icon: <ControlIcon /> },
+  { id: 'inspect', label: 'Inspect elements', title: 'Inspect elements', key: 'I', icon: <span style={{fontSize: 18}}>⌖</span> },
   { id: 'diff', label: 'Show what changed on every screen', title: 'Diff', key: 'D', icon: <CompareIcon /> },
   { id: 'note', label: 'Comment: leave a note in empty space', title: 'Comment', key: 'N', icon: <NoteIcon /> },
   { id: 'pen', label: 'Annotate: draw, then say what it is about', title: 'Annotate', key: 'P', icon: <PenIcon /> },
 ];
 
 /** Bottom right: the four modes (cursor, diff, comment, annotate; one is always on), the pen's colours while it is on, and zoom. */
-export function Tools({ controller, onFit, tool, onTool, ink, onInk, onUndo }: ToolsProps) {
-  const [percent, setPercent] = useState(() => Math.round(controller.viewport.k * 100));
-  useEffect(() => controller.subscribe((v) => setPercent(Math.round(v.k * 100))), [controller]);
+export function Tools({ appearance, onAppearance, display, onDisplay, controller, onFit, tool, onTool, ink, onInk, onUndo }: ToolsProps) {
+  const [percent, setPercent] = useState(() => zoomPercent(controller.viewport.k));
+  useEffect(() => controller.subscribe((v) => setPercent(zoomPercent(v.k))), [controller]);
   const inking = tool === 'pen';
 
   return (
     <div className="tools">
+      <div className="tool-group appearance-mode" role="group" aria-label="Page appearance">
+        {(['light', 'dark', 'both'] as const).map(a => <button key={a} aria-pressed={appearance === a} onClick={() => onAppearance(a)}>{a[0]!.toUpperCase() + a.slice(1)}</button>)}
+      </div>
+      <div className="tool-group display-mode" role="group" aria-label="Frame display">
+        <button aria-pressed={display === 'viewport'} onClick={() => onDisplay('viewport')} title="Organized grid with scrollable viewports">Viewport</button>
+        <button aria-pressed={display === 'full'} onClick={() => onDisplay('full')} title="Full captured pages in a horizontal row">Full page</button>
+      </div>
       {inking && (
         <div className="tool-group inks" role="radiogroup" aria-label="Pen colour">
           {INK.map((c) => (
@@ -68,7 +82,7 @@ export function Tools({ controller, onFit, tool, onTool, ink, onInk, onUndo }: T
         <button
           type="button"
           className="zoom-level"
-          onClick={() => (percent === 100 ? onFit() : controller.zoomToActual())}
+          onClick={() => controller.toggleActual(onFit)}
           aria-label={percent === 100 ? 'Zoom 100 percent. Zoom to fit' : `Zoom ${percent} percent. Show at 100 percent`}
           title={percent === 100 ? 'Zoom to fit  1' : 'Zoom to 100%  0'}
         >

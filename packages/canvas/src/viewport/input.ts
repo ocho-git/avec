@@ -63,6 +63,7 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
 
   const setMode = () => {
     el.dataset.pan = dragging ? 'active' : space ? 'ready' : 'off';
+    el.dataset.space = String(space);
   };
   setMode();
 
@@ -73,7 +74,9 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
   };
 
   el.addEventListener('pointerdown', (e) => {
+    if (!space && e.target instanceof Element && e.target.closest('[data-live-web], .web-frame-bar, .web-frame-preview-action, .web-frame-preview:not([data-full-page]), .web-frame-preview[data-commenting]')) return;
     if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
+    if (space) { e.preventDefault(); e.stopPropagation(); }
     refresh();
     c.stop();
     const p = at(e);
@@ -100,7 +103,7 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
       handlers.onHover(null);
     }
     setMode();
-  }, on);
+  }, { ...on, capture: true });
 
   el.addEventListener('pointermove', (e) => {
     const p = at(e);
@@ -208,6 +211,7 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
     }
   }, on);
   el.addEventListener('dblclick', (e) => {
+    if (space || e.target instanceof Element && e.target.closest('.web-frame')) return;
     refresh();
     handlers.onDoubleTap(at(e));
   }, on);
@@ -220,12 +224,24 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
   // Two fingers on a trackpad scroll; a pinch arrives as a wheel with ctrl held. Cmd or ctrl with a mouse wheel zooms too.
   let hoverQueued = false;
   el.addEventListener('wheel', (e) => {
+    const target = e.target instanceof Element ? e.target : null;
+    const horizontal = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    const preview = target?.closest('.web-frame-preview');
+    // Saved full pages are canvas content, not child scroll views. Contained previews
+    // retain vertical scrolling; horizontal swipes belong to the canvas, even at an edge.
+    if (!space && !e.ctrlKey && !e.metaKey && (
+      target?.closest('[data-live-web]') ||
+      !horizontal && (target?.closest('.web-frame-bar, .web-frame-preview-action') || preview && !preview.hasAttribute('data-full-page'))
+    )) return;
     e.preventDefault();
+    e.stopPropagation();
     refresh();
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? c.viewSize.height : 1;
     const dx = e.deltaX * unit;
     const dy = e.deltaY * unit;
-    if (e.ctrlKey || e.metaKey) {
+    if (space) {
+      c.panBy(e.shiftKey && dx === 0 ? -dy : -dx, e.shiftKey && dx === 0 ? 0 : -dy);
+    } else if (e.ctrlKey || e.metaKey) {
       // A pinch sends small steps; a mouse wheel sends large ones. Cap them so one notch is a modest step.
       const step = Math.max(-24, Math.min(24, dy));
       c.zoomBy(at(e), Math.exp(-step * 0.01));
@@ -242,7 +258,7 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
         if (lastMouse && pointers.size === 0) handlers.onHover(lastMouse);
       });
     }
-  }, active);
+  }, { ...active, capture: true });
 
   // Safari reports a trackpad pinch as gesture events instead of a wheel.
   let gestureK = 1;
@@ -288,24 +304,38 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
   const typing = (target: EventTarget | null) =>
     target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
+  const holdSpace = (held: boolean) => {
+    space = held;
+    if (held) {
+      // Switching to pan during a claimed still drag must release the child too.
+      claimed?.end(true);
+      claimed = null;
+      if (pointers.size) dragging = true;
+      handlers.onHover(null);
+    }
+    setMode();
+  };
+  // Live frames forward Space only after their origin/source/channel are checked by WebFrame.
+  el.addEventListener('avec:pan-key', (e) => {
+    const held = (e as CustomEvent).detail;
+    if (typeof held !== 'boolean') return;
+    holdSpace(held);
+    if (held) el.focus({ preventScroll: true });
+  }, on);
+
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'Space' || typing(e.target)) return;
     // Space on a focused button presses it. Anywhere else it readies a pan.
     if (e.target instanceof HTMLElement && /^(BUTTON|A)$/.test(e.target.tagName)) return;
     e.preventDefault();
-    if (!space) {
-      space = true;
-      setMode();
-    }
+    if (!space) holdSpace(true);
   }, on);
   window.addEventListener('keyup', (e) => {
     if (e.code !== 'Space') return;
-    space = false;
-    setMode();
+    holdSpace(false);
   }, on);
   window.addEventListener('blur', () => {
-    space = false;
-    setMode();
+    holdSpace(false);
   }, on);
   window.addEventListener('resize', refresh, on);
 

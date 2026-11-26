@@ -27,9 +27,10 @@ interface ComposerProps {
 const drafts = new Map<string, string>();
 
 /** One field and a send button. A quiet line under it says who will read it. */
-export function Composer({ placeholder, agent, onSend, autoFocus, action, draftKey, agentGets, laneId }: ComposerProps) {
+export function Composer({ placeholder, agent, onSend, autoFocus, action, draftKey: rawDraftKey, agentGets, laneId }: ComposerProps) {
   const dir = useDirectory();
   const listening = useListening();
+  const draftKey = `${laneId ?? ''}:${rawDraftKey}`;
   const [text, setText] = useState(() => drafts.get(draftKey) ?? '');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,10 +64,13 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
   // Before sending, the truth: the Mac's owner is asked first, or its Mac is offline.
   const askedFirst = tagged.length > 0 && laneId !== undefined ? listening.askedFirst(laneId) : null;
   const offline = tagged.length > 0 && laneId !== undefined ? listening.macOffline(laneId) : null;
+  const desktop = laneId && tagged.length === 1 && tagged[0] === 'codex' ? listening.desktop?.(laneId) : undefined;
   const hint = askedFirst
     ? `${askedFirst} will be asked first.`
     : offline
     ? `${tagged.map(agentName).join(' and ')} will get this once ${offline}’s Mac is online.`
+    : desktop
+    ? 'This goes to your linked Codex app chat.'
     : unheard
     ? `${tagged.map(agentName).join(' and ')} will get this once ${agentApp(tagged[0]!)} is open in ${listening.folder(laneId!)}.`
     : tagged.length

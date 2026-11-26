@@ -56,7 +56,7 @@ export function Anchored({ controller, target, narrow, top, reserve, children }:
     const el = wrap.current;
     const t = latest.current;
     if (!el || !t) return;
-    const v = controller.viewport;
+    const v = controller.destination;
     const view = room();
     if (narrow) {
       const sheet = view.height * 0.62;

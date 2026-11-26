@@ -1,3 +1,5 @@
+import { WebFrame, type WebControls } from './WebFrame.tsx';
+import { activateWebFrame } from '../model/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { CanvasState, Frame, Id, Lane, Media } from '@avec/protocol';
 import { CHROME_HEIGHT, detailFor, frameLines } from '../chrome.ts';
@@ -24,9 +26,11 @@ export interface Compare {
 }
 
 /** What a click does: select, show what changed on every still (diff), leave a note, or draw. One is always on. */
-export type Tool = 'select' | 'diff' | 'note' | 'pen';
+export type Tool = 'select' | 'inspect' | 'diff' | 'note' | 'pen';
 
 interface SurfaceProps {
+  localImages?: boolean;
+  web?: WebControls | undefined;
   layout: Layout;
   /** Which layout and lane this is: the first look, and a saved place, are per view. */
   viewKey: string;
@@ -91,7 +95,9 @@ const bandOf = (k: number) => Math.round(Math.log2(k) * 4);
 
 const regionCache = new WeakMap<Frame, VisibleRegion[]>();
 const tallCache = new WeakMap<Frame, Tall | null>();
-const tallFor = (frame: Frame): Tall | null => {
+const tallFor = (placed: PlacedFrame): Tall | null => {
+  if (placed.fullPage) return null;
+  const frame = placed.frame;
   let t = tallCache.get(frame);
   if (t === undefined) tallCache.set(frame, (t = tallOf(frame)));
   return t;
@@ -109,7 +115,18 @@ export function Surface(props: SurfaceProps) {
   const hoverBox = useRef<HTMLDivElement>(null);
   const livePath = useRef<SVGPathElement>(null);
 
+  const [liveWebKeys, setLiveWebKeys] = useState<string[]>([]);
+  useEffect(() => { setLiveWebKeys([]); }, [lane?.id]);
   const [visible, setVisible] = useState<PlacedFrame[]>([]);
+  const interestView = visibleRect(controller.viewport, controller.viewSize);
+  const visibleWeb = visible.filter(p=>p.frame.web && intersects(interestView,p)).sort((a,b)=>Number(!!a.frame.image.hash)-Number(!!b.frame.image.hash)).slice(0,12).flatMap(p=>p.frame.subject.stateId ? [{screenId:p.frame.subject.screenId,stateId:p.frame.subject.stateId,appearance:p.frame.subject.appearance}] : []);
+  const interestKey = JSON.stringify(visibleWeb);
+  const interest = props.web?.interest;
+  useEffect(()=>{
+    if(!interest) return;
+    const timer=setTimeout(()=>interest(JSON.parse(interestKey)),250);
+    return ()=>clearTimeout(timer);
+  },[interest,interestKey]);
   const [band, setBand] = useState(() => bandOf(controller.viewport.k));
   // The zoom that image sizes follow. It trails the real zoom until zooming rests, so a pinch does not fetch every size on the way.
   const [restK, setRestK] = useState(() => controller.viewport.k);
@@ -168,9 +185,25 @@ export function Surface(props: SurfaceProps) {
     cancelAnimationFrame(scrollAnim.current);
   }, []);
   /** The scroll a placement shows at a zoom: none while it is only a thumbnail (its first screen). */
+  const webSelection = (placed: PlacedFrame, region: VisibleRegion | null): VisibleRegion | null => {
+    if (!placed.frame.web) return region;
+    const el = document.querySelector<HTMLElement>(`.web-frame[data-frame-id="${placed.frame.id}"]`);
+    let web;
+    try { web = el?.dataset.webContext ? JSON.parse(el.dataset.webContext) : undefined; } catch {}
+    if (!web && placed.frame.image.hash) {
+      const viewport = placed.frame.web.viewport;
+      const y = placed.fullPage ? 0 : scrolls.current.get(placed.key) ?? 0;
+      web = { path:placed.frame.web.path,viewport,scroll:{x:0,y},rect:region ? {...region.frame,y:region.frame.y-y} : {x:0,y:0,...viewport},mode:'saved',referenceFrameId:placed.frame.referenceFrameId ?? placed.frame.id,versionId:placed.frame.versionId };
+    }
+    if (placed.fullPage && web && region) {
+      const sy = Math.max(0, Math.min(placed.height - web.viewport.height, region.frame.y - web.viewport.height / 2));
+      web = { ...web, scroll: { x: 0, y: sy }, rect: { ...region.frame, y: region.frame.y - sy } };
+    }
+    return web ? { index:-1,kind:'page',rect:web.rect,frame:web.rect,...region,web } : region;
+  };
   const scrollFor = useCallback(
     (placed: PlacedFrame, atK: number): number => {
-      const t = tallFor(placed.frame);
+      const t = tallFor(placed);
       if (!t) return 0;
       if (detailFor(placed.width * atK, latest.current.layout.headroom * atK) === 'none') return 0;
       return clampScroll(t, scrolls.current.get(placed.key) ?? 0);
@@ -338,7 +371,7 @@ export function Surface(props: SurfaceProps) {
       const placed = latest.current.layout.frames.find((p) => contains(p, world));
       if (!placed) return null;
       if (latest.current.compares.has(placed.frame.id)) return { placed, region: null };
-      const t = tallFor(placed.frame);
+      const t = tallFor(placed);
       const y = world.y - placed.y;
       return { placed, region: regionAt(regionsOf(placed), { x: world.x - placed.x, y: t ? toPicture(t, y, scrollFor(placed, controller.viewport.k)) : y }) };
     },
@@ -385,7 +418,7 @@ export function Surface(props: SurfaceProps) {
       const placed = latest.current.layout.frames.find((p) => contains(p, world));
       // The selected still, or the one a drawing is being made on (drawing clears the selection).
       if (!placed || !(isSelected(placed) || placed.key === draftKey.current)) return null;
-      const t = tallFor(placed.frame);
+      const t = tallFor(placed);
       if (!t || t.max <= 0) return null;
       const k = controller.viewport.k;
       if (detailFor(placed.width * k, latest.current.layout.headroom * k) === 'none') return null;
@@ -453,8 +486,8 @@ export function Surface(props: SurfaceProps) {
           // On a tall still, a stroke is kept in the picture's points: where it was drawn at this scroll.
           const k = controller.viewport.k;
           const frames = latest.current.layout.frames;
-          const placed = frames.find((p) => tallFor(p.frame) && contains(p, { x: world[0]![0], y: world[0]![1] }));
-          const t = placed ? tallFor(placed.frame) : null;
+          const placed = frames.find((p) => tallFor(p) && contains(p, { x: world[0]![0], y: world[0]![1] }));
+          const t = placed ? tallFor(placed) : null;
           const points = placed && t ? world.map(([x, y, pr]): InkPoint => [x, placed.y + toPicture(t, y - placed.y, scrollFor(placed, k)), pr]) : world;
           latest.current.onStroke(smoothStroke(points, 0.75 / k));
         },
@@ -470,7 +503,7 @@ export function Surface(props: SurfaceProps) {
       onHover(at) {
         latest.current.onCursor?.(at);
         const t = latest.current.tool;
-        const browsing = t === 'select' || t === 'diff';
+        const browsing = t === 'select' || t === 'inspect' || t === 'diff';
         const pin = at && browsing ? pinAt(at) : null;
         setHoverPin(pin?.key ?? null);
         const header = at && !pin && browsing ? headerAt(at) : null;
@@ -486,11 +519,11 @@ export function Surface(props: SurfaceProps) {
         // A still not selected yet answers as a whole: a click selects the screen. Its elements answer once it is.
         const still = header?.placed ?? found?.placed ?? null;
         markStill(still && !isSelected(still) ? still.key : null);
-        if (!found?.region || !isSelected(found.placed)) {
+        if (!found?.region || t !== 'inspect' && !isSelected(found.placed)) {
           box.hidden = true;
           return;
         }
-        const tl = tallFor(found.placed.frame);
+        const tl = tallFor(found.placed);
         const r = tl ? toFrame(tl, found.region.rect, scrollFor(found.placed, controller.viewport.k)) : found.region.rect;
         if (!r) {
           box.hidden = true;
@@ -544,7 +577,7 @@ export function Surface(props: SurfaceProps) {
         // The lines above a still, or a group's title: the screen.
         const header = headerAt(at, pointerType);
         if (header) {
-          onSelect({ kind: 'frame', frameId: header.placed.frame.id, key: header.placed.key, region: null });
+          onSelect({ kind: 'frame', frameId: header.placed.frame.id, key: header.placed.key, region: webSelection(header.placed, null) });
           return;
         }
         const drawing = drawingAt(at);
@@ -559,7 +592,7 @@ export function Surface(props: SurfaceProps) {
         }
         const found = hit(at);
         // First the screen; once it is selected, an element on it. A click on its empty parts keeps the screen.
-        if (found) onSelect({ kind: 'frame', frameId: found.placed.frame.id, key: found.placed.key, region: isSelected(found.placed) ? found.region : null });
+        if (found) onSelect({ kind: 'frame', frameId: found.placed.frame.id, key: found.placed.key, region: webSelection(found.placed, (latest.current.tool === 'inspect' || isSelected(found.placed)) ? found.region : null) });
         else if (t === 'note') {
           const w = toWorld(controller.viewport, at);
           onSelect({ kind: 'place', x: w.x, y: w.y });
@@ -580,8 +613,11 @@ export function Surface(props: SurfaceProps) {
       onDoubleTap(at) {
         if (latest.current.tool === 'pen' || pinAt(at)) return;
         const found = hit(at);
-        if (!found) return;
         const { insets: i, layout: l } = latest.current;
+        if (!found) {
+          if (!headerAt(at) && !drawingAt(at) && !mediaAt(at)) controller.toggleActual(() => controller.fit(l.bounds, i));
+          return;
+        }
         const target = fitRect(found.placed, controller.viewSize, i);
         // A second double-click on the same frame steps back out to everything.
         if (sameViewport(controller.viewport, target)) controller.fit(l.bounds, i);
@@ -626,14 +662,14 @@ export function Surface(props: SurfaceProps) {
   const selectedPlaced = selection?.kind === 'frame' ? (selection.key ? byKey.get(selection.key) : undefined) ?? layout.frames.find((p) => p.frame.id === selection.frameId) : undefined;
   const selectedRegion = selection?.kind === 'frame' ? selection.region : null;
   const openThread = selection?.kind === 'thread' ? selection.threadId : null;
-  const selectedTall = selectedPlaced ? tallFor(selectedPlaced.frame) : null;
+  const selectedTall = selectedPlaced ? tallFor(selectedPlaced) : null;
   const selectedBox = selectedPlaced && selectedRegion ? (selectedTall ? toFrame(selectedTall, selectedRegion.rect, scrollFor(selectedPlaced, k)) : selectedRegion.rect) : null;
   // A clip for each tall still on the page, to keep drawings in its content under its bands.
   const clips = useMemo(() => {
     const out: { id: string; placed: PlacedFrame; t: Tall }[] = [];
     visible.forEach((stale, i) => {
       const placed = byKey.get(stale.key);
-      const t = placed ? tallFor(placed.frame) : null;
+      const t = placed ? tallFor(placed) : null;
       if (placed && t) out.push({ id: `tall-clip-${i}`, placed, t });
     });
     return out;
@@ -643,10 +679,10 @@ export function Surface(props: SurfaceProps) {
   // Pins on a tall still follow its scroll: in a band they stay put, in the content they move with it, and an
   // element scrolled out of the window leaves its pin waiting at the window's edge. Pins beside the still stay.
   const shownPins = useMemo(() => {
-    return pins.map((pin): PinView => {
+    return pins.filter(pin => { const key = placedKeyOf(pin.key); return !(props.web && key && byKey.get(key)?.frame.web && state.threads[pin.threadId]?.anchor.web); }).map((pin): PinView => {
       const pk = placedKeyOf(pin.key);
       const placed = pk ? byKey.get(pk) : undefined;
-      const t = placed ? tallFor(placed.frame) : null;
+      const t = placed ? tallFor(placed) : null;
       if (!placed || !t || pin.x > placed.x + placed.width + 1) return pin;
       const s = scrollFor(placed, k);
       const local = pin.y - placed.y;
@@ -665,7 +701,7 @@ export function Surface(props: SurfaceProps) {
       return { ...pin, y: placed.y + y, box: lb ? { x: placed.x + lb.x, y: placed.y + lb.y, width: lb.width, height: lb.height } : undefined, offscreen };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pins, byKey, scrollFor, k, scrollRev]);
+  }, [pins, byKey, scrollFor, k, scrollRev, props.web, state]);
   shownRef.current = shownPins;
   const outlined = shownPins.filter((p) => p.box && (p.key === hoverPin || p.threadId === openThread));
 
@@ -677,13 +713,14 @@ export function Surface(props: SurfaceProps) {
     const pin = mine.find((p) => p.key === threadKey || placedKeyOf(p.key) === threadKey) ?? mine[0];
     const pk = pin && placedKeyOf(pin.key);
     const placed = pk ? byKey.get(pk) : undefined;
-    const t = placed ? tallFor(placed.frame) : null;
+    const t = placed ? tallFor(placed) : null;
     if (!pin || !placed || !t || pin.x > placed.x + placed.width + 1) return;
     const r = pin.box
       ? { x: pin.box.x - placed.x, y: pin.box.y - placed.y, width: pin.box.width, height: pin.box.height }
       : { x: pin.x - placed.x, y: pin.y - placed.y, width: 1, height: 24 };
     const s = scrolls.current.get(placed.key) ?? 0;
-    const to = scrollToShow(t, r, s);
+    const web = state.threads[openThread]?.anchor.web;
+    const to = web ? clampScroll(t, web.scroll.y) : scrollToShow(t, r, s);
     if (Math.abs(to - s) > 0.5) easeScroll(placed.key, to);
   }, [openThread, threadKey, byKey, easeScroll]);
 
@@ -703,7 +740,7 @@ export function Surface(props: SurfaceProps) {
         }
         const placedKey = placedKeyOf(s.key);
         const placed = placedKey ? byKey.get(placedKey) : undefined;
-        const box = placed && tallFor(placed.frame) ? strokeBox([s.stroke]) : null;
+        const box = placed && tallFor(placed) ? strokeBox([s.stroke]) : null;
         return { key: s.key, id, d, color: s.stroke.color, dx: s.dx, dy: s.dy, placed, box };
       });
   }, [strokes, visibleKeys, k, byKey]);
@@ -711,6 +748,7 @@ export function Surface(props: SurfaceProps) {
   return (
     <div
       className="surface"
+      tabIndex={-1}
       ref={root}
       data-tool={tool === 'select' ? undefined : tool}
       data-dropping={dropping || undefined}
@@ -732,6 +770,7 @@ export function Surface(props: SurfaceProps) {
     >
       <div className="dots" ref={dotsRef} aria-hidden="true" />
       <div className="layer" ref={framesLayer}>
+        {layout.sections?.map(section => <div key={section.id} className="canvas-section-title" style={{left:section.x,top:section.y,width:section.width,fontSize:Math.min(64,22/Math.max(k,0.2))}}>{section.title}</div>)}
         {layout.groups.map((group) => {
           if (!shownGroups.has(group.id) || group.width * k < 44 || headroom < CHROME_HEIGHT.none) return null;
           const first = layout.frames.find((p) => p.groupId === group.id);
@@ -741,7 +780,7 @@ export function Surface(props: SurfaceProps) {
               className="group"
               data-group={group.id}
               data-detail={detailFor((first?.width ?? 0) * k, headroom)}
-              style={{ left: group.x, top: group.y, '--w': group.width } as CSSProperties}
+              style={{ left: group.x, top: group.y, '--w': group.width, ...(first?.frame.web && props.web ? { '--lines': `${42 * k + 8}px` } : {}) } as CSSProperties}
             >
               <div className="group-title">{group.title}</div>
             </div>
@@ -783,24 +822,26 @@ export function Surface(props: SurfaceProps) {
             )}
           </div>
         ))}
-        {visible.map((stale) => {
+        {[...visible, ...liveWebKeys.filter(key => !visibleKeys.has(key)).flatMap(key => { const p = byKey.get(key); return p ? [p] : []; })].map((stale) => {
           // Culling may lag a new layout by one render: draw the frame where the new layout puts it, or not at all.
           const placed = byKey.get(stale.key);
           if (!placed) return null;
+          if (placed.frame.web && props.web) return <WebFrame controller={controller} key={placed.key} placed={placed} reference={state.frames[state.threads[openThread ?? '']?.anchor.web?.referenceFrameId ?? '']} controls={props.web} zoom={k} imageBase={imageBase} devicePixels={pictureWidths.get(placed.key) ?? placed.width * sizeK * dpr} active={!props.web.savedOnly && liveWebKeys.includes(placed.key)} activate={() => { props.web?.enableLive?.(); setLiveWebKeys(keys => activateWebFrame(keys, placed.key)); }} pause={() => setLiveWebKeys(keys => keys.filter(key => key !== placed.key))} open={openThread} onThread={threadId => props.onSelect({ kind: 'thread', threadId, beside: placed.key })} pins={pins.filter(p => { const a = state.threads[p.threadId]?.anchor; return a?.web && a.screenId === placed.frame.subject.screenId && a.stateId === placed.frame.subject.stateId && (a.appearance ?? 'light') === (placed.frame.subject.appearance ?? 'light'); }).map(p => { const a = state.threads[p.threadId]!.anchor; return { ...a.web!, id: p.threadId, ...(a.element ? { selector: a.element } : {}), ...(a.web!.label ? { label: a.web!.label } : {}) }; })} />;
           const copy = placed.frame.id.split('~')[1];
           const comparing = compares.get(placed.frame.id);
           return (
             <FrameView
+              tileController={props.localImages ? controller : undefined}
               key={placed.key}
               placed={placed}
               lines={lines.get(placed.key)!}
               detail={detailFor(placed.width * k, headroom)}
               devicePixels={pictureWidths.get(placed.key) ?? placed.width * sizeK * dpr}
               imageBase={imageBase}
-              rounded={platform === 'ios'}
+              rounded={platform === 'ios' && placed.frame.source !== 'web'}
               selected={selectedPlaced?.key === placed.key}
               compareWith={comparing ? { frame: comparing.before, label: comparing.label } : undefined}
-              scroll={tallFor(placed.frame) ? scrolls.current.get(placed.key) ?? 0 : 0}
+              scroll={tallFor(placed) ? scrolls.current.get(placed.key) ?? 0 : 0}
               bust={copy}
             />
           );
@@ -847,7 +888,7 @@ export function Surface(props: SurfaceProps) {
           </defs>
           {inkPaths.map((p) => {
             // On a tall still a stroke moves with its band; one in the content is clipped under the bands.
-            const t = p.placed && p.box ? tallFor(p.placed.frame) : null;
+            const t = p.placed && p.box ? tallFor(p.placed) : null;
             const band = t && p.box ? bandOfRect(t, p.box) : null;
             const shift = t && band && p.placed ? shiftOf(t, band, scrollFor(p.placed, k)) : 0;
             const dy = p.dy - shift;

@@ -1,6 +1,8 @@
 // The canvas's copy of the log, replayed into a state. One interface whatever the source.
 import { apply, emptyState, LogGapError, type CanvasState, type LogEntry, type Op, type Presence } from '@avec/protocol';
 import { ChatHub } from './chat.ts';
+import { ConversationHub } from './conversations.ts';
+import type { ChatTarget, ConversationCommand, ConversationResult } from '@avec/protocol';
 import { PresenceHub } from './presence.ts';
 import type { LogSource, ProposeResult, SourceHandle, SourceName, SourceSink, SourceStatus, UploadResult, You } from './source.ts';
 
@@ -32,6 +34,7 @@ export class CanvasStore {
   readonly presence = new PresenceHub();
   /** A lane's conversation with its agent, while the page has it open. Beside the log, never in it. */
   readonly chat = new ChatHub();
+  readonly conversations = new ConversationHub();
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -79,6 +82,7 @@ export class CanvasStore {
       entries: (entries) => (live ? this.take(entries) : true),
       reset: () => {
         if (!live) return;
+        this.conversations.reset();
         this.state = emptyState();
         this.set({ state: this.state, rev: this.snapshot.rev + 1 });
       },
@@ -86,6 +90,7 @@ export class CanvasStore {
         if (!live) return;
         // Connected again: ask again for the conversation that was open.
         if (status === 'ready' && this.snapshot.status !== 'ready' && this.chat.want) this.handle?.sendChat?.(this.chat.want);
+        if (status === 'ready' && this.snapshot.status !== 'ready') this.handle?.sendConversations?.(this.conversations.targets);
         if (status !== this.snapshot.status) this.set({ status });
         onStatus?.(status);
       },
@@ -111,6 +116,7 @@ export class CanvasStore {
       chat: (laneId, items, reset, closed) => {
         if (live) this.chat.receive(laneId, items, reset, closed);
       },
+      conversation: (update) => { if (live) this.conversations.receive(update); },
       you: (you) => {
         if (!live) return;
         if (JSON.stringify(you) !== JSON.stringify(this.snapshot.you)) this.set({ you });
@@ -144,6 +150,14 @@ export class CanvasStore {
   openChat(laneId: string | null): void {
     this.chat.open(laneId);
     this.handle?.sendChat?.(laneId);
+  }
+
+  openConversations(targets: ChatTarget[]): void {
+    this.conversations.targets = targets;
+    this.handle?.sendConversations?.(targets);
+  }
+  conversationCommand(command: ConversationCommand): Promise<ConversationResult> {
+    return this.handle?.conversationCommand?.(command) ?? Promise.resolve({ id: command.id, ok: false, reason: 'This canvas is not connected to an updated Avec daemon.' });
   }
 
   /** Tells others on a shared canvas where we are. */

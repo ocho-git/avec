@@ -71,6 +71,11 @@ export function oldStills(state: CanvasState, now: number, days: number): string
       if (before) keep.add(before.image.hash);
     }
   }
+  // A comment promises its original reference even after normal history retention expires.
+  for (const thread of Object.values(state.threads ?? {})) {
+    const reference = state.frames[thread.anchor.web?.referenceFrameId ?? ''];
+    if (reference) keep.add(reference.image.hash);
+  }
   for (const media of Object.values(state.media)) keep.add(media.image.hash);
   const old = new Set<string>();
   for (const frame of Object.values(state.frames)) {

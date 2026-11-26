@@ -15,7 +15,7 @@
     "directory": "../canvas/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/c/*", "/api/*", "/dev/*", "/__/*"]
+    "run_worker_first": ["/c/*", "/join/*", "/api/*", "/dev/*", "/__/*"]
   },
   "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "CanvasRoom" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CanvasRoom"] }],

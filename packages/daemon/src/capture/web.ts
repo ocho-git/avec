@@ -1,0 +1,124 @@
+import { webElements } from './web-elements.ts';
+// Optional versioned stills for history/sharing; the canvas itself uses the live page.
+import { chromium, type Page } from 'playwright';
+import { existsSync, readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { join, dirname } from 'node:path';
+import { createRequire } from 'node:module';
+import { captureAppearances, type Lane } from '@avec/protocol';
+import { readMap } from './flows.ts';
+import { Stills } from './stills.ts';
+import type { Store } from '../store.ts';
+import { assertCaptureTree } from '../refresh.ts';
+import { webSubjectKey, currentWebCapture, WEB_CAPTURE_SCALE, WEB_CAPTURE_CHROME_VERSION } from './web-budget.ts';
+import { imageFile } from '../image-files.ts';
+const appearanceScript = readFileSync(new URL('../web-appearance.js', import.meta.url), 'utf8');
+let installing: Promise<void> | undefined;
+// One snapshot browser across projects. Live frames use the viewer's browser independently.
+let captureTail: Promise<unknown> = Promise.resolve();
+export interface WebSnapshotFailure { title: string; path: string; message: string }
+export function webSnapshotFailures(store: Store, laneId: string, versionId: string | undefined): Record<string,WebSnapshotFailure> {
+  try { const saved=JSON.parse(store.meta(`web-capture-errors:${laneId}`) ?? '{}'); return saved.versionId===versionId ? saved.errors ?? {} : {}; } catch {return {};}
+}
+export function captureWeb(store: Store, lane: Lane, origin: string, versionId: string, signal?: AbortSignal, progress?: (done: number, total: number) => void, subjects?: ReadonlySet<string>) {
+  const run = captureTail.catch(() => {}).then(() => captureWebNow(store, lane, origin, versionId, signal, progress, subjects));
+  captureTail = run.catch(() => {});
+  return run;
+}
+export async function prepareBrowser(): Promise<void> {
+  if (existsSync(chromium.executablePath())) return;
+  installing ??= new Promise<void>((ok, fail) => {
+    const cli = join(dirname(createRequire(import.meta.url).resolve('playwright/package.json')), 'cli.js');
+    execFile(process.execPath, [cli, 'install', 'chromium'], { timeout: 180_000, maxBuffer: 2_000_000 }, error => error ? fail(Error('Browser setup failed. Run avec web install and try again.')) : ok());
+  }).finally(() => { installing = undefined; });
+  return installing;
+}
+async function captureWebNow(store: Store, lane: Lane, origin: string, versionId: string, signal?: AbortSignal, progress?: (done: number, total: number) => void, subjects?: ReadonlySet<string>) {
+  const started = Date.now(), read = readMap(lane.repoRoot);
+  if (!read || 'problems' in read || !read.map.app.web) throw Error('Configure the web screen map first.');
+  const tree = store.state.versions[versionId]?.tree;
+  assertCaptureTree(lane.repoRoot, tree);
+  signal?.throwIfAborted();
+  await prepareBrowser();
+  signal?.throwIfAborted();
+  const browser = await chromium.launch({ headless: true });
+  const abort = () => { void browser.close(); };
+  signal?.addEventListener('abort', abort, { once: true });
+  const problems: string[] = [], stills = new Stills(store, lane, versionId);
+  const failures = webSnapshotFailures(store,lane.id,versionId);
+  const saveFailures = () => store.setMeta(`web-capture-errors:${lane.id}`,JSON.stringify({versionId,errors:failures}));
+  const captured = new Set(Object.values(store.state.frames).filter(f => f.laneId === lane.id && f.versionId === versionId && currentWebCapture(f)).map(f => webSubjectKey(f.subject.screenId, f.subject.stateId!, f.subject.appearance)));
+  const wanted = (screenId: string, stateId: string, appearance: string) => !subjects || subjects.has(webSubjectKey(screenId,stateId,appearance));
+  const total = read.map.screens.reduce((sum, s) => sum + s.states.reduce((n,t) => n + (t.web ? captureAppearances(read.map).filter(a => wanted(s.id,t.id,a)).length : 0), 0), 0);
+  let done = 0;
+  try {
+    for (const screen of read.map.screens) for (const state of screen.states) for (const appearance of captureAppearances(read.map)) {
+      signal?.throwIfAborted();
+      if (!state.web || !wanted(screen.id,state.id,appearance)) continue;
+      if (captured.has(webSubjectKey(screen.id, state.id, appearance))) { progress?.(++done, total); continue; }
+      assertCaptureTree(lane.repoRoot, tree);
+      const recipe = state.web;
+      const context = await browser.newContext({ viewport: recipe.viewport, deviceScaleFactor: WEB_CAPTURE_SCALE, reducedMotion: 'reduce', colorScheme: appearance });
+      // A hung font, script or navigation must not block the rest of the catalog indefinitely.
+      const timeout = recipe.timeoutMs ?? 30_000;
+      const deadline = setTimeout(() => { void context.close().catch(() => {}); }, timeout);
+      try {
+        await context.addInitScript({ content: `window.name=${JSON.stringify('avec:')} + ${JSON.stringify(appearance)}; window.__avecThemeConfig=${JSON.stringify(JSON.stringify(read.map.app.web.theme ?? {}))};` + appearanceScript });
+        const page = await context.newPage(); page.setDefaultTimeout(Math.min(15_000,timeout));
+        const response = await page.goto(origin + recipe.path, { waitUntil: recipe.ready ? 'domcontentloaded' : 'load', timeout: recipe.timeoutMs ?? 20_000 });
+        if (response && response.status() >= 400) throw Error(`Page returned HTTP ${response.status()}`);
+        if (recipe.ready) await page.locator(recipe.ready).first().waitFor({ state: 'visible' });
+        for (const step of recipe.steps ?? []) {
+          const element = page.locator(step.selector).first();
+          if (step.fill !== undefined) await element.fill(step.fill);
+          if (step.click) await element.click();
+        }
+        // Do not wait for networkidle: dev servers, analytics and live data can keep a page connected.
+        await page.evaluate('document.fonts.ready');
+        const { png, regions, truncated } = await captureWebPage(page);
+        assertCaptureTree(lane.repoRoot, tree);
+        signal?.throwIfAborted();
+        stills.add({ subject: { screenId: screen.id, stateId: state.id, appearance }, source: 'web', web: recipe, webCapture: { truncated, elementsVersion: 2, chromeVersion: WEB_CAPTURE_CHROME_VERSION }, pinned: { top: 0, bottom: 0 }, title: screen.title, png, screen: recipe.viewport, regions, ...(screen.source ? { sourceFile: screen.source } : {}) });
+        // Publish each finished preview and release its PNG before navigating to the next page.
+        await stills.done();
+        // Prepare the tiny initial viewport once, before an overview asks for it.
+        const saved = store.state.frames[stills.frames.at(-1)!];
+        if (saved) await Promise.all([160, 320].map(width => imageFile(store, saved.image.hash, width, { top: 0, height: Math.min(saved.image.height, recipe.viewport.height * WEB_CAPTURE_SCALE), priority: 20, signal })));
+        delete failures[webSubjectKey(screen.id,state.id,appearance)]; saveFailures();
+      } catch (error) {
+        signal?.throwIfAborted(); assertCaptureTree(lane.repoRoot,tree);
+        failures[webSubjectKey(screen.id,state.id,appearance)] = {title:`${screen.title} / ${state.title}`,path:recipe.path,message:String(error instanceof Error ? error.message : error).slice(0,500)};
+        saveFailures();
+      }
+      finally { clearTimeout(deadline); await context.close(); }
+      signal?.throwIfAborted();
+      assertCaptureTree(lane.repoRoot, tree);
+      progress?.(++done, total);
+    }
+    assertCaptureTree(lane.repoRoot, tree);
+    await stills.done();
+    problems.push(...Object.values(failures).map(f => `${f.title}: ${f.message}`));
+    return { frames: stills.frames.length, problems, seconds: (Date.now() - started) / 1000 };
+  } finally { signal?.removeEventListener('abort', abort); await browser.close(); }
+}
+
+/** Bound infinite feeds and lazy-load waits independently from the page's overall deadline. */
+export const MAX_WEB_HEIGHT = 16_000;
+export async function captureWebPage(page: Page) {
+  const start = Date.now();
+  for (let y = 0; y < MAX_WEB_HEIGHT && Date.now() - start < 3_000; y += Math.max(240, page.viewportSize()!.height * 0.8)) {
+    const height = await page.evaluate('document.documentElement.scrollHeight') as number;
+    if (y >= height) break;
+    await page.evaluate(`window.scrollTo(0, ${y})`);
+    await page.waitForTimeout(80);
+  }
+  await page.evaluate('window.scrollTo(0, 0)');
+  await page.waitForTimeout(80);
+  const height = await page.evaluate('Math.max(innerHeight, document.documentElement.scrollHeight, document.body.scrollHeight)') as number;
+  const capturedHeight = Math.min(height, MAX_WEB_HEIGHT);
+  const regions = await webElements(page, capturedHeight);
+  // Screenshot-only CSS pierces Next's shadow root. Keep error dialogs visible and
+  // leave the live page, its preferences and the project's configuration untouched.
+  const png = await page.screenshot({ style: '[data-nextjs-toast], .dev-tools-indicator-menu { visibility: hidden !important; }', type: 'png', animations: 'disabled', caret: 'hide', clip: { x: 0, y: 0, width: page.viewportSize()!.width, height: capturedHeight }, fullPage: true });
+  return { png, regions, truncated: height > capturedHeight };
+}

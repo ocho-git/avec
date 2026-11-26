@@ -1,0 +1,169 @@
+const appearanceScript = readFileSync(new URL('./web-appearance.js', import.meta.url), 'utf8');
+// One origin per local project. The preview owns no daemon API and only proxies a configured loopback server.
+import { createServer, request, type Server } from 'node:http';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { readFileSync, openSync, closeSync, mkdirSync } from 'node:fs';
+import { join, resolve, relative } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { createConnection } from 'node:net';
+import { WebSocket, WebSocketServer } from 'ws';
+import type { Lane } from '@avec/protocol';
+import { readMap } from './capture/flows.ts';
+import { discoverWebPages, type DiscoveryResult } from './web-catalog.ts';
+import { syncWebRoutes } from './routes.ts';
+const bridge = readFileSync(new URL('./web-bridge.js', import.meta.url), 'utf8');
+interface Preview { origin: string; target: string; proxy: Server; sockets: WebSocketServer; child?: ChildProcess; note?: string; discovery?: Omit<DiscoveryResult,'pages'> & {added:number}; scanning?: boolean; abort?: AbortController; scan?: Promise<void> }
+export class WebProjects {
+  #running = new Map<string, Preview>();
+  #starting = new Map<string, Promise<object>>();
+  readonly home: string;
+  readonly parents: () => string[];
+  readonly onDiscovered: (lane:Lane)=>void;
+  constructor(home: string, parents: () => string[], onDiscovered: (lane:Lane)=>void = ()=>{}) { this.home = home; this.parents = parents; this.onDiscovered=onDiscovered; }
+  status(lane: Lane) {
+    const running = this.#running.get(lane.id), config = readMap(lane.repoRoot);
+    return { configured: !!(config && !('problems' in config) && config.map.app.web), running: !!running, origin: running?.origin, target: running?.target, note: running?.note, discovery: running?.discovery, scanning: running?.scanning ?? false };
+  }
+  async discover(lane:Lane): Promise<void> {
+    const running=this.#running.get(lane.id), read=readMap(lane.repoRoot);
+    if (!running || !read || 'problems' in read || !read.map.app.web) return;
+    if (running.scan) return running.scan;
+    running.scanning=true; running.abort=new AbortController();
+    running.scan=(async()=> {
+      try {
+        const {pages,...result}=await discoverWebPages(lane.repoRoot,read.map,running.abort!.signal);
+        if (running.abort?.signal.aborted) return;
+        const added=syncWebRoutes(lane.repoRoot,pages,result.navigation);
+        running.discovery={...result,added};this.onDiscovered(lane);
+      } catch { if (!running.abort?.signal.aborted) running.note='Page discovery could not finish. Try discovering pages again.'; }
+      finally {running.scanning=false;running.scan=undefined;}
+    })();
+    return running.scan;
+  }
+  start(lane: Lane): Promise<object> {
+    const pending = this.#starting.get(lane.id);
+    if (pending) return pending;
+    const task = this.#start(lane).finally(() => this.#starting.delete(lane.id));
+    this.#starting.set(lane.id, task); return task;
+  }
+  async #start(lane: Lane): Promise<object> {
+    if (this.#running.has(lane.id)) return this.status(lane);
+    const read = readMap(lane.repoRoot);
+    if (!read || 'problems' in read || !read.map.app.web) throw Error(read && 'problems' in read ? read.problems.join(' ') : 'Configure app.web in .avec/map.json first.');
+    const config = read.map.app.web, target = new URL(config.origin);
+    if (this.parents().includes(target.origin)) throw Error('The web origin must be your app server, not Avec.');
+    const cwd = resolve(lane.repoRoot, config.cwd ?? '.');
+    if (relative(lane.repoRoot, cwd).startsWith('..')) throw Error('Web working directory must stay in the project.');
+    let child: ChildProcess | undefined;
+    // A slow/data-dependent homepage must not make an already listening dev server look absent.
+    // Functional readiness is checked separately by the project's read-only data checks.
+    const reachable = () => new Promise<boolean>(resolve => {
+      const socket=createConnection({host:target.hostname.replace(/^\[|\]$/g,''),port:Number(target.port)||80});
+      const finish=(ok:boolean)=>{socket.destroy();resolve(ok);};
+      socket.setTimeout(1500);socket.once('connect',()=>finish(true));socket.once('error',()=>finish(false));socket.once('timeout',()=>finish(false));
+    });
+    const existing = await reachable();
+    if (existing && config.command) throw Error(`Port ${target.port || '80'} is already in use. Stop that server or omit app.web.command to explicitly use the existing server.`);
+    if (!existing) {
+      if (!config.command) throw Error(`Start the project server at ${target.origin}, or add app.web.command to its map.`);
+      mkdirSync(join(this.home, 'web'), { recursive: true });
+      const log = openSync(join(this.home, 'web', `${lane.id}.log`), 'a');
+      child = spawn(config.command[0]!, config.command.slice(1), { cwd, stdio: ['ignore', log, log], detached: true, env: { ...process.env, HOST: '127.0.0.1' } });
+      closeSync(log);
+      let failed: Error | undefined; child.once('error', e => { failed = e; });
+      const deadline = Date.now() + 60_000;
+      while (!(await reachable())) {
+        if (failed || child.exitCode !== null || Date.now() > deadline) { this.#kill(child); throw Error(failed?.message ?? `The web server did not become ready. See web/${lane.id}.log in the Avec data folder.`); }
+        await new Promise(r => setTimeout(r, 200));
+      }
+    }
+    const parents = this.parents();
+    const sockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
+    const nonce = randomBytes(16).toString('base64');
+    const proxy = createServer((req, res) => {
+      if (!req.url?.startsWith('/') || req.url.startsWith('//') || /[\\\r\n]/.test(req.url)) { res.writeHead(400).end(); return; }
+      if (!req.headers.host || !/^127\.0\.0\.1:\d+$/.test(req.headers.host)) { res.writeHead(403).end(); return; }
+      if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}` && !parents.includes(req.headers.origin)) { res.writeHead(403).end(); return; }
+      if (req.url === '/__avec_appearance.js') { res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }).end(appearanceScript); return; }
+      if (req.url === '/__avec_bridge.js') { res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }).end(bridge); return; }
+      const headers = { ...req.headers, host: target.host, 'accept-encoding': 'identity' };
+      if (headers.origin) headers.origin = target.origin;
+      delete headers['content-length'];
+      const upstream = request(target, { path: req.url, method: req.method, headers }, incoming => {
+        const h = { ...incoming.headers };
+        delete h['x-frame-options']; delete h['content-length'];
+        if (h.location?.startsWith(target.origin)) h.location = h.location.slice(target.origin.length) || '/';
+        if (h['set-cookie']) h['set-cookie'] = h['set-cookie'].map(c => c.replace(/;\s*Domain=[^;]+/ig, ''));
+        const html = String(h['content-type']).includes('text/html');
+        const policy = typeof h['content-security-policy'] === 'string' ? h['content-security-policy'] : '';
+        const directives = policy.split(';');
+        if (html && !directives.some(d => /^\s*script-src\s/.test(d)) && directives.some(d => /^\s*default-src\s/.test(d))) directives.push((directives.find(d => /^\s*default-src\s/.test(d))!).replace('default-src', 'script-src'));
+        h['content-security-policy'] = directives.map(v => v.trim()).filter(v => v && !v.startsWith('frame-ancestors')).map(v => html && /^script-src(?:-elem)?\s/.test(v) ? `${v} 'nonce-${nonce}'` : v).concat(`frame-ancestors ${parents.join(' ')}`).join('; ');
+        if (!html) { res.writeHead(incoming.statusCode ?? 502, h); incoming.pipe(res); return; }
+        h['cache-control'] = 'no-store'; delete h.etag;
+        const chunks: Buffer[] = []; let bytes = 0;
+        incoming.on('data', chunk => { bytes += chunk.length; if (bytes > 20 * 1024 * 1024) { upstream.destroy(); res.writeHead(502).end('Preview page is too large.'); } else chunks.push(chunk); });
+        incoming.on('end', () => {
+          if (res.writableEnded) return;
+          const script = `<script nonce="${nonce}" src="/__avec_bridge.js" data-parents='${JSON.stringify(parents).replace(/'/g, '&#39;')}'></script>`;
+          const theme = `<script nonce="${nonce}" src="/__avec_appearance.js" data-theme='${JSON.stringify(config.theme ?? {}).replace(/'/g, '&#39;')}'></script>`;
+          const raw = Buffer.concat(chunks).toString('utf8');
+          const body = /<head[^>]*>/i.test(raw) ? raw.replace(/<head[^>]*>/i, head => head + theme) : theme + raw;
+          res.writeHead(incoming.statusCode ?? 502, h).end(body.includes('</head>') ? body.replace('</head>', `${script}</head>`) : script + body);
+        });
+      });
+      upstream.on('error', () => { if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' }); res.end('The project server is unavailable. Restart it from Avec.'); });
+      upstream.setTimeout(90_000, () => upstream.destroy(Error('Preview timed out')));
+      res.on('close', () => { if (!res.writableFinished) upstream.destroy(); });
+      req.pipe(upstream);
+    });
+    proxy.on('upgrade', (req, socket, head) => {
+      if (!req.url?.startsWith('/') || req.url.startsWith('//') || /[\\\r\n]/.test(req.url)) { socket.destroy(); return; }
+      const host = req.headers.host;
+      if (!host || !/^127\.0\.0\.1:\d+$/.test(host) || (req.headers.origin && req.headers.origin !== `http://${host}`)) { socket.destroy(); return; }
+      sockets.handleUpgrade(req, socket, head, client => {
+        const dest = new URL(req.url ?? '/', target); dest.protocol = 'ws:';
+        const protocols = req.headers['sec-websocket-protocol']?.split(',').map(s => s.trim());
+        const remote = new WebSocket(dest, protocols, { origin: target.origin });
+        const pending: { data: Buffer; binary: boolean }[] = [];
+        client.on('message', (data, binary) => { if (remote.readyState === WebSocket.OPEN) remote.send(data, { binary }); else if (pending.length < 64 && pending.reduce((n, p) => n + p.data.length, 0) + (data as Buffer).length < 1_000_000) pending.push({ data: data as Buffer, binary }); else client.close(1009); });
+        remote.on('open', () => { for (const m of pending) remote.send(m.data, { binary: m.binary }); pending.length = 0; });
+        remote.on('message', (data, binary) => { if (client.readyState === WebSocket.OPEN) client.send(data, { binary }); });
+        client.on('close', () => remote.terminate()); remote.on('close', () => client.close());
+        client.on('error', () => remote.terminate()); remote.on('error', () => client.close());
+      });
+    });
+    try { await new Promise<void>((ok, fail) => { proxy.once('error', fail); proxy.listen(0, '127.0.0.1', ok); }); }
+    catch (e) { this.#kill(child); throw e; }
+    const port = (proxy.address() as { port: number }).port;
+    const preview: Preview = { origin: `http://127.0.0.1:${port}`, target: target.origin, proxy, sockets, ...(child ? { child } : {}) };
+    child?.once('exit', () => { preview.note = 'The web process stopped. Restart the preview.'; });
+    this.#running.set(lane.id, preview);
+    void this.discover(lane);
+    return this.status(lane);
+  }
+  async build(lane: Lane) {
+    const read = readMap(lane.repoRoot);
+    if (!read || 'problems' in read || !read.map.app.web?.build) return { ok: false, errors: 'Set app.web.build to the project’s build command in .avec/map.json.' };
+    const config = read.map.app.web, args = config.build!;
+    const started = Date.now();
+    return new Promise<{ ok: boolean; seconds: number; errors?: string }>(resolveResult => {
+      const child = spawn(args[0]!, args.slice(1), { cwd: resolve(lane.repoRoot, config.cwd ?? '.'), stdio: ['ignore', 'pipe', 'pipe'] });
+      let output = ''; const readOutput = (b: Buffer) => { output = (output + b.toString()).slice(-8000); };
+      child.stdout.on('data', readOutput); child.stderr.on('data', readOutput);
+      const timer = setTimeout(() => child.kill('SIGTERM'), 300_000);
+      child.once('error', e => { clearTimeout(timer); resolveResult({ ok: false, seconds: 0, errors: e.message }); });
+      child.once('exit', code => { clearTimeout(timer); resolveResult({ ok: code === 0, seconds: (Date.now() - started) / 1000, ...(code !== 0 ? { errors: output || 'Build stopped.' } : {}) }); });
+    });
+  }
+  async stop(laneId: string) {
+    const pending = this.#starting.get(laneId); if (pending) await pending.catch(() => {});
+    const p = this.#running.get(laneId); if (!p) return;
+    p.abort?.abort();await p.scan;
+    this.#running.delete(laneId); this.#kill(p.child);
+    for (const ws of p.sockets.clients) ws.terminate(); p.sockets.close(); p.proxy.closeAllConnections();
+    await new Promise<void>(resolve => p.proxy.close(() => resolve()));
+  }
+  #kill(child?: ChildProcess) { if (!child?.pid || child.exitCode !== null) return; try { process.kill(-child.pid, 'SIGTERM'); } catch { child.kill(); } }
+  async close() { await Promise.allSettled([...new Set([...this.#running.keys(), ...this.#starting.keys()])].map(id => this.stop(id))); }
+}

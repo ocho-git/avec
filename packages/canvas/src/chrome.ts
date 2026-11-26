@@ -82,7 +82,7 @@ export function frameLines(frame: Frame, map: ScreenMap | undefined, version: Ve
   const source = sourceLabel(frame, map);
   return {
     title,
-    state,
+    state: [state, frame.subject.appearance ? (frame.subject.appearance === 'dark' ? 'Dark' : 'Light') : ''].filter(Boolean).join(' · '),
     source: source.text,
     sourcePath: source.path,
     version: version ? `v${version.n}` : '',

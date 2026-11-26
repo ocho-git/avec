@@ -1,6 +1,6 @@
 // The canvas log on this Mac: every entry in SQLite, the state it adds up to in memory, images on disk by hash.
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -36,6 +36,8 @@ export class Store {
     mkdirSync(join(dir, 'images'), { recursive: true });
     this.tiles = new Tiles(dir);
     this.#db = new DatabaseSync(join(dir, 'canvas.sqlite'));
+    // Private conversation bindings/history live in metadata, beside the shared log.
+    chmodSync(join(dir, 'canvas.sqlite'), 0o600);
     this.#db.exec('pragma journal_mode = wal');
     this.#db.exec('create table if not exists log (seq integer primary key, at integer not null, actor text not null, op text not null)');
     this.#db.exec('create table if not exists meta (key text primary key, value text not null)');
@@ -167,6 +169,24 @@ export class Store {
     if (tiled) return tiled;
     const path = this.filePath(hash);
     return path ? sharp(path) : undefined;
+  }
+
+  async imageMetadata(hash: string): Promise<{ width: number; height: number } | undefined> {
+    if (!/^[0-9a-f]{32}$/.test(hash)) return undefined;
+    const tiled = this.tiles.metadata(hash);
+    if (tiled) return tiled;
+    const file = this.filePath(hash);
+    if (!file) return undefined;
+    const m = await sharp(file).metadata();
+    return m.width && m.height ? { width: m.width, height: m.height } : undefined;
+  }
+
+  imageRegion(hash: string, rect: { left: number; top: number; width: number; height: number }): Sharp | undefined {
+    if (!/^[0-9a-f]{32}$/.test(hash)) return undefined;
+    const p = this.tiles.region(hash, rect);
+    if (p) return sharp(p.data, { raw: { width: p.width, height: p.height, channels: p.channels } });
+    const file = this.filePath(hash);
+    return file ? sharp(file).extract(rect) : undefined;
   }
 
   /** The exact image as a file, to send as it is. */

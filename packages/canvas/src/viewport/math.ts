@@ -28,7 +28,7 @@ export interface Insets {
   left: number;
 }
 
-export const MIN_K = 0.02;
+export const MIN_K = 0.001; // A long full-page strip can be much wider than the organized grid.
 export const MAX_K = 8;
 
 export function clampK(k: number): number {

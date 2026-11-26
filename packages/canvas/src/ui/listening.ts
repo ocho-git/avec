@@ -1,8 +1,10 @@
 // Who is looking, and what that means for a request to an agent: given by the app, read wherever a request shows.
 import { createContext, useContext } from 'react';
 import type { RequestState, Viewer } from '../model/asks.ts';
+import type { ConversationStatus } from '@avec/protocol';
 
 export interface Listening {
+  desktop?(laneId: string): ConversationStatus | undefined;
   /** Nobody is listening in this lane and no turn is running: a request to its agent waits for someone to open it. */
   absent(laneId: string): boolean;
   /** The folder to open the agent in, by its last name. */

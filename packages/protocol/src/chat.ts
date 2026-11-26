@@ -14,6 +14,7 @@ export interface ChatItem {
   kind: 'owner' | 'comment' | 'agent' | 'tool';
   who?: string;
   text: string;
+  status?: 'queued' | 'streaming' | 'complete' | 'failed';
 }
 
 const kinds: readonly string[] = ['owner', 'comment', 'agent', 'tool'];
@@ -30,6 +31,7 @@ export function parseChatItem(input: unknown): ChatItem | null {
   return {
     id: o.id, at: o.at, kind: o.kind as ChatItem['kind'], text: o.text.slice(0, CHAT_MAX_TEXT),
     ...(typeof o.who === 'string' && o.who ? { who: o.who.slice(0, 120) } : {}),
+    ...(['queued', 'streaming', 'complete', 'failed'].includes(String(o.status)) ? { status: o.status as ChatItem['status'] } : {}),
   };
 }
 

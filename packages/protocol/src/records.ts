@@ -4,6 +4,7 @@ export type Id = string;
 /** Milliseconds since the Unix epoch. */
 export type Time = number;
 
+export type Appearance = 'light' | 'dark';
 export type Platform = 'ios' | 'web';
 export type AgentKind = 'claude' | 'codex' | 'generic';
 
@@ -18,6 +19,7 @@ export interface Lane {
   id: Id;
   title: string;
   platform: Platform;
+  platforms?: Platform[];
   /** Absolute path of the checkout on the host Mac. Never shown to other people as a link. */
   repoRoot: string;
   branch: string;
@@ -65,6 +67,10 @@ export interface Rect {
 
 /** One element on a still, from the accessibility tree. Frames are in points. */
 export interface ElementRegion {
+  /** Captured DOM hierarchy and explicitly supplied component metadata. */
+  parent?: string;
+  component?: string;
+  source?: string;
   /** `Screen.element`, maintained by the agent. Comments pin to this, so it must be stable. */
   identifier?: string;
   label?: string;
@@ -89,6 +95,8 @@ export interface StoredImage {
 
 /** What a frame shows. The key is the same across versions, so before and after line up. */
 export interface FrameSubject {
+  /** Absent on older captures means light. */
+  appearance?: Appearance;
   screenId: string;
   stateId?: string;
   flowId?: string;
@@ -111,6 +119,12 @@ export interface Frame {
   versionId: Id;
   subject: FrameSubject;
   source: 'preview' | 'flow' | 'web';
+  /** Live web recipe. Images remain optional history artifacts in the UI. */
+  web?: { path: string; viewport: { width: number; height: number }; ready?: string; timeoutMs?: number; steps?: { selector: string; click?: boolean; fill?: string }[] };
+  /** Full-page capture metadata; absent on legacy viewport-only web stills. */
+  webCapture?: { truncated: boolean; elementsVersion?: number; chromeVersion?: number };
+  /** Canvas-only pointer to the immutable still behind a live recipe. */
+  referenceFrameId?: Id;
   title: string;
   image: StoredImage;
   regions: ElementRegion[];
@@ -130,11 +144,13 @@ export interface Frame {
 
 /** Where a comment or a drawing is attached. To a screen and an element, never to a pixel position on a still. */
 export interface Anchor {
+  appearance?: Appearance;
   laneId: Id;
   screenId?: string;
   stateId?: string;
   /** Element identifier within that screen. */
   element?: string;
+  web?: WebAnchor;
   /**
    * For a drawing made on one step of a flow: that step. A flow step and the preview of the same screen and
    * state are different pictures, so points drawn on one would land in the wrong place on the other.
@@ -146,7 +162,20 @@ export interface Anchor {
   place?: { view: ViewMode; x: number; y: number };
 }
 
-export type ViewMode = 'grid' | 'flows' | 'map' | 'play';
+/** Untrusted page context, bounded on admission. No form values or credentials. */
+export interface WebAnchor {
+  /** Exact saved image when commenting on a still; live pages have no exact screenshot. */
+  referenceFrameId?: Id;
+  versionId?: Id;
+  mode?: 'saved' | 'live';
+  path: string;
+  viewport: { width: number; height: number };
+  scroll: { x: number; y: number };
+  rect: Rect;
+  label?: string;
+}
+
+export type ViewMode = 'grid' | 'flows' | 'map' | 'play' | 'full';
 
 /**
  * What a person may do on one Mac, granted by that Mac's owner. 1: comment, pin and draw (everyone on the canvas).
@@ -192,6 +221,10 @@ export interface Comment {
   /** Present on an agent's reply. */
   reply?: {
     status: ReplyStatus;
+    /** Exact requests read for this reply. Later comments remain pending. Absent on legacy replies. */
+    commentIds?: Id[];
+    /** Read receipt used for this reply; also makes a retried reply idempotent after a crash. */
+    readReceipt?: string;
     /** The turn the reply was written in. Its version, once the turn ends, holds the before and after. */
     turnId?: Id;
     /** Set instead when the change was already in a version. */
@@ -231,6 +264,7 @@ export interface TurnEdit {
 
 /** A turn that is running or has ended. */
 export interface Turn {
+  agent?: AgentKind;
   id: Id;
   laneId: Id;
   sessionId: string;
@@ -296,6 +330,7 @@ export interface Iteration {
 
 /** The stable key of what a frame shows, for lining frames up across versions. */
 export function subjectKey(s: FrameSubject): string {
-  if (s.flowId !== undefined) return `flow:${s.flowId}#${s.stepIndex ?? 0}`;
-  return `screen:${s.screenId}${s.stateId ? `/${s.stateId}` : ''}`;
+  const theme = s.appearance === 'dark' ? 'dark:' : '';
+  if (s.flowId !== undefined) return `${theme}flow:${s.flowId}#${s.stepIndex ?? 0}`;
+  return `${theme}screen:${s.screenId}${s.stateId ? `/${s.stateId}` : ''}`;
 }

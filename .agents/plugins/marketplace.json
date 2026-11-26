@@ -1,0 +1,5 @@
+{
+  "name": "avec-local",
+  "interface": { "displayName": "Avec" },
+  "plugins": [{ "name": "avec", "source": { "source": "local", "path": "./packages/plugin" }, "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" }, "category": "Productivity" }]
+}

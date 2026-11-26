@@ -1,9 +1,11 @@
 // Everything that happens on a canvas is one of these, appended to one log per canvas.
 // The local daemon holds the log in private mode; the shared room will hold the same log later.
-import type { Actor, Comment, Frame, Id, Lane, Level, Media, Stroke, Take, Thread, Time, Version } from './records.ts';
+import type { AgentKind, Actor, Comment, Frame, Id, Lane, Level, Media, Stroke, Take, Thread, Time, Version } from './records.ts';
 import type { ScreenMap } from './map.ts';
 
 export type Op =
+  | { type: 'work.updated'; laneId: Id; agent: AgentKind; commentIds: Id[]; phase: 'sending' | 'queued' | 'received' | 'paused' | 'review' | 'replied' }
+  | { type: 'capture.updated'; laneId: Id; versionId: Id; phase: 'updating' | 'ready' | 'failed'; note?: string }
   // Lanes
   | { type: 'lane.registered'; lane: Lane }
   // What an agent does. Each harness gets an adapter that turns its own events into these.
@@ -68,7 +70,7 @@ export type Op =
   | { type: 'iteration.ended'; iterationId: Id; outcome: 'picked' | 'dropped' | 'failed'; takeId?: Id; versionId?: Id; note?: string }
   // Waking a lane's agent from the canvas, when nobody has it open on the Mac.
   /** A person asks the lane's Mac to wake its agent. The Mac checks they may start processes on it before anything runs. */
-  | { type: 'agent.wakeAsked'; laneId: Id }
+  | { type: 'agent.wakeAsked'; laneId: Id; agent?: 'claude' | 'codex' }
   /**
    * The Mac says where its agent stands: awake until `until` (it runs a turn for anything that reaches it until
    * then), or asleep again (`until: null`). `note` says why it could not wake, when it could not.

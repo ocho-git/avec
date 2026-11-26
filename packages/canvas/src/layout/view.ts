@@ -14,7 +14,7 @@ export const FIRST_LOOK = 160;
  */
 export function firstLook(layout: Layout, size: Size, insets: Insets): Viewport {
   const all = fitRect(layout.bounds, size, insets);
-  const first = layout.groups[0];
+  const first = layout.sections?.[0] ?? layout.groups[0];
   const frame = layout.frames[0];
   if (!first || !frame) return all;
   if (frame.width * all.k >= MIN_FIRST_LOOK) return all;
