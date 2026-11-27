@@ -1,7 +1,8 @@
 // Who may prompt an agent. The rule is one function, used by the Mac that hosts the agent (which enforces it)
 // and by every canvas (which shows what will happen), so the two never disagree.
-import type { Comment, Id, Lane, Level } from './records.ts';
-import type { CanvasState } from './state.ts';
+import type { AgentKind, Comment, Id, Lane, Level } from './records.ts';
+import { commentsOf, type CanvasState } from './state.ts';
+import { taggedAgents } from './text.ts';
 
 /** What the one asking knows about itself. A canvas knows nothing extra. A Mac's daemon knows which Mac it is and who owns it. */
 export interface Here {
@@ -19,11 +20,20 @@ export function ownsLane(lane: Lane | undefined, person: Id, here: Here = {}): b
   return lane.owner === person || (lane.host === undefined && (here.owners?.has(person) ?? false)) || (lane.host !== undefined && lane.host === here.host && (here.owners?.has(person) ?? false));
 }
 
-/** What a person may do on the Mac that hosts `lane`. Its owner may do everything that can be granted. */
-export function levelOn(state: CanvasState, lane: Lane | undefined, person: Id, here: Here = {}): Level {
+/** Whether `person` was taken off the canvas and no Mac's owner has let them back in since. */
+export function wasRemoved(state: CanvasState, person: Id): boolean {
+  return state.removed?.[person] !== undefined;
+}
+
+/**
+ * What a person may do on the Mac that hosts `lane`. Its owner may do everything that can be granted.
+ * Someone taken off the canvas may do nothing (0), until that Mac's owner grants them something again.
+ */
+export function levelOn(state: CanvasState, lane: Lane | undefined, person: Id, here: Here = {}): Level | 0 {
   if (ownsLane(lane, person, here)) return 3;
   const host = hostOf(lane, here);
   const grant = host ? state.grants[host]?.[person] : undefined;
+  if (wasRemoved(state, person) && !(grant && ownsLane(lane, grant.by, here))) return 0;
   // A grant counts only from the Mac's owner. Whoever holds the log checks that before it gets in; this is
   // the second lock on the same door.
   return grant && ownsLane(lane, grant.by, here) ? grant.level : 1;
@@ -39,7 +49,12 @@ export function levelOn(state: CanvasState, lane: Lane | undefined, person: Id, 
 export function mayReachAgent(state: CanvasState, comment: Comment, here: Here = {}): 'yes' | 'waiting' | 'rejected' {
   if (comment.author.kind !== 'person') return 'yes'; // An agent's own words are not a prompt from someone.
   const lane = state.lanes[state.threads[comment.threadId]?.anchor.laneId ?? ''];
-  if (levelOn(state, lane, comment.author.id, here) >= 2) return 'yes';
+  // Written before its author was taken off the canvas, or while they are off it: it stays with people.
+  const removedAt = state.removed?.[comment.author.id];
+  if (!ownsLane(lane, comment.author.id, here) && removedAt !== undefined && comment.createdAt <= removedAt) return 'rejected';
+  const level = levelOn(state, lane, comment.author.id, here);
+  if (level === 0) return 'rejected';
+  if (level >= 2) return 'yes';
   const answer = state.answers[comment.id];
   // An answer counts only from the Mac's owner. Whoever holds the log checks that before it gets in;
   // this is the second lock on the same door.
@@ -55,4 +70,50 @@ export function maySeeChat(state: CanvasState, lane: Lane | undefined, person: I
   if (!lane) return false;
   if (ownsLane(lane, person, here)) return true;
   return state.chatShared[lane.id] === true && levelOn(state, lane, person, here) >= 2;
+}
+
+/** One comment that asks an agent for something, and whether it may reach that agent. */
+export interface Ask {
+  comment: Comment;
+  agent: AgentKind;
+  reach: 'yes' | 'waiting' | 'rejected';
+}
+
+/**
+ * The comments in a thread that ask an agent for something, in the thread's order. The one rule for what waits for
+ * which agent, used by the Mac that delivers (it takes the `yes` ones), every canvas (which shows them), and the
+ * room's emails (which tell the owner about the `waiting` ones).
+ * - A comment that tags an agent asks it.
+ * - A thread is an agent's once a tag that may reach it (`yes`), or a reply from that agent, is in it. From then on
+ *   every comment a person writes in it asks that agent too, tagged or not.
+ * - A tag still waiting for the owner makes the thread the agent's only once allowed: comments after it are listed,
+ *   but wait with it. A tag the owner turned down makes nothing the agent's.
+ * - A released thread is between people again: only comments after the agent was handed it back, or that tag it.
+ * Whether a request was answered or handed over already is not decided here.
+ */
+export function asksIn(state: CanvasState, threadId: Id, here: Here = {}): Ask[] {
+  const thread = state.threads[threadId];
+  if (!thread) return [];
+  const comments = commentsOf(state, threadId);
+  const out: { ask: Ask; order: number }[] = [];
+  for (const agent of ['claude', 'codex'] as const) {
+    let assigned: 'no' | 'pending' | 'yes' = 'no';
+    comments.forEach((comment, order) => {
+      if (comment.author.kind === 'agent') {
+        if (comment.author.agent === agent) assigned = 'yes';
+        return;
+      }
+      if (comment.author.kind !== 'person' || comment.reply) return;
+      const own = mayReachAgent(state, comment, here);
+      const tagged = taggedAgents(comment.mentions).includes(agent);
+      const follows = assigned !== 'no' && !thread.agentReleased && (!thread.releasedAt || comment.createdAt >= thread.releasedAt);
+      if (!tagged && !follows) return;
+      // A follow-up in a thread whose request still waits for the owner waits with it.
+      const reach = !tagged && assigned === 'pending' && own === 'yes' ? 'waiting' : own;
+      if (tagged && own === 'yes') assigned = 'yes';
+      else if (tagged && own === 'waiting' && assigned === 'no') assigned = 'pending';
+      out.push({ ask: { comment, agent, reach }, order });
+    });
+  }
+  return out.sort((a, b) => a.order - b.order).map((o) => o.ask);
 }

@@ -31,7 +31,11 @@ export interface CanvasState {
   /** The owner's answer to a comment that asked an agent for something without the right to. */
   answers: Record<Id, { answer: 'approved' | 'rejected'; by: Id; at: Time }>;
   /** Per lane: the newest build others can pull. */
-  builds: Record<Id, { versionId: Id; bundleId: string; bytes: number; at: Time }>;
+  builds: Record<Id, { versionId: Id; bundleId: string; bytes: number; sha256?: string; at: Time }>;
+  /** People taken off the canvas, and when. Absent on a canvas nobody has left. */
+  removed?: Record<Id, Time>;
+  /** Per lane and agent (`laneId:agent`): comments its Mac holds back from the agent, and why. */
+  held?: Record<string, { commentIds: Id[]; note?: string; at: Time }>;
   /** Per person, per thread: when they last looked at it. */
   seen: Record<Id, Record<Id, Time>>;
   strokes: Record<Id, Stroke>;
@@ -130,8 +134,12 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       break;
     case 'approval.answered': {
       const a = state.approvals[op.requestId];
-      // The first answer stands.
-      if (a && !a.answer) {
+      // The first answer stands, but only an answer that counts: the Mac's own (`expired`), the lane's owner's, or,
+      // on the Mac's own log, one the room copied down after checking it came from the owner. Anyone else's answer
+      // is ignored here as it is on the Mac, so it cannot stop the canvas asking.
+      const lane = state.lanes[a?.laneId ?? ''];
+      const counts = entry.actor.kind === 'system' || (entry.actor.kind === 'person' && (lane?.owner === entry.actor.id || (lane?.host === undefined && entry.room !== undefined)));
+      if (a && !a.answer && counts) {
         a.answer = op.answer;
         a.answeredAt = entry.at;
         if (entry.actor.kind === 'person') a.answeredBy = entry.actor.id;
@@ -212,7 +220,22 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     // Both can be set in two places at once (the shared canvas and the Mac's own page): the later one wins.
     case 'grant.changed': {
       const known = state.grants[op.host]?.[op.person];
+      // A grant made before someone was taken off the canvas does not bring them back.
+      if (entry.at < (state.removed?.[op.person] ?? -Infinity)) break;
       if (!known || entry.at >= known.at) (state.grants[op.host] ??= {})[op.person] = { level: op.level, by: entry.actor.kind === 'person' ? entry.actor.id : '', at: entry.at };
+      break;
+    }
+    case 'member.removed': {
+      // Only the room writes this; whoever holds the log checks that before it gets in.
+      if (entry.actor.kind !== 'system') break;
+      (state.removed ??= {})[op.personId] = Math.max(state.removed[op.personId] ?? 0, entry.at);
+      for (const host of Object.keys(state.grants)) delete state.grants[host]![op.personId];
+      break;
+    }
+    case 'delivery.held': {
+      const key = `${op.laneId}:${op.agent}`;
+      if (op.commentIds.length) (state.held ??= {})[key] = { commentIds: op.commentIds, ...(op.note ? { note: op.note } : {}), at: entry.at };
+      else if (state.held) delete state.held[key];
       break;
     }
     case 'comment.answered': {
@@ -221,7 +244,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       break;
     }
     case 'build.published':
-      state.builds[op.laneId] = { versionId: op.versionId, bundleId: op.bundleId, bytes: op.bytes, at: entry.at };
+      state.builds[op.laneId] = { versionId: op.versionId, bundleId: op.bundleId, bytes: op.bytes, ...(op.sha256 ? { sha256: op.sha256 } : {}), at: entry.at };
       break;
     case 'thread.seen':
       if (entry.actor.kind === 'person') {

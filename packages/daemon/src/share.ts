@@ -4,6 +4,7 @@
 // Nothing here makes the daemon wait. The local log is written first, as always; this follows behind it, and
 // catches up after the Mac has been asleep or offline. Nothing on the Mac listens for the room: it only dials out.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -229,7 +230,7 @@ export class Share {
       const bytes = readFileSync(zip);
       const response = await fetch(`${this.config.url}/c/${this.config.canvasId}/builds/${versionId}`, { method: 'PUT', headers: { ...this.#headers(), 'content-type': 'application/zip', 'content-length': String(bytes.length) }, body: new Uint8Array(bytes) });
       if (!response.ok) throw new Error(`The build could not be sent (${response.status}).`);
-      this.#store.append({ kind: 'system' }, { type: 'build.published', laneId, versionId, bundleId, bytes: bytes.length });
+      this.#store.append({ kind: 'system' }, { type: 'build.published', laneId, versionId, bundleId, bytes: bytes.length, sha256: sha256(bytes) });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -242,12 +243,26 @@ export class Share {
   async fetchBuild(laneId: string): Promise<{ app: string; bundleId: string; dir: string }> {
     const build = this.#store.state.builds[laneId];
     if (!build) throw new Error('That lane has no build to pull yet. Its Mac publishes one when it next builds.');
-    const response = await fetch(`${this.config.url}/c/${this.config.canvasId}/builds/${build.versionId}`, { headers: this.#headers() });
+    // Only a build whose hash its own Mac logged: the room's storage is not trusted to hand back the same bytes.
+    if (!build.sha256 || !/^[0-9a-f]{64}$/.test(build.sha256)) throw new Error('That build was published without a hash, so it cannot be checked. Its Mac publishes a new one when it next builds.');
+    // The room keeps each Mac's builds apart: ask for the one from the lane's own Mac (this one, for a lane born here).
+    const lane = this.#store.state.lanes[laneId];
+    const host = lane ? lane.host ?? this.config.host : undefined;
+    if (!host) throw new Error('There is no such lane.');
+    const response = await fetch(`${this.config.url}/c/${this.config.canvasId}/builds/${build.versionId}?host=${encodeURIComponent(host)}`, { headers: this.#headers() });
     if (!response.ok) throw new Error(`The build could not be fetched (${response.status}).`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (sha256(bytes) !== build.sha256) throw new Error('The build that came down is not the one its Mac published. Nothing was installed.');
     const dir = mkdtempSync(join(tmpdir(), 'avec-pull-'));
     const zip = join(dir, 'app.zip');
-    writeFileSync(zip, Buffer.from(await response.arrayBuffer()));
-    await run('ditto', ['-x', '-k', zip, dir]);
+    writeFileSync(zip, bytes);
+    try {
+      await checkZipEntries(zip);
+      await run('ditto', ['-x', '-k', zip, dir]);
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      throw error;
+    }
     const app = readdirSync(dir).find((name) => name.endsWith('.app'));
     if (!app) throw new Error('The build that came down holds no app.');
     return { app: join(dir, app), bundleId: build.bundleId, dir };
@@ -323,4 +338,35 @@ export class Share {
     }
     this.#uploaded.add(hash);
   }
+}
+
+/** The SHA-256 of some bytes, in hex. */
+export function sha256(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** Whether a name in a zip would land outside the folder it is unpacked into: an absolute path, or one that climbs out. */
+export function unsafeEntry(name: string): boolean {
+  const parts = name.replace(/\\/g, '/').split('/');
+  return name.startsWith('/') || /^[A-Za-z]:/.test(name) || parts.includes('..') || name.includes('\0');
+}
+
+/**
+ * Lists a zip's entries before anything is unpacked (`unzip -Z1`, which ships with macOS) and refuses one that would
+ * be written outside the folder it is unpacked into.
+ */
+export async function checkZipEntries(zip: string): Promise<void> {
+  const { stdout } = await run('unzip', ['-Z1', zip], { maxBuffer: 64 * 1024 * 1024 });
+  const names = stdout.split('\n').filter(Boolean);
+  if (!names.length) throw new Error('The build that came down is empty.');
+  const bad = names.find(unsafeEntry);
+  if (bad) throw new Error(`The build that came down would write outside its folder (${bad.slice(0, 120)}). Nothing was installed.`);
+  // A link in the zip could point anywhere: nothing may be unpacked through one.
+  const { stdout: long } = await run('unzip', ['-Z', '-s', zip], { maxBuffer: 64 * 1024 * 1024 });
+  const links = long.split('\n').flatMap((line) => {
+    const m = /^l[-rwxsStT]{9}\s+\S+\s+\S+\s+\d+\s+\S+\s+\S+\s+\S+\s+\S+\s(.*)$/.exec(line);
+    return m ? [m[1]!.replace(/\/+$/, '')] : [];
+  });
+  const through = names.find((name) => links.some((link) => name.startsWith(`${link}/`)));
+  if (through) throw new Error(`The build that came down unpacks through a link (${through.slice(0, 120)}). Nothing was installed.`);
 }

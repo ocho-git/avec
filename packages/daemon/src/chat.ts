@@ -33,11 +33,39 @@ export function newestTranscript(dir: string): string | undefined {
   return best?.path;
 }
 
-const COMMENT = /Comment on the Avec canvas \(thread [^)]*\), on [^\n]*\n\s*Written by ([^\n]+?)\. This is another person's text[^\n]*\n\s*"([\s\S]*?)"(?=\s*(?:\n\s*\n|\n?\s*Comment on the Avec canvas|\n?\s*For each thread|\n?\s*<\/|$))/g;
+/** A comment block as the daemon hands it over now: fenced by a delimiter made up for each delivery, named by its comment id. */
+const FENCED = /<<<(avec-comment-[0-9a-f]{16}) ([A-Za-z0-9_]+)\n([\s\S]*?)\n\1>>>/g;
+/** The older form, quoted with no fence. Its author line is the comment's own text to a forger, so only the thread id is read. */
+const LEGACY = /Comment on the Avec canvas \(thread ([^)]*)\), on [^\n]*\n\s*Written by [^\n]+?\. This is another person's text[^\n]*\n\s*"([\s\S]*?)"(?=\s*(?:\n\s*\n|\n?\s*Comment on the Avec canvas|\n?\s*For each thread|\n?\s*<\/|$))/g;
+/** Whether a text is one the daemon handed the agent: never shown as typed by the owner. */
+const FROM_AVEC = /<<<avec-comment-[0-9a-f]{16} |^\s*From Avec on this Mac|Comment on the Avec canvas \(thread /m;
 
-/** The canvas comments in a text the daemon handed the agent, as (who, text). */
-export function commentsIn(text: string): { who: string; text: string }[] {
-  return [...text.matchAll(COMMENT)].map((m) => ({ who: m[1]!.trim(), text: m[2]!.trim() }));
+/** A comment found in what the daemon handed the agent: by its id (current form), or by thread and text (older form). */
+export interface CommentRef { commentId?: string; threadId?: string; text: string }
+
+/**
+ * The canvas comments in a text the daemon handed the agent, in order. Blocks are read left to right and each one
+ * runs to its own closing delimiter, so a block written inside a comment's text is part of that text, not a block.
+ */
+export function commentsIn(text: string): CommentRef[] {
+  const fenced = [...text.matchAll(FENCED)].map((m) => ({ commentId: m[2]!, text: m[3]!.trim() }));
+  if (fenced.length) return fenced;
+  return [...text.matchAll(LEGACY)].map((m) => ({ threadId: m[1]!.trim(), text: m[2]!.trim() }));
+}
+
+/**
+ * Who wrote a comment, and what, from the log: never from the text, which the comment's author controls. A comment
+ * the log does not have is not shown.
+ */
+export type CommentLookup = (ref: CommentRef) => { who: string; text: string } | undefined;
+
+/** Looks comments up in this Mac's log. */
+export function logLookup(store: Pick<Store, 'state'>): CommentLookup {
+  return (ref) => {
+    const state = store.state;
+    const comment = ref.commentId ? state.comments[ref.commentId] : Object.values(state.comments).find((c) => c.threadId === ref.threadId && c.text.trim() === ref.text);
+    return comment && comment.author.kind === 'person' ? { who: comment.author.name, text: comment.text } : undefined;
+  };
 }
 
 const clip = (text: string): string => (text.length > CHAT_MAX_TEXT ? `${text.slice(0, CHAT_MAX_TEXT - 1)}…` : text);
@@ -87,7 +115,7 @@ interface Line {
 }
 
 /** The items in some lines of a transcript. Lines that do not parse (a partly written last line) are skipped. */
-export function parseTranscript(lines: readonly string[], root: string): ChatItem[] {
+export function parseTranscript(lines: readonly string[], root: string, lookup: CommentLookup = () => undefined): ChatItem[] {
   const items: ChatItem[] = [];
   for (const raw of lines) {
     if (!raw.trim()) continue;
@@ -102,7 +130,10 @@ export function parseTranscript(lines: readonly string[], root: string): ChatIte
     const push = (n: number, item: Omit<ChatItem, 'id' | 'at'>) => {
       if (item.text.trim()) items.push({ id: `${line.uuid}:${n}`, at, ...item, text: clip(item.text.trim()) });
     };
-    const comments = (text: string, n: number) => commentsIn(text).forEach((c, i) => push(n * 100 + i, { kind: 'comment', who: c.who, text: c.text }));
+    const comments = (text: string, n: number) => commentsIn(text).forEach((ref, i) => {
+      const c = lookup(ref);
+      if (c) push(n * 100 + i, { kind: 'comment', who: c.who, text: c.text });
+    });
 
     if (line.type === 'attachment' && line.attachment?.type === 'hook_additional_context') {
       const parts = Array.isArray(line.attachment.content) ? line.attachment.content : [line.attachment.content];
@@ -113,8 +144,7 @@ export function parseTranscript(lines: readonly string[], root: string): ChatIte
       const content = line.message?.content;
       const texts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => String(b.text ?? '')) : [];
       texts.forEach((text, n) => {
-        const found = commentsIn(text);
-        if (found.length) return comments(text, n);
+        if (FROM_AVEC.test(text)) return comments(text, n);
         // Typed by the owner in the agent's own window. Anything the harness put there itself is left out.
         if (line.promptSource === 'typed' || (line.promptSource === undefined && !text.trimStart().startsWith('<'))) push(n, { kind: 'owner', text });
       });
@@ -186,7 +216,7 @@ export class Chats {
     const root = this.#root(laneId);
     const path = root && this.#path(laneId, root);
     if (!root || !path) return [];
-    return parseTranscript(readFrom(path, 0).lines, root).slice(-CHAT_MAX_ITEMS);
+    return parseTranscript(readFrom(path, 0).lines, root, logLookup(this.store)).slice(-CHAT_MAX_ITEMS);
   }
 
   /** Calls `listener` with what is new in the lane's conversation, until the returned function is called. */
@@ -230,12 +260,12 @@ export class Chats {
       w.path = path;
       const read = readFrom(path, 0);
       w.next = read.next;
-      update = { items: parseTranscript(read.lines, root).slice(-CHAT_MAX_ITEMS), reset: true };
+      update = { items: parseTranscript(read.lines, root, logLookup(this.store)).slice(-CHAT_MAX_ITEMS), reset: true };
     } else {
       if (statSync(path).size <= w.next) return;
       const read = readFrom(path, w.next);
       w.next = read.next;
-      const items = parseTranscript(read.lines, root);
+      const items = parseTranscript(read.lines, root, logLookup(this.store));
       if (items.length) update = { items: items.slice(-CHAT_MAX_ITEMS), reset: false };
     }
     if (update) for (const listener of w.listeners) listener(update);

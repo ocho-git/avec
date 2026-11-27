@@ -8,7 +8,7 @@ import { after, test } from 'node:test';
 import type { Actor, Comment } from '@avec/protocol';
 import { Lanes } from '../src/lanes.ts';
 import { Store } from '../src/store.ts';
-import { Wakes, type WakeRun } from '../src/wake.ts';
+import { Wakes, wakeRules, type WakeRun } from '../src/wake.ts';
 
 const dirs: string[] = [];
 const temp = (name: string) => {
@@ -89,4 +89,38 @@ test('a failed turn puts it back to sleep with a note', async () => {
   await tick();
   assert.deepEqual(lanes.listening(), []);
   assert.match(store.state.wakes[lane.id]?.note ?? '', /failed/);
+});
+
+test('a failed turn loses nothing: its comments wait again', async () => {
+  const { store, lanes, lane } = setup(async () => {
+    throw new Error('claude exited 1');
+  });
+  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
+  store.append(me, { type: 'thread.opened', ...tagged('aaaaaaa4', lane.id) });
+  await tick();
+  assert.equal(store.state.delivered['c_aaaaaaa4'], undefined, 'not marked as handed over');
+  assert.deepEqual(lanes.waitingFor(lane.id).map((c) => c.id), ['c_aaaaaaa4']);
+});
+
+test('a turn woken by someone below level 3 may not touch what a build runs; the owner’s may', async () => {
+  const runs: { restricted: boolean; prompt: string }[] = [];
+  const { store, lanes, lane } = setup(async (r) => void runs.push(r));
+  lanes.here = { host: 'h_mac', owners: new Set(['p_me']) };
+  store.append(me, { type: 'grant.changed', host: 'h_mac', person: 'p_friend', level: 2 });
+  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
+  store.append(me, { type: 'thread.opened', ...tagged('bbbbbbb1', lane.id) });
+  await tick();
+  store.append(friend, { type: 'thread.opened', thread: { id: 't_bbbbbbb2', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: 'c_bbbbbbb2', threadId: 't_bbbbbbb2', author: friend, text: '@claude add a run script', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } });
+  await tick();
+  assert.deepEqual(runs.map((r) => r.restricted), [false, true]);
+  assert.match(runs[1]!.prompt, /Written by Friend \(member, may prompt agents \(level 2\)\)/);
+});
+
+test('the rules a woken turn runs with are scoped to the lane’s folder', () => {
+  const open = wakeRules(false), closed = wakeRules(true);
+  assert.ok(!open.allowed.some((r) => ['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep'].includes(r)), 'no bare file tools');
+  assert.ok(open.allowed.includes('Read(./**)') && open.allowed.includes('Edit(./**)'));
+  for (const rule of ['Edit(./.git/**)', 'Read(**/.env*)', 'Edit(**/.env*)', 'Read(**/.dev.vars)', 'Read(~/.ssh/**)', 'Read(**/.ssh/**)']) assert.ok(open.denied.includes(rule), rule);
+  assert.ok(!open.denied.includes('Edit(**/package.json)'));
+  for (const rule of ['Edit(**/*.pbxproj)', 'Edit(**/*.xcconfig)', 'Edit(**/project.yml)', 'Edit(**/Package.swift)', 'Edit(**/Podfile)', 'Edit(**/package.json)', 'Edit(**/*.config.*)', 'Edit(**/*.sh)', 'Edit(**/Makefile)', 'Edit(**/scripts/**)', 'Edit(./.avec/**)']) assert.ok(closed.denied.includes(rule), rule);
 });

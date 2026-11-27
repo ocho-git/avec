@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { admit, apply, emptyState, fromHost, levelOn, mayReachAgent, maySeeChat, parseClientMessage, parseServerMessage, pingsFor, isSeen, type Actor, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
+import { admit, apply, asksIn, emptyState, fromHost, levelOn, mayReachAgent, maySeeChat, parseClientMessage, parseServerMessage, pingsFor, isSeen, type Actor, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
 
 type Person = Actor & { kind: 'person' };
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
@@ -168,4 +168,82 @@ test('approvals: only the owner answers; it is a ping for them until answered', 
   assert.equal(state.approvals.ap_123456?.answer, 'deny');
   assert.match(propose(jip, { type: 'approval.answered', requestId: 'ap_123456', answer: 'allow' }) ?? '', /already answered/);
   assert.equal(pingsFor(state, { id: 'p_jip', name: 'Jip' }).some((p) => p.kind === 'approval'), false, 'answered: no longer a ping');
+});
+
+test('someone taken off the canvas may do nothing on any Mac, until its owner grants them something again', () => {
+  const { state, propose, say } = room();
+  const add = (actor: Actor, op: Op, at: number) => apply(state, { seq: state.seq + 1, at, actor, op });
+  assert.equal(propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 3 }), undefined);
+  const before = say(anna, 'anna0001', '@claude make it pink');
+  assert.equal(mayReachAgent(state, before), 'yes');
+  // Nobody may write it but the room: a canvas cannot, and a host cannot.
+  assert.equal(propose(jip, { type: 'member.removed', personId: 'p_anna' }), 'A canvas cannot send this.');
+  assert.equal(typeof fromHost({ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'member.removed', personId: 'p_anna' } }, state, 'host_mac', jip), 'string');
+  add({ kind: 'system' }, { type: 'member.removed', personId: 'p_anna' }, 5000);
+  assert.equal(levelOn(state, state.lanes['lane_zw'], 'p_anna'), 0);
+  assert.equal(state.grants['host_mac']?.['p_anna'], undefined, 'their grants are dropped');
+  assert.equal(mayReachAgent(state, before), 'rejected', 'what they asked before stays with people');
+  assert.equal(maySeeChat(state, state.lanes['lane_zw'], 'p_anna'), false);
+  // A grant dated before the removal, arriving late, does not bring them back.
+  add(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 }, 4000);
+  assert.equal(levelOn(state, state.lanes['lane_zw'], 'p_anna'), 0);
+  // The owner lets them in again: a level from then on, but the old request stays rejected.
+  add(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 }, 6000);
+  assert.equal(levelOn(state, state.lanes['lane_zw'], 'p_anna'), 2);
+  assert.equal(mayReachAgent(state, before), 'rejected');
+  // A person's own words never write the op either.
+  const stateAfter = state.removed?.['p_bo'];
+  add(bo, { type: 'member.removed', personId: 'p_bo' }, 7000);
+  assert.equal(state.removed?.['p_bo'], stateAfter);
+});
+
+test('an answer to what an agent asked sticks only when it is the owner’s', () => {
+  const { state } = room();
+  const add = (actor: Actor, op: Op) => apply(state, { seq: state.seq + 1, at: 2000 + state.seq, actor, op });
+  add({ kind: 'system' }, { type: 'approval.needed', laneId: 'lane_zw', sessionId: 's1', requestId: 'ap_1', tool: 'Bash', summary: 'ls' });
+  add(anna, { type: 'approval.answered', requestId: 'ap_1', answer: 'deny' });
+  assert.equal(state.approvals['ap_1']!.answer, undefined, 'someone else’s answer does not stall the request');
+  add(jip, { type: 'approval.answered', requestId: 'ap_1', answer: 'allow' });
+  assert.equal(state.approvals['ap_1']!.answer, 'allow');
+});
+
+test('what a Mac forwards is cleaned like a canvas’s: one-line replies, tags read here, and its clock capped', () => {
+  const { state, say } = room();
+  const thread = say(jip, 'jipp0001', 'A note').threadId;
+  const agent: Actor = { kind: 'agent', agent: 'claude', laneId: 'lane_zw' };
+  const long = { seq: 9, at: 10_000_000, actor: agent, op: { type: 'comment.added', comment: { id: 'c_reply001', threadId: thread, author: agent, text: `Done.\n${'word '.repeat(80)}`, mentions: [{ kind: 'person', handle: 'anna' }], reply: { status: 'done' }, createdAt: 1 } } } as LogEntry;
+  const taken = fromHost(long, state, 'host_mac', jip, 5000);
+  assert.ok(typeof taken !== 'string');
+  const c = (taken.op as Extract<Op, { type: 'comment.added' }>).comment;
+  assert.ok(!c.text.includes('\n') && [...c.text].length <= 140);
+  assert.deepEqual(c.mentions, []);
+  assert.equal(taken.at, 5000, 'a Mac running ahead is held to the room’s time');
+  const said = { seq: 10, at: 4000, actor: jip, op: { type: 'comment.added', comment: { id: 'c_said0001', threadId: thread, author: jip, text: 'ok @claude', mentions: [], createdAt: 1 } } } as LogEntry;
+  const t2 = fromHost(said, state, 'host_mac', jip, 5000);
+  assert.ok(typeof t2 !== 'string');
+  assert.deepEqual((t2.op as Extract<Op, { type: 'comment.added' }>).comment.mentions, [{ kind: 'agent', agent: 'claude' }]);
+  assert.equal(t2.at, 4000, 'an honest Mac keeps its own time');
+});
+
+test('one rule for what waits for which agent: the Mac, the canvas and the emails agree', () => {
+  const { state, propose, say } = room();
+  // Anna may only comment. Her tag waits for Jip, and so does her untagged follow-up.
+  const tag = say(anna, 'anna0001', '@claude make it pink');
+  assert.equal(propose(anna, { type: 'comment.added', comment: { id: 'c_more0001', threadId: tag.threadId, author: anna, text: 'and bigger', mentions: [], createdAt: 0 } }), undefined);
+  assert.deepEqual(asksIn(state, tag.threadId).map((a) => [a.comment.id, a.reach]), [['c_anna0001', 'waiting'], ['c_more0001', 'waiting']]);
+  // Bo may prompt, but his follow-up in a thread whose request still waits, waits with it.
+  assert.equal(propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_bo', level: 2 }), undefined);
+  assert.equal(propose(bo, { type: 'comment.added', comment: { id: 'c_bobb0001', threadId: tag.threadId, author: bo, text: 'yes please', mentions: [], createdAt: 0 } }), undefined);
+  assert.deepEqual(asksIn(state, tag.threadId).find((a) => a.comment.id === 'c_bobb0001')?.reach, 'waiting');
+  // Jip is emailed about the untagged follow-up too, not only the tag.
+  const asked = pingsFor(state, { id: 'p_jip', name: 'Jip' }).filter((p) => p.kind === 'asked').map((p) => p.commentId).sort();
+  assert.deepEqual(asked, ['c_anna0001', 'c_bobb0001', 'c_more0001']);
+  // Approved: the thread is the agent's, and Bo's follow-up may go.
+  assert.equal(propose(jip, { type: 'comment.answered', commentId: 'c_anna0001', answer: 'approved' }), undefined);
+  assert.deepEqual(asksIn(state, tag.threadId).map((a) => [a.comment.id, a.reach]), [['c_anna0001', 'yes'], ['c_more0001', 'waiting'], ['c_bobb0001', 'yes']]);
+  // A tag the owner turned down makes nothing the agent's.
+  const no = say(anna, 'anna0002', '@claude delete it');
+  assert.equal(propose(jip, { type: 'comment.answered', commentId: no.id, answer: 'rejected' }), undefined);
+  assert.equal(propose(bo, { type: 'comment.added', comment: { id: 'c_bobb0002', threadId: no.threadId, author: bo, text: 'agreed', mentions: [], createdAt: 0 } }), undefined);
+  assert.deepEqual(asksIn(state, no.threadId).map((a) => [a.comment.id, a.reach]), [['c_anna0002', 'rejected']]);
 });

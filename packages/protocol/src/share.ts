@@ -9,8 +9,9 @@
 // - where two things can happen at the same moment in different places (two comments in one thread, a resolve
 //   and a reopen), the state goes by their times, not by their place in the log (state.ts).
 import type { LogEntry, Op } from './ops.ts';
-import type { Actor, Id } from './records.ts';
+import type { Actor, Comment, Id } from './records.ts';
 import { laneOfTake, type CanvasState } from './state.ts';
+import { capReply, parseMentions } from './text.ts';
 
 /** What a host sends up: its own entries only, never ones it copied down, with nothing private in them. */
 export function forShare(entry: LogEntry): LogEntry | undefined {
@@ -28,7 +29,7 @@ type Person = Actor & { kind: 'person' };
  * for nothing else: it cannot write to another Mac's lane or put words in another person's mouth.
  * Returns the entry to append (the room gives it its own number), or why it is refused.
  */
-export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: Person): Omit<LogEntry, 'seq'> | string {
+export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: Person, now: number = entry.at): Omit<LogEntry, 'seq'> | string {
   // A take's id stands in for a lane id: it is this Mac's when its iteration's lane is.
   const mine = (laneId: Id | undefined): boolean => laneId !== undefined && (state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''])?.host === host;
   const iterationMine = (id: Id): boolean => mine(state.iterations[id]?.laneId);
@@ -40,7 +41,21 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
   };
   const actor = who(entry.actor);
   if (typeof actor === 'string') return actor;
-  const accept = (op: Op): Omit<LogEntry, 'seq'> => ({ at: entry.at, actor, op, origin: { host, seq: entry.seq } });
+  // Where the latest change wins by its time, a Mac's clock must not be able to win every time by running ahead.
+  // The room's own time caps it. An honest Mac forwards after the fact, so its time is usually kept as it was,
+  // and both logs tell the same story.
+  const at = Number.isFinite(entry.at) ? Math.min(entry.at, now) : now;
+  const accept = (op: Op): Omit<LogEntry, 'seq'> => ({ at, actor, op, origin: { host, seq: entry.seq } });
+  // The room re-applies the rules a canvas's comments get: tags read from the text, and an agent's reply kept to one line.
+  const cleaned = (comment: Comment, author: Actor): Comment | string => {
+    if (comment.reply) {
+      const text = capReply(String(comment.text ?? ''));
+      return text ? { ...comment, author, text, mentions: [] } : 'An empty reply.';
+    }
+    const text = typeof comment.text === 'string' ? comment.text : '';
+    if (!text.trim() || text.length > 4000) return 'A comment needs text, at most 4000 characters.';
+    return { ...comment, author, mentions: parseMentions(text) };
+  };
   const { op } = entry;
 
   switch (op.type) {
@@ -57,6 +72,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'map.updated':
     case 'build.published':
     case 'capture.updated':
+    case 'delivery.held':
     case 'work.updated':
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'version.created':
@@ -73,7 +89,9 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       if (author.kind === 'system') return 'A comment needs an author.';
       if (state.threads[op.thread.id] || state.comments[op.comment.id]) return 'Bad or reused id.';
       if (!state.lanes[op.thread.anchor.laneId]) return 'The comment is not attached to a known lane.';
-      return accept({ ...op, comment: { ...op.comment, author } });
+      if (op.comment.reply && !mine(op.thread.anchor.laneId)) return 'A reply in a thread on another Mac.';
+      const comment = cleaned(op.comment, author);
+      return typeof comment === 'string' ? comment : accept({ ...op, comment });
     }
     case 'comment.added': {
       const author = who(op.comment.author);
@@ -83,7 +101,8 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       if (!thread || state.comments[op.comment.id]) return 'No such thread, or a reused id.';
       // An agent answers only in threads on its own Mac's lanes.
       if (op.comment.reply && !mine(thread.anchor.laneId)) return 'A reply in a thread on another Mac.';
-      return accept({ ...op, comment: { ...op.comment, author } });
+      const comment = cleaned(op.comment, author);
+      return typeof comment === 'string' ? comment : accept({ ...op, comment });
     }
     case 'thread.resolved':
     case 'thread.reopened':
@@ -123,6 +142,9 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'agent.awake':
     case 'lane.chatShared':
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
+    // Only the room says who left the canvas.
+    case 'member.removed':
+      return 'Only the room can say who left the canvas.';
     default:
       op satisfies never;
       return 'A host cannot send this.';

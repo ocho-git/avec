@@ -1,6 +1,6 @@
 // Who may prompt an agent, as the canvas shows it. Pure. The rule itself is the protocol's (`mayReachAgent`,
 // `levelOn`, `ownsLane`), used as it is, so the canvas says exactly what the Mac will do.
-import { commentsOf, levelOn, mayReachAgent, ownsLane, taggedAgents, type AgentKind, type CanvasState, type Comment, type Here, type Id, type Lane } from '@avec/protocol';
+import { asksIn as asksInThread, commentsOf, levelOn, ownsLane, type Ask, type AgentKind, type CanvasState, type Comment, type Here, type Id, type Lane } from '@avec/protocol';
 import { agentName, isAgentReply } from './threads.ts';
 
 /** Who is looking, and from where: on a shared canvas `here` is empty; on a Mac's own page it names that Mac. */
@@ -13,19 +13,12 @@ export interface Viewer {
   names: ReadonlyMap<Id, string>;
 }
 
-/** The comments in a thread that ask its agent for something: tagged, or in a thread the agent answers. */
-export function asksIn(state: CanvasState, threadId: Id): { comment: Comment; agent: AgentKind }[] {
-  const released = state.threads[threadId]?.agentReleased === true;
-  let owner: AgentKind | undefined;
-  const out: { comment: Comment; agent: AgentKind }[] = [];
-  for (const c of commentsOf(state, threadId)) {
-    if (isAgentReply(c) || c.author.kind !== 'person') continue;
-    const tagged = taggedAgents(c.mentions)[0];
-    owner ??= tagged;
-    const agent = tagged ?? (released ? undefined : owner);
-    if (agent) out.push({ comment: c, agent });
-  }
-  return out;
+/**
+ * The comments in a thread that ask an agent for something: the protocol's rule (`asksIn`), the same one the Mac
+ * delivers by and the room emails by, so the canvas never says "waiting for Claude" about something the Mac will not send.
+ */
+export function asksIn(state: CanvasState, threadId: Id, here: Here = {}): Ask[] {
+  return asksInThread(state, threadId, here);
 }
 
 /** A lane's Mac is offline: the room says which Macs are connected, and it is not one of them. */
@@ -77,8 +70,10 @@ export function mayPrompt(state: CanvasState, lane: Lane | undefined, viewer: Pi
  *   rejected  the Mac's owner said no: it stays a comment for people
  *   asking    it waits for the Mac's owner to allow it
  *   offline   allowed, but the Mac that runs the agent is not connected
+ *   held      the Mac holds it back for now, and says why (the owner's open chat lets the agent act without asking)
  */
 export type RequestState =
+  | { kind: 'held'; agent: AgentKind; commentId: Id; note: string }
   | { kind: 'rejected'; agent: AgentKind; commentId: Id }
   | { kind: 'asking'; agent: AgentKind; commentId: Id; owner: string; mine: boolean }
   | { kind: 'offline'; agent: AgentKind; commentId: Id; owner: string };
@@ -86,19 +81,20 @@ export type RequestState =
 export function requestState(state: CanvasState, threadId: Id, viewer: Viewer): RequestState | null {
   const thread = state.threads[threadId];
   if (!thread || thread.status === 'resolved') return null;
-  const last = asksIn(state, threadId).at(-1);
+  const last = asksIn(state, threadId, viewer.here).at(-1);
   if (!last) return null;
-  const { comment, agent } = last;
+  const { comment, agent, reach } = last;
   // Answered by the agent, or already with it: the usual line.
   const later = commentsOf(state, threadId).slice(commentsOf(state, threadId).indexOf(comment) + 1);
   if (later.some(isAgentReply) || state.delivered[comment.id]) return null;
   const lane = state.lanes[thread.anchor.laneId];
-  const reach = mayReachAgent(state, comment, viewer.here);
   if (reach === 'rejected') return { kind: 'rejected', agent, commentId: comment.id };
   if (reach === 'waiting') {
     const mine = viewer.me !== null && ownsLane(lane, viewer.me, viewer.here);
     return { kind: 'asking', agent, commentId: comment.id, owner: ownerName(state, lane, viewer), mine };
   }
+  const held = state.held?.[`${thread.anchor.laneId}:${agent}`];
+  if (held?.commentIds.includes(comment.id)) return { kind: 'held', agent, commentId: comment.id, note: held.note ?? 'Held on the Mac for now.' };
   if (laneOffline(lane, viewer)) return { kind: 'offline', agent, commentId: comment.id, owner: ownerName(state, lane, viewer) };
   return null;
 }
@@ -108,6 +104,8 @@ export function requestLine(r: RequestState): string {
   switch (r.kind) {
     case 'rejected':
       return `Not passed on to ${agentName(r.agent)}`;
+    case 'held':
+      return r.note;
     case 'asking':
       return `Waiting for ${r.owner} to allow this`;
     case 'offline':
@@ -123,9 +121,9 @@ export function waitingOnMe(state: CanvasState, viewer: Viewer): { threadId: Id;
     if (thread.status === 'resolved') continue;
     const lane = state.lanes[thread.anchor.laneId];
     if (!ownsLane(lane, viewer.me, viewer.here)) continue;
-    for (const { comment, agent } of asksIn(state, thread.id)) {
+    for (const { comment, agent, reach } of asksIn(state, thread.id, viewer.here)) {
       if (state.delivered[comment.id]) continue;
-      if (mayReachAgent(state, comment, viewer.here) === 'waiting') out.push({ threadId: thread.id, comment, agent });
+      if (reach === 'waiting' && !out.some((o) => o.comment.id === comment.id)) out.push({ threadId: thread.id, comment, agent });
     }
   }
   return out.sort((a, b) => b.comment.createdAt - a.comment.createdAt);

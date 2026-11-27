@@ -1,6 +1,6 @@
 // What needs a person's attention. Worked out from the log alone, the same way by every canvas (which shows
 // it) and by the room (which sends an email when it stays unseen).
-import { mayReachAgent, ownsLane, type Here } from './permissions.ts';
+import { asksIn, ownsLane, type Here } from './permissions.ts';
 import type { Actor, Id, Time } from './records.ts';
 import { commentsOf, type CanvasState } from './state.ts';
 
@@ -32,6 +32,9 @@ export function pingsFor(state: CanvasState, me: { id: Id; name: string; usernam
   const pings: Ping[] = [];
   for (const thread of Object.values(state.threads)) {
     let wroteHere = false;
+    // Held for this person's say-so: the same rule the Mac delivers by, tagged or a follow-up in the agent's thread.
+    const owns = ownsLane(state.lanes[thread.anchor.laneId], me.id, here);
+    const asking = new Set(owns ? asksIn(state, thread.id, here).filter((a) => a.reach === 'waiting').map((a) => a.comment.id) : []);
     for (const comment of commentsOf(state, thread.id)) {
       const mine = comment.author.kind === 'person' && comment.author.id === me.id;
       const base = { commentId: comment.id, threadId: thread.id, at: comment.createdAt, from: comment.author, text: comment.text };
@@ -39,8 +42,7 @@ export function pingsFor(state: CanvasState, me: { id: Id; name: string; usernam
       else if (comment.author.kind === 'agent' && comment.reply && wroteHere) pings.push({ kind: 'answered', ...base });
       else if (comment.author.kind === 'person') {
         if (comment.mentions.some((m) => m.kind === 'person' && handles.has(m.handle))) pings.push({ kind: 'tagged', ...base });
-        const lane = state.lanes[thread.anchor.laneId];
-        if (comment.mentions.some((m) => m.kind === 'agent') && ownsLane(lane, me.id, here) && mayReachAgent(state, comment, here) === 'waiting') pings.push({ kind: 'asked', ...base });
+        if (asking.has(comment.id)) pings.push({ kind: 'asked', ...base });
       }
     }
   }

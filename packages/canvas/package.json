@@ -2,6 +2,7 @@
   "name": "@avec/canvas",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "fixture": "node fixtures/build.ts",

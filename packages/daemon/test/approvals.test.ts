@@ -75,6 +75,6 @@ test('the Mac’s own notes reach a woken agent, as a failed build would', async
   lanes.tell(lane.id, 'The build after your last turn failed.\nerror: missing }');
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(runs.length, 1);
-  assert.match(runs[0]!, /^From Avec on this Mac: The build after your last turn failed/);
+  assert.match(runs[0]!, /^From Avec on this Mac\.[^\n]*\n- Note: The build after your last turn failed\. error: missing \}/);
   assert.doesNotMatch(runs[0]!, /For each thread/, 'no comments, so no instructions for threads');
 });

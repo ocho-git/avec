@@ -110,6 +110,7 @@ export class Approvals {
 
   #onEntry(entry: LogEntry): void {
     const op = entry.op;
+    if (op.type === 'member.removed' && entry.actor.kind === 'system') return this.#dropFor(op.personId);
     if (op.type !== 'approval.answered') return;
     const pending = this.#pending.get(op.requestId);
     if (!pending) return;
@@ -124,6 +125,25 @@ export class Approvals {
     pending.resolve(op.answer);
     // Kept a little while for a poll that is on its way.
     setTimeout(() => this.#settled.delete(op.requestId), 60_000).unref();
+  }
+
+  /**
+   * Someone was taken off the canvas: whatever their agent turns still ask of the owner ends as a no. A turn counts
+   * as theirs when a comment of theirs was handed to its session.
+   */
+  #dropFor(personId: Id): void {
+    const state = this.store.state;
+    const sessions = new Set(Object.entries(state.delivered).filter(([id]) => {
+      const author = state.comments[id]?.author;
+      return author?.kind === 'person' && author.id === personId;
+    }).map(([, d]) => d.sessionId));
+    for (const [requestId, pending] of [...this.#pending]) {
+      if (!sessions.has(state.approvals[requestId]?.sessionId ?? '')) continue;
+      clearTimeout(pending.timer);
+      this.#pending.delete(requestId);
+      pending.resolve('expired');
+      if (!state.approvals[requestId]?.answer) this.store.append(system, { type: 'approval.answered', requestId, answer: 'expired' });
+    }
   }
 
   /** Everything still asked of the owner ends as a no, as the daemon stops. */

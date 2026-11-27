@@ -10,10 +10,13 @@
 // went ahead with `rm -rf` outside the project and a POST to another server, since the prompt asked for them,
 // and here the prompt is someone else's comment). Reading and editing the project, the Avec tools and read-only
 // git just run; anything else is asked of the Mac's owner on the canvas (approvals.ts), who alone can allow it.
+// Reading and editing are scoped to the lane's folder, never git's own files, keys or secrets. When the comments
+// that woke the turn are from someone who may not start processes here, what a build runs is off limits too
+// (`wakeRules`), so the build after their turn compiles only code they could have asked for.
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { levelOn, type Id, type LogEntry } from '@avec/protocol';
+import { levelOn, ownsLane, type CanvasState, type Comment, type Here, type Id, type Lane, type LogEntry } from '@avec/protocol';
 import { DEFAULT_CLAUDE_MODEL, spawnWith } from './iterate.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
@@ -23,7 +26,11 @@ const system = { kind: 'system' } as const;
 export const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'plugin');
 
 /** One headless turn: given the lane's folder, the session to resume (if any), a new session id and the prompt. */
-export type WakeRun = (run: { cwd: string; resume?: string; fork: boolean; sessionId: string; prompt: string; model?: string }) => Promise<void>;
+/**
+ * One headless turn: given the lane's folder, the session to resume (if any), a new session id and the prompt.
+ * `restricted`: the turn acts on words of someone below level 3 on this Mac, so it may not touch build inputs.
+ */
+export type WakeRun = (run: { cwd: string; resume?: string; fork: boolean; sessionId: string; prompt: string; model?: string; restricted: boolean }) => Promise<void>;
 
 export interface WakeOptions {
   /** How long the agent stays awake with nothing to do. */
@@ -125,13 +132,17 @@ export class Wakes {
         // The session itself unless something has it open; a new one when there is none.
         const fork = !!resume && this.lanes.sessionOpen(resume);
         const sessionId = resume && !fork ? resume : randomUUID();
-        const prompt = this.lanes.handOver(laneId, sessionId);
-        if (!prompt) return;
+        const offered = this.lanes.offer(laneId, sessionId);
+        if (!offered) return;
         const model = this.lanes.agentModel(laneId) ?? DEFAULT_CLAUDE_MODEL;
+        const restricted = restrictedBy(this.store.state, lane, offered.comments, this.lanes.here);
         try {
-          await this.lanes.serial(laneId, () => this.#options.run({ cwd: lane.repoRoot, ...(resume ? { resume } : {}), fork, sessionId, prompt, model }));
+          await this.lanes.serial(laneId, () => this.#options.run({ cwd: lane.repoRoot, ...(resume ? { resume } : {}), fork, sessionId, prompt: offered.text, model, restricted }));
+          offered.ack();
           awake.session = sessionId;
         } catch (error) {
+          // What the turn did not show it had is offered again later.
+          offered.nack();
           console.log(`${new Date().toISOString()} woken turn in ${lane.title} failed: ${error instanceof Error ? error.message : error}`);
           this.sleep(laneId, 'The woken turn failed on the Mac. Open Claude Code there to see why.');
           return;
@@ -153,28 +164,69 @@ export function lastSession(store: Store, laneId: Id): string | undefined {
   return last?.sessionId;
 }
 
-/** Claude Code, headless, in the lane's folder, with the Avec plugin so the turn becomes a version and replies reach the canvas. */
+/** Whether a woken turn acts on words of someone who may not start processes on this Mac: then it may not change what a build runs. */
+export function restrictedBy(state: CanvasState, lane: Lane, comments: readonly Comment[], here: Here): boolean {
+  return comments.some((c) => c.author.kind === 'person' && !ownsLane(lane, c.author.id, here) && levelOn(state, lane, c.author.id, here) < 3);
+}
+
 /**
  * What a woken turn may do without asking anyone. Everything else goes to the Mac's owner. Read-only shell commands
  * only: Claude Code checks each part of a compound command against these, so `git status && rm x` still asks.
+ * Paths follow Claude Code's permission rules: `./` is the lane's folder (the turn's working directory), `**` any
+ * depth below it, `~/` the home folder. An `Edit(...)` rule covers every tool that writes a file (Write, MultiEdit,
+ * NotebookEdit), and a deny rule beats any allow rule.
  */
 export const WAKE_ALLOWED = [
-  'Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep', 'TodoWrite',
+  'Read(./**)', 'Edit(./**)', 'TodoWrite',
   'mcp__plugin_avec_avec__read_comment_context', 'mcp__plugin_avec_avec__reply_to_comment', 'mcp__plugin_avec_avec__build_app',
   'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(ls:*)', 'Bash(pwd)',
 ];
 
+const both = (path: string) => [`Read(${path})`, `Edit(${path})`];
+
+/**
+ * Never, for any woken turn: git's own files (its hooks run code), secrets, keys, and Avec's own files other than the
+ * screen map (which the agent keeps up, as it always does).
+ */
+export const WAKE_DENIED = [
+  ...both('./.git/**'), 'Edit(**/.git/**)',
+  ...both('**/.env*'), ...both('**/.dev.vars'),
+  ...both('**/.ssh/**'), ...both('~/.ssh/**'),
+  'Edit(./.avec/*/**)', 'Edit(./.avec/.*)',
+];
+
+/**
+ * Also never, when the turn acts on words of someone below level 3: what a build runs besides the app's own code.
+ * Project files and build settings, package manifests and tool configs, scripts, and the screen map (which names
+ * the commands a web lane runs).
+ */
+export const WAKE_DENIED_BUILD_INPUTS = [
+  'Edit(./.avec/**)',
+  'Edit(**/*.pbxproj)', 'Edit(**/*.xcconfig)', 'Edit(**/project.yml)', 'Edit(**/Package.swift)', 'Edit(**/Podfile)',
+  'Edit(**/package.json)', 'Edit(**/*.config.*)',
+  'Edit(**/*.sh)', 'Edit(**/Makefile)', 'Edit(**/scripts/**)',
+];
+
+/** The rule lists a woken turn runs with. */
+export function wakeRules(restricted: boolean): { allowed: string[]; denied: string[] } {
+  return { allowed: [...WAKE_ALLOWED], denied: [...WAKE_DENIED, ...(restricted ? WAKE_DENIED_BUILD_INPUTS : [])] };
+}
+
 /** Claude Code, headless, in the lane's folder, with the Avec plugin so the turn becomes a version and replies reach the canvas. */
-export const claudeTurn: WakeRun = async ({ cwd, resume, fork, sessionId, prompt, model }) => {
+export const claudeTurn: WakeRun = async ({ cwd, resume, fork, sessionId, prompt, model, restricted }) => {
+  const rules = wakeRules(restricted);
   const args = [
     '-p', '--output-format', 'json',
     ...(resume ? ['--resume', resume] : []),
     ...(fork ? ['--fork-session', '--session-id', sessionId] : resume ? [] : ['--session-id', sessionId]),
+    // When the plugin is also installed in Claude Code, this copy replaces it by name for this turn: it is not
+    // loaded twice (Claude Code's plugin docs, "Name conflicts").
     '--plugin-dir', PLUGIN_DIR,
     ...(model ? ['--model', model] : []),
     '--permission-mode', 'default',
     '--permission-prompt-tool', 'mcp__plugin_avec_avec__approve',
-    '--allowedTools', ...WAKE_ALLOWED,
+    '--allowedTools', ...rules.allowed,
+    '--disallowedTools', ...rules.denied,
   ];
   // The approval tool may wait half an hour for the owner: Claude Code's own limit on a tool call is raised past it.
   await spawnWith('claude', args, cwd, prompt, { AVEC_WOKEN: '1', AVEC_SESSION: sessionId, MCP_TOOL_TIMEOUT: String(35 * 60_000) }, 60 * 60_000);

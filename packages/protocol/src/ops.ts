@@ -28,8 +28,12 @@ export type Op =
   | { type: 'version.created'; version: Version }
   | { type: 'map.updated'; laneId: Id; versionId?: Id; map: ScreenMap }
   | { type: 'frame.captured'; frame: Frame }
-  /** The lane's app, built for the simulator at that version, is in the room's storage for others to pull and run. */
-  | { type: 'build.published'; laneId: Id; versionId: Id; bundleId: string; bytes: number }
+  /**
+   * The lane's app, built for the simulator at that version, is in the room's storage for others to pull and run.
+   * `sha256` is the hex hash of the zip that was uploaded. A Mac that pulls it checks the bytes against it, and
+   * refuses a build without one.
+   */
+  | { type: 'build.published'; laneId: Id; versionId: Id; bundleId: string; bytes: number; sha256?: string }
   // Comments. An agent's reply is a comment with `reply` set.
   | { type: 'thread.opened'; thread: Thread; comment: Comment }
   | { type: 'comment.added'; comment: Comment }
@@ -44,6 +48,16 @@ export type Op =
   | { type: 'thread.released'; threadId: Id; released: boolean }
   /** A Mac's owner sets what one person may do on that Mac. */
   | { type: 'grant.changed'; host: Id; person: Id; level: Level }
+  /**
+   * Someone was taken off the canvas. Only the room writes this, as itself. From then on they may do nothing on any
+   * Mac (level 0), until a Mac's owner grants them something again. What they wrote before stays with people.
+   */
+  | { type: 'member.removed'; personId: Id }
+  /**
+   * The lane's Mac holds these comments back from its agent, and says why. Today: the open chat runs in a mode
+   * that lets the agent act without asking, and the comments are not from the Mac's owner. No ids clears it.
+   */
+  | { type: 'delivery.held'; laneId: Id; agent: AgentKind; commentIds: Id[]; note?: string }
   /**
    * A comment asked an agent for something, from someone who may not prompt it. The Mac's owner answers:
    * approved, and it reaches the agent as written; rejected, and it never does.

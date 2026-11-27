@@ -20,6 +20,7 @@ export function projectOp(op: Op, laneId: string, state: CanvasState, removed: M
     case 'media.removed': return mine(removed.get(op.mediaId));
     case 'approval.answered': return mine(state.approvals[op.requestId]?.laneId);
     case 'grant.changed': return op.host === host;
+    case 'member.removed': return false; // The room's alone: a Mac never sends it up.
     default: op satisfies never; return false;
   }
 }

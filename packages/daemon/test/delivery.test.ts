@@ -1,0 +1,145 @@
+// Handing comments to an agent: at least once, held from a chat that acts without asking, and dropped for
+// someone taken off the canvas. Also: a pulled build that would write outside its folder is refused.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import type { Actor, Comment } from '@avec/protocol';
+import { Approvals } from '../src/approvals.ts';
+import { Lanes } from '../src/lanes.ts';
+import { checkZipEntries, unsafeEntry } from '../src/share.ts';
+import { Store } from '../src/store.ts';
+
+const dirs: string[] = [];
+const temp = (name: string) => {
+  const dir = mkdtempSync(join(tmpdir(), `avec-delivery-${name}-`));
+  dirs.push(dir);
+  return dir;
+};
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const sh = (cwd: string, ...args: string[]) => execFileSync(args[0]!, args.slice(1), { cwd, encoding: 'utf8' }).trim();
+
+const me: Actor = { kind: 'person', id: 'p_me', name: 'Me' };
+const friend: Actor = { kind: 'person', id: 'p_friend', name: 'Friend' };
+
+function setup() {
+  const repo = temp('repo');
+  sh(repo, 'git', 'init', '-q', '-b', 'main');
+  sh(repo, 'git', 'config', 'user.email', 'test@localhost');
+  sh(repo, 'git', 'config', 'user.name', 'Test');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n');
+  sh(repo, 'git', 'add', '-A');
+  sh(repo, 'git', 'commit', '-q', '-m', 'First');
+  const store = new Store(temp('home'));
+  const lanes = new Lanes(store);
+  lanes.here = { host: 'h_mac', owners: new Set(['p_me']) };
+  const root = sh(repo, 'git', 'rev-parse', '--show-toplevel');
+  const lane = lanes.register(root, 'p_me');
+  store.append(me, { type: 'grant.changed', host: 'h_mac', person: 'p_friend', level: 2 });
+  const say = (who: Actor, id: string, text = '@claude make it blue') => {
+    const comment: Comment = { id: `c_${id}`, threadId: `t_${id}`, author: who, text, mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() };
+    store.append(who, { type: 'thread.opened', thread: { id: `t_${id}`, anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment });
+    return comment;
+  };
+  const hook = (event: string, session: string, extra: object = {}) => lanes.onHook({ hook_event_name: event, session_id: session, cwd: root, ...extra });
+  return { store, lanes, lane, say, hook };
+}
+
+test('a delivery counts only once the waiter got it; a failed one is offered again', async () => {
+  const { store, lanes, lane, say, hook } = setup();
+  const deliveredTo = (id: string) => store.state.delivered[id]?.sessionId;
+  hook('Stop', 's1');
+  const first = lanes.wait('s1');
+  say(me, 'aaaaaaa1');
+  const got = await first.result;
+  assert.equal(got.status, 200);
+  assert.equal(deliveredTo('c_aaaaaaa1'), undefined, 'not yet: the text has not reached the session');
+  assert.deepEqual(lanes.waitingFor(lane.id), [], 'and not offered to anyone else meanwhile');
+  if (got.status === 200) got.nack(); // The connection dropped.
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(lanes.waitingFor(lane.id).map((c) => c.id), ['c_aaaaaaa1']);
+  const second = await lanes.wait('s1').result;
+  assert.equal(second.status, 200);
+  if (second.status === 200) second.ack();
+  assert.equal(deliveredTo('c_aaaaaaa1'), 's1');
+});
+
+test('an offer nobody confirms is offered again after the time limit', async () => {
+  const { lanes, lane, say, hook } = setup();
+  lanes.ackMs = 20;
+  hook('Stop', 's1');
+  const waiting = lanes.wait('s1');
+  say(me, 'aaaaaaa2');
+  assert.equal((await waiting.result).status, 200);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(lanes.waitingFor(lane.id).map((c) => c.id), ['c_aaaaaaa2']);
+});
+
+test('the session showing signs of life confirms what it was offered', async () => {
+  const { store, lanes, say, hook } = setup();
+  hook('Stop', 's1');
+  const waiting = lanes.wait('s1');
+  say(me, 'aaaaaaa3');
+  assert.equal((await waiting.result).status, 200);
+  hook('UserPromptSubmit', 's1');
+  assert.equal(store.state.delivered['c_aaaaaaa3']?.sessionId, 's1');
+});
+
+test('a chat that acts without asking gets only the owner’s comments; others are held, visibly', async () => {
+  const { store, lanes, lane, say, hook } = setup();
+  const mine = say(me, 'bbbbbbb1');
+  const theirs = say(friend, 'bbbbbbb2');
+  const text = hook('UserPromptSubmit', 's1', { permission_mode: 'bypassPermissions' }) as { hookSpecificOutput: { additionalContext: string } };
+  assert.match(text.hookSpecificOutput.additionalContext, new RegExp(mine.id));
+  assert.doesNotMatch(text.hookSpecificOutput.additionalContext, new RegExp(theirs.id));
+  assert.deepEqual(store.state.held?.[`${lane.id}:claude`], { commentIds: [theirs.id], note: 'Held: your chat is in bypassPermissions.', at: store.state.held?.[`${lane.id}:claude`]?.at });
+  hook('Stop', 's1');
+  // Back in the normal mode: the held comment goes, and the note goes away.
+  const again = hook('UserPromptSubmit', 's1', { permission_mode: 'default' }) as { hookSpecificOutput: { additionalContext: string } };
+  assert.match(again.hookSpecificOutput.additionalContext, new RegExp(theirs.id));
+  assert.equal(store.state.held?.[`${lane.id}:claude`], undefined);
+  assert.ok(lanes);
+});
+
+test('someone taken off the canvas: what they asked is dropped, and what their turn still asks the owner is a no', async () => {
+  const { store, lanes, lane, say, hook } = setup();
+  const approvals = new Approvals(store, lanes, { timeoutMs: 60_000 });
+  say(friend, 'ccccccc1');
+  hook('UserPromptSubmit', 's1');
+  const requestId = approvals.ask(lane.id, 's1', 'Bash', { command: 'make' });
+  say(friend, 'ccccccc2');
+  assert.deepEqual(lanes.waitingFor(lane.id).map((c) => c.id), ['c_ccccccc2']);
+  store.copyDown({ seq: 1, at: Date.now(), actor: { kind: 'system' }, op: { type: 'member.removed', personId: 'p_friend' } });
+  assert.deepEqual(lanes.waitingFor(lane.id), []);
+  assert.equal(await approvals.answer(requestId, 50), 'expired');
+  assert.equal(store.state.approvals[requestId]?.answer, 'expired');
+  hook('Stop', 's1');
+  approvals.stop();
+});
+
+test('a pulled build that would write outside its folder is refused before anything is unpacked', async () => {
+  assert.equal(unsafeEntry('App.app/Info.plist'), false);
+  assert.equal(unsafeEntry('../evil'), true);
+  assert.equal(unsafeEntry('App.app/../../evil'), true);
+  assert.equal(unsafeEntry('/etc/evil'), true);
+  const dir = temp('zip');
+  mkdirSync(join(dir, 'App.app'));
+  writeFileSync(join(dir, 'App.app', 'Info.plist'), 'x');
+  sh(dir, 'zip', '-q', 'ok.zip', 'App.app/Info.plist');
+  await checkZipEntries(join(dir, 'ok.zip'));
+  // Names a zip tool would not write by itself, put there by hand.
+  execFileSync('python3', ['-I', '-c', 'import zipfile,sys\nz=zipfile.ZipFile(sys.argv[1],"w")\nz.writestr("../evil.txt","x")\nz.close()', join(dir, 'slip.zip')]);
+  await assert.rejects(checkZipEntries(join(dir, 'slip.zip')), /outside its folder/);
+  // A link, and a file unpacked through it.
+  execFileSync('python3', ['-I', '-c', [
+    'import zipfile,sys,stat',
+    'z=zipfile.ZipFile(sys.argv[1],"w")',
+    'i=zipfile.ZipInfo("App.app/l"); i.create_system=3; i.external_attr=(stat.S_IFLNK|0o777)<<16',
+    'z.writestr(i,"/tmp")',
+    'z.writestr("App.app/l/evil.txt","x")',
+    'z.close()',
+  ].join('\n'), join(dir, 'link.zip')]);
+  await assert.rejects(checkZipEntries(join(dir, 'link.zip')), /through a link/);
+});
