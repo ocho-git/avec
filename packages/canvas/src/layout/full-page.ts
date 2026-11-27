@@ -20,16 +20,21 @@ export const fullPageLayout: LayoutFn = ({ frames, known, map }) => {
     const start = x;
     let height = 0;
     const frameIds: string[] = [];
-    for (const frame of group.frames) {
+    // Between a page's viewports the gap is the card's own room; between one state and the next it is wider.
+    const rowOf = (f: (typeof group.frames)[number]) => (f.web ? JSON.stringify([f.web.path, f.web.ready ?? null, f.web.steps ?? null]) : '');
+    let lastGap: number = GRID.frameGap;
+    group.frames.forEach((frame, i) => {
       const size = frame.image.hash ? pictureSize(frame) : frameSize(frame);
       if (shown.has(frame.id)) {
         layout.frames.push({ key: frame.id, frame, groupId: group.id, fullPage: true, x, y: 0, ...size });
         frameIds.push(frame.id);
       }
-      x += Math.max(size.width, frame.web ? frame.viewport?.width ?? 0 : 0) + (frame.web ? GRID.webGap : GRID.frameGap);
+      const next = group.frames[i + 1];
+      lastGap = !frame.web ? GRID.frameGap : next?.web && rowOf(next) === rowOf(frame) ? GRID.webGap : GRID.webRowGap;
+      x += Math.max(size.width, frame.web ? frame.viewport?.width ?? 0 : 0) + lastGap;
       height = Math.max(height, size.height);
-    }
-    const width = x - start - (group.frames.some((f) => f.web) ? GRID.webGap : GRID.frameGap);
+    });
+    const width = x - start - lastGap;
     if (frameIds.length) {
       layout.groups.push({ id: group.id, title: group.title, x: start, y: 0, width, height, frameIds });
       let heading = layout.sections!.find(s => s.id === sectionId);
@@ -37,7 +42,7 @@ export const fullPageLayout: LayoutFn = ({ frames, known, map }) => {
       heading.width = start + width - heading.x;
       heading.height = Math.max(heading.height, height + GRID.rowGap * 2);
     }
-    x += GRID.groupGap - (group.frames.some((f) => f.web) ? GRID.webGap : GRID.frameGap);
+    x += GRID.groupGap - lastGap;
   }
   if (layout.frames.length) {
     const left = Math.min(...layout.frames.map(f => f.x));

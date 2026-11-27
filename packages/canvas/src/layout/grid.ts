@@ -9,6 +9,8 @@ export const GRID = {
   frameGap: 88,
   /** Between the viewports of one web page (desktop, mobile), which share a card: the card's own room round them. */
   webGap: 28,
+  /** Between one web page's viewports and the next state's (a different row): clearly apart, so they are not read as one screen. */
+  webRowGap: 120,
   /** Between screens on a row. */
   groupGap: 264,
   /** Between rows. Holds the screen name and the frame's own lines. */
