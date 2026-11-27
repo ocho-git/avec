@@ -206,7 +206,7 @@ export function Surface(props: SurfaceProps) {
     if (!web && placed.frame.image.hash) {
       const viewport = placed.frame.web.viewport;
       const y = placed.fullPage ? 0 : scrolls.current.get(placed.key) ?? 0;
-      web = { path:placed.frame.web.path,viewport,scroll:{x:0,y},rect:region ? {...region.frame,y:region.frame.y-y} : {x:0,y:0,...viewport},mode:'saved',referenceFrameId:placed.frame.referenceFrameId ?? placed.frame.id,versionId:placed.frame.versionId };
+      web = { path:placed.frame.web.path,viewport,scroll:{x:0,y},rect:region ? {...region.frame,y:region.frame.y-y} : placed.fullPage ? {x:0,y:0,width:placed.width,height:placed.height} : {x:0,y:0,...viewport},mode:'saved',referenceFrameId:placed.frame.referenceFrameId ?? placed.frame.id,versionId:placed.frame.versionId };
     }
     if (placed.fullPage && web && region) {
       const sy = Math.max(0, Math.min(placed.height - web.viewport.height, region.frame.y - web.viewport.height / 2));
