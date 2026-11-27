@@ -288,3 +288,28 @@ export const CloudIcon = () => (
     <path d="M12.5 4.5a6 6 0 0 0-5.7 4.1A4.75 4.75 0 0 0 7.25 18h10a4 4 0 0 0 .9-7.9A6 6 0 0 0 12.5 4.5Z" />
   </Icon>
 );
+
+/** A sun: the light appearance. */
+export const SunIcon = () => (
+  <Icon>
+    <circle cx="12" cy="12" r="4.25" />
+    <g stroke="currentColor" strokeWidth="2" strokeLinecap="round" fill="none">
+      <path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4" />
+    </g>
+  </Icon>
+);
+
+/** A crescent moon: the dark appearance. */
+export const MoonIcon = () => (
+  <Icon>
+    <path d="M20.6 14.4A8.7 8.7 0 0 1 9.6 3.4a8.7 8.7 0 1 0 11 11Z" />
+  </Icon>
+);
+
+/** A circle half filled: both appearances at once. */
+export const ContrastIcon = () => (
+  <Icon>
+    <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" strokeWidth="2" />
+    <path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" />
+  </Icon>
+);

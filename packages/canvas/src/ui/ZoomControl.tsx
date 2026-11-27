@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { INK } from '../model/ink.ts';
 import type { ViewportController } from '../viewport/controller.ts';
-import { CompareIcon, ControlIcon, MinusIcon, NoteIcon, PenIcon, PlusIcon, UndoIcon } from './icons.tsx';
+import { CompareIcon, ContrastIcon, ControlIcon, MinusIcon, MoonIcon, NoteIcon, PenIcon, PlusIcon, SunIcon, UndoIcon } from './icons.tsx';
 import type { Tool } from './Surface.tsx';
 
 const zoomPercent = (k: number) => k < 0.01 ? Math.round(k * 1000) / 10 : Math.round(k * 100);
@@ -38,7 +38,15 @@ export function Tools({ appearance, onAppearance, display, onDisplay, controller
   return (
     <div className="tools">
       <div className="tool-group appearance-mode" role="group" aria-label="Page appearance">
-        {(['light', 'dark', 'both'] as const).map(a => <button key={a} aria-pressed={appearance === a} onClick={() => onAppearance(a)}>{a[0]!.toUpperCase() + a.slice(1)}</button>)}
+        {([
+          ['light', 'Light', <SunIcon />],
+          ['dark', 'Dark', <MoonIcon />],
+          ['both', 'Light and dark', <ContrastIcon />],
+        ] as const).map(([a, name, icon]) => (
+          <button key={a} type="button" aria-pressed={appearance === a} aria-label={name} title={name} onClick={() => onAppearance(a)}>
+            {icon}
+          </button>
+        ))}
       </div>
       <div className="tool-group display-mode" role="group" aria-label="Frame display">
         <button aria-pressed={display === 'viewport'} onClick={() => onDisplay('viewport')} title="Organized grid with scrollable viewports">Viewport</button>
