@@ -8,6 +8,7 @@ export interface VisibleRegion {
   parent?: string;
   component?: string;
   source?: string;
+  classes?: string;
   /** Position in the frame's own `regions` list. */
   index: number;
   web?: import('@avec/protocol').WebAnchor;
@@ -65,7 +66,7 @@ export function visibleRegions(regions: readonly ElementRegion[], size: Size, pl
     // A region that covers the whole screen says nothing and would swallow every click.
     if (rect.width >= size.width && rect.height >= size.height) return;
     if (isSystemElement(region, rect, platform)) return;
-    const v: VisibleRegion = { parent: region.parent, component: region.component, source: region.source, index, kind: region.kind, rect, frame: region.frame };
+    const v: VisibleRegion = { parent: region.parent, component: region.component, source: region.source, ...(region.classes ? { classes: region.classes } : {}), index, kind: region.kind, rect, frame: region.frame };
     if (region.label) v.label = region.label;
     if (region.value) v.value = region.value;
     if (platform === 'web' || isOwnIdentifier(region.identifier)) v.identifier = region.identifier;
@@ -92,19 +93,39 @@ export function regionAt(regions: readonly VisibleRegion[], p: Point): VisibleRe
   return hit;
 }
 
-/** `StaticText` reads as "Static text". */
+/** Page elements, by tag, in words. Roles and iOS kinds are left to the generic rule. */
+const TAGS: Record<string, string> = {
+  a: 'Link', button: 'Button', img: 'Image', input: 'Field', textarea: 'Field', select: 'Menu',
+  h1: 'Heading', h2: 'Heading', h3: 'Heading', h4: 'Heading', h5: 'Heading', h6: 'Heading',
+  p: 'Text', span: 'Text', li: 'Item', ul: 'List', ol: 'List', nav: 'Navigation', div: 'Group', label: 'Label',
+  table: 'Table', tr: 'Row', td: 'Cell', th: 'Cell', svg: 'Icon', form: 'Form', video: 'Video',
+};
+
+/** `StaticText` reads as "Static text"; `a` as "Link". */
 export function kindName(kind: string): string {
+  if (TAGS[kind]) return TAGS[kind]!;
   const words = kind.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** A page's text is the text of everything inside: "S\nsnowfox\nPanama". Keep the lines that say something. */
+export function cleanLabel(label: string | undefined): string {
+  const lines = (label ?? '').split(/\n+/).map(l => l.trim()).filter(Boolean);
+  const long = lines.filter(l => l.length > 1);
+  return (long.length ? long : lines).join(' · ');
+}
+
+/** What it is, and what to call it. Either can be empty. */
+export function regionParts(r: VisibleRegion): { kind: string; name: string } {
+  const generic = !r.kind || r.kind === 'element';
+  const name = cleanLabel(r.label) || r.component || r.classes?.split(' ')[0] || (r.web ? '' : r.identifier) || '';
+  return { kind: generic ? '' : kindName(r.kind), name };
+}
+
 /** What to call a region when there is one line for it. */
 export function regionTitle(r: VisibleRegion): string {
-  // What it is, then what it says: "Button · Get the app", "Button · 7", not a bare "7".
-  const generic = !r.kind || r.kind === 'element';
-  const name = r.label ?? r.identifier ?? '';
-  if (!name) return generic ? 'Element' : kindName(r.kind);
-  return generic ? name : `${kindName(r.kind)} · ${name}`;
+  const { kind, name } = regionParts(r);
+  return kind && name ? `${kind} · ${name}` : name || kind || 'Element';
 }
 
 /** `23, 597 · 355 × 61 pt` */

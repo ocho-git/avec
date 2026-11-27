@@ -74,6 +74,8 @@ export interface ElementRegion {
   /** `Screen.element`, maintained by the agent. Comments pin to this, so it must be stable. */
   identifier?: string;
   label?: string;
+  /** Web only: the class names that say what the element is (`username`), with utility and hashed ones left out. */
+  classes?: string;
   kind: string;
   value?: string;
   frame: Rect;

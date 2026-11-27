@@ -36,10 +36,36 @@
     const result = parts.join(' > ');
     return result.length <= 500 ? result : '';
   };
+  const reactName = el => {
+    const key = Object.keys(el).find(k => k.startsWith('__reactFiber$'));
+    let fiber = key ? el[key] : null;
+    for (let i = 0; fiber && i < 40; i++, fiber = fiber.return) {
+      const t = fiber.type;
+      if (!t || typeof t === 'string') continue;
+      const n = t.displayName || t.name || (t.render && t.render.name) || '';
+      if (/^[A-Z][A-Za-z0-9]{2,}$/.test(n) && !/(Router|Boundary|Handler|Context|Provider|Template|Segment|Fallback|Wrapper)$|^(Fragment|Suspense|Inner|Outer|Render)/.test(n)) return n;
+    }
+    return '';
+  };
+  const utility = /^(p|m|w|h|text|bg|flex|grid|gap|font|rounded|border|items|justify|min|max|space|overflow|absolute|relative|fixed|hidden|block|inline|cursor|transition|shadow|z|top|left|right|bottom|opacity|col|row|self|order|leading|tracking|truncate|sr|object|aspect|size|ring|fill|stroke|underline|uppercase|group|peer|container|sm|md|lg|xl)(-|$)/;
+  const nameClasses = el => {
+    const out = [];
+    for (const raw of String(el.getAttribute('class') || '').split(/\s+/)) {
+      if (!raw || /[:\[\]\/!]/.test(raw)) continue;
+      const m = /^(?:[A-Za-z0-9]+_)?([A-Za-z][A-Za-z0-9-]*?)__[A-Za-z0-9_-]{4,}$/.exec(raw);
+      const name = m ? m[1] : raw;
+      if (name.length < 3 || name.length > 40 || /\d{3,}/.test(name) || /^(css|jsx|sc|svelte)-/.test(name) || utility.test(name) || out.includes(name)) continue;
+      out.push(name);
+      if (out.length === 2) break;
+    }
+    return out.join(' ');
+  };
   const context = el => {
     const r = el.getBoundingClientRect();
     return { selector: selector(el), kind: el.getAttribute('role') || el.localName,
-      label: (el.getAttribute('aria-label') || (el.matches('input,textarea') ? el.getAttribute('placeholder') : el.innerText) || '').trim().slice(0, 200),
+      label: (el.getAttribute('aria-label') || (el.matches('input,textarea') ? el.getAttribute('placeholder') : el.innerText) || el.getAttribute('alt') || el.getAttribute('title') || '').trim().slice(0, 200),
+      component: (el.closest('[data-avec-component]')?.getAttribute('data-avec-component') || reactName(el)).slice(0, 200),
+      classes: nameClasses(el),
       path: location.pathname + location.search + location.hash,
       viewport: { width: innerWidth, height: innerHeight }, scroll: { x: scrollX, y: scrollY },
       rect: { x: r.x, y: r.y, width: r.width, height: r.height } };

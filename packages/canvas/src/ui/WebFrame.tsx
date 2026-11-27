@@ -115,7 +115,7 @@ export function WebFrame({ controller, placed, controls, zoom, pins, open, onThr
       if (typeof d.selector !== 'string' || !d.selector || d.selector.length > 500 || typeof d.path !== 'string' || !/^\/(?!\/)/.test(d.path) || d.path.length > 2048 || !d.rect || !d.viewport || !d.scroll) return;
       if (![d.rect.x, d.rect.y, d.rect.width, d.rect.height, d.viewport.width, d.viewport.height, d.scroll.x, d.scroll.y].every(Number.isFinite)) return;
       const web: WebAnchor = { mode: 'live', versionId: placed.frame.versionId, path: d.path, viewport: { width: d.viewport.width, height: d.viewport.height }, scroll: { x: d.scroll.x, y: d.scroll.y }, rect: { x: d.rect.x, y: d.rect.y, width: d.rect.width, height: d.rect.height }, label: String(d.label ?? '').slice(0, 200) };
-      controls.pick(placed, { index: -1, kind: String(d.kind ?? 'element').slice(0, 50), identifier: d.selector, label: web.label, rect: web.rect, frame: web.rect, web });
+      controls.pick(placed, { index: -1, kind: String(d.kind ?? 'element').slice(0, 50), identifier: d.selector, label: web.label, ...(typeof d.component === 'string' && d.component ? { component: d.component.slice(0, 200) } : {}), ...(typeof d.classes === 'string' && d.classes ? { classes: d.classes.slice(0, 100) } : {}), rect: web.rect, frame: web.rect, web });
     };
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);

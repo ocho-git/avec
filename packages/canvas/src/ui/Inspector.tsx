@@ -4,7 +4,7 @@ import type { FrameLines } from '../chrome.ts';
 import type { PlacedFrame } from '../layout/index.ts';
 import { agentState, agentStateLine, anchorFor, newId } from '../model/threads.ts';
 import { changeLabel } from '../model/versions.ts';
-import { kindName, rectText, regionTitle, type VisibleRegion } from '../regions.ts';
+import { cleanLabel, kindName, rectText, regionParts, type VisibleRegion } from '../regions.ts';
 import type { ProposeResult } from '../store/source.ts';
 import { Composer } from './Composer.tsx';
 import { useListening } from './listening.ts';
@@ -90,9 +90,9 @@ export function Inspector(props: InspectorProps) {
     <aside className="panel" aria-label={region ? 'Comment on an element' : 'Comment on a screen'}>
       <header className="panel-head">
         <div className="panel-title">
-          <h2>{region ? regionTitle(region) : where || placed.frame.title}</h2>
+          <h2>{region ? <RegionName region={region} /> : where || placed.frame.title}</h2>
           <p className="panel-sub">
-            {region?.web ? `${region.web.path} · ${region.web.viewport.width} × ${region.web.viewport.height}` : region ? region.identifier ? <code>{region.identifier}</code> : 'No identifier of ours' : change ? change.text : 'Whole screen'}
+            {region?.web ? `${region.component && region.component !== regionParts(region).name ? `${region.component} · ` : ''}${region.web.path} · ${region.web.viewport.width} × ${region.web.viewport.height}` : region ? region.identifier ? <code>{region.identifier}</code> : 'No identifier of ours' : change ? change.text : 'Whole screen'}
           </p>
         </div>
         {onOpenLive && (
@@ -169,10 +169,11 @@ export function Inspector(props: InspectorProps) {
           <dl>
             <Row name="Appearance">{placed.frame.subject.appearance ?? 'light'}</Row>
             {region.component && <Row name="Component">{region.component}</Row>}
+            {region.classes && <Row name="Class"><code>{region.classes}</code></Row>}
             {region.source && <Row name="Source"><code>{region.source}</code></Row>}
             <Row name="Kind">{kindName(region.kind)}</Row>
             <Row name="Identifier">{region.identifier ? <code>{region.identifier}</code> : <span className="none">None</span>}</Row>
-            {region.label && <Row name="Label">{region.label}</Row>}
+            {region.label && <Row name="Label">{cleanLabel(region.label)}</Row>}
             {region.value && <Row name="Value">{region.value}</Row>}
             <Row name="Frame">
               <code>{rectText(region.frame)}</code>
@@ -270,6 +271,17 @@ export function drawingAnchor(stroke: Anchor): Anchor {
     a.stepIndex = stroke.stepIndex ?? 0;
   }
   return a;
+}
+
+/** The kind of element as a small badge in front of its name: [Link] snowfox · Panama. */
+function RegionName({ region }: { region: VisibleRegion }) {
+  const { kind, name } = regionParts(region);
+  return (
+    <>
+      {kind && <span className="kind-badge">{kind}</span>}
+      {name || (!kind && 'Element')}
+    </>
+  );
 }
 
 function Row({ name, children }: { name: string; children: ReactNode }) {
