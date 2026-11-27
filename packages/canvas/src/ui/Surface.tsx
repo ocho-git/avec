@@ -6,6 +6,8 @@ import { CHROME_HEIGHT, detailFor, frameLines } from '../chrome.ts';
 import { imageUrl, pickDensity, pickWidth, pictureBudget, withinBudget } from '../images.ts';
 import type { Layout, PlacedFrame } from '../layout/index.ts';
 import { firstLook } from '../layout/view.ts';
+import { FLOWS } from '../layout/flows.ts';
+import { GRID } from '../layout/grid.ts';
 import { distanceToStroke, INK_WIDTH, polygonPath, smoothStroke, STEADY, strokeBox, strokeOutline, type InkPoint, type PlacedStroke } from '../model/ink.ts';
 import { bandOf as tallBand, bandOfRect, clampScroll, pictureBox, scrollToShow, shiftOf, tallOf, toFrame, toPicture, type Tall } from '../model/tall.ts';
 import { regionAt, visibleRegions, type VisibleRegion } from '../regions.ts';
@@ -85,6 +87,8 @@ export interface PeerMark {
 const CHROME_ROOM = 72;
 /** Page pixels around a pin's centre that count as on it. */
 const PIN_HIT = 13;
+/** Page pixels the space between two rows must be, for a screen's card (its head and its padding) to fit. */
+const CARD_ROOM = 72;
 /** Page pixels between pins stacked on one spot. */
 export const PIN_GAP = 20;
 /** A frame drawn at least this wide on the page, for this long, counts as looked at. */
@@ -774,14 +778,19 @@ export function Surface(props: SurfaceProps) {
         {layout.groups.map((group) => {
           if (!shownGroups.has(group.id) || group.width * k < 44 || headroom < CHROME_HEIGHT.none) return null;
           const first = layout.frames.find((p) => p.groupId === group.id);
+          const detail = detailFor((first?.width ?? 0) * k, headroom);
+          // A screen's frames sit in a card with its name on top, while there is room between rows for the card's head.
+          const card = !(first?.frame.web && props.web) && detail !== 'none' && (layout.view === 'flows' ? FLOWS.rowGap : GRID.rowGap) * k >= CARD_ROOM;
           return (
             <div
               key={group.id}
               className="group"
               data-group={group.id}
-              data-detail={detailFor((first?.width ?? 0) * k, headroom)}
-              style={{ left: group.x, top: group.y, '--w': group.width, ...(first?.frame.web && props.web ? { '--lines': `${42 * k + 8}px` } : {}) } as CSSProperties}
+              data-detail={detail}
+              data-card={card || undefined}
+              style={{ left: group.x, top: group.y, '--w': group.width, ...(card ? { '--gw': group.width, '--gh': group.height } : {}), ...(first?.frame.web && props.web ? { '--lines': `${42 * k + 8}px` } : {}) } as CSSProperties}
             >
+              {card && <div className="group-card" aria-hidden="true" />}
               <div className="group-title">{group.title}</div>
             </div>
           );

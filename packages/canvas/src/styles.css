@@ -265,6 +265,24 @@ body {
   --lines: 22px;
 }
 
+/* A screen in a card: the name above the first frame's own lines, all on a panel that holds its frames. Sizes are page
+   pixels (times --inv), the side padding kept under the gap between frames. */
+.group[data-card] {
+  --lines: 28px;
+  --pad: min(calc(10px * var(--inv)), 20px);
+  --above: calc(56px * var(--inv));
+}
+
+.group-card {
+  position: absolute;
+  left: calc(var(--pad) * -1);
+  top: calc(var(--above) * -1);
+  width: calc(var(--gw) * 1px + var(--pad) * 2);
+  height: calc(var(--gh) * 1px + var(--above) + var(--pad));
+  border-radius: min(calc(16px * var(--inv)), 28px);
+  background: var(--panel);
+}
+
 .group-title {
   position: absolute;
   left: 0;
