@@ -7,9 +7,9 @@ export const FLOWS = {
   /** Between steps. Holds what was tapped. */
   stepGap: 184,
   /** Between a step and the states under it, and between those states. Holds each frame's lines. */
-  stateGap: 184,
+  stateGap: 200,
   /** Between rows. Holds the flow's title. */
-  rowGap: 248,
+  rowGap: 380,
   /** Between the screens of the last row. */
   screenGap: 120,
   /** Height on a step where what was tapped is drawn, from its top. */

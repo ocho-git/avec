@@ -10,7 +10,7 @@ export const GRID = {
   /** Between screens on a row. */
   groupGap: 168,
   /** Between rows. Holds the screen name and the frame's own lines. */
-  rowGap: 280,
+  rowGap: 380,
   /** Width over height the whole grid aims for. */
   aspect: 2,
 } as const;

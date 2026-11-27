@@ -292,42 +292,52 @@ body {
   position: absolute;
   width: 0;
   height: 0;
-  --lines: 6px;
+  /* How far a screen's card and lines are in, by the zoom itself (the same 0.32 to 0.45 as `.frame-card`). Everything
+     of the group that depends on them, the name and the container round them, rides with it, so nothing jumps.
+     Lengths here are page pixels; the container is drawn in world units, so it multiplies them by --inv. */
+  --f: clamp(0, calc((var(--k) - 0.32) * 8), 1);
+  /* The cards' side room as it shows (up to 28 world units, as `.frame-card`), and the group's own room round them. */
+  --cpad: calc(min(16px, 28px * var(--k)) * var(--f));
+  --gpad: min(14px, calc(20px * var(--k)));
+  /* From a screen's top to its card's top: the card's room and the lines above the picture. */
+  --head: calc((min(16px, 28px * var(--k)) + 28px) * var(--f));
+  /* The name's bottom edge: 10px above the cards' top. */
+  --lines: calc(var(--head) + 9px);
+  /* From a screen's top to the container's top: the cards' head, the name's line, and the room round them. */
+  --above: calc(var(--head) + 10px + 14px + 4px * var(--f) + var(--gpad));
 }
 
-.group[data-detail='title'],
-.group[data-detail='full'] {
-  /* The screen's own lines (28px with their air) and the top of its card (16px), then a little air under the name. */
-  --lines: 50px;
+/* A group of screens in a container: a fill and an outline, both faint, with its name at the top leading. */
+.group-box {
+  position: absolute;
+  left: calc((var(--cpad) + var(--gpad)) * var(--inv) * -1);
+  top: calc(var(--above) * var(--inv) * -1);
+  width: calc(var(--gw) * 1px + (var(--cpad) + var(--gpad)) * var(--inv) * 2);
+  height: calc(var(--gh) * 1px + (var(--above) + var(--cpad) + var(--gpad)) * var(--inv));
+  border-radius: min(calc(30px * var(--inv)), 44px);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  box-shadow: inset 0 0 0 calc(1.5px * var(--inv)) color-mix(in srgb, var(--text) 12%, transparent);
+  pointer-events: none;
 }
 
+/* The name sits in the container's top left, over the cards' edge, and is small and dim when the cards are not on the
+   page, full when they are. */
 .group-title {
   position: absolute;
-  left: 0;
+  left: calc(var(--cpad) * var(--inv) * -1);
   bottom: 0;
-  width: calc(var(--w) * var(--k) * 1px);
+  width: calc(var(--w) * var(--k) * 1px + var(--cpad) * 2);
   padding: 0 2px calc(var(--lines) + 1px);
   transform-origin: 0 100%;
   transform: scale(var(--inv));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 600;
+  font-size: calc(11px + 2px * var(--f));
+  line-height: calc(14px + 4px * var(--f));
+  font-weight: calc(500 + 100 * var(--f));
   letter-spacing: -0.005em;
-  color: var(--text);
-}
-
-.group[data-detail='none'] {
-  --lines: 1px;
-}
-
-.group[data-detail='none'] .group-title {
-  font-size: 11px;
-  line-height: 14px;
-  font-weight: 500;
-  color: var(--dim);
+  color: color-mix(in srgb, var(--text) calc(var(--f) * 100%), var(--dim));
 }
 
 /* Element regions. Drawn in the overlay, in points, with an outline that stays one width on the page. */
