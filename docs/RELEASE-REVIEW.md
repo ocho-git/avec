@@ -1,5 +1,14 @@
 # Release review
 
+**Status, 27 Nov 2026:** the must-fix and should-fix items below are fixed in commits `4e8d58c`, `3460067`, `a683da2` and `f9f0c6a`, and deployed. Still open:
+- the Firebase key restriction (item 11, done by hand in Google Cloud);
+- the Gmail question (parked);
+- the "Later" list;
+- the residual risks:
+  - a woken turn can still edit source that a web dev server, a Swift macro or the built app then runs;
+  - agent routes take hook and reply posts from any local process without a key;
+  - deliveries through the UserPromptSubmit and Codex Stop hook responses are still recorded at send time.
+
 27 November 2026, branch `codex/codex-integration` at `80d4527`. Read-only review ahead of making the repository public. Nothing was changed. Every finding says **verified** (ran it, or read the exact code path end to end) or **inferred** (follows from the code but not exercised).
 
 Short version: no secrets were ever committed. The real risks are on the owner's Mac. The local daemon trusts too much: any page on port 5173, the simulator, or a pulled app can act as the owner. And a person who may only prompt an agent can, through a woken turn and a build, run code on the owner's Mac. The setup path is not ready for someone who isn't Jip.
