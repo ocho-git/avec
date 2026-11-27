@@ -6,6 +6,7 @@ import { CHROME_HEIGHT, detailFor, frameLines, type Detail } from '../chrome.ts'
 import { imageUrl, pickDensity, pickWidth, pictureBudget, withinBudget } from '../images.ts';
 import type { Layout, PlacedFrame } from '../layout/index.ts';
 import { firstLook } from '../layout/view.ts';
+import { GRID } from '../layout/grid.ts';
 import { distanceToStroke, INK_WIDTH, polygonPath, smoothStroke, STEADY, strokeBox, strokeOutline, type InkPoint, type PlacedStroke } from '../model/ink.ts';
 import { bandOf as tallBand, bandOfRect, clampScroll, pictureBox, scrollToShow, shiftOf, tallOf, toFrame, toPicture, type Tall } from '../model/tall.ts';
 import { regionAt, visibleRegions, type VisibleRegion } from '../regions.ts';
@@ -791,8 +792,9 @@ export function Surface(props: SurfaceProps) {
               key={group.id}
               className="group"
               data-group={group.id}
+              data-web={(first?.frame.web && props.web) || undefined}
               data-detail={detailFor((first?.width ?? 0) * k, headroom)}
-              style={{ left: group.x, top: group.y, '--w': group.width, '--gw': group.width, '--gh': group.height, ...(first?.frame.web && props.web ? { '--lines': `${42 * k + 8}px` } : {}) } as CSSProperties}
+              style={{ left: group.x, top: group.y, '--w': group.width, '--gw': group.width, '--gh': group.height, '--fg': `${GRID.frameGap}px`, ...(first?.frame.web && props.web ? { '--lines': `${42 * k + 8}px` } : {}) } as CSSProperties}
             >
               {!(first?.frame.web && props.web) && <div className="group-box" aria-hidden="true" />}
               <div className="group-title">

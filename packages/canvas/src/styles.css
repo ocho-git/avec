@@ -292,47 +292,51 @@ body {
   position: absolute;
   width: 0;
   height: 0;
-  /* How far a screen's card and lines are in, by the zoom itself (the same 0.32 to 0.45 as `.frame-card`). Everything
-     of the group that depends on them, the name and the container round them, rides with it, so nothing jumps.
-     Lengths here are page pixels; the container is drawn in world units, so it multiplies them by --inv. */
+  /* How far a screen's card and lines are in, by the zoom itself (the same 0.32 to 0.45 as `.frame-card`). The
+     container's top, with the name in it, rides with it, so nothing jumps. */
   --f: clamp(0, calc((var(--k) - 0.32) * 8), 1);
-  /* The cards' side room as it shows (up to 28 world units, as `.frame-card`), and the group's own room round them. */
-  --cpad: calc(min(16px, 28px * var(--k)) * var(--f));
-  --gpad: min(24px, calc(36px * var(--k)));
-  /* From a screen's top to its card's top: the card's room and the lines above the picture. */
+  /* From a screen's top to its card's top, in page pixels: the card's room and the lines above the picture. */
   --head: calc((min(16px, 28px * var(--k)) + 28px) * var(--f));
-  /* The name's bottom edge: 14px above the cards' top (its padding adds 1). */
-  --lines: calc(var(--head) + 13px);
-  /* From a screen's top to the container's top: the cards' head, the name's pill (22px, 30px with the cards), and the
-     room round them. */
-  --above: calc(var(--head) + 14px + 22px + 8px * var(--f) + var(--gpad));
+  /* From a screen's top to the container's top, in world units: the cards' head, then the room round the group (the
+     gap between screens, as on the other sides) or, when that is less than the name needs, the name's. */
+  --above: calc(var(--head) * var(--inv) + max(var(--fg), 58px * var(--inv)));
 }
 
-/* A group of screens in a container: a fill and an outline, both faint, with its name at the top leading. */
+/* A group of screens in a container: a fill and an outline, both faint. Its room all round is the gap between the
+   screens themselves (--fg, in world units): the same distance from the pictures to its edge as between two of them. */
 .group-box {
   position: absolute;
-  left: calc((var(--cpad) + var(--gpad)) * var(--inv) * -1);
-  top: calc(var(--above) * var(--inv) * -1);
-  width: calc(var(--gw) * 1px + (var(--cpad) + var(--gpad)) * var(--inv) * 2);
-  height: calc(var(--gh) * 1px + (var(--above) + var(--cpad) + var(--gpad)) * var(--inv));
-  border-radius: min(calc(36px * var(--inv)), 52px);
+  left: calc(var(--fg) * -1);
+  top: calc(var(--above) * -1);
+  width: calc(var(--gw) * 1px + var(--fg) * 2);
+  height: calc(var(--gh) * 1px + var(--above) + var(--fg));
+  border-radius: min(calc(36px * var(--inv)), 60px);
   background: color-mix(in srgb, var(--text) 2.5%, transparent);
   box-shadow: inset 0 0 0 calc(1.5px * var(--inv)) color-mix(in srgb, var(--text) 7%, transparent);
   pointer-events: none;
 }
 
-/* The name sits in the container's top left, over the cards' edge; small and dim while the cards are not on
-   the page, larger and full when they are. */
+/* The name sits in the container's top left corner, 24px in from both edges; small and dim while the cards are not
+   on the page, larger and full when they are. */
 .group-title {
   position: absolute;
-  left: calc(var(--cpad) * var(--inv) * -1);
-  bottom: 0;
+  left: calc(var(--fg) * -1 + 24px * var(--inv));
+  top: calc(var(--above) * -1 + 24px * var(--inv));
   display: flex;
-  width: calc(var(--w) * var(--k) * 1px + var(--cpad) * 2);
-  padding: 0 0 calc(var(--lines) + 1px);
-  transform-origin: 0 100%;
+  width: calc((var(--w) * 1px + var(--fg) * 2) * var(--k) - 48px);
+  transform-origin: 0 0;
   transform: scale(var(--inv));
   white-space: nowrap;
+}
+
+/* A web page's group keeps its name above its first page, as it had. */
+.group[data-web] .group-title {
+  left: 0;
+  top: auto;
+  bottom: 0;
+  width: calc(var(--w) * var(--k) * 1px);
+  padding-bottom: calc(var(--lines, 6px) + 1px);
+  transform-origin: 0 100%;
 }
 
 .group-pill {
@@ -340,8 +344,6 @@ body {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  /* The same height as it had in its pill, so nothing moves; no pill behind it now. */
-  padding: calc(4px + 2px * var(--f)) 2px;
   font-size: calc(12px + 3px * var(--f));
   line-height: 1.2;
   font-weight: calc(500 + 100 * var(--f));

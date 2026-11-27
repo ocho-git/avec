@@ -11,7 +11,7 @@ export const FLOWS = {
   /** Between rows. Holds the flow's title. */
   rowGap: 480,
   /** Between the screens of the last row. */
-  screenGap: 120,
+  screenGap: 264,
   /** Height on a step where what was tapped is drawn, from its top. */
   connectorY: 96,
 } as const;

@@ -8,7 +8,7 @@ export const GRID = {
   /** Between frames of one screen. */
   frameGap: 88,
   /** Between screens on a row. */
-  groupGap: 168,
+  groupGap: 264,
   /** Between rows. Holds the screen name and the frame's own lines. */
   rowGap: 480,
   /** Width over height the whole grid aims for. */
