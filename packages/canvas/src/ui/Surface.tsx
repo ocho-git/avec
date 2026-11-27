@@ -407,9 +407,9 @@ export function Surface(props: SurfaceProps) {
       if (placed && !contains(placed, world) && controller.viewport.k >= CARD_FROM) return { placed, el };
     }
     for (const el of framesLayer.current?.querySelectorAll<HTMLElement>('.group-title') ?? []) {
-      // Only its own line (18 px): the rest of its box is room it keeps for the stills' lines below it.
-      const r = el.getBoundingClientRect();
-      if (!inside(new DOMRect(r.left, r.top, r.width, 18))) continue;
+      // Only its pill: the rest of its box is room it keeps for the stills' lines below it.
+      const r = (el.firstElementChild ?? el).getBoundingClientRect();
+      if (!inside(r)) continue;
       const group = (el.parentElement as HTMLElement | null)?.dataset.group;
       const placed = latest.current.layout.frames.find((p) => p.groupId === group);
       if (placed) return { placed, el };
@@ -795,7 +795,9 @@ export function Surface(props: SurfaceProps) {
               style={{ left: group.x, top: group.y, '--w': group.width, '--gw': group.width, '--gh': group.height, ...(first?.frame.web && props.web ? { '--lines': `${42 * k + 8}px` } : {}) } as CSSProperties}
             >
               {!(first?.frame.web && props.web) && <div className="group-box" aria-hidden="true" />}
-              <div className="group-title">{group.title}</div>
+              <div className="group-title">
+                <span className="group-pill">{group.title}</span>
+              </div>
             </div>
           );
         })}

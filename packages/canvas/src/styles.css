@@ -298,13 +298,14 @@ body {
   --f: clamp(0, calc((var(--k) - 0.32) * 8), 1);
   /* The cards' side room as it shows (up to 28 world units, as `.frame-card`), and the group's own room round them. */
   --cpad: calc(min(16px, 28px * var(--k)) * var(--f));
-  --gpad: min(14px, calc(20px * var(--k)));
+  --gpad: min(24px, calc(36px * var(--k)));
   /* From a screen's top to its card's top: the card's room and the lines above the picture. */
   --head: calc((min(16px, 28px * var(--k)) + 28px) * var(--f));
-  /* The name's bottom edge: 10px above the cards' top. */
-  --lines: calc(var(--head) + 9px);
-  /* From a screen's top to the container's top: the cards' head, the name's line, and the room round them. */
-  --above: calc(var(--head) + 10px + 14px + 4px * var(--f) + var(--gpad));
+  /* The name's bottom edge: 14px above the cards' top (its padding adds 1). */
+  --lines: calc(var(--head) + 13px);
+  /* From a screen's top to the container's top: the cards' head, the name's pill (22px, 30px with the cards), and the
+     room round them. */
+  --above: calc(var(--head) + 14px + 22px + 8px * var(--f) + var(--gpad));
 }
 
 /* A group of screens in a container: a fill and an outline, both faint, with its name at the top leading. */
@@ -314,27 +315,36 @@ body {
   top: calc(var(--above) * var(--inv) * -1);
   width: calc(var(--gw) * 1px + (var(--cpad) + var(--gpad)) * var(--inv) * 2);
   height: calc(var(--gh) * 1px + (var(--above) + var(--cpad) + var(--gpad)) * var(--inv));
-  border-radius: min(calc(30px * var(--inv)), 44px);
-  background: color-mix(in srgb, var(--text) 4%, transparent);
-  box-shadow: inset 0 0 0 calc(1.5px * var(--inv)) color-mix(in srgb, var(--text) 12%, transparent);
+  border-radius: min(calc(36px * var(--inv)), 52px);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+  box-shadow: inset 0 0 0 calc(1.5px * var(--inv)) color-mix(in srgb, var(--text) 7%, transparent);
   pointer-events: none;
 }
 
-/* The name sits in the container's top left, over the cards' edge, and is small and dim when the cards are not on the
-   page, full when they are. */
+/* The name sits in the container's top left, in a pill, over the cards' edge; small and dim while the cards are not on
+   the page, larger and full when they are. */
 .group-title {
   position: absolute;
   left: calc(var(--cpad) * var(--inv) * -1);
   bottom: 0;
+  display: flex;
   width: calc(var(--w) * var(--k) * 1px + var(--cpad) * 2);
-  padding: 0 2px calc(var(--lines) + 1px);
+  padding: 0 0 calc(var(--lines) + 1px);
   transform-origin: 0 100%;
   transform: scale(var(--inv));
+  white-space: nowrap;
+}
+
+.group-pill {
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: calc(11px + 2px * var(--f));
-  line-height: calc(14px + 4px * var(--f));
+  padding: calc(4px + 2px * var(--f)) calc(10px + 4px * var(--f));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  font-size: calc(12px + 3px * var(--f));
+  line-height: 1.2;
   font-weight: calc(500 + 100 * var(--f));
   letter-spacing: -0.005em;
   color: color-mix(in srgb, var(--text) calc(var(--f) * 100%), var(--dim));
