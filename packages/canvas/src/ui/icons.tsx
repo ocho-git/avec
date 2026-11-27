@@ -313,3 +313,11 @@ export const ContrastIcon = () => (
     <path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" />
   </Icon>
 );
+
+/** A canvas cut into cells: pick out the parts of a screen. */
+export const CanvasGridIcon = () => (
+  <Icon>
+    <rect x="3.5" y="3.5" width="17" height="17" rx="4" fill="none" stroke="currentColor" strokeWidth="2" />
+    <path d="M12 3.5v17M3.5 12h17" fill="none" stroke="currentColor" strokeWidth="2" />
+  </Icon>
+);
