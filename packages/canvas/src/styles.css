@@ -240,11 +240,13 @@ body {
 .group-play {
   display: grid;
   flex: 0 0 auto;
+  align-self: center;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 30px;
+  height: 24px;
   padding: 0;
-  border-radius: 50%;
+  line-height: 0;
+  border-radius: 8px;
   background: color-mix(in srgb, var(--text) 10%, transparent);
   color: var(--text);
   pointer-events: auto;
@@ -252,15 +254,17 @@ body {
 }
 
 .group-play svg {
-  width: 14px;
-  height: 14px;
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .group-example {
   flex: 0 1 auto;
+  align-self: center;
   max-width: 160px;
   min-width: 0;
-  height: 22px;
+  height: 24px;
   padding: 0 8px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--text) 10%, transparent);
