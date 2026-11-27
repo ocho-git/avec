@@ -196,6 +196,8 @@ export class ViewportController {
         // Full from `DOTS_FULL` up, gone by `DOTS_GONE`, in between by degrees. Hidden, it is not drawn at all.
         const o = Math.min(1, Math.max(0, (k - DOTS_GONE) / (DOTS_FULL - DOTS_GONE)));
         this.dots.style.setProperty('--ds', `${gap}px`);
+        // The dots grow a little as the view zooms in past 100%: 0.9px up to about 2.2px at 4x.
+        this.dots.style.setProperty('--dr', `${0.9 + Math.min(1.3, Math.log2(Math.max(k, 1)) * 0.65)}px`);
         this.dots.style.opacity = String(o);
         this.dots.style.visibility = o > 0.01 ? 'visible' : 'hidden';
       }

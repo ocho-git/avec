@@ -144,7 +144,7 @@ body {
   top: 0;
   width: calc(100% + var(--ds, 32px) * 2);
   height: calc(100% + var(--ds, 32px) * 2);
-  background-image: radial-gradient(circle at center, var(--dot) 0.9px, transparent 1.4px);
+  background-image: radial-gradient(circle at center, var(--dot) var(--dr, 0.9px), transparent calc(var(--dr, 0.9px) + 0.5px));
   background-size: var(--ds, 32px) var(--ds, 32px);
   pointer-events: none;
 }
