@@ -14,7 +14,7 @@ export const GRID = {
   /** Between rows of screens inside one group (picture to picture): room for the next row's card head and the last row's card foot. */
   stackGap: 200,
   /** The band above a section's first row of groups, for its heading and the first containers' tops. */
-  sectionHead: 360,
+  sectionHead: 420,
   /** Between one section and the next. */
   sectionGap: 400,
   /** Width over height the whole grid aims for. */

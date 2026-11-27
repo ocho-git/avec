@@ -292,21 +292,21 @@ body {
   position: absolute;
   width: 0;
   height: 0;
-  /* How far a screen's card and lines are in, by the zoom itself (the same 0.32 to 0.45 as `.frame-card`). The
-     container's top, with the name in it, rides with it, so nothing jumps. */
+  /* How far a screen's card and lines are in, by the zoom itself (the same 0.32 to 0.45 as `.frame-card`). */
   --f: clamp(0, calc((var(--k) - 0.32) * 8), 1);
-  /* How much of the container's full top there is. It does not move while the cards fade in (0.32 up), or the name
-     would ride over them; it eases in below that, where there are no cards, so that far out it stays small. */
+  /* How much of the container's full top there is: all of it from 0.32, where the cards are, and easing in below
+     that, where there are none, so that far out the container hugs its screens. */
   --g: clamp(0, calc((var(--k) - 0.2) / 0.12), 1);
   /* How much of the dotted grid shows (the controller's DOTS_GONE 0.4 to DOTS_FULL 0.9, kept in step): the container's
      fill is there when the dots are not, and its outline is thicker when it is the only thing there. */
   --dots: clamp(0, calc((var(--k) - 0.4) / 0.5), 1);
+  /* Names shrink with the zoom below about 0.35, where the gaps they sit in shrink too, so they never touch a neighbour. */
+  --ls: clamp(0.45, calc(var(--k) / 0.35), 1);
   /* From a screen's top to its card's top, in page pixels: the card's room and the lines above the picture. */
   --head: calc(min(16px, 28px * var(--k)) + 28px);
-  /* From a screen's top to the container's top, in world units. Zoomed out (no cards, no name inside) it is the gap
-     between screens, as on the other sides; with the cards it is their head and then that gap or, when that is less
-     than the name needs, the name's room, and it eases between the two with the zoom. */
-  --above: calc(var(--fg) * (1 - var(--g)) + var(--g) * (var(--head) * var(--inv) + max(var(--fg), 58px * var(--inv))));
+  /* From a screen's top to the container's top, in world units: the cards' head, then the same room from the cards'
+     edge as on the sides (the gap between screens less the cards' own room). Without cards, just the gap. */
+  --above: calc(var(--fg) * (1 - var(--g)) + var(--g) * (var(--head) * var(--inv) + var(--fg) - min(16px * var(--inv), 28px)));
 }
 
 /* A group of screens in a container: a fill and an outline, both faint. Its room all round is the gap between the
@@ -323,15 +323,14 @@ body {
   pointer-events: none;
 }
 
-/* The name sits in the container's top left corner, 24px in from both edges; small and dim while the cards are not
-   on the page, larger and full when they are. */
+/* The name sits above the container, at its left edge, in the gap between containers. */
 .group-title {
   position: absolute;
-  left: calc(var(--fg) * -1 + 24px * var(--inv));
-  top: calc(var(--above) * -1 + 24px * var(--inv));
+  left: calc(var(--fg) * -1 + 6px * var(--ls) * var(--inv));
+  bottom: calc(var(--above) + 8px * var(--ls) * var(--inv));
   display: flex;
-  width: calc((var(--w) * 1px + var(--fg) * 2) * var(--k) - 48px);
-  transform-origin: 0 0;
+  width: calc((var(--w) * 1px + var(--fg) * 2) * var(--k) - 12px * var(--ls));
+  transform-origin: 0 100%;
   transform: scale(var(--inv));
   white-space: nowrap;
 }
@@ -351,19 +350,18 @@ body {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: calc(12px + 3px * var(--f));
+  font-size: calc(14px * var(--ls));
   line-height: 1.2;
   font-weight: 600;
   letter-spacing: -0.005em;
   color: var(--text);
-  /* In with the cards; zoomed out the section's heading says it. */
+  /* In with the cards; zoomed out the main flow's name says where you are. */
   opacity: var(--f);
 }
 
-/* A main flow's name and its room shrink with the zoom when the space for them does, below about 0.35, so it never rides
-   over the screens when zoomed far out. */
 /* A main flow (a section): the same design as a group's container, but a dashed outline and never a fill. The outline
-   is as thick as a group's, 1px, and 2px once the dots are fully there; its name rides in the top left corner. */
+   is as thick as a group's, 1px, and 2px once the dots are fully there; its name sits above it, in the gap between
+   flows. */
 .section-box {
   position: absolute;
   box-sizing: border-box;
@@ -376,16 +374,16 @@ body {
 
 .section-label {
   position: absolute;
-  left: calc(24px * var(--ls) * var(--inv));
-  top: calc(24px * var(--ls) * var(--inv));
-  /* In the label's own space, which is scaled back to page pixels: the box's width in page pixels, less the two insets. */
-  max-width: calc((100% - 48px * var(--ls) * var(--inv)) * var(--k));
-  transform-origin: 0 0;
+  left: calc(8px * var(--ls) * var(--inv));
+  bottom: calc(100% + 10px * var(--ls) * var(--inv));
+  /* In the label's own space, which is scaled back to page pixels: the box's width in page pixels, less the inset. */
+  max-width: calc((100% - 16px * var(--ls) * var(--inv)) * var(--k));
+  transform-origin: 0 100%;
   transform: scale(var(--inv));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: calc(16px * var(--ls));
+  font-size: calc(18px * var(--ls));
   line-height: 1.2;
   font-weight: 650;
   letter-spacing: -0.005em;
