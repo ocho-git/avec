@@ -861,7 +861,7 @@ export function Surface(props: SurfaceProps) {
                   <>
                     <button type="button" className="group-play" aria-label={`Open ${group.title} live`} title="Open live" onPointerDown={(e) => e.stopPropagation()} onClick={() => openRowLive(webRow)}>
                       <PlayIcon />
-                      <span>Open live</span>
+                      <span>Live</span>
                     </button>
                     {family && family[1].length > 1 && (
                       <select className="group-example" aria-label={`${family[0]} example`} value={first!.frame.subject.screenId} onPointerDown={(e) => e.stopPropagation()} onChange={(e) => props.web!.chooseExample(family[0], e.target.value)}>
