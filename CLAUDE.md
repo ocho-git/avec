@@ -37,12 +37,7 @@ These are settled. Do not reopen them without a reason.
 - **Notifications:** in-canvas, then email when unseen; browser notifications only for now.
 - **Canvas:** hand-rolled, no canvas library.
 
-## Testbeds
-
-- iOS: `/Users/jipvandervelde/Developer/zwaailicht`
-- Web: the sudokuadaycom website, at `/Users/jipvandervelde/Documents/GitHub/sudokuadaycom` (confirmed by Jip; not the `sudokuaday.com` folder beside it).
-
-Treat both as other projects: do not edit them without asking.
+Testbeds: see CLAUDE.local.md (local only).
 
 ## Working rules
 

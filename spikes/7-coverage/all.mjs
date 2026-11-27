@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const udid = process.argv[2];
-const root = '/Users/jipvandervelde/Developer/zwaailicht-avec';
+const root = process.env.AVEC_TESTBED ?? join(homedir(), 'Developer/zwaailicht-avec');
 const map = JSON.parse(readFileSync(join(root, '.avec/map.json'), 'utf8'));
 const states = map.screens.flatMap((s) => s.states.filter((st) => st.preview).map((st) => ({ key: `${s.id}/${st.id}`, screen: s, label: `${s.id}-${st.id}`, preview: st.preview })));
 const t0 = Date.now();

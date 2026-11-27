@@ -22,33 +22,24 @@ Sharing and simulator capture are implemented. Current acceptance boundaries are
 
 ## Run it
 
-Needs Node 26, Xcode for iOS captures, and a Claude Code or Codex login. In a checkout of this repo:
+Follow [docs/SETUP.md](docs/SETUP.md). In short, on a Mac with Claude Code or Codex signed in:
 
-```bash
-npm install && npm run build -w @avec/canvas
-```
+1. Install the release archive from [Releases](https://github.com/ocho-git/avec/releases) with `install-release.sh`, and put `~/.local/share/avec/bin` on your PATH.
+2. In your app's git checkout: `avec setup claude` or `avec setup codex`. This installs the plugin and keeps Avec running.
+3. Open a new Claude chat and type `/avec-connect`, or start a new Codex chat.
+4. `avec open` opens the canvas. `avec doctor` says what is missing.
 
-Then, in the checkout of the app (it needs an `.avec/map.json`; the agent writes it, see `packages/plugin/skills/canvas-ready/SKILL.md`):
-
-```bash
-npx --prefix /path/to/avec avec                             # start the daemon, make this checkout a lane
-npx --prefix /path/to/avec avec capture <simulator UDID>    # build the app and take every still
-claude --plugin-dir /path/to/avec/packages/plugin           # the lane's agent
-```
-
-The canvas is at `http://127.0.0.1:4747`. `npm test` and `npm run typecheck` check the code.
+Contributors run it from a clone instead: `npm ci && npm run build -w @avec/canvas`, then `npx --prefix <path to avec> avec …`. `npm test` and `npm run typecheck` check the code. Hosting shared canvases yourself: [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
 
 ## Claude and Codex
 
-**Agents setting up Avec for an app: follow [docs/SETUP.md](docs/SETUP.md).**
+People: start with [Using Avec](docs/USING-AVEC.md). Agents setting up Avec for an app: follow [docs/SETUP.md](docs/SETUP.md).
 
-People: start with [Using Avec](docs/USING-AVEC.md). In your app’s checkout, run `avec setup claude` or `avec setup codex`. Setup installs the plugin and registers the checkout. Codex setup run from a chat links that exact chat automatically. In Claude, reload the plugin and use `/avec-connect`.
+Both agents share the same canvas workflow: one circle per provider, readable feedback, short burst batching, exact comment receipts, pause/resume, and separate screen-refresh status. Planning and approving tools stay in the same native chat. Private messages stay out of the shared canvas log.
 
-Native chats share the same canvas workflow: one circle per provider, readable feedback, short burst batching, exact comment receipts, pause/resume, and separate screen-refresh status. Continue planning and approving tools in the same native chat. Private messages stay out of the shared canvas log. Unlinked Codex lanes retain the managed sidebar conversation; linking is an explicit switch.
+`avec doctor` checks the project, chat binding, screen map, captures and comment round trip, and this Mac's Claude Code, Codex, plugin and Xcode versions. `avec context` and `avec reply` work before a newly installed plugin has loaded.
 
-`avec doctor` checks the project, chat binding, screen map, captures and comment round trip. CLI `avec context` and `avec reply` work before a newly installed MCP server has loaded. Host trust prompts and plugin reload limitations remain visible; setup does not claim every existing chat can reload without a restart.
-
-Build a self-contained macOS archive with `node scripts/package-release.mjs`. Install it with `sh scripts/install-release.sh /path/to/archive.tar.gz`. The archive includes Node, the pinned Codex 0.169.1 runtime and the built canvas. Nothing is published by these commands.
+Build a release archive with `node scripts/package-release.mjs`. It includes Node, the pinned Codex 0.169.1 runtime and the built canvas. Nothing is published by this command.
 
 Implementation and measured boundaries: [Claude and Codex in Avec](docs/build/C1-codex.md).
 
@@ -64,3 +55,9 @@ Implementation and measured boundaries: [Claude and Codex in Avec](docs/build/C1
 | [CLAUDE.md](CLAUDE.md) | How to work in this repo, for coding agents |
 
 The living version of the plan is at https://claude.ai/artifact/W63yFRMJ6ErQu266vxEpJ4 (private to its owner unless shared).
+
+## Licence and credits
+
+Avec is MIT licensed: see [LICENSE](LICENSE).
+
+Credits: the canvas uses the [Inter](https://rsms.me/inter/) typeface by Rasmus Andersson, under the SIL Open Font License (`packages/canvas/src/fonts/Inter-OFL.txt`).

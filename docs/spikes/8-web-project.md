@@ -4,7 +4,7 @@
 
 ## Testbed and boundaries
 
-Pulled `/Users/jipvandervelde/Documents/GitHub/sudokuadaycom` with `git pull --ff-only`, from `c2cd9c00` to `cb205135ab69cc45382cadfa6f69aec11ac11f04` (302 commits). `main` matches `origin/main`, and the original checkout is clean. Tests run in a disposable local clone under `tmp/sudokuadaycom-web-test`, with a fresh `npm ci`. No credentials were copied; Cloudflare bindings use local development storage. No website source changes, deployments, simulator launches or real agent messages were made.
+Pulled `~/Documents/GitHub/sudokuadaycom` with `git pull --ff-only`, from `c2cd9c00` to `cb205135ab69cc45382cadfa6f69aec11ac11f04` (302 commits). `main` matches `origin/main`, and the original checkout is clean. Tests run in a disposable local clone under `tmp/sudokuadaycom-web-test`, with a fresh `npm ci`. No credentials were copied; Cloudflare bindings use local development storage. No website source changes, deployments, simulator launches or real agent messages were made.
 
 The website runs on `http://127.0.0.1:3047` using `npm run dev -- --hostname 127.0.0.1 --port 3047 --webpack`. The real Avec daemon on 4747 is unchanged. The integration audit uses an ephemeral daemon and separate store, closed when the script finishes unless `--serve` is supplied. A final `--serve` run is left on 4761 for inspection, with manually imported browser screenshots. It is an isolated test canvas, not an enabled browser adapter.
 

@@ -2,7 +2,11 @@
   "name": "@avec/daemon",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
+  "scripts": {
+    "codex:types": "node scripts/codex-types.mjs"
+  },
   "exports": {
     ".": "./src/index.ts"
   },

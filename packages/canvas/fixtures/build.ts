@@ -5,6 +5,7 @@
 //   spikes/3-ios-flow/out/flow/flow.json + step-N.png   one walked flow, with the element tree per step
 //   spikes/3-ios-flow/out/previews-2/*.png + .json       one still per #Preview, with name, file and line
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -164,7 +165,7 @@ const lane: Lane = {
   id: LANE,
   title: 'Zwaailicht',
   platform: 'ios',
-  repoRoot: '/Users/jipvandervelde/Developer/zwaailicht',
+  repoRoot: process.env.AVEC_TESTBED ?? join(homedir(), 'Developer/zwaailicht'),
   branch: 'avec/spike',
   owner: 'local',
   agent: 'claude',

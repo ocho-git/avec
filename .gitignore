@@ -18,3 +18,10 @@ dist/
 .wrangler/
 worker-configuration.d.ts
 firebase-debug.log
+# local only: Avec's own project data, release builds, scratch, personal notes
+.avec/
+output/
+tmp/
+CLAUDE.local.md
+# written by Claude Code each time it loads the mod
+packages/plugin/.claude-plugin/types/

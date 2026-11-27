@@ -4,17 +4,24 @@ Avec turns your app’s Git checkout into a canvas of real captured screens. Pin
 
 ## First setup
 
-Use a Mac with Xcode and an agent you have signed into. From a source checkout of Avec, run `npm ci` and `npm run build -w @avec/canvas` once (Node 26+). Add `packages/cli/src/main.ts` as `avec` on your path, or invoke it with Node using its absolute path. There is no public npm installation yet.
+Install Avec and connect your app as in [SETUP.md](SETUP.md). In short: install the release archive, run `avec setup claude` or `avec setup codex` in your app's checkout, open a new chat, and run `avec open`.
 
-A release can instead be built with `node scripts/package-release.mjs`. The resulting Mac archive includes Node, the pinned Codex runtime, production dependencies and the built canvas. Install it with `sh scripts/install-release.sh /path/to/archive.tar.gz`; keep the adjacent `.sha256` file. Put the printed `bin` folder on your PATH. Installs are versioned and repeatable; the current installation link changes atomically. Match the archive architecture to your Mac. Releases are built locally; they have not been published to avec.dev.
+- `avec setup` installs a LaunchAgent, so Avec keeps running after a restart. Skip it with `--no-launch-agent`; then `avec start` and `avec stop` start and stop Avec yourself.
+- `avec open` opens the canvas with a one-time link that signs that browser in as the owner. The local canvas page needs it.
+- Claude: open a new chat after setup, since the plugin's tools only load in a new chat. Then type `/avec-connect`.
+- Codex: when setup runs inside your chat, it links that chat; otherwise run `avec connect codex <chat-id>`. Trust Avec's hooks when Codex asks, then start a new chat or restart the app. In the Codex desktop app, automatic before and after pictures of a turn are not proven yet; comments and replies are.
+- Both: `avec context <thread> --agent codex` (or `claude`) and `avec reply <thread> --agent codex --receipt <receipt> --status done --text "…"` work without waiting for the plugin's tools. Use the receipt from the read you acted on.
 
-In your **app checkout**, run `avec setup codex` or `avec setup claude`. This registers the project, starts Avec and installs the plugin. Running it again repairs setup. It does not replace your app’s source or grant blanket tool permissions.
+Ask the agent to prepare stable accessibility identifiers, deterministic previews and `.avec/map.json`, following the canvas-ready skill. Then `avec capture <simulator-id>` builds and captures the first screens. `avec doctor` reports what works and what to do next. Click **Share → Share on avec.dev** in the project canvas when you want others to see it.
 
-- Codex: when setup runs inside your chat, it uses `CODEX_THREAD_ID` to link that exact chat. Otherwise run `avec connect codex <chat-id>`. Review the plugin’s local hooks in Codex. Newly installed tools may require reloading or starting a new chat; setup cannot force an already running app to load them.
-- Claude: type `/reload-plugins` yourself, then `/avec-connect` in the intended chat. The native mod keeps canvas messages in that chat. A second chat cannot silently take over. New plugin MCP connections may need a new chat even after reloading.
-- Both: `avec context <thread> --agent codex` (or `claude`) and `avec reply <thread> --agent codex --receipt <receipt> --status done --text "…"` work without waiting for MCP discovery. Use the receipt from the read you acted on.
+## People and permissions
 
-Ask the agent to prepare stable accessibility identifiers, deterministic previews and `.avec/map.json`, following the canvas-ready skill. Then `avec capture <simulator-id>` builds and captures the first screens. This runs a simulator; choose it deliberately. `avec doctor` reports the project, linked chats, map, screenshots and a receipt-backed comment round trip separately. Installation alone is not an end-to-end pass. Click **Share → Share on avec.dev** in the project canvas when you want it accessible through avec.dev.
+Each person has a level on each Mac: 1 comment, 2 prompt agents, 3 start processes, 4 approve tool use (the Mac's owner only).
+
+- **Level 2 can ask an agent for work, within limits.** A turn woken by a comment edits only inside the project. When someone below level 3 asked, it may not change build files (the Xcode project, `package.json`, scripts, `.avec/map.json`), and anything that would run a build needs level 3 or the owner's approval. Tool approvals always stay with the owner.
+- **Running someone else's build asks every time.** Pulling a teammate's build asks per build, in plain words: it runs their code on your Mac with your access. Say yes only when you know what changed.
+- **Removing someone takes effect on every Mac.** Their pending comments are dropped and their access ends everywhere, not just on the canvas.
+- **Sign out everywhere** in your account menu on avec.dev ends every signed-in browser of yours at once. Use it if you lose a device or think a sign-in leaked.
 
 ## Working together
 

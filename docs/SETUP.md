@@ -1,23 +1,57 @@
-# Setting up Avec: for the agent
+# Setting up Avec
 
-You are a coding agent (Claude Code or Codex) and someone asked you to set up Avec for the app in this checkout. This page is the whole job. Work through it in order, do what you can yourself, and stop to ask before anything that needs the person (signing in, approving a tool, choosing a simulator).
+For a person, or for a coding agent (Claude Code or Codex) asked to set up Avec for the app in this checkout. Work through it in order. An agent does what it can itself and stops to ask before anything that needs the person: signing in, trusting hooks, approving a tool, choosing a simulator.
 
-## 1. Install Avec, or use the one that is there
+## What you need
 
-- If `avec` is on the path, use it.
-- Otherwise clone the private repository `ocho-git/avec` next to the app (the person needs access), then in it: `npm ci && npm run build -w @avec/canvas` (Node 26+). Run the CLI as `node <avec>/packages/cli/src/main.ts`.
+- A Mac (macOS).
+- The app in a git checkout, and git with `user.name` and `user.email` set (`git config --global user.name`).
+- For iOS apps: Xcode, opened once, and its Command Line Tools (`xcode-select --install`). Find a simulator with `xcrun simctl list devices`; its id is the long code in brackets.
+- For websites: run `avec web install` once after installing Avec. It fetches the browser Avec captures pages with.
+- Claude Code, Codex, or both, installed and signed in.
 
-## 2. Connect this app and this chat
+## 1. Install Avec
+
+From [Releases](https://github.com/ocho-git/avec/releases), download three files into one folder: `avec-<version>-darwin-arm64.tar.gz` (or `-x64` on an Intel Mac), the `.sha256` file beside it, and `install-release.sh`. Then:
+
+```bash
+sh install-release.sh avec-<version>-darwin-arm64.tar.gz
+export PATH="$HOME/.local/share/avec/bin:$PATH"     # also add this line to ~/.zshrc
+avec --help
+```
+
+The archive brings its own Node and the Codex runtime Avec is built for. It installs to `~/.local/share/avec`; installing a newer archive switches to it in one step.
+
+### From source (for contributors)
+
+Needs Node 26 or newer.
+
+```bash
+git clone https://github.com/ocho-git/avec
+cd avec && npm ci && npm run build -w @avec/canvas
+```
+
+Then run every command below as `npx --prefix <path to avec> avec …` instead of `avec …`.
+
+## 2. Connect the app and your agent
 
 In the app's checkout:
 
-- `avec setup claude` or `avec setup codex`, for the agent you are. It registers the project, starts Avec and installs the plugin.
-- Connect this chat: Codex links itself when setup runs inside the chat; in Claude, ask the person to type `/reload-plugins` and then `/avec-connect` here.
-- If the plugin's tools have not loaded yet, `avec context` and `avec reply` on the command line do the same.
+```bash
+avec setup claude     # or: avec setup codex
+```
+
+Setup registers the checkout, starts Avec and installs the plugin. It also installs a LaunchAgent so Avec keeps running after a restart; add `--no-launch-agent` to skip that, and use `avec start` and `avec stop` yourself. Running setup again repairs it.
+
+- **Claude Code:** open a new chat in the checkout (the plugin's tools only load in a new chat), then type `/avec-connect`.
+- **Codex:** setup run inside a Codex chat links that chat. Otherwise run `avec connect codex <chat-id>`. In the Codex app, trust Avec's hooks when Codex asks, then start a new chat or restart the app; the hooks don't fire in a chat that was open before.
+- Until the plugin's tools load, `avec context` and `avec reply` on the command line do the same.
+
+**Not proven yet:** in the Codex desktop app, comments and replies work, but automatic before and after pictures of a turn have not been seen working. Use `avec capture` to refresh the pictures by hand.
 
 ## 3. Make the app's screens capturable
 
-Follow the guide for the app's platform. A project can have both.
+Ask the agent to follow the guide for the app's platform. A project can have both.
 
 | The app is | Follow |
 | --- | --- |
@@ -26,14 +60,15 @@ Follow the guide for the app's platform. A project can have both.
 
 Both end in an `.avec/map.json` and stable element identifiers.
 
-## 4. Check it works
+## 4. Open the canvas and check it works
 
-- `avec doctor` reports the project, the linked chat, the map, the stills and a comment round trip, each on its own.
-- Take the first stills (`avec capture <simulator-id>` for iOS; the live preview for web).
-- Ask the person to leave one comment on a screen tagged `@claude` or `@codex`, and answer it, so a round trip is seen for real.
+- `avec open` opens the canvas in your browser with a one-time link that signs this browser in as the owner. Run it again for a new tab or another browser.
+- Take the first pictures: `avec capture <simulator-id>` for iOS; web pages appear on their own.
+- `avec doctor` checks the project, the linked chat, the map, the pictures and a comment round trip, then this Mac: Claude Code and its version, the plugin in Claude and in Codex, the Codex versions, and Xcode with a simulator. Each line is ok, or says what to do.
+- Leave one comment on a screen tagged `@claude` or `@codex` and let the agent answer it, so a round trip is seen for real.
 
-## 5. Report
+## 5. Report (agents)
 
-In a few lines: which checks passed, which did not, and what is left for the person. Installation alone is not a pass.
+In a few lines: which checks passed, which did not, and what is left for the person. Installing alone is not a pass.
 
-More on everyday use (comments, batching, pausing, several projects): [USING-AVEC.md](USING-AVEC.md).
+Everyday use (comments, permissions, sharing, several projects): [USING-AVEC.md](USING-AVEC.md).

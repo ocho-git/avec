@@ -34,7 +34,7 @@ A self-run, multiplayer canvas where every git branch of an app is a living lane
 - **The six spikes have been run** (22 November 2026). Results are in `docs/spikes/`, throwaway code in `spikes/`. Five pass and one is partial (see "Spike results").
 - **Step 2 of the build order, the local canvas, is built and works end to end** on zwaailicht (23 November 2026). One note per milestone is in `docs/build/`; start with `M5-comments.md` for the whole loop. Steps 3 onward are not started.
 - **This folder is a git repository**, private at `github.com/ocho-git/avec`.
-- **zwaailicht has a branch for this**, `avec/canvas`, in its own worktree at `/Users/jipvandervelde/Developer/zwaailicht-avec`: previews, identifiers, the screen map, the preview host and a fixable clock. Not pushed.
+- **zwaailicht has a branch for this**, `avec/canvas`, in its own worktree at `~/Developer/zwaailicht-avec`: previews, identifiers, the screen map, the preview host and a fixable clock. Not pushed.
 - **Domains:** Jip is registering `avec.dev` and `avec.sh` himself. `avec.sh` was confirmed free two ways. `avec.dev` showed no registry record on one lookup only.
 - **Names that are taken:** the npm package `avec` and the GitHub account `avec`. A package and organisation name still has to be chosen (see "Open items").
 
@@ -193,8 +193,8 @@ Still open. Do not rely on these until measured:
 
 ## Testbeds
 
-- **iOS:** zwaailicht, at `/Users/jipvandervelde/Developer/zwaailicht`.
-- **Web:** the sudokuadaycom website, at `/Users/jipvandervelde/Documents/GitHub/sudokuadaycom` (confirmed by Jip; not the `sudokuaday.com` folder beside it).
+- **iOS:** zwaailicht, at `~/Developer/zwaailicht`.
+- **Web:** the sudokuadaycom website, at `~/Documents/GitHub/sudokuadaycom` (confirmed by Jip; not the `sudokuaday.com` folder beside it).
 
 Spikes work on throwaway clones under `spikes/<n>/testbed`, never on these folders.
 

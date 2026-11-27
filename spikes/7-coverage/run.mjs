@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const [udid, label, previewFile, previewName] = process.argv.slice(2);
-const root = '/Users/jipvandervelde/Developer/zwaailicht-avec';
+const root = process.env.AVEC_TESTBED ?? join(homedir(), 'Developer/zwaailicht-avec');
 const derived = join(homedir(), 'Library/Application Support/Avec/derived/spike7-coverage');
 const app = join(derived, 'Build/Products/Debug-iphonesimulator/ZwaailichtPreviewHost.app');
 const out = join(import.meta.dirname, 'out', label);

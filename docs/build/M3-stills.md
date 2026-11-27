@@ -2,7 +2,7 @@
 
 **Done**, with three flow steps that cannot be reached yet (listed below). 22 November 2026.
 
-The app side is on branch `avec/canvas` of zwaailicht, in its own worktree at `/Users/jipvandervelde/Developer/zwaailicht-avec` (7 commits, not pushed). Jip's own checkout and branch were not touched.
+The app side is on branch `avec/canvas` of zwaailicht, in its own worktree at `~/Developer/zwaailicht-avec` (7 commits, not pushed). Jip's own checkout and branch were not touched.
 
 ## Done when: met
 
