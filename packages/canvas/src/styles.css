@@ -321,7 +321,7 @@ body {
   pointer-events: none;
 }
 
-/* The name sits in the container's top left, in a pill, over the cards' edge; small and dim while the cards are not on
+/* The name sits in the container's top left, over the cards' edge; small and dim while the cards are not on
    the page, larger and full when they are. */
 .group-title {
   position: absolute;
@@ -340,9 +340,8 @@ body {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  padding: calc(4px + 2px * var(--f)) calc(10px + 4px * var(--f));
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text) 9%, transparent);
+  /* The same height as it had in its pill, so nothing moves; no pill behind it now. */
+  padding: calc(4px + 2px * var(--f)) 2px;
   font-size: calc(12px + 3px * var(--f));
   line-height: 1.2;
   font-weight: calc(500 + 100 * var(--f));
