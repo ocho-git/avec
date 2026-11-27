@@ -2,6 +2,10 @@
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
 
+/** How long the linked chat may stay silent before a new chat may take its place. */
+export const STALE_MS = 30_000;
+const OTHER_CHAT = 'Another chat is linked to Avec here. Type /avec-connect to use this one.';
+
 export function nativeMessage(store: Store, lanes: Lanes, base: string, body: Record<string, unknown>): object {
   const lane = lanes.laneAt(String(body.cwd ?? ''));
   if (!lane) throw new Error('Open this project with avec setup first.');
@@ -11,9 +15,14 @@ export function nativeMessage(store: Store, lanes: Lanes, base: string, body: Re
   const bound = store.meta(key);
   const action = body.action;
   if (action === 'hello' || action === 'connect') {
-    if (bound && bound !== session && action !== 'connect') return { connected: false, note: 'Another chat is linked. Use /avec-connect here to switch.' };
     const work = lanes.work.get(lane.id, 'claude');
-    if (bound && bound !== session && work && !lanes.work.finished(work, 'claude')) throw new Error('Finish or review the current canvas batch before switching chats.');
+    const busy = !!work && !lanes.work.finished(work, 'claude');
+    if (bound && bound !== session && action === 'hello') {
+      // A new chat takes over from one that has gone quiet: it polls every 1.5 s while open.
+      const seen = Number(store.meta(`native-seen:${lane.id}:claude`) ?? 0);
+      if (busy || Date.now() - seen < STALE_MS) return { connected: false, note: OTHER_CHAT };
+    }
+    if (bound && bound !== session && busy) throw new Error('Finish or review the current canvas batch before switching chats.');
     store.setMeta(key, session);
     store.setMeta(`binding:${lane.id}:claude`, session);
     store.setMeta(`native-seen:${lane.id}:claude`, String(Date.now()));

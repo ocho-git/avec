@@ -41,6 +41,7 @@ test('daemon fills more than one batch automatically, skips failures, retries ex
  const map=mapFor(origin);map.screens[0]!.webTemplate='/record/[id]';map.screens.push({...structuredClone(map.screens[0]!),id:'Alternative',title:'Other record',states:[{id:'desktop',title:'Desktop',web:{path:'/alternative',viewport:{width:400,height:300}}}]});
  writeFileSync(join(root,'.avec/map.json'),JSON.stringify(map));writeFileSync(join(root,'index.html'),'test');
  let daemon=await startDaemon({port:0,home,tidyStills:false});
+ const fetch=(url:string,init:RequestInit={})=>globalThis.fetch(url,{...init,headers:{...(init.headers as Record<string,string>|undefined),'x-avec-owner':daemon.ownerKey}});
  const lane=daemon.lanes.register(root,'p_local');
  const post=async(action:string,body:object={})=>(await fetch(`http://127.0.0.1:${daemon.port}/projects/${lane.id}/web/${action}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}));
  const status=async()=>await(await fetch(`http://127.0.0.1:${daemon.port}/projects/${lane.id}/web`)).json() as any;

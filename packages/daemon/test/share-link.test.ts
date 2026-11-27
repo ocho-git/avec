@@ -41,8 +41,8 @@ test('button linking activates without restart and sends only the chosen project
   roomBase = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const daemon = await startDaemon({ port: 0, home, rooms: roomBase, tidyStills: false });
   const base = `http://127.0.0.1:${daemon.port}`;
-  const post = (path: string, origin?: string) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) }, body: '{}' });
-  const status = async (id = 'chosen') => (await fetch(`${base}/projects/${id}/share`)).json() as Promise<any>;
+  const post = (path: string, origin?: string) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': daemon.ownerKey, ...(origin ? { origin } : {}) }, body: '{}' });
+  const status = async (id = 'chosen') => (await fetch(`${base}/projects/${id}/share`, { headers: { 'x-avec-owner': daemon.ownerKey } })).json() as Promise<any>;
   try {
     const hashes: string[] = [];
     for (const [i, id] of ['chosen', 'private'].entries()) {

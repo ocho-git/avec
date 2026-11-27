@@ -31,8 +31,10 @@ function makeRepo(): string {
 }
 
 let daemon: Daemon, base: string, repo: string, lane: Lane, home: string;
+/** What the owner's CLI sends. Agent routes ignore it. */
+const owner = () => ({ 'x-avec-owner': daemon.ownerKey });
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-  fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...owner(), ...headers }, body: JSON.stringify(body) });
 const hook = async (name: string, session: string, extra: object = {}, cwd = repo) => {
   const res = await post('/hooks', { hook_event_name: name, session_id: session, cwd, ...extra });
   assert.equal(res.status, 200);
@@ -42,7 +44,7 @@ const hook = async (name: string, session: string, extra: object = {}, cwd = rep
 
 /** A canvas connection that has said hello. `propose` resolves with the ack or the reject. */
 async function canvas(origin?: string) {
-  const ws = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`, origin ? { origin } : {});
+  const ws = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`, { headers: owner(), ...(origin ? { origin } : {}) });
   const waiting = new Map<string, (m: ServerMessage) => void>();
   const seqs: number[] = [];
   const listening: string[][] = [];
@@ -159,7 +161,7 @@ test('a comment tagged for the agent wakes the idle session, once', async () => 
   const text = await res.text();
   assert.match(text, /thread th_wake0001/);
   assert.match(text, /screen IncidentDetail, element SheetHeader\.backButton/);
-  assert.match(text, /"@claude make the back button larger"/);
+  assert.match(text, /<<<(avec-comment-[0-9a-f]{16}) c_test0001\n@claude make the back button larger\n\1>>>/);
   assert.match(text, /cannot approve tool use/);
 
   // The author is this Mac's owner whatever the canvas claimed, and the tag was worked out here.
@@ -257,18 +259,87 @@ test('only this Mac may talk to the daemon: other origins and hosts are refused'
   });
   assert.equal(rebound, 403);
   assert.equal((await fetch(`${base}/health`)).status, 200);
-  const dev = await canvas('http://localhost:5173');
-  dev.close();
+  // Vite's port is where most web projects run, so it is trusted only in Avec's own development (AVEC_DEV=1).
+  await assert.rejects(canvas('http://localhost:5173'), 'a page on port 5173 is refused, even with the key');
+  assert.equal((await post('/lanes', { cwd: repo }, { origin: 'http://127.0.0.1:5173' })).status, 403);
+});
+
+test('owner routes need the owner key; agent routes never take a web page', async () => {
+  const bare = (path: string, init: RequestInit = {}) => fetch(base + path, init);
+  // Without the key: refused, though nothing else is wrong with the request.
+  assert.equal((await bare('/lanes', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd: repo }) })).status, 403);
+  assert.equal((await bare('/builds')).status, 403);
+  assert.equal((await bare('/stills')).status, 403);
+  assert.equal((await bare('/connect', { method: 'POST', body: '{}' })).status, 403, 'linking a chat acts as the owner, so it is an owner route');
+  assert.equal((await bare('/stop', { method: 'POST' })).status, 403);
+  assert.equal((await bare(`/images/${'0'.repeat(32)}`)).status, 403);
+  assert.equal((await bare('/builds', { headers: { 'x-avec-owner': 'x'.repeat(43) } })).status, 403, 'a wrong key is no key');
+  assert.equal((await bare('/builds', { headers: owner() })).status, 200);
+  assert.equal((await bare('/builds', { headers: { cookie: `other=1; avec_owner=${daemon.ownerKey}` } })).status, 200, 'the cookie works as the header does');
+  // A page asked for without the cookie says how to get it, and may not be framed.
+  const page = await bare('/', { headers: { accept: 'text/html' } });
+  assert.equal(page.status, 403);
+  assert.match(await page.text(), /avec open/);
+  assert.equal(page.headers.get('x-frame-options'), 'DENY');
+  assert.equal(page.headers.get('content-security-policy'), "frame-ancestors 'none'");
+  // The log refuses a socket without the key: the simulator's Safari or a pulled app would otherwise be the owner.
+  await assert.rejects(new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`);
+    ws.once('open', () => { ws.close(); resolve(undefined); });
+    ws.once('error', reject);
+  }));
+  const withCookie = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`, { headers: { cookie: `avec_owner=${daemon.ownerKey}` } });
+  await new Promise<void>((resolve, reject) => { withCookie.once('open', () => resolve()); withCookie.once('error', reject); });
+  withCookie.close();
+  // Agent routes work without the key, but never from a web page, not even one on this Mac.
+  assert.equal((await bare('/setup?cwd=' + encodeURIComponent(repo))).status, 200);
+  assert.equal((await bare('/setup', { headers: { origin: 'http://127.0.0.1:5173' } })).status, 403);
+  assert.equal((await bare('/tools/context?thread=th_none', { headers: { origin: 'http://127.0.0.1:61234' } })).status, 403);
+});
+
+test('a new chat takes over from a linked chat only once that one has gone quiet', async () => {
+  // A daemon of its own: a linked chat changes how comments reach the agent in the other tests.
+  const own = await startDaemon({ port: 0, home: temp('home-native'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const checkout = makeRepo();
+  const ownLane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: checkout }) })).json()) as Lane;
+  const native = async (session: string, action = 'hello') => (await (await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd: checkout, session, action }) })).json()) as { connected: boolean; note?: string };
+  try {
+    assert.equal((await native('chat-first')).connected, true);
+    const second = await native('chat-second');
+    assert.equal(second.connected, false);
+    assert.equal(second.note, 'Another chat is linked to Avec here. Type /avec-connect to use this one.');
+    own.store.setMeta(`native-seen:${ownLane.id}:claude`, String(Date.now() - 31_000));
+    assert.equal((await native('chat-second')).connected, true, 'the first has not been seen for over 30 s');
+    assert.equal((await native('chat-first', 'poll')).connected, false, 'and the first is now unlinked');
+    assert.equal((await native('chat-first', 'connect')).connected, true, '/avec-connect still switches back at once');
+  } finally { await own.close(); }
+});
+
+test('the owner link sets the cookie once the key is right, and only sends the browser to a page here', async () => {
+  const open = (query: string) => fetch(`${base}/open?${query}`, { redirect: 'manual' });
+  assert.equal((await open('key=wrong')).status, 403);
+  const good = await open(`key=${daemon.ownerKey}&to=${encodeURIComponent('/?local&project=x')}`);
+  assert.equal(good.status, 303);
+  assert.equal(good.headers.get('location'), '/?local&project=x');
+  const set = good.headers.get('set-cookie') ?? '';
+  assert.match(set, new RegExp(`^avec_owner=${daemon.ownerKey};`));
+  assert.match(set, /HttpOnly/);
+  assert.match(set, /SameSite=Strict/);
+  assert.match(set, /Path=\//);
+  for (const to of ['//evil.example/', 'https://evil.example/', '/\\evil.example', 'javascript:alert(1)']) {
+    assert.equal((await open(`key=${daemon.ownerKey}&to=${encodeURIComponent(to)}`)).headers.get('location'), '/', `${to} is not followed`);
+  }
 });
 
 test('images are stored once by content and served scaled', async () => {
   const png = solidPng(900, 300);
   const hash = daemon.store.putImage(png);
   assert.equal(daemon.store.putImage(png), hash);
-  const full = await fetch(`${base}/images/${hash}`);
+  const full = await fetch(`${base}/images/${hash}`, { headers: owner() });
   assert.equal(full.headers.get('content-type'), 'image/png');
   assert.equal(Buffer.from(await full.arrayBuffer()).readUInt32BE(16), 900);
-  const smallRes = await fetch(`${base}/images/${hash}?w=300`);
+  const smallRes = await fetch(`${base}/images/${hash}?w=300`, { headers: owner() });
   assert.equal(smallRes.headers.get('content-type'), 'image/webp');
   const { default: sharp } = await import('sharp');
   assert.equal((await sharp(Buffer.from(await smallRes.arrayBuffer())).metadata()).width, 320, 'the next size up from what was asked');
@@ -277,15 +348,15 @@ test('images are stored once by content and served scaled', async () => {
   const still = await daemon.store.putStill(shot);
   assert.deepEqual([still.width, still.height], [600, 400]);
   assert.ok(daemon.store.hasImage(still.hash) && daemon.store.tiles.has(still.hash) && !daemon.store.filePath(still.hash));
-  const stored = await fetch(`${base}/images/${still.hash}`);
+  const stored = await fetch(`${base}/images/${still.hash}`, { headers: owner() });
   assert.equal(stored.headers.get('content-type'), 'image/png');
-  const narrow = await fetch(`${base}/images/${still.hash}?w=300`);
+  const narrow = await fetch(`${base}/images/${still.hash}?w=300`, { headers: owner() });
   assert.equal((await sharp(Buffer.from(await narrow.arrayBuffer())).metadata()).width, 320);
   const back = await sharp(Buffer.from(await stored.arrayBuffer())).raw().toBuffer(), was = await sharp(shot).raw().toBuffer();
   assert.ok(back.equals(was), 'no pixel changed');
   assert.equal((await daemon.store.putStill(shot)).hash, still.hash, 'the same picture is stored once');
-  assert.equal((await fetch(`${base}/images/${'0'.repeat(32)}`)).status, 404);
-  assert.equal((await fetch(`${base}/images/..%2Fcanvas.sqlite`)).status, 404);
+  assert.equal((await fetch(`${base}/images/${'0'.repeat(32)}`, { headers: owner() })).status, 404);
+  assert.equal((await fetch(`${base}/images/..%2Fcanvas.sqlite`, { headers: owner() })).status, 404);
 });
 
 test('the log and what is waiting for the agent survive a restart', async () => {
@@ -349,6 +420,7 @@ test('the daemon serves the built canvas, and only files inside it', async () =>
   const served = await startDaemon({ port: 0, home: temp('home2'), canvasDir: dist });
   try {
     const at = `http://127.0.0.1:${served.port}`;
+    const fetch = (url: string) => globalThis.fetch(url, { headers: { cookie: `avec_owner=${served.ownerKey}` } });
     const index = await fetch(`${at}/`);
     assert.match(await index.text(), /<title>Canvas<\/title>/);
     assert.equal(index.headers.get('cache-control'), 'no-cache');
@@ -387,13 +459,13 @@ test('reopening a thread with a note sends the note back to the agent, tagged or
 
 test('a picture is uploaded first, then placed on the canvas by its hash', async () => {
   const c = await canvas();
-  const uploaded = (await (await fetch(`${base}/images`, { method: 'POST', headers: { 'content-type': 'image/png' }, body: new Uint8Array(solidPng(120, 80)) })).json()) as { hash: string; width: number; height: number };
+  const uploaded = (await (await fetch(`${base}/images`, { method: 'POST', headers: { 'content-type': 'image/png', ...owner() }, body: new Uint8Array(solidPng(120, 80)) })).json()) as { hash: string; width: number; height: number };
   assert.deepEqual([uploaded.width, uploaded.height], [120, 80]);
   const media = { id: fresh('m'), laneId: lane.id, place: { view: 'grid' as const, x: 10, y: 20, width: 240 }, image: { ...uploaded, scale: 1 }, author: { kind: 'system' as const }, createdAt: 0 };
   assert.equal((await c.propose({ type: 'media.added', media })).t, 'ack');
   assert.deepEqual(daemon.store.state.media[media.id]?.author, daemon.me);
   assert.equal((await c.propose({ type: 'media.added', media: { ...media, id: fresh('m'), image: { ...media.image, hash: '0'.repeat(32) } } })).t, 'reject', 'a hash that was never uploaded is refused');
-  assert.equal((await fetch(`${base}/images`, { method: 'POST', body: 'not a picture' })).status, 400);
+  assert.equal((await fetch(`${base}/images`, { method: 'POST', headers: owner(), body: 'not a picture' })).status, 400);
   assert.equal((await fetch(`${base}/images`, { method: 'POST', headers: { origin: 'https://evil.example' }, body: new Uint8Array(solidPng(4, 4)) })).status, 403);
   assert.equal((await c.propose({ type: 'media.removed', mediaId: media.id })).t, 'ack');
   assert.equal(daemon.store.state.media[media.id], undefined);
@@ -470,7 +542,7 @@ test('a log has a name that lasts as long as it does, and no other log shares it
   const again = new Store(first); assert.equal(again.logId, idA, 'the same log after a restart'); again.close();
   const b = new Store(second); assert.notEqual(b.logId, idA, 'another log, another name'); b.close();
   const welcome = await new Promise<ServerMessage>((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`);
+    const ws = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`, { headers: owner() });
     ws.on('open', () => ws.send(JSON.stringify({ t: 'hello', canvasId: 'local', since: 0 })));
     ws.on('message', (raw) => { const m = JSON.parse(String(raw)) as ServerMessage; if (m.t === 'welcome') { resolve(m); ws.close(); } });
   });

@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 // The `avec` command. Run it in an app's checkout: it starts the daemon if needed and makes the checkout a lane.
+import './node-version.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { avecHome, defaultPort, startDaemon } from '@avec/daemon';
+import { avecHome, defaultPort, OWNER_HEADER, readOwnerKey, startDaemon } from '@avec/daemon';
 import type { Lane } from '@avec/protocol';
 import { codexCLI, CODEX_VERSION } from '../../daemon/src/codex/rpc.ts';
+import { claudePluginInstalled, installedPluginCopies, pinPluginNode, stableNode } from './plugin-node.ts';
+import { installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, removeLaunchAgent, unloadLaunchAgent } from './launch-agent.ts';
 
 const port = Number(process.env.AVEC_PORT ?? (process.env.AVEC_DAEMON ? new URL(process.env.AVEC_DAEMON).port : undefined)) || defaultPort;
 const base = `http://127.0.0.1:${port}`;
@@ -17,34 +20,104 @@ const pidFile = join(home, 'daemon.pid');
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginDir = join(here, '..', '..', 'plugin');
 
-const health = async (): Promise<{ seq: number; lanes: number; listening?: number } | undefined> => {
+type Health = { seq: number; lanes: number; listening?: number; pid?: number };
+const health = async (): Promise<Health | undefined> => {
   try {
     const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(1500) });
-    return res.ok ? ((await res.json()) as { seq: number; lanes: number; listening?: number }) : undefined;
+    return res.ok ? ((await res.json()) as Health) : undefined;
   } catch {
     return undefined;
   }
 };
+const waitFor = async (up: boolean, tries: number): Promise<boolean> => {
+  for (let i = 0; i < tries; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (!!(await health()) === up) return true;
+  }
+  return false;
+};
+
+/** The daemon gets a clean environment: nothing of the agent shell `avec` may have been run from. */
+function daemonEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (name === 'CLAUDECODE' || name === 'AVEC_SESSION' || name === 'CODEX_THREAD_ID' || name.startsWith('CLAUDE_CODE_') || name.startsWith('CODEX_')) continue;
+    env[name] = value;
+  }
+  return env;
+}
 
 async function ensureDaemon(): Promise<boolean> {
   if (await health()) return false;
   mkdirSync(home, { recursive: true });
+  // With the LaunchAgent installed, launchd runs the daemon, so a crash restarts it.
+  if (launchAgentServes(home, port) && loadLaunchAgent() && await waitFor(true, 60)) return true;
   const log = openSync(join(home, 'daemon.log'), 'a');
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'daemon'], { detached: true, stdio: ['ignore', log, log], env: process.env });
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'daemon'], { detached: true, stdio: ['ignore', log, log], env: daemonEnv() });
   child.unref();
-  for (let i = 0; i < 40; i++) {
-    await new Promise((r) => setTimeout(r, 100));
-    if (await health()) return true;
-  }
+  if (await waitFor(true, 40)) return true;
   throw new Error(`The daemon did not start. See ${join(home, 'daemon.log')}.`);
 }
 
+/** Stops the daemon: by asking it, or else by its pid, but only when that pid is the daemon that answers. */
+async function stopDaemon(): Promise<'stopped' | 'not running'> {
+  // launchd keeps a crashed daemon running, not one that stopped cleanly. It is unloaded too, until the next login.
+  const unload = () => { if (launchAgentServes(home, port)) unloadLaunchAgent(); };
+  const running = await health();
+  if (!running) {
+    unload();
+    rmSync(pidFile, { force: true });
+    return 'not running';
+  }
+  try {
+    const res = await fetch(`${base}/stop`, { method: 'POST', headers: ownerHeaders(), signal: AbortSignal.timeout(5000) });
+    if (res.ok && await waitFor(false, 100)) { unload(); return 'stopped'; }
+  } catch { /* Fall back to the pid. */ }
+  let pid: number | undefined;
+  try { pid = Number(readFileSync(pidFile, 'utf8').trim()) || undefined; } catch { pid = undefined; }
+  if (pid && running.pid === pid) {
+    try { process.kill(pid, 'SIGTERM'); } catch { /* Gone already. */ }
+    if (await waitFor(false, 100)) { unload(); return 'stopped'; }
+  }
+  unload();
+  if (!(await health())) return 'stopped';
+  throw new Error('The daemon is running but did not stop. Run `avec open` to check it is this Avec, or quit it from Activity Monitor.');
+}
+
 const option = (name: string): string | undefined => { const i = process.argv.indexOf(name); return i < 0 ? undefined : process.argv[i + 1]; };
+/** The routes hooks and tools use. Every other route is the owner's and needs the key. */
+const AGENT_ROUTE = /^\/(hooks|wait|native|delivery|setup)(\?|$)|^\/tools\//;
+const ownerHeaders = (): Record<string, string> => {
+  const key = readOwnerKey(home);
+  return key ? { [OWNER_HEADER]: key } : {};
+};
 async function api(path: string, body?: object): Promise<any> {
-  const response = await fetch(`${base}${path}`, { ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(90_000) });
+  const headers = { ...(body ? { 'content-type': 'application/json' } : {}), ...(AGENT_ROUTE.test(path) ? {} : ownerHeaders()) };
+  const response = await fetch(`${base}${path}`, { ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}), headers, signal: AbortSignal.timeout(90_000) });
   const result = await response.json() as any;
   if (!response.ok) throw new Error(result.error ?? result.reason ?? `Avec answered ${response.status}.`);
   return result;
+}
+/** The canvas, through the link that gives this browser the owner's cookie. */
+function canvasLink(laneId: string): string {
+  const to = `/?local&project=${encodeURIComponent(laneId)}`;
+  const key = readOwnerKey(home);
+  return key ? `${base}/open?key=${key}&to=${encodeURIComponent(to)}` : `${base}${to}`;
+}
+/** This install's root, by the path that lasts: a release's `current` link, not the versioned folder. */
+function installRoot(): string {
+  return resolve(dirname(process.argv[1] ?? fileURLToPath(import.meta.url)), '..', '..', '..');
+}
+function agentNode(): string {
+  const bundled = join(installRoot(), 'bin', 'node');
+  return existsSync(bundled) ? bundled : stableNode();
+}
+async function confirm(question: string, yes: boolean): Promise<boolean> {
+  if (!process.stdin.isTTY) return yes;
+  process.stdout.write(`${question} ${yes ? '[Y/n]' : '[y/N]'} `);
+  const answer = await new Promise<string>((done) => process.stdin.once('data', (d) => done(String(d).trim().toLowerCase())));
+  process.stdin.pause();
+  return answer === '' ? yes : answer === 'y' || answer === 'yes';
 }
 async function startProjectWeb(lane: Lane): Promise<void> {
   if (!(lane.platforms ?? [lane.platform]).includes('web')) return;
@@ -66,21 +139,29 @@ try {
     case 'open': {
       const started = await ensureDaemon();
       const agent = process.argv.includes('--codex') ? 'codex' : 'claude';
-      const res = await fetch(`${base}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd: process.cwd(), agent }) });
-      const body = (await res.json()) as Lane & { error?: string };
-      if (!res.ok) throw new Error(body.error ?? 'Could not register this folder.');
+      const body = (await api('/lanes', { cwd: process.cwd(), agent })) as Lane;
       console.log(`${started ? 'Started the daemon. ' : ''}Lane "${body.title}" on branch ${body.branch}.`);
-      const url = `${base}/?local&project=${encodeURIComponent(body.id)}`;
+      const url = canvasLink(body.id);
       await startProjectWeb(body);
+      // The link carries this Mac's owner key: it signs this browser in to the daemon. Keep it to yourself.
       console.log(`Canvas: ${url}`);
       if (!process.argv.includes('--no-browser')) spawn('open', [url], { stdio: 'ignore' }).on('error', () => {});
-      console.log(`Claude Code: start it here with  claude --plugin-dir "${pluginDir}"`);
+      console.log(claudePluginInstalled() ? 'Claude Code: the Avec plugin is installed. In your chat, type /avec-connect.' : `Claude Code: run avec setup claude, or start it here with  claude --plugin-dir "${pluginDir}"`);
       console.log('Codex: use its circle in the canvas to link your Codex app chat. Install the plugin with avec setup codex.');
       break;
     }
     case 'setup': {
-      const agent = process.argv[3] ?? (process.env.CODEX_THREAD_ID ? 'codex' : 'claude');
-      if (!['claude', 'codex'].includes(agent)) throw new Error('Usage: avec setup [claude|codex]');
+      const agent = process.argv.slice(3).find((a) => !a.startsWith('--')) ?? (process.env.CODEX_THREAD_ID ? 'codex' : 'claude');
+      if (!['claude', 'codex'].includes(agent)) throw new Error('Usage: avec setup [claude|codex] [--no-launch-agent]');
+      if (!process.argv.includes('--no-launch-agent') && await confirm('Keep Avec running at login?', true)) {
+        // The daemon then runs under launchd. One started by hand gives way to it.
+        const spec = { node: agentNode(), script: join(installRoot(), 'packages', 'cli', 'src', 'main.ts'), home, port, path: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' };
+        if (!launchAgentCurrent(spec)) {
+          if (await health()) await stopDaemon();
+          installLaunchAgent(spec);
+          console.log(`Avec now starts at login (${launchAgentFile()}). Undo with avec uninstall-agent.`);
+        }
+      }
       await ensureDaemon();
       const lane = await api('/lanes', { cwd: process.cwd(), agent });
       await startProjectWeb(lane);
@@ -90,14 +171,16 @@ try {
           const result = spawnSync(process.execPath, [codexCLI(), ...args], { stdio: 'inherit' });
           if (result.status !== 0) throw new Error('Codex plugin installation did not finish. Run setup again to repair it.');
         }
+        pinInstalledPlugin();
         if (process.env.CODEX_THREAD_ID) await api('/connect', { cwd: process.cwd(), thread: process.env.CODEX_THREAD_ID });
         console.log('Installed for Codex. Review Avec’s hooks in Codex. If tools are missing in this chat, use avec context/reply now; reload or open a new chat to load the plugin.');
       } else {
         const result = spawnSync('claude', ['plugin', 'install', 'avec', '--marketplace', root], { stdio: 'inherit' });
         if (result.status !== 0) throw new Error('Claude plugin installation did not finish. Install Claude Code, then run setup again.');
+        pinInstalledPlugin();
         console.log('Installed for Claude. Type /reload-plugins directly in Claude, then /avec-connect. Plugin MCP tools may need a new chat; avec context/reply work immediately.');
       }
-      console.log(`Canvas: ${base}/?local&project=${encodeURIComponent(lane.id)}`);
+      console.log(`Canvas: ${canvasLink(lane.id)}`);
       await showReadiness();
       break;
     }
@@ -143,12 +226,20 @@ try {
       break;
     }
     case 'daemon': {
-      const daemon = await startDaemon({ port });
+      // Only this daemon's own pid file is removed: another may have written its own since.
+      const done = () => {
+        try { if (readFileSync(pidFile, 'utf8').trim() === String(process.pid)) rmSync(pidFile, { force: true }); } catch { /* Gone already. */ }
+        process.exit(0);
+      };
+      const daemon = await startDaemon({ port, onStop: done });
       writeFileSync(pidFile, String(process.pid));
       console.log(`${new Date().toISOString()} avec daemon on ${base}, data in ${daemon.store.dir}`);
-      for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-        process.on(signal, () => void daemon.close().then(() => { rmSync(pidFile, { force: true }); process.exit(0); }));
-      }
+      for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void daemon.close().then(done));
+      break;
+    }
+    case 'start': {
+      const started = await ensureDaemon();
+      console.log(started ? `Avec is running on ${base}.` : `Avec was already running on ${base}.`);
       break;
     }
     case 'web': {
@@ -167,7 +258,7 @@ try {
       // A capture of a whole app takes minutes, and `fetch` gives up on an answer after five. So: a plain request.
       const sent = JSON.stringify({ cwd: process.cwd(), device, ...(process.argv.includes('--web') ? { runtime: 'web' } : {}) });
       const { status, text } = await new Promise<{ status: number; text: string }>((resolve, reject) => {
-        const req = request(`${base}/capture`, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(sent) } }, (res) => {
+        const req = request(`${base}/capture`, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(sent), ...ownerHeaders() } }, (res) => {
           let text = '';
           res.setEncoding('utf8').on('data', (chunk) => (text += chunk)).on('end', () => resolve({ status: res.statusCode ?? 0, text }));
         });
@@ -203,10 +294,7 @@ try {
       writeFileSync(join(home, 'share.json'), JSON.stringify({ laneId: sharingLane.id, url: rooms, canvasId: linked.canvas, host: linked.host, token: linked.token }, null, 2), { mode: 0o600 });
       chmodSync(join(home, 'share.json'), 0o600);
       // The daemon reads this when it starts.
-      if (existsSync(pidFile)) {
-        try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGTERM'); } catch { /* Not running. */ }
-        await new Promise((r) => setTimeout(r, 800));
-      }
+      await stopDaemon();
       await ensureDaemon();
       console.log(`This Mac now shares its lanes as ${linked.owner.name}:\n  ${rooms}/c/${linked.canvas}`);
       break;
@@ -214,7 +302,7 @@ try {
     case 'pull': {
       // avec pull [lane] [simulator UDID]: run another lane's newest build in a simulator here, with no build on this Mac.
       await ensureDaemon();
-      const { builds } = (await (await fetch(`${base}/builds`)).json()) as { builds: { lane: string; title?: string; mine: boolean; trusted: boolean; bytes: number }[] };
+      const { builds } = (await api('/builds')) as { builds: { lane: string; title?: string; mine: boolean; versionId: string; warning?: string; bytes: number }[] };
       const others = builds.filter((b) => !b.mine);
       const wanted = process.argv[3];
       const pick = wanted ? others.find((b) => b.lane === wanted || b.title === wanted) : others.length === 1 ? others[0] : undefined;
@@ -222,26 +310,22 @@ try {
         console.log(others.length ? `Which lane?\n${others.map((b) => `  avec pull ${b.title ?? b.lane}`).join('\n')}` : 'No lane on another Mac has a build to pull yet.');
         break;
       }
-      let trust = pick.trusted;
-      if (!trust) {
-        // The one question this command asks: it is about running someone else's code here.
-        process.stdout.write(`"${pick.title ?? pick.lane}" was built on another person's Mac. Running it runs their code on this Mac, in the simulator, with no sandbox.\nRun builds from them? [y/N] `);
-        const answer = await new Promise<string>((resolve) => process.stdin.once('data', (d) => resolve(String(d).trim().toLowerCase())));
-        process.stdin.pause();
-        if (answer !== 'y' && answer !== 'yes') { console.log('Not run.'); break; }
-        trust = true;
+      // The one question this command asks, about this build only: it runs someone else's code here, as you.
+      if (!pick.mine) {
+        console.log(`"${pick.title ?? pick.lane}" was built on another person's Mac. ${pick.warning ?? 'This runs their code on your Mac with your access.'}`);
+        if (!process.stdin.isTTY || !await confirm(`Run this build (${pick.versionId})?`, false)) { console.log('Not run.'); break; }
       }
-      const res = await fetch(`${base}/pull`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lane: pick.lane, trust, ...(process.argv[4] ? { device: process.argv[4] } : {}) }) });
-      const answer = (await res.json()) as { running?: string; seconds?: number; error?: string };
+      const res = await fetch(`${base}/pull`, { method: 'POST', headers: { 'content-type': 'application/json', ...ownerHeaders() }, body: JSON.stringify({ lane: pick.lane, ...(pick.mine ? {} : { trust: pick.versionId }), ...(process.argv[4] ? { device: process.argv[4] } : {}) }) });
+      const answer = (await res.json()) as { running?: string; seconds?: number; error?: string; needsTrust?: boolean };
+      if (answer.needsTrust) throw new Error('A newer build arrived while you were asked. Run avec pull again to see it.');
       if (!res.ok) throw new Error(answer.error ?? 'The build could not be run.');
       console.log(`Running ${answer.running} after ${answer.seconds} s.`);
       break;
     }
     case 'unshare': {
       rmSync(join(home, 'share.json'), { force: true });
-      if (existsSync(pidFile)) {
-        try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGTERM'); } catch { /* Not running. */ }
-        await new Promise((r) => setTimeout(r, 800));
+      if (await health()) {
+        await stopDaemon();
         await ensureDaemon();
       }
       console.log('This Mac no longer shares its lanes. What it already sent stays in the room.');
@@ -250,7 +334,7 @@ try {
     case 'status': {
       const state = await health();
       console.log(state ? `Running on ${base}: ${state.lanes} lane${state.lanes === 1 ? '' : 's'}, ${state.seq} log entries. ${state.listening ? 'An agent is listening for comments.' : 'No agent is listening: open Claude Code in the lane to pick up comments.'}` : 'Not running.');
-      const stills = state ? ((await fetch(`${base}/stills`, { signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.json() : undefined), () => undefined)) as { stills: number; tiles: number; bytes: number; files: number; keepDays: number | null; old: { stills: number; bytes: number } } | undefined) : undefined;
+      const stills = state ? ((await fetch(`${base}/stills`, { headers: ownerHeaders(), signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.json() : undefined), () => undefined)) as { stills: number; tiles: number; bytes: number; files: number; keepDays: number | null; old: { stills: number; bytes: number } } | undefined) : undefined;
       if (stills) {
         const mb = (n: number) => `${(n / 1e6).toFixed(1)} MB`;
         console.log(`Stills: ${stills.stills} kept as ${stills.tiles} shared tiles, ${mb(stills.bytes)}.${stills.files ? ` ${stills.files} still to move over.` : ''}`);
@@ -259,16 +343,24 @@ try {
       break;
     }
     case 'stop': {
-      if (!existsSync(pidFile)) { console.log('Not running.'); break; }
-      process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGTERM');
-      console.log('Stopped.');
+      console.log((await stopDaemon()) === 'stopped' ? 'Stopped.' : 'Not running.');
+      break;
+    }
+    case 'uninstall-agent': {
+      console.log(removeLaunchAgent() ? 'Avec no longer starts at login. The daemon is stopped; avec start runs it again.' : 'Avec was not set to start at login.');
       break;
     }
     default:
-      console.log('Web: avec web start|stop|status (routes and sizes live in .avec/map.json)\nSetup: avec setup [claude|codex] | avec connect codex | avec doctor [--json] | avec context <thread> | avec reply <thread> | avec pause|resume [claude|codex]');
-      console.log('Usage: avec [open | capture <simulator UDID> | share [address] | unshare | status | stop | daemon]\n  open    (default) start the daemon if needed and make this checkout a lane\n  web     start|stop|status the project’s live web preview; install prepares its snapshot browser\n  capture [--web] save web snapshots, or build the app, walk the flows of the screen map in that simulator, add the stills\n  share   link this Mac to a shared canvas; you agree in a signed-in browser\n  unshare stop sharing from this Mac\n  status  show whether the daemon runs\n  stop    stop the daemon\n  daemon  run the daemon in the foreground');
+      console.log('Web: avec web start|stop|status (routes and sizes live in .avec/map.json)\nSetup: avec setup [claude|codex] [--no-launch-agent] | avec uninstall-agent | avec connect codex | avec doctor [--json] | avec context <thread> | avec reply <thread> | avec pause|resume [claude|codex]');
+      console.log('Usage: avec [open | start | capture <simulator UDID> | share [address] | unshare | pull [lane] | status | stop | daemon]\n  open    (default) start the daemon if needed, make this checkout a lane, and open the canvas\n  start   start the daemon\n  web     start|stop|status the project’s live web preview; install prepares its snapshot browser\n  capture [--web] save web snapshots, or build the app, walk the flows of the screen map in that simulator, add the stills\n  share   link this Mac to a shared canvas; you agree in a signed-in browser\n  unshare stop sharing from this Mac\n  status  show whether the daemon runs\n  stop    stop the daemon\n  daemon  run the daemon in the foreground');
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
+}
+
+/** Points the installed plugin copies at this Node, so hooks and tools work without Homebrew on PATH. */
+function pinInstalledPlugin(): void {
+  const node = agentNode();
+  for (const copy of installedPluginCopies()) pinPluginNode(copy, { claude: node, codex: node });
 }

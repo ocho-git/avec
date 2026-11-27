@@ -5,6 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writ
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { pinPluginNode } from '../packages/cli/src/plugin-node.ts';
 if (process.platform !== 'darwin') throw new Error('Build releases on macOS for their target architecture.');
 const root = resolve(import.meta.dirname, '..');
 execFileSync('npm', ['run', 'build', '-w', '@avec/canvas'], { cwd: root, stdio: 'inherit' });
@@ -40,18 +41,7 @@ try {
   const plugin = join(stage, 'packages/plugin');
   cpSync(join(stage, 'bin/node'), join(plugin, 'bin/node'));
   cpSync(join(stage, 'bin/NODE-LICENSE'), join(plugin, 'bin/NODE-LICENSE'));
-  for (const [file, command] of [['codex.mcp.json', './bin/node'], ['.mcp.json', '${CLAUDE_PLUGIN_ROOT}/bin/node']]) {
-    const path = join(plugin, file), config = JSON.parse(readFileSync(path, 'utf8'));
-    config.mcpServers.avec.command = command;
-    writeFileSync(path, JSON.stringify(config, null, 2) + '\n');
-  }
-  for (const [file, variable] of [['hooks/codex.json', 'PLUGIN_ROOT'], ['hooks/hooks.json', 'CLAUDE_PLUGIN_ROOT']]) {
-    const path = join(plugin, file), config = JSON.parse(readFileSync(path, 'utf8'));
-    for (const groups of Object.values(config.hooks)) for (const group of groups) for (const hook of group.hooks) {
-      if (hook.type === 'command' && hook.command.startsWith('node ')) hook.command = '"${' + variable + '}/bin/node" ' + hook.command.slice(5);
-    }
-    writeFileSync(path, JSON.stringify(config, null, 2) + '\n');
-  }
+  pinPluginNode(plugin, { claude: '${CLAUDE_PLUGIN_ROOT}/bin/node', codex: '${PLUGIN_ROOT}/bin/node', codexMcp: './bin/node' });
   execFileSync(join(stage, 'bin/node'), ['--version'], { stdio: 'inherit' });
   writeFileSync(join(stage, 'bin/avec'), '#!/bin/sh\nAVEC_INSTALL=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\nexec "$AVEC_INSTALL/bin/node" "$AVEC_INSTALL/packages/cli/src/main.ts" "$@"\n');
   chmodSync(join(stage, 'bin/avec'), 0o755);

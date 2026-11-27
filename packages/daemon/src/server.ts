@@ -41,6 +41,7 @@ import { clearOldStills, convertStills, type Converted } from './keep.ts';
 import { rescaleHelper } from './rescale.ts';
 import { Broadcast } from './stream.ts';
 import { avecHome, Store } from './store.ts';
+import { cookie, OWNER_COOKIE, OWNER_HEADER, ownerKey, sameKey } from './key.ts';
 
 export { admit } from '@avec/protocol';
 
@@ -54,6 +55,8 @@ export interface Daemon {
   /** Set when this Mac shares its canvas with a room. */
   share?: Share;
   me: Actor & { kind: 'person' };
+  /** What the owner's CLI and browser send. Kept in `owner-key` in the daemon's folder. */
+  ownerKey: string;
   close(): Promise<void>;
 }
 
@@ -61,8 +64,13 @@ export interface DaemonOptions {
   codexConnect?: CodexConnect;
   port?: number;
   home?: string;
-  /** Other origins a canvas may be served from, such as the Vite dev server. */
+  /**
+   * Other origins a canvas may be served from, such as the Vite dev server. A page there counts as the owner, so by
+   * default there are none: only with AVEC_DEV=1 is Vite's port trusted, since most web projects serve there too.
+   */
   devOrigins?: string[];
+  /** Called after `POST /stop` has closed the daemon. The CLI exits there. */
+  onStop?: () => void;
   /** Folder of the built canvas app. Defaults to `packages/canvas/dist` beside this package. */
   canvasDir?: string;
   /** False in tests: do not move old stills into the tile store or clear old ones in the background. */
@@ -94,7 +102,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const store = new Store(options.home ?? avecHome());
   const lanes = new Lanes(store);
   const webCaptureAbort = new AbortController();
-  const web = new WebProjects(store.dir, () => [`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...(options.devOrigins ?? ['http://127.0.0.1:5173', 'http://localhost:5173'])], lane => lanes.syncMap(lane));
+  const devOrigins = options.devOrigins ?? (process.env.AVEC_DEV === '1' ? ['http://127.0.0.1:5173', 'http://localhost:5173'] : []);
+  const key = ownerKey(store.dir);
+  const web = new WebProjects(store.dir, () => [`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...devOrigins], lane => lanes.syncMap(lane));
   lanes.endStaleTurns();
   const me = localPerson();
   // On this Mac's own page its owner is `me`. Once shared, the room has told us who that is there too.
@@ -106,7 +116,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     }
   })();
   lanes.here = known ? { host: known.host, owners: new Set([me.id, known.owner.id]) } : { owners: new Set([me.id]) };
-  const devOrigins = options.devOrigins ?? ['http://127.0.0.1:5173', 'http://localhost:5173'];
   const simulators = new Map<string, Simulator>();
   const deviceJobs = new Map<string, Queue>();
   const deviceQueue = (udid: string) => {
@@ -119,9 +128,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   // Which simulator each lane captures in, remembered across restarts.
   const settingsFile = join(store.dir, 'settings.json');
+  // `trusted` is from before builds were agreed to one version at a time. It is still read, and kept, but no longer
+  // counts as a yes.
   const settings: { devices: Record<string, string>; trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent; takeModel?: string } = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : { devices: {} };
-  /** People whose builds this Mac's owner has agreed to run here. */
-  const trusted: string[] = settings.trusted ?? [];
 
   // Stills from before the tile store move into it, in the background; then old ones go, if the owner said so
   // (`keepStillsDays` in settings.json; without it nothing is ever removed).
@@ -440,12 +449,26 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
    * reach 127.0.0.1 from the browser and post a comment tagged for the agent. So: the Host must be ours
    * (stops DNS rebinding) and an Origin, when the browser sends one, must be the canvas's.
    */
+  const ownOrigins = () => [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
   const allowed = (req: IncomingMessage): boolean => {
-    const hosts = [`127.0.0.1:${port}`, `localhost:${port}`];
-    if (!hosts.includes(req.headers.host ?? '')) return false;
+    if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host ?? '')) return false;
     const origin = req.headers.origin;
-    return origin === undefined || hosts.some((h) => origin === `http://${h}`) || devOrigins.includes(origin);
+    return origin === undefined || ownOrigins().includes(origin) || devOrigins.includes(origin);
   };
+  /**
+   * The owner: the CLI with the key in a header, or the owner's browser with it in a cookie. Anything else on this
+   * Mac reaches 127.0.0.1 too (the simulator's Safari, a pulled app, a project's dev server), so neither an Origin
+   * nor its absence is enough. Cookies on 127.0.0.1 go to every port, so the Origin check above stays as well.
+   * In Avec's own development (AVEC_DEV=1) the Vite page also counts, as before.
+   */
+  const isOwner = (req: IncomingMessage): boolean => {
+    const header = req.headers[OWNER_HEADER];
+    if (typeof header === 'string' && sameKey(header, key)) return true;
+    if (sameKey(cookie(req.headers.cookie, OWNER_COOKIE), key)) return true;
+    return req.headers.origin !== undefined && devOrigins.includes(req.headers.origin);
+  };
+  /** Agent routes: what hooks and tools call. They never act as the owner, and a browser page may not call them. */
+  const agentCaller = (req: IncomingMessage): boolean => req.headers.origin === undefined || ownOrigins().includes(req.headers.origin);
 
   const json = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
@@ -463,11 +486,35 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   const http: Server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    // No page of the daemon's may be framed: a page elsewhere could line up a click with Allow.
+    res.setHeader('content-security-policy', "frame-ancestors 'none'");
+    res.setHeader('x-frame-options', 'DENY');
     if (!allowed(req)) return void res.writeHead(403).end('Not allowed from here.');
     const origin = req.headers.origin;
     if (origin) res.setHeader('access-control-allow-origin', origin);
     try {
-      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(share ? { share: share.status } : {}), ...(broadcast ? { stream: broadcast.status } : {}) });
+      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(share ? { share: share.status } : {}), ...(broadcast ? { stream: broadcast.status } : {}) });
+      // The owner's browser gets its cookie here, from the link `avec open` prints.
+      if (req.method === 'GET' && url.pathname === '/open') {
+        if (!sameKey(url.searchParams.get('key') ?? undefined, key)) return refusePage(res);
+        const to = url.searchParams.get('to') ?? '/';
+        const safe = /^\/(?![/\\])[^\\\r\n]*$/.test(to) ? to : '/';
+        res.writeHead(303, {
+          location: safe, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+          'set-cookie': `${OWNER_COOKIE}=${key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`,
+        });
+        return void res.end();
+      }
+      if (AGENT.test(url.pathname)) {
+        if (!agentCaller(req)) return json(res, 403, { error: 'Not allowed from a web page.' });
+      } else if (!isOwner(req)) {
+        return req.method === 'GET' && (req.headers.accept ?? '').includes('text/html') ? refusePage(res) : json(res, 403, { error: 'Only this Mac’s owner may do that. Run `avec open`.' });
+      }
+      if (req.method === 'POST' && url.pathname === '/stop') {
+        json(res, 200, { ok: true });
+        setImmediate(() => void close().then(() => options.onStop?.()));
+        return;
+      }
       const shareRoute = /^\/projects\/([A-Za-z0-9_-]+)\/share(?:\/(start|cancel|stop))?$/.exec(url.pathname);
       if (shareRoute) {
         const laneId = shareRoute[1]!, action = shareRoute[2];
@@ -573,8 +620,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const { result, cancel } = lanes.wait(url.searchParams.get('session') ?? '');
         res.on('close', cancel);
         const outcome = await result;
+        // Delivered only once the hook has the text; a dropped connection offers the comments again.
+        if (outcome.status === 200) {
+          if (res.destroyed) return outcome.nack();
+          res.on('finish', outcome.ack);
+          res.on('close', () => { if (!res.writableFinished) outcome.nack(); });
+          return void res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end(outcome.text);
+        }
         if (res.destroyed) return;
-        return outcome.status === 200 ? void res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end(outcome.text) : void res.writeHead(outcome.status).end();
+        return void res.writeHead(outcome.status).end();
       }
       if (req.method === 'POST' && url.pathname === '/tools/reply') {
         const body = await readJson(req);
@@ -636,21 +690,24 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
 
       // Pulling a build: another lane's app, built on its own Mac, run in a simulator here. That is someone
-      // else's code running on this Mac, so its owner must have said yes to that person once.
+      // else's code running on this Mac as its owner, so the owner says yes to each build version, never to a person.
       if (req.method === 'GET' && url.pathname === '/builds') {
-        return json(res, 200, { builds: Object.entries(store.state.builds).map(([laneId, b]) => ({ lane: laneId, title: store.state.lanes[laneId]?.title, owner: store.state.lanes[laneId]?.owner, mine: !store.state.lanes[laneId]?.host || store.state.lanes[laneId]?.host === lanes.here.host, trusted: trusted.includes(store.state.lanes[laneId]?.owner ?? ''), ...b })) });
+        return json(res, 200, { builds: Object.entries(store.state.builds).map(([laneId, b]) => {
+          const lane = store.state.lanes[laneId];
+          const mine = !lane?.host || lane.host === lanes.here.host;
+          return { lane: laneId, title: lane?.title, owner: lane?.owner, ownerName: lane ? ownerName(lane) : undefined, mine, ...b, ...(mine ? {} : { warning: pullWarning(lane) }) };
+        }) });
       }
       if (req.method === 'POST' && url.pathname === '/pull') {
         const body = await readJson(req);
         if (!share) throw new Error('This Mac is not on a shared canvas. Run `avec share` first.');
         const lane = store.state.lanes[String(body.lane ?? '')];
         if (!lane) throw new Error('There is no such lane.');
-        // A lane of this Mac's own is its owner's own code.
-        if ((lane.host !== undefined && lane.host !== lanes.here.host) && !trusted.includes(lane.owner)) {
-          if (body.trust !== true) return json(res, 403, { error: 'This would run code built on another Mac. Say yes to that first.', needsTrust: true });
-          trusted.push(lane.owner);
-          settings.trusted = trusted;
-          writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
+        const build = store.state.builds[lane.id];
+        if (!build) throw new Error('That lane has no build to pull yet. Its Mac publishes one when it next builds.');
+        // A lane of this Mac's own is its owner's own code. Anyone else's needs a yes to this very version.
+        if (lane.host !== undefined && lane.host !== lanes.here.host && body.trust !== build.versionId) {
+          return json(res, 403, { error: pullWarning(lane), needsTrust: true, versionId: build.versionId });
         }
         const udid = String(body.device ?? Object.values(settings.devices)[0] ?? '');
         if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to run it in as "device": its UDID.');
@@ -767,7 +824,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const sockets = new WebSocketServer({ noServer: true });
   http.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
-    if (!allowed(req)) return void socket.destroy();
+    // Both sockets act as the owner: the log takes their proposals as theirs, and input drives the simulator.
+    if (!allowed(req) || !isOwner(req)) {
+      socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n');
+      return;
+    }
     if (url.pathname === '/sync') return void sockets.handleUpgrade(req, socket, head, (ws) => serve(ws));
     const simRoute = /^\/projects\/([A-Za-z0-9_-]+)\/sim\/input$/.exec(url.pathname);
     const project = simRoute ? simRoute[1]! : undefined;
@@ -879,32 +940,52 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // Legacy all-project links must be scoped explicitly before they can resume.
   if (savedShare && !savedShare.paused && (savedShare.laneId || options.share)) activateShare(savedShare);
 
-  return {
-    port, store, lanes, iterations, me, get share() { return share; },
-    close: async () => {
-      closing = true; captureAgain.clear(); link.cancel();
-      clearInterval(refreshTimer);
-      webCaptureAbort.abort();
-      await web.close();
-      await conversations.stop();
-      await Promise.allSettled(captureJobs);
-      return new Promise<void>((resolve) => {
-        wakes.stop();
-        chats.stop();
-        approvals.stop();
-        share?.stop();
-        broadcast?.stop();
-        for (const ws of [...sockets.clients, ...touches.clients]) ws.terminate();
-        sockets.close();
-        touches.close();
-        http.closeAllConnections();
-        http.close(() => {
-          store.close();
-          resolve();
-        });
+  /** Whose a lane is, by the name they last wrote under. */
+  function ownerName(lane: Lane): string {
+    if (lane.owner === me.id || lanes.here.owners?.has(lane.owner)) return me.name;
+    const comment = Object.values(store.state.comments).findLast((c) => c.author.kind === 'person' && c.author.id === lane.owner);
+    return comment?.author.kind === 'person' ? comment.author.name : 'another person';
+  }
+  function pullWarning(lane: Lane | undefined): string {
+    return `This runs ${lane ? ownerName(lane) : 'another person'}'s code on your Mac with your access.`;
+  }
+
+  let closed: Promise<void> | undefined;
+  const close = (): Promise<void> => (closed ??= closeNow());
+  const closeNow = async (): Promise<void> => {
+    closing = true; captureAgain.clear(); link.cancel();
+    clearInterval(refreshTimer);
+    webCaptureAbort.abort();
+    await web.close();
+    await conversations.stop();
+    await Promise.allSettled(captureJobs);
+    return new Promise<void>((resolve) => {
+      wakes.stop();
+      chats.stop();
+      approvals.stop();
+      share?.stop();
+      broadcast?.stop();
+      for (const ws of [...sockets.clients, ...touches.clients]) ws.terminate();
+      sockets.close();
+      touches.close();
+      http.closeAllConnections();
+      http.close(() => {
+        store.close();
+        resolve();
       });
-    },
+    });
   };
+
+  return { port, store, lanes, iterations, me, ownerKey: key, get share() { return share; }, close };
+}
+
+/** Owner routes are everything but these and `/health`. Hooks and the plugin's tools call them without the key. */
+const AGENT = /^\/(hooks|wait|native|delivery|setup)$|^\/tools\//;
+
+/** What a browser without the owner's cookie sees instead of the canvas. */
+function refusePage(res: ServerResponse): void {
+  res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+  res.end('<!doctype html><meta charset="utf-8"><title>Avec</title><body style="font: 15px -apple-system, system-ui, sans-serif; margin: 15vh auto; max-width: 28em; padding: 0 16px; color: #333"><p>This page needs this Mac’s owner.</p><p>Run <code>avec open</code> in a terminal to open it.</p></body>');
 }
 
 const contentTypes: Record<string, string> = {
@@ -921,7 +1002,7 @@ export function roomPage(url: URL, share: Pick<Share, 'config' | 'status'> | und
   return `${share.config.url.replace(/\/$/, '')}/c/${encodeURIComponent(share.config.canvasId)}`;
 }
 
-const OURS = /^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull|stills|touch|projects)(\/|$)/;
+const OURS = /^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull|stills|touch|projects|open|stop|connect|native|delivery|setup)(\/|$)/;
 
 /** Serves a file of the built canvas, or its index for any path that is not a file. False when there is no build. */
 function serveCanvas(dir: string, pathname: string, res: ServerResponse): boolean {

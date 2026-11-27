@@ -26,12 +26,14 @@ test('three local canvases route simulator HTTP and WebSocket input only to thei
   const daemon = await startDaemon({ port: 0, home, tidyStills: false, simulator: (id) => { const sim = new FakeSimulator(id); sims.set(id, sim); return sim; } });
   t.after(async () => { await daemon.close(); rmSync(home, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${daemon.port}`;
+  const owner = { 'x-avec-owner': daemon.ownerKey };
+  const fetch = (url: string) => globalThis.fetch(url, { headers: owner });
   assert.equal((await fetch(`${base}/sim`)).status, 404, 'ambiguous legacy requests never choose the first project');
   assert.equal((await fetch(`${base}/projects/missing/sim`)).status, 404);
   assert.equal(sims.size, 0);
   for (const id of ['a', 'b', 'c']) {
     assert.equal((await (await fetch(`${base}/projects/${id}/sim`)).json() as any).lane, id);
-    const ws = new WebSocket(`${base.replace('http', 'ws')}/projects/${id}/sim/input`);
+    const ws = new WebSocket(`${base.replace('http', 'ws')}/projects/${id}/sim/input`, { headers: owner });
     await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
     ws.send(JSON.stringify({ type: 'button', button: 'home' }));
     await new Promise<void>((resolve) => ws.ping(() => resolve()));
@@ -60,7 +62,7 @@ test('two projects assigned one simulator cannot stream or control each other’
   const daemon = await startDaemon({ port: 0, home, tidyStills: false, simulator: () => { throw new Error('No device should be opened'); } });
   t.after(async () => { await daemon.close(); rmSync(home, { recursive: true, force: true }); });
   for (const id of ['a', 'b']) {
-    const response = await fetch(`http://127.0.0.1:${daemon.port}/projects/${id}/sim/stream.mjpeg`);
+    const response = await fetch(`http://127.0.0.1:${daemon.port}/projects/${id}/sim/stream.mjpeg`, { headers: { 'x-avec-owner': daemon.ownerKey } });
     assert.equal(response.status, 404);
     assert.match((await response.json() as any).error, /different simulators/);
   }
