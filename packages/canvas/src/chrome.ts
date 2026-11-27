@@ -18,7 +18,7 @@ export interface FrameLines {
 export type Detail = 'full' | 'title' | 'none';
 
 /** Page pixels the lines above a frame take, with the group's name over them. */
-export const CHROME_HEIGHT = { full: 84, title: 82, none: 20 } as const;
+export const CHROME_HEIGHT = { full: 92, title: 90, none: 20 } as const;
 
 /**
  * How much to say above a frame: as much as fits its width on the page and the room above it,

@@ -6,11 +6,11 @@ import { frameSize, type Layout, type LayoutFn, type PlacedFrame, type PlacedGro
 
 export const GRID = {
   /** Between frames of one screen. */
-  frameGap: 56,
+  frameGap: 88,
   /** Between screens on a row. */
   groupGap: 168,
   /** Between rows. Holds the screen name and the frame's own lines. */
-  rowGap: 248,
+  rowGap: 280,
   /** Width over height the whole grid aims for. */
   aspect: 2,
 } as const;
