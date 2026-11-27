@@ -809,19 +809,24 @@ export function Surface(props: SurfaceProps) {
     >
       <div className="dots" ref={dotsRef} aria-hidden="true" />
       <div className="layer" ref={framesLayer}>
-        {layout.sections?.map((section) => (
+        {layout.sections?.map((section) => {
+          // Where its first row of groups starts, whatever the layout (the grid leaves a band above it, the full-page strip none).
+          const inside = layout.groups.filter((g) => g.x >= section.x && g.x <= section.x + section.width && g.y >= section.y && g.y <= section.y + section.height);
+          const y0 = inside.length ? Math.min(...inside.map((g) => g.y)) : section.y + GRID.sectionHead;
+          return (
           // A main flow: its groups in a dashed outline with no fill. The anchor is where its first row of groups
           // starts; the outline and the name above it are drawn from there (see `.section-box`).
           <div
             key={section.id}
             className="section-box"
             data-section={section.id}
-            style={{ left: section.x, top: section.y + GRID.sectionHead, '--fg': `${GRID.frameGap}px`, '--sw': section.width, '--sh': section.height - GRID.sectionHead } as CSSProperties}
+            style={{ left: section.x, top: y0, '--fg': `${GRID.frameGap}px`, '--sw': section.width, '--sh': section.y + section.height - y0 } as CSSProperties}
           >
             <div className="section-frame" />
             <div className="section-label">{section.title}</div>
           </div>
-        ))}
+          );
+        })}
         {layout.groups.map((group) => {
           if (!shownGroups.has(group.id) || group.width * k < 44 || headroom < CHROME_HEIGHT.none) return null;
           const first = layout.frames.find((p) => p.groupId === group.id);
