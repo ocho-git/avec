@@ -10,7 +10,13 @@ export const GRID = {
   /** Between screens on a row. */
   groupGap: 264,
   /** Between rows. Holds the screen name and the frame's own lines. */
-  rowGap: 480,
+  rowGap: 400,
+  /** Between rows of screens inside one group (picture to picture): room for the next row's card head and the last row's card foot. */
+  stackGap: 200,
+  /** The band above a section's first row of groups, for its heading and the first containers' tops. */
+  sectionHead: 360,
+  /** Between one section and the next. */
+  sectionGap: 400,
   /** Width over height the whole grid aims for. */
   aspect: 2,
 } as const;
@@ -127,7 +133,7 @@ function screenCells(group: Group, map: ScreenMap): { frame:Frame; x:number; y:n
     for(let row=0;row<group.frames.length;row+=columns) {
       let x=0, height=0;
       for(let c=0;c<columns;c++) {const frame=group.frames[row+c];if(!frame)break;const size=frameSize(frame);cells.push({frame,x,y,...size});x+=widths[c]!+GRID.frameGap;height=Math.max(height,size.height);}
-      y+=height+GRID.rowGap;
+      y+=height+GRID.stackGap;
     }
     return cells;
   }
@@ -147,7 +153,7 @@ function screenCells(group: Group, map: ScreenMap): { frame:Frame; x:number; y:n
         if(index>=0) {const f=pending.splice(index,1)[0]!,size=frameSize(f);cells.push({frame:f,x,y,...size});height=Math.max(height,size.height);}
         x+=columnWidth+GRID.frameGap;
       }
-      y+=height+GRID.rowGap;
+      y+=height+GRID.stackGap;
     }
   }
   return cells;
@@ -172,7 +178,7 @@ export const gridLayout: LayoutFn = ({frames,map,known}) => {
     const widths = [0, 0];
     groups.forEach((g, i) => { widths[i % 2] = Math.max(widths[i % 2]!, g.width); });
     // Screen chrome stays readable as zoom changes; leave a separate band for the section heading.
-    let y = GRID.rowGap * 2;
+    let y = GRID.sectionHead;
     for (let i = 0; i < groups.length; i += 2) {
       const row = groups.slice(i, i + 2);
       row.forEach((g, col) => { g.x = col ? widths[0]! + GRID.groupGap : 0; g.y = y; });
@@ -180,7 +186,7 @@ export const gridLayout: LayoutFn = ({frames,map,known}) => {
     }
     return {section, groups, width: Math.max(...groups.map(g => g.x + g.width)), height: y - GRID.rowGap};
   });
-  const area = measured.reduce((sum, s) => sum + (s.width + GRID.groupGap * 2) * (s.height + GRID.rowGap * 2), 0);
+  const area = measured.reduce((sum, s) => sum + (s.width + GRID.groupGap * 2) * (s.height + GRID.sectionGap), 0);
   const widest = Math.max(...measured.map(s => s.width));
   const columns = Math.max(1, Math.min(4, measured.length, Math.round(Math.sqrt(area * GRID.aspect) / (widest + GRID.groupGap * 2))));
   const colWidths = Array<number>(columns).fill(0);
@@ -196,7 +202,7 @@ export const gridLayout: LayoutFn = ({frames,map,known}) => {
       layout.groups.push({id:g.group.id,title:g.group.title,x:x+g.x,y:y+g.y,width:g.width,height:g.height,frameIds:shown.map(c=>c.frame.id)});
       for(const c of shown)layout.frames.push({key:c.frame.id,frame:c.frame,groupId:g.group.id,x:x+g.x+c.x,y:y+g.y+c.y,width:c.width,height:c.height});
     }
-    ys[col]=y+s.height+GRID.rowGap*2;
+    ys[col]=y+s.height+GRID.sectionGap;
   });
   layout.bounds={x:0,y:0,width:Math.max(...layout.frames.map(f=>f.x+f.width)),height:Math.max(...layout.frames.map(f=>f.y+f.height))};
   return layout;

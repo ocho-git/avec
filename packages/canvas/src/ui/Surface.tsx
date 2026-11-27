@@ -410,7 +410,7 @@ export function Surface(props: SurfaceProps) {
     for (const el of framesLayer.current?.querySelectorAll<HTMLElement>('.group-title') ?? []) {
       // Only its pill: the rest of its box is room it keeps for the stills' lines below it.
       const r = (el.firstElementChild ?? el).getBoundingClientRect();
-      if (!inside(r)) continue;
+      if (!inside(r) || controller.viewport.k < CARD_FROM) continue;
       const group = (el.parentElement as HTMLElement | null)?.dataset.group;
       const placed = latest.current.layout.frames.find((p) => p.groupId === group);
       if (placed) return { placed, el };
@@ -783,7 +783,7 @@ export function Surface(props: SurfaceProps) {
     >
       <div className="dots" ref={dotsRef} aria-hidden="true" />
       <div className="layer" ref={framesLayer}>
-        {layout.sections?.map(section => <div key={section.id} className="canvas-section-title" style={{left:section.x,top:section.y,width:section.width,fontSize:Math.min(64,22/Math.max(k,0.2))}}>{section.title}</div>)}
+        {layout.sections?.map(section => <div key={section.id} className="canvas-section-title" data-dup={layout.groups.some((g) => g.title === section.title && g.x >= section.x && g.y >= section.y && g.y <= section.y + section.height) || undefined} style={{left:section.x,top:section.y,width:section.width,fontSize:Math.min(64,22/Math.max(k,0.2))}}>{section.title}</div>)}
         {layout.groups.map((group) => {
           if (!shownGroups.has(group.id) || group.width * k < 44 || headroom < CHROME_HEIGHT.none) return null;
           const first = layout.frames.find((p) => p.groupId === group.id);
