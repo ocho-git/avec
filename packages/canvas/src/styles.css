@@ -213,6 +213,13 @@ body {
   --pad: min(calc(16px * var(--inv)), 28px);
 }
 
+/* The card and its lines come in with the zoom itself, not on a timer: from 0.32 up, full by about 0.45. (No animation:
+   the canvas animates nothing when zoomed out far, and this follows the pinch or the scroll exactly.) */
+.frame-card,
+.frame-chrome {
+  opacity: clamp(0, calc((var(--k) - 0.32) * 8), 1);
+}
+
 .frame-card {
   position: absolute;
   left: calc(var(--pad) * -1);

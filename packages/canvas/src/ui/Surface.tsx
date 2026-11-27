@@ -2,7 +2,7 @@ import { WebFrame, type WebControls } from './WebFrame.tsx';
 import { activateWebFrame } from '../model/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { CanvasState, Frame, Id, Lane, Media } from '@avec/protocol';
-import { CHROME_HEIGHT, detailFor, frameLines } from '../chrome.ts';
+import { CHROME_HEIGHT, detailFor, frameLines, type Detail } from '../chrome.ts';
 import { imageUrl, pickDensity, pickWidth, pictureBudget, withinBudget } from '../images.ts';
 import type { Layout, PlacedFrame } from '../layout/index.ts';
 import { firstLook } from '../layout/view.ts';
@@ -85,6 +85,16 @@ export interface PeerMark {
 const CHROME_ROOM = 72;
 /** Page pixels around a pin's centre that count as on it. */
 const PIN_HIT = 13;
+/**
+ * The zoom a screen's card and lines start to show at. They fade in over the zoom from there (see `.frame-card`), so
+ * they are on the page from here up, and not decided by the room between rows (which would make them pop).
+ */
+export const CARD_FROM = 0.32;
+/** How much a screen's lines say, by its width on the page; none while the card is not yet on the page. */
+function frameDetail(pagePixels: number, k: number): Detail {
+  return k < CARD_FROM ? 'none' : detailFor(pagePixels, Infinity);
+}
+
 /** Page pixels between pins stacked on one spot. */
 export const PIN_GAP = 20;
 /** A frame drawn at least this wide on the page, for this long, counts as looked at. */
@@ -394,7 +404,7 @@ export function Surface(props: SurfaceProps) {
     for (const el of framesLayer.current?.querySelectorAll<HTMLElement>('.frame-card') ?? []) {
       if (!inside(el.getBoundingClientRect())) continue;
       const placed = latest.current.layout.frames.find((p) => p.key === (el.parentElement as HTMLElement | null)?.dataset.key);
-      if (placed && !contains(placed, world)) return { placed, el };
+      if (placed && !contains(placed, world) && controller.viewport.k >= CARD_FROM) return { placed, el };
     }
     for (const el of framesLayer.current?.querySelectorAll<HTMLElement>('.group-title') ?? []) {
       // Only its own line (18 px): the rest of its box is room it keeps for the stills' lines below it.
@@ -837,7 +847,7 @@ export function Surface(props: SurfaceProps) {
               key={placed.key}
               placed={placed}
               lines={lines.get(placed.key)!}
-              detail={detailFor(placed.width * k, headroom)}
+              detail={frameDetail(placed.width * k, k)}
               devicePixels={pictureWidths.get(placed.key) ?? placed.width * sizeK * dpr}
               imageBase={imageBase}
               rounded={platform === 'ios' && placed.frame.source !== 'web'}
