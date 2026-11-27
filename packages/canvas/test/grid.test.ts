@@ -58,7 +58,7 @@ test('the grid leaves its gaps: between frames, between screens, and above every
     const rows = [...new Set(cells.map(p => p.y))].sort((a, b) => a - b);
     for (let i = 1; i < rows.length; i++) {
       const bottom = Math.max(...cells.filter(p => p.y === rows[i - 1]).map(p => p.y + p.height));
-      assert.equal(rows[i]! - bottom, GRID.rowGap);
+      assert.equal(rows[i]! - bottom, GRID.stackGap, 'rows of screens inside one group');
     }
   }
   assert.equal(layout.headroom, GRID.rowGap);
