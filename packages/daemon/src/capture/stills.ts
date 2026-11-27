@@ -44,10 +44,15 @@ export class Stills {
     const capturedAt = Date.now();
     this.#tail = this.#tail.then(async () => {
       try {
+        if (![capture.screen.width, capture.screen.height].every(n => Number.isFinite(n) && n > 0)) {
+          throw new Error('Capture has no valid screen size. Keep the previous still and retry the capture.');
+        }
         const stored = await this.#store.putStill(capture.png);
+        const scale = stored.width / capture.screen.width;
+        if (!Number.isFinite(scale) || scale <= 0) throw new Error('Capture has an invalid image scale.');
         const frame: Frame = {
           id: newId('f'), laneId: this.#lane.id, versionId: this.#versionId, subject: capture.subject, source: capture.source, title: capture.title,
-          image: { hash: stored.hash, width: stored.width, height: stored.height, scale: stored.width / capture.screen.width },
+          image: { hash: stored.hash, width: stored.width, height: stored.height, scale },
           regions: capture.regions,
           capturedAt,
         };

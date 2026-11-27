@@ -194,3 +194,27 @@ test('a pressed still is shown in its own version: that number, or null when it 
   const again = replay(log([...ops, { type: 'frame.captured', frame: at('detail3b', 3, detail) }]));
   assert.equal(versionToShow(again, again.frames.detail3!), undefined);
 });
+
+test('coverage is exact for tiny rectangles, clipped edges and overlaps', () => {
+  assert.equal(coverage([{x:0,y:0,width:1,height:1}], {width:1,height:1}), 1);
+  assert.equal(coverage([{x:-50,y:-50,width:100,height:100}], {width:100,height:100}), .25);
+  assert.equal(coverage([{x:0,y:0,width:75,height:100},{x:25,y:0,width:75,height:100}], {width:100,height:100}), 1);
+});
+
+test('corrupt scales and enormous stills cannot lock up change coverage', async () => {
+  // Isolate synchronous computation: a future infinite-loop regression must fail, not hang the test runner.
+  const { spawnSync } = await import('node:child_process');
+  const module = new URL('../src/model/versions.ts', import.meta.url).href;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { coverage, changeMarks } from ${JSON.stringify(module)};
+    const box = {x:0,y:0,width:1e12,height:1e12};
+    assert.equal(coverage([box], {width:1e12,height:1e12}), 1);
+    for (const width of [Infinity, NaN, 0, -1]) assert.equal(coverage([box], {width,height:874}), 0);
+    for (const scale of [null, 0, NaN, Infinity, -1]) {
+      changeMarks({source:'preview',image:{width:1206,height:2622,scale},change:{boxes:[box],ratio:1}});
+    }
+  `], { timeout: 2000, encoding: 'utf8' });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 0, result.stderr);
+});

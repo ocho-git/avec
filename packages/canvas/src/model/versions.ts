@@ -97,18 +97,26 @@ const join = (a: Rect, b: Rect): Rect => {
   return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y };
 };
 
-/** The share of a still that a set of boxes covers, counting overlaps once. Sampled on a 4-point grid. */
+/** Exact union area, normalized to the picture. Work depends on box count, never image dimensions. */
 export function coverage(boxes: readonly Rect[], size: { width: number; height: number }): number {
-  if (boxes.length === 0 || size.width <= 0 || size.height <= 0) return 0;
-  const step = 4;
-  let hit = 0, all = 0;
-  for (let y = step / 2; y < size.height; y += step) {
-    for (let x = step / 2; x < size.width; x += step) {
-      all++;
-      if (boxes.some((b) => x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height)) hit++;
+  if (![size.width, size.height].every(n => Number.isFinite(n) && n > 0)) return 0;
+  const rects = boxes.filter(b => [b.x, b.y, b.width, b.height].every(Number.isFinite) && b.width > 0 && b.height > 0)
+    .map(b => ({ left: Math.max(0, b.x / size.width), right: Math.min(1, (b.x + b.width) / size.width),
+      top: Math.max(0, b.y / size.height), bottom: Math.min(1, (b.y + b.height) / size.height) }))
+    .filter(b => b.right > b.left && b.bottom > b.top);
+  const xs = [...new Set(rects.flatMap(b => [b.left, b.right]))].sort((a, b) => a - b);
+  let area = 0;
+  for (let i = 1; i < xs.length; i++) {
+    const left = xs[i - 1]!, right = xs[i]!;
+    const intervals = rects.filter(b => b.left < right && b.right > left).sort((a, b) => a.top - b.top);
+    let end = 0, height = 0;
+    for (const b of intervals) {
+      height += Math.max(0, b.bottom - Math.max(end, b.top));
+      end = Math.max(end, b.bottom);
     }
+    area += (right - left) * height;
   }
-  return hit / all;
+  return Math.min(1, area);
 }
 
 /**
@@ -126,7 +134,7 @@ export function changeMarks(frame: Frame): ChangeMarks {
 }
 
 export function mergeBoxes(input: readonly Rect[], size: { width: number; height: number }): ChangeMarks {
-  let boxes = input.map((b) => ({ ...b }));
+  let boxes = input.filter(b => [b.x, b.y, b.width, b.height].every(Number.isFinite) && b.width > 0 && b.height > 0).map((b) => ({ ...b }));
   // Join what touches once grown by the gap, until nothing more joins.
   for (let joined = true; joined; ) {
     joined = false;

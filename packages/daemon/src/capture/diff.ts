@@ -81,6 +81,7 @@ export const statusBarPoints = 62;
  * the status bar is the system's, and what it shows (a location arrow, a call in the island) is not a change to the app.
  */
 export async function compareStills(was: string | Sharp, is: string | Sharp, scale: number, skipTopPoints = 0): Promise<Difference> {
+  if (!Number.isFinite(scale) || scale <= 0) throw new Error('A still comparison needs a finite, positive scale.');
   const [before, after] = await Promise.all([readPixels(was), readPixels(is)]);
   const found = difference(before, after, 10, 24, skipTopPoints * scale);
   const points = (n: number) => Math.round((n / scale) * 100) / 100;

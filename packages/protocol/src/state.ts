@@ -1,5 +1,6 @@
 // The state of a canvas is what you get by applying its log in order. Nothing else feeds it:
 // no clock, no random ids. Two replays of the same log give the same state.
+import { repairFrameScale } from './frame-geometry.ts';
 import type { ScreenMap } from './map.ts';
 import type { LogEntry } from './ops.ts';
 import { subjectKey, type Comment, type Frame, type Id, type Iteration, type Lane, type Take, type Level, type Media, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
@@ -155,7 +156,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       state.maps[op.laneId] = op.map;
       break;
     case 'frame.captured':
-      state.frames[op.frame.id] = op.frame;
+      state.frames[op.frame.id] = repairFrameScale(op.frame, state.frames[op.frame.change?.fromFrameId ?? state.current[op.frame.laneId]?.[subjectKey(op.frame.subject)] ?? '']);
       (state.current[op.frame.laneId] ??= {})[subjectKey(op.frame.subject)] = op.frame.id;
       break;
     case 'thread.opened':

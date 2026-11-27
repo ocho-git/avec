@@ -25,3 +25,11 @@ The initial shared connection now renders the canvas shell with quiet frame plac
 Room history is sent in ordered batches of at most 32 entries. The client also times out stalled history after welcome (including partially received history), reconnecting from the last applied sequence without clearing screens. A signed-in member's network failure is no longer mistaken for missing membership.
 
 Validation: deliberately held initial history in a localhost room fixture, inspected the loading canvas in the in-app browser, then released history and verified frames appeared in place. 498 tests pass, including stalled/partial replay recovery and ordered batch/resume coverage. Native fixture screenshots were used without launching a simulator.
+
+### Native history freeze (27 November)
+
+Opening the shared Zwaailicht project froze the browser renderer at one CPU core. Browser CPU profiling identified `coverage` in the change-highlight calculation. A historical IncidentDetail capture had `image.scale: null` (a non-finite capture ratio serialized to JSON), so dividing its dimensions by scale produced Infinity and the four-point pixel scan never finished. Incremental history made this older capture briefly visible before later captures replaced it.
+
+Replay now repairs invalid capture scales from viewport geometry or a compatible previous frame, falling back to pixel size. It retains the screenshot and immutable log, but drops diff boxes computed with the invalid scale. Coverage uses clipped rectangle union area with finite-input checks; its work depends on rectangle count, not screenshot dimensions. New captures reject invalid screen dimensions before storing a still, and comparisons reject invalid scales.
+
+Validation: reproduced the live freeze from the Projects homepage, interrupted the hung script to extract its CPU profile, then replayed the actual native log in 32-entry batches locally. The browser reached v21 and remained responsive with change highlights enabled. 504 tests pass, including a subprocess-bounded regression for infinite geometry, replay repair without log mutation, and capture rejection without overwriting the previous still. No simulator was launched.
