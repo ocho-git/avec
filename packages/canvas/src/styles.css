@@ -295,6 +295,9 @@ body {
   /* How far a screen's card and lines are in, by the zoom itself (the same 0.32 to 0.45 as `.frame-card`). The
      container's top, with the name in it, rides with it, so nothing jumps. */
   --f: clamp(0, calc((var(--k) - 0.32) * 8), 1);
+  /* How much of the container's full top there is. It does not move while the cards fade in (0.32 up), or the name
+     would ride over them; it eases in below that, where there are no cards, so that far out it stays small. */
+  --g: clamp(0, calc((var(--k) - 0.2) / 0.12), 1);
   /* How much of the dotted grid shows (the controller's DOTS_GONE 0.4 to DOTS_FULL 0.9, kept in step): the container's
      fill is there when the dots are not, and its outline is thicker when it is the only thing there. */
   --dots: clamp(0, calc((var(--k) - 0.4) / 0.5), 1);
@@ -303,7 +306,7 @@ body {
   /* From a screen's top to the container's top, in world units. Zoomed out (no cards, no name inside) it is the gap
      between screens, as on the other sides; with the cards it is their head and then that gap or, when that is less
      than the name needs, the name's room, and it eases between the two with the zoom. */
-  --above: calc(var(--fg) * (1 - var(--f)) + var(--f) * (var(--head) * var(--inv) + max(var(--fg), 58px * var(--inv))));
+  --above: calc(var(--fg) * (1 - var(--g)) + var(--g) * (var(--head) * var(--inv) + max(var(--fg), 58px * var(--inv))));
 }
 
 /* A group of screens in a container: a fill and an outline, both faint. Its room all round is the gap between the
@@ -357,12 +360,15 @@ body {
   opacity: var(--f);
 }
 
+/* A main flow's name and its room shrink with the zoom when the space for them does, below about 0.35, so it never rides
+   over the screens when zoomed far out. */
 /* A main flow (a section): the same design as a group's container, but a dashed outline and never a fill. The outline
    is as thick as a group's, 1px, and 2px once the dots are fully there; its name rides in the top left corner. */
 .section-box {
   position: absolute;
   box-sizing: border-box;
   --dots: clamp(0, calc((var(--k) - 0.4) / 0.5), 1);
+  --ls: clamp(0.45, calc(var(--k) / 0.35), 1);
   border: calc((1px + var(--dots) * 1px) * var(--inv)) dashed color-mix(in srgb, var(--text) 16%, transparent);
   border-radius: min(calc(48px * var(--inv)), 80px);
   pointer-events: none;
@@ -370,16 +376,16 @@ body {
 
 .section-label {
   position: absolute;
-  left: calc(24px * var(--inv));
-  top: calc(24px * var(--inv));
+  left: calc(24px * var(--ls) * var(--inv));
+  top: calc(24px * var(--ls) * var(--inv));
   /* In the label's own space, which is scaled back to page pixels: the box's width in page pixels, less the two insets. */
-  max-width: calc((100% - 48px * var(--inv)) * var(--k));
+  max-width: calc((100% - 48px * var(--ls) * var(--inv)) * var(--k));
   transform-origin: 0 0;
   transform: scale(var(--inv));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 16px;
+  font-size: calc(16px * var(--ls));
   line-height: 1.2;
   font-weight: 650;
   letter-spacing: -0.005em;
