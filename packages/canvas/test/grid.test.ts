@@ -154,7 +154,7 @@ test('web states align by viewport and wrap variants into rows without enormous 
  const states=Array.from({length:12},(_,i)=>[1280,390].map(width=>({id:`s${i}-${width}`,title:`State ${i}`,web:{path:`/?state=${i}`,viewport:{width,height:800}}}))).flat();
  const webMap={version:1 as const,app:{name:'Test'},screens:[{id:'Web',title:'Web',states}],flows:[],transitions:[]};
  const webFrames=states.map(s=>frame(s.id,{screenId:'Web',stateId:s.id},{source:'web',web:s.web,image:{hash:'a',...s.web.viewport,scale:1}}));
- const layout=gridLayout({frames:webFrames,map:webMap});assert.equal(layout.frames.length,24);assert.equal(layout.groups[0]!.width,1280+GRID.frameGap+390);
+ const layout=gridLayout({frames:webFrames,map:webMap});assert.equal(layout.frames.length,24);assert.equal(layout.groups[0]!.width,1280+GRID.webGap+390);
  const desktop=layout.frames.filter(f=>f.width===1280),mobile=layout.frames.filter(f=>f.width===390);
  assert.equal(new Set(desktop.map(f=>f.x)).size,1);assert.equal(new Set(mobile.map(f=>f.x)).size,1);assert.equal(new Set(desktop.map(f=>f.y)).size,12);
  for(const a of layout.frames)for(const b of layout.frames)if(a!==b)assert(!intersects(a,b));

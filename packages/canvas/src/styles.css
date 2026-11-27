@@ -209,8 +209,7 @@ body {
 
 /* Each screen in a card: the panel's colour behind the lines above it and the picture, with a little room all round.
    Sizes are page pixels (times --inv); the side room is kept under half the gap between screens (88 units). */
-.frame,
-.web-row {
+.frame {
   --pad: min(calc(16px * var(--inv)), 28px);
 }
 
@@ -219,6 +218,8 @@ body {
 .web-row {
   position: absolute;
   pointer-events: none;
+  /* The card's room round its viewports is fixed (28 units), and is the gap between them too, so the two match. */
+  --pad: 28px;
 }
 
 .web-row .frame-card {

@@ -7,6 +7,8 @@ import { frameSize, type Layout, type LayoutFn, type PlacedFrame, type PlacedGro
 export const GRID = {
   /** Between frames of one screen. */
   frameGap: 88,
+  /** Between the viewports of one web page (desktop, mobile), which share a card: the card's own room round them. */
+  webGap: 28,
   /** Between screens on a row. */
   groupGap: 264,
   /** Between rows. Holds the screen name and the frame's own lines. */
@@ -153,7 +155,7 @@ function screenCells(group: Group, map: ScreenMap): { frame:Frame; x:number; y:n
         const index=pending.findIndex(f=>{const v=recipe(f)?.viewport??frameSize(f);return key===`${v.width}x${v.height}`;});
         const columnWidth=Math.max(Number(key.split('x')[0]),...group.frames.filter(f=>{const v=recipe(f)?.viewport??frameSize(f);return key===`${v.width}x${v.height}`;}).map(f=>frameSize(f).width));
         if(index>=0) {const f=pending.splice(index,1)[0]!,size=frameSize(f);cells.push({frame:f,x,y,...size});height=Math.max(height,size.height);}
-        x+=columnWidth+GRID.frameGap;
+        x+=columnWidth+GRID.webGap;
       }
       y+=height+GRID.stackGap;
     }

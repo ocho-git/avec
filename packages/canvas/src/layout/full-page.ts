@@ -26,10 +26,10 @@ export const fullPageLayout: LayoutFn = ({ frames, known, map }) => {
         layout.frames.push({ key: frame.id, frame, groupId: group.id, fullPage: true, x, y: 0, ...size });
         frameIds.push(frame.id);
       }
-      x += Math.max(size.width, frame.web ? frame.viewport?.width ?? 0 : 0) + GRID.frameGap;
+      x += Math.max(size.width, frame.web ? frame.viewport?.width ?? 0 : 0) + (frame.web ? GRID.webGap : GRID.frameGap);
       height = Math.max(height, size.height);
     }
-    const width = x - start - GRID.frameGap;
+    const width = x - start - (group.frames.some((f) => f.web) ? GRID.webGap : GRID.frameGap);
     if (frameIds.length) {
       layout.groups.push({ id: group.id, title: group.title, x: start, y: 0, width, height, frameIds });
       let heading = layout.sections!.find(s => s.id === sectionId);
@@ -37,7 +37,7 @@ export const fullPageLayout: LayoutFn = ({ frames, known, map }) => {
       heading.width = start + width - heading.x;
       heading.height = Math.max(heading.height, height + GRID.rowGap * 2);
     }
-    x += GRID.groupGap - GRID.frameGap;
+    x += GRID.groupGap - (group.frames.some((f) => f.web) ? GRID.webGap : GRID.frameGap);
   }
   if (layout.frames.length) {
     const left = Math.min(...layout.frames.map(f => f.x));
