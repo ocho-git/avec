@@ -531,10 +531,11 @@ export function Surface(props: SurfaceProps) {
           return;
         }
         const found = header ? null : hit(at);
-        // A still not selected yet answers as a whole: a click selects the screen. Its elements answer once it is.
+        // The cursor picks out the element under it when there is one (and the whole screen when there is not, or on its
+        // card): a ring round the screen says a click selects it as a whole.
         const still = header?.placed ?? found?.placed ?? null;
-        markStill(still && !isSelected(still) ? still.key : null);
-        if (!found?.region || t !== 'inspect' && !isSelected(found.placed)) {
+        markStill(still && !found?.region && !isSelected(still) ? still.key : null);
+        if (!found?.region) {
           box.hidden = true;
           return;
         }
@@ -607,7 +608,7 @@ export function Surface(props: SurfaceProps) {
         }
         const found = hit(at);
         // First the screen; once it is selected, an element on it. A click on its empty parts keeps the screen.
-        if (found) onSelect({ kind: 'frame', frameId: found.placed.frame.id, key: found.placed.key, region: webSelection(found.placed, (latest.current.tool === 'inspect' || isSelected(found.placed)) ? found.region : null) });
+        if (found) onSelect({ kind: 'frame', frameId: found.placed.frame.id, key: found.placed.key, region: webSelection(found.placed, found.region) });
         else if (t === 'note') {
           const w = toWorld(controller.viewport, at);
           onSelect({ kind: 'place', x: w.x, y: w.y });
