@@ -8378,7 +8378,7 @@ button:disabled {
 a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; }
 
 /* Local projects share a daemon; every browser tab selects its own checkout. */
-.project-branch { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100px; }
+.project-branch { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100px; min-width: 40px; flex: 0 0 auto; }
 
 
 /* The cut-out in the picture's top right: the card's own colour, drawn over the picture. */

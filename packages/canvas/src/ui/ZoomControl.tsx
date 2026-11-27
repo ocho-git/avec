@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { INK } from '../model/ink.ts';
 import type { ViewportController } from '../viewport/controller.ts';
-import { CanvasGridIcon, CompareIcon, ContrastIcon, ControlIcon, MinusIcon, MoonIcon, NoteIcon, PenIcon, PlusIcon, SunIcon, UndoIcon } from './icons.tsx';
+import { CompareIcon, ContrastIcon, ControlIcon, MinusIcon, MoonIcon, NoteIcon, PenIcon, PlusIcon, SunIcon, UndoIcon } from './icons.tsx';
 import type { Tool } from './Surface.tsx';
 
 const zoomPercent = (k: number) => k < 0.01 ? Math.round(k * 1000) / 10 : Math.round(k * 100);
@@ -23,7 +23,6 @@ interface ToolsProps {
 
 const MODES: { id: Tool; label: string; title: string; key: string; icon: ReactNode }[] = [
   { id: 'select', label: 'Select', title: 'Select', key: 'Esc', icon: <ControlIcon /> },
-  { id: 'inspect', label: 'Inspect elements', title: 'Inspect elements', key: 'I', icon: <CanvasGridIcon /> },
   { id: 'diff', label: 'Show what changed on every screen', title: 'Diff', key: 'D', icon: <CompareIcon /> },
   { id: 'note', label: 'Comment: leave a note in empty space', title: 'Comment', key: 'N', icon: <NoteIcon /> },
   { id: 'pen', label: 'Annotate: draw, then say what it is about', title: 'Annotate', key: 'P', icon: <PenIcon /> },

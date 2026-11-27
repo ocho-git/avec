@@ -1117,9 +1117,6 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           if (!selectedFrame?.frame.change) return;
           toggleCompare(selectedFrame.frame.id);
           break;
-        case 'KeyI':
-          setTool('inspect');
-          break;
         case 'KeyD':
           setTool('diff');
           break;
