@@ -357,9 +357,38 @@ body {
   opacity: var(--f);
 }
 
-/* A section heading that only repeats its one group's name gives way to the name inside the container. */
-.canvas-section-title[data-dup] {
-  opacity: clamp(0, calc(1 - (var(--k) - 0.32) * 8), 1);
+/* A group named as its main flow is: the flow's name says it. */
+.group[data-dup] .group-pill {
+  visibility: hidden;
+}
+
+/* A main flow (a section): the same design as a group's container, but a dashed outline and never a fill. The outline
+   is as thick as a group's, 1px, and 2px once the dots are fully there; its name rides in the top left corner. */
+.section-box {
+  position: absolute;
+  box-sizing: border-box;
+  --dots: clamp(0, calc((var(--k) - 0.4) / 0.5), 1);
+  border: calc((1px + var(--dots) * 1px) * var(--inv)) dashed color-mix(in srgb, var(--text) 16%, transparent);
+  border-radius: min(calc(48px * var(--inv)), 80px);
+  pointer-events: none;
+}
+
+.section-label {
+  position: absolute;
+  left: calc(24px * var(--inv));
+  top: calc(24px * var(--inv));
+  /* In the label's own space, which is scaled back to page pixels: the box's width in page pixels, less the two insets. */
+  max-width: calc((100% - 48px * var(--inv)) * var(--k));
+  transform-origin: 0 0;
+  transform: scale(var(--inv));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 16px;
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+  color: var(--text);
 }
 
 /* Element regions. Drawn in the overlay, in points, with an outline that stays one width on the page. */

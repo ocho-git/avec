@@ -783,7 +783,17 @@ export function Surface(props: SurfaceProps) {
     >
       <div className="dots" ref={dotsRef} aria-hidden="true" />
       <div className="layer" ref={framesLayer}>
-        {layout.sections?.map(section => <div key={section.id} className="canvas-section-title" data-dup={layout.groups.some((g) => g.title === section.title && g.x >= section.x && g.y >= section.y && g.y <= section.y + section.height) || undefined} style={{left:section.x,top:section.y,width:section.width,fontSize:Math.min(64,22/Math.max(k,0.2))}}>{section.title}</div>)}
+        {layout.sections?.map((section) => (
+          // A main flow: its groups in a dashed outline with no fill, its name at the top leading, like a group's.
+          <div
+            key={section.id}
+            className="section-box"
+            data-section={section.id}
+            style={{ left: section.x - GRID.frameGap * 2, top: section.y, width: section.width + GRID.frameGap * 4, height: section.height + GRID.frameGap * 2 } as CSSProperties}
+          >
+            <div className="section-label">{section.title}</div>
+          </div>
+        ))}
         {layout.groups.map((group) => {
           if (!shownGroups.has(group.id) || group.width * k < 44 || headroom < CHROME_HEIGHT.none) return null;
           const first = layout.frames.find((p) => p.groupId === group.id);
@@ -793,6 +803,7 @@ export function Surface(props: SurfaceProps) {
               className="group"
               data-group={group.id}
               data-web={(first?.frame.web && props.web) || undefined}
+              data-dup={layout.sections?.some((section) => section.title === group.title && group.x >= section.x && group.y >= section.y && group.y <= section.y + section.height) || undefined}
               data-detail={detailFor((first?.width ?? 0) * k, headroom)}
               style={{ left: group.x, top: group.y, '--w': group.width, '--gw': group.width, '--gh': group.height, '--fg': `${GRID.frameGap}px`, ...(first?.frame.web && props.web ? { '--lines': `${42 * k + 8}px` } : {}) } as CSSProperties}
             >
