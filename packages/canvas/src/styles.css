@@ -6558,15 +6558,14 @@ button:disabled {
 .home-bar {
   position: sticky;
   top: 0;
-  z-index: 1;
+  /* Above every card and picture under it, and fully opaque: nothing shows through or over the bar. */
+  z-index: 100;
   display: flex;
   align-items: center;
   justify-content: space-between;
   height: 56px;
   padding: 0 max(16px, env(safe-area-inset-left)) 0 max(16px, env(safe-area-inset-right));
-  background: color-mix(in srgb, var(--surface) 86%, transparent);
-  -webkit-backdrop-filter: saturate(1.6) blur(16px);
-  backdrop-filter: saturate(1.6) blur(16px);
+  background: var(--surface);
 }
 
 .home-logo {
@@ -7010,13 +7009,6 @@ button:disabled {
 
 /* avec.dev not signed in: what Avec is, a prompt to start it in Claude Code, a real canvas in a window, one change
    from comment to new version, and signing in. A page on the home page's surface and bar. */
-/* The bar is the page's own colour: the home page's blurred glass tinted the top edge a shade off. */
-.landing .home-bar {
-  background: var(--surface);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
 .landing-links {
   display: inline-flex;
   align-items: center;

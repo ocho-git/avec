@@ -15,7 +15,9 @@ export interface SharedProjects {
   projects: { id: string; name: string; href: string; connected: boolean }[];
 }
 export function localProjectCard(state: CanvasState, lane: Lane, search: string, imageBase: string): ProjectCard {
-  const frame = framesAsOf(state, lane.id).sort((a, b) => b.capturedAt - a.capturedAt)[0];
+  // A website's card shows its home page, as wide as it was captured; anything else, the newest picture.
+  const home = (f: { web?: { path: string; viewport: { width: number } } }) => (f.web?.path === '/' ? f.web.viewport.width : 0);
+  const frame = framesAsOf(state, lane.id).sort((a, b) => home(b) - home(a) || b.capturedAt - a.capturedAt)[0];
   const version = state.versions[state.laneVersions[lane.id]?.at(-1) ?? ''];
   const screen = frame && state.maps[lane.id]?.screens.find((s) => s.id === frame.subject.screenId);
   return {

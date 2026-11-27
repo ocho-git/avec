@@ -28,7 +28,7 @@ export interface Glance {
 }
 
 /**
- * The canvas's picture: the screen that changed most recently. On a canvas where nothing has changed yet, the
+ * The canvas's picture: for a website its home page, otherwise the screen that changed most recently. On a canvas where nothing has changed yet, the
  * lane's first screen in its map; failing that, the newest still. Takes are left out: they are tries, not the app.
  */
 export function coverOf(state: CanvasState): Cover | undefined {
@@ -41,7 +41,9 @@ export function coverOf(state: CanvasState): Cover | undefined {
       const frame = state.frames[frameId];
       if (!frame) continue;
       // Changed beats first screen beats the rest; newer beats older within each.
-      const rank = (frame.change ? 2e13 : frame.subject.screenId === first && frame.subject.flowId === undefined ? 1e13 : 0) + frame.capturedAt;
+      // A website's picture is its home page, as wide as it is captured, not whichever route changed last.
+      const home = frame.web?.path === '/' ? 3e13 + frame.web.viewport.width * 1e3 : 0;
+      const rank = (home || (frame.change ? 2e13 : frame.subject.screenId === first && frame.subject.flowId === undefined ? 1e13 : 0)) + frame.capturedAt;
       if (!best || rank > best.rank) best = { frame, rank };
     }
   }
