@@ -295,6 +295,9 @@ body {
   /* How far a screen's card and lines are in, by the zoom itself (the same 0.32 to 0.45 as `.frame-card`). The
      container's top, with the name in it, rides with it, so nothing jumps. */
   --f: clamp(0, calc((var(--k) - 0.32) * 8), 1);
+  /* How much of the dotted grid shows (the controller's DOTS_GONE 0.4 to DOTS_FULL 0.9, kept in step): the container's
+     fill is there when the dots are not, and its outline is thicker when it is the only thing there. */
+  --dots: clamp(0, calc((var(--k) - 0.4) / 0.5), 1);
   /* From a screen's top to its card's top, in page pixels: the card's room and the lines above the picture. */
   --head: calc(min(16px, 28px * var(--k)) + 28px);
   /* From a screen's top to the container's top, in world units. Zoomed out (no cards, no name inside) it is the gap
@@ -312,8 +315,8 @@ body {
   width: calc(var(--gw) * 1px + var(--fg) * 2);
   height: calc(var(--gh) * 1px + var(--above) + var(--fg));
   border-radius: min(calc(36px * var(--inv)), 60px);
-  background: color-mix(in srgb, var(--text) 2.5%, transparent);
-  box-shadow: inset 0 0 0 calc(1.5px * var(--inv)) color-mix(in srgb, var(--text) 7%, transparent);
+  background: color-mix(in srgb, var(--text) calc(2.5% * (1 - var(--dots))), transparent);
+  box-shadow: inset 0 0 0 calc((1px + var(--dots) * 1px) * var(--inv)) color-mix(in srgb, var(--text) 7%, transparent);
   pointer-events: none;
 }
 
