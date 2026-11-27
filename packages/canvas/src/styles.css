@@ -183,7 +183,11 @@ body {
 }
 
 /* In a card, the card is what is selected: the ring goes round it. */
-.frame[data-selected] .frame-card {
+.frame[data-selected]:not([data-ring]) .frame-card {
+  box-shadow: 0 0 0 calc(2px * var(--inv)) var(--accent);
+}
+
+.frame[data-ring][data-selected] .frame-still {
   box-shadow: 0 0 0 calc(2px * var(--inv)) var(--accent);
 }
 
@@ -2146,7 +2150,11 @@ button:disabled {
   box-shadow: 0 0 0 calc(1.5px * var(--inv)) var(--text);
 }
 
-.frame[data-hover]:not([data-selected]) .frame-card {
+.frame[data-hover]:not([data-selected], [data-ring]) .frame-card {
+  box-shadow: 0 0 0 calc(1.5px * var(--inv)) var(--text);
+}
+
+.frame[data-ring][data-hover]:not([data-selected]) .frame-still {
   box-shadow: 0 0 0 calc(1.5px * var(--inv)) var(--text);
 }
 

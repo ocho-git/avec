@@ -79,6 +79,8 @@ export const FrameView = memo(function FrameView({ tileController, placed, lines
       data-detail={detail}
       data-selected={selected || undefined}
       data-card={detail !== 'none' || undefined}
+      // A web state's card is wide (its viewports sit side by side): the rings hug the page inside it instead.
+      data-ring={frame.web ? 'still' : undefined}
       data-rounded={rounded || undefined}
       data-comparing={comparing || undefined}
       data-tall={tall ? true : undefined}
