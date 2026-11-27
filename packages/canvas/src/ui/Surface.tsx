@@ -1,4 +1,5 @@
 import { WebFrame, type WebControls } from './WebFrame.tsx';
+import { WebRowHead } from './WebRow.tsx';
 import { activateWebFrame } from '../model/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { CanvasState, Frame, Id, Lane, Media } from '@avec/protocol';
@@ -662,6 +663,31 @@ export function Surface(props: SurfaceProps) {
     return new Map(wanted.map((w) => [w.key, widths.get(w.key) ?? w.devicePixels]));
   }, [visible, byKey, sizeK, dpr, controller]);
   const map = lane ? state.maps[lane.id] : undefined;
+  // A web page's viewports (desktop, tablet, mobile) are one row: one card holds them, and when a viewport goes live
+  // it takes the row's place on its own, with the others put away.
+  const webOn = !!props.web;
+  const webRows = useMemo(() => {
+    const by = new Map<string, { key: string; x: number; y: number; width: number; height: number; cells: PlacedFrame[] }>();
+    if (!webOn) return [];
+    for (const p of layout.frames) {
+      const r = p.frame.web;
+      if (!r) continue;
+      const key = `${p.groupId}|${r.path}|${JSON.stringify(r.ready ?? null)}|${JSON.stringify(r.steps ?? null)}`;
+      const row = by.get(key);
+      if (!row) by.set(key, { key, x: p.x, y: p.y, width: p.width, height: p.height, cells: [p] });
+      else {
+        const right = Math.max(row.x + row.width, p.x + p.width), bottom = Math.max(row.y + row.height, p.y + p.height);
+        row.x = Math.min(row.x, p.x);
+        row.y = Math.min(row.y, p.y);
+        row.width = right - row.x;
+        row.height = bottom - row.y;
+        row.cells.push(p);
+      }
+    }
+    return [...by.values()];
+  }, [layout, webOn]);
+  const rowKeyOf = useMemo(() => new Map(webRows.flatMap((r) => r.cells.map((p) => [p.key, r.key] as const))), [webRows]);
+  const rowByKey = useMemo(() => new Map(webRows.map((r) => [r.key, r])), [webRows]);
   const shownGroups = useMemo(() => new Set(visible.map((p) => p.groupId)), [visible]);
   // The state object is changed in place; the layout is rebuilt whenever it changes, so it stands in for it here.
   const lines = useMemo(() => {
@@ -851,11 +877,44 @@ export function Surface(props: SurfaceProps) {
             )}
           </div>
         ))}
+        {props.web && webRows.map((row) => {
+          const live = row.cells.find((p) => liveWebKeys.includes(p.key));
+          if (!live && !row.cells.some((p) => visibleKeys.has(p.key))) return null;
+          const vp = live ? live.frame.viewport ?? live.frame.web!.viewport : undefined;
+          const rect = vp ? { x: row.x, y: row.y, width: vp.width, height: vp.height } : { x: row.x, y: row.y, width: row.width, height: row.height };
+          if (frameDetail(rect.width * k, k) === 'none') return null;
+          const first = row.cells[0]!;
+          const widest = row.cells.reduce((a, b) => (b.width > a.width ? b : a));
+          const web = props.web!;
+          return (
+            <WebRowHead
+              key={row.key}
+              rect={rect}
+              title={lines.get(first.key)?.title || first.frame.title}
+              path={first.frame.web!.path}
+              live={!!live}
+              interactive={k >= 0.35}
+              family={web.examples.find(([, screens]) => screens.some((s) => s.id === first.frame.subject.screenId))}
+              controls={web}
+              openLive={() => {
+                if (!web.runtime?.running) web.start();
+                web.enableLive?.();
+                setLiveWebKeys((keys) => activateWebFrame(keys, widest.key));
+              }}
+            />
+          );
+        })}
         {[...visible, ...liveWebKeys.filter(key => !visibleKeys.has(key)).flatMap(key => { const p = byKey.get(key); return p ? [p] : []; })].map((stale) => {
           // Culling may lag a new layout by one render: draw the frame where the new layout puts it, or not at all.
           const placed = byKey.get(stale.key);
           if (!placed) return null;
-          if (placed.frame.web && props.web) return <WebFrame controller={controller} key={placed.key} placed={placed} reference={state.frames[state.threads[openThread ?? '']?.anchor.web?.referenceFrameId ?? '']} controls={props.web} zoom={k} imageBase={imageBase} devicePixels={pictureWidths.get(placed.key) ?? placed.width * sizeK * dpr} active={!props.web.savedOnly && liveWebKeys.includes(placed.key)} activate={() => { props.web?.enableLive?.(); setLiveWebKeys(keys => activateWebFrame(keys, placed.key)); }} pause={() => setLiveWebKeys(keys => keys.filter(key => key !== placed.key))} open={openThread} onThread={threadId => props.onSelect({ kind: 'thread', threadId, beside: placed.key })} pins={pins.filter(p => { const a = state.threads[p.threadId]?.anchor; return a?.web && a.screenId === placed.frame.subject.screenId && a.stateId === placed.frame.subject.stateId && (a.appearance ?? 'light') === (placed.frame.subject.appearance ?? 'light'); }).map(p => { const a = state.threads[p.threadId]!.anchor; return { ...a.web!, id: p.threadId, ...(a.element ? { selector: a.element } : {}), ...(a.web!.label ? { label: a.web!.label } : {}) }; })} />;
+          if (placed.frame.web && props.web) {
+            // While one viewport of the row is live, the others are put away.
+            const rk = rowKeyOf.get(placed.key);
+            const row = rk ? rowByKey.get(rk) : undefined;
+            if (row && row.cells.some((p) => p.key !== placed.key && liveWebKeys.includes(p.key)) && !liveWebKeys.includes(placed.key)) return null;
+          }
+          if (placed.frame.web && props.web) return <WebFrame at={(() => { const row = rowByKey.get(rowKeyOf.get(placed.key) ?? ''); return row ? { x: row.x, y: row.y } : undefined; })()} label controller={controller} key={placed.key} placed={placed} reference={state.frames[state.threads[openThread ?? '']?.anchor.web?.referenceFrameId ?? '']} controls={props.web} zoom={k} imageBase={imageBase} devicePixels={pictureWidths.get(placed.key) ?? placed.width * sizeK * dpr} active={!props.web.savedOnly && liveWebKeys.includes(placed.key)} activate={() => { props.web?.enableLive?.(); setLiveWebKeys(keys => activateWebFrame(keys, placed.key)); }} pause={() => setLiveWebKeys(keys => keys.filter(key => key !== placed.key))} open={openThread} onThread={threadId => props.onSelect({ kind: 'thread', threadId, beside: placed.key })} pins={pins.filter(p => { const a = state.threads[p.threadId]?.anchor; return a?.web && a.screenId === placed.frame.subject.screenId && a.stateId === placed.frame.subject.stateId && (a.appearance ?? 'light') === (placed.frame.subject.appearance ?? 'light'); }).map(p => { const a = state.threads[p.threadId]!.anchor; return { ...a.web!, id: p.threadId, ...(a.element ? { selector: a.element } : {}), ...(a.web!.label ? { label: a.web!.label } : {}) }; })} />;
           const copy = placed.frame.id.split('~')[1];
           const comparing = compares.get(placed.frame.id);
           return (

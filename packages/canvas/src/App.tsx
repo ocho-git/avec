@@ -1,6 +1,5 @@
 import { representativeWebScreens, webTemplateGroups } from '@avec/protocol';
 import { withWebFrames } from './model/web.ts';
-import { WebCatalog } from './ui/WebFrame.tsx';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { projectId, projectStorage, projectUrl } from './model/projects.ts';
@@ -1351,17 +1350,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       data-pulling={pulling || undefined}
       style={{ '--dock-left': `${dock.left}px`, '--dock-right': `${dock.right}px`, '--dock-bottom': `${dock.bottom}px`, '--rail-w-right': `${railW}px` } as React.CSSProperties}
     >
-      {map?.app.web && picked === null && <div className="web-controls" role="group" aria-label="Web preview">
-        {source === 'daemon' && <WebCatalog runtime={webRuntime.runtime} retry={webRuntime.retry} discover={webRuntime.discover} examples={exampleGroups} choices={webExamples} chooseExample={chooseExample} />}
-        <button aria-pressed={webSnapshots || tool === 'diff'} onClick={() => { setWebSnapshots(true); setTool('select'); }}>Snapshots</button>
-        <button aria-pressed={liveWeb && !webSnapshots && tool !== 'inspect' && webMode === 'browse'} onClick={() => { setWebSnapshots(false); setTool('select'); setWebMode('browse'); }}>Browse</button>
-        <button aria-pressed={liveWeb && !webSnapshots && tool !== 'inspect' && webMode === 'comment'} onClick={() => { setWebSnapshots(false); setTool('select'); setWebMode('comment'); }}>Comment</button>
-        {source === 'daemon' ? <button disabled={webRuntime.busy} onClick={webRuntime.runtime?.running ? webRuntime.stop : webRuntime.start}>{webRuntime.busy ? 'Working…' : webRuntime.runtime?.running ? 'Stop preview' : 'Start preview'}</button> : <span>Live pages are available on the project’s Mac</span>}
-        {webRuntime.error && <span role="status">{webRuntime.error}</span>}
-      </div>}
       <Surface
         localImages={source === 'daemon'}
-        web={(liveWeb || display === 'full' && source === 'daemon' && picked === null && tool !== 'diff') && map?.app.web ? { ...webRuntime, savedOnly: webSnapshots || picked !== null || tool === 'inspect', enableLive: () => { setWebSnapshots(false); if (tool === 'inspect') { setTool('select'); setWebMode('browse'); } }, examples:exampleGroups, chooseExample, mode: tool === 'inspect' ? 'inspect' : webMode, browse: () => setWebMode('browse'), resize: (id, width, height) => { setWebSizes(s => { const next = { ...s, [id]: { width, height } }; storage.setItem('web-sizes', JSON.stringify(next)); return next; }); }, pick: (placed, region) => { select({ kind: 'frame', frameId: placed.frame.id, key: placed.key, region }); } } : undefined}
+        web={(liveWeb || display === 'full' && source === 'daemon' && picked === null && tool !== 'diff') && map?.app.web ? { ...webRuntime, savedOnly: webSnapshots || picked !== null || tool === 'inspect', enableLive: () => { setWebSnapshots(false); if (tool === 'inspect') { setTool('select'); setWebMode('browse'); } }, examples:exampleGroups, chooseExample, mode: tool === 'inspect' ? 'inspect' : tool === 'note' ? 'comment' : webMode, browse: () => setWebMode('browse'), resize: (id, width, height) => { setWebSizes(s => { const next = { ...s, [id]: { width, height } }; storage.setItem('web-sizes', JSON.stringify(next)); return next; }); }, pick: (placed, region) => { select({ kind: 'frame', frameId: placed.frame.id, key: placed.key, region }); } } : undefined}
         presence={hub}
         speaking={hs.status === 'joined' ? hs.speaking : undefined}
         cursorFaces={cursorFaces}

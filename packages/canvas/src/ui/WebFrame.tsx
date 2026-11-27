@@ -16,6 +16,11 @@ export interface WebRuntime {
   capture?: {phase: 'updating'|'ready'|'failed';note?:string};
   snapshots?: {queued?:boolean;current:number;total:number;failures?:{title:string;path:string;message:string}[]};
 }
+/** A saved preview's device by its width: how a designer names the viewports. */
+function vpName(width: number): string {
+  return width < 600 ? 'Mobile' : width < 1100 ? 'Tablet' : 'Desktop';
+}
+
 export function WebCatalog({ runtime, retry, discover, examples, choices, chooseExample }: { runtime: WebRuntime | null; retry(): void; discover():void; examples:[string,MapScreen[]][]; choices:Record<string,string>; chooseExample(template:string,id:string):void }) {
   const routes = runtime?.routes;
   if (!routes) return null;
@@ -57,7 +62,7 @@ export interface WebControls {
   chooseExample(template:string,id:string):void;
 }
 export interface WebPin extends WebAnchor { id: string; selector?: string }
-export function WebFrame({ controller, placed, controls, zoom, pins, open, onThread, active, activate, pause, imageBase, devicePixels, reference }: { controller: ViewportController; reference?: Frame; placed: PlacedFrame; controls: WebControls; zoom: number; pins: WebPin[]; open: string | null; onThread(id: string): void; active: boolean; activate(): void; pause(): void; imageBase: string; devicePixels: number }) {
+export function WebFrame({ controller, placed, controls, zoom, pins, open, onThread, active, activate, pause, imageBase, devicePixels, reference, at, label }: { /** Where the live page goes when it takes its row's place (the row's top left). */ at?: { x: number; y: number } | undefined; /** Say which viewport this saved preview is, above it. */ label?: boolean; controller: ViewportController; reference?: Frame; placed: PlacedFrame; controls: WebControls; zoom: number; pins: WebPin[]; open: string | null; onThread(id: string): void; active: boolean; activate(): void; pause(): void; imageBase: string; devicePixels: number }) {
   const { frame } = placed, recipe = frame.web!;
   const browserViewport = frame.viewport ?? recipe.viewport;
   const opened = pins.find(p => p.id === open);
@@ -129,8 +134,9 @@ export function WebFrame({ controller, placed, controls, zoom, pins, open, onThr
     if (Number.isInteger(w) && Number.isInteger(h) && w >= 240 && w <= 3840 && h >= 240 && h <= 3840) resize(w, h);
     else { setWidth(String(browserViewport.width)); setHeight(String(browserViewport.height)); }
   };
-  return <section className="web-frame" data-compact={placed.width < 600 || undefined} data-frame-id={frame.id} data-web-context={active && liveContext ? JSON.stringify(liveContext) : undefined} data-live-web={active || undefined} data-web-preview={!active || undefined} onPointerDown={() => { if (active) activate(); }} style={{ left: placed.x, top: placed.y, width: active ? browserViewport.width : placed.width, height: active ? browserViewport.height : placed.height, pointerEvents: interactive ? 'auto' : 'none' }} aria-label={`${frame.title} live web frame`}>
-    {interactive && <div className="web-frame-bar" onPointerDown={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>
+  return <section className="web-frame" data-compact={placed.width < 600 || undefined} data-frame-id={frame.id} data-web-context={active && liveContext ? JSON.stringify(liveContext) : undefined} data-live-web={active || undefined} data-web-preview={!active || undefined} onPointerDown={() => { if (active) activate(); }} style={{ left: active && at ? at.x : placed.x, top: active && at ? at.y : placed.y, width: active ? browserViewport.width : placed.width, height: active ? browserViewport.height : placed.height, pointerEvents: interactive ? 'auto' : 'none' }} aria-label={`${frame.title} live web frame`}>
+    {label && !active && <div className="web-vp-label" aria-hidden="true">{vpName(placed.width)} · {placed.width} × {placed.height}</div>}
+    {interactive && active && <div className="web-frame-bar" onPointerDown={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>
       {family && family[1].length>1 ? <select aria-label={`${family[0]} example`} value={frame.subject.screenId} onChange={e=>controls.chooseExample(family[0],e.target.value)}>{family[1].map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select> : <span title={path}>{path}</span>}
       <select disabled={!controls.runtime?.running} aria-label={`${frame.title} breakpoint`} value="custom" onChange={e => { const sizes = { mobile: [390, 844], tablet: [768, 1024], desktop: [1280, 800] }; const s = sizes[e.target.value as keyof typeof sizes]; if (s) resize(s[0]!, s[1]!); }}>
         <option value="custom">{browserViewport.width} × {browserViewport.height}</option><option value="mobile">Mobile</option><option value="tablet">Tablet</option><option value="desktop">Desktop</option>

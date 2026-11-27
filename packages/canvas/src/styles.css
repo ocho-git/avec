@@ -209,8 +209,56 @@ body {
 
 /* Each screen in a card: the panel's colour behind the lines above it and the picture, with a little room all round.
    Sizes are page pixels (times --inv); the side room is kept under half the gap between screens (88 units). */
-.frame {
+.frame,
+.web-row {
   --pad: min(calc(16px * var(--inv)), 28px);
+}
+
+/* A web page's card: it holds its viewports, so its head has room for the page's lines and, above each viewport, which
+   one it is. */
+.web-row {
+  position: absolute;
+  pointer-events: none;
+}
+
+.web-row .frame-card {
+  top: calc(var(--pad) * -1 - 46px * var(--inv));
+}
+
+.web-row .frame-chrome {
+  padding-bottom: 30px;
+}
+
+.web-row .frame-live {
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  line-height: 20px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.web-row select.frame-live {
+  max-width: 140px;
+}
+
+.web-vp-label {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  padding-bottom: 6px;
+  transform-origin: 0 100%;
+  transform: scale(var(--inv));
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+  color: var(--dim);
+  opacity: clamp(0, calc((var(--k) - 0.32) * 8), 1);
 }
 
 /* The card and its lines come in with the zoom itself, not on a timer: from 0.32 up, full by about 0.45. (No animation:
@@ -8326,7 +8374,7 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 }
 
 /* Web pages are real, isolated browsing contexts; chrome remains in canvas space. */
-.web-frame { position: absolute; pointer-events: auto; background: #fff; outline: 1px solid #555; border-radius: 6px; }
+.web-frame { position: absolute; pointer-events: auto; background: #fff; border-radius: 10px; }
 .web-frame iframe { display: block; width: 100%; height: 100%; border: 0; border-radius: 5px; background: #fff; }
 /* Space belongs to the canvas, including over iframe documents and their scrollbars. */
 .surface[data-space='true'] .web-frame,
