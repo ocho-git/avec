@@ -40,7 +40,9 @@ The canvas is at `http://127.0.0.1:4747`. `npm test` and `npm run typecheck` che
 
 ## Claude and Codex
 
-Start with [Using Avec](docs/USING-AVEC.md). In your app’s checkout, run `avec setup claude` or `avec setup codex`. Setup installs the plugin and registers the checkout. Codex setup run from a chat links that exact chat automatically. In Claude, reload the plugin and use `/avec-connect`.
+**Agents setting up Avec for an app: follow [docs/SETUP.md](docs/SETUP.md).**
+
+People: start with [Using Avec](docs/USING-AVEC.md). In your app’s checkout, run `avec setup claude` or `avec setup codex`. Setup installs the plugin and registers the checkout. Codex setup run from a chat links that exact chat automatically. In Claude, reload the plugin and use `/avec-connect`.
 
 Native chats share the same canvas workflow: one circle per provider, readable feedback, short burst batching, exact comment receipts, pause/resume, and separate screen-refresh status. Continue planning and approving tools in the same native chat. Private messages stay out of the shared canvas log. Unlinked Codex lanes retain the managed sidebar conversation; linking is an explicit switch.
 

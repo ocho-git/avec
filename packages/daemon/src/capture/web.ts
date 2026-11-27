@@ -1,4 +1,5 @@
 import { webElements } from './web-elements.ts';
+import { quietScript, trackRequests, waitForQuiet } from './web-quiet.ts';
 // Optional versioned stills for history/sharing; the canvas itself uses the live page.
 import { chromium, type Page } from 'playwright';
 import { existsSync, readFileSync } from 'node:fs';
@@ -63,8 +64,9 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
       const timeout = recipe.timeoutMs ?? 30_000;
       const deadline = setTimeout(() => { void context.close().catch(() => {}); }, timeout);
       try {
-        await context.addInitScript({ content: `window.name=${JSON.stringify('avec:')} + ${JSON.stringify(appearance)}; window.__avecThemeConfig=${JSON.stringify(JSON.stringify(read.map.app.web.theme ?? {}))};` + appearanceScript });
+        await context.addInitScript({ content: `window.name=${JSON.stringify('avec:')} + ${JSON.stringify(appearance)}; window.__avecThemeConfig=${JSON.stringify(JSON.stringify(read.map.app.web.theme ?? {}))};` + appearanceScript + quietScript });
         const page = await context.newPage(); page.setDefaultTimeout(Math.min(15_000,timeout));
+        const requests = trackRequests(page);
         const response = await page.goto(origin + recipe.path, { waitUntil: recipe.ready ? 'domcontentloaded' : 'load', timeout: recipe.timeoutMs ?? 20_000 });
         if (response && response.status() >= 400) throw Error(`Page returned HTTP ${response.status()}`);
         if (recipe.ready) await page.locator(recipe.ready).first().waitFor({ state: 'visible' });
@@ -73,9 +75,13 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
           if (step.fill !== undefined) await element.fill(step.fill);
           if (step.click) await element.click();
         }
-        // Do not wait for networkidle: dev servers, analytics and live data can keep a page connected.
+        // Not networkidle, which never comes on a dev server or with live data: until the page's own requests are
+        // done, it stopped changing and no loading indicator shows (web-quiet.ts). Data a page fetches after
+        // "load", like a leaderboard, is then in the still instead of its loading state.
         await page.evaluate('document.fonts.ready');
-        const { png, regions, truncated } = await captureWebPage(page);
+        await waitForQuiet(page, requests);
+        const { png, regions, truncated } = await captureWebPage(page, requests);
+        requests.stop();
         assertCaptureTree(lane.repoRoot, tree);
         signal?.throwIfAborted();
         stills.add({ subject: { screenId: screen.id, stateId: state.id, appearance }, source: 'web', web: recipe, webCapture: { truncated, elementsVersion: 2, chromeVersion: WEB_CAPTURE_CHROME_VERSION }, pinned: { top: 0, bottom: 0 }, title: screen.title, png, screen: recipe.viewport, regions, ...(screen.source ? { sourceFile: screen.source } : {}) });
@@ -104,7 +110,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
 
 /** Bound infinite feeds and lazy-load waits independently from the page's overall deadline. */
 export const MAX_WEB_HEIGHT = 16_000;
-export async function captureWebPage(page: Page) {
+export async function captureWebPage(page: Page, requests?: ReturnType<typeof trackRequests>) {
   const start = Date.now();
   for (let y = 0; y < MAX_WEB_HEIGHT && Date.now() - start < 3_000; y += Math.max(240, page.viewportSize()!.height * 0.8)) {
     const height = await page.evaluate('document.documentElement.scrollHeight') as number;
@@ -114,6 +120,8 @@ export async function captureWebPage(page: Page) {
   }
   await page.evaluate('window.scrollTo(0, 0)');
   await page.waitForTimeout(80);
+  // Scrolling through wakes what loads when it comes into view: wait for that too, a little less long.
+  if (requests) await waitForQuiet(page, requests, { maxMs: 4_000 });
   const height = await page.evaluate('Math.max(innerHeight, document.documentElement.scrollHeight, document.body.scrollHeight)') as number;
   const capturedHeight = Math.min(height, MAX_WEB_HEIGHT);
   const regions = await webElements(page, capturedHeight);

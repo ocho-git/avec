@@ -231,14 +231,8 @@ function BrowserWindow({ address, children }: { address: string; children: React
   );
 }
 
-const SETUP_PROMPT = `Set up Avec for this app and connect this conversation to its canvas. Use the existing Avec installation if present; otherwise install from the private ocho-git/avec repository (I need access). Follow its README and docs/USING-AVEC.md. Run avec setup for your agent from this app’s checkout, connect THIS chat, and run avec doctor. Use the CLI context/reply fallback if new plugin tools have not loaded. Detect the platform: for iOS prepare deterministic previews and simulator capture; for web configure app.web and route/viewport recipes in .avec/map.json, start the live preview, and verify Browse and Comment modes. Keep stable element identifiers on both platforms. Tell me before any required direct app action. Verify a comment-to-chat-to-reply round trip and the first screen capture. Report exactly which checks passed and what remains.`;
-const STEPS: { title: string; text: string; command?: string }[] = [
-  { title: 'Paste this into your app’s chat', text: 'Works with Claude Code or Codex. Your agent handles setup and shows any remaining app steps.', command: SETUP_PROMPT },
-  { title: 'Check the first screens', text: 'Your agent prepares native previews for iOS, or live routes and breakpoints for web, then verifies the first canvas frames.' },
-  { title: 'Comment where you want a change', text: 'Tag @claude or @codex once. Follow-up replies stay with that agent; quick comments are collected into batches.' },
-  { title: 'Keep using the same chat', text: 'Use chat for planning, private context and approvals. Canvas feedback arrives there with clear screen names and links.' },
-  { title: 'Review the result', text: 'Check the canvas reply and the refreshed screen version. If a capture fails, Avec keeps the previous screens visible and tells you.' },
-];
+// Everything the agent needs is in the repository, in one page per job (docs/SETUP.md), so the prompt only points there.
+const SETUP_PROMPT = 'Set up Avec for this app: follow docs/SETUP.md in the ocho-git/avec repository.';
 
 function GettingStarted() {
   return (
@@ -246,20 +240,9 @@ function GettingStarted() {
       <h2 id="start-title" className="start-title">
         Avec in Claude Code or Codex
       </h2>
-      <ol className="start-steps">
-        {STEPS.map((step, i) => (
-          <li key={step.title} className="start-step">
-            <span className="start-n" aria-hidden="true">
-              {i + 1}
-            </span>
-            <div className="start-body">
-              <span className="start-step-title">{step.title}</span>
-              <span className="start-text">{step.text}</span>
-              {step.command && <Command text={step.command} />}
-            </div>
-          </li>
-        ))}
-      </ol>
+      <p className="start-text">Paste this into your app’s chat. Your agent sets it up and tells you what is left.</p>
+      <Command text={SETUP_PROMPT} />
+      <p className="start-text">Then comment on a screen and tag @claude or @codex.</p>
     </section>
   );
 }

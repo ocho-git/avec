@@ -6892,59 +6892,21 @@ button:disabled {
 
 /* Getting started. */
 .start {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   margin: 0;
 }
 
 .start-title {
-  margin: 0 0 16px;
+  margin: 0;
   font-size: 17px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
-.start-steps {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.start-step {
-  display: flex;
-  gap: 14px;
-}
-
-.start-n {
-  flex: 0 0 auto;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--stage);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--dim);
-  font-variant-numeric: tabular-nums;
-}
-
-.start-body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  flex: 1;
-  padding-top: 2px;
-}
-
-.start-step-title {
-  font-size: 14px;
-  font-weight: 500;
-}
-
 .start-text {
+  margin: 0;
   font-size: 13px;
   line-height: 1.5;
   color: var(--dim);
@@ -6952,9 +6914,8 @@ button:disabled {
 
 .start-command {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
-  margin-top: 6px;
   padding: 8px 8px 8px 12px;
   border-radius: 10px;
   background: var(--stage);
