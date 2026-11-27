@@ -2,3 +2,11 @@
 /demo/images/*
   Content-Type: image/webp
   Cache-Control: public, max-age=31536000, immutable
+
+# No other site may show a page of ours inside a frame: signed in there, a click could be lined up with
+# "Allow" on an approval. 'self', not 'none', because the front page frames the demo canvas (/demo) from
+# this same address. These apply only to files served without the Worker; the Worker sends 'none' on the
+# canvas pages it serves (/c/, /join/) and 'self' on /__/, Firebase's sign-in pages, which our page frames.
+/*
+  Content-Security-Policy: frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN

@@ -42,7 +42,7 @@ const comment = (id: string, text: string): Op => ({
 before(async () => {
   const allowed = (headers: Record<string, unknown>) => headers.authorization === `Bearer ${secret}`;
   http = createServer(async (req, res) => {
-    const build = /^\/c\/c1\/builds\/(v_[A-Za-z0-9]+)$/.exec(req.url ?? '')?.[1];
+    const build = /^\/c\/c1\/builds\/(v_[A-Za-z0-9]+)(?:\?host=[A-Za-z0-9_]+)?$/.exec(req.url ?? '')?.[1];
     if (build) {
       if (!allowed(req.headers)) return void res.writeHead(401).end();
       if (req.method === 'PUT') {
@@ -184,6 +184,12 @@ test('a build is published once and comes back whole on another Mac', async () =
       rmSync(pulled.dir, { recursive: true, force: true });
     }
     await assert.rejects(share.fetchBuild('lane_none'), /no build to pull/);
+    // The room's copy changed after it was published: refused, nothing unpacked.
+    assert.match(mine.state.builds['lane_zw']!.sha256 ?? '', /^[0-9a-f]{64}$/);
+    const kept = builds.get('v_1')!;
+    builds.set('v_1', Buffer.concat([kept, Buffer.from('tampered')]));
+    await assert.rejects(share.fetchBuild('lane_zw'), /not the one its Mac published/);
+    builds.set('v_1', kept);
   } finally {
     share.stop();
   }

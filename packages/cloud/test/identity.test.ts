@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { googleKeys, hashSecret, newSecret, readSession, signSession, verifyIdToken } from '../src/identity.ts';
+import { googleKeys, hashSecret, newSecret, readSession, readSessionClaims, signSession, verifyIdToken } from '../src/identity.ts';
 
 const b64 = (value: unknown) => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url');
 
@@ -65,6 +65,15 @@ test('a session cookie is ours, unchanged and current, or it is nobody', async (
   assert.equal(await readSession(`${body}.`, 'worker-secret', now), undefined);
   assert.equal(await readSession(undefined, 'worker-secret', now), undefined);
   assert.equal(await readSession(cookie, '', now), undefined, 'no secret, no sessions');
+});
+
+test('a session carries its version and when its person signed in; one from before versions is version 0', async () => {
+  const cookie = await signSession('p_anna', now + 1000, 'worker-secret', { version: 3, signedInAt: now - 5 });
+  assert.deepEqual(await readSessionClaims(cookie, 'worker-secret', now), { person: 'p_anna', expires: now + 1000, version: 3, signedInAt: now - 5 });
+  const old = `${b64({ p: 'p_anna', e: now + 1000 })}`;
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode('worker-secret'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signature = Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(old))).toString('base64url');
+  assert.deepEqual(await readSessionClaims(`${old}.${signature}`, 'worker-secret', now), { person: 'p_anna', expires: now + 1000, version: 0 }, 'an old cookie still works');
 });
 
 test('a Mac\'s secret is random and kept only as its hash', async () => {

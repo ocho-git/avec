@@ -119,13 +119,18 @@ export class RoomApi {
   signOut(): Promise<Answer<object>> {
     return this.#ask('POST', '/api/signout');
   }
+  /** Ends every session of mine, in every browser, this one too. */
+  signOutEverywhere(): Promise<Answer<object>> {
+    return this.#ask('POST', '/api/signout/everywhere');
+  }
   createCanvas(name: string): Promise<Answer<CanvasSummary>> {
     return this.#ask('POST', '/api/canvases', { name });
   }
   acceptInvite(code: string, idToken: string): Promise<Answer<{ joined: string }>> {
     return this.#ask('POST', '/api/invites/accept', { code, idToken });
   }
-  linkInfo(code: string): Promise<Answer<{ hostName: string }>> {
+  /** Which Mac asks, in its own words, and when it started asking (absent on a code from before that was kept). */
+  linkInfo(code: string): Promise<Answer<{ hostName: string; createdAt?: number }>> {
     return this.#ask('GET', `/api/link/${encodeURIComponent(code)}`);
   }
   approveLink(code: string, canvas: string): Promise<Answer<object>> {

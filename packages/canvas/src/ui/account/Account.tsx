@@ -18,6 +18,21 @@ export async function signOut(api: RoomApi): Promise<void> {
   location.assign('/');
 }
 
+/** Ends every session of mine, on every browser and device, then signs this one out of Firebase too. */
+export async function signOutEverywhere(api: RoomApi): Promise<void> {
+  const answer = await api.signOutEverywhere();
+  if (!answer.ok && answer.status !== 401) return void alert(answer.reason);
+  const { signOutFirebase } = await import('../../auth/firebase.ts');
+  await signOutFirebase();
+  location.assign('/');
+}
+
+/** How long ago, in words: "just now", "4 minutes ago". */
+const ago = (at: number, now = Date.now()): string => {
+  const minutes = Math.floor(Math.max(0, now - at) / 60_000);
+  return minutes < 1 ? 'just now' : minutes === 1 ? 'a minute ago' : minutes < 60 ? `${minutes} minutes ago` : 'over an hour ago';
+};
+
 /** A page outside a canvas: one calm column. */
 export function AccountPage({ title, children, foot }: { title: string; children: ReactNode; foot?: ReactNode }) {
   return (
@@ -38,6 +53,9 @@ function SignedInAs({ api, me }: { api: RoomApi; me: Me }) {
       <span>Signed in as {me.person.name}</span>
       <button type="button" className="link" onClick={() => void signOut(api)}>
         Sign out
+      </button>
+      <button type="button" className="link" onClick={() => void signOutEverywhere(api)}>
+        Sign out everywhere
       </button>
     </>
   );
@@ -146,7 +164,7 @@ function Join({ api, me, code }: { api: RoomApi; me: Me | null; code: string }) 
 
 /** A Mac asking to share its lanes: say plainly what agreeing means, pick a canvas, agree. */
 function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; code: string; onSignedIn(): void }) {
-  const [host, setHost] = useState<{ name: string } | { problem: string } | null>(null);
+  const [host, setHost] = useState<{ name: string; createdAt?: number } | { problem: string } | null>(null);
   const [pick, setPick] = useState<string>(me?.canvases.find((c) => c.role === 'owner')?.id ?? me?.canvases[0]?.id ?? 'new');
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -160,7 +178,7 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
       setHost({ problem: 'This link has no code from a Mac. Open Share in your local Avec canvas and try again.' });
       return;
     }
-    void api.linkInfo(code).then((answer) => setHost(answer.ok ? { name: answer.value.hostName } : { problem: answer.reason }));
+    void api.linkInfo(code).then((answer) => setHost(answer.ok ? { name: answer.value.hostName, ...(answer.value.createdAt ? { createdAt: answer.value.createdAt } : {}) } : { problem: answer.reason }));
   }, [api, code, me]);
 
   if (!me) {
@@ -195,6 +213,8 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
     else setProblem(answer.reason);
   };
 
+  const picked = pick === 'new' ? name.trim() || 'the new project' : (me.canvases.find((c) => c.id === pick)?.name ?? 'the project you pick');
+
   if (done) {
     return (
       <AccountPage title="Your Mac is connected." foot={<SignedInAs api={api} me={me} />}>
@@ -209,16 +229,21 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
   }
 
   return (
-    <AccountPage title={host && 'name' in host ? `Share from ${host.name}?` : 'Share a Mac'} foot={<SignedInAs api={api} me={me} />}>
+    <AccountPage title="Link a Mac?" foot={<SignedInAs api={api} me={me} />}>
       {host === null ? (
         <p className="account-quiet" role="status">Looking up the Mac</p>
       ) : 'problem' in host ? (
         <p className="account-problem" role="alert">{host.problem}</p>
       ) : (
         <form className="account-form" onSubmit={(e) => void agree(e)}>
+          {/* The name is whatever the asking Mac typed, so it is shown as its words, not as ours. */}
           <p className="account-lead">
-            Agreeing lets this Mac send the selected project and its stills to the shared project you pick. Everyone on that canvas sees them, and can comment and ask its agents. You can unlink the Mac later.
+            A Mac that calls itself “{host.name}” asked {host.createdAt ? ago(host.createdAt) : 'in the last few minutes'}.
           </p>
+          <p className="account-lead">
+            Only approve a code you started on your own Mac in the last few minutes. That Mac will act as you on {picked}. It posts and asks agents as you. If someone else sent you this link, do not approve it.
+          </p>
+          <p className="account-quiet">Everyone on that project sees what the Mac sends. You can unlink it later.</p>
           <fieldset className="account-choices">
             <legend className="account-label">To which project</legend>
             {me.canvases.map((c) => (
@@ -238,7 +263,7 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
           </fieldset>
           <div className="account-row">
             <button type="submit" className="account-button" disabled={busy || (pick === 'new' && !name.trim())}>
-              {busy ? 'Sharing' : 'Share project'}
+              {busy ? 'Approving' : 'Approve this Mac'}
             </button>
           </div>
           {problem && <p className="account-problem" role="alert">{problem}</p>}

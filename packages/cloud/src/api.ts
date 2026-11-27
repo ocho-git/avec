@@ -4,7 +4,7 @@ import { composeInvite } from './mail.ts';
 import type { Person } from './core.ts';
 import type { Directory } from './directory.ts';
 import { joinHuddle, type HuddleConfig } from './huddle.ts';
-import { readSession, signSession, verifyIdToken, type Jwk } from './identity.ts';
+import { readSessionClaims, signSession, verifyIdToken, type Jwk } from './identity.ts';
 
 export interface ApiDeps {
   dir: Directory;
@@ -36,10 +36,21 @@ export function cookieOf(request: Request, name: string): string | undefined {
   return new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(request.headers.get('cookie') ?? '')?.[1];
 }
 
+/**
+ * The signed-in person behind a request, from our own cookie, and when they last signed in with Firebase
+ * (absent on a cookie from before that was recorded). A cookie made before "sign out everywhere" is refused.
+ */
+export async function sessionOf(request: Request, deps: Pick<ApiDeps, 'dir' | 'sessionSecret' | 'now'>): Promise<{ person: Person; signedInAt?: number } | undefined> {
+  const claims = await readSessionClaims(cookieOf(request, sessionCookie), deps.sessionSecret, deps.now?.() ?? Date.now());
+  if (!claims) return undefined;
+  const known = await deps.dir.session(claims.person);
+  if (!known || known.version !== claims.version) return undefined;
+  return { person: known.person, ...(claims.signedInAt !== undefined ? { signedInAt: claims.signedInAt } : {}) };
+}
+
 /** The signed-in person behind a request, from our own cookie. */
 export async function signedIn(request: Request, deps: Pick<ApiDeps, 'dir' | 'sessionSecret' | 'now'>): Promise<Person | undefined> {
-  const id = await readSession(cookieOf(request, sessionCookie), deps.sessionSecret, deps.now?.() ?? Date.now());
-  return id ? deps.dir.person(id) : undefined;
+  return (await sessionOf(request, deps))?.person;
 }
 
 async function body(request: Request): Promise<Record<string, unknown>> {
@@ -73,7 +84,9 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
     const person = await deps.dir.signIn(who);
     const invite = text(sent.invite, 200);
     const joined = invite ? await deps.dir.acceptInvite(invite, person, who) : undefined;
-    return json(200, { person, ...(typeof joined === 'object' ? { joined: joined.canvas } : joined ? { inviteProblem: joined } : {}) }, { 'set-cookie': setCookie(await signSession(person.id, now + month, deps.sessionSecret), month / 1000) });
+    const version = (await deps.dir.session(person.id))?.version ?? 0;
+    const cookie = await signSession(person.id, now + month, deps.sessionSecret, { version, signedInAt: now });
+    return json(200, { person, ...(typeof joined === 'object' ? { joined: joined.canvas } : joined ? { inviteProblem: joined } : {}) }, { 'set-cookie': setCookie(cookie, month / 1000) });
   }
   if (route === 'POST /api/signout') return json(200, {}, { 'set-cookie': setCookie('', 0) });
 
@@ -95,6 +108,12 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
   if (route === 'POST /api/trace') {
     console.log('trace', me.id, (await request.text()).slice(0, 4000));
     return new Response(null, { status: 204 });
+  }
+
+  // Ends every session of this person, on every browser, this one too. For a lost laptop or a cookie that leaked.
+  if (route === 'POST /api/signout/everywhere') {
+    await deps.dir.endSessions(me.id);
+    return json(200, {}, { 'set-cookie': setCookie('', 0) });
   }
 
   if (route === 'GET /api/me') return json(200, { person: me, profile: await deps.dir.profile(me.id), canvases: await deps.dir.cardsOf(me.id), hosts: await deps.dir.hostsOf(me.id) });

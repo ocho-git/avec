@@ -9,6 +9,40 @@ export { CanvasRoom } from './room.ts';
 
 const text = (status: number, body: string) => new Response(body, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } });
 
+/**
+ * A page of ours may not be shown inside another site's frame: signed in there, a click could be lined up
+ * with "Allow" on an approval. Set on every HTML answer; public/_headers does the same for the files served
+ * without the Worker.
+ */
+function unframed(response: Response): Response {
+  if (!(response.headers.get('content-type') ?? '').includes('text/html')) return response;
+  const framed = new Response(response.body, response);
+  framed.headers.set('content-security-policy', "frame-ancestors 'none'");
+  framed.headers.set('x-frame-options', 'DENY');
+  return framed;
+}
+
+/** What goes on to Firebase: not our session, not a Mac's secret, not what we tell the room. */
+function forFirebase(headers: Headers): Headers {
+  const clean = new Headers();
+  for (const [name, value] of headers) {
+    if (name === 'cookie' || name === 'authorization' || name.startsWith('x-avec-')) continue;
+    clean.append(name, value);
+  }
+  return clean;
+}
+
+const hostId = /^host_[A-Za-z0-9]{3,40}$/;
+
+/**
+ * What a picture is served as: an image type only, whatever a Mac called it. Otherwise a Mac could store a
+ * page under our address and have it run as avec.dev for whoever opens the link.
+ */
+const pictureType = (said: string | null | undefined): string => {
+  const type = (said ?? '').split(';')[0]!.trim().toLowerCase();
+  return type === 'image/png' || type === 'image/jpeg' ? type : 'image/webp';
+};
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -17,8 +51,16 @@ export default {
 
     // Firebase's own sign-in pages, passed through under our address. Google then says "Sign in to avec.dev",
     // not the project's Firebase address, and the browser sees one site instead of two.
+    // Only what sign-in needs goes along: the method, the body, and headers other than our cookie and secrets.
+    // Our own page frames Firebase's helper (/__/auth/iframe) from this same address, so these pages may be
+    // framed by us and by nobody else. Firebase's own headers are kept; ours are added to them.
     if (url.pathname.startsWith('/__/') && env.FIREBASE_PROJECT) {
-      return fetch(new Request(new URL(url.pathname + url.search, `https://${env.FIREBASE_PROJECT}.firebaseapp.com`), request));
+      const upstream = new Request(new URL(url.pathname + url.search, `https://${env.FIREBASE_PROJECT}.firebaseapp.com`), request);
+      const answer = await fetch(new Request(upstream, { headers: forFirebase(request.headers) }));
+      const response = new Response(answer.body, answer);
+      response.headers.append('content-security-policy', "frame-ancestors 'self'");
+      if (!response.headers.has('x-frame-options')) response.headers.set('x-frame-options', 'SAMEORIGIN');
+      return response;
     }
 
     // A person's picture. Kept in the same storage as stills; anyone signed in may see one, since it shows
@@ -66,12 +108,14 @@ export default {
         headers.delete('content-length'); headers.delete('etag'); headers.delete('content-encoding');
         headers.set('cache-control', 'private, no-store');
         headers.set('referrer-policy', 'no-referrer');
+        headers.set('content-security-policy', "frame-ancestors 'none'");
+        headers.set('x-frame-options', 'DENY');
         return new Response(request.method === 'HEAD' ? null : withSocialHead(await page.text(), preview), { status: page.status, headers });
       }
     }
 
     const path = /^\/c\/([A-Za-z0-9_-]{1,64})(\/.*)?$/.exec(url.pathname);
-    if (!path) return env.ASSETS.fetch(request);
+    if (!path) return unframed(await env.ASSETS.fetch(request));
     const canvasId = path[1]!, rest = path[2] ?? '';
 
     // The log, live: a person's canvas on /sync, a host's daemon on /host.
@@ -96,7 +140,7 @@ export default {
       const who = await identify(request, env, viewing ? 'person' : 'host', canvasId);
       if (!who) return text(401, 'Not signed in.');
       const host = who.kind === 'host' ? who.host : (url.searchParams.get('host') ?? '');
-      if (!/^host_[A-Za-z0-9]{3,40}$/.test(host)) return text(400, 'Which Mac?');
+      if (!hostId.test(host)) return text(400, 'Which Mac?');
       const headers = new Headers(request.headers);
       headers.set('x-avec-who', encodeURIComponent(JSON.stringify(who)));
       headers.set('x-avec-canvas', canvasId);
@@ -105,20 +149,26 @@ export default {
     }
 
     // A lane's app, built for the simulator. Its Mac puts it here; another Mac on the canvas pulls it to run.
+    // Kept per Mac: a build is stored under the Mac that sent it, so one Mac can never replace another's, and
+    // a Mac pulling it names whose it wants (?host=), the Mac its owner agreed to trust.
     const build = /^\/builds\/(v_[A-Za-z0-9]{6,40})$/.exec(rest);
     if (build) {
-      const key = `${canvasId}/builds/${build[1]}.zip`;
+      const version = build[1]!;
+      const who = await identify(request, env, 'host', canvasId);
+      if (!who || who.kind !== 'host') return text(401, 'Not signed in.');
       if (request.method === 'PUT') {
-        if (!(await identify(request, env, 'host', canvasId))) return text(401, 'Not signed in.');
         const size = Number(request.headers.get('content-length'));
         if (!request.body || !(size > 0) || size > 90_000_000) return text(413, 'A build can be at most 90 MB.');
-        await env.IMAGES.put(key, request.body, { httpMetadata: { contentType: 'application/zip' } });
+        await env.IMAGES.put(`${canvasId}/builds/${who.host}/${version}.zip`, request.body, { httpMetadata: { contentType: 'application/zip' }, customMetadata: { host: who.host } });
         return text(200, 'Stored.');
       }
       if (request.method !== 'GET') return text(405, 'Not allowed.');
       // Only a Mac pulls a build: it is run there, after that Mac's owner has agreed to it.
-      if (!(await identify(request, env, 'host', canvasId))) return text(401, 'Not signed in.');
-      const found = await env.IMAGES.get(key);
+      const from = url.searchParams.get('host');
+      if (from !== null && !hostId.test(from)) return text(400, 'Which Mac?');
+      // Without ?host=, the one place builds were kept before they were kept per Mac. This goes once those
+      // old builds have aged out and every daemon sends ?host=.
+      const found = await env.IMAGES.get(from ? `${canvasId}/builds/${from}/${version}.zip` : `${canvasId}/builds/${version}.zip`);
       return found ? new Response(found.body, { headers: { 'content-type': 'application/zip', 'cache-control': 'private, no-store' } }) : text(404, 'No such build.');
     }
 
@@ -127,11 +177,28 @@ export default {
     if (image) {
       const hash = image[1]!, width = image[2];
       if (request.method === 'PUT') {
-        if (!(await identify(request, env, 'host', canvasId))) return text(401, 'Not signed in.');
+        const who = await identify(request, env, 'host', canvasId);
+        if (!who || who.kind !== 'host') return text(401, 'Not signed in.');
         if (width && !thumbnailWidths.includes(Number(width) as (typeof thumbnailWidths)[number])) return text(400, 'Not a width we keep.');
         const size = Number(request.headers.get('content-length'));
         if (!request.body || !(size > 0) || size > 12_000_000) return text(413, 'A picture can be at most 12 MB.');
-        await env.IMAGES.put(`${canvasId}/${hash}${width ? `@${width}` : ''}`, request.body, { httpMetadata: { contentType: request.headers.get('content-type') ?? 'image/webp' } });
+        // The name is a hash of the Mac's original pixels, but what is sent is a smaller copy made from them,
+        // so the bytes here cannot be checked against it. Instead a picture is the first Mac's to finish:
+        // once its full copy is here, no other Mac may change it or its narrow copies. Narrow copies come
+        // first and the full one last, so the full one is what decides. Pictures from before carry no Mac
+        // and are nobody's to change.
+        const full = `${canvasId}/${hash}`;
+        const whose = async (key: string) => { const there = await env.IMAGES.head(key); return there ? (there.customMetadata?.host ?? '') : undefined; };
+        const owner = await whose(full);
+        if (owner !== undefined && owner !== who.host) return text(409, 'Another Mac already sent this picture.');
+        await env.IMAGES.put(width ? `${full}@${width}` : full, request.body, { httpMetadata: { contentType: pictureType(request.headers.get('content-type')) }, customMetadata: { host: who.host } });
+        // The full copy is here: narrow ones another Mac sent before it are dropped, and the full one is shown instead.
+        if (!width) {
+          for (const narrow of thumbnailWidths) {
+            const other = await whose(`${full}@${narrow}`);
+            if (other !== undefined && other !== who.host) await env.IMAGES.delete(`${full}@${narrow}`);
+          }
+        }
         return text(200, 'Stored.');
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') return text(405, 'Not allowed.');
@@ -144,11 +211,11 @@ export default {
       const found = (bucket ? await env.IMAGES.get(`${key}@${bucket}`) : null) ?? (await env.IMAGES.get(key));
       if (!found) return text(404, 'No such picture.');
       // Named by what it shows, so it never changes: keep it for good, but only in this person's browser.
-      return new Response(found.body, { headers: { 'content-type': found.httpMetadata?.contentType ?? 'image/webp', 'cache-control': 'private, max-age=31536000, immutable', etag: found.httpEtag } });
+      return new Response(found.body, { headers: { 'content-type': pictureType(found.httpMetadata?.contentType), 'cache-control': 'private, max-age=31536000, immutable', etag: found.httpEtag, 'x-content-type-options': 'nosniff' } });
     }
 
     // Anything else under /c/<canvas> is the page itself.
     if (request.method !== 'GET') return text(404, 'Not found.');
-    return env.ASSETS.fetch(new Request(new URL('/', url), request));
+    return unframed(await env.ASSETS.fetch(new Request(new URL('/', url), request)));
   },
 } satisfies ExportedHandler<Env>;

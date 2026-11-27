@@ -8,7 +8,7 @@ import { Directory, type Sql } from '../src/directory.ts';
 function directory(clock = { now: 1_800_000_000_000 }) {
   const db = new DatabaseSync(':memory:');
   db.exec('pragma foreign_keys = on');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     // Rows as plain objects, which is how D1 gives them.
@@ -68,7 +68,7 @@ test('linking a Mac: it asks, its owner agrees in the browser, it collects its s
   const link = await dir.startLink("Jip's MacBook");
   assert.match(link.user, /^[a-z0-9]{4}-[a-z0-9]{4}$/);
   assert.equal(await dir.collectLink(link.device), 'waiting');
-  assert.deepEqual(await dir.link(link.user.toUpperCase()), { hostName: "Jip's MacBook" });
+  assert.deepEqual(await dir.link(link.user.toUpperCase()), { hostName: "Jip's MacBook", createdAt: clock.now }, 'which Mac, and since when');
   assert.equal(await dir.approveLink(link.user, anna.id, canvas.id), false, 'someone who is not on the canvas cannot attach a Mac to it');
   assert.equal(await dir.approveLink(link.user, jip.id, canvas.id), true);
   assert.equal(await dir.approveLink(link.user, jip.id, canvas.id), false, 'a code is agreed to once');
@@ -87,9 +87,26 @@ test('linking a Mac: it asks, its owner agrees in the browser, it collects its s
   assert.equal(await dir.hostByToken(linked.token), undefined);
 
   const slow = await dir.startLink('Another Mac');
-  clock.now += 16 * 60_000;
+  clock.now += 11 * 60_000;
   assert.equal(await dir.approveLink(slow.user, jip.id, canvas.id), false, 'a link nobody agreed to in time is gone');
   assert.equal(await dir.collectLink(slow.device), 'gone');
+});
+
+test('a member can link a Mac only for themselves; ending sessions bumps the version', async () => {
+  const { dir } = directory();
+  const jip = await dir.signIn(jipIn), anna = await dir.signIn(annaIn);
+  const canvas = await dir.createCanvas(jip, 'zwaailicht');
+  await dir.acceptInvite((await dir.joinCode(canvas.id, jip.id))!, anna, annaIn);
+  const link = await dir.startLink("Anna's Mac");
+  assert.equal(await dir.approveLink(link.user, anna.id, canvas.id), true, 'a member may approve');
+  const linked = await dir.collectLink(link.device);
+  assert.ok(typeof linked === 'object');
+  assert.deepEqual(linked.owner, anna, 'and the Mac is hers, not the owner\'s');
+
+  assert.equal((await dir.session(jip.id))?.version, 0);
+  assert.equal(await dir.endSessions(jip.id), 1);
+  assert.equal((await dir.session(jip.id))?.version, 1);
+  assert.equal((await dir.session(anna.id))?.version, 0, 'only theirs');
 });
 
 test('cards: each canvas with its picture, who is in it now, newest activity first', async () => {

@@ -109,3 +109,39 @@ test('initial canvas history arrives in bounded ordered batches and resumes with
     assert.equal(messages.at(-1)!.t, 'listening');
   }
 });
+
+test('taking someone off the canvas is said in the log by the room, and only the room', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  assert.equal(room.propose(jip, 'g1', { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 }, () => false).reply.t, 'ack');
+  assert.equal(room.propose(jip, 'r1', { type: 'member.removed', personId: 'p_anna' }, () => false).reply.t, 'reject', 'a person cannot write it');
+  const refused = room.forward('host_mac', jip, [own({ type: 'member.removed', personId: 'p_anna' })]);
+  assert.equal(refused.refused.length, 1, 'a Mac cannot write it');
+  const entry = room.removeMember('p_anna', 9000);
+  assert.deepEqual(entry.actor, { kind: 'system' });
+  assert.equal(room.state.grants['host_mac']?.['p_anna'], undefined);
+  assert.equal(room.deliver({ kind: 'host', host: 'host_mac', owner: jip }, [entry])?.t, 'entries', 'the Macs hear of it');
+});
+
+test('allowing what an agent does needs a sign-in within the last day', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane }), own({ type: 'approval.needed', laneId: 'lane_zw', sessionId: 's1', requestId: 'ap_000001', tool: 'Bash', summary: 'ls' })]);
+  const now = 10 * 86_400_000;
+  const answer: Op = { type: 'approval.answered', requestId: 'ap_000001', answer: 'allow' };
+  assert.deepEqual(room.propose(jip, 'a1', answer, () => false, now).reply, { t: 'reject', id: 'a1', reason: 'Sign in again to approve.' });
+  assert.deepEqual(room.propose(jip, 'a2', answer, () => false, now, now - 25 * 3600_000).reply, { t: 'reject', id: 'a2', reason: 'Sign in again to approve.' });
+  assert.equal(room.propose(jip, 'a3', answer, () => false, now, now - 3600_000).reply.t, 'ack');
+  assert.equal(room.state.approvals['ap_000001']!.answer, 'allow');
+});
+
+test('a Mac whose clock runs ahead cannot win "last one wins" by it', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })], 1000);
+  room.propose(anna, 'p1', comment('anna001', 'a note'), () => false, 2000);
+  room.forward('host_mac', jip, [own({ type: 'thread.resolved', threadId: 'th_anna001' }, 9_999_999)], 3000);
+  room.propose(anna, 'p2', { type: 'thread.reopened', threadId: 'th_anna001' }, () => false, 4000);
+  assert.equal(room.state.threads['th_anna001']!.status, 'open', 'the reopen after it in the room’s time stands');
+});

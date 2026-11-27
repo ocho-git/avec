@@ -5,7 +5,7 @@
 //
 // Development has its own way in, which works under `wrangler dev` on a developer's own machine and nowhere
 // else: it needs DEV=1, which is set in .dev.vars and never deployed.
-import { cookieOf, sessionCookie, signedIn, type ApiDeps } from '../api.ts';
+import { cookieOf, sessionCookie, sessionOf, type ApiDeps } from '../api.ts';
 import type { Person, Who } from '../core.ts';
 import { Directory, type Sql } from '../directory.ts';
 import { googleKeys, signSession } from '../identity.ts';
@@ -72,8 +72,15 @@ function same(a: string, b: string): boolean {
   return diff === 0;
 }
 
+/**
+ * Who a request is from. A person also carries `signedInAt`: when they last signed in with Firebase, from
+ * their session cookie. The room can ask for a recent one before it takes an approval. Absent on a cookie
+ * from before it was recorded.
+ */
+export type Identified = Who & { signedInAt?: number };
+
 /** Who this request is from, if they belong on that canvas. Undefined means: not let in. */
-export async function identify(request: Request, env: Env, as: 'person' | 'host', canvasId: string): Promise<Who | undefined> {
+export async function identify(request: Request, env: Env, as: 'person' | 'host', canvasId: string): Promise<Identified | undefined> {
   const deps = apiDeps(env);
   const bearer = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '';
   if (as === 'host') {
@@ -84,11 +91,12 @@ export async function identify(request: Request, env: Env, as: 'person' | 'host'
     if (!env.DEV_HOST_SECRET || !same(bearer, env.DEV_HOST_SECRET) || !/^host_[A-Za-z0-9]{3,40}$/.test(host) || !owner) return undefined;
     return { kind: 'host', host, owner };
   }
-  const person = await signedIn(request, deps);
-  if (person) return (await deps.dir.role(canvasId, person.id)) ? { kind: 'person', person } : undefined;
+  const session = await sessionOf(request, deps);
+  if (session) return (await deps.dir.role(canvasId, session.person.id)) ? { kind: 'person', person: session.person, ...(session.signedInAt !== undefined ? { signedInAt: session.signedInAt } : {}) } : undefined;
   if (env.DEV !== '1') return undefined;
+  // Development has no Firebase: its people count as just signed in.
   const dev = devPerson(cookieOf(request, 'avec_dev'));
-  return dev && { kind: 'person', person: dev };
+  return dev && { kind: 'person', person: dev, signedInAt: Date.now() };
 }
 
 /**
@@ -108,7 +116,8 @@ export async function devLogin(url: URL, env: Env): Promise<Response | undefined
     const person = await deps.dir.signIn(who);
     const invite = url.searchParams.get('invite');
     if (invite) await deps.dir.acceptInvite(invite, person, who);
-    headers.append('set-cookie', `${sessionCookie}=${await signSession(person.id, Date.now() + 30 * 86_400_000, deps.sessionSecret)}; Path=/; HttpOnly; SameSite=Lax`);
+    const version = (await deps.dir.session(person.id))?.version ?? 0;
+    headers.append('set-cookie', `${sessionCookie}=${await signSession(person.id, Date.now() + 30 * 86_400_000, deps.sessionSecret, { version, signedInAt: Date.now() })}; Path=/; HttpOnly; SameSite=Lax`);
   }
   return new Response(null, { status: 302, headers });
 }

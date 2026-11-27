@@ -14,6 +14,8 @@ const letters = 'abcdefghjkmnpqrstuvwxyz23456789'; // No 0/o, 1/i/l: these get r
 const random = (length: number, alphabet = letters): string => [...crypto.getRandomValues(new Uint8Array(length))].map((b) => alphabet[b % alphabet.length]).join('');
 
 const day = 86_400_000;
+/** How long a code for linking a Mac waits for its approval. */
+export const linkLifetime = 10 * 60_000;
 
 export interface Profile {
   id: string;
@@ -68,6 +70,18 @@ export class Directory {
   async person(id: string): Promise<Person | undefined> {
     const row = await this.#sql.first<{ id: string; name: string }>('select id, name from people where id = ?', id);
     return row && { kind: 'person', id: row.id, name: row.name };
+  }
+
+  /** A person with their session version: a cookie made at another version no longer signs them in. */
+  async session(id: string): Promise<{ person: Person; version: number } | undefined> {
+    const row = await this.#sql.first<{ id: string; name: string; session_version: number }>('select id, name, session_version from people where id = ?', id);
+    return row && { person: { kind: 'person', id: row.id, name: row.name }, version: row.session_version };
+  }
+
+  /** Ends every session of a person, everywhere. Returns the new version, for the session that asked. */
+  async endSessions(id: string): Promise<number> {
+    await this.#sql.run('update people set session_version = session_version + 1 where id = ?', id);
+    return (await this.session(id))?.version ?? 0;
   }
 
   async createCanvas(owner: Person, name: string): Promise<Canvas> {
@@ -309,21 +323,30 @@ export class Directory {
     return this.#sql.all('select r.person, p.name, r.email, r.removed_at as at from removed r left join people p on p.id = r.person where r.canvas = ? order by r.removed_at desc', canvasId);
   }
 
+  /**
+   * A Mac asks to be linked. Anyone can ask, so a code lasts only ten minutes: long enough to approve one you
+   * started yourself, short enough that a code sent to you by someone else has mostly run out.
+   */
   async startLink(hostName: string): Promise<{ device: string; user: string; expires: number }> {
-    const device = newSecret(), user = `${random(4)}-${random(4)}`, expires = this.#now() + 15 * 60_000;
-    await this.#sql.run('insert into links (device_hash, user_code, host_name, expires_at) values (?, ?, ?, ?)', await hashSecret(device), user, hostName.trim().slice(0, 80) || 'A Mac', expires);
+    const device = newSecret(), user = `${random(4)}-${random(4)}`, now = this.#now(), expires = now + linkLifetime;
+    await this.#sql.run('insert into links (device_hash, user_code, host_name, expires_at, created_at) values (?, ?, ?, ?, ?)', await hashSecret(device), user, hostName.trim().slice(0, 80) || 'A Mac', expires, now);
     return { device, user, expires };
   }
 
-  /** What a link is for, so the page can say which Mac is asking before its owner agrees. */
-  async link(userCode: string): Promise<{ hostName: string } | undefined> {
-    const row = await this.#sql.first<{ host_name: string }>('select host_name from links where user_code = ? and expires_at > ? and approved_by is null', userCode.trim().toLowerCase(), this.#now());
-    return row && { hostName: row.host_name };
+  /** What a link is for, so the page can say which Mac is asking, and since when, before anyone agrees. */
+  async link(userCode: string): Promise<{ hostName: string; createdAt?: number } | undefined> {
+    const row = await this.#sql.first<{ host_name: string; created_at: number | null }>('select host_name, created_at from links where user_code = ? and expires_at > ? and approved_by is null', userCode.trim().toLowerCase(), this.#now());
+    return row && { hostName: row.host_name, ...(row.created_at ? { createdAt: row.created_at } : {}) };
   }
 
-  /** The Mac's owner, signed in, says yes: this Mac may host lanes on that canvas as them. */
+  /**
+   * A person, signed in, says yes: this Mac may host lanes on that canvas as them. The Mac acts as whoever
+   * approves it, so a member can only ever approve a Mac for themselves, never for the owner or anyone else.
+   * The canvas's owner and any member may approve; someone not on the canvas may not.
+   */
   async approveLink(userCode: string, personId: string, canvasId: string): Promise<boolean> {
-    if (!(await this.role(canvasId, personId))) return false;
+    const role = await this.role(canvasId, personId);
+    if (role !== 'owner' && role !== 'member') return false;
     const code = userCode.trim().toLowerCase();
     const open = await this.#sql.first<{ device_hash: string }>('select device_hash from links where user_code = ? and expires_at > ? and approved_by is null', code, this.#now());
     if (!open) return false;

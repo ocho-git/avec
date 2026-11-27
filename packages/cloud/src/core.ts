@@ -18,7 +18,10 @@ export interface RoomStorage {
 }
 
 /** Who a connection is. Decided by the Worker from the sign-in, never by what the connection says. */
-export type Who = { kind: 'person'; person: Person } | { kind: 'host'; host: Id; owner: Person };
+export type Who = { kind: 'person'; person: Person; signedInAt?: number } | { kind: 'host'; host: Id; owner: Person };
+
+/** How recent a real sign-in must be to approve what an agent does: a day. A stolen session cookie alone is not enough. */
+export const APPROVAL_SIGN_IN_MS = 24 * 3600_000;
 
 export class Room {
   readonly canvasId: string;
@@ -84,8 +87,12 @@ export class Room {
     ];
   }
 
-  /** A person proposes an op. Returns the answer for them, and the entry to pass on if it was taken. */
-  propose(person: Person, id: string, op: Op, hasImage: (hash: string) => boolean, now: number = Date.now()): { reply: ServerMessage; entry?: LogEntry } {
+  /**
+   * A person proposes an op. Returns the answer for them, and the entry to pass on if it was taken.
+   * `signedInAt`: when they last signed in for real. Allowing what an agent does needs one within the last day.
+   */
+  propose(person: Person, id: string, op: Op, hasImage: (hash: string) => boolean, now: number = Date.now(), signedInAt?: number): { reply: ServerMessage; entry?: LogEntry } {
+    if (op?.type === 'approval.answered' && (!signedInAt || now - signedInAt > APPROVAL_SIGN_IN_MS)) return { reply: { t: 'reject', id, reason: 'Sign in again to approve.' } };
     const admitted = admit(op, this.state, person, hasImage, now);
     if (typeof admitted === 'string') return { reply: { t: 'reject', id, reason: admitted } };
     const entry = this.#append({ at: now, actor: person, op: admitted });
@@ -97,13 +104,13 @@ export class Room {
    * One it may not send is refused and skipped; the rest still go in, since a host's later entries do not
    * depend on our view of an earlier one.
    */
-  forward(host: Id, owner: Person, entries: LogEntry[]): { reply: ServerMessage; appended: LogEntry[]; refused: { seq: number; reason: string }[] } {
+  forward(host: Id, owner: Person, entries: LogEntry[], now: number = Date.now()): { reply: ServerMessage; appended: LogEntry[]; refused: { seq: number; reason: string }[] } {
     const appended: LogEntry[] = [], refused: { seq: number; reason: string }[] = [];
     let upTo = this.#marks.get(host) ?? 0;
     for (const entry of [...entries].sort((a, b) => a.seq - b.seq)) {
       if (entry.seq <= upTo) continue;
       upTo = entry.seq;
-      const taken = fromHost(entry, this.state, host, owner);
+      const taken = fromHost(entry, this.state, host, owner, now);
       if (typeof taken === 'string') {
         refused.push({ seq: entry.seq, reason: taken });
         this.#marks.set(host, upTo); // Looked at and turned down: not asked for again.
@@ -112,6 +119,14 @@ export class Room {
       appended.push(this.#append(taken));
     }
     return { reply: { t: 'forwarded', upTo }, appended, refused };
+  }
+
+  /**
+   * Someone was taken off the canvas. Said in the log by the room itself, so every Mac stops taking their words to
+   * its agents and drops what they had asked. Nobody else can write this.
+   */
+  removeMember(personId: Id, now: number = Date.now()): LogEntry {
+    return this.#append({ at: now, actor: { kind: 'system' }, op: { type: 'member.removed', personId } });
   }
 
   /** Splits freshly appended entries by who should get them. */

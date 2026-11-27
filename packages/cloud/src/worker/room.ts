@@ -66,6 +66,12 @@ export class CanvasRoom extends DurableObject<Env> {
    * They cannot connect again, since the Worker checks the canvas's list on every connect. Returns how many closed.
    */
   async kick(personId: string): Promise<number> {
+    // Said in the log first, so the Macs drop what they had asked of their agents, then their connections close.
+    const canvasId = this.ctx.storage.sql.exec<{ value: string }>("select value from meta where key = 'canvasId'").toArray()[0]?.value;
+    if (canvasId) {
+      const room = this.#get(canvasId);
+      this.#broadcast(room, [room.removeMember(personId)]);
+    }
     let closed = 0;
     for (const ws of this.ctx.getWebSockets()) {
       const who = (ws.deserializeAttachment() as Attached | null)?.who;
@@ -532,7 +538,8 @@ export class CanvasRoom extends DurableObject<Env> {
         const op = message.op as { type?: string; media?: { image?: { hash?: unknown } } };
         const hash = op.type === 'media.added' && typeof op.media?.image?.hash === 'string' ? op.media.image.hash : undefined;
         const stored = hash && /^[0-9a-f]{32}$/.test(hash) ? (await this.env.IMAGES.head(`${attached.canvasId}/${hash}`)) !== null : false;
-        const { reply, entry } = room.propose(who.person, message.id, message.op, () => stored);
+        // Allowing what an agent does needs a real sign-in within the last day, checked in `propose`.
+        const { reply, entry } = room.propose(who.person, message.id, message.op, () => stored, Date.now(), who.signedInAt);
         this.#send(ws, reply);
         if (entry) this.#broadcast(room, [entry]);
       }

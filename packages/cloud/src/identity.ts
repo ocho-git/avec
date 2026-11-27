@@ -91,15 +91,28 @@ export function googleKeys(fetcher: typeof fetch = fetch): (kid: string) => Prom
 
 const hmacKey = (secret: string) => crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 
+/**
+ * What a session cookie says. `v`: the person's session version when it was made; bumping it ends every
+ * session made before ("sign out everywhere"). `s`: when they last signed in with Firebase, not just carried
+ * the cookie, so approving tool use can ask for a recent sign-in.
+ */
+export interface Session {
+  person: string;
+  expires: number;
+  version: number;
+  signedInAt?: number;
+}
+
 /** Our own session: who, and until when, signed with a secret only the Worker has. This is what the cookie holds. */
-export async function signSession(personId: string, expires: number, secret: string): Promise<string> {
-  const body = toBase64Url(encoder.encode(JSON.stringify({ p: personId, e: expires })));
+export async function signSession(personId: string, expires: number, secret: string, extra: { version?: number; signedInAt?: number } = {}): Promise<string> {
+  const claims = { p: personId, e: expires, v: extra.version ?? 0, ...(extra.signedInAt !== undefined ? { s: extra.signedInAt } : {}) };
+  const body = toBase64Url(encoder.encode(JSON.stringify(claims)));
   const signature = new Uint8Array(await crypto.subtle.sign('HMAC', await hmacKey(secret), encoder.encode(body)));
   return `${body}.${toBase64Url(signature)}`;
 }
 
-/** The person a session cookie is for, or undefined when it is not ours, was changed, or has run out. */
-export async function readSession(cookie: string | undefined, secret: string, now: number = Date.now()): Promise<string | undefined> {
+/** A session cookie, or undefined when it is not ours, was changed, or has run out. A cookie from before versions is version 0. */
+export async function readSessionClaims(cookie: string | undefined, secret: string, now: number = Date.now()): Promise<Session | undefined> {
   const [body, signature, extra] = (cookie ?? '').split('.');
   if (!body || !signature || extra !== undefined || !secret) return undefined;
   let valid = false;
@@ -111,7 +124,14 @@ export async function readSession(cookie: string | undefined, secret: string, no
   if (!valid) return undefined;
   const claims = json(body);
   if (!claims || typeof claims.p !== 'string' || typeof claims.e !== 'number' || claims.e <= now) return undefined;
-  return claims.p;
+  const version = claims.v === undefined ? 0 : typeof claims.v === 'number' && Number.isInteger(claims.v) ? claims.v : undefined;
+  if (version === undefined) return undefined;
+  return { person: claims.p, expires: claims.e, version, ...(typeof claims.s === 'number' && Number.isFinite(claims.s) ? { signedInAt: claims.s } : {}) };
+}
+
+/** The person a session cookie is for. The version is not checked here: that needs the directory (api.ts). */
+export async function readSession(cookie: string | undefined, secret: string, now: number = Date.now()): Promise<string | undefined> {
+  return (await readSessionClaims(cookie, secret, now))?.person;
 }
 
 /** A secret for a Mac or an invite: random, shown once, and kept by us only as its hash. */

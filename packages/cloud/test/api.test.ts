@@ -11,7 +11,7 @@ const origin = 'https://avec.dev';
 /** The API over a real directory on SQLite, with a signing key of our own standing in for Google's. */
 async function world() {
   const db = new DatabaseSync(':memory:');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     first: async <T>(text: string, ...params: (string | number | null)[]) => { const row = db.prepare(text).get(...params); return row && ({ ...row } as T); },
@@ -74,6 +74,24 @@ test('sign in, make a canvas, invite a friend, and the friend gets in', async ()
   assert.equal((await jip('GET', '/api/me')).status, 401);
 });
 
+test('signing out everywhere ends every session of that person, and only theirs', async () => {
+  const w = await world();
+  const laptop = w.browser(), phone = w.browser(), anna = w.browser();
+  await laptop('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  await phone('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  await anna('POST', '/api/session', { idToken: await w.token('uid-anna', 'anna@example.com') });
+  assert.equal((await phone('GET', '/api/me')).status, 200);
+  assert.equal((await laptop('POST', '/api/signout/everywhere', {}, 'https://evil.example')).status, 403, 'not from another site');
+  const out = await laptop('POST', '/api/signout/everywhere');
+  assert.equal(out.status, 200);
+  assert.match(out.set ?? '', /Max-Age=0/);
+  assert.equal((await phone('GET', '/api/me')).status, 401, 'the other browser is out too');
+  assert.equal((await laptop('GET', '/api/me')).status, 401);
+  assert.equal((await anna('GET', '/api/me')).status, 200, 'someone else stays in');
+  await phone('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  assert.equal((await phone('GET', '/api/me')).status, 200, 'signing in again works');
+});
+
 test('linking a Mac through the API', async () => {
   const w = await world();
   const jip = w.browser(), mac = w.browser();
@@ -83,7 +101,7 @@ test('linking a Mac through the API', async () => {
   const link = (await mac('POST', '/api/link/start', { name: "Jip's MacBook" })).body;
   assert.match(link.url, /^https:\/\/avec\.dev\/link\?code=[a-z0-9]{4}-[a-z0-9]{4}$/);
   assert.equal((await mac('POST', '/api/link/collect', { device: link.device })).status, 202);
-  assert.deepEqual((await jip('GET', `/api/link/${link.user}`)).body, { hostName: "Jip's MacBook" });
+  assert.deepEqual((await jip('GET', `/api/link/${link.user}`)).body, { hostName: "Jip's MacBook", createdAt: w.clock.now });
   assert.equal((await mac('POST', '/api/link/approve', { user: link.user, canvas: canvas.id })).status, 401, 'approving needs a signed-in person');
   assert.equal((await jip('POST', '/api/link/approve', { user: link.user, canvas: canvas.id })).status, 200);
 

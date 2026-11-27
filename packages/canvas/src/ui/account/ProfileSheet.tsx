@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type PointerEvent as React
 import type { Profile, RoomApi } from '../../auth/api.ts';
 import { cleanUsername, cropSquare } from '../../model/people.ts';
 import { Avatar } from '../People.tsx';
+import { signOutEverywhere } from './Account.tsx';
 
 /** The picture sent: this many pixels square, WebP (JPEG where the browser cannot write WebP). */
 const SENT = 384;
@@ -107,6 +108,12 @@ export function ProfileSheet({ api, profile, onSaved, onDone }: { api: RoomApi; 
           {busy === 'save' ? 'Saving' : 'Save'}
         </button>
       </div>
+      <p className="people-note">
+        Lost a laptop, or signed in somewhere you should not have?{' '}
+        <button type="button" className="text-button" disabled={busy !== null} onClick={() => void signOutEverywhere(api)}>
+          Sign out everywhere
+        </button>
+      </p>
     </form>
   );
 }
