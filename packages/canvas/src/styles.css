@@ -357,11 +357,6 @@ body {
   opacity: var(--f);
 }
 
-/* A group named as its main flow is: the flow's name says it. */
-.group[data-dup] .group-pill {
-  visibility: hidden;
-}
-
 /* A main flow (a section): the same design as a group's container, but a dashed outline and never a fill. The outline
    is as thick as a group's, 1px, and 2px once the dots are fully there; its name rides in the top left corner. */
 .section-box {

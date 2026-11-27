@@ -803,7 +803,6 @@ export function Surface(props: SurfaceProps) {
               className="group"
               data-group={group.id}
               data-web={(first?.frame.web && props.web) || undefined}
-              data-dup={layout.sections?.some((section) => section.title === group.title && group.x >= section.x && group.y >= section.y && group.y <= section.y + section.height) || undefined}
               data-detail={detailFor((first?.width ?? 0) * k, headroom)}
               style={{ left: group.x, top: group.y, '--w': group.width, '--gw': group.width, '--gh': group.height, '--fg': `${GRID.frameGap}px`, ...(first?.frame.web && props.web ? { '--lines': `${42 * k + 8}px` } : {}) } as CSSProperties}
             >
