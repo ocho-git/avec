@@ -16,7 +16,6 @@ const canvasPath = (id: string) => `/c/${encodeURIComponent(id)}`;
 
 export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { projects: ProjectCard[]; sharedHome: string; note?: string } }) {
   const [now, setNow] = useState(Date.now);
-  const [making, setMaking] = useState(false);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
@@ -53,17 +52,12 @@ export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { pro
         <div className="home-column">
           <div className="home-head">
             <h1 className="home-title">Projects</h1>
-            {api && !local && !first && !making && (
-              <button type="button" className="account-button" data-quiet onClick={() => setMaking(true)}>
-                New project
-              </button>
-            )}
           </div>
          <div className="home-body">
          <div className="home-main">
-          {api && !local && (first || making) && (
+          {api && !local && first && (
             <div className="home-new">
-              <NewCanvas api={api} onMade={(c) => location.assign(canvasPath(c.id))} label={first ? 'Make your first project' : 'New project'} />
+              <NewCanvas api={api} onMade={(c) => location.assign(canvasPath(c.id))} label="Make your first project" />
             </div>
           )}
 
