@@ -5,7 +5,8 @@ import type { WebAnchor, MapScreen, Frame } from '@avec/protocol';
 import type { PlacedFrame } from '../layout/types.ts';
 import type { VisibleRegion } from '../regions.ts';
 import { imageUrl, pickWidth } from '../images.ts';
-import { OpenOutIcon, RenewIcon } from './icons.tsx';
+import { OpenOutIcon, RenewIcon, RotateDeviceIcon } from './icons.tsx';
+import { WEB_DEVICES, deviceSize, matchDevice } from '../model/devices.ts';
 import { PreviewImage } from './PreviewImage.tsx';
 import { usePreviewWindow } from './preview-window.ts';
 import { webPreviewTiles, paddedPreviewBand } from '../model/web.ts';
@@ -94,6 +95,7 @@ export function WebFrame({ controller, placed, controls, zoom, pins, open, onThr
   const origin = controls.runtime?.origin;
   useEffect(() => { if (active && origin && frame.subject.stateId) controls.preview(frame.subject.screenId,frame.subject.stateId,frame.subject.appearance); }, [active, origin, frame.versionId, frame.subject.screenId, frame.subject.stateId, controls.preview]);
   const interactive = zoom >= 0.35;
+  const sizeMatch = matchDevice(browserViewport.width, browserViewport.height);
   const family = controls.examples.find(([,screens])=>screens.some(s=>s.id===frame.subject.screenId));
   const failed = controls.runtime?.snapshots?.failures?.find(f=>f.path===recipe.path);
   const config = JSON.stringify({ type: 'avec:configure', channel, mode: controls.mode, steps: recipe.steps, ready: recipe.ready, path: recipe.path, pins, open });
@@ -143,9 +145,11 @@ export function WebFrame({ controller, placed, controls, zoom, pins, open, onThr
     {label && !active && <div className="web-vp-label" aria-hidden="true">{vpName(placed.width)}</div>}
     {slot && active && interactive && createPortal(
       <div className="web-bar-controls" data-compact={placed.width < 600 || undefined} onPointerDown={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>
-        <select disabled={!controls.runtime?.running} aria-label={`${frame.title} breakpoint`} value="custom" onChange={e => { const sizes = { mobile: [390, 844], tablet: [768, 1024], desktop: [1280, 800] }; const s = sizes[e.target.value as keyof typeof sizes]; if (s) resize(s[0]!, s[1]!); }}>
-          <option value="custom">{browserViewport.width} × {browserViewport.height}</option><option value="mobile">Mobile</option><option value="tablet">Tablet</option><option value="desktop">Desktop</option>
+        <select disabled={!controls.runtime?.running} aria-label={`${frame.title} size`} value={sizeMatch?.device.id ?? 'custom'} onChange={e => { const d = WEB_DEVICES.find(x => x.id === e.target.value); if (d) { const s = deviceSize(d, browserViewport); resize(s.width, s.height); } }}>
+          {!sizeMatch && <option value="custom">{browserViewport.width} × {browserViewport.height}</option>}
+          {(['Phone', 'Tablet', 'Computer'] as const).map(g => <optgroup key={g} label={g}>{WEB_DEVICES.filter(d => d.group === g).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</optgroup>)}
         </select>
+        {sizeMatch?.device.turns && <button className="web-bar-icon" aria-label={`Rotate ${frame.title}`} title="Rotate" disabled={!controls.runtime?.running} onClick={() => resize(browserViewport.height, browserViewport.width)}><RotateDeviceIcon /></button>}
         <input disabled={!controls.runtime?.running} aria-label={`${frame.title} width`} type="number" min="240" max="3840" value={width} onChange={e => setWidth(e.target.value)} onBlur={applySize} onKeyDown={e => { if (e.key === 'Enter') { applySize(); e.currentTarget.blur(); } }} />
         <span className="web-bar-x">×</span><input disabled={!controls.runtime?.running} aria-label={`${frame.title} height`} type="number" min="240" max="3840" value={height} onChange={e => setHeight(e.target.value)} onBlur={applySize} onKeyDown={e => { if (e.key === 'Enter') { applySize(); e.currentTarget.blur(); } }} />
         <button aria-label={`Pause ${frame.title}`} onClick={pauseSaved}>Pause</button>

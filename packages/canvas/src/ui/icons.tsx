@@ -328,3 +328,14 @@ export const PlayIcon = () => (
     <path d="M8.5 5.6c0-1.1 1.2-1.8 2.2-1.2l8.2 5.4c.9.6.9 1.9 0 2.5l-8.2 5.4c-1 .6-2.2-.1-2.2-1.2V5.6Z" />
   </Icon>
 );
+
+/** A phone turning on its side: a device and a curved arrow. */
+export const RotateDeviceIcon = () => (
+  <Icon>
+    <g stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none">
+      <rect x="4.5" y="9.5" width="9" height="12" rx="2.5" />
+      <path d="M11 4.5h4.5A4 4 0 0 1 19.5 8.5V11" />
+      <path d="M17 9l2.5 2.5L22 9" />
+    </g>
+  </Icon>
+);
