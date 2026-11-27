@@ -32,6 +32,8 @@
   --dot: rgba(0, 0, 0, 0.11);
   /* A screen's card: in the light, near the dots' colour (11% black over the page), a touch lighter; in the dark, the panels'. */
   --frame-card: #e0e0df;
+  /* The hairline round a screen: none in the light (its card is the edge), the usual one in the dark. */
+  --frame-edge: transparent;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 8px 24px rgba(0, 0, 0, 0.08);
 
   --sans: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -72,6 +74,7 @@
     --pin-ring: #252525;
     --dot: rgba(255, 255, 255, 0.085);
     --frame-card: var(--panel);
+    --frame-edge: var(--still-edge);
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.15), 0 8px 24px rgba(0, 0, 0, 0.18);
   }
 }
@@ -168,7 +171,7 @@ body {
   inset: 0;
   overflow: hidden;
   background: var(--placeholder);
-  box-shadow: 0 0 0 calc(1px * var(--inv)) var(--still-edge);
+  box-shadow: 0 0 0 calc(1px * var(--inv)) var(--frame-edge);
 }
 
 .frame[data-rounded] .frame-still {
@@ -501,7 +504,7 @@ body {
 }
 
 .frame[data-comparing] .frame-still {
-  box-shadow: 0 0 0 calc(1px * var(--inv)) var(--still-edge);
+  box-shadow: 0 0 0 calc(1px * var(--inv)) var(--frame-edge);
 }
 
 /* A still in compare shows the new version whole until the pointer is on it; then the wipe. */
