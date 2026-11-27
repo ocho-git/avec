@@ -4,6 +4,7 @@ import type { WebAnchor, MapScreen, Frame } from '@avec/protocol';
 import type { PlacedFrame } from '../layout/types.ts';
 import type { VisibleRegion } from '../regions.ts';
 import { imageUrl, pickWidth } from '../images.ts';
+import { OpenOutIcon, RenewIcon } from './icons.tsx';
 import { PreviewImage } from './PreviewImage.tsx';
 import { usePreviewWindow } from './preview-window.ts';
 import { webPreviewTiles, paddedPreviewBand } from '../model/web.ts';
@@ -137,15 +138,18 @@ export function WebFrame({ controller, placed, controls, zoom, pins, open, onThr
   return <section className="web-frame" data-compact={placed.width < 600 || undefined} data-frame-id={frame.id} data-web-context={active && liveContext ? JSON.stringify(liveContext) : undefined} data-live-web={active || undefined} data-web-preview={!active || undefined} onPointerDown={() => { if (active) activate(); }} style={{ left: active && at ? at.x : placed.x, top: active && at ? at.y : placed.y, width: active ? browserViewport.width : placed.width, height: active ? browserViewport.height : placed.height, pointerEvents: interactive ? 'auto' : 'none' }} aria-label={`${frame.title} live web frame`}>
     {label && !active && <div className="web-vp-label" aria-hidden="true">{vpName(placed.width)}</div>}
     {interactive && active && <div className="web-frame-bar" onPointerDown={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>
-      {family && family[1].length>1 ? <select aria-label={`${family[0]} example`} value={frame.subject.screenId} onChange={e=>controls.chooseExample(family[0],e.target.value)}>{family[1].map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select> : <span title={path}>{path}</span>}
-      <select disabled={!controls.runtime?.running} aria-label={`${frame.title} breakpoint`} value="custom" onChange={e => { const sizes = { mobile: [390, 844], tablet: [768, 1024], desktop: [1280, 800] }; const s = sizes[e.target.value as keyof typeof sizes]; if (s) resize(s[0]!, s[1]!); }}>
-        <option value="custom">{browserViewport.width} × {browserViewport.height}</option><option value="mobile">Mobile</option><option value="tablet">Tablet</option><option value="desktop">Desktop</option>
-      </select>
-      <input disabled={!controls.runtime?.running} aria-label={`${frame.title} width`} type="number" min="240" max="3840" value={width} onChange={e => setWidth(e.target.value)} onBlur={applySize} onKeyDown={e => { if (e.key === 'Enter') { applySize(); e.currentTarget.blur(); } }} />
-      <span>×</span><input disabled={!controls.runtime?.running} aria-label={`${frame.title} height`} type="number" min="240" max="3840" value={height} onChange={e => setHeight(e.target.value)} onBlur={applySize} onKeyDown={e => { if (e.key === 'Enter') { applySize(); e.currentTarget.blur(); } }} />
-      <button aria-label={`${active ? 'Pause' : 'Open live'} ${frame.title}`} onClick={active ? pauseSaved : () => { if (!controls.runtime?.running) controls.start(); activate(); }}>{active ? 'Pause' : 'Open live'}</button>
-      {active && <button aria-label={`Reload ${frame.title}`} onClick={() => setReload(n => n + 1)}>↻</button>}
-      {origin && <a href={origin + path} target="_blank" rel="noopener noreferrer" aria-label={`Open ${frame.title} in a new tab`}>↗</a>}
+      <span className="web-bar-name">{vpName(browserViewport.width)}</span>
+      {family && family[1].length>1 ? <select className="web-bar-path" aria-label={`${family[0]} example`} value={frame.subject.screenId} onChange={e=>controls.chooseExample(family[0],e.target.value)}>{family[1].map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select> : <span className="web-bar-path" title={path}>{path}</span>}
+      <div className="web-bar-controls">
+        <select disabled={!controls.runtime?.running} aria-label={`${frame.title} breakpoint`} value="custom" onChange={e => { const sizes = { mobile: [390, 844], tablet: [768, 1024], desktop: [1280, 800] }; const s = sizes[e.target.value as keyof typeof sizes]; if (s) resize(s[0]!, s[1]!); }}>
+          <option value="custom">{browserViewport.width} × {browserViewport.height}</option><option value="mobile">Mobile</option><option value="tablet">Tablet</option><option value="desktop">Desktop</option>
+        </select>
+        <input disabled={!controls.runtime?.running} aria-label={`${frame.title} width`} type="number" min="240" max="3840" value={width} onChange={e => setWidth(e.target.value)} onBlur={applySize} onKeyDown={e => { if (e.key === 'Enter') { applySize(); e.currentTarget.blur(); } }} />
+        <span className="web-bar-x">×</span><input disabled={!controls.runtime?.running} aria-label={`${frame.title} height`} type="number" min="240" max="3840" value={height} onChange={e => setHeight(e.target.value)} onBlur={applySize} onKeyDown={e => { if (e.key === 'Enter') { applySize(); e.currentTarget.blur(); } }} />
+        <button aria-label={`Pause ${frame.title}`} onClick={pauseSaved}>Pause</button>
+        <button className="web-bar-icon" aria-label={`Reload ${frame.title}`} title="Reload" onClick={() => setReload(n => n + 1)}><RenewIcon /></button>
+        {origin && <a className="web-bar-icon" href={origin + path} target="_blank" rel="noopener noreferrer" aria-label={`Open ${frame.title} in a new tab`} title="Open in a new tab"><OpenOutIcon /></a>}
+      </div>
     </div>}
     {origin && controls.runtime?.running && active ? <iframe key={`${origin}:${reload}`} ref={iframe} name={`avec:${frame.subject.appearance ?? 'light'}`} title={`${frame.title} — ${frame.subject.stateId}`} src={origin + (opened?.path ?? recipe.path)} onLoad={configure} sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads" style={{ pointerEvents: interactive ? 'auto' : 'none' }} /> : saved.image.hash ? <SavedWebPreview controller={controller} frame={saved} placed={placed} imageBase={imageBase} devicePixels={devicePixels} controls={controls} pins={pins} opened={opened} onThread={onThread} interactive={interactive} /> : origin && controls.runtime?.running ? <div className="web-frame-preview"><div className="web-frame-preview-action"><span>{failed ? 'Preview failed' : 'Preview queued'}</span>{interactive && <><small>{failed?.message}</small><button onClick={activate}>Open live {frame.title}</button></>}</div></div> : <div className="web-frame-empty"><p>{controls.error || 'Start this project’s web server to see the live page.'}</p><button disabled={controls.busy} onClick={controls.start}>{controls.busy ? 'Starting…' : 'Start web preview'}</button></div>}
     {active && note && <div className="web-frame-notice">{note}</div>}

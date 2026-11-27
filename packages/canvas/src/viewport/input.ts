@@ -74,6 +74,9 @@ export function attachInput(el: HTMLElement, c: ViewportController, handlers: In
   };
 
   el.addEventListener('pointerdown', (e) => {
+    // These controls live on the canvas. Let them receive pointerup/click instead of
+    // capturing their pointer for a pan before React's handlers can run.
+    if (!space && e.target instanceof Element && e.target.closest('.group-play, .group-example')) return;
     if (!space && e.target instanceof Element && e.target.closest('[data-live-web], .web-frame-bar, .web-frame-preview-action, .web-frame-preview:not([data-full-page]), .web-frame-preview[data-commenting]')) return;
     if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
     if (space) { e.preventDefault(); e.stopPropagation(); }
