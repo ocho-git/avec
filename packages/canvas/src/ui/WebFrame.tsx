@@ -135,7 +135,7 @@ export function WebFrame({ controller, placed, controls, zoom, pins, open, onThr
     else { setWidth(String(browserViewport.width)); setHeight(String(browserViewport.height)); }
   };
   return <section className="web-frame" data-compact={placed.width < 600 || undefined} data-frame-id={frame.id} data-web-context={active && liveContext ? JSON.stringify(liveContext) : undefined} data-live-web={active || undefined} data-web-preview={!active || undefined} onPointerDown={() => { if (active) activate(); }} style={{ left: active && at ? at.x : placed.x, top: active && at ? at.y : placed.y, width: active ? browserViewport.width : placed.width, height: active ? browserViewport.height : placed.height, pointerEvents: interactive ? 'auto' : 'none' }} aria-label={`${frame.title} live web frame`}>
-    {label && !active && <div className="web-vp-label" aria-hidden="true">{vpName(placed.width)} · {placed.width} × {placed.height}</div>}
+    {label && !active && <div className="web-vp-label" aria-hidden="true">{vpName(placed.width)}</div>}
     {interactive && active && <div className="web-frame-bar" onPointerDown={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>
       {family && family[1].length>1 ? <select aria-label={`${family[0]} example`} value={frame.subject.screenId} onChange={e=>controls.chooseExample(family[0],e.target.value)}>{family[1].map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select> : <span title={path}>{path}</span>}
       <select disabled={!controls.runtime?.running} aria-label={`${frame.title} breakpoint`} value="custom" onChange={e => { const sizes = { mobile: [390, 844], tablet: [768, 1024], desktop: [1280, 800] }; const s = sizes[e.target.value as keyof typeof sizes]; if (s) resize(s[0]!, s[1]!); }}>
