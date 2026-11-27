@@ -8460,15 +8460,14 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .web-catalog summary { cursor: pointer; padding: 8px; }
 .web-catalog > div { position: absolute; bottom: calc(100% + 12px); left: 0; width: min(380px, 80vw); max-height: 55vh; overflow: auto; background: #242424; border: 1px solid #555; border-radius: 12px; padding: 16px; box-shadow: 0 8px 30px #0005; line-height: 1.5; }
 .web-catalog p { margin: 0 0 12px; }
-/* A live page's controls stand beside its group's name (drawn into `.group-slot`, in screen-size type), at the trailing
-   edge, so the page needs no row of its own above it. */
+/* A live page's controls stand beside its group's name (drawn into `.group-slot`, in screen-size type), right after it,
+   so the page needs no row of its own above it. */
 .group-slot {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 0 0 auto;
   display: flex;
-  justify-content: flex-end;
   align-self: center;
 }
+.group-slot:empty { display: none; }
 .web-bar-controls { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; pointer-events: auto; color: var(--text); font-size: 12px; }
 .web-bar-x { color: var(--faint); }
 .web-bar-controls :is(input, select, button, a) {
