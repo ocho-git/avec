@@ -172,7 +172,12 @@ body {
   border-radius: var(--corner, 36px);
 }
 
-.frame[data-selected] .frame-still {
+.frame[data-selected]:not([data-card]) .frame-still {
+  box-shadow: 0 0 0 calc(2px * var(--inv)) var(--accent);
+}
+
+/* In a card, the card is what is selected: the ring goes round it. */
+.frame[data-selected] .frame-card {
   box-shadow: 0 0 0 calc(2px * var(--inv)) var(--accent);
 }
 
@@ -1961,7 +1966,11 @@ button:disabled {
 }
 
 /* A still answers to the pointer as a whole until it is selected: a faint ring says a click selects it. */
-.frame[data-hover]:not([data-selected]) .frame-still {
+.frame[data-hover]:not([data-selected], [data-card]) .frame-still {
+  box-shadow: 0 0 0 calc(1.5px * var(--inv)) color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.frame[data-hover]:not([data-selected]) .frame-card {
   box-shadow: 0 0 0 calc(1.5px * var(--inv)) color-mix(in srgb, var(--accent) 45%, transparent);
 }
 

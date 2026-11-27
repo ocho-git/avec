@@ -380,8 +380,8 @@ export function Surface(props: SurfaceProps) {
 
 
   /**
-   * The lines above a still (title, state, file, version) and a group's title, as targets for selecting the
-   * screen. The whole line counts, not only the letters. A group's title stands for its first still.
+   * A screen's card (the lines above it and the room round it) and a group's title, as targets for selecting the
+   * screen. The whole card counts, not only the letters. A group's title stands for its first still.
    */
   const headerAt = useCallback((at: Point, pointerType = 'mouse'): { placed: PlacedFrame; el: HTMLElement } | null => {
     const box = root.current?.getBoundingClientRect();
@@ -389,10 +389,12 @@ export function Surface(props: SurfaceProps) {
     const room = pointerType === 'touch' ? 6 : 1;
     const x = at.x + box.left, y = at.y + box.top;
     const inside = (r: DOMRect) => x >= r.left - room && x <= r.right + room && y >= r.top - room && y <= r.bottom + room;
-    for (const el of framesLayer.current?.querySelectorAll<HTMLElement>('.frame-chrome') ?? []) {
+    // A screen's card: its lines, and the room round the picture. The picture itself is not here: its elements answer.
+    const world = toWorld(controller.viewport, at);
+    for (const el of framesLayer.current?.querySelectorAll<HTMLElement>('.frame-card') ?? []) {
       if (!inside(el.getBoundingClientRect())) continue;
       const placed = latest.current.layout.frames.find((p) => p.key === (el.parentElement as HTMLElement | null)?.dataset.key);
-      if (placed) return { placed, el };
+      if (placed && !contains(placed, world)) return { placed, el };
     }
     for (const el of framesLayer.current?.querySelectorAll<HTMLElement>('.group-title') ?? []) {
       // Only its own line (18 px): the rest of its box is room it keeps for the stills' lines below it.
@@ -403,7 +405,7 @@ export function Surface(props: SurfaceProps) {
       if (placed) return { placed, el };
     }
     return null;
-  }, []);
+  }, [controller]);
 
   /** Whether a placement is the still that is selected now (the screen, or one of its elements). */
   const isSelected = useCallback((placed: PlacedFrame): boolean => {
