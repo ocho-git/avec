@@ -1392,14 +1392,14 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       />
       <aside ref={leftRail} className="dock rail rail-left" data-open={leftShown} aria-label="Canvas">
         <header className="rail-head">
-          {room ? (
-            <a href="/" className="bar-logo-link" aria-label="Your projects" title="Your projects">
+          {room || source === 'daemon' ? (
+            // The logo goes up a level to all projects, on the website and on this Mac alike.
+            <a href={room ? '/' : projectUrl(location.search)} className="bar-logo-link" aria-label="Your projects" title="Your projects">
               <Logo />
             </a>
           ) : (
             <Logo />
           )}
-          {source === 'daemon' && <a className="project-back" href={projectUrl(location.search)} title="All projects" aria-label="All projects">‹</a>}
           {empty ? (
             <span className="bar-title">{lane?.title ?? (source === 'room' ? openingTitle : 'Avec')}</span>
           ) : (

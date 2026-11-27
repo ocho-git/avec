@@ -8276,7 +8276,6 @@ button:disabled {
 a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; }
 
 /* Local projects share a daemon; every browser tab selects its own checkout. */
-.project-back { color: inherit; text-decoration: none; font-size: 25px; padding: 0 8px; }
 .project-branch { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100px; }
 
 
