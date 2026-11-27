@@ -196,6 +196,23 @@ body {
 /* No fade when a still's picture arrives. Safari gives each fading picture a graphics layer of its own at full
    size (13 to 30 MB on a phone); zooming out brings dozens in at once, and that killed the page. */
 
+/* Each screen in a card: the panel's colour behind the lines above it and the picture, with a little room all round.
+   Sizes are page pixels (times --inv); the side room is kept under the gap between screens. */
+.frame {
+  --pad: min(calc(10px * var(--inv)), 16px);
+}
+
+.frame-card {
+  position: absolute;
+  left: calc(var(--pad) * -1);
+  right: calc(var(--pad) * -1);
+  top: calc(var(--pad) * -1 - 22px * var(--inv));
+  bottom: calc(var(--pad) * -1);
+  border-radius: min(calc(16px * var(--inv)), 28px);
+  background: var(--panel);
+  pointer-events: none;
+}
+
 .frame-chrome {
   position: absolute;
   left: 0;
@@ -262,25 +279,8 @@ body {
 
 .group[data-detail='title'],
 .group[data-detail='full'] {
-  --lines: 22px;
-}
-
-/* A screen in a card: the name above the first frame's own lines, all on a panel that holds its frames. Sizes are page
-   pixels (times --inv), the side padding kept under the gap between frames. */
-.group[data-card] {
-  --lines: 28px;
-  --pad: min(calc(10px * var(--inv)), 20px);
-  --above: calc(56px * var(--inv));
-}
-
-.group-card {
-  position: absolute;
-  left: calc(var(--pad) * -1);
-  top: calc(var(--above) * -1);
-  width: calc(var(--gw) * 1px + var(--pad) * 2);
-  height: calc(var(--gh) * 1px + var(--above) + var(--pad));
-  border-radius: min(calc(16px * var(--inv)), 28px);
-  background: var(--panel);
+  /* The screen's own lines (22px) and the top of its card (10px), then a little air under the name. */
+  --lines: 38px;
 }
 
 .group-title {
