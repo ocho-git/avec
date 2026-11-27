@@ -1965,13 +1965,14 @@ button:disabled {
   }
 }
 
-/* A still answers to the pointer as a whole until it is selected: a faint ring says a click selects it. */
+/* A still answers to the pointer as a whole until it is selected: a ring in the text colour says a click selects it
+   (the blue is for what is selected). */
 .frame[data-hover]:not([data-selected], [data-card]) .frame-still {
-  box-shadow: 0 0 0 calc(1.5px * var(--inv)) color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: 0 0 0 calc(1.5px * var(--inv)) var(--text);
 }
 
 .frame[data-hover]:not([data-selected]) .frame-card {
-  box-shadow: 0 0 0 calc(1.5px * var(--inv)) color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: 0 0 0 calc(1.5px * var(--inv)) var(--text);
 }
 
 .surface[data-over='header'] {

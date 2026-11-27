@@ -187,3 +187,17 @@ test('the panel floats 20 px right of its still, lines up with its top, and stay
   // No room to the right: how far the canvas must move.
   assert.equal(panelPlace(target, { x: 900, y: 0, k: 1 }, view, panel, 56).overflow, 900 + 502 + PANEL_GAP + 336 + 16 - 1440);
 });
+
+test('a panel beside a screen in its card lines up with the card: its top and its right edge', async () => {
+  const { panelPlace, PANEL_GAP } = await import('../src/ui/anchor-place.ts');
+  const target = { rect: { x: 100, y: 300, width: 402, height: 874 }, focus: { x: 150, y: 600, width: 40, height: 40 }, key: 'k', card: true };
+  const view = { width: 1440, height: 900 };
+  const panel = { width: 336, height: 300 };
+  const p = panelPlace(target, { x: 0, y: 0, k: 1 }, view, panel, 56);
+  assert.equal(p.left, 502 + 16 + PANEL_GAP, 'past the card\'s side room');
+  assert.equal(p.top, 300 - 16 - 28, 'the card\'s top: its room and its lines above the picture');
+  // Zoomed out the card's room shrinks with the screen (28 units at most), not the lines (page pixels).
+  const q = panelPlace(target, { x: 0, y: 0, k: 0.25 }, view, panel, 56);
+  assert.equal(q.left, 502 * 0.25 + 7 + PANEL_GAP);
+  assert.equal(q.top, 300 * 0.25 - 7 - 28 < 56 ? 56 : 300 * 0.25 - 7 - 28);
+});

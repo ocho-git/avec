@@ -1244,12 +1244,12 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (draft) {
       const box = strokeBox(draft.strokes)!;
       if (!draftPlaced) return { rect: box, focus: box, key: 'draft:place' };
-      return { rect: draftPlaced, focus: { x: draftPlaced.x + box.x, y: draftPlaced.y + box.y, width: box.width, height: box.height }, key: `draft:${draftPlaced.key}` };
+      return { rect: draftPlaced, card: true, focus: { x: draftPlaced.x + box.x, y: draftPlaced.y + box.y, width: box.width, height: box.height }, key: `draft:${draftPlaced.key}` };
     }
     if (selection?.kind === 'thread' && selection.beside) {
       // After a jump from its list, the thread sits beside the still that was jumped to.
       const placed = layout.frames.find((p) => p.key === selection.beside);
-      if (placed) return { rect: placed, focus: placed, key: `thread:${selection.threadId}:beside:${placed.key}` };
+      if (placed) return { rect: placed, card: true, focus: placed, key: `thread:${selection.threadId}:beside:${placed.key}` };
     }
     if (selection?.kind === 'thread') {
       const pin = pins.find((p) => p.key === selection.key) ?? pins.find((p) => p.threadId === selection.threadId);
@@ -1257,7 +1257,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       const at = pin.key.indexOf('@');
       const placed = at >= 0 ? layout.frames.find((p) => p.key === pin.key.slice(at + 1)) : undefined;
       const focus = pin.box ?? { x: pin.x, y: pin.y - 18, width: 18, height: 18 };
-      return { rect: placed ?? focus, focus, key: `thread:${pin.key}` };
+      return { rect: placed ?? focus, ...(placed ? { card: true } : {}), focus, key: `thread:${pin.key}` };
     }
     if (selection?.kind === 'media' && selectedMedia) {
       const m = selectedMedia;
@@ -1268,7 +1268,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (selection?.kind === 'frame' && selectedFrame) {
       const r = selection.region?.rect;
       const focus = r ? { x: selectedFrame.x + r.x, y: selectedFrame.y + r.y, width: r.width, height: r.height } : selectedFrame;
-      return { rect: selectedFrame, focus, key: `frame:${selectedFrame.key}:${selection.region?.index ?? ''}` };
+      return { rect: selectedFrame, card: true, focus, key: `frame:${selectedFrame.key}:${selection.region?.index ?? ''}` };
     }
     return null;
   }, [draft, draftPlaced, selection, pins, layout, selectedMedia, selectedFrame]);

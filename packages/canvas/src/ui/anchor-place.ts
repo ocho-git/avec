@@ -14,7 +14,14 @@ export interface PanelTarget {
   focus: Rect;
   /** Changes when the panel is opened for something else: the canvas moves to make room once per key. */
   key: string;
+  /** The rect is a screen in its card: the panel lines up with the card (its top and its right edge), not the picture. */
+  card?: boolean;
 }
+
+/** A screen's card: the room round the picture (up to 16 page pixels, and no more than 28 world units), and the lines above it. */
+export const CARD_PAD = 16;
+export const CARD_PAD_MAX = 28;
+export const CARD_HEAD = 28;
 
 /** Where the panel goes on the page, given the target and the panel's size. Pure. */
 export function panelPlace(
@@ -24,8 +31,9 @@ export function panelPlace(
   panel: { width: number; height: number },
   top: number,
 ): { left: number; top: number; overflow: number } {
-  const left = (target.rect.x + target.rect.width) * v.k + v.x + PANEL_GAP;
-  const frameTop = target.rect.y * v.k + v.y;
+  const pad = target.card ? Math.min(CARD_PAD, CARD_PAD_MAX * v.k) : 0;
+  const left = (target.rect.x + target.rect.width) * v.k + v.x + pad + PANEL_GAP;
+  const frameTop = target.rect.y * v.k + v.y - (target.card ? pad + CARD_HEAD : 0);
   const focusTop = target.focus.y * v.k + v.y;
   const maxTop = Math.max(top, view.height - panel.height - EDGE);
   // The frame's top; or, when that is well above the view (a tall still, scrolled), the thing it is about.
