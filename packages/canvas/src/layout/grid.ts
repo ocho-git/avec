@@ -10,13 +10,15 @@ export const GRID = {
   /** Between screens on a row. */
   groupGap: 264,
   /** Between rows. Holds the screen name and the frame's own lines. */
-  rowGap: 400,
+  rowGap: 380,
   /** Between rows of screens inside one group (picture to picture): room for the next row's card head and the last row's card foot. */
-  stackGap: 200,
+  stackGap: 160,
   /** The band above a section's first row of groups, for its heading and the first containers' tops. */
-  sectionHead: 420,
+  sectionHead: 340,
+  /** Between the left edges of two flows side by side, less their widths: room for both outlines (two gaps each) and a gap between. */
+  sectionColGap: 728,
   /** Between one section and the next. */
-  sectionGap: 400,
+  sectionGap: 460,
   /** Width over height the whole grid aims for. */
   aspect: 2,
 } as const;
@@ -186,15 +188,15 @@ export const gridLayout: LayoutFn = ({frames,map,known}) => {
     }
     return {section, groups, width: Math.max(...groups.map(g => g.x + g.width)), height: y - GRID.rowGap};
   });
-  const area = measured.reduce((sum, s) => sum + (s.width + GRID.groupGap * 2) * (s.height + GRID.sectionGap), 0);
+  const area = measured.reduce((sum, s) => sum + (s.width + GRID.sectionColGap) * (s.height + GRID.sectionGap), 0);
   const widest = Math.max(...measured.map(s => s.width));
-  const columns = Math.max(1, Math.min(4, measured.length, Math.round(Math.sqrt(area * GRID.aspect) / (widest + GRID.groupGap * 2))));
+  const columns = Math.max(1, Math.min(4, measured.length, Math.round(Math.sqrt(area * GRID.aspect) / (widest + GRID.sectionColGap))));
   const colWidths = Array<number>(columns).fill(0);
   measured.forEach((s,i)=>{colWidths[i%columns]=Math.max(colWidths[i%columns]!,s.width);});
   const ys=Array<number>(columns).fill(0),visible=new Set(frames.map(f=>f.id));
   const layout:Layout={view:'grid',frames:[],groups:[],sections:[],connectors:[],missing:[],bounds:{x:0,y:0,width:0,height:0},headroom:GRID.rowGap};
   measured.forEach((s,i)=>{
-    const col=i%columns,x=colWidths.slice(0,col).reduce((sum,w)=>sum+w+GRID.groupGap*2,0),y=ys[col]!;
+    const col=i%columns,x=colWidths.slice(0,col).reduce((sum,w)=>sum+w+GRID.sectionColGap,0),y=ys[col]!;
     const sectionFrames=s.groups.flatMap(g=>g.group.frames).filter(f=>visible.has(f.id));
     if(sectionFrames.length)layout.sections!.push({id:s.section.id,title:s.section.title,x,y,width:s.width,height:s.height});
     for(const g of s.groups) {

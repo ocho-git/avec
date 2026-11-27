@@ -292,6 +292,11 @@ body {
   position: absolute;
   width: 0;
   height: 0;
+}
+
+/* What a group and a main flow share, so their rooms add up the same at every zoom. */
+.group,
+.section-box {
   /* How far a screen's card and lines are in, by the zoom itself (the same 0.32 to 0.45 as `.frame-card`). */
   --f: clamp(0, calc((var(--k) - 0.32) * 8), 1);
   /* How much of the container's full top there is: all of it from 0.32, where the cards are, and easing in below
@@ -304,8 +309,8 @@ body {
   --ls: clamp(0.45, calc(var(--k) / 0.35), 1);
   /* From a screen's top to its card's top, in page pixels: the card's room and the lines above the picture. */
   --head: calc(min(16px, 28px * var(--k)) + 28px);
-  /* From a screen's top to the container's top, in world units: the cards' head, then the same room from the cards'
-     edge as on the sides (the gap between screens less the cards' own room). Without cards, just the gap. */
+  /* From a screen's top to its group container's top, in world units: the cards' head, then the same room from the
+     cards' edge as on the sides (the gap between screens less the cards' own room). Without cards, just the gap. */
   --above: calc(var(--fg) * (1 - var(--g)) + var(--g) * (var(--head) * var(--inv) + var(--fg) - min(16px * var(--inv), 28px)));
 }
 
@@ -359,14 +364,26 @@ body {
   opacity: var(--f);
 }
 
-/* A main flow (a section): the same design as a group's container, but a dashed outline and never a fill. The outline
-   is as thick as a group's, 1px, and 2px once the dots are fully there; its name sits above it, in the gap between
-   flows. */
+/* A main flow (a section): the same design as a group's container, but a dashed outline and never a fill. Its room
+   round its groups is the gap between screens, as theirs round their screens: from the container's edge on the sides
+   and the bottom, and from the top of the first group's name (which sits above that group) at the top. The outline is
+   as thick as a group's, 1px, and 2px once the dots are fully there. Its name sits above it, in the gap between flows. */
 .section-box {
   position: absolute;
+  width: 0;
+  height: 0;
+  /* The first group's name and its gap, above that group's container, and then the room: all above the first row. */
+  --label: calc(25px * var(--ls) * var(--inv));
+  --top: calc(var(--above) + var(--label) + var(--fg));
+}
+
+.section-frame {
+  position: absolute;
   box-sizing: border-box;
-  --dots: clamp(0, calc((var(--k) - 0.4) / 0.5), 1);
-  --ls: clamp(0.45, calc(var(--k) / 0.35), 1);
+  left: calc(var(--fg) * -2);
+  top: calc(var(--top) * -1);
+  width: calc(var(--sw) * 1px + var(--fg) * 4);
+  height: calc(var(--sh) * 1px + var(--top) + var(--fg) * 2);
   border: calc((1px + var(--dots) * 1px) * var(--inv)) dashed color-mix(in srgb, var(--text) 16%, transparent);
   border-radius: min(calc(48px * var(--inv)), 80px);
   pointer-events: none;
@@ -374,10 +391,10 @@ body {
 
 .section-label {
   position: absolute;
-  left: calc(8px * var(--ls) * var(--inv));
-  bottom: calc(100% + 10px * var(--ls) * var(--inv));
-  /* In the label's own space, which is scaled back to page pixels: the box's width in page pixels, less the inset. */
-  max-width: calc((100% - 16px * var(--ls) * var(--inv)) * var(--k));
+  left: calc(var(--fg) * -2 + 8px * var(--ls) * var(--inv));
+  bottom: calc(var(--top) + 10px * var(--ls) * var(--inv));
+  /* In the label's own space, which is scaled back to page pixels: the frame's width in page pixels, less the inset. */
+  max-width: calc((var(--sw) * 1px + var(--fg) * 4) * var(--k) - 16px * var(--ls));
   transform-origin: 0 100%;
   transform: scale(var(--inv));
   overflow: hidden;
@@ -388,6 +405,7 @@ body {
   font-weight: 650;
   letter-spacing: -0.005em;
   color: var(--text);
+  pointer-events: none;
 }
 
 /* Element regions. Drawn in the overlay, in points, with an outline that stays one width on the page. */

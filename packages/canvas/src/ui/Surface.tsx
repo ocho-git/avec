@@ -784,13 +784,15 @@ export function Surface(props: SurfaceProps) {
       <div className="dots" ref={dotsRef} aria-hidden="true" />
       <div className="layer" ref={framesLayer}>
         {layout.sections?.map((section) => (
-          // A main flow: its groups in a dashed outline with no fill, its name at the top leading, like a group's.
+          // A main flow: its groups in a dashed outline with no fill. The anchor is where its first row of groups
+          // starts; the outline and the name above it are drawn from there (see `.section-box`).
           <div
             key={section.id}
             className="section-box"
             data-section={section.id}
-            style={{ left: section.x - GRID.frameGap * 2, top: section.y, width: section.width + GRID.frameGap * 4, height: section.height + GRID.frameGap * 2 } as CSSProperties}
+            style={{ left: section.x, top: section.y + GRID.sectionHead, '--fg': `${GRID.frameGap}px`, '--sw': section.width, '--sh': section.height - GRID.sectionHead } as CSSProperties}
           >
+            <div className="section-frame" />
             <div className="section-label">{section.title}</div>
           </div>
         ))}
