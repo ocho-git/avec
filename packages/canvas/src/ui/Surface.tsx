@@ -837,7 +837,7 @@ export function Surface(props: SurfaceProps) {
               data-group={group.id}
               data-web={(first?.frame.web && props.web) || undefined}
               data-detail={detailFor((first?.width ?? 0) * k, headroom)}
-              style={{ left: group.x, top: group.y, '--w': group.width, '--gw': group.width, '--gh': group.height, '--fg': `${GRID.frameGap}px`, ...(first?.frame.web && props.web ? { '--lines': `${42 * k + 8}px` } : {}) } as CSSProperties}
+              style={{ left: group.x, top: group.y, '--w': group.width, '--gw': group.width, '--gh': group.height, '--fg': `${GRID.frameGap}px` } as CSSProperties}
             >
               {!(first?.frame.web && props.web) && <div className="group-box" aria-hidden="true" />}
               <div className="group-title">

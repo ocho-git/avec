@@ -389,7 +389,12 @@ body {
   white-space: nowrap;
 }
 
-/* A web page's group keeps its name above its first page, as it had. */
+/* A web page's group keeps its name above its first page, clear of the page's card: the card's room (28 units, so
+   28 times the zoom in page pixels) and its head (46px), and 8px of air. */
+.group[data-web] {
+  --lines: calc(28px * var(--k) + 54px);
+}
+
 .group[data-web] .group-title {
   left: 0;
   top: auto;
