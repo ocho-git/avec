@@ -223,42 +223,51 @@ body {
 }
 
 .web-row .frame-card {
-  top: calc(var(--pad) * -1 - 46px * var(--inv));
+  /* Room above the previews for each one's name (about 20px); when live, for the viewport picker (42 units). */
+  top: calc(var(--pad) * -1 - 24px * var(--inv));
 }
 
-.web-row .frame-chrome {
-  padding-bottom: 30px;
+.web-row[data-live] .frame-card {
+  top: calc(var(--pad) * -1 - 42px);
 }
 
-.web-row .frame-live {
+/* The play button and the example picker stand beside a web page's group name, above its card. */
+.group[data-web] .group-title {
+  align-items: center;
+  gap: 8px;
+}
+
+.group-play {
+  display: grid;
   flex: 0 0 auto;
-  height: 20px;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.group-play svg {
+  width: 14px;
+  height: 14px;
+}
+
+.group-example {
+  flex: 0 1 auto;
+  max-width: 160px;
+  min-width: 0;
+  height: 22px;
   padding: 0 8px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--text) 10%, transparent);
   color: var(--text);
   font: inherit;
-  font-size: 11px;
-  line-height: 20px;
+  font-size: 12px;
   pointer-events: auto;
-  cursor: pointer;
-}
-
-.web-row .frame-play {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  padding: 0;
-  border-radius: 50%;
-}
-
-.web-row .frame-play svg {
-  width: 14px;
-  height: 14px;
-}
-
-.web-row select.frame-live {
-  max-width: 140px;
 }
 
 .web-vp-label {
@@ -403,9 +412,13 @@ body {
 }
 
 /* A web page's group keeps its name above its first page, clear of the page's card: the card's room (28 units, so
-   28 times the zoom in page pixels) and its head (46px), and 8px of air. */
+   28 times the zoom in page pixels), its head (24px, or the viewport picker's 42 units when live) and 8px of air. */
 .group[data-web] {
-  --lines: calc(28px * var(--k) + 54px);
+  --lines: calc(28px * var(--k) + 32px);
+}
+
+.group[data-web][data-live] {
+  --lines: calc(70px * var(--k) + 8px);
 }
 
 .group[data-web] .group-title {

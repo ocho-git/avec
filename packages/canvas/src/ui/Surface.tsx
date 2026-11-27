@@ -1,5 +1,6 @@
 import { WebFrame, type WebControls } from './WebFrame.tsx';
 import { WebRowHead } from './WebRow.tsx';
+import { PlayIcon } from './icons.tsx';
 import { activateWebFrame } from '../model/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { CanvasState, Frame, Id, Lane, Media } from '@avec/protocol';
@@ -688,6 +689,15 @@ export function Surface(props: SurfaceProps) {
   }, [layout, webOn]);
   const rowKeyOf = useMemo(() => new Map(webRows.flatMap((r) => r.cells.map((p) => [p.key, r.key] as const))), [webRows]);
   const rowByKey = useMemo(() => new Map(webRows.map((r) => [r.key, r])), [webRows]);
+  /** Opens a web row live: the preview starts if it is not running, and the row's widest viewport takes its place. */
+  const openRowLive = (row: { cells: PlacedFrame[] }) => {
+    const web = props.web;
+    if (!web) return;
+    if (!web.runtime?.running) web.start();
+    web.enableLive?.();
+    const widest = row.cells.reduce((a, b) => (b.width > a.width ? b : a));
+    setLiveWebKeys((keys) => activateWebFrame(keys, widest.key));
+  };
   const shownGroups = useMemo(() => new Set(visible.map((p) => p.groupId)), [visible]);
   // The state object is changed in place; the layout is rebuilt whenever it changes, so it stands in for it here.
   const lines = useMemo(() => {
@@ -830,11 +840,16 @@ export function Surface(props: SurfaceProps) {
         {layout.groups.map((group) => {
           if (!shownGroups.has(group.id) || group.width * k < 44 || headroom < CHROME_HEIGHT.none) return null;
           const first = layout.frames.find((p) => p.groupId === group.id);
+          // A web page's group: beside its name, a play button to open the page live (and its example picker).
+          const webRow = first?.frame.web && props.web ? webRows.find((r) => r.cells.some((p) => p.groupId === group.id)) : undefined;
+          const webLive = !!webRow && webRow.cells.some((p) => liveWebKeys.includes(p.key));
+          const family = webRow && first ? props.web!.examples.find(([, screens]) => screens.some((s) => s.id === first.frame.subject.screenId)) : undefined;
           return (
             <div
               key={group.id}
               className="group"
               data-group={group.id}
+              data-live={webLive || undefined}
               data-web={(first?.frame.web && props.web) || undefined}
               data-detail={detailFor((first?.width ?? 0) * k, headroom)}
               style={{ left: group.x, top: group.y, '--w': group.width, '--gw': group.width, '--gh': group.height, '--fg': `${GRID.frameGap}px` } as CSSProperties}
@@ -842,6 +857,22 @@ export function Surface(props: SurfaceProps) {
               {!(first?.frame.web && props.web) && <div className="group-box" aria-hidden="true" />}
               <div className="group-title">
                 <span className="group-pill">{group.title}</span>
+                {webRow && !webLive && k >= 0.35 && (
+                  <>
+                    <button type="button" className="group-play" aria-label={`Open ${group.title} live`} title="Open live" onPointerDown={(e) => e.stopPropagation()} onClick={() => openRowLive(webRow)}>
+                      <PlayIcon />
+                    </button>
+                    {family && family[1].length > 1 && (
+                      <select className="group-example" aria-label={`${family[0]} example`} value={first!.frame.subject.screenId} onPointerDown={(e) => e.stopPropagation()} onChange={(e) => props.web!.chooseExample(family[0], e.target.value)}>
+                        {family[1].map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.title}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </>
+                )}
               </div>
             </div>
           );
@@ -888,25 +919,8 @@ export function Surface(props: SurfaceProps) {
           const vp = live ? live.frame.viewport ?? live.frame.web!.viewport : undefined;
           const rect = vp ? { x: row.x, y: row.y, width: vp.width, height: vp.height } : { x: row.x, y: row.y, width: row.width, height: row.height };
           if (frameDetail(rect.width * k, k) === 'none') return null;
-          const first = row.cells[0]!;
-          const widest = row.cells.reduce((a, b) => (b.width > a.width ? b : a));
-          const web = props.web!;
           return (
-            <WebRowHead
-              key={row.key}
-              rect={rect}
-              title={lines.get(first.key)?.title || first.frame.title}
-              path={first.frame.web!.path}
-              live={!!live}
-              interactive={k >= 0.35}
-              family={web.examples.find(([, screens]) => screens.some((s) => s.id === first.frame.subject.screenId))}
-              controls={web}
-              openLive={() => {
-                if (!web.runtime?.running) web.start();
-                web.enableLive?.();
-                setLiveWebKeys((keys) => activateWebFrame(keys, widest.key));
-              }}
-            />
+            <WebRowHead key={row.key} rect={rect} live={!!live} />
           );
         })}
         {[...visible, ...liveWebKeys.filter(key => !visibleKeys.has(key)).flatMap(key => { const p = byKey.get(key); return p ? [p] : []; })].map((stale) => {
