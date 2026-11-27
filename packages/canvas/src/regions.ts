@@ -100,7 +100,11 @@ export function kindName(kind: string): string {
 
 /** What to call a region when there is one line for it. */
 export function regionTitle(r: VisibleRegion): string {
-  return r.label ?? r.identifier ?? kindName(r.kind);
+  // What it is, then what it says: "Button · Get the app", "Button · 7", not a bare "7".
+  const generic = !r.kind || r.kind === 'element';
+  const name = r.label ?? r.identifier ?? '';
+  if (!name) return generic ? 'Element' : kindName(r.kind);
+  return generic ? name : `${kindName(r.kind)} · ${name}`;
 }
 
 /** `23, 597 · 355 × 61 pt` */
