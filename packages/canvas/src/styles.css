@@ -6348,9 +6348,16 @@ button:disabled {
 .home-me {
   display: inline-flex;
   align-items: center;
-  gap: 20px;
+  gap: 12px;
   font-size: 13px;
   color: var(--dim);
+}
+
+/* The picture and the name belong together: close. */
+.home-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .home-me-name {
@@ -6367,11 +6374,12 @@ button:disabled {
   text-decoration: none;
 }
 
-/* What the page shows: the laptop, then in words. */
+/* What the page shows: the laptop, then in words; room before the button. */
 .home-scope {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  margin-right: 8px;
 }
 
 .home-scope svg {

@@ -5,7 +5,8 @@ import type { CanvasCover, Me, RoomApi } from '../../auth/api.ts';
 import type { ProjectCard } from '../../model/project-cards.ts';
 import { deviceFor, hereLine, screenRatio, shortAgo, tabletRatio } from '../../model/cards.ts';
 import { directoryOf } from '../../model/people.ts';
-import { CloudIcon, CopyIcon, CheckIcon, LaptopIcon, OpenOutIcon } from '../icons.tsx';
+import { CloudIcon, CopyIcon, CheckIcon, LaptopIcon, OpenOutIcon, SignOutIcon } from '../icons.tsx';
+import { Tooltip } from '../Tooltip.tsx';
 import { SimDevice } from '../SimDevice.tsx';
 import { BEZEL_K, RIM_K } from '../sim-hooks.ts';
 import { Logo } from '../Logo.tsx';
@@ -32,11 +33,15 @@ export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { pro
             <Logo />
           </a>
           {me && api ? <span className="home-me">
-            <Avatar id={me.person.id} name={me.person.name} size={24} />
-            <span className="home-me-name">{me.profile?.name ?? me.person.name}</span>
-            <button type="button" className="link" onClick={() => void signOut(api)}>
-              Sign out
-            </button>
+            <span className="home-who">
+              <Avatar id={me.person.id} name={me.person.name} size={24} />
+              <span className="home-me-name">{me.profile?.name ?? me.person.name}</span>
+            </span>
+            <Tooltip tip="Sign out">
+              <button type="button" className="share-icon share-signout" onClick={() => void signOut(api)} aria-label="Sign out">
+                <SignOutIcon />
+              </button>
+            </Tooltip>
           </span> : <span className="home-me">
             <span className="home-scope">
               <LaptopIcon />
