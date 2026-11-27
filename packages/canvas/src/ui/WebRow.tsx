@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import type { MapScreen } from '@avec/protocol';
 import type { WebControls } from './WebFrame.tsx';
+import { PlayIcon } from './icons.tsx';
 
 /**
  * The card round one web page's viewports (desktop, tablet, mobile), as a phone screen has its own: the panel's colour
@@ -17,6 +18,11 @@ export function WebRowHead({ rect, title, path, live, interactive, family, contr
         <div className="frame-chrome" {...stop}>
           <div className="frame-line">
             <span className="frame-title">{title}</span>
+            {interactive && (
+              <button type="button" className="frame-live frame-play" aria-label={`Open ${title} live`} title="Open live" onClick={openLive}>
+                <PlayIcon />
+              </button>
+            )}
             <span className="frame-state">{path}</span>
             {interactive && family && family[1].length > 1 && (
               <select className="frame-live" aria-label={`${family[0]} example`} value={family[1].find((s) => s.title === title)?.id} onChange={(e) => controls.chooseExample(family[0], e.target.value)}>
@@ -26,11 +32,6 @@ export function WebRowHead({ rect, title, path, live, interactive, family, contr
                   </option>
                 ))}
               </select>
-            )}
-            {interactive && (
-              <button type="button" className="frame-live" aria-label={`Open ${title} live`} onClick={openLive}>
-                Open live
-              </button>
             )}
           </div>
         </div>

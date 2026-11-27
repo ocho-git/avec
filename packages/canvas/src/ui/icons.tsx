@@ -321,3 +321,10 @@ export const CanvasGridIcon = () => (
     <path d="M12 3.5v17M3.5 12h17" fill="none" stroke="currentColor" strokeWidth="2" />
   </Icon>
 );
+
+/** A play triangle: open the page live. */
+export const PlayIcon = () => (
+  <Icon>
+    <path d="M8.5 5.6c0-1.1 1.2-1.8 2.2-1.2l8.2 5.4c.9.6.9 1.9 0 2.5l-8.2 5.4c-1 .6-2.2-.1-2.2-1.2V5.6Z" />
+  </Icon>
+);

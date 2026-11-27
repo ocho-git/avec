@@ -244,6 +244,19 @@ body {
   cursor: pointer;
 }
 
+.web-row .frame-play {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.web-row .frame-play svg {
+  width: 14px;
+  height: 14px;
+}
+
 .web-row select.frame-live {
   max-width: 140px;
 }
