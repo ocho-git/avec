@@ -13,13 +13,13 @@ const BUTTONS = [
  * the screen's width, so the whole device scales up and down with it, in whole pixels so no edge is smeared.
  * `rim` and `bezel` come from `useDockFit`.
  */
-export function SimDevice({ width, height, rim, bezel, children }: { width: number; height: number; rim: number; bezel: number; children: ReactNode }) {
+export function SimDevice({ width, height, rim, bezel, radius, buttons = true, children }: { width: number; height: number; rim: number; bezel: number; /** The screen's corner, in pixels: a phone's by default. */ radius?: number; /** The phone's side buttons; a tablet has none to the side. */ buttons?: boolean; children: ReactNode }) {
   const frame = rim + bezel;
   const total = height + frame * 2;
   const style = {
     width: width + frame * 2,
     height: total,
-    '--r': `${Math.round(width * 0.154)}px`,
+    '--r': `${radius ?? Math.round(width * 0.154)}px`,
     '--rim': `${rim}px`,
     '--bezel': `${bezel}px`,
     '--w': `${width}px`,
@@ -29,7 +29,7 @@ export function SimDevice({ width, height, rim, bezel, children }: { width: numb
   } as CSSProperties;
   return (
     <div className="sim-device" style={style}>
-      {BUTTONS.map((b) => (
+      {(buttons ? BUTTONS : []).map((b) => (
         <span key={b.kind} className="sim-btn" data-side={b.side} data-kind={b.kind} style={{ top: Math.round(total * b.top), height: Math.max(4, Math.round(total * b.long)) }} aria-hidden="true" />
       ))}
       {children}

@@ -21,6 +21,25 @@ export function screenRatio(cover: { width: number; height: number; viewport?: {
   return Number.isFinite(ratio) && ratio > 0 ? Math.min(0.75, Math.max(0.44, ratio)) : 0.46;
 }
 
+/** A tablet's screen as width over height: its own shape, kept between a phone's and a square. */
+export function tabletRatio(cover: { width: number; height: number; viewport?: { width: number; height: number } }): number {
+  const ratio = cover.viewport ? cover.viewport.width / cover.viewport.height : cover.width / cover.height;
+  return Number.isFinite(ratio) && ratio > 0 ? Math.min(0.89, Math.max(0.6, ratio)) : 0.75;
+}
+
+/**
+ * Which device frame a card draws round its latest screen, by the screen's own shape (width over height): a phone is
+ * tall and narrow, a tablet in portrait closer to square, and anything wider than tall is a page in a browser. A canvas
+ * known to be a web app is always a browser.
+ */
+export function deviceFor(cover: { width: number; height: number; viewport?: { width: number; height: number } } | undefined, web: boolean): 'phone' | 'tablet' | 'browser' {
+  if (web) return 'browser';
+  if (!cover) return 'phone';
+  const ratio = cover.viewport ? cover.viewport.width / cover.viewport.height : cover.width / cover.height;
+  if (!Number.isFinite(ratio) || ratio <= 0) return 'phone';
+  return ratio < 0.6 ? 'phone' : ratio < 0.9 ? 'tablet' : 'browser';
+}
+
 /** Who else has a canvas open, in words: "Anna is here", "Anna and Bo are here", "Anna and 2 others are here". Not me: I am on the home page. */
 export function hereLine(people: readonly { id: string; name: string }[], me?: string): string {
   const names = people.filter((p) => p.id !== me).map((p) => p.name);

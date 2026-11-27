@@ -6348,7 +6348,7 @@ button:disabled {
 .home-me {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 20px;
   font-size: 13px;
   color: var(--dim);
 }
@@ -6357,16 +6357,72 @@ button:disabled {
   color: var(--text);
 }
 
+/* The share button's own style (the solid one in the panel's head), as the page's one button. */
+.home-me .rail-share {
+  height: 36px;
+  padding: 0 12px 0 16px;
+  gap: 6px;
+  border-radius: 10px;
+  font-size: 14px;
+  text-decoration: none;
+}
+
+/* What the page shows: the laptop, then in words. */
+.home-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.home-scope svg {
+  width: 18px;
+  height: 18px;
+}
+
 .home-me .link {
   color: var(--dim);
 }
 
+/* The whole page wide: the projects take what is left, in as many columns as fit, and the start guide stands at the
+   right in a card of fixed width (560px). */
 .home-column {
   box-sizing: border-box;
   width: 100%;
-  max-width: 1080px;
-  margin: 0 auto;
-  padding: 32px 16px 80px;
+  padding: 32px max(24px, env(safe-area-inset-left)) 80px max(24px, env(safe-area-inset-right));
+}
+
+/* Under the title: the projects and, beside them from the same top line as the first card, the guide. */
+.home-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 560px;
+  gap: 32px;
+  align-items: start;
+}
+
+.home-main {
+  min-width: 0;
+}
+
+.home-side {
+  position: sticky;
+  top: 72px;
+  box-sizing: border-box;
+  max-height: calc(100vh - 96px);
+  overflow: auto;
+  padding: 28px 28px 30px;
+  border-radius: 22px;
+  background: var(--card);
+}
+
+@media (max-width: 1100px) {
+  .home-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .home-side {
+    position: static;
+    max-height: none;
+  }
 }
 
 .home-head {
@@ -6424,27 +6480,25 @@ button:disabled {
   overflow: hidden;
 }
 
-/* The phone stands in the middle and runs off the bottom, so its top, where the screen's title is, shows. */
+/* The phone stands in the middle and runs off the bottom, so its top, where the screen's title is, shows. The device
+   itself is the simulator's (`.sim-device`), sized in pixels by the card. */
 .phone {
   position: absolute;
-  left: 50%;
-  top: 13%;
-  width: 46%;
-  aspect-ratio: var(--ratio);
-  transform: translateX(-50%);
-  padding: 2.4%;
-  border-radius: 15% / calc(15% * var(--ratio));
-  background: var(--bezel);
-  box-shadow: 0 0 0 1px var(--still-edge), 0 12px 32px rgba(0, 0, 0, 0.14);
+  inset: 13% 0 0;
   transition: transform 260ms var(--ease);
+}
+
+.phone .sim-device {
+  --w: 1px;
 }
 
 .phone-screen {
   position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
-  border-radius: 13% / calc(13% * var(--ratio));
+  border-radius: var(--r, 0);
   overflow: hidden;
   background: var(--placeholder);
 }
@@ -6480,7 +6534,7 @@ button:disabled {
 .card-faces {
   position: absolute;
   top: 12px;
-  right: 12px;
+  left: 12px;
   display: flex;
 }
 
@@ -6511,15 +6565,57 @@ button:disabled {
 
 .card-meta {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 12px;
+  gap: 12px;
   min-height: 18px;
   font-size: 13px;
   color: var(--dim);
 }
 
+/* One line: the words are cut with an ellipsis when they do not fit, and the agent mark keeps its place. */
+.card-meta-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  vertical-align: middle;
+  color: var(--text);
+}
+
+.card-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-local {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--dim);
+}
+
+.card-local svg {
+  width: 18px;
+  height: 18px;
+}
+
 .card-agent {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -6534,7 +6630,7 @@ button:disabled {
 
 @media (hover: hover) {
   .card:hover .phone {
-    transform: translateX(-50%) translateY(-6px);
+    transform: translateY(-6px);
   }
 }
 
@@ -6548,14 +6644,13 @@ button:disabled {
     transition: none;
   }
   .card:hover .phone {
-    transform: translateX(-50%);
+    transform: none;
   }
 }
 
 /* Getting started. */
 .start {
-  margin-top: 56px;
-  max-width: 640px;
+  margin: 0;
 }
 
 .start-title {
@@ -6586,7 +6681,7 @@ button:disabled {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: var(--card);
+  background: var(--stage);
   font-size: 12px;
   font-weight: 600;
   color: var(--dim);
@@ -6620,7 +6715,7 @@ button:disabled {
   margin-top: 6px;
   padding: 8px 8px 8px 12px;
   border-radius: 10px;
-  background: var(--card);
+  background: var(--stage);
 }
 
 .start-command code {
@@ -8058,8 +8153,51 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .project-branch { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100px; }
 
 
-.project-card-open { display: inline-block; margin: 10px 2px 0; font-size: 12px; color: var(--dim); text-decoration: none; }
-.project-card-open:hover { color: var(--text); text-decoration: underline; }
+/* The cut-out in the picture's top right: the card's own colour, drawn over the picture. */
+.card-notch {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  fill: var(--card);
+  pointer-events: none;
+}
+
+/* Open in a new tab: an icon in the corner of the picture, not a line under the card. */
+.card-item {
+  position: relative;
+}
+
+.project-card-open {
+  /* In the notch, with the same room (10px) between the icon and the card's edge as between it and the notch's edge. */
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  color: var(--dim);
+  text-decoration: none;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+.project-card-open svg {
+  width: 20px;
+  height: 20px;
+}
+
+@media (hover: hover) {
+  .project-card-open:hover {
+    background: color-mix(in srgb, var(--text) 10%, transparent);
+    color: var(--text);
+  }
+}
+
+.project-card-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 
 /* Web pages are real, isolated browsing contexts; chrome remains in canvas space. */
 .web-frame { position: absolute; pointer-events: auto; background: #fff; outline: 1px solid #555; border-radius: 6px; }
@@ -8093,9 +8231,6 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .web-controls span { font-size: 12px; padding: 8px; max-width: 320px; }
 .web-frame[data-compact] .web-frame-bar > input, .web-frame[data-compact] .web-frame-bar > input + span { display: none; }
 .web-frame :is(button,select,input,a):focus-visible { outline: 2px solid var(--accent, #2997ff); outline-offset: 2px; }
-.phone.web-card { width: 86%; max-width: none; border-radius: 9px; padding: 12px 3px 3px; aspect-ratio: 1.6; }
-.web-card .phone-screen { border-radius: 3px; height: 100%; aspect-ratio: auto; }
-.web-card .phone-screen img { object-fit: cover; object-position: top; }
 
 .web-template-choice { display: grid; gap: 6px; margin: 12px 0; }
 .web-template-choice > span { color: var(--muted); overflow-wrap: anywhere; }
@@ -8169,3 +8304,88 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .canvas-connection-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); animation: canvas-connecting 1.6s ease-in-out infinite; }
 @keyframes canvas-connecting { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .canvas-connection-dot { animation: none; } }
+
+/* A web app on a card: a Safari window, reduced to its address field. It starts a little in from the left, is wider than
+   the card (three quarters of it shows) and taller (its bottom runs off), like the phone. Sizes are in the window's own
+   width, so it scales with the card. */
+.browser {
+  container-type: inline-size;
+  position: absolute;
+  left: 12%;
+  top: 0;
+  width: calc((100% - 12%) / 0.75);
+}
+
+.browser-window {
+  position: relative;
+  aspect-ratio: 1.45;
+  display: flex;
+  flex-direction: column;
+  border-radius: 2.6cqw;
+  overflow: hidden;
+  background: var(--placeholder);
+  box-shadow: 0 0 0 1px var(--still-edge), 0 12px 32px rgba(0, 0, 0, 0.14);
+}
+
+.browser-bar {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 5.4cqw;
+  padding: 0 2cqw;
+  background: color-mix(in srgb, var(--text) 6%, var(--card));
+  box-shadow: 0 1px 0 var(--hairline);
+}
+
+/* The address field, centred: a lock and the site's name. */
+.browser-address {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.8cqw;
+  /* Centred on the part of the window that shows (its left three quarters). */
+  width: 36%;
+  min-width: 0;
+  margin-left: calc(37.5cqw - 18cqw - 2cqw);
+  height: 3.3cqw;
+  padding: 0 1.4cqw;
+  border-radius: 1cqw;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: color-mix(in srgb, var(--text) 62%, transparent);
+  font-size: 1.7cqw;
+  line-height: 1;
+}
+
+.browser-lock {
+  position: relative;
+  flex: 0 0 auto;
+  width: 1.1cqw;
+  height: 0.85cqw;
+  margin-top: 0.4cqw;
+  border-radius: 0.2cqw;
+  background: currentColor;
+}
+
+.browser-lock::before {
+  content: '';
+  position: absolute;
+  left: 0.2cqw;
+  right: 0.2cqw;
+  bottom: 100%;
+  height: 0.6cqw;
+  border: 0.2cqw solid currentColor;
+  border-bottom: 0;
+  border-radius: 0.6cqw 0.6cqw 0 0;
+}
+
+.browser-host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser .phone-screen {
+  flex: 1 1 auto;
+  min-height: 0;
+  border-radius: 0;
+}

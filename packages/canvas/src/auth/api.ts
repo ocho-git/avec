@@ -31,6 +31,8 @@ export interface CanvasCard extends CanvasSummary {
   here?: Profile[];
   listening?: number;
   members?: number;
+  /** Who owns it, for "by Jip" on a shared project's card. */
+  owner?: Profile;
 }
 /** How a person shows up to others: a name, a username @ tags them by, a picture (its key under /api/avatars/). */
 export interface Profile {

@@ -1,11 +1,13 @@
 // Home on avec.dev, signed in: every canvas as a card with its app's latest screen in a phone, who is in it now,
 // and how to start with Avec in Claude Code.
-import { useEffect, useState, type CSSProperties } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { CanvasCover, Me, RoomApi } from '../../auth/api.ts';
 import type { ProjectCard } from '../../model/project-cards.ts';
-import { hereLine, screenRatio, shortAgo } from '../../model/cards.ts';
+import { deviceFor, hereLine, screenRatio, shortAgo, tabletRatio } from '../../model/cards.ts';
 import { directoryOf } from '../../model/people.ts';
-import { CopyIcon, CheckIcon } from '../icons.tsx';
+import { CloudIcon, CopyIcon, CheckIcon, LaptopIcon, OpenOutIcon } from '../icons.tsx';
+import { SimDevice } from '../SimDevice.tsx';
+import { BEZEL_K, RIM_K } from '../sim-hooks.ts';
 import { Logo } from '../Logo.tsx';
 import { Avatar, PeopleDirectory } from '../People.tsx';
 import { NewCanvas, signOut } from './Account.tsx';
@@ -19,7 +21,7 @@ export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { pro
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, []);
-  const people = (me?.canvases ?? []).flatMap((c) => c.here ?? []);
+  const people = (me?.canvases ?? []).flatMap((c) => [...(c.here ?? []), ...(c.owner ? [c.owner] : [])]);
   const dir = directoryOf(people, me?.profile ?? null);
   const projects: ProjectCard[] = local?.projects ?? (me?.canvases ?? []).map((c) => ({ ...c, href: canvasPath(c.id), imageBase: canvasPath(c.id) }));
   const first = projects.length === 0;
@@ -36,19 +38,29 @@ export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { pro
             <button type="button" className="link" onClick={() => void signOut(api)}>
               Sign out
             </button>
-          </span> : <span className="home-me">On this Mac <a className="link" href={local?.sharedHome ?? "https://avec.dev"} target="_blank" rel="noopener">All shared projects ↗</a></span>}
+          </span> : <span className="home-me">
+            <span className="home-scope">
+              <LaptopIcon />
+              Showing only local projects
+            </span>
+            <a className="text-button rail-share" href={local?.sharedHome ?? "https://avec.dev"} target="_blank" rel="noopener">
+              All projects
+              <OpenOutIcon />
+            </a>
+          </span>}
         </header>
 
         <div className="home-column">
           <div className="home-head">
             <h1 className="home-title">Projects</h1>
-            {local && <a className="account-button" data-quiet href="#start-title">New project</a>}
             {api && !local && !first && !making && (
               <button type="button" className="account-button" data-quiet onClick={() => setMaking(true)}>
                 New project
               </button>
             )}
           </div>
+         <div className="home-body">
+         <div className="home-main">
           {api && !local && (first || making) && (
             <div className="home-new">
               <NewCanvas api={api} onMade={(c) => location.assign(canvasPath(c.id))} label={first ? 'Make your first project' : 'New project'} />
@@ -65,7 +77,11 @@ export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { pro
             </ul>
           )}
 
+         </div>
+         <aside className="home-side">
           <GettingStarted />
+         </aside>
+         </div>
         </div>
       </main>
     </PeopleDirectory.Provider>
@@ -77,11 +93,18 @@ function Card({ canvas, now, me }: { canvas: ProjectCard; now: number; me: strin
   const others = here.filter((p) => p.id !== me);
   const when = canvas.activeAt ? shortAgo(canvas.activeAt, now) : '';
   const who = hereLine(here, me);
+  // A laptop in front of the name says it is on this Mac, so the line need not.
+  const detail = canvas.detail?.replace(/^On this Mac · /, '');
+  const owner = canvas.local ? undefined : canvas.owner;
   return (
-    <li>
+    <li className="card-item">
       <a className="card" href={canvas.href}>
         <div className="card-stage">
-          <Phone web={canvas.platform === 'web'} key={canvas.cover?.hash ?? "empty"} imageBase={canvas.imageBase} cover={canvas.cover} />
+          <Phone web={canvas.platform === 'web'} key={canvas.cover?.hash ?? "empty"} imageBase={canvas.imageBase} cover={canvas.cover} name={canvas.name} />
+          {/* A notch cut out of the picture's top right corner, with rounded corners all round, for the open icon. */}
+          <svg className="card-notch" width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
+            <path d="M0 0H44V44A12 12 0 0 0 32 32H24A12 12 0 0 1 12 20V12A12 12 0 0 0 0 0Z" />
+          </svg>
           {others.length > 0 && (
             <span className="card-faces" aria-hidden="true">
               {others.slice(0, 4).map((p) => (
@@ -91,9 +114,27 @@ function Card({ canvas, now, me }: { canvas: ProjectCard; now: number; me: strin
           )}
         </div>
         <div className="card-text">
-          <span className="card-name">{canvas.name}</span>
+          <span className="card-name">
+            <span className="card-local" title={canvas.local ? 'On this Mac' : 'Shared'}>
+              {canvas.local ? <LaptopIcon /> : <CloudIcon />}
+            </span>
+            <span className="card-title">{canvas.name}</span>
+          </span>
           <span className="card-meta">
-            {[canvas.detail, when, who].filter(Boolean).join(' · ')}
+            <span className="card-meta-text">
+              {owner && (
+                <span className="card-owner">
+                  <Avatar id={owner.id} name={owner.name} size={16} />
+                  by {owner.id === me ? 'you' : owner.name}
+                </span>
+              )}
+              {[detail, when, who].filter(Boolean).map((part, i) => (
+                <Fragment key={i}>
+                  {(owner || i > 0) && ' · '}
+                  {part}
+                </Fragment>
+              ))}
+            </span>
             {(canvas.listening ?? 0) > 0 && (
               <span className="card-agent">
                 <span className="card-dot" aria-hidden="true" />
@@ -103,24 +144,89 @@ function Card({ canvas, now, me }: { canvas: ProjectCard; now: number; me: strin
           </span>
         </div>
       </a>
-      <a className="project-card-open" href={canvas.href} target="_blank" rel="noopener" aria-label={`Open ${canvas.name} in new tab`}>Open in new tab ↗</a>
+      <a className="project-card-open" href={canvas.href} target="_blank" rel="noopener" aria-label={`Open ${canvas.name} in a new tab`} title="Open in a new tab">
+        <OpenOutIcon />
+      </a>
     </li>
   );
 }
 
-/** The app's latest screen in a phone, rising from the bottom of the card. */
-function Phone({ imageBase, cover, web }: { web?: boolean; imageBase: string; cover: CanvasCover | undefined }) {
+/** What share of the card's width the phone's screen takes, and a tablet's. */
+const PHONE_K = 0.44;
+const TABLET_K = 0.6;
+
+/**
+ * The app's latest screen in the device it was made for, standing in the middle of the card and running off its
+ * bottom, so the top of the screen shows: the simulator's phone (`SimDevice`) for a phone, a slimmer-cornered one
+ * without side buttons for a tablet, and a browser window for a page. The device follows the screen's own shape.
+ * Measured in whole pixels from the card, so the frame's edges stay sharp.
+ */
+function Phone({ imageBase, cover, web, name }: { web?: boolean; imageBase: string; cover: CanvasCover | undefined; name: string }) {
   const [broken, setBroken] = useState(false);
-  const ratio = cover ? screenRatio(cover) : 0.46;
+  const box = useRef<HTMLDivElement>(null);
+  const [stage, setStage] = useState(0);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const read = () => setStage(el.clientWidth);
+    read();
+    const watch = new ResizeObserver(read);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const picture =
+    cover && !broken ? (
+      <img src={`${imageBase}/images/${cover.hash}?w=640`} alt={`${cover.lane}: ${cover.title}`} loading="lazy" decoding="async" draggable={false} onError={() => setBroken(true)} />
+    ) : (
+      <span className="phone-empty">No screens yet</span>
+    );
+  const device = deviceFor(cover, web === true);
+  if (device === 'browser') {
+    return (
+      <div className="phone" ref={box}>
+        <BrowserWindow address={name}>{picture}</BrowserWindow>
+      </div>
+    );
+  }
+  const tablet = device === 'tablet';
+  const ratio = cover ? (tablet ? tabletRatio(cover) : screenRatio(cover)) : 0.46;
+  const width = Math.round(stage * (tablet ? TABLET_K : PHONE_K));
+  const height = Math.round(width / ratio);
+  // A tablet's bezel is wider, its corners much tighter, and it has no buttons on the side.
+  const rim = Math.max(2, Math.round(width * (tablet ? 0.008 : RIM_K)));
+  const bezel = Math.max(4, Math.round(width * (tablet ? 0.04 : BEZEL_K)));
+  const left = Math.floor((stage - (width + (rim + bezel) * 2)) / 2);
   return (
-    <div className={web ? "phone web-card" : "phone"} style={{ '--ratio': ratio } as CSSProperties}>
-      <div className="phone-screen">
-        {cover && !broken ? (
-          <img src={`${imageBase}/images/${cover.hash}?w=640`} alt={`${cover.lane}: ${cover.title}`} loading="lazy" decoding="async" draggable={false} onError={() => setBroken(true)} />
-        ) : (
-          <span className="phone-empty">No screens yet</span>
-        )}
-        {!web && <span className="phone-island" aria-hidden="true" />}
+    <div className="phone" ref={box}>
+      {stage > 0 && (
+        <div style={{ marginLeft: left }}>
+          <SimDevice width={width} height={height} rim={rim} bezel={bezel} {...(tablet ? { radius: Math.round(width * 0.03), buttons: false } : {})}>
+            <div className="phone-screen">
+              {picture}
+              {!tablet && <span className="phone-island" aria-hidden="true" />}
+            </div>
+          </SimDevice>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A Safari window, reduced to its address field. It is wider than the card and runs off its right edge and its bottom,
+ * so most of the page shows but the window reads as bigger than the card.
+ */
+function BrowserWindow({ address, children }: { address: string; children: ReactNode }) {
+  return (
+    <div className="browser">
+      <div className="browser-window">
+        <div className="browser-bar" aria-hidden="true">
+          <span className="browser-address">
+            <span className="browser-lock" />
+            <span className="browser-host">{address}</span>
+          </span>
+        </div>
+        <div className="phone-screen">{children}</div>
       </div>
     </div>
   );

@@ -38,6 +38,8 @@ export interface CanvasCard extends Canvas {
   here: Profile[];
   listening: number;
   members: number;
+  /** Who owns it: shown on a card as "by Jip". */
+  owner?: Profile;
 }
 
 export class Directory {
@@ -82,9 +84,10 @@ export class Directory {
 
   /** The canvases a person is on, with what their cards show. Most recently active first. */
   async cardsOf(personId: string): Promise<CanvasCard[]> {
-    const rows = await this.#sql.all<{ id: string; name: string; role: 'owner' | 'member'; created_at: number; cover: string | null; active_at: number | null; here: string | null; listening: number | null; members: number }>(
+    const rows = await this.#sql.all<{ id: string; name: string; role: 'owner' | 'member'; created_at: number; cover: string | null; active_at: number | null; here: string | null; listening: number | null; members: number; owner: string | null }>(
       `select c.id, c.name, m.role, c.created_at, g.cover, g.active_at, g.here, g.listening,
-         (select count(*) from members n where n.canvas = c.id) as members
+         (select count(*) from members n where n.canvas = c.id) as members,
+         (select o.person from members o where o.canvas = c.id and o.role = 'owner' order by o.created_at limit 1) as owner
        from members m join canvases c on c.id = m.canvas left join glances g on g.canvas = c.id
        where m.person = ?`,
       personId,
@@ -96,7 +99,7 @@ export class Directory {
         return fallback;
       }
     };
-    const ids = [...new Set(rows.flatMap((r) => parse<string[]>(r.here, [])))];
+    const ids = [...new Set(rows.flatMap((r) => [...parse<string[]>(r.here, []), ...(r.owner ? [r.owner] : [])]))];
     const people = new Map<string, Profile>();
     for (const id of ids) {
       const profile = await this.profile(id);
@@ -108,6 +111,7 @@ export class Directory {
         return {
           id: r.id, name: r.name, role: r.role, members: r.members, listening: r.listening ?? 0,
           here: parse<string[]>(r.here, []).flatMap((id): Profile[] => { const p = people.get(id); return p ? [p] : []; }),
+          ...(r.owner && people.get(r.owner) ? { owner: people.get(r.owner)! } : {}),
           ...(cover ? { cover } : {}),
           ...(r.active_at ?? r.created_at ? { activeAt: r.active_at ?? r.created_at } : {}),
         };

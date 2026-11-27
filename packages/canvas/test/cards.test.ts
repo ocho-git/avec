@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hereLine, screenRatio, shortAgo } from '../src/model/cards.ts';
+import { deviceFor, hereLine, screenRatio, shortAgo } from '../src/model/cards.ts';
 
 test('short times, as under a card', () => {
   const now = Date.UTC(2026, 10, 24, 12);
@@ -28,4 +28,13 @@ test('who is here, in words', () => {
   assert.equal(hereLine([anna, me], 'p_me'), 'Anna is here');
   assert.equal(hereLine([anna, bo, me], 'p_me'), 'Anna and Bo are here');
   assert.equal(hereLine([anna, bo, { id: 'p_c', name: 'Cas' }], 'p_me'), 'Anna and 2 others are here');
+});
+
+test('a card draws the device its screen was made for: by shape, a web app always a browser', () => {
+  assert.equal(deviceFor({ width: 1206, height: 2622 }, false), 'phone');
+  assert.equal(deviceFor({ width: 1640, height: 2360 }, false), 'tablet');
+  assert.equal(deviceFor({ width: 1440, height: 900 }, false), 'browser', 'wider than tall: a page');
+  assert.equal(deviceFor({ width: 1206, height: 2622 }, true), 'browser');
+  assert.equal(deviceFor(undefined, false), 'phone');
+  assert.equal(deviceFor({ width: 1206, height: 6000, viewport: { width: 402, height: 874 } }, false), 'phone', 'a tall still by its screen');
 });

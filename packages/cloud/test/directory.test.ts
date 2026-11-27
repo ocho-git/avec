@@ -116,6 +116,19 @@ test('cards: each canvas with its picture, who is in it now, newest activity fir
   assert.deepEqual(await dir.cardsOf(anna.id), [], 'only canvases they are on');
 });
 
+test('cards say who owns each canvas, to the owner and to a member alike', async () => {
+  const { dir } = directory();
+  const jip = await dir.signIn(jipIn), anna = await dir.signIn(annaIn);
+  const canvas = await dir.createCanvas(jip, 'shared');
+  const code = (await dir.invite(canvas.id, jip.id, annaIn.email))!;
+  await dir.acceptInvite(code, anna, annaIn);
+  assert.equal((await dir.cardsOf(jip.id))[0]!.owner?.id, jip.id);
+  const theirs = (await dir.cardsOf(anna.id))[0]!;
+  assert.equal(theirs.role, 'member');
+  assert.equal(theirs.owner?.id, jip.id, 'a member sees who it belongs to');
+  assert.equal(theirs.owner?.name, 'Jip');
+});
+
 test('link previews reveal only names and never consume invitations; expired and rotated invitations lose their name', async () => {
   const { dir, clock } = directory();
   const owner = await dir.signIn(jipIn), guest = await dir.signIn(annaIn);

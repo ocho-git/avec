@@ -264,3 +264,27 @@ export const ShareIcon = () => (
     </g>
   </Icon>
 );
+
+/** A square with an arrow leaving its top right corner: open in a new tab. */
+export const OpenOutIcon = () => (
+  <Icon>
+    <g stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none">
+      <path d="M10.5 4.5H8A3.5 3.5 0 0 0 4.5 8v8A3.5 3.5 0 0 0 8 19.5h8a3.5 3.5 0 0 0 3.5-3.5v-2.5" />
+      <path d="M14 4.5h5.5V10M19.5 4.5 11.5 12.5" />
+    </g>
+  </Icon>
+);
+
+/** A laptop: this Mac. */
+export const LaptopIcon = () => (
+  <Icon>
+    <path fillRule="evenodd" clipRule="evenodd" d="M6.5 4.5A2.5 2.5 0 0 0 4 7v7.5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2.5 2.5 0 0 0-2.5-2.5h-11ZM2 18.25c0-.41.34-.75.75-.75h18.5c.41 0 .75.34.75.75 0 1.24-1 2.25-2.25 2.25H4.25C3 20.5 2 19.5 2 18.25Z" />
+  </Icon>
+);
+
+/** A cloud: a shared project, kept on the web. */
+export const CloudIcon = () => (
+  <Icon>
+    <path d="M12.5 4.5a6 6 0 0 0-5.7 4.1A4.75 4.75 0 0 0 7.25 18h10a4 4 0 0 0 .9-7.9A6 6 0 0 0 12.5 4.5Z" />
+  </Icon>
+);
