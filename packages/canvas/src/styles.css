@@ -227,12 +227,12 @@ body {
 }
 
 .web-row .frame-card {
-  /* Room above the previews for each one's name (about 20px); when live, for its controls, in the same place (36px). */
+  /* Room above the previews for each one's name (about 20px); when live, none (its controls stand beside the group's name). */
   top: calc(var(--pad) * -1 - 24px * var(--inv));
 }
 
 .web-row[data-live] .frame-card {
-  top: calc(var(--pad) * -1 - 36px * var(--inv));
+  top: calc(var(--pad) * -1);
 }
 
 /* The play button and the example picker stand beside a web page's group name, above its card. */
@@ -430,13 +430,13 @@ body {
 }
 
 /* A web page's group keeps its name above its first page, clear of the page's card: the card's room (28 units, so
-   28 times the zoom in page pixels), its head (24px, or 36px when live, for the page's controls) and 8px of air. */
+   28 times the zoom in page pixels), its head (24px, none when live) and 8px of air. */
 .group[data-web] {
   --lines: calc(28px * var(--k) + 32px);
 }
 
 .group[data-web][data-live] {
-  --lines: calc(28px * var(--k) + 44px);
+  --lines: calc(28px * var(--k) + 8px);
 }
 
 .group[data-web] .group-title {
@@ -8460,31 +8460,18 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .web-catalog summary { cursor: pointer; padding: 8px; }
 .web-catalog > div { position: absolute; bottom: calc(100% + 12px); left: 0; width: min(380px, 80vw); max-height: 55vh; overflow: auto; background: #242424; border: 1px solid #555; border-radius: 12px; padding: 16px; box-shadow: 0 8px 30px #0005; line-height: 1.5; }
 .web-catalog p { margin: 0 0 12px; }
-/* The live page's controls stand where a saved viewport's name does: above it, in screen-size type, the name at the
-   leading edge and the size picker and buttons at the trailing one. No bar of their own. */
-.web-frame-bar {
-  position: absolute;
-  left: 0;
-  bottom: 100%;
-  width: calc(100% * var(--k));
-  height: 32px;
-  padding-bottom: 6px;
-  box-sizing: border-box;
+/* A live page's controls stand beside its group's name (drawn into `.group-slot`, in screen-size type), at the trailing
+   edge, so the page needs no row of its own above it. */
+.group-slot {
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  transform-origin: 0 100%;
-  transform: scale(var(--inv));
-  color: var(--text);
-  font-size: 12px;
-  opacity: clamp(0, calc((var(--k) - 0.32) * 8), 1);
+  justify-content: flex-end;
+  align-self: center;
 }
-.web-bar-name { flex: 0 0 auto; color: var(--dim); font-size: 11px; }
-.web-bar-path { flex: 0 1 auto; min-width: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); }
-select.web-bar-path { color: var(--text); }
-.web-bar-controls { margin-left: auto; flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
+.web-bar-controls { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; pointer-events: auto; color: var(--text); font-size: 12px; }
 .web-bar-x { color: var(--faint); }
-.web-frame-bar :is(input, select, button, a) {
+.web-bar-controls :is(input, select, button, a) {
   height: 24px;
   box-sizing: border-box;
   display: inline-flex;
@@ -8500,12 +8487,13 @@ select.web-bar-path { color: var(--text); }
   text-decoration: none;
   cursor: pointer;
 }
-.web-frame-bar input { width: 52px; min-width: 0; cursor: text; -moz-appearance: textfield; appearance: textfield; }
-.web-frame-bar input::-webkit-outer-spin-button, .web-frame-bar input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.web-frame-bar select { max-width: 140px; }
-.web-frame-bar :disabled { opacity: 0.5; cursor: default; }
-.web-frame-bar .web-bar-icon { width: 24px; padding: 0; }
-.web-frame-bar .web-bar-icon svg { display: block; width: 15px; height: 15px; }
+.web-bar-controls input { width: 52px; min-width: 0; cursor: text; -moz-appearance: textfield; appearance: textfield; }
+.web-bar-controls input::-webkit-outer-spin-button, .web-bar-controls input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.web-bar-controls select { max-width: 140px; }
+.web-bar-controls :disabled { opacity: 0.5; cursor: default; }
+.web-bar-controls .web-bar-icon { width: 24px; padding: 0; }
+.web-bar-controls .web-bar-icon svg { display: block; width: 15px; height: 15px; }
+.web-bar-controls[data-compact] :is(input, .web-bar-x) { display: none; }
 .web-frame-empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: #242424; color: #ddd; padding: 24px; box-sizing: border-box; }
 .web-frame-empty button { padding: 12px 18px; }
 .web-frame-notice, .web-frame-zoom { position: absolute; inset: auto 8px 8px; background: #222e; color: #fff; padding: 8px; font-size: 14px; pointer-events: none; }
@@ -8513,7 +8501,6 @@ select.web-bar-path { color: var(--text); }
 .web-controls button { min-height: 40px; padding: 0 14px; border: 0; border-radius: 8px; background: transparent; color: #bbb; }
 .web-controls button[aria-pressed=true] { color: #111; background: #eee; }
 .web-controls span { font-size: 12px; padding: 8px; max-width: 320px; }
-.web-frame[data-compact] .web-frame-bar :is(input, .web-bar-x, .web-bar-path) { display: none; }
 .web-frame :is(button,select,input,a):focus-visible { outline: 2px solid var(--accent, #2997ff); outline-offset: 2px; }
 
 .web-template-choice { display: grid; gap: 6px; margin: 12px 0; }

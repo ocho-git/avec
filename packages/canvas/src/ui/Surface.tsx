@@ -858,12 +858,14 @@ export function Surface(props: SurfaceProps) {
               {!(first?.frame.web && props.web) && <div className="group-box" aria-hidden="true" />}
               <div className="group-title">
                 <span className="group-pill">{group.title}</span>
-                {webRow && !webLive && k >= 0.35 && (
+                {webRow && k >= 0.35 && (
                   <>
-                    <button type="button" className="group-play" aria-label={`Open ${group.title} live`} title="Open live" onPointerDown={(e) => e.stopPropagation()} onClick={() => openRowLive(webRow)}>
-                      <PlayIcon />
-                      <span>Live</span>
-                    </button>
+                    {!webLive && (
+                      <button type="button" className="group-play" aria-label={`Open ${group.title} live`} title="Open live" onPointerDown={(e) => e.stopPropagation()} onClick={() => openRowLive(webRow)}>
+                        <PlayIcon />
+                        <span>Live</span>
+                      </button>
+                    )}
                     {family && family[1].length > 1 && (
                       <select className="group-example" aria-label={`${family[0]} example`} value={first!.frame.subject.screenId} onPointerDown={(e) => e.stopPropagation()} onChange={(e) => props.web!.chooseExample(family[0], e.target.value)}>
                         {family[1].map((s) => (
@@ -873,6 +875,7 @@ export function Surface(props: SurfaceProps) {
                         ))}
                       </select>
                     )}
+                    <span className="group-slot" data-group-slot={group.id} />
                   </>
                 )}
               </div>
