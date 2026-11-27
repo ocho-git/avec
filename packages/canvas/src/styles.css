@@ -197,9 +197,9 @@ body {
    size (13 to 30 MB on a phone); zooming out brings dozens in at once, and that killed the page. */
 
 /* Each screen in a card: the panel's colour behind the lines above it and the picture, with a little room all round.
-   Sizes are page pixels (times --inv); the side room is kept under the gap between screens. */
+   Sizes are page pixels (times --inv); the side room is kept under half the gap between screens (56 units). */
 .frame {
-  --pad: min(calc(10px * var(--inv)), 16px);
+  --pad: min(calc(16px * var(--inv)), 24px);
 }
 
 .frame-card {
@@ -279,8 +279,8 @@ body {
 
 .group[data-detail='title'],
 .group[data-detail='full'] {
-  /* The screen's own lines (22px) and the top of its card (10px), then a little air under the name. */
-  --lines: 38px;
+  /* The screen's own lines (22px) and the top of its card (16px), then a little air under the name. */
+  --lines: 44px;
 }
 
 .group-title {
