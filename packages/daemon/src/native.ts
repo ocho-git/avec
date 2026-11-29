@@ -70,3 +70,73 @@ export function nativeUnsent(store: Store, lanes: Lanes, body: Record<string, un
   store.setMeta(`work:${lane.id}:claude`, '');
   store.append({ kind: 'system' }, { type: 'work.updated', laneId: lane.id, agent: 'claude', commentIds: work.commentIds, phase: 'queued' });
 }
+
+/** How often an open stream says it is alive, so a dead daemon or a dead reader is noticed. */
+export const WAIT_BEAT_MS = 20_000;
+/** A comment is offered only once it is half a second old (above), so the nudge waits a little longer. */
+export const WAIT_SETTLE_MS = 600;
+/** A plugin that can only fetch (no child process) holds one request; the host gives up on it at 30 s. */
+export const WAIT_ONCE_MS = 25_000;
+const NUDGES = new Set(['thread.opened', 'comment.added', 'thread.reopened', 'thread.released', 'work.updated']);
+
+interface Stream { write(text: string): unknown; end(): unknown }
+
+/**
+ * The plugin's held line (`GET /native/wait`), in place of a poll every 1.5 s. It carries no comments: a `work`
+ * line only tells the chat to ask, and its ask (`poll`) keeps every rule above. A blank line every 20 s keeps it
+ * honest both ways, and counts as the chat being seen.
+ */
+export class NativeStreams {
+  readonly #open = new Map<Stream, () => void>();
+  readonly #once = new WeakMap<Stream, (line: string) => void>();
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  readonly #beatMs: number;
+  readonly #settleMs: number;
+
+  constructor(store: Pick<Store, 'subscribe'>, options: { beatMs?: number; settleMs?: number } = {}) {
+    this.#beatMs = options.beatMs ?? WAIT_BEAT_MS;
+    this.#settleMs = options.settleMs ?? WAIT_SETTLE_MS;
+    store.subscribe((entry) => { if (NUDGES.has(entry.op.type)) this.#soon(); });
+  }
+
+  /** Opens a stream: one `work` line at once (anything waiting from before), then beats. Returns its close. */
+  add(stream: Stream, onBeat: () => void): () => void {
+    stream.write('{"t":"work"}\n');
+    const beat = setInterval(() => { stream.write('\n'); onBeat(); }, this.#beatMs);
+    const close = () => { clearInterval(beat); this.#open.delete(stream); };
+    this.#open.set(stream, close);
+    return close;
+  }
+
+  /**
+   * Holds one request: `work` and the end at the first nudge, `beat` and the end after 25 s. Nothing is said at
+   * once, since the plugin asks before each hold.
+   */
+  addOnce(stream: Stream, onceMs = WAIT_ONCE_MS): () => void {
+    const end = (line: string) => { close(); stream.write(line); stream.end(); };
+    const timer = setTimeout(() => end('{"t":"beat"}\n'), onceMs);
+    const close = () => { clearTimeout(timer); this.#open.delete(stream); };
+    this.#open.set(stream, close);
+    this.#once.set(stream, end);
+    return close;
+  }
+
+  get size(): number { return this.#open.size; }
+
+  #soon(): void {
+    if (this.#timer || !this.#open.size) return;
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined;
+      for (const stream of [...this.#open.keys()]) {
+        const once = this.#once.get(stream);
+        if (once) once('{"t":"work"}\n'); else stream.write('{"t":"work"}\n');
+      }
+    }, this.#settleMs);
+  }
+
+  /** The daemon is stopping: every stream ends, and the readers come back once it is up again. */
+  close(): void {
+    clearTimeout(this.#timer);
+    for (const [stream, close] of [...this.#open]) { close(); stream.end(); }
+  }
+}

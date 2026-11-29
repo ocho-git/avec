@@ -27,7 +27,7 @@ import { Conversations, type CodexConnect } from './conversations.ts';
 import { Approvals } from './approvals.ts';
 import { Iterations, type TakeAgent } from './iterate.ts';
 import { newId } from './ids.ts';
-import { nativeMessage, nativeUnsent } from './native.ts';
+import { nativeMessage, NativeStreams, nativeUnsent } from './native.ts';
 import { SourceRefresh, assertCaptureTree } from './refresh.ts';
 import { readiness } from './readiness.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
@@ -114,6 +114,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const key = ownerKey(store.dir);
   const agentSecret = agentKey(store.dir);
   const openCodes = new OpenCodes();
+  const nativeStreams = new NativeStreams(store);
   const web = new WebProjects(store.dir, () => [`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...devOrigins], lane => lanes.syncMap(lane));
   lanes.endStaleTurns();
   const me = localPerson();
@@ -670,6 +671,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
 
       // The agent's side: hooks, the idle long poll, and the two tools.
+      // The Claude plugin's held line: a `work` line when there may be something to ask for, a blank one every 20 s.
+      if (req.method === 'GET' && url.pathname === '/native/wait') {
+        const body = { cwd: url.searchParams.get('cwd') ?? '', session: url.searchParams.get('session') ?? '' };
+        const lane = lanes.laneAt(body.cwd);
+        if (!lane) return json(res, 404, { error: 'Open this project with avec setup first.' });
+        res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+        res.socket?.setNoDelay(true);
+        if (url.searchParams.has('once')) return void res.on('close', nativeStreams.addOnce(res));
+        const close = nativeStreams.add(res, () => {
+          try { nativeMessage(store, lanes, `http://127.0.0.1:${port}`, { ...body, action: 'beat' }); conversations.refreshNative(lane.id); } catch { /* The next poll says why. */ }
+        });
+        res.on('close', close);
+        return;
+      }
       if (req.method === 'POST' && url.pathname === '/native') {
         const body = await readJson(req);
         const result = nativeMessage(store, lanes, `http://127.0.0.1:${port}`, body) as { batch?: string };
@@ -1061,6 +1076,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const close = (): Promise<void> => (closed ??= closeNow());
   const closeNow = async (): Promise<void> => {
     closing = true; captureAgain.clear(); link.cancel();
+    nativeStreams.close();
     clearInterval(refreshTimer);
     update.stop();
     webCaptureAbort.abort();
@@ -1088,7 +1104,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 }
 
 /** Owner routes are everything but these and `/health`. Hooks and the plugin's tools call these with the agent key. */
-const AGENT = /^\/(hooks|wait|native|delivery|setup)$|^\/tools\//;
+const AGENT = /^\/(hooks|wait|native|native\/wait|delivery|setup)$|^\/tools\//;
 
 /** What a browser without the owner's cookie sees instead of the canvas. */
 function refusePage(res: ServerResponse, why = 'This page needs this Mac’s owner.'): void {

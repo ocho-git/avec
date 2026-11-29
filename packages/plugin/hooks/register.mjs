@@ -2,7 +2,7 @@
 // It only calls the daemon's agent routes, with the agent key read from the daemon's folder, and never holds the owner's key.
 // One host process may run several sessions, so everything it remembers is kept per session.
 const DOWN = "Avec isn't running. Run `avec start`.";
-/** Per session id: its checkout, whether it is linked, whether a poll is running, what it said, and a submit not yet confirmed. */
+/** Per session id: its checkout, whether it is linked, whether a poll is running, what it said, a submit not yet confirmed, and how it listens. */
 const sessions = new Map();
 
 const state = async ($) => sessions.get(await $.session.id());
@@ -72,17 +72,75 @@ const poll = async ($, s) => {
   finally { s.polling = false; }
 };
 
+
+// How this chat hears there is work, best first: a held stream (a child `curl -N`, which the host's 30 s fetch limit
+// does not touch), then one request held 25 s, then a poll every 1.5 s, as older Claude Code and daemons need.
+const CURL = '/usr/bin/curl';
+const RETRY_MS = 5_000;
+const waitUrl = (s, once) => `${s.base}/native/wait?cwd=${encodeURIComponent(s.cwd)}&session=${encodeURIComponent(s.id)}${once ? '&once=1' : ''}`;
+
+/** One stream for the session's life: each `work` line, and each beat while not yet linked, asks the daemon. */
+const stream = async ($, s) => {
+  const key = await agentKey($);
+  if (!key) return 'down';
+  // The key goes on standard input (`-H @-`), never in the arguments, which other processes of this user can read.
+  const child = $.process.spawn({ argv: [CURL, '-sSN', '--fail', '-H', '@-', waitUrl(s, false)], input: `x-avec-agent: ${key}\n` });
+  const lines = child[Symbol.asyncIterator]();
+  let heard = false;
+  for (;;) {
+    const next = await lines.next();
+    if (next.done) return next.value?.code === 22 && !heard ? 'missing' : 'ended';
+    if (sessions.get(s.id) !== s) { await lines.return?.(); return 'ended'; }
+    if (next.value.stream !== 'stdout') continue;
+    heard = true;
+    s.failures = 0;
+    if (next.value.text.includes('"work"') || !s.connected) await poll($, s);
+  }
+};
+
+/** One request held until there is work or 25 s pass, after asking once. */
+const held = async ($, s) => {
+  await poll($, s);
+  if (!s.connected) return 'ended';
+  const key = await agentKey($);
+  const response = await $.http.fetch(waitUrl(s, true), { headers: key ? { 'x-avec-agent': key } : {} });
+  if (response.status === 404 && !response.text.includes('avec setup')) return 'missing';
+  if (!response.ok) return 'down';
+  if (response.text.includes('"work"')) await poll($, s);
+  return 'ended';
+};
+
+/** Called every 1.5 s: keeps the best way of listening running, and polls only when nothing better works. */
+const tick = async ($, s) => {
+  if (s.listening || sessions.get(s.id) !== s) return;
+  if (s.mode === 'poll') return poll($, s);
+  const now = await $.clock.now();
+  if (now < s.retryAt) return;
+  s.listening = true;
+  try {
+    // Where `$.process.spawn` is missing (older Claude Code) the stream throws, and three throws step down to held.
+    const outcome = s.mode === 'stream' ? await stream($, s) : await held($, s);
+    if (outcome === 'missing') s.mode = s.mode === 'stream' ? 'held' : 'poll'; // An older daemon.
+    if (outcome !== 'ended') s.retryAt = now + RETRY_MS;
+  } catch {
+    // The child or the request could not start: back off, and after three tries step down a way.
+    s.failures = (s.failures ?? 0) + 1;
+    s.retryAt = now + RETRY_MS;
+    if (s.failures >= 3) { s.failures = 0; s.mode = s.mode === 'stream' ? 'held' : 'poll'; }
+  } finally { s.listening = false; }
+};
+
 export function register(on) {
   on('session.start', async ($, e, next) => {
     if (!e.isInteractive) return next(e);
     try {
       const id = await $.session.id();
-      const s = { id, cwd: e.cwd, base: await $.env.get('AVEC_DAEMON') || 'http://127.0.0.1:4747', connected: false, polling: false, said: new Set(), unconfirmed: undefined };
+      const s = { id, cwd: e.cwd, base: await $.env.get('AVEC_DAEMON') || 'http://127.0.0.1:4747', connected: false, polling: false, said: new Set(), unconfirmed: undefined, mode: 'stream', listening: false, retryAt: 0, failures: 0 };
       sessions.set(id, s);
       await $.command.register({ name: 'avec-connect', description: 'Connect this chat to the Avec canvas', immediate: true });
       await $.command.register({ name: 'avec-resume', description: 'Resume paused Avec canvas delivery', immediate: true });
       await hello($, s);
-      $.clock.every(1500, () => poll($, s));
+      $.clock.every(1500, () => tick($, s));
     } catch { /* Avec never stops a session from starting. */ }
     return next(e);
   });
