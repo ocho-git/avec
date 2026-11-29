@@ -1,7 +1,7 @@
 # Release review
 
 **Status, 27 Nov 2026:** the must-fix and should-fix items below are fixed in commits `4e8d58c`, `3460067`, `a683da2` and `f9f0c6a`, and deployed. Still open:
-- the Firebase key restriction (item 11, done by hand in Google Cloud);
+- ~~the Firebase key restriction (item 11)~~: done 29 Nov 2026 (only avec.dev and avec-cli.firebaseapp.com; only Identity Toolkit and Token Service);
 - the Gmail question (parked);
 - the "Later" list;
 - the residual risks:
