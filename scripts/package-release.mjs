@@ -45,7 +45,7 @@ try {
   execFileSync(join(stage, 'bin/node'), ['--version'], { stdio: 'inherit' });
   writeFileSync(join(stage, 'bin/avec'), '#!/bin/sh\nAVEC_INSTALL=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\nexec "$AVEC_INSTALL/bin/node" "$AVEC_INSTALL/packages/cli/src/main.ts" "$@"\n');
   chmodSync(join(stage, 'bin/avec'), 0o755);
-  const name = `avec-0.3.0-darwin-${process.arch}.tar.gz`, archive = join(output, name);
+  const name = `avec-${JSON.parse(readFileSync(join(root, "packages/plugin/.claude-plugin/plugin.json"), "utf8")).version}-darwin-${process.arch}.tar.gz`, archive = join(output, name);
   execFileSync('tar', ['-czf', archive, '-C', temp, 'avec']);
   writeFileSync(`${archive}.sha256`, `${createHash('sha256').update(readFileSync(archive)).digest('hex')}  ${name}\n`);
   console.log(`Built ${archive}. No release was published.`);
