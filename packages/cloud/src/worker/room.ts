@@ -559,9 +559,11 @@ export class CanvasRoom extends DurableObject<Env> {
     }
 
     if (message.t === 'host') {
-      ws.serializeAttachment({ ...attached, ready: true } satisfies Attached);
-      // Who owns the canvas, for the Mac's own check of changes to its threads.
+      // Who owns the canvas, for the Mac's own check of changes to its threads. Looked up before the Mac counts as
+      // ready: an entry broadcast while this waits would reach it ahead of its catch-up and move its place past it.
       const canvasOwner = (await directory(this.env).members(attached.canvasId).catch(() => [])).find((m) => m.role === 'owner')?.id;
+      // From here to the last answer nothing waits, so no entry can come between the catch-up and being ready.
+      ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attached), ready: true } satisfies Attached);
       for (const answer of room.hostHello(who.host, message.have, who.owner, canvasOwner)) this.#send(ws, answer);
       this.#tellOnline();
       // Back after a drop: what is being watched, and the history for each who is watching.
