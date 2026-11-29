@@ -271,7 +271,7 @@ test('linked comments and follow-ups queue to desktop once, never to a sidebar o
   assert.equal((await service.command({ id: randomUUID(), target, action: 'link', threadId: desktopId }, owner)).ok, true);
   leaveComment(store, lane.id, 'desktop', '@codex Check the canvas');
   await until(() => queued.length === 1);
-  assert.match(queued[0]!, /Written by Owner \(owner of this Mac\)/);
+  assert.match(queued[0]!, /Written by "Owner" \(owner of this Mac\)/);
   assert.ok(queued[0]!.includes(`http://127.0.0.1:4747/?local#lane=${lane.id}&thread=desktop`));
   assert.equal(lanes.handOver(lane.id, 'some-other-chat', 'codex'), undefined);
   assert.equal(lanes.handOver(lane.id, `codex:${desktopId}`, 'codex'), undefined, 'queue alone owns delivery, including the linked hook');

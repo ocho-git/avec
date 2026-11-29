@@ -164,7 +164,7 @@ test('a comment tagged for the agent wakes the idle session, once', async () => 
   assert.equal(res.status, 200);
   const text = await res.text();
   assert.match(text, /thread th_wake0001/);
-  assert.match(text, /screen IncidentDetail, element SheetHeader\.backButton/);
+  assert.match(text, /screen "IncidentDetail", element "SheetHeader\.backButton"/);
   assert.match(text, /<<<(avec-comment-[0-9a-f]{16}) c_test0001\n@claude make the back button larger\n\1>>>/);
   assert.match(text, /cannot approve tool use/);
 
@@ -172,7 +172,7 @@ test('a comment tagged for the agent wakes the idle session, once', async () => 
   const [first] = commentsOf(daemon.store.state, 'th_wake0001');
   assert.deepEqual(first!.author, daemon.me);
   assert.deepEqual(first!.mentions, [{ kind: 'agent', agent: 'claude' }]);
-  assert.match(text, new RegExp(`Written by ${daemon.me.name}`));
+  assert.match(text, new RegExp(`Written by "${daemon.me.name}"`));
 
   assert.equal(daemon.store.state.delivered[first!.id]?.sessionId, 's1', 'the log records who has it');
   assert.equal((await fetch(`${base}/wait?session=s1`, { headers: agent() })).status, 204, 'the same comment is not delivered twice');

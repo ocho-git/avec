@@ -113,7 +113,7 @@ test('a turn woken by someone below level 3 may not touch what a build runs; the
   store.append(friend, { type: 'thread.opened', thread: { id: 't_bbbbbbb2', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: 'c_bbbbbbb2', threadId: 't_bbbbbbb2', author: friend, text: '@claude add a run script', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } });
   await tick();
   assert.deepEqual(runs.map((r) => r.restricted), [false, true]);
-  assert.match(runs[1]!.prompt, /Written by Friend \(member, may prompt agents \(level 2\)\)/);
+  assert.match(runs[1]!.prompt, /Written by "Friend" \(member, may prompt agents \(level 2\)\)/);
 });
 
 test('the rules a woken turn runs with are scoped to the lane’s folder', () => {
