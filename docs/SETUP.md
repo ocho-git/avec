@@ -43,7 +43,7 @@ avec setup claude     # or: avec setup codex
 
 Setup registers the checkout, starts Avec and installs the plugin. It also installs a LaunchAgent so Avec keeps running after a restart; add `--no-launch-agent` to skip that, and use `avec start` and `avec stop` yourself. Running setup again repairs it.
 
-If Avec is not running when you open a Claude chat in one of its projects, the plugin starts it (at most once a minute, never in other projects). It uses the command Avec left in its folder the last time it ran, or the release install.
+If Avec is not running when you open a Claude chat in one of its projects, the plugin starts it: through the LaunchAgent if setup installed one, otherwise the release install in `~/.local/share/avec`. It tries at most once a minute, only in projects Avec has already registered, and never after `avec stop`: a stop on purpose lasts until `avec start` (or any command that starts Avec). `avec update` holds it the same way while it runs.
 
 - **Claude Code:** open a new chat in the checkout (the plugin's tools only load in a new chat), then type `/avec-connect`.
 - **Codex:** setup run inside a Codex chat links that chat. Otherwise run `avec connect codex <chat-id>`. In the Codex app, trust Avec's hooks when Codex asks, then start a new chat or restart the app; the hooks don't fire in a chat that was open before.
