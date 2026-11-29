@@ -80,7 +80,7 @@ export function renderDelivery(state: CanvasState, here: Here, waiting: readonly
     const first = state.threadComments[comment.threadId]?.[0];
     const followUp = first && first !== comment.id ? (originals.has(comment.threadId) ? ` A follow-up to comment ${first}, given below for context.` : ' A follow-up: read the thread for what came before.') : '';
     const link = options.baseUrl && thread ? ` Open it: ${threadLink(options.baseUrl, thread.anchor.laneId, thread.id)}` : '';
-    return `- Comment ${comment.id} in thread ${comment.threadId}, on ${inline(where)}. Written by ${who}.${followUp}${link}`;
+    return `- Comment ${inline(comment.id)} in thread ${inline(comment.threadId)}, on ${inline(where)}. Written by ${who}.${followUp}${link}`;
   });
   const fallback = options.agent ? ` If the tools are unavailable, use \`avec context <thread> --agent ${options.agent}\` and \`avec reply <thread> --agent ${options.agent} --receipt <receipt> --status done --text "…"\`.` : '';
   const note = [

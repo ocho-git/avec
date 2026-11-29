@@ -29,7 +29,7 @@ test('a Mac that reconnects misses nothing sent while the room looked up the can
   const open = env.DB.hold();
   const hello = say(a, { t: 'host', canvasId: 'c1', have: 0 });
   // Meanwhile Mac B forwards its lane.
-  const entry: LogEntry = { seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: lane('lane_b') } };
+  const entry: LogEntry = { seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: lane('lane_bbbbbb') } };
   await say(b, { t: 'forward', entries: [entry] });
   open();
   await hello;

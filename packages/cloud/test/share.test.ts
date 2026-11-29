@@ -35,7 +35,7 @@ const person = (op: Op, who: Person = anna) => {
   for (const ws of hosts) ws.send(JSON.stringify(room.deliver({ kind: 'host', host: 'host_mac', owner: jip }, [entry!])));
 };
 const comment = (id: string, text: string): Op => ({
-  type: 'thread.opened', thread: { id: `th_${id}`, anchor: { laneId: 'lane_zw', screenId: 'Menu' }, status: 'open', createdAt: 0 },
+  type: 'thread.opened', thread: { id: `th_${id}`, anchor: { laneId: 'lane_zwaailicht', screenId: 'Menu' }, status: 'open', createdAt: 0 },
   comment: { id: `c_${id}`, threadId: `th_${id}`, author: { kind: 'system' }, text, mentions: [], createdAt: 0 },
 });
 
@@ -93,12 +93,12 @@ after(async () => {
 });
 
 test('the Mac\'s log goes up with its pictures first, and a comment made in the room comes down', async () => {
-  const lane: Lane = { id: 'lane_zw', title: 'zwaailicht', platform: 'ios', repoRoot: '/Users/jip/Developer/zwaailicht', branch: 'main', owner: 'p_local', createdAt: 0 };
+  const lane: Lane = { id: 'lane_zwaailicht', title: 'zwaailicht', platform: 'ios', repoRoot: '/Users/jip/Developer/zwaailicht', branch: 'main', owner: 'p_local', createdAt: 0 };
   store.append({ kind: 'system' }, { type: 'lane.registered', lane });
-  store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_1', laneId: 'lane_zw', n: 1, kind: 'commit', tree: 't', files: [], summary: 'First', createdAt: 0 } });
+  store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_first1', laneId: 'lane_zwaailicht', n: 1, kind: 'commit', tree: 't', files: [], summary: 'First', createdAt: 0 } });
   const png = await sharp({ create: { width: 900, height: 1800, channels: 3, background: '#bf423c' } }).png().toBuffer();
   const still = await store.putStill(png);
-  const frame: Frame = { id: 'f_000001', laneId: 'lane_zw', versionId: 'v_1', subject: { screenId: 'Menu', stateId: 'default' }, source: 'preview', title: 'Menu', image: { ...still, scale: 3 }, regions: [], capturedAt: 0 };
+  const frame: Frame = { id: 'f_000001', laneId: 'lane_zwaailicht', versionId: 'v_first1', subject: { screenId: 'Menu', stateId: 'default' }, source: 'preview', title: 'Menu', image: { ...still, scale: 3 }, regions: [], capturedAt: 0 };
   store.append({ kind: 'system' }, { type: 'frame.captured', frame });
 
   const share = new Share(store, lanes, config);
@@ -106,8 +106,8 @@ test('the Mac\'s log goes up with its pictures first, and a comment made in the 
   try {
   await until(() => room.head === 3, 'the three entries reach the room');
   assert.deepEqual([...pictures.keys()].sort(), [still.hash, `${still.hash}@160`, `${still.hash}@320`, `${still.hash}@640`].sort(), 'full size and the narrower copies');
-  assert.equal(room.state.lanes['lane_zw']!.repoRoot, 'zwaailicht', 'no path leaves the Mac');
-  assert.equal(room.state.lanes['lane_zw']!.owner, 'p_jip');
+  assert.equal(room.state.lanes['lane_zwaailicht']!.repoRoot, 'zwaailicht', 'no path leaves the Mac');
+  assert.equal(room.state.lanes['lane_zwaailicht']!.owner, 'p_jip');
   assert.ok(share.status.connected);
 
   person(comment('anna001', '@claude the title is cramped'));
@@ -118,10 +118,10 @@ test('the Mac\'s log goes up with its pictures first, and a comment made in the 
   // Anna may not prompt this Mac's agents, so her comment is held. The owner's own, made in the room, is not:
   // the room told this Mac who its owner is there.
   assert.deepEqual(lanes.here.host, 'host_mac');
-  assert.equal(lanes.waitingFor('lane_zw').length, 0, 'held for the owner');
+  assert.equal(lanes.waitingFor('lane_zwaailicht').length, 0, 'held for the owner');
   person(comment('jipp001', '@claude tidy the footer'), jip);
   await until(() => store.state.comments['c_jipp001'] !== undefined, 'the owner\'s comment comes down');
-  assert.deepEqual(lanes.waitingFor('lane_zw').map((c) => c.id), ['c_jipp001'], 'and waits for the agent, like one made on the Mac');
+  assert.deepEqual(lanes.waitingFor('lane_zwaailicht').map((c) => c.id), ['c_jipp001'], 'and waits for the agent, like one made on the Mac');
   } finally {
     share.stop();
   }
@@ -129,8 +129,8 @@ test('the Mac\'s log goes up with its pictures first, and a comment made in the 
 
 test('after time apart both sides catch up, and nothing arrives twice', async () => {
   // The Mac was closed. Meanwhile: a turn on the Mac, and another comment in the room.
-  store.append({ kind: 'agent', agent: 'claude', laneId: 'lane_zw', sessionId: 's1' }, { type: 'turn.started', turnId: 'turn_0001', laneId: 'lane_zw', sessionId: 's1' });
-  store.append({ kind: 'agent', agent: 'claude', laneId: 'lane_zw', sessionId: 's1' }, { type: 'turn.ended', laneId: 'lane_zw', sessionId: 's1', summary: 'Gave the title room.' });
+  store.append({ kind: 'agent', agent: 'claude', laneId: 'lane_zwaailicht', sessionId: 's1' }, { type: 'turn.started', turnId: 'turn_000001', laneId: 'lane_zwaailicht', sessionId: 's1' });
+  store.append({ kind: 'agent', agent: 'claude', laneId: 'lane_zwaailicht', sessionId: 's1' }, { type: 'turn.ended', laneId: 'lane_zwaailicht', sessionId: 's1', summary: 'Gave the title room.' });
   const { entry } = room.propose(anna, 'p', comment('anna002', 'and the icon is off centre'), () => false);
   assert.ok(entry);
   const before = pictures.size, local = store.state.seq;
@@ -168,14 +168,14 @@ test('a build is published once and comes back whole on another Mac', async () =
   share.start();
   try {
     await until(() => share.status.connected, 'connected');
-    await share.publishBuild('lane_zw', 'v_1', app, 'com.ocho.zwaailicht');
+    await share.publishBuild('lane_zwaailicht', 'v_first1', app, 'com.ocho.zwaailicht');
     assert.equal(builds.size, 1);
-    assert.equal(mine.state.builds['lane_zw']!.bundleId, 'com.ocho.zwaailicht');
-    await until(() => room.state.builds['lane_zw'] !== undefined, 'the room hears there is a build');
-    await share.publishBuild('lane_zw', 'v_1', app, 'com.ocho.zwaailicht');
+    assert.equal(mine.state.builds['lane_zwaailicht']!.bundleId, 'com.ocho.zwaailicht');
+    await until(() => room.state.builds['lane_zwaailicht'] !== undefined, 'the room hears there is a build');
+    await share.publishBuild('lane_zwaailicht', 'v_first1', app, 'com.ocho.zwaailicht');
     assert.equal([...mine.since(0)].filter((e) => e.op.type === 'build.published').length, 1, 'the same build is not sent twice');
 
-    const pulled = await share.fetchBuild('lane_zw');
+    const pulled = await share.fetchBuild('lane_zwaailicht');
     try {
       assert.equal(pulled.bundleId, 'com.ocho.zwaailicht');
       assert.ok(existsSync(join(pulled.app, 'Info.plist')));
@@ -183,13 +183,13 @@ test('a build is published once and comes back whole on another Mac', async () =
     } finally {
       rmSync(pulled.dir, { recursive: true, force: true });
     }
-    await assert.rejects(share.fetchBuild('lane_none'), /no build to pull/);
+    await assert.rejects(share.fetchBuild('lane_nonexist'), /no build to pull/);
     // The room's copy changed after it was published: refused, nothing unpacked.
-    assert.match(mine.state.builds['lane_zw']!.sha256 ?? '', /^[0-9a-f]{64}$/);
-    const kept = builds.get('v_1')!;
-    builds.set('v_1', Buffer.concat([kept, Buffer.from('tampered')]));
-    await assert.rejects(share.fetchBuild('lane_zw'), /not the one its Mac published/);
-    builds.set('v_1', kept);
+    assert.match(mine.state.builds['lane_zwaailicht']!.sha256 ?? '', /^[0-9a-f]{64}$/);
+    const kept = builds.get('v_first1')!;
+    builds.set('v_first1', Buffer.concat([kept, Buffer.from('tampered')]));
+    await assert.rejects(share.fetchBuild('lane_zwaailicht'), /not the one its Mac published/);
+    builds.set('v_first1', kept);
   } finally {
     share.stop();
   }
