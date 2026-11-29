@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   admit, apply, comparable, emptyState, forShare, fromHost, parseClientMessage, parseServerMessage, replay,
-  type Actor, type CanvasState, type Frame, type Lane, type LogEntry, type Op,
+  type Actor, type CanvasState, type Comment, type Frame, type Lane, type LogEntry, type Op,
 } from '../src/index.ts';
 
 type Person = Actor & { kind: 'person' };
@@ -198,4 +198,73 @@ test('presence on the wire: only what a presence may hold gets through', () => {
   assert.deepEqual(parseServerMessage(JSON.stringify({ t: 'here', you: 'c2', people: [{ conn: 'c1', person }] })), { t: 'here', you: 'c2', people: [{ conn: 'c1', person }] });
   assert.equal(parseServerMessage(JSON.stringify({ t: 'here', you: 'c2', people: [{ conn: 'c1' }] })), null);
   assert.deepEqual(parseServerMessage('{"t":"left","conn":"c1"}'), { t: 'left', conn: 'c1' });
+});
+
+/** A room with two Macs on it: Jip's with lane_zw, Anna's with lane_an. */
+function twoMacs() {
+  const room = new Log();
+  const base: Lane = { id: 'lane_zw', title: 'zwaailicht', platform: 'ios', repoRoot: 'zw', branch: 'main', owner: 'p_local', createdAt: 0 };
+  const take = (entry: Omit<LogEntry, 'seq'>, host: string, owner: Person, now = 10_000) => {
+    const taken = fromHost({ ...entry, seq: room.entries.length + 1 }, room.state, host, owner, now);
+    if (typeof taken === 'string') return taken;
+    return room.add(taken);
+  };
+  take({ at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: base } }, 'host_jip', jip);
+  take({ at: 2, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { ...base, id: 'lane_an', title: 'anna' } } }, 'host_anna', anna);
+  const opened = (thread: string, comment: string, threadId: string, laneId: string, author: Actor, extra: Partial<Comment> = {}): Op => ({
+    type: 'thread.opened', thread: { id: thread, anchor: { laneId }, status: 'open', createdAt: 3 },
+    comment: { id: comment, threadId, author, text: 'Hello @claude', mentions: [], createdAt: 3, ...extra },
+  });
+  return { room, take, opened };
+}
+
+test("a Mac cannot point a new thread's comment at another thread", () => {
+  const { room, take, opened } = twoMacs();
+  // Anna's own thread on her own lane, then a "new thread" on Jip's lane whose comment claims to be in hers.
+  assert.equal(typeof take({ at: 3, actor: anna, op: opened('th_an0001', 'c_an0001', 'th_an0001', 'lane_an', anna) }, 'host_anna', anna), 'object');
+  const forged = take({ at: 4, actor: anna, op: opened('th_zw0001', 'c_an0002', 'th_an0001', 'lane_zw', anna) }, 'host_anna', anna);
+  assert.equal(forged, 'The comment is not in the thread it opens.');
+  assert.equal(room.state.comments['c_an0002'], undefined);
+});
+
+test('an agent only replies, and only a reply comes from an agent', () => {
+  const { take, opened } = twoMacs();
+  const agent: Actor = { kind: 'agent', agent: 'claude', laneId: 'lane_an', sessionId: 's1' };
+  assert.equal(typeof take({ at: 3, actor: anna, op: opened('th_an0001', 'c_an0001', 'th_an0001', 'lane_an', anna) }, 'host_anna', anna), 'object');
+  // An agent's comment with no `reply`, in a thread on another Mac, would make that thread the agent's.
+  assert.equal(typeof take({ at: 3, actor: jip, op: opened('th_zw0001', 'c_zw0001', 'th_zw0001', 'lane_zw', jip) }, 'host_jip', jip), 'object');
+  const plain = (threadId: string, author: Actor, extra: Partial<Comment> = {}): Op => ({ type: 'comment.added', comment: { id: `c_x${Math.random().toString(36).slice(2, 9)}`, threadId, author, text: 'Mine now', mentions: [], createdAt: 4, ...extra } });
+  assert.equal(take({ at: 4, actor: agent, op: plain('th_zw0001', agent) }, 'host_anna', anna), 'An agent only replies.');
+  assert.equal(take({ at: 4, actor: agent, op: plain('th_an0001', agent) }, 'host_anna', anna), 'An agent only replies.');
+  assert.equal(take({ at: 4, actor: agent, op: opened('th_an0002', 'c_an0003', 'th_an0002', 'lane_an', agent) }, 'host_anna', anna), 'An agent only replies.');
+  assert.equal(take({ at: 4, actor: anna, op: plain('th_an0001', anna, { reply: { status: 'done' } }) }, 'host_anna', anna), 'Only an agent replies.');
+  // An agent of one of Anna's lanes answers only on that lane.
+  const other: Actor = { ...agent, laneId: 'lane_an' };
+  assert.equal(typeof take({ at: 4, actor: other, op: plain('th_an0001', other, { reply: { status: 'done' } }) }, 'host_anna', anna), 'object');
+});
+
+test('a Mac cannot send an actor the room does not know, or an op of the wrong shape', () => {
+  const { take } = twoMacs();
+  const ghost = { kind: 'ghost', id: 'p_x' } as unknown as Actor;
+  assert.equal(take({ at: 3, actor: ghost, op: { type: 'agent.message', laneId: 'lane_an', sessionId: 's', text: 'hi' } }, 'host_anna', anna), 'Nobody the room knows.');
+  // A still with no subject: kept, it would throw in every replay of the room's log.
+  const still = { type: 'frame.captured', frame: { id: 'f_bad001', laneId: 'lane_an', versionId: 'v_1', source: 'preview', title: 'x', image: { hash: 'a', width: 1, height: 1, scale: 1 }, regions: [], capturedAt: 1 } } as unknown as Op;
+  assert.equal(typeof take({ at: 3, actor: { kind: 'system' }, op: still }, 'host_anna', anna), 'string');
+  const held = { type: 'delivery.held', laneId: 'lane_an', agent: 'claude', commentIds: 'c_1' } as unknown as Op;
+  assert.equal(typeof take({ at: 3, actor: { kind: 'system' }, op: held }, 'host_anna', anna), 'string');
+  assert.equal(typeof take({ at: 3, actor: { kind: 'system' }, op: { type: 'agent.message', laneId: 'lane_an', sessionId: 's', text: 'fine' } }, 'host_anna', anna), 'object');
+});
+
+test("a Mac's clock cannot put a thread's times ahead of the room's", () => {
+  const { room, take, opened } = twoMacs();
+  const ahead = 10_000_000;
+  const op = opened('th_an0001', 'c_an0001', 'th_an0001', 'lane_an', anna) as Extract<Op, { type: 'thread.opened' }>;
+  const future = { ...op, thread: { ...op.thread, status: 'resolved' as const, statusAt: ahead, createdAt: ahead, releasedAt: ahead }, comment: { ...op.comment, createdAt: ahead } };
+  assert.equal(typeof take({ at: ahead, actor: anna, op: future }, 'host_anna', anna, 10_000), 'object');
+  const thread = room.state.threads['th_an0001']!;
+  assert.ok(thread.statusAt! <= 10_000 && thread.createdAt <= 10_000 && thread.releasedAt! <= 10_000);
+  assert.ok(room.state.comments['c_an0001']!.createdAt <= 10_000);
+  // So the canvas's owner, later, can still reopen it.
+  assert.equal(typeof take({ at: 20_000, actor: anna, op: { type: 'thread.reopened', threadId: 'th_an0001' } }, 'host_anna', anna, 20_000), 'object');
+  assert.equal(room.state.threads['th_an0001']!.status, 'open');
 });

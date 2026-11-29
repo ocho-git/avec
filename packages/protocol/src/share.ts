@@ -13,6 +13,7 @@ import type { Actor, Comment, Id } from './records.ts';
 import { laneOfTake, type CanvasState } from './state.ts';
 import { mayChangeThread, mayRemoveMark } from './permissions.ts';
 import { capReply, parseMentions } from './text.ts';
+import { badShape } from './shape.ts';
 
 /** What a host sends up: its own entries only, never ones it copied down, with nothing private in them. */
 export function forShare(entry: LogEntry): LogEntry | undefined {
@@ -36,27 +37,40 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
   const mine = (laneId: Id | undefined): boolean => laneId !== undefined && (state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''])?.host === host;
   const iterationMine = (id: Id): boolean => mine(state.iterations[id]?.laneId);
   // A person on a host's local page is that Mac's owner, whatever the local page called them.
-  const who = (actor: Actor): Actor | string => {
-    if (actor.kind === 'person') return owner;
-    if (actor.kind === 'agent') return mine(actor.laneId) ? actor : 'An agent of a lane on another Mac.';
-    return actor;
+  // Only the three kinds of actor there are, rebuilt from their known fields.
+  const who = (actor: unknown): Actor | string => {
+    const a = (typeof actor === 'object' && actor !== null ? actor : {}) as Record<string, unknown>;
+    if (a.kind === 'person') return owner;
+    if (a.kind === 'agent') {
+      if (typeof a.laneId !== 'string' || (a.agent !== 'claude' && a.agent !== 'codex' && a.agent !== 'generic')) return 'Not an agent.';
+      if (!mine(a.laneId)) return 'An agent of a lane on another Mac.';
+      return { kind: 'agent', agent: a.agent, laneId: a.laneId, ...(typeof a.sessionId === 'string' ? { sessionId: a.sessionId } : {}) };
+    }
+    if (a.kind === 'system') return { kind: 'system' };
+    return 'Nobody the room knows.';
   };
   const actor = who(entry.actor);
   if (typeof actor === 'string') return actor;
+  const shape = badShape(entry.op);
+  if (shape) return shape;
   // Where the latest change wins by its time, a Mac's clock must not be able to win every time by running ahead.
   // The room's own time caps it. An honest Mac forwards after the fact, so its time is usually kept as it was,
-  // and both logs tell the same story.
+  // and both logs tell the same story. The same goes for the times a thread and a comment carry inside them.
   const at = Number.isFinite(entry.at) ? Math.min(entry.at, now) : now;
+  const capped = (time: number) => Math.min(time, at);
   const accept = (op: Op): Omit<LogEntry, 'seq'> => ({ at, actor, op, origin: { host, seq: entry.seq } });
-  // The room re-applies the rules a canvas's comments get: tags read from the text, and an agent's reply kept to one line.
-  const cleaned = (comment: Comment, author: Actor): Comment | string => {
+  // The room re-applies the rules a canvas's comments get: tags read from the text, and an agent's reply kept to
+  // one line. Only an agent replies, and an agent only replies, in a thread on its own lane.
+  const cleaned = (comment: Comment, author: Actor, laneId: Id): Comment | string => {
+    if ((author.kind === 'agent') !== (comment.reply !== undefined)) return author.kind === 'agent' ? 'An agent only replies.' : 'Only an agent replies.';
+    if (author.kind === 'agent' && author.laneId !== laneId) return 'An agent replies only on its own lane.';
+    const createdAt = capped(comment.createdAt);
     if (comment.reply) {
-      const text = capReply(String(comment.text ?? ''));
-      return text ? { ...comment, author, text, mentions: [] } : 'An empty reply.';
+      const text = capReply(comment.text);
+      return text ? { ...comment, author, text, mentions: [], createdAt } : 'An empty reply.';
     }
-    const text = typeof comment.text === 'string' ? comment.text : '';
-    if (!text.trim() || text.length > 4000) return 'A comment needs text, at most 4000 characters.';
-    return { ...comment, author, mentions: parseMentions(text) };
+    if (!comment.text.trim() || comment.text.length > 4000) return 'A comment needs text, at most 4000 characters.';
+    return { ...comment, author, mentions: parseMentions(comment.text), createdAt };
   };
   const { op } = entry;
 
@@ -90,10 +104,21 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       if (typeof author === 'string') return author;
       if (author.kind === 'system') return 'A comment needs an author.';
       if (state.threads[op.thread.id] || state.comments[op.comment.id]) return 'Bad or reused id.';
+      // The comment that opens a thread is in that thread, not one somewhere else.
+      if (op.comment.threadId !== op.thread.id) return 'The comment is not in the thread it opens.';
       if (!state.lanes[op.thread.anchor.laneId]) return 'The comment is not attached to a known lane.';
       if (op.comment.reply && !mine(op.thread.anchor.laneId)) return 'A reply in a thread on another Mac.';
-      const comment = cleaned(op.comment, author);
-      return typeof comment === 'string' ? comment : accept({ ...op, comment });
+      const comment = cleaned(op.comment, author, op.thread.anchor.laneId);
+      if (typeof comment === 'string') return comment;
+      // A thread starts open, now: a time ahead of the room's would let nobody change it again.
+      const t = op.thread;
+      const thread = {
+        ...t, createdAt: capped(t.createdAt),
+        ...(t.statusAt !== undefined ? { statusAt: capped(t.statusAt) } : {}),
+        ...(t.reopenedAt !== undefined ? { reopenedAt: capped(t.reopenedAt) } : {}),
+        ...(t.releasedAt !== undefined ? { releasedAt: capped(t.releasedAt) } : {}),
+      };
+      return accept({ ...op, thread, comment });
     }
     case 'comment.added': {
       const author = who(op.comment.author);
@@ -103,7 +128,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       if (!thread || state.comments[op.comment.id]) return 'No such thread, or a reused id.';
       // An agent answers only in threads on its own Mac's lanes.
       if (op.comment.reply && !mine(thread.anchor.laneId)) return 'A reply in a thread on another Mac.';
-      const comment = cleaned(op.comment, author);
+      const comment = cleaned(op.comment, author, thread.anchor.laneId);
       return typeof comment === 'string' ? comment : accept({ ...op, comment });
     }
     case 'thread.resolved':
