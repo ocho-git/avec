@@ -2,7 +2,7 @@
 
 **Status, 27 Nov 2026:** the must-fix and should-fix items below are fixed in commits `4e8d58c`, `3460067`, `a683da2` and `f9f0c6a`, and deployed. Still open:
 - ~~the Firebase key restriction (item 11)~~: done 29 Nov 2026 (only avec.dev and avec-cli.firebaseapp.com; only Identity Toolkit and Token Service);
-- the Gmail question (parked);
+- ~~the Gmail question~~: decided 29 Nov 2026 to leave the history as it is;
 - the "Later" list;
 - the residual risks:
   - a woken turn can still edit source that a web dev server, a Swift macro or the built app then runs;
@@ -85,7 +85,7 @@ How this was done:
 Checked: tracked files (623) and the full history of both pushed branches (183 commits). No API keys, tokens, private keys, `.dev.vars`, `share.json` or `.env` were ever committed. The only key in history is the Firebase web key (`AIzaSy…`, 4 hits), which is public by design. **Verified.**
 
 What would go public:
-- **Your Gmail address** on all 183 commits as author and committer. This is normal for public repos and not a security issue; the only cost is scraper spam. **Parked (27 Nov 2026), to discuss later:** keep it, or rewrite history to `…@users.noreply.github.com` before the first public push. Either way, consider the noreply address for future commits.
+- **Your Gmail address** on all 183 commits as author and committer. This is normal for public repos and not a security issue; the only cost is scraper spam. **Decided 29 Nov 2026: left as it is.**
 - **Absolute paths under `/Users/jipvandervelde`** in `CLAUDE.md`, `docs/HANDOFF.md`, `docs/build/M3-stills.md`, `docs/spikes/8-web-project.md`, `packages/canvas/fixtures/build.ts:167`, and `spikes/7-coverage/*.mjs`. They name your testbeds (zwaailicht, sudokuadaycom). This is harmless but personal, and it confuses new users. Move them to a local, untracked note, or replace them with placeholders.
 - **Screenshots of zwaailicht** in `docs/spikes/img/*.jpg` (7 files). Fine if you're happy showing that app.
 - **Cloudflare account id, D1 database id and RealtimeKit app id** in `packages/cloud/wrangler.jsonc`. These are identifiers, not secrets, but a public repo makes `wrangler deploy` by anyone else fail confusingly. Move them to an untracked `wrangler.local.jsonc`, or document that forks must change them.
