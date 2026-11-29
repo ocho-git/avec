@@ -105,7 +105,31 @@ function localPerson(): Actor & { kind: 'person' } {
   return { kind: 'person', id: 'p_local', name: name || userInfo().username };
 }
 
+/** A request's address, or undefined for one that is not an address at all (`//`, for one). */
+function parseAddress(path: string | undefined, port: number): URL | undefined {
+  try {
+    return new URL(path ?? '/', `http://127.0.0.1:${port}`);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A promise nobody waited on must not take the daemon down with every lane in it: it is written to the log
+ * instead. Set once per process. A thrown error outside any promise still stops it, as it should: the state
+ * may be half changed, and the LaunchAgent starts it again.
+ */
+let strayGuarded = false;
+function guardStrayRejections(): void {
+  if (strayGuarded) return;
+  strayGuarded = true;
+  process.on('unhandledRejection', (reason) => {
+    console.error(`${new Date().toISOString()} an error nobody handled: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}`);
+  });
+}
+
 export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> {
+  guardStrayRejections();
   const store = new Store(options.home ?? avecHome());
   const lanes = new Lanes(store);
   const webCaptureAbort = new AbortController();
@@ -531,7 +555,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   };
 
   const http: Server = createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    const url = parseAddress(req.url, port);
+    if (!url) return void res.writeHead(400).end('Not an address.');
     // No page of the daemon's may be framed: a page elsewhere could line up a click with Allow.
     res.setHeader('content-security-policy', "frame-ancestors 'none'");
     res.setHeader('x-frame-options', 'DENY');
@@ -921,7 +946,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // The log, live. A canvas says how far it has got and receives everything after that.
   const sockets = new WebSocketServer({ noServer: true });
   http.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    const url = parseAddress(req.url, port);
+    if (!url) return void socket.end('HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n');
     // Both sockets act as the owner: the log takes their proposals as theirs, and input drives the simulator.
     if (!allowed(req) || !isOwner(req)) {
       socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n');

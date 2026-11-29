@@ -784,3 +784,16 @@ test('in a turn whose change waits for the owner, the agent’s build answers th
     daemon.store.setMeta(`run-hold:${lane.id}`, 'null');
   }
 });
+
+test('a request that is not an address is refused, and the daemon carries on', async () => {
+  const { request } = await import('node:http');
+  const status = await new Promise<number>((resolve, reject) => {
+    const req = request(`${base}/health`, { path: '//' }, (res) => { res.resume(); resolve(res.statusCode ?? 0); });
+    req.on('error', reject);
+    req.setTimeout(5000, () => req.destroy(new Error('No answer: the daemon died on it.')));
+    req.end();
+  });
+  assert.equal(status, 400);
+  const health = await fetch(`${base}/health`);
+  assert.equal(health.status, 200, 'still answering');
+});
