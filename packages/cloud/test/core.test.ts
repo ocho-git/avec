@@ -149,3 +149,36 @@ test('a Mac whose clock runs ahead cannot win "last one wins" by it', () => {
   room.propose(anna, 'p2', { type: 'thread.reopened', threadId: 'th_anna001' }, () => false, 4000);
   assert.equal(room.state.threads['th_anna001']!.status, 'open', 'the reopen after it in the room’s time stands');
 });
+
+test('a room with an entry it cannot apply still wakes, and skips only that entry', () => {
+  seq = 0;
+  const bad = { seq: 2, at: 100, actor: { kind: 'system' }, op: { type: 'frame.captured', frame: { id: 'f_bad', laneId: 'lane_zw' } } } as unknown as LogEntry;
+  const kept = [own({ type: 'lane.registered', lane }), bad, { ...own(comment('a1', 'After the bad one')), seq: 3 }];
+  const room = new Room('c1', storage(kept));
+  assert.equal(room.head, 3, 'every entry keeps its number');
+  assert.ok(room.state.lanes['lane_zw'], 'what came before is there');
+  assert.ok(room.state.threads['th_a1'], 'what came after is there');
+  const sent = room.hello(0).flatMap((m) => (m.t === 'entries' ? m.entries : []));
+  assert.equal(sent[1]!.op.type as string, 'entry.skipped', 'readers are sent an entry they skip, not one that throws');
+  assert.doesNotThrow(() => replay(sent), 'a page or a Mac can apply what it is sent');
+});
+
+test('an entry the room cannot keep is neither stored nor applied', () => {
+  seq = 0;
+  const kept: LogEntry[] = [];
+  let failing = false;
+  const room = new Room('c1', { load: () => kept, append: (entry) => { if (failing) throw new Error('disk full'); kept.push(entry); }, logId: () => 'log-1' });
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  failing = true;
+  const byJip = (id: string, text: string): LogEntry => { const e = own(comment(id, text)); const op = e.op as Extract<Op, { type: 'thread.opened' }>; return { ...e, actor: jip, op: { ...op, comment: { ...op.comment, author: jip } } }; };
+  const answer = room.forward('host_mac', jip, [byJip('b1', 'Lost')]);
+  assert.match(answer.refused[0]?.reason ?? '', /disk full/);
+  assert.equal(answer.appended.length, 0);
+  assert.equal(answer.refused.length, 1, 'refused, and the Mac moves on');
+  assert.equal(room.state.threads['th_b1'], undefined, 'not in the state either');
+  assert.equal(room.head, 1);
+  failing = false;
+  const next = room.forward('host_mac', jip, [byJip('b2', 'Kept')]);
+  assert.equal(next.appended[0]!.seq, 2, 'the next entry takes the number, with no gap');
+  assert.deepEqual(replay(kept).threads['th_b2']?.id, 'th_b2');
+});
