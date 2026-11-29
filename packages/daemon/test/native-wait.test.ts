@@ -84,3 +84,38 @@ test('a held request ends at the first nudge, or with a beat after its time', as
   assert.equal(ends, 2);
   assert.equal(streams.size, 0);
 });
+
+test('real curl, as the plugin runs it, holds the stream against a real daemon and hears a comment', async () => {
+  const own = await startDaemon({ port: 0, home: temp('home-curl'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const repo = temp('repo-curl');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const root = sh('git', 'rev-parse', '--show-toplevel');
+  const { spawn } = await import('node:child_process');
+  const curl = (url: string, key: string) => {
+    // The plugin's own arguments: the key on standard input, the HTTP code last.
+    const child = spawn('/usr/bin/curl', ['-sSN', '-H', '@-', '-w', '\n%{http_code}\n', url], { stdio: ['pipe', 'pipe', 'ignore'] });
+    child.stdin.end(`x-avec-agent: ${key}\n`);
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    return { child, out: () => out, done: new Promise<number>((r) => child.on('close', (code) => r(code ?? -1))) };
+  };
+  try {
+    const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: root }) })).json()) as Lane;
+    const url = `${at}/native/wait?cwd=${encodeURIComponent(root)}&session=chat-curl01`;
+    const refused = curl(url, 'x'.repeat(43));
+    await refused.done;
+    assert.match(refused.out(), /agent key[\s\S]*\n403\n$/, 'a wrong key is a 403 that says so');
+    const live = curl(url, own.agentKey);
+    for (let i = 0; i < 50 && !live.out().includes('{"t":"work"}'); i++) await sleep(20);
+    assert.equal(live.out(), '{"t":"work"}\n');
+    own.store.append(own.me, { type: 'thread.opened', thread: { id: 't_curl0001', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: 'c_curl0001', threadId: 't_curl0001', author: own.me, text: '@claude hi', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } });
+    for (let i = 0; i < 100 && live.out().split('{"t":"work"}').length < 3; i++) await sleep(20);
+    assert.equal(live.out(), '{"t":"work"}\n{"t":"work"}\n', 'the comment reached curl');
+    await own.close();
+    assert.equal(await live.done, 0);
+    assert.match(live.out(), /\n200\n$/, 'and the stream ended cleanly with the daemon');
+  } finally { await own.close(); }
+});

@@ -1,6 +1,11 @@
 // The Claude mod polls only for the chat explicitly connected to this checkout.
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
+import { thisInstall } from './update.ts';
+
+/** This daemon's version, said on every answer so the plugin can tell when the two differ. */
+let version: string | undefined;
+const daemonVersion = (): string => (version ??= thisInstall().version);
 
 /** How long the linked chat may stay silent before a new chat may take its place. */
 export const STALE_MS = 30_000;
@@ -19,7 +24,7 @@ export function nativeStatus(store: Store, lanes: Lanes, laneId: string): Native
 export function nativeMessage(store: Store, lanes: Lanes, base: string, body: Record<string, unknown>): object {
   const answer = nativeAnswer(store, lanes, base, body) as Record<string, unknown>;
   const lane = lanes.laneAt(String(body.cwd ?? ''));
-  return lane ? { ...answer, status: nativeStatus(store, lanes, lane.id) } : answer;
+  return { ...answer, version: daemonVersion(), ...(lane ? { status: nativeStatus(store, lanes, lane.id) } : {}) };
 }
 
 function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<string, unknown>): object {

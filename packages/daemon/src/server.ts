@@ -554,7 +554,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (req.method === 'GET' && url.pathname === '/open') {
         if (!openCodes.take(url.searchParams.get('code'))) return refusePage(res, 'This link has been used, or is more than a minute old.');
         const to = url.searchParams.get('to') ?? '/';
-        const safe = /^\/(?![/\\])[^\\\r\n]*$/.test(to) ? to : '/';
+        // A path here and nothing else: no second slash or backslash, and no whitespace or control character, which
+        // browsers drop (`/\t/evil.example` would become `//evil.example`).
+        const safe = /^\/(?![/\\])[^\\\s\u0000-\u001f\u007f]*$/.test(to) ? to : '/';
         res.writeHead(303, {
           location: safe, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
           'set-cookie': `${OWNER_COOKIE}=${key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`,

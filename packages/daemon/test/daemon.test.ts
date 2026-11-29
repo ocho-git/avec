@@ -360,6 +360,7 @@ test('the owner link sets the cookie once, from a code the key asked for, and on
   const open = (query: string) => fetch(`${base}/open?${query}`, { redirect: 'manual' });
   const code = async () => ((await (await fetch(`${base}/open/code`, { method: 'POST', headers: owner() })).json()) as { code: string }).code;
   assert.equal((await fetch(`${base}/open/code`, { method: 'POST' })).status, 403, 'only the owner gets a code');
+  assert.equal((await fetch(`${base}/open/code`, { method: 'POST', headers: { 'x-avec-agent': daemon.agentKey } })).status, 403, 'not an agent either');
   assert.equal((await open(`key=${daemon.ownerKey}`)).status, 403, 'the key itself no longer opens anything');
   assert.equal((await open('code=wrong')).status, 403);
   const first = await code();
@@ -374,7 +375,7 @@ test('the owner link sets the cookie once, from a code the key asked for, and on
   const again = await open(`code=${first}`);
   assert.equal(again.status, 403, 'a code works once');
   assert.match(await again.text(), /used, or is more than a minute old/);
-  for (const to of ['//evil.example/', 'https://evil.example/', '/\\evil.example', 'javascript:alert(1)']) {
+  for (const to of ['//evil.example/', 'https://evil.example/', '/\\evil.example', 'javascript:alert(1)', '/\t/evil.example', '/\n/evil.example', '/ /evil.example']) {
     assert.equal((await open(`code=${await code()}&to=${encodeURIComponent(to)}`)).headers.get('location'), '/', `${to} is not followed`);
   }
 });
