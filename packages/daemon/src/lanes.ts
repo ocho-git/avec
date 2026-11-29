@@ -227,8 +227,17 @@ export class Lanes {
     return [];
   }
 
+  /**
+   * Whether a lane is this Mac's own: born here, or named as this Mac's by the room. A lane another Mac registered
+   * is copied down with its own Mac's id, and nothing on this Mac may act for it.
+   */
+  isLocal(lane: Lane | undefined): lane is Lane {
+    return !!lane && (lane.host === undefined || lane.host === this.here.host);
+  }
+
+  /** This Mac's own lane in that folder. Another Mac's lane can name any path, so it never counts here. */
   #laneAtRoot(root: string): Lane | undefined {
-    return Object.values(this.store.state.lanes).find((lane) => lane.repoRoot === root);
+    return Object.values(this.store.state.lanes).find((lane) => lane.repoRoot === root && this.isLocal(lane));
   }
 
   /** The lane a working directory belongs to. Sessions anywhere else are left alone. */
@@ -601,7 +610,7 @@ export class Lanes {
    */
   wait(sessionId: string): { result: Promise<WaitResult>; cancel: () => void } {
     const session = this.#sessions.get(sessionId) ?? this.#recall(sessionId);
-    if (!session || !this.store.state.lanes[session.laneId]) return { result: Promise.resolve({ status: 410 }), cancel: () => {} };
+    if (!session || !this.isLocal(this.store.state.lanes[session.laneId])) return { result: Promise.resolve({ status: 410 }), cancel: () => {} };
     if (this.store.meta(`native:${session.laneId}:${session.agent}`)) return { result: Promise.resolve({ status: 410 }), cancel: () => {} };
     this.#waiters.get(sessionId)?.finish({ status: 409 }); // One waiter per session.
     const laneId = session.laneId;
@@ -650,12 +659,12 @@ export class Lanes {
   sessionLane(sessionId: string): Id | undefined {
     if (!sessionId) return undefined;
     const laneId = (this.#sessions.get(sessionId) ?? this.#recall(sessionId))?.laneId;
-    return laneId && this.store.state.lanes[laneId] ? laneId : undefined;
+    return laneId && this.isLocal(this.store.state.lanes[laneId]) ? laneId : undefined;
   }
 
   /** Whether this daemon knows `sessionId` as an agent session of this lane: by its hooks, the log, a woken turn or a linked chat. */
   knowsSession(sessionId: string, laneId: Id): boolean {
-    if (!sessionId) return false;
+    if (!sessionId || !this.isLocal(this.store.state.lanes[laneId])) return false;
     if (this.sessionLane(sessionId) === laneId) return true;
     if (this.#woken.has(sessionId) && [...this.#inFlight.values()].some((f) => f.sessionId === sessionId && f.laneId === laneId)) return true;
     return (['claude', 'codex'] as const).some((agent) => this.store.meta(`native:${laneId}:${agent}`) === sessionId || this.store.meta(`binding:${laneId}:${agent}`) === sessionId);
@@ -750,7 +759,8 @@ export class Lanes {
    * restarted. Its waiter may still be asking, and it should keep getting comments.
    */
   #recall(sessionId: string): Session | undefined {
-    const turns = Object.values(this.store.state.turns).filter((t) => t.sessionId === sessionId);
+    // Only this Mac's own turns: another Mac's log can name any session.
+    const turns = Object.values(this.store.state.turns).filter((t) => t.sessionId === sessionId && this.isLocal(this.store.state.lanes[t.laneId]));
     const last = turns.sort((a, b) => b.startedAt - a.startedAt)[0];
     if (!last) return undefined;
     const session: Session = { laneId: last.laneId, agent: last.agent ?? 'claude', lastSeen: last.endedAt ?? last.startedAt };

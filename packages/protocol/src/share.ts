@@ -21,8 +21,11 @@ export function forShare(entry: LogEntry): LogEntry | undefined {
   const { op } = entry;
   if (op.type !== 'lane.registered') return entry;
   // The folder's name is enough for others to recognise the lane. The path on this Mac stays on this Mac.
-  return { ...entry, op: { ...op, lane: { ...op.lane, repoRoot: op.lane.repoRoot.split('/').filter(Boolean).at(-1) ?? '' } } };
+  return { ...entry, op: { ...op, lane: { ...op.lane, repoRoot: folderName(op.lane.repoRoot) } } };
 }
+
+/** The last part of a path: what others see of a lane's folder. */
+const folderName = (path: string): string => path.split('/').filter(Boolean).at(-1) ?? '';
 
 type Person = Actor & { kind: 'person' };
 
@@ -80,7 +83,8 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       if (known && known.host !== host) return 'That lane belongs to another Mac.';
       // A take's id stands in for a lane id: a lane may not take one.
       if (state.takeOf[op.lane.id]) return 'That id is a take’s.';
-      return accept({ ...op, lane: { ...op.lane, owner: owner.id, host } });
+      // The folder's name only, whatever the Mac sent: a full path could pass for a checkout on someone else's Mac.
+      return accept({ ...op, lane: { ...op.lane, repoRoot: folderName(op.lane.repoRoot), owner: owner.id, host } });
     }
     case 'turn.started':
     case 'file.changed':

@@ -264,3 +264,26 @@ test('until a chat’s mode is known, only the owner’s comments reach it; held
   store.setMeta('permission-mode:native4', 'default');
   assert.equal(lanes.desktopComments(lane.id, 'http://127.0.0.1:4747', 'claude').comments.length, 10, 'once known: ten at a time');
 });
+
+test('a lane another Mac registered never stands for a folder or a session on this Mac', () => {
+  const repo = temp('repo');
+  sh(repo, 'git', 'init', '-q', '-b', 'main');
+  sh(repo, 'git', 'config', 'user.email', 'test@localhost');
+  sh(repo, 'git', 'config', 'user.name', 'Test');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n');
+  sh(repo, 'git', 'add', '-A');
+  sh(repo, 'git', 'commit', '-q', '-m', 'First');
+  const root = sh(repo, 'git', 'rev-parse', '--show-toplevel');
+  const store = new Store(temp('home'));
+  const lanes = new Lanes(store);
+  lanes.here = { host: 'host_mine', owners: new Set(['p_me']) };
+  // Another Mac's lane, naming this Mac's folder, and a turn naming a session here.
+  store.copyDown({ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { id: 'lane_theirs0001', title: 'x', platform: 'ios', repoRoot: root, branch: 'main', owner: 'p_friend', host: 'host_theirs', createdAt: 0 } } });
+  store.copyDown({ seq: 2, at: 2, actor: { kind: 'agent', agent: 'claude', laneId: 'lane_theirs0001', sessionId: 's-here' }, op: { type: 'turn.started', turnId: 'turn_theirs0001', laneId: 'lane_theirs0001', sessionId: 's-here' } });
+  assert.equal(lanes.laneAt(root), undefined, 'the folder is not theirs');
+  assert.equal(lanes.sessionLane('s-here'), undefined, 'nor is the session');
+  assert.equal(lanes.knowsSession('s-here', 'lane_theirs0001'), false);
+  const mine = lanes.register(root, 'p_me');
+  assert.notEqual(mine.id, 'lane_theirs0001', 'setting up makes this Mac’s own lane');
+  assert.equal(lanes.laneAt(root)?.id, mine.id);
+});

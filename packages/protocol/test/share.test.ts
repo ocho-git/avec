@@ -306,3 +306,10 @@ test('a take’s id cannot be taken over by another Mac’s iteration or lane', 
   const base: Lane = { id: 'tk_anna000b', title: 'x', platform: 'ios', repoRoot: 'x', branch: 'main', owner: 'x', createdAt: 0 };
   assert.equal(take({ at: 3, actor: sys, op: { type: 'lane.registered', lane: base } }, 'host_jip', jip), 'That id is a take’s.');
 });
+
+test('the room keeps only a lane folder’s name, whatever path a Mac sends', () => {
+  const { room, take } = twoMacs();
+  const base: Lane = { id: 'lane_pathpath01', title: 'x', platform: 'ios', repoRoot: '/Users/jip/Developer/zwaailicht', branch: 'main', owner: 'x', createdAt: 0 };
+  assert.equal(typeof take({ at: 3, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: base } }, 'host_anna', anna), 'object');
+  assert.equal(room.state.lanes['lane_pathpath01']!.repoRoot, 'zwaailicht');
+});
