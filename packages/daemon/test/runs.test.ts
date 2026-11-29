@@ -124,3 +124,16 @@ test('a take asked for by someone below level 3 waits for a yes before it is bui
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(built, 1);
 });
+
+test('a turn handed someone’s words that changes nothing leaves nothing held, and the owner’s next change is not blamed on them', () => {
+  const { store, lane, runs, calls } = setup();
+  const id = comment(store, lane, anna, 'anna0009');
+  const agent: Actor = { kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's1' };
+  store.append(agent, { type: 'turn.started', turnId: 'turn_anna0009', laneId: lane.id, sessionId: 's1' });
+  store.append(agent, { type: 'comment.delivered', commentId: id, sessionId: 's1' });
+  assert.equal(runs.held(lane.id)?.by.name, 'Anna');
+  store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's1', summary: 'Answered the question.' });
+  assert.equal(runs.held(lane.id), undefined, 'nothing to say yes to');
+  assert.deepEqual(calls.runs, [{ lane: lane.id, preview: true }], 'the preview it stopped starts again');
+  assert.equal(runs.afterVersion(lane, version(store, lane, 'v_000009', 's2')), false, 'the owner’s next change builds as usual');
+});

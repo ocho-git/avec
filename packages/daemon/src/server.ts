@@ -374,7 +374,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // What a woken agent asks its owner to allow.
   const approvals = new Approvals(store, lanes);
   // Agents woken from the canvas. Anyone awake when the daemon last stopped is asleep now: say so.
-  const wakes = new Wakes(store, lanes, { ...(options.wakeRun ? { run: options.wakeRun } : {}), hold: (laneId, by) => runs.hold(laneId, by) });
+  const wakes = new Wakes(store, lanes, { ...(options.wakeRun ? { run: options.wakeRun } : {}), hold: (laneId, by, sessionId) => runs.hold(laneId, by, sessionId) });
   // Only this Mac's own lanes: one born here carries no host in this Mac's log.
   for (const [laneId, wake] of Object.entries(store.state.wakes)) {
     if (wake.until && store.state.lanes[laneId] && store.state.lanes[laneId]!.host === undefined) store.append({ kind: 'system' }, { type: 'agent.awake', laneId, until: null });

@@ -19,6 +19,11 @@ interface Hold {
   by: Who;
   /** The web preview was running when the hold began: it is started again on a yes. */
   preview: boolean;
+  /**
+   * The sessions handed those words. A turn of one that ends with no change leaves nothing to say yes to: the hold
+   * ends with it. Absent on holds from before this was kept: those end only with a yes.
+   */
+  sessions?: string[];
 }
 
 export interface RunsOptions {
@@ -69,12 +74,13 @@ export class Runs {
   }
 
   /** From now on the lane holds `by`'s change: its preview stops and nothing builds it. */
-  hold(laneId: Id, by: Who): void {
+  hold(laneId: Id, by: Who, sessionId?: string): void {
     const lane = this.store.state.lanes[laneId];
     if (!lane) return;
     const known = this.#hold(laneId);
     const stopped = this.#options.stopPreview(lane);
-    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by: known?.by ?? by, preview: (known?.preview ?? false) || stopped } satisfies Hold));
+    const sessions = [...new Set([...(known?.sessions ?? []), ...(sessionId ? [sessionId] : [])])];
+    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by: known?.by ?? by, preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}) } satisfies Hold));
   }
 
   /**
@@ -144,7 +150,24 @@ export class Runs {
       const comment = this.store.state.comments[op.commentId];
       const lane = this.#local(this.store.state.threads[comment?.threadId ?? '']?.anchor.laneId);
       const by = lane && comment ? this.restrictedAuthor(lane, [comment]) : undefined;
-      if (lane && by) this.hold(lane.id, by);
+      if (lane && by) this.hold(lane.id, by, op.sessionId);
+      return;
+    }
+    if (op.type === 'turn.ended') {
+      // A turn handed someone's words ended with no change: there is nothing to say yes to, and the hold ends,
+      // rather than wait on a card that never comes and hold the owner's own next change in their name.
+      const lane = this.#local(op.laneId);
+      const hold = lane ? this.#hold(lane.id) : undefined;
+      if (!lane || !hold?.sessions?.includes(op.sessionId) || op.versionId) return;
+      const sessions = hold.sessions.filter((s) => s !== op.sessionId);
+      const waiting = this.store.state.runs?.[lane.id];
+      if (sessions.length || (waiting && waiting.allowedAt === undefined)) {
+        this.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ ...hold, sessions }));
+        return;
+      }
+      this.store.setMeta(`run-hold:${lane.id}`, 'null');
+      // The preview it stopped starts again; the working copy is as it was before the turn.
+      if (hold.preview) this.#options.run(lane, true);
       return;
     }
     if (op.type !== 'run.allowed') return;
