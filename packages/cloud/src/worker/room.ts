@@ -9,6 +9,7 @@ import { Room, type RoomStorage, type Who } from '../core.ts';
 import { coverOf, sameGlance, type Glance } from '../glance.ts';
 import { compose, due } from '../mail.ts';
 import { directory, type Env } from './auth.ts';
+import { streamOf } from '../room-headers.ts';
 import { conversationKey, mayUseConversation, type ChatTarget, type ConversationWatcher } from '@avec/protocol';
 
 /** Kept with each socket, and still there after the room has slept. */
@@ -133,7 +134,8 @@ export class CanvasRoom extends DurableObject<Env> {
     }
     if (!canvasId || !who || request.headers.get('upgrade') !== 'websocket') return new Response('Not a room connection.', { status: 400 });
     const pair = new WebSocketPair();
-    const stream = request.headers.get('x-avec-stream') ?? undefined;
+    const stream = streamOf(request.headers, who);
+    if (stream === null) return new Response('A Mac sends only its own stream.', { status: 403 });
     const attached: Attached = { who, canvasId, conn: crypto.randomUUID().slice(0, 8), ...(stream ? { stream } : {}) };
     // A stream connection is kept apart from the log's connections: it is never sent entries, and video never reaches them.
     this.ctx.acceptWebSocket(pair[1], [stream ? `${who.kind === 'host' ? 'sh' : 'sv'}:${stream}` : who.kind === 'host' ? `host:${who.host}` : 'person']);

@@ -4,6 +4,7 @@ import { thumbnailWidths } from '@avec/protocol';
 import { socialPreview, withSocialHead } from '../social.ts';
 import { handleApi, signedIn } from '../api.ts';
 import { apiDeps, devLogin, identify, type Env } from './auth.ts';
+import { roomHeaders } from '../room-headers.ts';
 
 export { CanvasRoom } from './room.ts';
 
@@ -126,10 +127,7 @@ export default {
       if (rest === '/sync' && origin !== url.origin) return text(403, 'Not allowed from here.');
       const who = await identify(request, env, rest === '/host' ? 'host' : 'person', canvasId);
       if (!who) return text(401, 'Not signed in.');
-      const headers = new Headers(request.headers);
-      headers.set('x-avec-who', encodeURIComponent(JSON.stringify(who)));
-      headers.set('x-avec-canvas', canvasId);
-      return env.ROOMS.get(env.ROOMS.idFromName(canvasId)).fetch(new Request(request, { headers }));
+      return env.ROOMS.get(env.ROOMS.idFromName(canvasId)).fetch(new Request(request, { headers: roomHeaders(request.headers, who, canvasId) }));
     }
 
     // A Mac's simulator, live: the Mac sends on /stream/host, people watch on /stream/view?host=<that Mac>.
@@ -141,11 +139,7 @@ export default {
       if (!who) return text(401, 'Not signed in.');
       const host = who.kind === 'host' ? who.host : (url.searchParams.get('host') ?? '');
       if (!hostId.test(host)) return text(400, 'Which Mac?');
-      const headers = new Headers(request.headers);
-      headers.set('x-avec-who', encodeURIComponent(JSON.stringify(who)));
-      headers.set('x-avec-canvas', canvasId);
-      headers.set('x-avec-stream', host);
-      return env.ROOMS.get(env.ROOMS.idFromName(canvasId)).fetch(new Request(request, { headers }));
+      return env.ROOMS.get(env.ROOMS.idFromName(canvasId)).fetch(new Request(request, { headers: roomHeaders(request.headers, who, canvasId, host) }));
     }
 
     // A lane's app, built for the simulator. Its Mac puts it here; another Mac on the canvas pulls it to run.
