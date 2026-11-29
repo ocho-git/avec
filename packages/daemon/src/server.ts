@@ -711,6 +711,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return json(res, 200, answer);
       }
       if (req.method === 'GET' && url.pathname === '/wait') {
+        // The chat's permission mode now, when the plugin sends it: a switch while idle is seen before anything is handed over.
+        const mode = url.searchParams.get('mode');
+        if (mode) lanes.setMode(url.searchParams.get('session') ?? '', mode);
         const { result, cancel } = lanes.wait(url.searchParams.get('session') ?? '');
         res.on('close', cancel);
         const outcome = await result;

@@ -41,7 +41,7 @@ export interface HookPayload {
  * Modes in which the agent acts without asking first. A comment from someone other than the Mac's owner is held
  * back from a chat in one of these: it would run with the owner's own looser rights.
  */
-export { UNASKED_MODES, present, roleOn } from './delivery.ts';
+export { ASKING_MODES, present, roleOn } from './delivery.ts';
 
 /** The first line that says something, short enough for a summary. */
 const firstLine = (text: string | undefined): string => (text ?? '').split('\n').find((line) => line.trim())?.trim().slice(0, 200) ?? '';
@@ -511,7 +511,7 @@ export class Lanes {
   /**
    * What to hand a session now: the comments waiting for the agent and this Mac's notes. Undefined when this session
    * may not be handed anything here. Comments from anyone but the Mac's owner are held back, with a note on the
-   * canvas, while the session runs in a mode that lets the agent act without asking (`UNASKED_MODES`).
+   * canvas, while the session runs in a mode not known to ask before it acts (`ASKING_MODES`).
    */
   #gather(laneId: Id, agent: AgentKind, sessionId: string): { comments: Comment[]; notes: string[]; key: string; delivery: Delivery } | undefined {
     const binding = this.store.meta(`native:${laneId}:${agent}`);
@@ -522,13 +522,27 @@ export class Lanes {
     // Linked desktop chats receive comments through their durable Codex inbox.
     // Hooks (including other chats in this checkout) must not race that delivery.
     if (agent === 'codex' && this.store.meta(`codex-desktop:${laneId}`)) return undefined;
-    const mode = this.store.meta(`permission-mode:${sessionId}`);
+    const mode = this.#modeOf(sessionId);
     const key = `${laneId}:${agent}`;
     const notes = this.#notes.get(key) ?? [];
     this.#notes.delete(key);
     const delivery = this.#render(this.waitingFor(laneId, agent), { notes, mode, agent });
     this.#sayHeld(laneId, agent, delivery.held, mode);
     return { comments: delivery.comments, notes, key, delivery };
+  }
+
+  /**
+   * The permission mode a session acts in now. A woken turn's is the one it runs in (wake.ts: the normal mode with
+   * a fixed list of what it may do), not that of the chat it resumed. Otherwise the last one its hooks reported.
+   */
+  #modeOf(sessionId: string): string | undefined {
+    return this.#woken.has(sessionId) ? 'default' : this.store.meta(`permission-mode:${sessionId}`);
+  }
+
+  /** A session says its permission mode outside a hook, on its poll. */
+  setMode(sessionId: string, mode: string): void {
+    if (!sessionId || !/^[A-Za-z]{1,40}$/.test(mode) || this.store.meta(`permission-mode:${sessionId}`) === mode) return;
+    this.store.setMeta(`permission-mode:${sessionId}`, mode);
   }
 
   /** The one renderer, with what this Mac knows about stills. */
@@ -698,8 +712,6 @@ export class Lanes {
    */
   offer(laneId: Id, sessionId: string, agent: AgentKind = 'claude'): { text: string; comments: Comment[]; ack: () => void; nack: () => void } | undefined {
     this.#woken.add(sessionId);
-    // A woken turn runs in the normal mode with a fixed list of what it may do (wake.ts): it asks before anything else.
-    if (!this.store.meta(`permission-mode:${sessionId}`)) this.store.setMeta(`permission-mode:${sessionId}`, 'default');
     const offered = this.#offerText(laneId, agent, sessionId);
     if (!offered) { this.#woken.delete(sessionId); return undefined; }
     return {
@@ -810,7 +822,7 @@ export class Lanes {
     // Freeze before awaiting image conversion: a comment arriving during that work is for the next read.
     const reachable = commentsOf(state, threadId).filter((c) => mayReachAgent(state, c, this.here) === 'yes');
     // A chat that acts without asking reads nobody's words but the owner's, here as in what it is handed.
-    const held = heldFor(state, this.here, reachable, identity?.sessionId ? this.store.meta(`permission-mode:${identity.sessionId}`) : undefined);
+    const held = heldFor(state, this.here, reachable, identity?.sessionId ? this.#modeOf(identity.sessionId) : undefined);
     const comments = reachable.filter((c) => !held.includes(c));
     const receipt = newId('read');
     this.store.setMeta(`read:${receipt}`, JSON.stringify({ threadId, agent: identity?.agent ?? 'claude', sessionId: identity?.sessionId, commentIds: comments.filter((c) => c.author.kind === 'person').map((c) => c.id) }));

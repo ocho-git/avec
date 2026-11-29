@@ -4,10 +4,11 @@ import { randomBytes } from 'node:crypto';
 import { ID_PATTERN, levelOn, mayReachAgent, ownsLane, type AgentKind, type CanvasState, type Comment, type Frame, type Here, type Id, type Lane, type Thread } from '@avec/protocol';
 
 /**
- * Permission modes in which the agent acts without asking. Comments from anyone but the Mac's owner are held back
- * from a chat in one of these: measured on 24 November, `auto` ran what a prompt asked for, outside the project too.
+ * Permission modes in which the agent asks before it acts. Only a chat in one of these is handed other people's
+ * comments: in any other (`auto`, `acceptEdits`, `bypassPermissions`, `dontAsk`, or one not heard of yet) it may act
+ * without asking, and `auto` was measured on 24 November running what a prompt asked for, outside the project too.
  */
-export const UNASKED_MODES: ReadonlySet<string> = new Set(['bypassPermissions', 'acceptEdits', 'auto', 'dontAsk']);
+export const ASKING_MODES: ReadonlySet<string> = new Set(['default', 'plan']);
 
 export interface Delivery {
   /**
@@ -42,10 +43,10 @@ export interface DeliveryOptions {
 
 /**
  * The comments a chat in `mode` may not be handed: anyone's but the Mac's owner's, while the agent acts unasked.
- * Fails closed: a chat whose mode is not known yet counts as one that acts unasked.
+ * Fails closed: a chat whose mode is not known yet, or not known to ask, counts as one that acts unasked.
  */
 export function heldFor(state: CanvasState, here: Here, comments: readonly Comment[], mode: string | undefined): Comment[] {
-  if (mode && !UNASKED_MODES.has(mode)) return [];
+  if (mode && ASKING_MODES.has(mode)) return [];
   return comments.filter((c) => c.author.kind === 'person' && !ownsLane(state.lanes[state.threads[c.threadId]?.anchor.laneId ?? ''], c.author.id, here));
 }
 

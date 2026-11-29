@@ -124,3 +124,31 @@ test('the rules a woken turn runs with are scoped to the lane’s folder', () =>
   assert.ok(!open.denied.includes('Edit(**/package.json)'));
   for (const rule of ['Edit(**/*.pbxproj)', 'Edit(**/*.xcconfig)', 'Edit(**/project.yml)', 'Edit(**/Package.swift)', 'Edit(**/Podfile)', 'Edit(**/package.json)', 'Edit(**/*.config.*)', 'Edit(**/*.sh)', 'Edit(**/Makefile)', 'Edit(**/scripts/**)', 'Edit(./.avec/**)']) assert.ok(closed.denied.includes(rule), rule);
 });
+
+test('a woken turn is handed comments by the mode it runs in, not by the mode its resumed chat was last in', async () => {
+  const runs: { prompt: string; resume?: string }[] = [];
+  const { store, lanes, lane } = setup(async (r) => void runs.push(r));
+  lanes.here = { host: 'h_mac', owners: new Set(['p_me']) };
+  store.append(me, { type: 'grant.changed', host: 'h_mac', person: 'p_friend', level: 2 });
+  // The owner's chat last ran in auto, then closed.
+  lanes.onHook({ hook_event_name: 'UserPromptSubmit', session_id: 's-owner', cwd: lane.repoRoot, permission_mode: 'auto' });
+  lanes.onHook({ hook_event_name: 'Stop', session_id: 's-owner', cwd: lane.repoRoot, permission_mode: 'auto' });
+  store.append(friend, { type: 'thread.opened', thread: { id: 't_ccccccc1', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: 'c_ccccccc1', threadId: 't_ccccccc1', author: friend, text: '@claude make it blue', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } });
+  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
+  await tick();
+  assert.equal(runs.length, 1, 'the woken turn runs');
+  assert.equal(runs[0]!.resume, 's-owner');
+  assert.match(runs[0]!.prompt, /c_ccccccc1/);
+  assert.equal(store.state.held?.[`${lane.id}:claude`], undefined, 'and nothing says it is held');
+});
+
+test('only a mode known to ask before acting lets other people’s comments through', () => {
+  const { store, lanes, lane } = setup(async () => {});
+  lanes.here = { host: 'h_mac', owners: new Set(['p_me']) };
+  store.append(me, { type: 'grant.changed', host: 'h_mac', person: 'p_friend', level: 2 });
+  store.append(friend, { type: 'thread.opened', thread: { id: 't_ccccccc2', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: 'c_ccccccc2', threadId: 't_ccccccc2', author: friend, text: '@claude hi', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } });
+  const asked = (mode: string) => JSON.stringify(lanes.onHook({ hook_event_name: 'UserPromptSubmit', session_id: `s-${mode}`, cwd: lane.repoRoot, permission_mode: mode }) ?? {});
+  assert.doesNotMatch(asked('yolo-some-future-mode'), /c_ccccccc2/, 'a mode not heard of is held');
+  assert.doesNotMatch(asked('acceptEdits'), /c_ccccccc2/);
+  assert.match(asked('plan'), /c_ccccccc2/);
+});

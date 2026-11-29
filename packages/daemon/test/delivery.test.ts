@@ -287,3 +287,14 @@ test('a lane another Mac registered never stands for a folder or a session on th
   assert.notEqual(mine.id, 'lane_theirs0001', 'setting up makes this Mac’s own lane');
   assert.equal(lanes.laneAt(root)?.id, mine.id);
 });
+
+test('a mode said on a poll counts before anything is handed over', () => {
+  const { store, lanes, lane, say } = setup();
+  store.setMeta(`native:${lane.id}:claude`, 'native5');
+  lanes.setMode('native5', 'default');
+  say(friend, 'eeeeeee1');
+  lanes.setMode('native5', 'auto'); // Switched while idle.
+  assert.deepEqual(lanes.desktopComments(lane.id, 'http://127.0.0.1:4747', 'claude').comments, []);
+  lanes.setMode('native5', 'not a mode!');
+  assert.equal(store.meta('permission-mode:native5'), 'auto', 'only a word is taken as a mode');
+});
