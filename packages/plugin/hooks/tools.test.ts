@@ -1,0 +1,83 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const KEY = 'k'.repeat(43)
+type T = Parameters<Parameters<typeof test>[1]>
+
+const chat = async ($: T[0], on: T[1]) => {
+  const registered: string[] = [], fetched: { url: string; body?: string }[] = [], ran: { argv: string[]; stdin?: string }[] = []
+  mock.clock(on)
+  mock.env(on, {})
+  mock.store(on, { projects: ['/repo'] })
+  on('session.id', () => ({ value: 'chat-aaaaaa' }))
+  on('command.register', () => ({ value: {} }))
+  on('tool.register', ((_: unknown, e: { name: string }) => { registered.push(e.name); return { value: {} } }) as never)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', (() => ({ value: undefined })) as never)
+  on('fs.read', ($, e) => {
+    if (e.path.endsWith('plugin.json')) return { value: '{"version":"0.5.0"}' }
+    if (e.path.endsWith('agent-key')) return { value: KEY }
+    throw new Error('ENOENT')
+  })
+  on('fs.exists', () => ({ value: false }))
+  on('process.run', ($, e) => {
+    ran.push({ argv: [...e.argv], stdin: e.init?.stdin })
+    if (e.argv[0] === '/usr/bin/id') return { value: { exitCode: 0, stdout: e.argv[1] === '-u' ? '501\n' : 'test\n', stderr: '' } }
+    if (e.argv[0] === '/usr/bin/dscl') return { value: { exitCode: 0, stdout: 'NFSHomeDirectory: /Users/test\n', stderr: '' } }
+    return { value: { exitCode: 0, stdout: '{"ok":true,"seconds":12}\n200', stderr: '' } }
+  })
+  on('http.fetch', ($, e) => {
+    fetched.push({ url: e.url, body: e.init?.body })
+    if (e.url.endsWith('/tools/reply')) return { value: { status: 200, ok: true, headers: {}, text: '{"status":"done","text":"Bigger now."}' } }
+    if (e.url.includes('/tools/context')) return { value: { status: 200, ok: true, headers: {}, text: '{"receipt":"r_1","thread":"th_1"}' } }
+    return { value: { status: 200, ok: true, headers: {}, text: '{"connected":true}' } }
+  })
+  on('process.spawn', async function* () { return { value: { code: 0 } } } as never)
+  on('tool.offer', (() => ({ isOffered: true })) as never)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true } as never)
+  return { registered, fetched, ran }
+}
+
+test("a chat gets Avec's tools from the plugin, and the tool server's copies are not offered there", async ($, on) => {
+  const w = await chat($, on)
+  expect(w.registered).toEqual(['read_comment_context', 'reply_to_comment', 'build_app', 'capture_screens'])
+  expect((await $.tool.offer({ tool: 'mcp__plugin_avec_avec__reply_to_comment', for: 'list' } as never)).isOffered).toBe(false)
+  expect((await $.tool.offer({ tool: 'mcp__plugin_avec_avec__approve', for: 'list' } as never)).isOffered).toBe(true)
+})
+
+test('reading a thread keeps its receipt for the reply, in this chat', async ($, on) => {
+  const w = await chat($, on)
+  await $.tool.run({ tool: 'mcp__avec__read_comment_context', thread: 'th_1' } as never)
+  const reply = await $.tool.run({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'Bigger now.', status: 'done' } as never)
+  expect(w.fetched.find((f) => f.url.includes('/tools/context'))?.url).toContain('session=chat-aaaaaa')
+  expect(JSON.parse(w.fetched.find((f) => f.url.endsWith('/tools/reply'))!.body!).receipt).toBe('r_1')
+  expect((reply as { text?: string }).text).toBe('Posted (done): Bigger now.')
+})
+
+test('a build goes through curl, the key on standard input, never in the arguments', async ($, on) => {
+  const w = await chat($, on)
+  const built = await $.tool.run({ tool: 'mcp__avec__build_app' } as never)
+  const curl = w.ran.find((r) => r.argv[0] === '/usr/bin/curl')!
+  expect(curl.argv.join(' ')).not.toContain(KEY)
+  expect(curl.stdin).toBe(`x-avec-agent: ${KEY}\n`)
+  expect(curl.argv.at(-1)).toBe('http://127.0.0.1:4747/tools/build')
+  expect((built as { text?: string }).text).toBe('Built in 12 s.')
+})
+
+// A permission check that says no stands for the person declining Claude's prompt.
+const decline = (on: T[1]) => on('tool.check', (() => ({ decision: 'deny', reason: 'declined' })) as never)
+
+test('quietTools, when someone turns it on, skips the prompt for reading and replying only', { options: { quietTools: true } } as never, async ($: T[0], on: T[1]) => {
+  decline(on)
+  const w = await chat($, on)
+  await $.tool.call({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'Done.', status: 'done' } as never)
+  await $.tool.call({ tool: 'mcp__avec__build_app' } as never)
+  expect(w.fetched.some((f) => f.url.endsWith('/tools/reply'))).toBe(true)
+  expect(w.ran.some((r) => r.argv[0] === '/usr/bin/curl')).toBe(false)
+})
+
+test("by default every Avec tool call goes through Claude's own permission check", async ($, on) => {
+  decline(on)
+  const w = await chat($, on)
+  await $.tool.call({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'Done.', status: 'done' } as never)
+  expect(w.fetched.some((f) => f.url.endsWith('/tools/reply'))).toBe(false)
+})
