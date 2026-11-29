@@ -1,13 +1,16 @@
 # Release review
 
-**Status, 27 Nov 2026:** the must-fix and should-fix items below are fixed in commits `4e8d58c`, `3460067`, `a683da2` and `f9f0c6a`, and deployed. Still open:
-- ~~the Firebase key restriction (item 11)~~: done 29 Nov 2026 (only avec.dev and avec-cli.firebaseapp.com; only Identity Toolkit and Token Service);
-- ~~the Gmail question~~: decided 29 Nov 2026 to leave the history as it is;
-- the "Later" list;
-- the residual risks:
-  - a woken turn can still edit source that a web dev server, a Swift macro or the built app then runs;
-  - agent routes take hook and reply posts from any local process without a key;
-  - deliveries through the UserPromptSubmit and Codex Stop hook responses are still recorded at send time.
+**Status, 29 Nov 2026:** everything below is fixed and deployed. Round one (27 Nov): `4e8d58c`, `3460067`, `a683da2`, `f9f0c6a`. Round two, covering the residual risks and the "Later" list: `54fdb39`. Released as v0.4.0.
+- Firebase key: restricted to avec.dev and avec-cli.firebaseapp.com, and to Identity Toolkit and Token Service.
+- Commit emails: left as they are (decided by Jip).
+
+What is still true:
+- Any process running as the Mac's user can read the owner and agent keys. The keys stop web pages, the simulator and pulled apps, not local code.
+- Codex approvals through the side chat (`conversationCommand`) still take the room's word for who the person is. Claude approvals and grants are signed by a browser key the Mac trusts.
+- A compromised room can make an approval look answered on the canvas, but the Mac no longer acts on it.
+- Trusted browsers can be removed only with `avec devices --remove`, not from the page.
+- Run requests (a change waiting for the owner) are not emailed.
+- A take whose build waits loses it if the daemon restarts.
 
 27 November 2026, branch `codex/codex-integration` at `80d4527`. Read-only review ahead of making the repository public. Nothing was changed. Every finding says **verified** (ran it, or read the exact code path end to end) or **inferred** (follows from the code but not exercised).
 
