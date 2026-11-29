@@ -136,6 +136,24 @@ async function startProjectWeb(lane: Lane): Promise<void> {
     console.log(`Web preview: ${preview.origin}`);
   } catch (error) { console.log(`Web preview needs attention: ${error instanceof Error ? error.message : error}`); }
 }
+/**
+ * The simulator for this checkout when none is named: the one its last capture used, else the one that is booted.
+ * Web lanes need none; the daemon says so if an iOS lane is left without one.
+ */
+async function chosenSimulator(): Promise<string> {
+  const lane = (await api('/lanes', { cwd: process.cwd() })) as Lane;
+  if (lane.platform === 'web') return '';
+  try {
+    const stored = (JSON.parse(readFileSync(join(home, 'settings.json'), 'utf8')) as { devices?: Record<string, string> }).devices?.[lane.id];
+    if (stored) return stored;
+  } catch { /* No settings yet. */ }
+  const listed = spawnSync('xcrun', ['simctl', 'list', 'devices', 'booted', '--json'], { encoding: 'utf8' });
+  const booted = Object.values((JSON.parse(listed.stdout || '{}') as { devices?: Record<string, { udid: string; state: string }[]> }).devices ?? {}).flat().find((d) => d.state === 'Booted');
+  if (!booted) throw new Error('No simulator is booted. Open Simulator and boot one, or run avec capture <simulator-id>.');
+  console.log(`Using the booted simulator ${booted.udid}.`);
+  return booted.udid;
+}
+
 /** One line when the daemon has seen a newer Avec. */
 const newerAvec = (state: Health | undefined): string | undefined =>
   state?.update?.available && typeof state.update.latest === 'string' ? updateLine(state.update.latest) : undefined;
@@ -157,7 +175,9 @@ try {
       const agent = process.argv.includes('--codex') ? 'codex' : 'claude';
       const body = (await api('/lanes', { cwd: process.cwd(), agent })) as Lane;
       console.log(`${started ? 'Started the daemon. ' : ''}Lane "${body.title}" on branch ${body.branch}.`);
-      await startProjectWeb(body);
+      // --no-start: register only. A project's map holds its own commands, so a checkout Avec has not seen before
+      // runs none of them until its owner says yes (the Claude plugin's /avec asks).
+      if (!process.argv.includes('--no-start')) await startProjectWeb(body);
       // The link works once, for a minute, so it is asked for last, just before the browser opens it.
       const url = await canvasLink(body.id);
       console.log(`Canvas: ${url} (works once, for a minute)`);
@@ -271,8 +291,9 @@ try {
     }
     case 'capture': {
       // avec capture <simulator UDID>: build this lane's app, walk the map's flows, add the stills to the canvas.
-      const device = process.argv[3] ?? process.env.AVEC_SIMULATOR ?? '';
       await ensureDaemon();
+      const given = process.argv.slice(3).find((a) => !a.startsWith('--')) ?? process.env.AVEC_SIMULATOR;
+      const device = process.argv.includes('--web') ? '' : given ?? await chosenSimulator();
       // A capture of a whole app takes minutes, and `fetch` gives up on an answer after five. So: a plain request.
       const sent = JSON.stringify({ cwd: process.cwd(), device, ...(process.argv.includes('--web') ? { runtime: 'web' } : {}) });
       const { status, text } = await new Promise<{ status: number; text: string }>((resolve, reject) => {

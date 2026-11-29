@@ -141,6 +141,31 @@ const heldBy = async ($, now) => {
   try { return holdOf(await $.fs.read(`${await avecHome($)}/held`), now); } catch { return undefined; }
 };
 const exists = async ($, path) => $.fs.exists(path).catch(() => false);
+/**
+ * What every process the plugin starts runs with, over Claude's own environment (which a project's settings can
+ * shape): a fixed PATH, no NODE_OPTIONS, and Avec's own folder and port, so a project cannot steer what it runs.
+ */
+const safeEnv = async ($) => ({
+  PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin',
+  NODE_OPTIONS: '',
+  AVEC_HOME: await avecHome($),
+  AVEC_PORT: '4747',
+  AVEC_DAEMON: '',
+});
+const unxml = (text) => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+/** The install's own `avec`: the release, else the CLI the LaunchAgent runs. Never anything a project names. */
+const avecCommand = async ($) => {
+  const { home } = await whoAmI($);
+  const release = `${home}/.local/share/avec/bin/avec`;
+  if (await exists($, release)) return [release];
+  try {
+    const plist = await $.fs.read(`${home}/Library/LaunchAgents/${LAUNCH_AGENT}.plist`);
+    const args = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(plist)?.[1] ?? '';
+    const argv = [...args.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => unxml(m[1]));
+    if (argv.length === 3 && argv[2] === 'daemon' && argv[0].startsWith('/') && argv[1].startsWith('/')) return argv.slice(0, 2);
+  } catch { /* No LaunchAgent. */ }
+  return undefined;
+};
 let starting; // One start at a time for every chat in this Claude process.
 const startOnce = async ($) => {
   const { uid, home } = await whoAmI($);
@@ -152,7 +177,7 @@ const startOnce = async ($) => {
   }
   const release = `${home}/.local/share/avec/bin/avec`;
   if (!await exists($, release)) return 'not installed';
-  return (await $.process.run([release, 'start'], { timeoutMs: 20_000 })).exitCode === 0 ? 'started' : 'could not start';
+  return (await $.process.run([release, 'start'], { env: await safeEnv($), timeoutMs: 20_000 })).exitCode === 0 ? 'started' : 'could not start';
 };
 const startAvec = async ($, s, now) => {
   s.held = await heldBy($, now);
@@ -418,6 +443,47 @@ const registerTools = async ($) => {
   }
 };
 
+// `/avec`: the one command. Starts Avec if it is down, registers this checkout, and opens the canvas: beside the chat
+// in the app's Browser pane (Claude opens it), in the browser otherwise. A checkout Avec has not seen before runs none
+// of its own commands until the person says yes, once.
+const CANVAS_LINK = /Canvas: (http:\/\/127\.0\.0\.1:4747\/open\?code=[A-Za-z0-9_-]{22}&to=\S+)/;
+export const avecCommandRun = async ($, s) => {
+  const cli = await avecCommand($);
+  if (!cli) return 'Avec is not installed on this Mac. See avec.dev for the one-line install.';
+  const fresh = !(await known($)).includes(s.cwd);
+  const env = await safeEnv($);
+  const opened = await $.process.run([...cli, 'open', '--no-browser', ...(fresh ? ['--no-start'] : [])], { cwd: s.cwd, env, timeoutMs: 60_000 });
+  if (opened.exitCode !== 0) return (opened.stderr || opened.stdout).trim().split('\n').at(-1) || 'Avec could not open this project.';
+  await hello($, s);
+  const url = CANVAS_LINK.exec(opened.stdout)?.[1];
+  const lane = /Lane "([^"]*)" on branch (\S+)\./.exec(opened.stdout);
+  const said = lane ? `Avec · ${lane[1]} on ${lane[2]}` : 'Avec · this project';
+  let where = '';
+  if (url) {
+    const pane = (await $.tool.list().catch(() => [])).some((tool) => tool.name === 'mcp__Claude_Browser__preview_start');
+    if (pane) {
+      // The link works once, within a minute, so it is safe for Claude to see; it opens it with the pane's own tool.
+      await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: `Open the Avec canvas beside this chat: call mcp__Claude_Browser__preview_start with the url ${url} . The link works once, within a minute. Say nothing else about it.` }] } });
+      $.clock.after(0, () => $.prompt.submit({ text: 'Avec · open the canvas' }).catch(() => undefined));
+      where = ' · opening the canvas beside the chat';
+    } else {
+      await $.process.run(['/usr/bin/open', url], { timeoutMs: 10_000 }).catch(() => undefined);
+      where = ' · opened the canvas in your browser';
+    }
+  }
+  if (fresh) {
+    // Asked once, after this answer: the first capture builds the project with commands from its own map.
+    $.clock.after(0, async () => {
+      const answer = await $.ui.ask("Capture this project's screens now? It builds the project with the commands in its .avec map.", ['Capture now', 'Not now']).catch(() => 'Not now');
+      if (answer !== 'Capture now') { $.ui.log('Avec · not captured. /avec again, or avec capture, when you want it.'); return; }
+      $.ui.log('Avec · capturing screens…');
+      const ran = await $.process.run([...cli, 'capture'], { cwd: s.cwd, env, timeoutMs: 600_000 }).catch((error) => ({ exitCode: 1, stdout: '', stderr: String(error?.message ?? error) }));
+      $.ui.log(ran.exitCode === 0 ? `Avec · ${ran.stdout.trim().split('\n').filter((l) => !l.startsWith('Using')).join(' ')}` : `Avec · the capture did not finish: ${(ran.stderr || ran.stdout).trim().split('\n').at(-1)}`);
+    });
+  }
+  return `${said}${where}.`;
+};
+
 export function register(on, options = {}) {
   on('session.start', async ($, e, next) => {
     if (!e.isInteractive) return next(e);
@@ -426,6 +492,7 @@ export function register(on, options = {}) {
       const s = { id, cwd: e.cwd, base: BASE, connected: false, polling: false, said: new Set(), unconfirmed: undefined, mode: 'stream', listening: false, retryAt: 0, failures: 0 };
       try { s.mine = String(JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)).version ?? '') || undefined; } catch { /* Said by nobody. */ }
       sessions.set(id, s);
+      await $.command.register({ name: 'avec', description: 'Start Avec, add this project and open its canvas', immediate: true });
       await $.command.register({ name: 'avec-connect', description: 'Connect this chat to the Avec canvas', immediate: true });
       await $.command.register({ name: 'avec-resume', description: 'Resume paused Avec canvas delivery', immediate: true });
       try { await registerTools($); s.ownTools = true; } catch { /* An older Claude Code: the tool server's tools stand. */ }
@@ -461,6 +528,15 @@ export function register(on, options = {}) {
   on('session.end', async ($, e, next) => {
     try { sessions.delete(await $.session.id()); } catch { /* Nothing to forget. */ }
     return next(e);
+  });
+  on('command.run', { command: 'avec' }, async ($) => {
+    try {
+      const s = await state($);
+      if (!s) return { text: 'Avec works in interactive chats only.' };
+      return { text: await avecCommandRun($, s) };
+    } catch (error) {
+      return { text: `Avec · ${error instanceof Error ? error.message : String(error)}` };
+    }
   });
   on('command.run', async ($, e, next) => {
     if (e.command !== 'avec-connect' && e.command !== 'avec-resume') return next(e);

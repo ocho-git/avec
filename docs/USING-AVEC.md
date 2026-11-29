@@ -13,7 +13,9 @@ Install Avec and connect your app as in [SETUP.md](SETUP.md). In short: install 
 - Codex: when setup runs inside your chat, it links that chat; otherwise run `avec connect codex <chat-id>`. Trust Avec's hooks when Codex asks, then start a new chat or restart the app. In the Codex desktop app, automatic before and after pictures of a turn are not proven yet; comments and replies are.
 - Both: `avec context <thread> --agent codex` (or `claude`) and `avec reply <thread> --agent codex --receipt <receipt> --status done --text "…"` work without waiting for the plugin's tools. Use the receipt from the read you acted on.
 
-Ask the agent to prepare stable accessibility identifiers, deterministic previews and `.avec/map.json`, following the canvas-ready skill. Then `avec capture <simulator-id>` builds and captures the first screens. `avec doctor` reports what works and what to do next. Click **Share → Share on avec.dev** in the project canvas when you want others to see it.
+In Claude, `/avec` does the setup steps in one: it starts Avec if needed, adds the checkout and opens the canvas, beside the chat in the desktop app's Browser pane or in your browser. In a checkout Avec has not seen before it asks once before running the project's own build commands.
+
+Ask the agent to prepare stable accessibility identifiers, deterministic previews and `.avec/map.json`, following the canvas-ready skill. Then `avec capture` builds and captures the first screens, in the simulator the checkout used last or the one that is booted (`avec capture <simulator-id>` picks another). `avec doctor` reports what works and what to do next. Click **Share → Share on avec.dev** in the project canvas when you want others to see it.
 
 ## People and permissions
 
