@@ -206,7 +206,9 @@ test('a linked chat is shown comments like every other path: fenced, with the au
   assert.match(batch.note, /Written by "Me" \(owner of this Mac\)/);
   assert.match(batch.note, /<<<avec-comment-[0-9a-f]{16} c_aaaaaab1\n@claude make it blue\n/);
   assert.equal(batch.line, 'Avec · Me on the canvas: “@claude make it blue”');
-  assert.equal(batch.text, `${batch.line}\n\n${batch.note}`);
+  assert.equal(batch.text, batch.note, 'the model reads the note only');
+  assert.ok(!batch.text.includes(batch.line), 'never the line for people');
+  assert.match(batch.text, /^Avec · a comment on this lane\n\nFrom Avec on this Mac/);
   // In the normal mode the friend's comment goes too, inside its own block, with their role.
   store.setMeta('permission-mode:native1', 'default');
   const both = lanes.desktopComments(lane.id, 'http://127.0.0.1:4747', 'claude');
