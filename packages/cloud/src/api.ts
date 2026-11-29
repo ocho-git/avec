@@ -170,7 +170,8 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
   const host = /^DELETE \/api\/hosts\/(host_[a-z0-9]{6,40})$/.exec(route);
   if (host) {
     // The Mac's open connection keeps working until its canvas closes it.
-    const linked = (await deps.dir.hostsOf(me.id)).find((h) => h.id === host[1]);
+    // Looked up unlinked or not: asking again after a failed close must close it.
+    const linked = await deps.dir.hostOwnedBy(host[1]!, me.id);
     await deps.dir.revokeHost(host[1]!, me.id);
     if (linked && deps.disconnect && !(await retried(() => deps.disconnect!(linked.canvas, { host: linked.id })))) {
       return json(502, { error: 'Unlinked, but the Mac is still connected to the canvas. Try again in a moment.' });

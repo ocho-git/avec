@@ -237,8 +237,11 @@ test('signing out everywhere and unlinking a Mac close what is open on each canv
   const link = (await mac('POST', '/api/link/start', { name: 'Mac' })).body;
   await jip('POST', '/api/link/approve', { user: link.user, canvas: one.id });
   const linked = (await mac('POST', '/api/link/collect', { device: link.device })).body;
-  assert.equal((await jip('DELETE', `/api/hosts/${linked.host}`)).status, 200);
-  assert.deepEqual(closed, [`${one.id}:${linked.host}`]);
+  failing = 3;
+  assert.equal((await jip('DELETE', `/api/hosts/${linked.host}`)).status, 502, 'the close failed three times: said');
+  assert.equal(await w.deps.dir.hostByToken(linked.token), undefined, 'unlinked all the same');
+  assert.equal((await jip('DELETE', `/api/hosts/${linked.host}`)).status, 200, 'asked again');
+  assert.deepEqual(closed, [`${one.id}:${linked.host}`], 'and this time it closes');
 
   // Signing out everywhere closes this person's pages on every canvas they are on. A room that fails once is tried again.
   closed.length = 0;
