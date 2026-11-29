@@ -72,7 +72,7 @@ export function renderDelivery(state: CanvasState, here: Here, waiting: readonly
   if (options.context) {
     for (const comment of comments) {
       const first = state.comments[state.threadComments[comment.threadId]?.[0] ?? ''];
-      if (first && first.author.kind === 'person' && !comments.includes(first) && mayReachAgent(state, first, here) === 'yes') originals.set(comment.threadId, first);
+      if (first && first.author.kind === 'person' && !comments.includes(first) && mayReachAgent(state, first, here) === 'yes' && !heldFor(state, here, [first], options.mode).length) originals.set(comment.threadId, first);
     }
   }
   // Avec's own part holds only ids that look like ids and words of ours. Anything a person chose (a name, a

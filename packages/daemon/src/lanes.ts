@@ -11,7 +11,7 @@ import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
 import { currentBranch, diffTrees, headSubject, keepTree, repoRoot, snapshot } from './git.ts';
 import { newId } from './ids.ts';
-import { describeAnchor, renderDelivery, type Delivery } from './delivery.ts';
+import { describeAnchor, heldFor, renderDelivery, type Delivery } from './delivery.ts';
 import type { Store } from './store.ts';
 import { WorkQueue } from './work.ts';
 import { platformsAt, prepareWeb } from './project.ts';
@@ -793,7 +793,10 @@ export class Lanes {
     // Reading the thread shows the agent has what was offered in it.
     this.#ack(identity?.sessionId, threadId, identity?.agent ?? 'claude');
     // Freeze before awaiting image conversion: a comment arriving during that work is for the next read.
-    const comments = commentsOf(state, threadId).filter((c) => mayReachAgent(state, c, this.here) === 'yes');
+    const reachable = commentsOf(state, threadId).filter((c) => mayReachAgent(state, c, this.here) === 'yes');
+    // A chat that acts without asking reads nobody's words but the owner's, here as in what it is handed.
+    const held = heldFor(state, this.here, reachable, identity?.sessionId ? this.store.meta(`permission-mode:${identity.sessionId}`) : undefined);
+    const comments = reachable.filter((c) => !held.includes(c));
     const receipt = newId('read');
     this.store.setMeta(`read:${receipt}`, JSON.stringify({ threadId, agent: identity?.agent ?? 'claude', sessionId: identity?.sessionId, commentIds: comments.filter((c) => c.author.kind === 'person').map((c) => c.id) }));
     this.work.received(thread.anchor.laneId, identity?.agent ?? 'claude', identity?.sessionId, comments.map((c) => c.id));
@@ -834,6 +837,7 @@ export class Lanes {
         text: c.text,
         ...(c.reply ? { replyStatus: c.reply.status } : {}),
       })),
+      ...(held.length ? { heldBack: `${held.length} comment${held.length === 1 ? '' : 's'} in this thread wait${held.length === 1 ? 's' : ''} for the owner: this chat acts without asking.` } : {}),
       // Hook and tool output is text only, so pictures are handed over as file paths to read.
       screenshot: image,
       ...(image && thread.anchor.web ? { screenshotNote: thread.anchor.web.referenceFrameId ? 'Exact saved full-page image on which this comment was placed. Viewport and scroll are recorded in web context.' : 'Reference snapshot of the mapped route at its configured viewport. The live comment may show a different route, scroll position or interactive state; use the web context to reproduce it.' } : {}),
