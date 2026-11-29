@@ -806,3 +806,12 @@ test('a line separator in what the daemon answers is written as an escape', asyn
   assert.ok(!/[\u0085\u2028\u2029]/.test(raw), 'no raw separator');
   assert.ok(raw.includes('\\u2028') && raw.includes('\\u0085') && raw.includes('\\u2029'));
 });
+
+test('the log answers a page’s ping, as the room does, so the page can tell a dead line', async () => {
+  const ws = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`, { headers: owner() });
+  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+  const answer = new Promise<string>((resolve) => ws.on('message', (raw) => { if (String(raw) === 'pong') resolve('pong'); }));
+  ws.send('ping');
+  assert.equal(await answer, 'pong');
+  ws.close();
+});

@@ -991,6 +991,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let unchat: (() => void) | undefined;
     let conversationStops: (() => void)[] = [];
     ws.on('message', (raw) => {
+      // A page checking its line is alive, as the room answers it.
+      if (String(raw) === 'ping') return void (ws.readyState === ws.OPEN && ws.send('pong'));
       const message = parseClientMessage(String(raw));
       if (!message) return;
       if (message.t === 'conversations') {
