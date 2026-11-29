@@ -194,3 +194,22 @@ test('a build is published once and comes back whole on another Mac', async () =
     share.stop();
   }
 });
+
+test('a Mac is told when the room refuses one of its entries, and says why in its log', async () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => void errors.push(args.join(' '));
+  const mine = new Store(home); // As the daemon would open the folder now.
+  const share = new Share(mine, new Lanes(mine), config);
+  share.start();
+  try {
+    await until(() => share.status.connected && !share.status.syncing, 'caught up');
+    const bad = mine.append({ kind: 'agent', agent: 'claude', laneId: 'lane_zwaailicht', sessionId: 's9' }, { type: 'turn.started', turnId: 'turn 9', laneId: 'lane_zwaailicht', sessionId: 's9' });
+    await until(() => share.status.refused?.seq === bad.seq, 'the refusal reaches the Mac');
+    assert.match(share.status.refused!.reason, /turn\.started with a missing or wrong field/);
+    assert.ok(errors.some((e) => e.includes(`the room refused entry ${bad.seq} of this Mac's log`)), 'and is in its log');
+  } finally {
+    share.stop();
+    console.error = original;
+  }
+});

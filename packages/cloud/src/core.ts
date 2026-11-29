@@ -180,7 +180,7 @@ export class Room {
         this.#marks.set(host, upTo);
       }
     }
-    return { reply: { t: 'forwarded', upTo }, appended, refused };
+    return { reply: { t: 'forwarded', upTo, ...(refused.length ? { refused } : {}) }, appended, refused };
   }
 
   /**

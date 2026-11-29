@@ -78,7 +78,7 @@ test('a host cannot write to another Mac\'s lane; the refusal does not block its
   ]);
   assert.deepEqual(result.refused.map((r) => r.seq), [1]);
   assert.deepEqual(result.appended.map((e) => e.op.type), ['lane.registered']);
-  assert.deepEqual(result.reply, { t: 'forwarded', upTo: 2 });
+  assert.deepEqual(result.reply, { t: 'forwarded', upTo: 2, refused: [{ seq: 1, reason: 'Not a lane of this Mac.' }] }, 'and the Mac is told');
   assert.equal(room.state.lanes['lane_annaapp']!.host, 'host_anna');
   assert.equal(room.state.lanes['lane_annaapp']!.owner, 'p_anna');
   assert.equal(room.hostHello('host_anna', 0)[0]!.t === 'welcome' && (room.hostHello('host_anna', 0)[0] as { yours?: number }).yours, 2, 'the refused entry is not asked for again');

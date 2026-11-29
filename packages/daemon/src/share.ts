@@ -57,6 +57,8 @@ export interface ShareStatus {
   pictures: number;
   syncing: boolean;
   problem?: string;
+  /** The last entry of this Mac's log the room turned down, and why. */
+  refused?: { seq: number; reason: string; at: number };
 }
 
 export class Share {
@@ -74,6 +76,7 @@ export class Share {
   #uploaded = new Set<string>();
   #pictures = 0;
   #problem: string | undefined;
+  #refused: { seq: number; reason: string; at: number } | undefined;
   #unsubscribe: (() => void)[] = [];
   /** How many of this log's entries go up in one message. */
   batch = 50;
@@ -102,7 +105,7 @@ export class Share {
   }
 
   get status(): ShareStatus {
-    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHead, pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}) };
+    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHead, pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
   }
 
   start(): void {
@@ -184,6 +187,12 @@ export class Share {
         this.#problem = undefined;
         this.#say({ t: 'listening', lanes: this.#lanes.listening().filter(id => this.includes(id)) });
         void this.#pump();
+      } else if (message.t === 'forwarded') {
+        // The room turned something of ours down: said in the log here, with why, and kept for the status.
+        for (const no of message.refused ?? []) {
+          console.error(`${new Date().toISOString()} the room refused entry ${no.seq} of this Mac's log: ${no.reason}`);
+          this.#refused = { seq: no.seq, reason: no.reason, at: Date.now() };
+        }
       } else if (message.t === 'entries') {
         // Someone else's comment, another Mac's lane. Copying it down is what wakes this Mac's agent.
         for (const entry of message.entries) this.#store.copyDown(entry);
