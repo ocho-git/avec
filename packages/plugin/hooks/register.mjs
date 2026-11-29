@@ -214,7 +214,36 @@ const tick = async ($, s) => {
   } finally { s.listening = false; }
 };
 
+// Avec's own tool calls drawn as one quiet line, in the canvas's words; ctrl+o still shows the whole row. The names
+// cover the tool server (`mcp__plugin_avec_avec__…`) and tools the plugin registers itself (`mcp__avec__…`).
+const AVEC_TOOL = /^mcp__(?:plugin_avec_avec|avec)__([a-z_]+)$/;
+const clip = (text, max = 140) => { const one = String(text ?? '').replace(/\s+/g, ' ').trim(); return one.length > max ? `${one.slice(0, max - 1)}…` : one; };
+export const quietLine = (tool, input, isRunning, isErrored) => {
+  const name = AVEC_TOOL.exec(String(tool))?.[1];
+  const words = {
+    read_comment_context: ['reading the thread…', 'read the thread', 'could not read the thread'],
+    reply_to_comment: ['replying…', null, 'the reply did not go through'],
+    build_app: ['building…', 'built the app', 'the build did not work'],
+    capture_screens: ['capturing screens…', 'captured the screens', 'the capture did not work'],
+    show_on_canvas: ['moving the canvas…', 'showed it on the canvas', 'could not show it on the canvas'],
+  }[name];
+  if (!words) return undefined;
+  if (isErrored) return `Avec · ${words[2]}`;
+  if (isRunning) return `Avec · ${words[0]}`;
+  if (name === 'reply_to_comment') {
+    const said = clip(input?.text);
+    return input?.status === 'question' ? `Avec · asked on the canvas: "${said}"` : `Avec · replied on the canvas: "${said}"`;
+  }
+  return `Avec · ${words[1]}`;
+};
+
 export function register(on) {
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    const line = e.props.isExpanded ? undefined : quietLine(e.props.tool, e.props.input, e.props.isRunning, e.props.isErrored);
+    if (line === undefined) return next(e);
+    const { Text } = $.ui.resolve(e);
+    return h(Text, { dimColor: true }, line);
+  }).catch(($, e, next) => next(e));
   on('session.start', async ($, e, next) => {
     if (!e.isInteractive) return next(e);
     try {
