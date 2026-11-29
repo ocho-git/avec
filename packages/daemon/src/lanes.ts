@@ -524,7 +524,7 @@ export class Lanes {
 
   /** The one renderer, with what this Mac knows about stills. */
   #render(comments: readonly Comment[], options: { notes?: readonly string[]; mode?: string | undefined; baseUrl?: string; agent?: AgentKind; context?: boolean }): Delivery {
-    return renderDelivery(this.store.state, this.here, comments, { ...options, ...(options.mode ? { mode: options.mode } : {}), frameFor: (thread) => this.#frameFor(thread) });
+    return renderDelivery(this.store.state, this.here, comments, { ...options, frameFor: (thread) => this.#frameFor(thread) });
   }
 
   /** Says on the canvas which comments wait because of the open chat's mode, or that none do any more. */
