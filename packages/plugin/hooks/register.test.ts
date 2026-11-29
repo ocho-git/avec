@@ -164,7 +164,7 @@ test('a chat that started while Avec was down keeps asking, and links once it is
 test('a chat that lost the lane stops saying linked', async ($, on) => {
   const w = await world($, on, { daemon: { poll: { connected: false } }, stream: { lines: ['{"t":"work"}\n'] } })
   await w.clock.advance(1500)
-  expect(w.shown.at(-1)).toBe('Avec · not linked · /avec-connect')
+  expect(w.shown.at(-1)).toBe('Avec · another chat has this lane · /avec-connect')
 })
 
 test('the status line says what Avec is doing, or the one reason it is not and what fixes it', () => {
@@ -190,4 +190,13 @@ test('a refusal is told apart, and a stale update hold lapses', () => {
   expect(holdOf(JSON.stringify({ why: 'updating', at: 0 }), 60_000)).toBe('updating')
   expect(holdOf(JSON.stringify({ why: 'updating', at: 0 }), 16 * 60_000)).toBe(undefined)
   expect(holdOf('nonsense', 0)).toBe(undefined)
+})
+
+test('typing in a second chat of the project makes it the linked one', async ($, on) => {
+  on('turn.start', ((_: unknown, e: { turnId: string }) => ({ turnId: e.turnId })) as never)
+  const w = await world($, on, { daemon: { hello: { connected: false, note: 'Another chat is linked to Avec here.' }, start: { connected: true } } })
+  expect(w.shown.at(-1)).toBe('Avec · another chat has this lane · /avec-connect')
+  await $.turn.start({ turnId: 't1' } as never)
+  expect(w.calls).toContain('start')
+  expect(w.shown.at(-1)).toBe('Avec · linked · 0 waiting')
 })

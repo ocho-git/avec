@@ -175,7 +175,7 @@ const poll = async ($, s) => {
     if (!s.connected) await hello($, s);
     if (!s.connected) return;
     const work = await send($, s, 'poll');
-    if (work.connected === false) { s.connected = false; return; } // Another chat took the lane.
+    if (work.connected === false) { s.connected = false; s.otherChat = true; return; } // Another chat took the lane.
     if (!work.text) return;
     // Called from a timer, never awaited inside a running turn's handler.
     const result = await $.prompt.submit({ text: work.text });
@@ -479,7 +479,12 @@ export function register(on, options = {}) {
   on('turn.start', async ($, e, next) => {
     try {
       const s = await state($);
-      if (s?.connected && !e.agentId) await send($, s, 'start');
+      // Typing in a chat of an Avec project makes it the lane's chat (the daemon keeps a delivery in flight where it is).
+      if (s && (s.connected || s.project) && !e.agentId) {
+        const answer = await send($, s, 'start');
+        if (answer.connected) { s.connected = true; s.otherChat = false; s.project = true; }
+        showStatus($, s);
+      }
     } catch { /* The turn goes on. */ }
     return next(e);
   });

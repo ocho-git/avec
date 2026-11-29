@@ -50,6 +50,16 @@ function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<str
     lanes.nativeSeen(lane.id);
     return { connected: true, lane: lane.title };
   }
+  // The chat a person last typed in is the lane's chat: a turn starting in another chat takes the lane over, unless a
+  // delivery to the linked chat is still on its way (it finishes there first).
+  if (action === 'start' && bound !== session) {
+    const work = lanes.work.get(lane.id, 'claude');
+    if (!work || lanes.work.finished(work, 'claude')) {
+      store.setMeta(key, session);
+      store.setMeta(`binding:${lane.id}:claude`, session);
+      return { ...nativeAnswer(store, lanes, base, body), took: true };
+    }
+  }
   if (bound !== session) return { connected: false };
   store.setMeta(`native-seen:${lane.id}:claude`, String(Date.now()));
   lanes.nativeSeen(lane.id);

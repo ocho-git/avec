@@ -119,3 +119,26 @@ test('real curl, as the plugin runs it, holds the stream against a real daemon a
     assert.match(live.out(), /\n200\n$/, 'and the stream ended cleanly with the daemon');
   } finally { await own.close(); }
 });
+
+test('the chat a person last typed in becomes the lane’s chat, unless a delivery to the other is on its way', async () => {
+  const own = await startDaemon({ port: 0, home: temp('home-typed'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const repo = temp('repo-typed');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const root = sh('git', 'rev-parse', '--show-toplevel');
+  const native = async (session: string, action: string) => (await (await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session, action }) })).json()) as { connected: boolean };
+  try {
+    const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: root }) })).json()) as Lane;
+    assert.equal((await native('chat-first1', 'hello')).connected, true, 'the first chat links by itself');
+    assert.equal((await native('chat-second', 'hello')).connected, false, 'a second chat does not, just by opening');
+    assert.equal((await native('chat-second', 'start')).connected, true, 'typing in it takes the lane');
+    assert.equal((await native('chat-first1', 'poll')).connected, false, 'and the first hears it has lost it');
+    // A delivery on its way to the second chat stays there, whoever types.
+    own.store.append(own.me, { type: 'thread.opened', thread: { id: 't_typed001', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() - 1000 }, comment: { id: 'c_typed001', threadId: 't_typed001', author: own.me, text: '@claude hi', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() - 1000 } });
+    const sent = await (await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session: 'chat-second', action: 'poll' }) })).json() as { batch?: string };
+    assert.ok(sent.batch);
+    assert.equal((await native('chat-first1', 'start')).connected, false, 'not while a delivery is on its way');
+  } finally { await own.close(); }
+});
