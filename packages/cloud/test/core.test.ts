@@ -172,14 +172,16 @@ test('an entry the room cannot keep is neither stored nor applied', () => {
   failing = true;
   const byJip = (id: string, text: string): LogEntry => { const e = own(comment(id, text)); const op = e.op as Extract<Op, { type: 'thread.opened' }>; return { ...e, actor: jip, op: { ...op, comment: { ...op.comment, author: jip } } }; };
   const answer = room.forward('host_mac', jip, [byJip('b1xxxx', 'Lost')]);
-  assert.match(answer.refused[0]?.reason ?? '', /disk full/);
   assert.equal(answer.appended.length, 0);
-  assert.equal(answer.refused.length, 1, 'refused, and the Mac moves on');
+  assert.equal(answer.refused.length, 0, 'not refused: storing failed, the entry is fine');
+  assert.equal(answer.retry, true, 'the Mac is to send it again');
+  assert.equal((room.hostHello('host_mac', 0)[0] as { yours?: number }).yours, 1, 'its place in the Mac’s log did not move');
   assert.equal(room.state.threads['th_b1xxxx'], undefined, 'not in the state either');
   assert.equal(room.head, 1);
   failing = false;
-  const next = room.forward('host_mac', jip, [byJip('b2xxxx', 'Kept')]);
-  assert.equal(next.appended[0]!.seq, 2, 'the next entry takes the number, with no gap');
+  const lost = byJip('b1xxxx', 'Lost');
+  const next = room.forward('host_mac', jip, [{ ...lost, seq: 2 }, byJip('b2xxxx', 'Kept')]);
+  assert.deepEqual(next.appended.map((e) => e.seq), [2, 3], 'sent again, it is kept, with no gap');
   assert.deepEqual(replay(kept).threads['th_b2xxxx']?.id, 'th_b2xxxx');
 });
 

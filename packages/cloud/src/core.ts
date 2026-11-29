@@ -8,6 +8,13 @@ import {
 
 export type Person = Actor & { kind: 'person' };
 
+/** Keeping an entry failed: it was not stored, and may be sent again. */
+class StorageFailed extends Error {
+  constructor(cause: unknown) {
+    super(`Could not store the entry: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
+
 /** An entry that could not be applied, as it is read and sent on: the same number, an op every reader skips. */
 const skipped = (entry: LogEntry): LogEntry => ({ ...entry, op: { type: 'entry.skipped' } as unknown as Op });
 
@@ -101,9 +108,17 @@ export class Room {
     try {
       this.#storage.append(full);
     } catch (error) {
+      // Taken back whole: the entry, the state, and how far its Mac's entries go here.
       this.#entries.pop();
       this.#state = replay(this.#entries.map((e) => structuredClone(e)));
-      throw error;
+      if (full.origin) {
+        const host = full.origin.host;
+        // Refused entries before it leave no row: one may be looked at again, and is refused again.
+        const mark = this.#entries.reduce((most, e) => (e.origin?.host === host ? Math.max(most, e.origin.seq) : most), 0);
+        if (mark) this.#marks.set(host, mark);
+        else this.#marks.delete(host);
+      }
+      throw new StorageFailed(error);
     }
     return full;
   }
@@ -150,7 +165,8 @@ export class Room {
     let entry: LogEntry;
     try {
       entry = this.#append({ at: now, actor: person, op: admitted });
-    } catch {
+    } catch (error) {
+      console.error(`canvas ${this.canvasId}: a proposal of ${person.id} not taken: ${error instanceof Error ? error.message : String(error)}`);
       return { reply: { t: 'reject', id, reason: 'The canvas could not take this.' } };
     }
     return { reply: { t: 'ack', id, seq: entry.seq }, entry };
@@ -161,7 +177,7 @@ export class Room {
    * One it may not send is refused and skipped; the rest still go in, since a host's later entries do not
    * depend on our view of an earlier one.
    */
-  forward(host: Id, owner: Person, entries: LogEntry[], now: number = Date.now(), canvasOwner = false): { reply: ServerMessage; appended: LogEntry[]; refused: { seq: number; reason: string }[] } {
+  forward(host: Id, owner: Person, entries: LogEntry[], now: number = Date.now(), canvasOwner = false): { reply: ServerMessage; appended: LogEntry[]; refused: { seq: number; reason: string }[]; retry?: true } {
     const appended: LogEntry[] = [], refused: { seq: number; reason: string }[] = [];
     let upTo = this.#marks.get(host) ?? 0;
     for (const entry of [...entries].sort((a, b) => a.seq - b.seq)) {
@@ -176,7 +192,14 @@ export class Room {
       try {
         appended.push(this.#append(taken));
       } catch (error) {
-        refused.push({ seq: entry.seq, reason: `The canvas could not take this: ${error instanceof Error ? error.message : String(error)}` });
+        console.error(`canvas ${this.canvasId}: entry ${entry.seq} from ${host} not taken: ${error instanceof Error ? error.message : String(error)}`);
+        // Storage failed: nothing of it was kept, and the Mac must send it again. Its place stays where it was,
+        // and nothing after it is taken now, or the gap would be skipped for good.
+        if (error instanceof StorageFailed) {
+          return { reply: { t: 'forwarded', upTo: this.#marks.get(host) ?? 0, ...(refused.length ? { refused } : {}) }, appended, refused, retry: true };
+        }
+        // It could not be applied: it never will be. Turned down like any other.
+        refused.push({ seq: entry.seq, reason: 'The canvas could not take this.' });
         this.#marks.set(host, upTo);
       }
     }

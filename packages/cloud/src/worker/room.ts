@@ -574,10 +574,12 @@ export class CanvasRoom extends DurableObject<Env> {
         if (a?.ready && a.who.kind === 'person' && lane?.host === who.host && maySeeChat(room.state, lane, a.who.person.id)) this.#send(ws, { t: 'chatWant', laneId: lane.id, person: a.who.person.id, to: a.conn });
       }
     } else if (message.t === 'forward') {
-      const { reply, appended, refused } = room.forward(who.host, who.owner, message.entries, Date.now(), who.role === 'owner');
+      const { reply, appended, refused, retry } = room.forward(who.host, who.owner, message.entries, Date.now(), who.role === 'owner');
       for (const no of refused) console.warn(`canvas ${attached.canvasId}: refused entry ${no.seq} from ${who.host}: ${no.reason}`);
       this.#send(ws, reply);
       this.#broadcast(room, appended);
+      // Storing failed: the Mac connects again and its welcome says where the room's copy ends, so it sends the rest again.
+      if (retry) ws.close(1011, 'The room could not store that. Send it again.');
     } else if (message.t === 'conversationItems') {
       const lane = room.state.lanes[message.update.target.laneId];
       if (lane?.host !== who.host) return;
