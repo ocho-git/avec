@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { statusLine } from './register.mjs'
 
 const KEY = 'k'.repeat(43)
 
@@ -10,7 +11,7 @@ const daemon = (on: Parameters<Parameters<typeof test>[1]>[1], answers: Record<s
     const what = e.url.includes('/native/wait') ? `wait${e.url.includes('once=1') ? '-once' : ''}` : String(body.action)
     calls.push(what)
     const answer = (answers[what] ?? (() => ({ connected: true })))()
-    const status = (answer as { status?: number }).status ?? 200
+    const status = (answer as { httpStatus?: number }).httpStatus ?? 200
     return { value: { status, ok: status < 400, headers: {}, text: JSON.stringify(answer) } }
   })
   return calls
@@ -51,7 +52,7 @@ test('a work line on the stream asks once and submits the delivery', async ($, o
 })
 
 test('an older daemon without the stream steps down to a held request, then to the poll', async ($, on) => {
-  const calls = daemon(on, { 'wait-once': () => ({ status: 404, error: 'Not found' }) })
+  const calls = daemon(on, { 'wait-once': () => ({ httpStatus: 404, error: 'Not found' }) })
   on('process.spawn', async function* () { return { value: { code: 22 } } } as never)
   const { clock } = await start($, on)
   await clock.advance(1500) // the stream is missing: held next
@@ -104,4 +105,27 @@ test('Avec down outside its projects is left alone', async ($, on) => {
   await $.session.start({ cwd: '/elsewhere', surface: 'terminal', isInteractive: true } as never)
   await clock.advance(6000)
   expect(ran).toEqual([])
+})
+
+test('the status line always says what Avec is doing, or the one reason it is not', () => {
+  expect(statusLine({ project: false, connected: false })).toBe(undefined)
+  expect(statusLine({ project: true, down: true })).toBe('Avec · not running')
+  expect(statusLine({ project: false, down: true })).toBe(undefined)
+  expect(statusLine({ project: true, down: true, reason: 'starting' })).toBe('Avec · starting')
+  expect(statusLine({ project: true, down: true, reason: 'not installed' })).toBe('Avec · not installed')
+  expect(statusLine({ project: true, down: true, reason: 'could not start' })).toBe('Avec · could not start · run avec start')
+  expect(statusLine({ project: true, connected: false, otherChat: true })).toBe('Avec · another chat has this lane · /avec-connect')
+  expect(statusLine({ project: true, connected: true })).toBe('Avec · linked · 0 waiting')
+  expect(statusLine({ project: true, connected: true, status: { waiting: 3, held: true, updating: true } })).toBe('Avec · linked · held by you · 3 waiting · screens updating')
+})
+
+test('a linked chat shows the counts the daemon sends', async ($, on) => {
+  daemon(on, { hello: () => ({ connected: true, status: { waiting: 2, held: false, updating: true } }) })
+  const shown: (string | undefined)[] = []
+  on('ui.status', (($: unknown, e: { text?: string }) => { shown.push(e.text); return { value: undefined } }) as never)
+  on('process.spawn', async function* () { return { value: { code: 0 } } } as never)
+  mock.store(on, {})
+  const { clock } = await start($, on)
+  await clock.settle()
+  expect(shown.at(-1)).toBe('Avec · linked · 2 waiting · screens updating')
 })

@@ -29,7 +29,34 @@ const send = async ($, s, action, extra = {}) => {
   if (!response.status) throw Object.assign(new Error(DOWN), { down: true });
   if (!response.ok) throw new Error(response.text);
   if (ack.ack) s.unconfirmed = undefined;
-  return JSON.parse(response.text);
+  const answer = JSON.parse(response.text);
+  if (answer.status) s.status = answer.status;
+  return answer;
+};
+
+/**
+ * The status line never goes blank in an Avec project: what Avec is doing, or the one reason it is not, in the words
+ * the canvas uses. Outside its projects it says nothing.
+ */
+export const statusLine = (s) => {
+  if (s.reason === 'starting') return 'Avec · starting';
+  if (s.down) {
+    if (!s.project) return undefined;
+    if (s.reason === 'not installed') return 'Avec · not installed';
+    return s.reason === 'could not start' ? 'Avec · could not start · run avec start' : 'Avec · not running';
+  }
+  if (!s.project) return undefined;
+  if (!s.connected) return s.otherChat ? 'Avec · another chat has this lane · /avec-connect' : 'Avec · not linked';
+  const { waiting = 0, held = false, updating = false } = s.status ?? {};
+  const parts = ['Avec · linked', held ? `held by you · ${waiting} waiting` : `${waiting} waiting`];
+  if (updating) parts.push('screens updating');
+  return parts.join(' · ');
+};
+const showStatus = ($, s) => {
+  const line = statusLine(s);
+  if (line === s.shown) return;
+  s.shown = line;
+  try { $.ui.status(line); } catch { /* A status line is a courtesy. */ }
 };
 // One line in this chat, once per kind of message.
 const sayOnce = async ($, s, text) => {
@@ -59,13 +86,17 @@ const hello = async ($, s) => {
   try {
     const answer = await send($, s, 'hello');
     s.down = false;
+    s.project = true;
     s.connected = answer.connected;
+    s.otherChat = !s.connected && !!answer.note;
     await remember($, s.cwd, true);
     if (!s.connected && answer.note) await sayOnce($, s, answer.note);
   } catch (error) {
     s.down = !!error?.down;
-    if (!s.down && NOT_A_PROJECT.test(String(error?.message))) await remember($, s.cwd, false);
+    if (!s.down && NOT_A_PROJECT.test(String(error?.message))) { s.project = false; await remember($, s.cwd, false); }
+    if (s.down) s.project = await inProject($, s);
   }
+  showStatus($, s);
 };
 
 // Avec down in one of its projects: the plugin starts it, at most once a minute, from a timer and never while a
@@ -85,6 +116,7 @@ const startAvec = async ($, s, now) => {
   const argv = await startCommand($);
   if (!argv) { s.reason = 'not installed'; await sayOnce($, s, DOWN); return; }
   s.reason = 'starting';
+  showStatus($, s);
   // The daemon this session talks to, when it is not the usual one.
   const env = Object.fromEntries(Object.entries({ AVEC_HOME: await $.env.get('AVEC_HOME'), AVEC_DAEMON: await $.env.get('AVEC_DAEMON'), AVEC_PORT: await $.env.get('AVEC_PORT') }).filter(([, value]) => value));
   try {
@@ -112,7 +144,7 @@ const poll = async ($, s) => {
       s.unconfirmed = undefined;
     }
   } catch { /* Durable intent stays for review; never blindly replay a submit. */ }
-  finally { s.polling = false; }
+  finally { s.polling = false; showStatus($, s); }
 };
 
 
@@ -206,6 +238,8 @@ export function register(on) {
       const s = await state($);
       if (!s) throw new Error('Avec works in interactive chats only.');
       s.connected = (await send($, s, e.command === 'avec-connect' ? 'connect' : 'resume')).connected;
+      if (s.connected) { s.project = true; s.otherChat = false; }
+      showStatus($, s);
       await $.ui.log(s.connected ? 'Avec is connected to this chat.' : 'Avec is not connected yet.');
     } catch (error) {
       await $.ui.log(error instanceof Error ? error.message : String(error)).catch(() => {});

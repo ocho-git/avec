@@ -9,6 +9,7 @@ Install Avec and connect your app as in [SETUP.md](SETUP.md). In short: install 
 - `avec setup` installs a LaunchAgent, so Avec keeps running after a restart. Skip it with `--no-launch-agent`; then `avec start` and `avec stop` start and stop Avec yourself.
 - `avec open` opens the canvas with a link that signs that browser in as the owner. It works once, for a minute; run `avec open` again for another browser. The local canvas page needs it.
 - Claude: open a new chat after setup, since the plugin's tools only load in a new chat. Then type `/avec-connect`.
+- Claude: the status line under the prompt always says where Avec stands in an Avec project: `Avec · linked · 2 waiting`, `Avec · held by you`, `Avec · screens updating`, or the one reason it is not working (`Avec · not running`, `Avec · another chat has this lane`). Outside Avec's projects it says nothing.
 - Codex: when setup runs inside your chat, it links that chat; otherwise run `avec connect codex <chat-id>`. Trust Avec's hooks when Codex asks, then start a new chat or restart the app. In the Codex desktop app, automatic before and after pictures of a turn are not proven yet; comments and replies are.
 - Both: `avec context <thread> --agent codex` (or `claude`) and `avec reply <thread> --agent codex --receipt <receipt> --status done --text "…"` work without waiting for the plugin's tools. Use the receipt from the read you acted on.
 

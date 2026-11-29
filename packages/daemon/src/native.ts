@@ -6,7 +6,23 @@ import type { Store } from './store.ts';
 export const STALE_MS = 30_000;
 const OTHER_CHAT = 'Another chat is linked to Avec here. Type /avec-connect to use this one.';
 
+/** What the chat's status line says about this lane: how many comments wait, whether you held them, screens updating. */
+export interface NativeStatus { waiting: number; held: boolean; updating: boolean }
+export function nativeStatus(store: Store, lanes: Lanes, laneId: string): NativeStatus {
+  return {
+    waiting: lanes.waitingFor(laneId, 'claude').length,
+    held: lanes.work.get(laneId, 'claude')?.phase === 'paused',
+    updating: store.state.captures?.[laneId]?.phase === 'updating',
+  };
+}
+
 export function nativeMessage(store: Store, lanes: Lanes, base: string, body: Record<string, unknown>): object {
+  const answer = nativeAnswer(store, lanes, base, body) as Record<string, unknown>;
+  const lane = lanes.laneAt(String(body.cwd ?? ''));
+  return lane ? { ...answer, status: nativeStatus(store, lanes, lane.id) } : answer;
+}
+
+function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<string, unknown>): object {
   const lane = lanes.laneAt(String(body.cwd ?? ''));
   if (!lane) throw new Error('Open this project with avec setup first.');
   const session = String(body.session ?? '');
@@ -77,7 +93,8 @@ export const WAIT_BEAT_MS = 20_000;
 export const WAIT_SETTLE_MS = 600;
 /** A plugin that can only fetch (no child process) holds one request; the host gives up on it at 30 s. */
 export const WAIT_ONCE_MS = 25_000;
-const NUDGES = new Set(['thread.opened', 'comment.added', 'thread.reopened', 'thread.released', 'work.updated']);
+// Each one may change what waits or what the status line says (a capture starting or ending).
+const NUDGES = new Set(['thread.opened', 'comment.added', 'thread.reopened', 'thread.released', 'thread.resolved', 'comment.delivered', 'work.updated', 'capture.updated']);
 
 interface Stream { write(text: string): unknown; end(): unknown }
 

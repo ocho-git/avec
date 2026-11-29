@@ -53,10 +53,13 @@ test('GET /native/wait needs the agent key and a lane, and nudges on a new comme
     const next = async () => new TextDecoder().decode((await reader.read()).value);
     assert.equal(await next(), '{"t":"work"}\n');
     const t0 = Date.now();
-    own.store.append({ kind: 'person', id: 'p_x', name: 'X' }, { type: 'thread.opened', thread: { id: 't_aaaaaaaa', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: 'c_aaaaaaaa', threadId: 't_aaaaaaaa', author: { kind: 'person', id: 'p_x', name: 'X' }, text: '@claude hi', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } });
+    own.store.append(own.me, { type: 'thread.opened', thread: { id: 't_aaaaaaaa', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: 'c_aaaaaaaa', threadId: 't_aaaaaaaa', author: own.me, text: '@claude hi', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } });
     assert.equal(await next(), '{"t":"work"}\n');
     const waited = Date.now() - t0;
     assert.ok(waited >= 550 && waited < 2000, `nudged once the comment can be offered (${waited} ms)`);
+    // Every answer carries what the chat's status line shows.
+    const hello = await (await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session: 'chat-aaaaaa', action: 'hello' }) })).json() as { connected: boolean; status: { waiting: number; held: boolean; updating: boolean } };
+    assert.deepEqual(hello.status, { waiting: 1, held: false, updating: false });
     // The daemon stopping ends the stream rather than holding the shutdown.
     const done = reader.read();
     await own.close();
