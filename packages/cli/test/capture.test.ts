@@ -38,3 +38,17 @@ test('capture without an id uses the stored simulator; open --no-start starts no
   assert.ok(seen.some((s) => s.url === '/lanes'));
   assert.ok(!seen.some((s) => s.url.includes('/web')), 'no web preview was started');
 });
+
+test('--help after a command prints its help and runs nothing', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'avec-help-'));
+  try {
+    const env: NodeJS.ProcessEnv = { ...process.env, AVEC_HOME: home, AVEC_PORT: '1' };
+    delete env.AVEC_DAEMON;
+    for (const command of ['stop', 'update', 'setup', 'capture']) {
+      const { stdout } = await promisify(execFile)(process.execPath, [cli, command, '--help'], { env });
+      assert.match(stdout, new RegExp(`^avec ${command}\\b`));
+    }
+    const { existsSync } = await import('node:fs');
+    assert.equal(existsSync(join(home, 'held')), false, 'stop --help did not stop anything');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

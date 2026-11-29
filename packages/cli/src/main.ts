@@ -167,7 +167,36 @@ async function showReadiness(): Promise<void> {
   console.log(report.ready ? 'Project checks passed. Keep the linked chat and Avec running.' : 'Setup is not yet verified end to end. Complete the checks above, then run avec doctor again.');
 }
 
+/** One entry per command: how to call it and what it does. `--help` after a command prints its entry and runs nothing. */
+const HELP: Record<string, string> = {
+  open: 'avec open [--no-browser] [--no-start] [--codex]\n  Start Avec if needed, add this checkout as a lane and open its canvas with a link that works once, for a minute.\n  --no-start adds the checkout without starting its web preview, so none of the project\'s own commands run.',
+  setup: 'avec setup [claude|codex] [--no-launch-agent]\n  Add this checkout, keep Avec running at login, and install the plugin for Claude Code or Codex.',
+  start: 'avec start\n  Start Avec. Also lifts an avec stop.',
+  stop: 'avec stop\n  Stop Avec. It stays off, even for open Claude chats, until avec start.',
+  status: 'avec status\n  Say whether Avec is running.',
+  capture: 'avec capture [simulator-id] [--web]\n  Build the app and walk the screen map, or save web snapshots, and add the stills to the canvas.\n  Without an id: the simulator this checkout used last, else the booted one.',
+  web: 'avec web start|stop|status|discover|install\n  The project\'s live web preview. install prepares the browser Avec takes snapshots with.',
+  share: 'avec share [address]\n  Link this Mac to a shared canvas; you agree in a signed-in browser.',
+  unshare: 'avec unshare\n  Stop sharing from this Mac.',
+  pull: 'avec pull [lane]\n  Run another lane\'s build in a simulator here.',
+  devices: 'avec devices [--trust <id> | --remove <id>]\n  The browsers that may approve for you on this Mac.',
+  doctor: 'avec doctor [--json]\n  Check this checkout\'s setup, then check that the linked Claude chat answers.',
+  update: 'avec update [--check]\n  Install the newest release after checking its checksum. --check only reports.',
+  connect: 'avec connect codex [chat-id]\n  Link this checkout to a Codex chat.',
+  context: 'avec context <thread> [--agent claude|codex]\n  Read a comment thread, as the plugin\'s tool does.',
+  reply: 'avec reply <thread> --receipt <receipt> --status done|partly|not_done|question --text "One line" [--agent claude|codex]\n  Answer a comment thread, as the plugin\'s tool does.',
+  pause: 'avec pause [claude|codex]\n  Hold canvas comments from reaching the chat.',
+  resume: 'avec resume [claude|codex]\n  Let held canvas comments reach the chat again.',
+  'uninstall-agent': 'avec uninstall-agent\n  Stop starting Avec at login.',
+  daemon: 'avec daemon\n  Run Avec in the foreground.',
+};
 const [command = 'open'] = process.argv.slice(2);
+const wantsHelp = process.argv.slice(2).some((a) => a === '--help' || a === '-h' || a === 'help');
+if (wantsHelp) {
+  const entry = HELP[command];
+  console.log(entry ?? `Avec. Commands:\n${Object.values(HELP).map((h) => `  ${h.split('\n')[0]}`).join('\n')}\nAdd --help after a command for more.`);
+  process.exit(0);
+}
 try {
   switch (command) {
     case 'open': {
@@ -417,8 +446,8 @@ try {
       break;
     }
     default:
-      console.log('Web: avec web start|stop|status (routes and sizes live in .avec/map.json)\nSetup: avec setup [claude|codex] [--no-launch-agent] | avec update [--check] | avec uninstall-agent | avec connect codex | avec doctor [--json] | avec context <thread> | avec reply <thread> | avec pause|resume [claude|codex]');
-      console.log('Usage: avec [open | start | capture <simulator UDID> | share [address] | unshare | pull [lane] | devices | status | stop | daemon]\n  open    (default) start the daemon if needed, make this checkout a lane, and open the canvas\n  start   start the daemon\n  web     start|stop|status the project’s live web preview; install prepares its snapshot browser\n  capture [--web] save web snapshots, or build the app, walk the flows of the screen map in that simulator, add the stills\n  share   link this Mac to a shared canvas; you agree in a signed-in browser\n  unshare stop sharing from this Mac\n  devices list the browsers that may approve for you here; --trust <id> or --remove <id>\n  status  show whether the daemon runs\n  update  install the newest release; --check only reports\n  stop    stop the daemon\n  daemon  run the daemon in the foreground');
+      console.log(`Avec. Commands:\n${Object.values(HELP).map((h) => `  ${h.split('\n')[0]}`).join('\n')}\nAdd --help after a command for more.`);
+      if (command !== 'help') process.exitCode = 1;
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
