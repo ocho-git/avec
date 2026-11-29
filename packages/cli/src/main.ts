@@ -11,6 +11,7 @@ import { avecHome, defaultPort, downloadRelease, latestRelease, newer, OWNER_HEA
 import type { Lane } from '@avec/protocol';
 import { codexCLI, CODEX_VERSION } from '../../daemon/src/codex/rpc.ts';
 import { claudePluginInstalled, claudePluginVersion, codexPluginInstalled, installedPluginCopies, pinPluginNode, stableNode } from './plugin-node.ts';
+import { hold, held, lockDaemon, release as releaseHold } from './hold.ts';
 import { installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, removeLaunchAgent, unloadLaunchAgent } from './launch-agent.ts';
 
 const port = Number(process.env.AVEC_PORT ?? (process.env.AVEC_DAEMON ? new URL(process.env.AVEC_DAEMON).port : undefined)) || defaultPort;
@@ -48,6 +49,8 @@ function daemonEnv(): NodeJS.ProcessEnv {
 }
 
 async function ensureDaemon(): Promise<boolean> {
+  // Any command that starts Avec on purpose lifts a stop; an update's hold stays until the update ends.
+  if (held(home) === 'stopped') releaseHold(home);
   if (await health()) return false;
   mkdirSync(home, { recursive: true });
   // With the LaunchAgent installed, launchd runs the daemon, so a crash restarts it.
@@ -82,15 +85,6 @@ async function stopDaemon(): Promise<'stopped' | 'not running'> {
   unload();
   if (!(await health())) return 'stopped';
   throw new Error('The daemon is running but did not stop. Run `avec open` to check it is this Avec, or quit it from Activity Monitor.');
-}
-
-/**
- * How to start this Avec again, for the Claude plugin when it finds the daemon down: this Node and this CLI, by the
- * path that lasts (a release's `current` link). Only the owner's own folder holds it, as it does the keys.
- */
-function writeStartCommand(): void {
-  const argv = [process.execPath, process.argv[1] ?? fileURLToPath(import.meta.url), 'start'];
-  try { writeFileSync(join(home, 'start.json'), JSON.stringify({ argv, port }) + '\n', { mode: 0o600 }); } catch { /* The plugin falls back to the release's path. */ }
 }
 
 const option = (name: string): string | undefined => { const i = process.argv.indexOf(name); return i < 0 ? undefined : process.argv[i + 1]; };
@@ -199,7 +193,7 @@ try {
         pinInstalledPlugin();
         console.log('Installed for Claude. Type /reload-plugins directly in Claude, then /avec-connect. Plugin MCP tools may need a new chat; avec context/reply work immediately.');
       }
-      console.log(`Canvas: ${await canvasLink(lane.id)} (works once, for a minute; avec open makes a new one)`);
+      console.log('Open the canvas with avec open.');
       await showReadiness();
       break;
     }
@@ -250,9 +244,13 @@ try {
         try { if (readFileSync(pidFile, 'utf8').trim() === String(process.pid)) rmSync(pidFile, { force: true }); } catch { /* Gone already. */ }
         process.exit(0);
       };
+      // The lock comes before anything is opened: of two daemons started at once, one opens the store, one leaves.
+      mkdirSync(home, { recursive: true });
+      const unlock = lockDaemon(home);
+      if (!unlock) { console.log(`${new Date().toISOString()} another avec daemon is starting or running; this one leaves.`); break; }
+      process.on('exit', unlock);
       const daemon = await startDaemon({ port, onStop: done });
       writeFileSync(pidFile, String(process.pid));
-      writeStartCommand();
       console.log(`${new Date().toISOString()} avec daemon on ${base}, data in ${daemon.store.dir}`);
       for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void daemon.close().then(done));
       break;
@@ -387,7 +385,10 @@ try {
       break;
     }
     case 'stop': {
-      console.log((await stopDaemon()) === 'stopped' ? 'Stopped.' : 'Not running.');
+      // A stop on purpose sticks: an open Claude chat does not start Avec again until avec start.
+      mkdirSync(home, { recursive: true });
+      hold(home, 'stopped');
+      console.log((await stopDaemon()) === 'stopped' ? 'Stopped. Avec stays off until avec start.' : 'Not running. Avec stays off until avec start.');
       break;
     }
     case 'uninstall-agent': {
@@ -443,6 +444,9 @@ async function update(checkOnly: boolean): Promise<void> {
   if (!existsSync(script)) throw new Error(`This install has no install-release.sh. Download Avec ${release.version} from ${release.notes ?? 'GitHub'} and install it by hand.`);
   const prefix = install.prefix!;
   const temp = mkdtempSync(join(tmpdir(), 'avec-update-'));
+  // Held for the whole update, so no chat starts the old daemon halfway; what was there before comes back after.
+  const before = held(home);
+  hold(home, 'updating');
   try {
     console.log(`Downloading Avec ${release.version}…`);
     const archive = await downloadRelease(release, temp);
@@ -457,7 +461,10 @@ async function update(checkOnly: boolean): Promise<void> {
     // The rest runs as the new release: its plugin, its daemon.
     const finish = spawnSync(join(prefix, 'bin', 'avec'), ['update', '--finish', '--from', install.version, ...(release.notes ? ['--notes', release.notes] : []), ...(running ? ['--start'] : [])], { stdio: 'inherit', env: daemonEnv() });
     if (finish.status !== 0) throw new Error('Avec was updated, but the plugins or the daemon need attention. Run avec doctor.');
-  } finally { rmSync(temp, { recursive: true, force: true }); }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+    if (before) hold(home, before); else releaseHold(home);
+  }
 }
 
 /** The second half of `avec update`, run by the new release: re-pin the plugins and start the daemon again. */
