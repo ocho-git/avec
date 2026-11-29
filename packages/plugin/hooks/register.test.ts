@@ -61,3 +61,47 @@ test('an older daemon without the stream steps down to a held request, then to t
   expect(calls).toContain('wait-once')
   expect(calls.filter((c) => c === 'poll').length).toBeGreaterThanOrEqual(before + 2)
 })
+
+test('Avec down in a known project is started once, by the command the daemon left', async ($, on) => {
+  let up = false
+  const calls: string[] = []
+  on('http.fetch', ($, e) => {
+    calls.push(e.url)
+    if (!up) throw new Error('connection refused')
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ connected: true }) } }
+  })
+  const ran: string[][] = []
+  on('process.run', ($, e) => { ran.push([...e.argv]); up = true; return { value: { exitCode: 0, stdout: 'Avec is running.', stderr: '' } } })
+  on('process.spawn', async function* () { return { value: { code: 7 } } } as never)
+  on('fs.read', ($, e) => ({ value: e.path.endsWith('start.json') ? JSON.stringify({ argv: ['/opt/node', '/opt/avec/main.ts', 'start'] }) : KEY }) as never)
+  mock.store(on, { projects: ['/repo'] })
+  const clock = mock.clock(on)
+  mock.env(on, { HOME: '/Users/test' })
+  on('session.id', () => ({ value: 'chat-aaaaaa' }))
+  on('fs.exists', () => ({ value: false }))
+  on('command.register', () => ({ value: {} }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true } as never)
+  expect(ran).toEqual([]) // never while the session starts
+  await clock.advance(1500)
+  expect(ran).toEqual([['/opt/node', '/opt/avec/main.ts', 'start']])
+  await clock.advance(3000)
+  expect(ran.length).toBe(1)
+})
+
+test('Avec down outside its projects is left alone', async ($, on) => {
+  on('http.fetch', () => { throw new Error('connection refused') })
+  const ran: string[][] = []
+  on('process.run', ($, e) => { ran.push([...e.argv]); return { value: { exitCode: 0, stdout: '', stderr: '' } } })
+  mock.store(on, {})
+  const clock = mock.clock(on)
+  mock.env(on, { HOME: '/Users/test' })
+  on('session.id', () => ({ value: 'chat-aaaaaa' }))
+  on('fs.read', () => ({ value: KEY }))
+  on('fs.exists', () => ({ value: false }))
+  on('command.register', () => ({ value: {} }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/elsewhere', surface: 'terminal', isInteractive: true } as never)
+  await clock.advance(6000)
+  expect(ran).toEqual([])
+})

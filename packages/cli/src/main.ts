@@ -84,6 +84,15 @@ async function stopDaemon(): Promise<'stopped' | 'not running'> {
   throw new Error('The daemon is running but did not stop. Run `avec open` to check it is this Avec, or quit it from Activity Monitor.');
 }
 
+/**
+ * How to start this Avec again, for the Claude plugin when it finds the daemon down: this Node and this CLI, by the
+ * path that lasts (a release's `current` link). Only the owner's own folder holds it, as it does the keys.
+ */
+function writeStartCommand(): void {
+  const argv = [process.execPath, process.argv[1] ?? fileURLToPath(import.meta.url), 'start'];
+  try { writeFileSync(join(home, 'start.json'), JSON.stringify({ argv, port }) + '\n', { mode: 0o600 }); } catch { /* The plugin falls back to the release's path. */ }
+}
+
 const option = (name: string): string | undefined => { const i = process.argv.indexOf(name); return i < 0 ? undefined : process.argv[i + 1]; };
 /** The owner key, sent on every route: agent routes take it as well as the agent key. */
 const ownerHeaders = (): Record<string, string> => {
@@ -243,6 +252,7 @@ try {
       };
       const daemon = await startDaemon({ port, onStop: done });
       writeFileSync(pidFile, String(process.pid));
+      writeStartCommand();
       console.log(`${new Date().toISOString()} avec daemon on ${base}, data in ${daemon.store.dir}`);
       for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void daemon.close().then(done));
       break;

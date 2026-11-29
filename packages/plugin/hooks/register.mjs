@@ -7,11 +7,13 @@ const sessions = new Map();
 
 const state = async ($) => sessions.get(await $.session.id());
 
+/** The daemon's folder: its keys, and how to start it again. */
+const avecHome = async ($) => await $.env.get('AVEC_HOME') || `${await $.env.get('HOME')}/Library/Application Support/Avec`;
+
 /** The agent key, read each time: the daemon makes it on its first start, which may come after this session's. */
 const agentKey = async ($) => {
-  const dir = await $.env.get('AVEC_HOME') || `${await $.env.get('HOME')}/Library/Application Support/Avec`;
   try {
-    const key = (await $.fs.read(`${dir}/agent-key`)).trim();
+    const key = (await $.fs.read(`${await avecHome($)}/agent-key`)).trim();
     return /^[A-Za-z0-9_-]{43}$/.test(key) ? key : undefined;
   } catch { return undefined; }
 };
@@ -35,21 +37,62 @@ const sayOnce = async ($, s, text) => {
   s.said.add(text);
   try { await $.ui.log(text); } catch { /* A line is a courtesy. */ }
 };
-// Only a checkout set up for Avec hears that Avec is down; other projects are left alone.
+// Checkouts the daemon has said are Avec projects, kept across sessions, so a chat knows one while Avec is down.
+const KNOWN = 'projects';
+const known = async ($) => { try { const list = await $.store.get(KNOWN); return Array.isArray(list) ? list : []; } catch { return []; } };
+const remember = async ($, cwd, isProject) => {
+  const list = (await known($)).filter((dir) => dir !== cwd);
+  if (isProject) list.unshift(cwd);
+  try { await $.store.set(KNOWN, list.slice(0, 200)); } catch { /* Only a hint. */ }
+};
+// Only a checkout set up for Avec hears that Avec is down, or has it started; other projects are left alone. The
+// daemon's word counts first; a committed `.avec` folder is the hint for a checkout it has not yet answered for.
 const inProject = async ($, s) => {
+  if ((await known($)).includes(s.cwd)) return true;
   for (let dir = s.cwd; dir && dir !== '/'; dir = dir.slice(0, dir.lastIndexOf('/')) || '/') {
     if (await $.fs.exists(`${dir}/.avec`).catch(() => false)) return true;
   }
   return false;
 };
+const NOT_A_PROJECT = /avec setup first/;
 const hello = async ($, s) => {
   try {
     const answer = await send($, s, 'hello');
+    s.down = false;
     s.connected = answer.connected;
+    await remember($, s.cwd, true);
     if (!s.connected && answer.note) await sayOnce($, s, answer.note);
   } catch (error) {
-    if (error?.down && await inProject($, s)) await sayOnce($, s, DOWN);
+    s.down = !!error?.down;
+    if (!s.down && NOT_A_PROJECT.test(String(error?.message))) await remember($, s.cwd, false);
   }
+};
+
+// Avec down in one of its projects: the plugin starts it, at most once a minute, from a timer and never while a
+// session starts. The daemon leaves the command that started it in its folder; a release install is the fallback.
+const START_EVERY_MS = 60_000;
+const startCommand = async ($) => {
+  try {
+    const { argv } = JSON.parse(await $.fs.read(`${await avecHome($)}/start.json`));
+    if (Array.isArray(argv) && argv.length === 3 && argv.every((a) => typeof a === 'string') && argv[0].startsWith('/') && argv[2] === 'start') return argv;
+  } catch { /* Not written yet: Avec has never run here, or is older. */ }
+  const release = `${await $.env.get('HOME')}/.local/share/avec/bin/avec`;
+  return await $.fs.exists(release).catch(() => false) ? [release, 'start'] : undefined;
+};
+const startAvec = async ($, s, now) => {
+  if (now - (s.startedAt ?? -Infinity) < START_EVERY_MS || !await inProject($, s)) return;
+  s.startedAt = now;
+  const argv = await startCommand($);
+  if (!argv) { s.reason = 'not installed'; await sayOnce($, s, DOWN); return; }
+  s.reason = 'starting';
+  // The daemon this session talks to, when it is not the usual one.
+  const env = Object.fromEntries(Object.entries({ AVEC_HOME: await $.env.get('AVEC_HOME'), AVEC_DAEMON: await $.env.get('AVEC_DAEMON'), AVEC_PORT: await $.env.get('AVEC_PORT') }).filter(([, value]) => value));
+  try {
+    const ran = await $.process.run(argv, { env, timeoutMs: 20_000 });
+    s.reason = ran.exitCode === 0 ? undefined : 'could not start';
+  } catch { s.reason = 'could not start'; }
+  await hello($, s);
+  if (s.down) await sayOnce($, s, DOWN);
 };
 const poll = async ($, s) => {
   if (s.polling || sessions.get(s.id) !== s) return; // Busy, or the session has ended.
@@ -89,7 +132,8 @@ const stream = async ($, s) => {
   let heard = false;
   for (;;) {
     const next = await lines.next();
-    if (next.done) return next.value?.code === 22 && !heard ? 'missing' : 'ended';
+    // curl's 22 is an answer of 404 (an older daemon); any other failure before a line is a daemon that is down.
+    if (next.done) return heard || next.value?.code === 0 ? 'ended' : next.value?.code === 22 ? 'missing' : 'down';
     if (sessions.get(s.id) !== s) { await lines.return?.(); return 'ended'; }
     if (next.value.stream !== 'stdout') continue;
     heard = true;
@@ -113,17 +157,25 @@ const held = async ($, s) => {
 /** Called every 1.5 s: keeps the best way of listening running, and polls only when nothing better works. */
 const tick = async ($, s) => {
   if (s.listening || sessions.get(s.id) !== s) return;
-  if (s.mode === 'poll') return poll($, s);
   const now = await $.clock.now();
+  if (s.down) {
+    s.listening = true;
+    try { await startAvec($, s, now); } finally { s.listening = false; }
+    if (s.down) return;
+  }
+  if (s.mode === 'poll') return poll($, s);
   if (now < s.retryAt) return;
   s.listening = true;
   try {
     // Where `$.process.spawn` is missing (older Claude Code) the stream throws, and three throws step down to held.
     const outcome = s.mode === 'stream' ? await stream($, s) : await held($, s);
     if (outcome === 'missing') s.mode = s.mode === 'stream' ? 'held' : 'poll'; // An older daemon.
+    if (outcome === 'down') await hello($, s); // Down, or no key yet: hello says which.
     if (outcome !== 'ended') s.retryAt = now + RETRY_MS;
   } catch {
     // The child or the request could not start: back off, and after three tries step down a way.
+    await hello($, s);
+    if (s.down) return;
     s.failures = (s.failures ?? 0) + 1;
     s.retryAt = now + RETRY_MS;
     if (s.failures >= 3) { s.failures = 0; s.mode = s.mode === 'stream' ? 'held' : 'poll'; }
