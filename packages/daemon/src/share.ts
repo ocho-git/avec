@@ -161,7 +161,11 @@ export class Share {
       if (ws.readyState === WebSocket.OPEN) ws.send('ping');
     }, 30_000);
     beat.unref();
-    ws.on('open', () => ws.send(JSON.stringify({ t: 'host', canvasId, have: this.#store.roomHead } satisfies ClientMessage)));
+    // Between a hello and its welcome, entries are left alone: the catch-up after the welcome holds every one the
+    // room had when it answered, and copying one down early would move this Mac's place past the rest.
+    let hello = false;
+    const sayHello = (have: number) => { hello = true; ws.send(JSON.stringify({ t: 'host', canvasId, have } satisfies ClientMessage)); };
+    ws.on('open', () => sayHello(this.#store.roomHead));
     ws.on('message', (raw) => {
       alive = true;
       const text = String(raw);
@@ -170,7 +174,8 @@ export class Share {
       if (!message) return;
       if (message.t === 'welcome') {
         // A different room than last time: say hello again, having nothing of it yet.
-        if (message.logId && this.#store.enterRoom(message.logId)) return void ws.send(JSON.stringify({ t: 'host', canvasId, have: 0 } satisfies ClientMessage));
+        if (message.logId && this.#store.enterRoom(message.logId)) return void sayHello(0);
+        hello = false;
         // Which Mac the room takes this for, and who its owner is there. Remembered, so the owner's own
         // comments on the shared canvas are known as theirs even after a restart with no network.
         if (message.you) {
@@ -194,6 +199,7 @@ export class Share {
           this.#refused = { seq: no.seq, reason: no.reason, at: Date.now() };
         }
       } else if (message.t === 'entries') {
+        if (hello) return;
         // Someone else's comment, another Mac's lane. Copying it down is what wakes this Mac's agent.
         for (const entry of message.entries) this.#store.copyDown(entry);
       } else if (message.t === 'conversationWatch') {

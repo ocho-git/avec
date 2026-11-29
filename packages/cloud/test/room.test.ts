@@ -66,3 +66,21 @@ test('a picture is kept per Mac: another Mac cannot put one where this Mac’s i
   assert.equal((await call(`/c/c1/images/${hash}`, { method: 'HEAD', headers: asMac('host_real') })).status, 200);
   assert.equal((await call(`/c/c1/images/${hash}?host=nope`, { headers: asPerson })).status, 400);
 });
+
+test('a second hello on a ready socket is not sent entries ahead of its catch-up', async () => {
+  const { connect, say, env } = await makeRoom();
+  const a = (await connect(roomHeaders(new Headers(), macA, 'c1'))) as FakeSocket;
+  const b = (await connect(roomHeaders(new Headers(), macB, 'c1'))) as FakeSocket;
+  await say(b, { t: 'host', canvasId: 'c1', have: 0 });
+  await say(a, { t: 'host', canvasId: 'c1', have: 0 });
+  a.sent.length = 0;
+  // Mac A says hello again (it found itself in a new room); the look-up is slow; Mac B forwards meanwhile.
+  const open = env.DB.hold();
+  const hello = say(a, { t: 'host', canvasId: 'c1', have: 0 });
+  await say(b, { t: 'forward', entries: [{ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: lane('lane_bbbbbb') } }] });
+  open();
+  await hello;
+  const got = a.messages().filter((m) => m.t === 'welcome' || m.t === 'entries');
+  assert.equal(got[0]?.t, 'welcome');
+  assert.equal(got.flatMap((m) => (m.t === 'entries' ? (m.entries as LogEntry[]) : [])).length, 1);
+});

@@ -559,6 +559,8 @@ export class CanvasRoom extends DurableObject<Env> {
     }
 
     if (message.t === 'host') {
+      // A hello again on a ready socket (the Mac found itself in a new room): not ready until its catch-up is sent.
+      if (attached.ready) ws.serializeAttachment({ ...attached, ready: false } satisfies Attached);
       // Who owns the canvas, for the Mac's own check of changes to its threads. Looked up before the Mac counts as
       // ready: an entry broadcast while this waits would reach it ahead of its catch-up and move its place past it.
       const canvasOwner = (await directory(this.env).members(attached.canvasId).catch(() => [])).find((m) => m.role === 'owner')?.id;

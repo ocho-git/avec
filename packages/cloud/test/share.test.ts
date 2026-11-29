@@ -39,6 +39,9 @@ const comment = (id: string, text: string): Op => ({
   comment: { id: `c_${id}`, threadId: `th_${id}`, author: { kind: 'system' }, text, mentions: [], createdAt: 0 },
 });
 
+/** Sent once, ahead of the next welcome. */
+let stray: object | undefined;
+
 before(async () => {
   const allowed = (headers: Record<string, unknown>) => headers.authorization === `Bearer ${secret}`;
   http = createServer(async (req, res) => {
@@ -71,7 +74,11 @@ before(async () => {
       ws.on('message', (raw) => {
         if (String(raw) === 'ping') return void ws.send('pong');
         const message = parseClientMessage(String(raw));
-        if (message?.t === 'host') for (const answer of room.hostHello('host_mac', message.have, jip)) ws.send(JSON.stringify(answer));
+        if (message?.t === 'host') {
+          // A broadcast that overtakes the welcome, as a busy room can send one.
+          if (stray) { ws.send(JSON.stringify(stray)); stray = undefined; }
+          for (const answer of room.hostHello('host_mac', message.have, jip)) ws.send(JSON.stringify(answer));
+        }
         else if (message?.t === 'forward') ws.send(JSON.stringify(room.forward('host_mac', jip, message.entries).reply));
         else if (message?.t === 'listening') room.setListening('host_mac', message.lanes);
       });
@@ -211,5 +218,24 @@ test('a Mac is told when the room refuses one of its entries, and says why in it
   } finally {
     share.stop();
     console.error = original;
+  }
+});
+
+test('an entry that overtakes the welcome does not move the Mac past its catch-up', async () => {
+  const mine = new Store(home);
+  const have = mine.roomHead;
+  // Two comments in the room while the Mac is away; the newer one is broadcast ahead of the welcome.
+  const first = room.propose(anna, 'p', comment('anna0071', 'one'), () => false).entry!;
+  const second = room.propose(anna, 'p', comment('anna0072', 'two'), () => false).entry!;
+  stray = { t: 'entries', entries: [second] };
+  const share = new Share(mine, new Lanes(mine), config);
+  share.start();
+  try {
+    await until(() => mine.roomHead === second.seq, 'caught up');
+    assert.ok(have < first.seq);
+    assert.ok(mine.state.comments['c_anna0071'], 'the older comment is not skipped');
+    assert.ok(mine.state.comments['c_anna0072']);
+  } finally {
+    share.stop();
   }
 });
