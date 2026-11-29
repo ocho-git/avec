@@ -291,3 +291,18 @@ test('a grant is level 1, 2 or 3; a thread open or resolved; a map has what the 
   assert.match(String(take({ at: 3, actor: sys, op: { type: 'map.updated', laneId: 'lane_annaapp', map: { ...map, app: undefined } as never } }, 'host_anna', anna)), /wrong field/, 'the canvas reads map.app');
   assert.match(String(take({ at: 3, actor: sys, op: { type: 'map.updated', laneId: 'lane_annaapp', map: { ...map, app: { name: 'App', web: 'x' } } as never } }, 'host_anna', anna)), /wrong field/);
 });
+
+test('a take’s id cannot be taken over by another Mac’s iteration or lane', () => {
+  const { room, take } = twoMacs();
+  const sys: Actor = { kind: 'system' };
+  const ask = (id: string, laneId: string): Op => ({ type: 'iteration.asked', iteration: { id, laneId, anchor: { screenId: 'Home' }, prompt: 'Try', count: 2 } });
+  const plan = (iterationId: string, ids: string[]): Op => ({ type: 'iteration.planned', iterationId, fromVersionId: 'v_0123456789', takes: ids.map((id, i) => ({ id, letter: 'AB'[i]!, direction: 'x' })) });
+  assert.equal(typeof take({ at: 3, actor: anna, op: ask('it_anna0001', 'lane_annaapp') }, 'host_anna', anna), 'object');
+  assert.equal(typeof take({ at: 3, actor: sys, op: plan('it_anna0001', ['tk_anna000a', 'tk_anna000b']) }, 'host_anna', anna), 'object');
+  assert.equal(typeof take({ at: 3, actor: jip, op: ask('it_jipp0001', 'lane_zwaailicht') }, 'host_jip', jip), 'object');
+  assert.equal(take({ at: 3, actor: sys, op: plan('it_jipp0001', ['tk_anna000a', 'tk_jipp000b']) }, 'host_jip', jip), 'A take id that is already in use.');
+  assert.equal(take({ at: 3, actor: sys, op: plan('it_jipp0001', ['lane_annaapp', 'tk_jipp000b']) }, 'host_jip', jip), 'A take id that is already in use.', 'nor a lane’s');
+  assert.equal(room.state.takeOf['tk_anna000a'], 'it_anna0001');
+  const base: Lane = { id: 'tk_anna000b', title: 'x', platform: 'ios', repoRoot: 'x', branch: 'main', owner: 'x', createdAt: 0 };
+  assert.equal(take({ at: 3, actor: sys, op: { type: 'lane.registered', lane: base } }, 'host_jip', jip), 'That id is a take’s.');
+});

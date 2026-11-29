@@ -78,6 +78,8 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'lane.registered': {
       const known = state.lanes[op.lane.id];
       if (known && known.host !== host) return 'That lane belongs to another Mac.';
+      // A take's id stands in for a lane id: a lane may not take one.
+      if (state.takeOf[op.lane.id]) return 'That id is a take’s.';
       return accept({ ...op, lane: { ...op.lane, owner: owner.id, host } });
     }
     case 'turn.started':
@@ -161,7 +163,13 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'iteration.asked':
       if (state.iterations[op.iteration.id]) return 'Bad or reused id.';
       return mine(op.iteration.laneId) ? accept(op) : 'Not a lane of this Mac.';
-    case 'iteration.planned':
+    case 'iteration.planned': {
+      if (!iterationMine(op.iterationId)) return 'Not an iteration on a lane of this Mac.';
+      // Each take id is new: not another iteration's take, and not a lane's id.
+      const ids = op.takes.map((t) => t.id);
+      if (new Set(ids).size !== ids.length || ids.some((id) => state.takeOf[id] || state.lanes[id] || state.laneVersions[id])) return 'A take id that is already in use.';
+      return accept(op);
+    }
     case 'take.updated':
     case 'iteration.noted':
     case 'iteration.decided':

@@ -334,7 +334,8 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       it.takes = op.takes.map((t) => ({ ...t, status: 'waiting' }));
       it.status = 'running';
       for (const t of op.takes) {
-        state.takeOf[t.id] = it.id;
+        // The first iteration to name a take keeps it.
+        state.takeOf[t.id] ??= it.id;
         state.laneVersions[t.id] ??= [];
         state.current[t.id] ??= {};
       }
