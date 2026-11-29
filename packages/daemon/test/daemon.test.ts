@@ -735,7 +735,7 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
   // The owner's own comment on the shared canvas goes straight through.
   fromRoom(jip, 'jipp01', '@claude tidy the footer');
   assert.deepEqual(waiting(), ['c_permjipp01']);
-  await hook('UserPromptSubmit', 's2');
+  await hook('UserPromptSubmit', 's2', { permission_mode: 'default' });
   await hook('Stop', 's2');
 
   // The owner approves Anna's comment on the Mac's own page: an idle session is woken with it.

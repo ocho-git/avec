@@ -430,6 +430,8 @@ export class Conversations {
           ? await rpc.request('thread/resume', { ...options, threadId: l.saved.threadId, excludeTurns: true } satisfies ThreadResumeParams)
           : await rpc.request('thread/start', options);
         l.saved.threadId = result.thread.id;
+        // Started here with approvalPolicy 'untrusted': it asks before acting, so people's comments may reach it.
+        this.#store.setMeta(`permission-mode:codex:${result.thread.id}`, 'default');
         l.saved.model = result.model;
         this.#save(l);
         this.#lanes.standIn(l.target.laneId, () => {

@@ -320,6 +320,7 @@ test('desktop routing persists across restart and respects held comments and ord
   await service.command({ id: randomUUID(), target, action: 'link', threadId: desktopId }, owner);
   await service.stop();
   lanes.here.host = 'mac';
+  store.setMeta(`permission-mode:codex:${desktopId}`, 'default'); // The chat's hooks said it asks before acting.
   leaveComment(store, lane.id, 'plain-native', 'Ordinary note');
   leaveComment(store, lane.id, 'held-native', '@codex Please check', { id: 'visitor', name: 'Visitor' });
   leaveComment(store, lane.id, 'restart-native', '@codex Deliver after restart');

@@ -40,9 +40,12 @@ export interface DeliveryOptions {
   frameFor?: (thread: Thread) => Frame | undefined;
 }
 
-/** The comments a chat in `mode` may not be handed: anyone's but the Mac's owner's, while the agent acts unasked. */
+/**
+ * The comments a chat in `mode` may not be handed: anyone's but the Mac's owner's, while the agent acts unasked.
+ * Fails closed: a chat whose mode is not known yet counts as one that acts unasked.
+ */
 export function heldFor(state: CanvasState, here: Here, comments: readonly Comment[], mode: string | undefined): Comment[] {
-  if (!mode || !UNASKED_MODES.has(mode)) return [];
+  if (mode && !UNASKED_MODES.has(mode)) return [];
   return comments.filter((c) => c.author.kind === 'person' && !ownsLane(state.lanes[state.threads[c.threadId]?.anchor.laneId ?? ''], c.author.id, here));
 }
 
@@ -111,9 +114,9 @@ export function renderDelivery(state: CanvasState, here: Here, waiting: readonly
   return { line, note, text: note, comments, held };
 }
 
-/** Today's form, for callers that want only the text. */
+/** The text alone, for a chat known to ask before it acts. */
 export function present(state: CanvasState, here: Here, comments: readonly Comment[], notes: readonly string[] = []): string {
-  return renderDelivery(state, here, comments, { notes }).text;
+  return renderDelivery(state, here, comments, { notes, mode: 'default' }).text;
 }
 
 /** At most `max` characters, with an ellipsis when cut. */

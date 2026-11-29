@@ -532,7 +532,8 @@ export class Lanes {
     const known = this.store.state.held?.[`${laneId}:${agent}`]?.commentIds ?? [];
     const ids = held.map((c) => c.id);
     if (known.length === ids.length && known.every((id, i) => id === ids[i])) return;
-    this.store.append(system, { type: 'delivery.held', laneId, agent, commentIds: ids, ...(ids.length ? { note: `Held: your chat is in ${mode}.` } : {}) });
+    const note = mode ? `Held: your chat is in ${mode}, which acts without asking.` : 'Held: Avec does not know yet whether your chat asks before it acts. It will once the chat has run a turn.';
+    this.store.append(system, { type: 'delivery.held', laneId, agent, commentIds: ids, ...(ids.length ? { note } : {}) });
   }
 
   /** Comments waiting for the agent and this Mac's notes, taken and recorded as handed over. Undefined when there is nothing. */
@@ -688,6 +689,8 @@ export class Lanes {
    */
   offer(laneId: Id, sessionId: string, agent: AgentKind = 'claude'): { text: string; comments: Comment[]; ack: () => void; nack: () => void } | undefined {
     this.#woken.add(sessionId);
+    // A woken turn runs in the normal mode with a fixed list of what it may do (wake.ts): it asks before anything else.
+    if (!this.store.meta(`permission-mode:${sessionId}`)) this.store.setMeta(`permission-mode:${sessionId}`, 'default');
     const offered = this.#offerText(laneId, agent, sessionId);
     if (!offered) { this.#woken.delete(sessionId); return undefined; }
     return {
@@ -703,8 +706,8 @@ export class Lanes {
    * permission mode holds back are left waiting, and said so on the canvas.
    */
   desktopComments(laneId: Id, baseUrl: string, agent: AgentKind = 'codex'): { comments: Comment[]; text: string; line: string; note: string } {
-    const waiting = this.waitingFor(laneId, agent).slice(0, 10);
-    if (!waiting.length) {
+    const all = this.waitingFor(laneId, agent);
+    if (!all.length) {
       if (this.store.state.held?.[`${laneId}:${agent}`]) this.#sayHeld(laneId, agent, [], undefined);
       return { comments: [], text: '', line: '', note: '' };
     }
@@ -712,8 +715,10 @@ export class Lanes {
       ? (() => { try { return `codex:${(JSON.parse(this.store.meta(`codex-desktop:${laneId}`) ?? 'null') as { threadId?: string } | null)?.threadId ?? ''}`; } catch { return undefined; } })()
       : this.store.meta(`native:${laneId}:${agent}`);
     const mode = session ? this.store.meta(`permission-mode:${session}`) : undefined;
-    const delivery = this.#render(waiting, { mode, baseUrl, agent, context: true });
-    this.#sayHeld(laneId, agent, delivery.held, mode);
+    // Held first, then at most ten: held comments never take the places of the owner's own.
+    const held = heldFor(this.store.state, this.here, all, mode);
+    const delivery = this.#render(all.filter((c) => !held.includes(c)).slice(0, 10), { mode, baseUrl, agent, context: true });
+    this.#sayHeld(laneId, agent, held, mode);
     return { comments: delivery.comments, text: delivery.text, line: delivery.line, note: delivery.note };
   }
 
