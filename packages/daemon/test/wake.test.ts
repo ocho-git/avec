@@ -152,3 +152,24 @@ test('only a mode known to ask before acting lets other people’s comments thro
   assert.doesNotMatch(asked('acceptEdits'), /c_ccccccc2/);
   assert.match(asked('plan'), /c_ccccccc2/);
 });
+
+test('a lane once linked to a Claude chat is woken again once that chat has gone quiet', async () => {
+  const runs: { prompt: string }[] = [];
+  const { store, lanes, lane } = setup(async (r) => void runs.push(r));
+  lanes.nativeQuietMs = 400;
+  store.setMeta(`native:${lane.id}:claude`, 'native-chat');
+  store.setMeta(`binding:${lane.id}:claude`, 'native-chat');
+  store.setMeta(`native-seen:${lane.id}:claude`, String(Date.now()));
+  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
+  store.append(me, { type: 'thread.opened', ...tagged('ddddddd1', lane.id) });
+  await tick();
+  assert.equal(runs.length, 0, 'the open chat has it');
+  lanes.onHook({ hook_event_name: 'UserPromptSubmit', session_id: 'native-chat', cwd: lane.repoRoot, permission_mode: 'default' });
+  lanes.onHook({ hook_event_name: 'Stop', session_id: 'native-chat', cwd: lane.repoRoot, permission_mode: 'default' });
+  store.setMeta(`native-seen:${lane.id}:claude`, String(Date.now())); // It polls.
+  assert.equal((await lanes.wait('native-chat').result).status, 410, 'and the hooks stand down');
+  assert.equal(runs.length, 0);
+  await new Promise((r) => setTimeout(r, 600)); // The chat stops polling.
+  assert.equal(runs.length, 1, 'once it is quiet, the woken turn runs');
+  assert.match(runs[0]!.prompt, /c_ddddddd1/);
+});

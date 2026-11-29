@@ -11,6 +11,7 @@ import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
 import { currentBranch, diffTrees, headSubject, keepTree, repoRoot, snapshot } from './git.ts';
 import { newId } from './ids.ts';
+import { STALE_MS } from './native.ts';
 import { describeAnchor, heldFor, renderDelivery, type Delivery } from './delivery.ts';
 import type { Store } from './store.ts';
 import { WorkQueue } from './work.ts';
@@ -516,10 +517,11 @@ export class Lanes {
    * canvas, while the session runs in a mode not known to ask before it acts (`ASKING_MODES`).
    */
   #gather(laneId: Id, agent: AgentKind, sessionId: string): { comments: Comment[]; notes: string[]; key: string; delivery: Delivery } | undefined {
-    const binding = this.store.meta(`native:${laneId}:${agent}`);
-    if (binding) return undefined; // The native adapter owns delivery, even when disconnected.
+    // A linked chat that is open owns delivery. Once it has been quiet for a while it is closed, and the hooks
+    // and a woken turn deliver again: otherwise a lane linked once would get nothing for good.
+    if (this.nativeActive(laneId, agent)) return undefined;
     const bound = this.store.meta(`binding:${laneId}:${agent}`);
-    if (bound && bound !== sessionId) return undefined;
+    if (bound && bound !== sessionId && !this.#woken.has(sessionId)) return undefined;
     if (this.work.get(laneId, agent)?.phase === 'paused') return undefined;
     // Linked desktop chats receive comments through their durable Codex inbox.
     // Hooks (including other chats in this checkout) must not race that delivery.
@@ -595,7 +597,11 @@ export class Lanes {
   }
 
   #flushAgent(laneId: Id, agent: AgentKind): void {
-    if (this.store.meta(`native:${laneId}:${agent}`)) return;
+    if (this.nativeActive(laneId, agent)) {
+      // Looked at again once the linked chat would count as closed, in case it stops polling.
+      this.#flushLater(laneId, agent);
+      return;
+    }
     if (!this.waitingFor(laneId, agent).length && !this.#notes.get(`${laneId}:${agent}`)?.length) {
       // Nothing waits any more: a note about held comments goes too.
       if (this.store.state.held?.[`${laneId}:${agent}`]) this.#sayHeld(laneId, agent, [], undefined);
@@ -628,7 +634,7 @@ export class Lanes {
   wait(sessionId: string): { result: Promise<WaitResult>; cancel: () => void } {
     const session = this.#sessions.get(sessionId) ?? this.#recall(sessionId);
     if (!session || !this.isLocal(this.store.state.lanes[session.laneId])) return { result: Promise.resolve({ status: 410 }), cancel: () => {} };
-    if (this.store.meta(`native:${session.laneId}:${session.agent}`)) return { result: Promise.resolve({ status: 410 }), cancel: () => {} };
+    if (this.nativeActive(session.laneId, session.agent)) return { result: Promise.resolve({ status: 410 }), cancel: () => {} };
     this.#waiters.get(sessionId)?.finish({ status: 409 }); // One waiter per session.
     const laneId = session.laneId;
     let waiter!: Waiter;
@@ -768,6 +774,26 @@ export class Lanes {
   }
   refreshListening(): void { this.#announce(); }
   nativeSeen(laneId: Id): void { this.#nativeSeen.set(laneId, Date.now()); this.#announce(); }
+
+  /** How long a linked chat may stay quiet and still count as open: it polls every 1.5 s while it is (native.ts). */
+  nativeQuietMs = STALE_MS;
+
+  /** Whether a linked Claude chat is open on this lane: linked, and heard from within `nativeQuietMs`. */
+  nativeActive(laneId: Id, agent: AgentKind): boolean {
+    if (!this.store.meta(`native:${laneId}:${agent}`)) return false;
+    const seen = Number(this.store.meta(`native-seen:${laneId}:${agent}`) ?? 0);
+    return Date.now() - seen < this.nativeQuietMs;
+  }
+
+  #flushTimers = new Map<string, NodeJS.Timeout>();
+  #flushLater(laneId: Id, agent: AgentKind): void {
+    const key = `${laneId}:${agent}`;
+    if (this.#flushTimers.has(key)) return;
+    const seen = Number(this.store.meta(`native-seen:${laneId}:${agent}`) ?? 0);
+    const timer = setTimeout(() => { this.#flushTimers.delete(key); this.#flushAgent(laneId, agent); }, Math.max(0, seen + this.nativeQuietMs - Date.now()) + 50);
+    timer.unref();
+    this.#flushTimers.set(key, timer);
+  }
 
   /**
    * A session this process has not heard from, but the log has: it ran turns in a lane before the daemon
