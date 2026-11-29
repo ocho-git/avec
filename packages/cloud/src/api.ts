@@ -41,7 +41,8 @@ export interface ApiDeps {
   /** Sends an email (invites). Without it an invite is a link to pass on by hand. */
   mail?: (to: string, message: { subject: string; text: string; html: string }) => Promise<unknown>;
   /** Closes every connection of someone taken off a canvas, at once. */
-  kick?: (canvasId: string, personId: string) => Promise<unknown>;
+  /** Takes someone off a canvas's room. `removal` names the removal, so asking again does not say it twice. */
+  kick?: (canvasId: string, personId: string, removal?: number) => Promise<unknown>;
   /** Closes what is open on a canvas for a person's browsers (signed out) or for one Mac (unlinked), without taking anyone off. */
   disconnect?: (canvasId: string, target: Disconnect) => Promise<unknown>;
   now?: () => number;
@@ -187,7 +188,8 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
     // Taken off already, but their connections may not have closed: the owner can ask again.
     const again = done !== true && (await deps.dir.role(canvasId, me.id)) === 'owner' && (await deps.dir.removedFrom(canvasId)).some((r) => r.person === personId);
     if (done !== true && !again) return refuse(403, done);
-    if (deps.kick && !(await retried(() => deps.kick!(canvasId, personId)))) {
+    const decided = (await deps.dir.removedFrom(canvasId)).find((r) => r.person === personId)?.at;
+    if (deps.kick && !(await retried(() => deps.kick!(canvasId, personId, decided)))) {
       return json(502, { error: 'Taken off the canvas, but a page of theirs is still open. Try again in a moment.' });
     }
     return json(200, {});

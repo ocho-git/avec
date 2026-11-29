@@ -50,7 +50,7 @@ export function apiDeps(env: Env): ApiDeps {
   return {
     dir: new Directory(d1(env.DB)), keys, projectId: env.FIREBASE_PROJECT ?? '', sessionSecret: env.SESSION_SECRET ?? '', secure: env.DEV !== '1', ...(huddle ? { huddle } : {}),
     ...(email ? { mail: (to: string, m: { subject: string; text: string; html: string }) => email.send({ to, from: { email: 'notifications@avec.dev', name: 'Avec' }, ...m }) } : {}),
-    kick: (canvasId: string, personId: string) => (env.ROOMS.get(env.ROOMS.idFromName(canvasId)) as unknown as { kick(personId: string): Promise<number> }).kick(personId),
+    kick: (canvasId: string, personId: string, removal?: number) => (env.ROOMS.get(env.ROOMS.idFromName(canvasId)) as unknown as { kick(personId: string, removal?: number): Promise<number> }).kick(personId, removal),
     disconnect: (canvasId: string, target: Disconnect) => (env.ROOMS.get(env.ROOMS.idFromName(canvasId)) as unknown as { disconnect(target: Disconnect): Promise<number> }).disconnect(target),
   };
 }

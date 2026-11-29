@@ -66,12 +66,17 @@ export class CanvasRoom extends DurableObject<Env> {
    * Someone was taken off this canvas: every connection of theirs closes now (pages, streams, and their Macs).
    * They cannot connect again, since the Worker checks the canvas's list on every connect. Returns how many closed.
    */
-  async kick(personId: string): Promise<number> {
+  async kick(personId: string, removal?: number): Promise<number> {
     // Said in the log first, so the Macs drop what they had asked of their agents, then their connections close.
-    const canvasId = this.ctx.storage.sql.exec<{ value: string }>("select value from meta where key = 'canvasId'").toArray()[0]?.value;
-    if (canvasId) {
+    // Once per removal: `removal` names it (when it was decided), so asking again only closes connections.
+    const sql = this.ctx.storage.sql;
+    const canvasId = sql.exec<{ value: string }>("select value from meta where key = 'canvasId'").toArray()[0]?.value;
+    const key = `removed:${personId}`;
+    const said = removal !== undefined && sql.exec<{ value: string }>('select value from meta where key = ?', key).toArray()[0]?.value === String(removal);
+    if (canvasId && !said) {
       const room = this.#get(canvasId);
       this.#broadcast(room, [room.removeMember(personId)]);
+      if (removal !== undefined) sql.exec('insert into meta (key, value) values (?, ?) on conflict (key) do update set value = excluded.value', key, String(removal));
     }
     return this.#close({ removed: personId }, 'Taken off this canvas.');
   }

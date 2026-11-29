@@ -112,7 +112,7 @@ export class FakeD1 {
 export async function makeRoom() {
   // Named through a variable: the room is checked by the Worker's own tsconfig, not the Node one.
   const path = '../../src/worker/room.ts';
-  const { CanvasRoom } = (await import(path)) as { CanvasRoom: new (ctx: never, env: never) => { fetch(r: Request): Promise<Response>; webSocketMessage(ws: never, raw: string): Promise<void>; kick(id: string): Promise<number>; disconnect(t: object): Promise<number> } };
+  const { CanvasRoom } = (await import(path)) as { CanvasRoom: new (ctx: never, env: never) => { fetch(r: Request): Promise<Response>; webSocketMessage(ws: never, raw: string): Promise<void>; kick(id: string, removal?: number): Promise<number>; disconnect(t: object): Promise<number> } };
   const ctx = new FakeContext();
   const env = { DB: new FakeD1() };
   const room = new CanvasRoom(ctx as never, env as never);

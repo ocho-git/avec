@@ -84,3 +84,15 @@ test('a second hello on a ready socket is not sent entries ahead of its catch-up
   assert.equal(got[0]?.t, 'welcome');
   assert.equal(got.flatMap((m) => (m.t === 'entries' ? (m.entries as LogEntry[]) : [])).length, 1);
 });
+
+test('taking someone off is said in the log once, however often the close is asked for', async () => {
+  const { room, connect, say } = await makeRoom();
+  const a = (await connect(roomHeaders(new Headers(), macA, 'c1'))) as FakeSocket;
+  await say(a, { t: 'host', canvasId: 'c1', have: 0 });
+  await room.kick('p_anna', 1000);
+  await room.kick('p_anna', 1000);
+  const removed = () => a.messages().flatMap((m) => (m.t === 'entries' ? (m.entries as LogEntry[]) : [])).filter((e) => e.op.type === 'member.removed').length;
+  assert.equal(removed(), 1);
+  await room.kick('p_anna', 2000); // Invited again and taken off again: a new removal.
+  assert.equal(removed(), 2);
+});
