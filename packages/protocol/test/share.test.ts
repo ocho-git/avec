@@ -278,3 +278,16 @@ test('every id a Mac forwards looks like an id: one with a line break in it coul
   // The ids real Macs and pages make all pass.
   for (const real of ['lane_0123456789abcdef', 'v_0123456789abcdef', 'f_0123456789abcdef', 'tk_0123456789abcdef', 'turn_0123456789abcdef', 'ap_0123456789abcdef', 'read_0123456789abcdef', 'th_AbCdEfGhIjKlMnOp', 'dv_0123456789abcdef01234567']) assert.match(real, ID_PATTERN);
 });
+
+test('a grant is level 1, 2 or 3; a thread open or resolved; a map has what the canvas reads', () => {
+  const { take, opened } = twoMacs();
+  const sys: Actor = { kind: 'system' };
+  assert.match(String(take({ at: 3, actor: sys, op: { type: 'grant.changed', host: 'host_anna', person: 'p_bob', level: 99 as never } }, 'host_anna', anna)), /wrong field/);
+  assert.equal(typeof take({ at: 3, actor: sys, op: { type: 'grant.changed', host: 'host_anna', person: 'p_bob', level: 2 } }, 'host_anna', anna), 'object');
+  const op = opened('th_an0009', 'c_an0009', 'th_an0009', 'lane_annaapp', anna) as Extract<Op, { type: 'thread.opened' }>;
+  assert.match(String(take({ at: 3, actor: anna, op: { ...op, thread: { ...op.thread, status: 'gone' as never } } }, 'host_anna', anna)), /wrong field/);
+  const map = { version: 1, app: { name: 'App' }, screens: [{ id: 'Home', title: 'Home', states: [{ id: 'default', title: 'Default' }] }], transitions: [], flows: [] };
+  assert.equal(typeof take({ at: 3, actor: sys, op: { type: 'map.updated', laneId: 'lane_annaapp', map: map as never } }, 'host_anna', anna), 'object', 'screen ids are names, not ids');
+  assert.match(String(take({ at: 3, actor: sys, op: { type: 'map.updated', laneId: 'lane_annaapp', map: { ...map, app: undefined } as never } }, 'host_anna', anna)), /wrong field/, 'the canvas reads map.app');
+  assert.match(String(take({ at: 3, actor: sys, op: { type: 'map.updated', laneId: 'lane_annaapp', map: { ...map, app: { name: 'App', web: 'x' } } as never } }, 'host_anna', anna)), /wrong field/);
+});

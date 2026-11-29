@@ -1,11 +1,14 @@
 // The shape of an op a Mac forwards, checked before the room keeps it.
 //
 // The room replays its log every time it wakes, and every page and Mac applies the same entries. One entry with
-// a missing field could throw in `apply` there for good. So every field that `apply`, the canvas or a Mac reads
-// is checked for its kind of value: a string is a string, a list a list, a number a finite number.
+// a missing field could throw in `apply` there for good. So the fields `apply` and the canvas read are checked:
+// ids look like ids, a string is a string, a list a list, a number a finite number, and the few values they
+// branch on (a thread's status, a grant's level, a map's parts) are what they can handle. Nested parts nobody
+// reads before checking (a region's extra fields, a map's states beyond their ids) are not looked into.
 //
-// Kept to kinds of values, not to the exact words: an honest Mac one version ahead of the room may say a phase
-// the room has not heard of yet, and must not be refused for it.
+// Kept loose where it can be: an honest Mac one version ahead of the room may say a phase the room has not
+// heard of yet, and must not be refused for it. What `apply` repairs (a still's scale written as null by old
+// captures) is accepted as it is.
 import type { Op } from './ops.ts';
 
 type Check = (value: unknown) => boolean;
@@ -38,6 +41,8 @@ const obj = (fields: Record<string, Check>): Check => (v) => {
 const size = obj({ width: num, height: num });
 const rect = obj({ x: num, y: num, width: num, height: num });
 const image = obj({ hash: str, width: num, height: num, scale: num });
+/** A still's picture: old captures wrote an infinite scale as null, and `apply` repairs any scale that is not usable. */
+const stillImage = obj({ hash: str, width: num, height: num, scale: either(num, nul) });
 const place = obj({ view: str, x: num, y: num });
 const signed = isObject;
 const anchor = obj({ laneId: id, 'appearance?': str, 'screenId?': str, 'stateId?': str, 'element?': str, 'web?': obj({ path: str, viewport: size, scroll: obj({ x: num, y: num }), rect, 'label?': str, 'mode?': str, 'versionId?': id, 'referenceFrameId?': id }), 'flowId?': str, 'stepIndex?': num, 'place?': place });
@@ -46,14 +51,14 @@ const comment = obj({
   id: id, threadId: id, author: actor, text: str, mentions: arr(obj({ kind: str })), createdAt: num,
   'reply?': obj({ status: str, 'commentIds?': arr(id), 'readReceipt?': id, 'turnId?': id, 'versionId?': id, 'commit?': str }),
 });
-const thread = obj({ id: id, anchor, status: str, createdAt: num, 'versionId?': id, 'reopenedAt?': num, 'statusAt?': num, 'releasedAt?': num, 'agentReleased?': bool, 'strokes?': arr(id) });
+const thread = obj({ id: id, anchor, status: (v) => v === 'open' || v === 'resolved', createdAt: num, 'versionId?': id, 'reopenedAt?': num, 'statusAt?': num, 'releasedAt?': num, 'agentReleased?': bool, 'strokes?': arr(id) });
 const lane = obj({ id: id, title: str, platform: str, 'platforms?': arr(str), repoRoot: str, branch: str, 'owner?': str, 'host?': str, 'agent?': str, createdAt: num });
 const version = obj({
   id: id, laneId: id, n: num, kind: str, tree: str, 'ref?': str, 'commit?': str, 'sessionId?': str, 'turnId?': id,
   files: arr(obj({ path: str, status: str, source: str })), summary: str, createdAt: num,
 });
 const frame = obj({
-  id: id, laneId: id, versionId: id, source: str, title: str, image, capturedAt: num,
+  id: id, laneId: id, versionId: id, source: str, title: str, image: stillImage, capturedAt: num,
   subject: obj({ screenId: str, 'appearance?': str, 'stateId?': str, 'flowId?': str, 'stepIndex?': num }),
   regions: arr(obj({ kind: str, frame: rect, 'identifier?': str, 'label?': str, 'value?': str, 'parent?': str, 'component?': str, 'source?': str, 'classes?': str })),
   'web?': obj({ path: str, viewport: size, 'ready?': str, 'timeoutMs?': num, 'steps?': arr(obj({ selector: str })) }),
@@ -62,7 +67,14 @@ const frame = obj({
   'viewport?': size, 'pinned?': obj({ top: num, bottom: num }),
   'change?': obj({ fromFrameId: id, boxes: arr(rect), ratio: num }),
 });
-const map = obj({ screens: arr(obj({ id: id, states: arr(obj({ id: id })) })), 'flows?': arr(obj({ id: id, steps: arr(isObject) })), 'transitions?': arr(isObject), 'app?': isObject });
+// As `validateMap` checks it on the Mac before a map is logged: the canvas reads `app.web` and every list.
+const map = obj({
+  version: (v) => v === 1,
+  app: obj({ name: str, 'web?': obj({ origin: str }), 'appearances?': arr(str) }),
+  screens: arr(obj({ id: str, title: str, states: arr(obj({ id: str, title: str })) })),
+  transitions: arr(obj({ from: str, element: str, to: str })),
+  flows: arr(obj({ id: str, title: str, steps: arr(obj({ screen: str })) })),
+});
 const stroke = obj({ id: id, anchor, points: arr(arr(num)), color: str, width: num, createdAt: num });
 const media = obj({ id: id, laneId: id, place: obj({ view: str, x: num, y: num, width: num }), image, createdAt: num });
 
@@ -87,7 +99,7 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'thread.resolved': { threadId: id },
   'thread.reopened': { threadId: id },
   'thread.released': { threadId: id, released: bool },
-  'grant.changed': { host: str, person: str, level: num, 'signed?': signed },
+  'grant.changed': { host: str, person: str, level: (v) => v === 1 || v === 2 || v === 3, 'signed?': signed },
   'member.removed': { personId: str },
   'delivery.held': { laneId: id, agent: str, commentIds: arr(id), 'note?': str },
   'comment.answered': { commentId: id, answer: str },
