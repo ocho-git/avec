@@ -358,3 +358,32 @@ test('uncertain desktop delivery is retained for review, never replayed or sent 
   assert.equal((await resumed.command(retry, owner)).ok, true);
   assert.equal(sends, 2, 'the same explicit retry command cannot resend twice');
 });
+
+test('while delivery to Codex is paused, a waiting comment starts no turns', async (t) => {
+  const { store, lanes, lane, service, target, calls, command } = await setup(t);
+  await service.command(command('hello'), owner);
+  lanes.work.pause(lane.id, 'codex'); // The owner pressed Stop on the canvas.
+  leaveComment(store, lane.id, 'paused', '@codex Please check');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(calls.filter((c) => c.method === 'turn/start').length <= 1, 'no empty turns in a loop');
+  assert.equal(store.state.deliveredByAgent['paused-comment:codex'], undefined);
+  void target;
+});
+
+test('a comment counts as delivered to Codex only once its turn has started', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'avec-conversation-'));
+  const root = join(dir, 'repo'); execFileSync('git', ['init', '-q', root]);
+  writeFileSync(join(root, 'README.md'), '# Test'); execFileSync('git', ['-C', root, 'add', '.']);
+  execFileSync('git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'init']);
+  const store = new Store(join(dir, 'data')), lanes = new Lanes(store);
+  lanes.here = { owners: new Set(['owner']) };
+  const lane = lanes.register(root, 'owner');
+  const calls: string[] = [];
+  const service = new Conversations(store, lanes, () => 'http://127.0.0.1:4747', fakeCodex({ delay: 5, failStarts: 1, onCall: (m) => calls.push(m) }));
+  t.after(async () => { await service.stop(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  leaveComment(store, lane.id, 'fails', '@codex Please inspect');
+  await until(() => calls.includes('turn/start'));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(store.state.deliveredByAgent['fails-comment:codex'], undefined, 'the start failed: not delivered');
+  assert.deepEqual(lanes.waitingFor(lane.id, 'codex').map((c) => c.id), ['fails-comment'], 'it waits to be offered again');
+});

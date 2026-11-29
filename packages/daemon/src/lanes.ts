@@ -507,7 +507,9 @@ export class Lanes {
     this.#notes.set(key, [...(this.#notes.get(key) ?? []), text]);
     this.#flush(laneId);
   }
+  /** Whether something waits that could be handed over now: nothing does while delivery to that agent is paused. */
   hasWaiting(laneId: Id, agent: AgentKind): boolean {
+    if (this.work.get(laneId, agent)?.phase === 'paused') return false;
     return this.waitingFor(laneId, agent).length > 0 || !!this.#notes.get(`${laneId}:${agent}`)?.length;
   }
 

@@ -358,8 +358,9 @@ export class Conversations {
       await this.#ensure(l, person.id);
       if (this.#stopped || generation !== l.generation) { await this.#disconnect(l); throw new Error('Request cancelled.'); }
       if (c.action === 'wake') return;
-      const hook = this.#lanes.onHook({ agent: 'codex', hook_event_name: 'UserPromptSubmit', session_id: this.#session(l), cwd: lane.repoRoot }) as { hookSpecificOutput?: { additionalContext?: string } } | undefined;
-      const context = hook?.hookSpecificOutput?.additionalContext;
+      // Offered, not yet delivered: the comments count as handed over only once Codex has started the turn.
+      const hooked = this.#lanes.hook({ agent: 'codex', hook_event_name: 'UserPromptSubmit', session_id: this.#session(l), cwd: lane.repoRoot });
+      const context = (hooked.answer as { hookSpecificOutput?: { additionalContext?: string } } | undefined)?.hookSpecificOutput?.additionalContext;
       l.status = { ...l.status, phase: 'working', note: undefined };
       this.#put(l, { id: c.id, at: Date.now(), kind: 'owner', who: person.name, text: c.text ?? '', status: 'complete' });
       this.#emit(l);
@@ -368,7 +369,7 @@ export class Conversations {
           const timer = setTimeout(() => { void l.rpc?.close(); reject(new Error('The Codex turn timed out.')); }, 60 * 60_000); timer.unref();
           l.finish = (error) => { clearTimeout(timer); l.finish = undefined; error ? reject(error) : resolve(); };
           const params: TurnStartParams = { threadId: l.saved.threadId!, input: [{ type: 'text', text: [this.#prompt(c.text ?? '', person), context].filter(Boolean).join('\n\n'), text_elements: [] }], ...(c.model ? { model: c.model } : {}) };
-          void l.rpc!.request('turn/start', params).then((r) => { if (l.finish) l.turnId = r.turn.id; }, (e) => l.finish?.(e));
+          void l.rpc!.request('turn/start', params).then((r) => { hooked.ack(); if (l.finish) l.turnId = r.turn.id; }, (e) => { hooked.nack(); l.finish?.(e); });
         });
         if (c.model) l.saved.model = c.model;
       } catch (error) {
