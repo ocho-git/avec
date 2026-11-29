@@ -85,14 +85,17 @@ export async function identify(request: Request, env: Env, as: 'person' | 'host'
   const bearer = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '';
   if (as === 'host') {
     const linked = await deps.dir.hostByToken(bearer);
-    if (linked) return linked.canvas === canvasId ? { kind: 'host', host: linked.host, owner: linked.owner } : undefined;
+    if (linked) return linked.canvas === canvasId ? { kind: 'host', host: linked.host, owner: linked.owner, role: (await deps.dir.role(canvasId, linked.owner.id)) ?? 'member' } : undefined;
     if (env.DEV !== '1') return undefined;
     const host = request.headers.get('x-avec-host') ?? '', owner = devPerson(request.headers.get('x-avec-owner'));
     if (!env.DEV_HOST_SECRET || !same(bearer, env.DEV_HOST_SECRET) || !/^host_[A-Za-z0-9]{3,40}$/.test(host) || !owner) return undefined;
     return { kind: 'host', host, owner };
   }
   const session = await sessionOf(request, deps);
-  if (session) return (await deps.dir.role(canvasId, session.person.id)) ? { kind: 'person', person: session.person, ...(session.signedInAt !== undefined ? { signedInAt: session.signedInAt } : {}) } : undefined;
+  if (session) {
+    const role = await deps.dir.role(canvasId, session.person.id);
+    return role ? { kind: 'person', person: session.person, role, ...(session.signedInAt !== undefined ? { signedInAt: session.signedInAt } : {}) } : undefined;
+  }
   if (env.DEV !== '1') return undefined;
   // Development has no Firebase: its people count as just signed in.
   const dev = devPerson(cookieOf(request, 'avec_dev'));

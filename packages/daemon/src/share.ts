@@ -172,6 +172,9 @@ export class Share {
         // comments on the shared canvas are known as theirs even after a restart with no network.
         if (message.you) {
           this.#store.setMeta('identity', JSON.stringify(message.you));
+          this.#store.setMeta('canvasId', this.config.canvasId);
+          // Who owns the canvas: they may tidy this Mac's threads too, checked here by the room's own rule.
+          if (message.you.canvasOwner) this.#store.setMeta('canvasOwner', message.you.canvasOwner);
           this.#lanes.here = { host: message.you.host, owners: new Set([this.#localOwner, message.you.owner.id]) };
         }
         this.#workStatus = message.workStatus === true;

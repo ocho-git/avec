@@ -85,14 +85,16 @@ async function stopDaemon(): Promise<'stopped' | 'not running'> {
 }
 
 const option = (name: string): string | undefined => { const i = process.argv.indexOf(name); return i < 0 ? undefined : process.argv[i + 1]; };
-/** The routes hooks and tools use. Every other route is the owner's and needs the key. */
-const AGENT_ROUTE = /^\/(hooks|wait|native|delivery|setup)(\?|$)|^\/tools\//;
+/** The owner key, sent on every route: agent routes take it as well as the agent key. */
 const ownerHeaders = (): Record<string, string> => {
   const key = readOwnerKey(home);
   return key ? { [OWNER_HEADER]: key } : {};
 };
+/** The agent session this command runs in: a reply must name one the daemon knows in the thread's lane. */
+const agentSession = (agent: string): string | undefined =>
+  agent === 'codex' ? (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : undefined) : process.env.AVEC_SESSION ?? process.env.CLAUDE_CODE_SESSION_ID;
 async function api(path: string, body?: object): Promise<any> {
-  const headers = { ...(body ? { 'content-type': 'application/json' } : {}), ...(AGENT_ROUTE.test(path) ? {} : ownerHeaders()) };
+  const headers = { ...(body ? { 'content-type': 'application/json' } : {}), ...ownerHeaders() };
   const response = await fetch(`${base}${path}`, { ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}), headers, signal: AbortSignal.timeout(90_000) });
   const result = await response.json() as any;
   if (!response.ok) throw new Error(result.error ?? result.reason ?? `Avec answered ${response.status}.`);
@@ -197,7 +199,7 @@ try {
       const thread = process.argv[3];
       if (!thread) throw new Error('Usage: avec context <thread> [--agent claude|codex]');
       const agent = option('--agent') ?? (process.env.CODEX_THREAD_ID ? 'codex' : 'claude');
-      const session = process.env.CODEX_THREAD_ID && agent === 'codex' ? `codex:${process.env.CODEX_THREAD_ID}` : undefined;
+      const session = agentSession(agent);
       console.log(JSON.stringify(await api(`/tools/context?thread=${encodeURIComponent(thread)}&agent=${agent}${session ? `&session=${encodeURIComponent(session)}` : ''}`), null, 2));
       break;
     }
@@ -205,7 +207,7 @@ try {
       const thread = process.argv[3], receipt = option('--receipt'), text = option('--text');
       if (!thread || !receipt || !text) throw new Error('Usage: avec reply <thread> --receipt <receipt> --status done|partly|not_done|question --text "One line" [--agent claude|codex]');
       const agent = option('--agent') ?? (process.env.CODEX_THREAD_ID ? 'codex' : 'claude');
-      console.log(JSON.stringify(await api('/tools/reply', { thread, receipt, text, status: option('--status') ?? 'done', agent, ...(process.env.CODEX_THREAD_ID && agent === 'codex' ? { session: `codex:${process.env.CODEX_THREAD_ID}` } : {}) })));
+      console.log(JSON.stringify(await api('/tools/reply', { thread, receipt, text, status: option('--status') ?? 'done', agent, ...(agentSession(agent) ? { session: agentSession(agent) } : {}) })));
       break;
     }
     case 'pause':
@@ -322,6 +324,23 @@ try {
       console.log(`Running ${answer.running} after ${answer.seconds} s.`);
       break;
     }
+    case 'devices': {
+      // avec devices [--trust <id> | --remove <id>]: browsers that may answer for you on this Mac from the shared canvas.
+      await ensureDaemon();
+      const flag = process.argv.indexOf('--remove') > 0 ? '--remove' : process.argv.indexOf('--trust') > 0 ? '--trust' : undefined;
+      if (flag) {
+        const id = process.argv[process.argv.indexOf(flag) + 1];
+        if (!id) throw new Error(`Usage: avec devices ${flag} <id>`);
+        await api(`/devices/${encodeURIComponent(id)}/${flag === '--remove' ? 'remove' : 'trust'}`, {});
+        console.log(flag === '--remove' ? 'No longer trusted. Answers from that browser no longer count on this Mac.' : 'Trusted. Answers from that browser now count on this Mac.');
+        break;
+      }
+      const { devices } = (await api('/devices')) as { devices: { id: string; name: string; code: string; trusted: boolean; owner: boolean }[] };
+      if (!devices.length) { console.log('No browser has offered itself yet. Open the shared canvas in your browser first.'); break; }
+      for (const d of devices) console.log(`${d.trusted ? '✓' : '○'} ${d.name} · ${d.code}${d.owner ? '' : ' (someone else’s)'}  ${d.id}`);
+      if (devices.some((d) => !d.trusted)) console.log('Trust one whose code matches what that browser shows: avec devices --trust <id>, or from the canvas on this Mac (avec open).');
+      break;
+    }
     case 'unshare': {
       rmSync(join(home, 'share.json'), { force: true });
       if (await health()) {
@@ -352,7 +371,7 @@ try {
     }
     default:
       console.log('Web: avec web start|stop|status (routes and sizes live in .avec/map.json)\nSetup: avec setup [claude|codex] [--no-launch-agent] | avec uninstall-agent | avec connect codex | avec doctor [--json] | avec context <thread> | avec reply <thread> | avec pause|resume [claude|codex]');
-      console.log('Usage: avec [open | start | capture <simulator UDID> | share [address] | unshare | pull [lane] | status | stop | daemon]\n  open    (default) start the daemon if needed, make this checkout a lane, and open the canvas\n  start   start the daemon\n  web     start|stop|status the project’s live web preview; install prepares its snapshot browser\n  capture [--web] save web snapshots, or build the app, walk the flows of the screen map in that simulator, add the stills\n  share   link this Mac to a shared canvas; you agree in a signed-in browser\n  unshare stop sharing from this Mac\n  status  show whether the daemon runs\n  stop    stop the daemon\n  daemon  run the daemon in the foreground');
+      console.log('Usage: avec [open | start | capture <simulator UDID> | share [address] | unshare | pull [lane] | devices | status | stop | daemon]\n  open    (default) start the daemon if needed, make this checkout a lane, and open the canvas\n  start   start the daemon\n  web     start|stop|status the project’s live web preview; install prepares its snapshot browser\n  capture [--web] save web snapshots, or build the app, walk the flows of the screen map in that simulator, add the stills\n  share   link this Mac to a shared canvas; you agree in a signed-in browser\n  unshare stop sharing from this Mac\n  devices list the browsers that may approve for you here; --trust <id> or --remove <id>\n  status  show whether the daemon runs\n  stop    stop the daemon\n  daemon  run the daemon in the foreground');
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

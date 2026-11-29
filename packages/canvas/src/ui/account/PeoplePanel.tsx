@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { trustedHere, untrustedLine } from '../../store/device-key.ts';
 import type { CanvasState, Op } from '@avec/protocol';
 import type { EmailMode, Me, Member, Profile, RoomApi, Roster } from '../../auth/api.ts';
 import type { ProposeResult } from '../../store/source.ts';
@@ -120,6 +121,8 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
   };
   const [pending, setPending] = useState<string | null>(null);
   const setPrompt = async (host: string, person: string, on: boolean) => {
+    // The Mac takes a grant from the shared canvas only from a browser it trusts.
+    if (!trustedHere(state, host)) return setProblem(untrustedLine('your Mac'));
     setPending(`${host}:${person}`);
     setProblem(null);
     const result = await propose({ type: 'grant.changed', host, person, level: on ? 2 : 1 });

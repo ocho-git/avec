@@ -7,6 +7,14 @@ const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
 const anna: Person = { kind: 'person', id: 'p_anna', name: 'Anna' };
 const bo: Person = { kind: 'person', id: 'p_bo', name: 'Bo' };
 
+/** A browser of Jip's that his Mac trusts, as the room's log tells it, and a signature by it (checked on the Mac only). */
+const JIP_DEVICE = `dv_${'a'.repeat(24)}`;
+const signed = { device: JIP_DEVICE, at: 1, sig: 'x'.repeat(86) };
+function trustJipsBrowser(state: CanvasState): void {
+  apply(state, { seq: state.seq + 1, at: 1500, actor: jip, op: { type: 'device.offered', personId: 'p_jip', deviceId: JIP_DEVICE, publicKey: { kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43) }, name: 'Safari on Mac' } });
+  apply(state, { seq: state.seq + 1, at: 1501, actor: { kind: 'system' }, op: { type: 'device.trusted', deviceId: JIP_DEVICE, trusted: true }, origin: { host: 'host_mac', seq: 99 } });
+}
+
 /** A room with Jip's lane on Jip's Mac, as the room holds it. */
 function room() {
   const state = emptyState();
@@ -164,7 +172,11 @@ test('approvals: only the owner answers; it is a ping for them until answered', 
   assert.equal(ping?.text, 'make test');
   assert.equal(isSeen(state, 'p_jip', ping!), false);
   assert.equal(pingsFor(state, { id: 'p_anna', name: 'Anna' }).some((p) => p.kind === 'approval'), false, 'only the owner is asked');
+  // From a browser the Mac does not trust, the answer is taken by the room but does not stick: it is still asked.
   assert.equal(propose(jip, { type: 'approval.answered', requestId: 'ap_123456', answer: 'deny' }), undefined);
+  assert.equal(state.approvals.ap_123456?.answer, undefined);
+  trustJipsBrowser(state);
+  assert.equal(propose(jip, { type: 'approval.answered', requestId: 'ap_123456', answer: 'deny', signed }), undefined);
   assert.equal(state.approvals.ap_123456?.answer, 'deny');
   assert.match(propose(jip, { type: 'approval.answered', requestId: 'ap_123456', answer: 'allow' }) ?? '', /already answered/);
   assert.equal(pingsFor(state, { id: 'p_jip', name: 'Jip' }).some((p) => p.kind === 'approval'), false, 'answered: no longer a ping');
@@ -204,6 +216,9 @@ test('an answer to what an agent asked sticks only when it is the owner’s', ()
   add(anna, { type: 'approval.answered', requestId: 'ap_1', answer: 'deny' });
   assert.equal(state.approvals['ap_1']!.answer, undefined, 'someone else’s answer does not stall the request');
   add(jip, { type: 'approval.answered', requestId: 'ap_1', answer: 'allow' });
+  assert.equal(state.approvals['ap_1']!.answer, undefined, 'unsigned through the room: the Mac would not take it, so it is still asked');
+  trustJipsBrowser(state);
+  add(jip, { type: 'approval.answered', requestId: 'ap_1', answer: 'allow', signed });
   assert.equal(state.approvals['ap_1']!.answer, 'allow');
 });
 
@@ -246,4 +261,47 @@ test('one rule for what waits for which agent: the Mac, the canvas and the email
   assert.equal(propose(jip, { type: 'comment.answered', commentId: no.id, answer: 'rejected' }), undefined);
   assert.equal(propose(bo, { type: 'comment.added', comment: { id: 'c_bobb0002', threadId: no.threadId, author: bo, text: 'agreed', mentions: [], createdAt: 0 } }), undefined);
   assert.deepEqual(asksIn(state, no.threadId).map((a) => [a.comment.id, a.reach]), [['c_anna0002', 'rejected']]);
+});
+
+test('a thread is resolved, reopened or released only by its author, its Mac’s owner, or the canvas’s owner', () => {
+  const { state, propose, say } = room();
+  const thread = say(anna, 'anna0101', 'A note').threadId;
+  assert.match(propose(bo, { type: 'thread.resolved', threadId: thread }) ?? '', /Only whoever started/);
+  assert.match(propose(bo, { type: 'thread.released', threadId: thread, released: true }) ?? '', /Only whoever started/);
+  assert.equal(propose(anna, { type: 'thread.resolved', threadId: thread }), undefined, 'its author');
+  assert.equal(propose(jip, { type: 'thread.reopened', threadId: thread }), undefined, 'the owner of its Mac');
+  assert.deepEqual(admit({ type: 'thread.resolved', threadId: thread }, state, bo, () => false, 5000, {}, true), { type: 'thread.resolved', threadId: thread }, 'the canvas’s owner');
+  // A Mac forwards its owner's change by the same rule: Bo's Mac may not resolve Anna's thread on Jip's lane.
+  const entry = { seq: 1, at: 5000, actor: bo, op: { type: 'thread.resolved', threadId: thread } } as LogEntry;
+  assert.equal(typeof fromHost(entry, state, 'host_bo', bo, 5000), 'string');
+  assert.equal(typeof fromHost(entry, state, 'host_bo', bo, 5000, true), 'object');
+});
+
+test('a drawing or picture is removed only by whoever made it, or the canvas’s owner', () => {
+  const { state, propose } = room();
+  assert.equal(propose(anna, { type: 'stroke.added', stroke: { id: 'sk_000001', anchor: { laneId: 'lane_zw' }, points: [[0, 0, 0.5]], color: '#ff0000', width: 2, author: anna, createdAt: 0 } }), undefined);
+  assert.match(propose(bo, { type: 'stroke.removed', strokeId: 'sk_000001' }) ?? '', /Only whoever drew it/);
+  assert.match(propose(jip, { type: 'stroke.removed', strokeId: 'sk_000001' }) ?? '', /Only whoever drew it/, 'not even the lane’s owner');
+  assert.equal(typeof admit({ type: 'stroke.removed', strokeId: 'sk_000001' }, state, bo, () => false, 5000, {}, true), 'object');
+  assert.equal(propose(anna, { type: 'stroke.removed', strokeId: 'sk_000001' }), undefined);
+  apply(state, { seq: state.seq + 1, at: 9000, actor: anna, op: { type: 'media.added', media: { id: 'md_000001', laneId: 'lane_zw', place: { view: 'grid', x: 0, y: 0, width: 10 }, image: { hash: 'a'.repeat(32), width: 1, height: 1, scale: 1 }, author: anna, createdAt: 0 } } });
+  assert.match(propose(bo, { type: 'media.removed', mediaId: 'md_000001' }) ?? '', /Only whoever added it/);
+  assert.equal(propose(anna, { type: 'media.removed', mediaId: 'md_000001' }), undefined);
+});
+
+test('running a held change needs level 3 there; a browser offers only its own key', () => {
+  const { state, propose } = room();
+  apply(state, { seq: state.seq + 1, at: 5000, actor: { kind: 'system' }, op: { type: 'run.waiting', laneId: 'lane_zw', versionId: 'v_000001', by: { id: 'p_anna', name: 'Anna' } }, origin: { host: 'host_mac', seq: 7 } });
+  propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 });
+  assert.match(propose(anna, { type: 'run.allowed', laneId: 'lane_zw', versionId: 'v_000001' }) ?? '', /start processes/);
+  assert.match(propose(jip, { type: 'run.allowed', laneId: 'lane_zw', versionId: 'v_old' }) ?? '', /not the one waiting/);
+  assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zw', versionId: 'v_000001' }), undefined);
+  assert.equal(state.runs?.lane_zw?.allowedAt, undefined, 'unsigned through the room: still asked');
+  trustJipsBrowser(state);
+  assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zw', versionId: 'v_000001', signed }), undefined);
+  assert.equal(state.runs?.lane_zw?.allowedBy, 'p_jip');
+  const key = { kty: 'EC', crv: 'P-256', x: 'q'.repeat(43), y: 'r'.repeat(43) } as const;
+  const offered = admit({ type: 'device.offered', personId: 'p_jip', deviceId: `dv_${'b'.repeat(24)}`, publicKey: key, name: 'Chrome' }, state, anna);
+  assert.equal(typeof offered === 'object' && offered.type === 'device.offered' && offered.personId, 'p_anna', 'always for whoever is signed in');
+  assert.match(String(admit({ type: 'device.offered', personId: 'p_anna', deviceId: 'dv_nope', publicKey: key, name: 'x' }, state, anna)), /not a browser key/);
 });

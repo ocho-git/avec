@@ -30,7 +30,7 @@ test('CLI fallback respects AVEC_DAEMON and doctor emits machine-readable JSON',
   const result = await exec(process.execPath, [cli, 'context', 'th_test', '--agent', 'codex'], { env });
   assert.equal(JSON.parse(result.stdout).receipt, 'read_test');
   assert.match(urls[0]!, /^\/tools\/context\?thread=th_test&agent=codex/);
-  assert.equal(keys[0], undefined, 'an agent route is never sent the owner key');
+  assert.equal(keys[0], key, 'agent routes take the owner key too, so the CLI sends it everywhere');
   const report = await exec(process.execPath, [cli, 'doctor', '--json'], { env });
   assert.equal(JSON.parse(report.stdout).ready, false);
   const opened = await exec(process.execPath, [cli, 'open', '--no-browser'], { env });

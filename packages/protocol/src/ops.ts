@@ -2,6 +2,7 @@
 // The local daemon holds the log in private mode; the shared room will hold the same log later.
 import type { AgentKind, Actor, Comment, Frame, Id, Lane, Level, Media, Stroke, Take, Thread, Time, Version } from './records.ts';
 import type { ScreenMap } from './map.ts';
+import type { DeviceKey, DeviceSig } from './signing.ts';
 
 export type Op =
   | { type: 'work.updated'; laneId: Id; agent: AgentKind; commentIds: Id[]; phase: 'sending' | 'queued' | 'received' | 'paused' | 'review' | 'replied' }
@@ -21,8 +22,11 @@ export type Op =
    * safe to show (a command, with anything that looks like a key masked). Only the Mac's owner may answer.
    */
   | { type: 'approval.needed'; laneId: Id; sessionId: string; requestId: Id; tool: string; summary: string }
-  /** The owner's answer, or the Mac saying nobody answered in time (`expired`, from the Mac only). */
-  | { type: 'approval.answered'; requestId: Id; answer: 'allow' | 'deny' | 'expired' }
+  /**
+   * The owner's answer, or the Mac saying nobody answered in time (`expired`, from the Mac only). `signed`: by the
+   * owner's browser key, when it comes from the shared canvas. A Mac takes an answer from the room only signed.
+   */
+  | { type: 'approval.answered'; requestId: Id; answer: 'allow' | 'deny' | 'expired'; signed?: DeviceSig }
   | { type: 'turn.ended'; laneId: Id; sessionId: string; versionId?: Id; summary: string }
   // What the app looks like
   | { type: 'version.created'; version: Version }
@@ -46,8 +50,8 @@ export type Op =
    * `released: true` takes the thread back for people; `false` hands it to the agent again.
    */
   | { type: 'thread.released'; threadId: Id; released: boolean }
-  /** A Mac's owner sets what one person may do on that Mac. */
-  | { type: 'grant.changed'; host: Id; person: Id; level: Level }
+  /** A Mac's owner sets what one person may do on that Mac. Signed like an answer when it comes from the shared canvas. */
+  | { type: 'grant.changed'; host: Id; person: Id; level: Level; signed?: DeviceSig }
   /**
    * Someone was taken off the canvas. Only the room writes this, as itself. From then on they may do nothing on any
    * Mac (level 0), until a Mac's owner grants them something again. What they wrote before stays with people.
@@ -91,7 +95,23 @@ export type Op =
    */
   | { type: 'agent.awake'; laneId: Id; until: Time | null; note?: string }
   /** The lane's owner lets people who may prompt its agent see its conversation on the canvas, or stops. */
-  | { type: 'lane.chatShared'; laneId: Id; shared: boolean };
+  | { type: 'lane.chatShared'; laneId: Id; shared: boolean }
+  // Browsers that may answer for a Mac's owner from the shared canvas.
+  /**
+   * A browser offers its public key, so its person can sign answers with it. `deviceId` is `dv_` and the first 24 hex
+   * characters of the SHA-256 of `x.y` (signing.ts), so an id cannot be paired with another key unnoticed.
+   */
+  | { type: 'device.offered'; personId: Id; deviceId: Id; publicKey: DeviceKey; name: string }
+  /** A Mac says it trusts that browser, or no longer does. Said by the Mac only: its owner decided on the Mac itself. */
+  | { type: 'device.trusted'; deviceId: Id; trusted: boolean }
+  // Running a change made for someone who may not start processes on the lane's Mac.
+  /**
+   * The lane's Mac holds back building and running this version: it holds a change asked for by someone below
+   * level 3 there. `laneId` may be a take's id. A newer one replaces it.
+   */
+  | { type: 'run.waiting'; laneId: Id; versionId: Id; by: { id: Id; name: string } }
+  /** Someone who may start processes on that Mac says yes: build and run it. Signed when from the shared canvas. */
+  | { type: 'run.allowed'; laneId: Id; versionId: Id; signed?: DeviceSig };
 
 export type OpType = Op['type'];
 
@@ -130,6 +150,8 @@ const personOps: ReadonlySet<OpType> = new Set([
   'agent.wakeAsked',
   'lane.chatShared',
   'approval.answered',
+  'device.offered',
+  'run.allowed',
 ]);
 
 /**

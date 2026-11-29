@@ -12,7 +12,8 @@
 // git just run; anything else is asked of the Mac's owner on the canvas (approvals.ts), who alone can allow it.
 // Reading and editing are scoped to the lane's folder, never git's own files, keys or secrets. When the comments
 // that woke the turn are from someone who may not start processes here, what a build runs is off limits too
-// (`wakeRules`), so the build after their turn compiles only code they could have asked for.
+// (`wakeRules`). Nor does their change build or serve on this Mac until someone who may start processes here
+// says yes (runs.ts).
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,6 +41,11 @@ export interface WakeOptions {
   /** Runs a turn. The default is Claude Code, headless, with the Avec plugin. Tests put a stand-in here. */
   run?: WakeRun;
   now?: () => number;
+  /**
+   * Called before a turn that acts on words of someone below level 3 here: their change may not run until someone
+   * who may start processes here says yes (runs.ts).
+   */
+  hold?: (laneId: Id, by: { id: Id; name: string }) => void;
 }
 
 interface Awake {
@@ -53,7 +59,7 @@ interface Awake {
 export class Wakes {
   readonly store: Store;
   readonly lanes: Lanes;
-  #options: Required<Omit<WakeOptions, 'run'>> & { run: WakeRun };
+  #options: Required<Omit<WakeOptions, 'run' | 'hold'>> & Pick<WakeOptions, 'hold'> & { run: WakeRun };
   #awake = new Map<Id, Awake>();
 
   constructor(store: Store, lanes: Lanes, options: WakeOptions = {}) {
@@ -136,6 +142,11 @@ export class Wakes {
         if (!offered) return;
         const model = this.lanes.agentModel(laneId) ?? DEFAULT_CLAUDE_MODEL;
         const restricted = restrictedBy(this.store.state, lane, offered.comments, this.lanes.here);
+        if (restricted) {
+          // Before anything is edited: the preview stops, and what the turn changes waits for a yes to run.
+          const author = offered.comments.find((c) => c.author.kind === 'person' && !ownsLane(lane, c.author.id, this.lanes.here) && levelOn(this.store.state, lane, c.author.id, this.lanes.here) < 3)?.author;
+          if (author?.kind === 'person') this.#options.hold?.(laneId, { id: author.id, name: author.name });
+        }
         try {
           await this.lanes.serial(laneId, () => this.#options.run({ cwd: lane.repoRoot, ...(resume ? { resume } : {}), fork, sessionId, prompt: offered.text, model, restricted }));
           offered.ack();

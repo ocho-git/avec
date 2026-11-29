@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { Chats, commentsIn, logLookup, parseTranscript, toolLine, transcriptDir } from '../src/chat.ts';
+import { Chats, commentsIn, logLookup, parseTranscript, toolLine, transcriptDir, UNREADABLE } from '../src/chat.ts';
 import { present } from '../src/lanes.ts';
 import type { Actor, Comment } from '@avec/protocol';
 import { Store } from '../src/store.ts';
@@ -142,4 +142,25 @@ test('following: new lines as they are written, a new session from its start', a
   stop();
   chats.stop();
   store.close();
+});
+
+test('lines of a shape the parser does not know are skipped; a file of only those says so in one line', () => {
+  const items = parseTranscript([
+    line({ type: 'user', uuid: 'u1', promptSource: 'typed', message: { role: 'user', content: 'Make the title bigger' } }),
+    'null',
+    '42',
+    line({ kind: 'turn', payload: { text: 'a shape from a newer Claude Code' } }),
+    line({ type: 'assistant', uuid: 'a1', message: { content: [null, { type: 'text', text: 7 }, { type: 'text', text: 'On it.' }] } }),
+    line({ type: 'user', uuid: 'u2', message: { content: { blocks: 'not a list' } } }),
+  ], root);
+  assert.deepEqual(items.map((i) => [i.kind, i.text]), [['owner', 'Make the title bigger'], ['agent', 'On it.']]);
+
+  const home = mkdtempSync(join(tmpdir(), 'avec-chat-unknown-')); dirs.push(home);
+  const store = new Store(join(home, 'avec'));
+  store.append({ kind: 'system' }, { type: 'lane.registered', lane: { id: 'odd', title: 'app', platform: 'ios', repoRoot: root, branch: 'main', owner: 'p_me', createdAt: 0 } });
+  const dir = transcriptDir(root, home); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'odd.jsonl'), [line({ kind: 'turn' }), line({ kind: 'turn' }), 'not json'].join('\n') + '\n');
+  const chats = new Chats(store, { home });
+  assert.deepEqual(chats.history('odd').map((i) => [i.kind, i.text]), [['tool', UNREADABLE]]);
+  chats.stop(); store.close();
 });

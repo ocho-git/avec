@@ -3,6 +3,8 @@
 import { repairFrameScale } from './frame-geometry.ts';
 import type { ScreenMap } from './map.ts';
 import type { LogEntry } from './ops.ts';
+import type { DeviceKey } from './signing.ts';
+import { levelOn } from './permissions.ts';
 import { subjectKey, type Comment, type Frame, type Id, type Iteration, type Lane, type Take, type Level, type Media, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
 
 export interface CanvasState {
@@ -55,6 +57,56 @@ export interface CanvasState {
   chatShared: Record<Id, boolean>;
   /** What agents asked the owner to allow, by request id, and the answer once there is one. */
   approvals: Record<Id, Approval>;
+  /** Browsers offered for signing answers, by device id, and which Macs trust them. */
+  devices?: Record<Id, Device>;
+  /** Per lane (or take): the version its Mac holds back from building until someone who may start processes says yes. */
+  runs?: Record<Id, RunWait>;
+}
+
+export interface Device {
+  id: Id;
+  personId: Id;
+  name: string;
+  publicKey: DeviceKey;
+  at: Time;
+  /** The Macs that trust it, by `entryHost`: a host id in the room's log, `''` for this Mac in a Mac's own log. */
+  trustedBy?: string[];
+}
+
+export interface RunWait {
+  laneId: Id;
+  versionId: Id;
+  /** Whose request the change was made for. */
+  by: { id: Id; name: string };
+  at: Time;
+  allowedAt?: Time;
+  allowedBy?: Id;
+}
+
+/** In a Mac's own log, `entryHost` for that Mac itself. */
+export const THIS_MAC = '';
+
+/**
+ * The Mac an entry was born on: its host in the room's log, `THIS_MAC` for one born in a Mac's own log. Undefined for
+ * one born in the room, or copied down from it.
+ */
+export function entryHost(entry: Pick<LogEntry, 'origin' | 'room'>): string | undefined {
+  return entry.origin?.host ?? (entry.room === undefined ? THIS_MAC : undefined);
+}
+
+/**
+ * Whether an entry from a person needs a browser's signature to count for a lane: it came through the room (born
+ * there, or copied down from it), not from the Mac's own page. In the room's log a lane's entries from its Mac carry
+ * `origin`; in a Mac's own log, entries copied down carry `room`.
+ */
+export function needsSignature(entry: Pick<LogEntry, 'origin' | 'room'>, laneHost: Id | undefined): boolean {
+  return entry.origin === undefined && (entry.room !== undefined || laneHost !== undefined);
+}
+
+/** Whether `signed` is by a browser of `person` that the lane's Mac trusts, as far as the log says. The Mac checks the signature itself. */
+export function signedByTrusted(state: CanvasState, signed: { device: Id } | undefined, person: Id, laneHost: Id | undefined): boolean {
+  const device = state.devices?.[signed?.device ?? ''];
+  return !!device && device.personId === person && (device.trustedBy ?? []).includes(laneHost ?? THIS_MAC);
 }
 
 export interface Approval {
@@ -138,7 +190,9 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       // on the Mac's own log, one the room copied down after checking it came from the owner. Anyone else's answer
       // is ignored here as it is on the Mac, so it cannot stop the canvas asking.
       const lane = state.lanes[a?.laneId ?? ''];
-      const counts = entry.actor.kind === 'system' || (entry.actor.kind === 'person' && (lane?.owner === entry.actor.id || (lane?.host === undefined && entry.room !== undefined)));
+      // Through the room, it counts only signed by a browser that the lane's Mac trusts, as the Mac itself checks.
+      const signed = entry.actor.kind === 'person' && (!needsSignature(entry, lane?.host) || signedByTrusted(state, op.signed, entry.actor.id, lane?.host));
+      const counts = entry.actor.kind === 'system' || (entry.actor.kind === 'person' && signed && (lane?.owner === entry.actor.id || (lane?.host === undefined && entry.room !== undefined)));
       if (a && !a.answer && counts) {
         a.answer = op.answer;
         a.answeredAt = entry.at;
@@ -346,6 +400,37 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     case 'lane.chatShared':
       if (state.lanes[op.laneId]) state.chatShared[op.laneId] = op.shared;
       break;
+    case 'device.offered': {
+      // A person offers only their own browser, and an id keeps the key it was first offered with.
+      if (entry.actor.kind !== 'person' || entry.actor.id !== op.personId || state.devices?.[op.deviceId]) break;
+      (state.devices ??= {})[op.deviceId] = { id: op.deviceId, personId: op.personId, name: op.name, publicKey: op.publicKey, at: entry.at };
+      break;
+    }
+    case 'device.trusted': {
+      const device = state.devices?.[op.deviceId];
+      const host = entryHost(entry);
+      if (!device || host === undefined || entry.actor.kind === 'person') break;
+      const by = (device.trustedBy ?? []).filter((h) => h !== host);
+      device.trustedBy = op.trusted ? [...by, host] : by;
+      break;
+    }
+    case 'run.waiting': {
+      if (entry.actor.kind === 'person') break;
+      (state.runs ??= {})[op.laneId] = { laneId: op.laneId, versionId: op.versionId, by: op.by, at: entry.at };
+      break;
+    }
+    case 'run.allowed': {
+      const run = state.runs?.[op.laneId];
+      const lane = state.lanes[op.laneId] ?? state.lanes[laneOfTake(state, op.laneId) ?? ''];
+      if (!run || run.allowedAt !== undefined || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
+      // From someone who may start processes there; through the room, signed by a browser that Mac trusts. What a
+      // Mac copies down it checked itself, with what it knows of who it is.
+      const may = entry.room !== undefined || levelOn(state, lane, entry.actor.id) >= 3;
+      if (!may || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
+      run.allowedAt = entry.at;
+      run.allowedBy = entry.actor.id;
+      break;
+    }
     default:
       op satisfies never;
   }

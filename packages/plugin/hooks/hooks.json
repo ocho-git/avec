@@ -5,8 +5,8 @@
       {
         "hooks": [
           {
-            "type": "http",
-            "url": "http://127.0.0.1:4747/hooks",
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" 4000",
             "timeout": 5
           }
         ]
@@ -17,8 +17,8 @@
         "matcher": "Edit|Write|NotebookEdit",
         "hooks": [
           {
-            "type": "http",
-            "url": "http://127.0.0.1:4747/hooks",
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" 4000",
             "timeout": 5
           }
         ]
@@ -28,8 +28,8 @@
       {
         "hooks": [
           {
-            "type": "http",
-            "url": "http://127.0.0.1:4747/hooks",
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" 4000",
             "timeout": 5
           }
         ]
@@ -39,8 +39,8 @@
       {
         "hooks": [
           {
-            "type": "http",
-            "url": "http://127.0.0.1:4747/hooks",
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" 9000",
             "timeout": 10
           },
           {

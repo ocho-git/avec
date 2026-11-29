@@ -21,6 +21,8 @@ export function projectOp(op: Op, laneId: string, state: CanvasState, removed: M
     case 'approval.answered': return mine(state.approvals[op.requestId]?.laneId);
     case 'grant.changed': return op.host === host;
     case 'member.removed': return false; // The room's alone: a Mac never sends it up.
+    case 'device.offered': return false; // A browser's, on the shared canvas.
+    case 'device.trusted': return true; // This Mac's own word about a browser.
     default: op satisfies never; return false;
   }
 }

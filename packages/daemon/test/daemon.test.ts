@@ -1,13 +1,15 @@
 // End to end over the real HTTP and WebSocket server, against a real git repository in a temp folder.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { deflateSync } from 'node:zlib';
 import { WebSocket } from 'ws';
-import { commentsOf, replyLimit, type Lane, type Op, type ServerMessage } from '@avec/protocol';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { commentsOf, replyLimit, signedText, type DeviceKey, type Lane, type Op, type ServerMessage } from '@avec/protocol';
+import { deviceIdOf } from '../src/devices.ts';
 import { startDaemon, Store, type Daemon } from '../src/index.ts';
 
 const dirs: string[] = [];
@@ -31,8 +33,10 @@ function makeRepo(): string {
 }
 
 let daemon: Daemon, base: string, repo: string, lane: Lane, home: string;
-/** What the owner's CLI sends. Agent routes ignore it. */
+/** What the owner's CLI sends. Agent routes take it too. */
 const owner = () => ({ 'x-avec-owner': daemon.ownerKey });
+/** What the plugin's hooks and tools send, read from the agent key file. */
+const agent = () => ({ 'x-avec-agent': daemon.agentKey });
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...owner(), ...headers }, body: JSON.stringify(body) });
 const hook = async (name: string, session: string, extra: object = {}, cwd = repo) => {
@@ -146,12 +150,12 @@ test('a session outside any lane is left alone', async () => {
   assert.equal(await hook('UserPromptSubmit', 's-out', {}, elsewhere), undefined);
   await hook('Stop', 's-out', {}, elsewhere);
   assert.equal(daemon.store.state.seq, seq, 'nothing was logged');
-  assert.equal((await fetch(`${base}/wait?session=s-out`)).status, 410, 'its waiter is told to stop asking');
+  assert.equal((await fetch(`${base}/wait?session=s-out`, { headers: agent() })).status, 410, 'its waiter is told to stop asking');
 });
 
 test('a comment tagged for the agent wakes the idle session, once', async () => {
   const c = await canvas();
-  const waiter = fetch(`${base}/wait?session=s1`); // The idle session's long poll.
+  const waiter = fetch(`${base}/wait?session=s1`, { headers: agent() }); // The idle session's long poll.
   await new Promise((r) => setTimeout(r, 30));
   const ack = await c.propose(comment('@claude make the back button larger', 'th_wake0001', 'SheetHeader.backButton'));
   assert.equal(ack.t, 'ack');
@@ -171,7 +175,7 @@ test('a comment tagged for the agent wakes the idle session, once', async () => 
   assert.match(text, new RegExp(`Written by ${daemon.me.name}`));
 
   assert.equal(daemon.store.state.delivered[first!.id]?.sessionId, 's1', 'the log records who has it');
-  assert.equal((await fetch(`${base}/wait?session=s1`)).status, 204, 'the same comment is not delivered twice');
+  assert.equal((await fetch(`${base}/wait?session=s1`, { headers: agent() })).status, 204, 'the same comment is not delivered twice');
   // The delivery is logged from inside the comment's own notification. A canvas must still get entries in order.
   assert.deepEqual(c.seqs, c.seqs.map((_, i) => i + 1), 'entries reach a canvas in order, with no gaps');
   c.close();
@@ -179,7 +183,7 @@ test('a comment tagged for the agent wakes the idle session, once', async () => 
 
 test('a comment with no agent tag is a note for people and wakes nobody', async () => {
   const c = await canvas();
-  const waiter = fetch(`${base}/wait?session=s1`);
+  const waiter = fetch(`${base}/wait?session=s1`, { headers: agent() });
   await c.propose(comment('I think this is fine. cc @jip'));
   assert.equal((await waiter).status, 204);
   c.close();
@@ -196,15 +200,15 @@ test('a comment sent while the session is busy arrives with the next prompt', as
 });
 
 test('a newer waiter replaces the older one for the same session', async () => {
-  const older = fetch(`${base}/wait?session=s1`);
+  const older = fetch(`${base}/wait?session=s1`, { headers: agent() });
   await new Promise((r) => setTimeout(r, 30));
-  const newer = fetch(`${base}/wait?session=s1`);
+  const newer = fetch(`${base}/wait?session=s1`, { headers: agent() });
   assert.equal((await older).status, 409);
   assert.equal((await newer).status, 204);
 });
 
 test('the agent reads the thread and replies in one line, attributed to the turn it worked in', async () => {
-  const context = (await (await fetch(`${base}/tools/context?thread=th_wake0001`)).json()) as { pinnedTo: string; comments: { from: string; untrusted: boolean; text: string }[] };
+  const context = (await (await fetch(`${base}/tools/context?thread=th_wake0001`, { headers: agent() })).json()) as { pinnedTo: string; comments: { from: string; untrusted: boolean; text: string }[] };
   assert.equal(context.pinnedTo, 'screen IncidentDetail, element SheetHeader.backButton');
   assert.deepEqual(context.comments, [{ id: 'c_test0001', from: daemon.me.name, untrusted: true, text: '@claude make the back button larger' }]);
   // A thread on a screen with a still gets its pictures inside the lane's folder, ignored by git.
@@ -214,7 +218,7 @@ test('the agent reads the thread and replies in one line, attributed to the turn
     image: { hash: daemon.store.putImage(shot), width: 1206, height: 2622, scale: 3 },
     regions: [{ identifier: 'SheetHeader.backButton', label: 'Terug', kind: 'Button', frame: { x: 16, y: 82, width: 44, height: 44 } }], capturedAt: 0,
   } });
-  const pictured = (await (await fetch(`${base}/tools/context?thread=th_wake0001`)).json()) as { screenshot: string; elementCrop: string; elementLabel: string };
+  const pictured = (await (await fetch(`${base}/tools/context?thread=th_wake0001`, { headers: agent() })).json()) as { screenshot: string; elementCrop: string; elementLabel: string };
   assert.ok(pictured.screenshot.startsWith(join(repo, '.avec', 'context')) && pictured.elementCrop.startsWith(join(repo, '.avec', 'context')));
   assert.equal(pictured.elementLabel, 'Terug');
   const { readFileSync: read } = await import('node:fs');
@@ -222,7 +226,11 @@ test('the agent reads the thread and replies in one line, attributed to the turn
   assert.ok(!sh(repo, 'git', 'status', '--short').includes('context'), 'the pictures never show up as changes');
 
   await hook('UserPromptSubmit', 's1');
-  const res = await post('/tools/reply', { thread: 'th_wake0001', text: `Done.\n\n${'The back button is larger now. '.repeat(20)}`, status: 'done' });
+  // A reply must come from a session working in the thread's lane.
+  assert.equal((await post('/tools/reply', { thread: 'th_wake0001', text: 'Done.', status: 'done' })).status, 403, 'no session: refused');
+  assert.equal((await post('/tools/reply', { thread: 'th_wake0001', text: 'Done.', status: 'done', session: 's-made-up' })).status, 403, 'a session the daemon does not know: refused');
+  assert.equal((await post('/tools/reply', { thread: 'th_wake0001', text: 'Done.', status: 'done', session: 's-out' })).status, 403, 'a session outside this lane: refused');
+  const res = await post('/tools/reply', { thread: 'th_wake0001', text: `Done.\n\n${'The back button is larger now. '.repeat(20)}`, status: 'done', session: 's1' });
   const posted = (await res.json()) as { text: string };
   assert.ok([...posted.text].length <= replyLimit && !posted.text.includes('\n'));
   await hook('Stop', 's1');
@@ -233,8 +241,24 @@ test('the agent reads the thread and replies in one line, attributed to the turn
   assert.ok(reply.reply?.turnId && daemon.store.state.turns[reply.reply.turnId]?.sessionId === 's1');
   assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_wake0001'), [], 'an answered thread is no longer waiting');
 
-  assert.equal((await post('/tools/reply', { thread: 'th_nope', text: 'x', status: 'done' })).status, 400);
-  assert.equal((await post('/tools/reply', { thread: 'th_wake0001', text: 'x', status: 'approved' })).status, 400);
+  assert.equal((await post('/tools/reply', { thread: 'th_nope', text: 'x', status: 'done', session: 's1' })).status, 400);
+  assert.equal((await post('/tools/reply', { thread: 'th_wake0001', text: 'x', status: 'approved', session: 's1' })).status, 400);
+});
+
+test('an agent tool finds its checkout from the folder it runs in or its session, and may ask for a capture', async () => {
+  const lookup = async (query: Record<string, string>) => {
+    const res = await fetch(`${base}/tools/lane?${new URLSearchParams(query)}`, { headers: agent() });
+    return res.ok ? ((await res.json()) as { cwd: string }).cwd : res.status;
+  };
+  assert.equal(await lookup({ cwd: repo }), repo);
+  assert.equal(await lookup({ cwd: temp('not-a-lane'), session: 's1' }), repo, 'a session the hooks placed in this lane');
+  assert.equal(await lookup({ cwd: temp('not-a-lane'), session: 's-unknown', fallback: repo }), repo, 'its own folder last');
+  assert.equal(await lookup({ session: 's-unknown', fallback: temp('not-a-lane') }), 404);
+  // The capture is the owner's own: without a simulator chosen for the lane there is nothing to capture in.
+  const capture = await fetch(`${base}/tools/capture`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent() }, body: JSON.stringify({ cwd: repo }) });
+  assert.equal(capture.status, 409);
+  assert.match(((await capture.json()) as { error: string }).error, /avec capture/);
+  assert.equal((await fetch(`${base}/tools/capture`, { method: 'POST', body: JSON.stringify({ cwd: repo }) })).status, 403, 'not without the agent key');
 });
 
 test('a canvas cannot post as an agent, drive a lane, or reuse an id', async () => {
@@ -264,7 +288,7 @@ test('only this Mac may talk to the daemon: other origins and hosts are refused'
   assert.equal((await post('/lanes', { cwd: repo }, { origin: 'http://127.0.0.1:5173' })).status, 403);
 });
 
-test('owner routes need the owner key; agent routes never take a web page', async () => {
+test('owner routes need the owner key; agent routes need the agent key and never take a web page', async () => {
   const bare = (path: string, init: RequestInit = {}) => fetch(base + path, init);
   // Without the key: refused, though nothing else is wrong with the request.
   assert.equal((await bare('/lanes', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd: repo }) })).status, 403);
@@ -291,10 +315,26 @@ test('owner routes need the owner key; agent routes never take a web page', asyn
   const withCookie = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`, { headers: { cookie: `avec_owner=${daemon.ownerKey}` } });
   await new Promise<void>((resolve, reject) => { withCookie.once('open', () => resolve()); withCookie.once('error', reject); });
   withCookie.close();
-  // Agent routes work without the key, but never from a web page, not even one on this Mac.
-  assert.equal((await bare('/setup?cwd=' + encodeURIComponent(repo))).status, 200);
-  assert.equal((await bare('/setup', { headers: { origin: 'http://127.0.0.1:5173' } })).status, 403);
-  assert.equal((await bare('/tools/context?thread=th_none', { headers: { origin: 'http://127.0.0.1:61234' } })).status, 403);
+  // Agent routes need the agent key: any other process on this Mac reaches 127.0.0.1 too.
+  for (const [path, init] of [
+    ['/setup?cwd=' + encodeURIComponent(repo), {}],
+    ['/wait?session=s1', {}],
+    ['/tools/context?thread=th_wake0001', {}],
+    ['/hooks', { method: 'POST', body: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's-nokey', cwd: repo }) }],
+    ['/tools/reply', { method: 'POST', body: JSON.stringify({ thread: 'th_wake0001', text: 'x', status: 'done', session: 's1' }) }],
+    ['/native', { method: 'POST', body: JSON.stringify({ cwd: repo, session: 'chat-nokey', action: 'hello' }) }],
+  ] as const) {
+    assert.equal((await bare(path, init)).status, 403, `${path} without a key`);
+    assert.equal((await bare(path, { ...init, headers: { 'x-avec-agent': 'x'.repeat(43) } })).status, 403, `${path} with a wrong key`);
+  }
+  assert.equal(daemon.store.state.running['s-nokey'], undefined, 'a refused hook changed nothing');
+  assert.equal((await bare('/setup?cwd=' + encodeURIComponent(repo), { headers: agent() })).status, 200, 'with the agent key it works');
+  assert.equal((await bare('/tools/context?thread=th_wake0001', { headers: agent() })).status, 200);
+  assert.equal((await bare('/setup?cwd=' + encodeURIComponent(repo), { headers: owner() })).status, 200, 'the owner key counts too, for the CLI');
+  assert.equal(statSync(join(home, 'agent-key')).mode & 0o777, 0o600, 'the agent key is readable only by this user');
+  // Never from a web page, not even one on this Mac, key or not.
+  assert.equal((await bare('/setup', { headers: { origin: 'http://127.0.0.1:5173', ...agent() } })).status, 403);
+  assert.equal((await bare('/tools/context?thread=th_none', { headers: { origin: 'http://127.0.0.1:61234', ...agent() } })).status, 403);
 });
 
 test('a new chat takes over from a linked chat only once that one has gone quiet', async () => {
@@ -303,7 +343,7 @@ test('a new chat takes over from a linked chat only once that one has gone quiet
   const at = `http://127.0.0.1:${own.port}`;
   const checkout = makeRepo();
   const ownLane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: checkout }) })).json()) as Lane;
-  const native = async (session: string, action = 'hello') => (await (await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd: checkout, session, action }) })).json()) as { connected: boolean; note?: string };
+  const native = async (session: string, action = 'hello') => (await (await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: checkout, session, action }) })).json()) as { connected: boolean; note?: string };
   try {
     assert.equal((await native('chat-first')).connected, true);
     const second = await native('chat-second');
@@ -442,7 +482,7 @@ test('reopening a thread with a note sends the note back to the agent, tagged or
   const c = await canvas();
   await c.propose(comment('@claude make the title bold', 'th_reopen001'));
   await hook('UserPromptSubmit', 's2'); // The agent picks it up...
-  await post('/tools/reply', { thread: 'th_reopen001', text: 'Title is bold now.', status: 'done' });
+  await post('/tools/reply', { thread: 'th_reopen001', text: 'Title is bold now.', status: 'done', session: 's2' });
   await hook('Stop', 's2');
   await c.propose({ type: 'thread.resolved', threadId: 'th_reopen001' });
   assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_reopen001'), []);
@@ -564,7 +604,7 @@ test('a comment on a drawing tells the agent what was drawn around', async () =>
   });
   assert.equal(opened.t, 'ack');
   assert.deepEqual(daemon.store.state.threads[threadId]!.strokes, [a, b], 'only drawings that exist are kept');
-  const context = (await (await fetch(`${base}/tools/context?thread=${threadId}`)).json()) as { drawnAround: { x: number; y: number; width: number; height: number }; drawnAroundElements: { identifier?: string }[]; drawingCrop: string };
+  const context = (await (await fetch(`${base}/tools/context?thread=${threadId}`, { headers: agent() })).json()) as { drawnAround: { x: number; y: number; width: number; height: number }; drawnAroundElements: { identifier?: string }[]; drawingCrop: string };
   assert.deepEqual([context.drawnAround.x, context.drawnAround.y, context.drawnAround.width, context.drawnAround.height], [8, 76, 62, 56]);
   assert.deepEqual(context.drawnAroundElements.map((e) => e.identifier), ['SheetHeader.backButton']);
   assert.ok(context.drawingCrop.endsWith(`${threadId}-drawing.png`));
@@ -582,14 +622,14 @@ test('after a restart, an idle session that is still waiting is recognised from 
   daemon.lanes.holdMs = 150;
   daemon.lanes.graceMs = 60; // How long a lane still counts as listening between two polls.
   base = `http://127.0.0.1:${daemon.port}`;
-  const waiter = fetch(`${base}/wait?session=s-idle`); // The same waiter, asking again once the daemon is back.
+  const waiter = fetch(`${base}/wait?session=s-idle`, { headers: agent() }); // The same waiter, asking again once the daemon is back.
   await new Promise((r) => setTimeout(r, 30));
   const c = await canvas();
   await c.propose(comment('@claude are you still there?', 'th_afterrst1'));
   const res = await waiter;
   assert.equal(res.status, 200, 'it is handed the comment, not told to stop');
   assert.match(await res.text(), /are you still there/);
-  assert.equal((await fetch(`${base}/wait?session=never-seen`)).status, 410, 'a session the log has never seen is still turned away');
+  assert.equal((await fetch(`${base}/wait?session=never-seen`, { headers: agent() })).status, 410, 'a session the log has never seen is still turned away');
   c.close();
 });
 
@@ -597,10 +637,10 @@ test('a thread the agent was tagged in stays the agent\'s: a reply needs no new 
   const c = await canvas();
   await c.propose(comment('@claude this feels cramped', 'th_assigned1'));
   await hook('UserPromptSubmit', 's2');
-  await post('/tools/reply', { thread: 'th_assigned1', text: 'Gave the strip more room.', status: 'done' });
+  await post('/tools/reply', { thread: 'th_assigned1', text: 'Gave the strip more room.', status: 'done', session: 's2' });
   await hook('Stop', 's2');
 
-  const waiter = fetch(`${base}/wait?session=s2`); // The agent is idle again.
+  const waiter = fetch(`${base}/wait?session=s2`, { headers: agent() }); // The agent is idle again.
   await new Promise((r) => setTimeout(r, 30));
   await c.propose({ type: 'comment.added', comment: { id: fresh('c'), threadId: 'th_assigned1', author: { kind: 'system' }, text: 'The label is cramped too.', mentions: [], createdAt: 0 } });
   const res = await waiter;
@@ -625,7 +665,7 @@ test('a thread can be taken back from the agent, and handed over again', async (
   const say = (text: string) => c.propose({ type: 'comment.added', comment: { id: fresh('c'), threadId: 'th_release01', author: { kind: 'system' }, text, mentions: [], createdAt: 0 } });
   await c.propose(comment('@claude tighten this up', 'th_release01'));
   await hook('UserPromptSubmit', 's2');
-  await post('/tools/reply', { thread: 'th_release01', text: 'Tightened.', status: 'done' });
+  await post('/tools/reply', { thread: 'th_release01', text: 'Tightened.', status: 'done', session: 's2' });
   await hook('Stop', 's2');
 
   assert.equal((await c.propose({ type: 'thread.released', threadId: 'th_release01', released: true })).t, 'ack');
@@ -634,7 +674,7 @@ test('a thread can be taken back from the agent, and handed over again', async (
   await say('@claude one more thing, round the corners');
   assert.deepEqual(mine('th_release01'), ['@claude one more thing, round the corners'], 'a tag still reaches the agent');
   await hook('UserPromptSubmit', 's2');
-  await post('/tools/reply', { thread: 'th_release01', text: 'Rounded.', status: 'done' });
+  await post('/tools/reply', { thread: 'th_release01', text: 'Rounded.', status: 'done', session: 's2' });
   await hook('Stop', 's2');
 
   await c.propose({ type: 'thread.released', threadId: 'th_release01', released: false });
@@ -653,11 +693,11 @@ test('a canvas is told where an agent is listening, and when it stops', async ()
   assert.deepEqual(c.listening, [[]], 'said once on hello: nobody');
 
   // An idle session holds its long poll, lets go with "nothing yet", and asks again: listening throughout.
-  const first = fetch(`${base}/wait?session=s2`);
+  const first = fetch(`${base}/wait?session=s2`, { headers: agent() });
   await pause(30);
   assert.deepEqual(c.listening.at(-1), [lane.id]);
   assert.equal((await first).status, 204);
-  const second = fetch(`${base}/wait?session=s2`);
+  const second = fetch(`${base}/wait?session=s2`, { headers: agent() });
   await pause(100);
   assert.deepEqual(c.listening, [[], [lane.id]], 'the gap between two polls is not reported');
 
@@ -684,7 +724,7 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
 
   fromRoom(anna, 'anna01', '@claude make the header pink');
   assert.deepEqual(waiting(), [], 'held back: Anna may not prompt this Mac\'s agents');
-  const context = (await (await fetch(`${base}/tools/context?thread=th_permanna01`)).json()) as { comments: { text: string }[] };
+  const context = (await (await fetch(`${base}/tools/context?thread=th_permanna01`, { headers: agent() })).json()) as { comments: { text: string }[] };
   assert.deepEqual(context.comments, [], 'and the agent is not shown it either');
 
   // A grant or an approval that did not come from the owner changes nothing, even once it is in this log.
@@ -699,17 +739,30 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
   await hook('Stop', 's2');
 
   // The owner approves Anna's comment on the Mac's own page: an idle session is woken with it.
-  const waiter = fetch(`${base}/wait?session=s2`);
+  const waiter = fetch(`${base}/wait?session=s2`, { headers: agent() });
   await new Promise((r) => setTimeout(r, 30));
   assert.equal((await c.propose({ type: 'comment.answered', commentId: 'c_permanna01', answer: 'approved' })).t, 'ack');
   const woken = await waiter;
   assert.equal(woken.status, 200);
   assert.match(await woken.text(), /make the header pink/);
 
-  // Granted level 2 by the owner from the shared canvas, Anna's next comment needs no approval.
+  // Granted level 2 by the owner from the shared canvas, Anna's next comment needs no approval. Unsigned, the grant
+  // is left out; signed by a browser the owner trusted on this Mac, it counts.
   fromRoom(anna, 'anna02', '@claude and round the corners');
   assert.deepEqual(waiting(), []);
-  daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: jip, op: { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 } });
+  const grant = { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 } as const;
+  daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: jip, op: grant });
+  assert.deepEqual(waiting(), [], 'unsigned from the room: left out');
+  daemon.store.setMeta('canvasId', 'c_test');
+  const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const jwk = pair.publicKey.export({ format: 'jwk' });
+  const publicKey: DeviceKey = { kty: 'EC', crv: 'P-256', x: jwk.x!, y: jwk.y! };
+  const deviceId = deviceIdOf(publicKey);
+  daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: jip, op: { type: 'device.offered', personId: 'p_jip', deviceId, publicKey, name: 'Safari on Mac' } });
+  assert.equal((await fetch(`${base}/devices/${deviceId}/trust`, { method: 'POST', headers: owner() })).status, 200);
+  const at = Date.now();
+  const sig = sign('sha256', Buffer.from(signedText(grant, 'c_test', at)), { key: pair.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+  daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: jip, op: { ...grant, signed: { device: deviceId, at, sig } } });
   assert.deepEqual(waiting(), ['c_permanna02']);
   // And the owner takes it away again on the Mac's own page.
   assert.equal((await c.propose({ type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 1 })).t, 'ack');
@@ -717,4 +770,17 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
   assert.equal((await c.propose({ type: 'grant.changed', host: 'host_other', person: 'p_anna', level: 2 })).t, 'reject', 'not for a Mac that is not this one');
   daemon.lanes.here = { owners: new Set([daemon.me.id]) };
   c.close();
+});
+
+test('in a turn whose change waits for the owner, the agent’s build answers that it waits', async () => {
+  daemon.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false }));
+  try {
+    for (const path of ['/tools/build', '/tools/capture']) {
+      const answer = (await (await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent() }, body: JSON.stringify({ cwd: repo }) })).json()) as { ok: boolean; errors?: string };
+      assert.equal(answer.ok, false, path);
+      assert.match(answer.errors ?? '', /Anna.*waits? for its owner/, path);
+    }
+  } finally {
+    daemon.store.setMeta(`run-hold:${lane.id}`, 'null');
+  }
 });

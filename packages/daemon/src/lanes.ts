@@ -245,11 +245,32 @@ export class Lanes {
 
   // Hooks: agent to canvas
 
-  /** Handles one hook call. Returns the JSON to answer with, if any. */
+  /** Handles one hook call. Returns the JSON to answer with, if any. Comments in it count as delivered at once. */
   onHook(e: HookPayload): object | undefined {
-    if (!e.session_id || !e.cwd) return undefined;
+    return this.#onHook(e, false).answer;
+  }
+
+  /**
+   * Handles one hook call from the plugin over HTTP. Comments in the answer count as delivered only on `ack`, once the
+   * answer was written; `nack` (the connection closed first) offers them again.
+   */
+  hook(e: HookPayload): { answer: object | undefined; ack: () => void; nack: () => void } {
+    const { answer, offered } = this.#onHook(e, true);
+    // The hook call itself confirmed anything offered to this session before, so what is in flight now is this answer's.
+    const sessionId = e.session_id ?? '';
+    let settled = false;
+    return {
+      answer,
+      ack: () => { if (offered && !settled) { settled = true; this.#ack(sessionId); } },
+      nack: () => { if (offered && !settled) { settled = true; this.#nack(sessionId); } },
+    };
+  }
+
+  #onHook(e: HookPayload, offer: boolean): { answer: object | undefined; offered?: boolean } {
+    const r = (answer: object | undefined, offered = false) => ({ answer, offered });
+    if (!e.session_id || !e.cwd) return r(undefined);
     const lane = this.laneAt(e.cwd);
-    if (!lane) return undefined; // Not one of our lanes: say nothing, change nothing.
+    if (!lane) return r(undefined); // Not one of our lanes: say nothing, change nothing.
     const session = this.#sessions.get(e.session_id) ?? { laneId: lane.id, agent: e.agent ?? 'claude', lastSeen: 0 };
     session.laneId = lane.id;
     session.lastSeen = Date.now();
@@ -266,13 +287,13 @@ export class Lanes {
 
     switch (e.hook_event_name) {
       case 'UserPromptSubmit': {
-        if (this.store.state.running[e.session_id]) return undefined;
+        if (this.store.state.running[e.session_id]) return r(undefined);
         // The "before" picture. Without it, a person's own edits between turns would be credited to the agent.
         session.baseTree = snapshot(lane.repoRoot);
         this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
-        const waiting = this.#takeText(lane.id, actor, e.session_id);
-        if (!waiting) return undefined;
-        return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: waiting } };
+        const waiting = offer ? this.#offerHook(lane.id, actor, e.session_id) : this.#takeText(lane.id, actor, e.session_id);
+        if (!waiting) return r(undefined);
+        return r({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: waiting } }, offer);
       }
       case 'PostToolUse': {
         const paths = e.tool_input?.file_path ? [e.tool_input.file_path] : session.agent === 'codex' && e.tool_input?.command ? [...e.tool_input.command.matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)].map((m) => m[1]!) : [];
@@ -282,35 +303,35 @@ export class Lanes {
           const stills = this.#stillsFor(lane, rel);
           this.store.append(actor, { type: 'file.changed', laneId: lane.id, sessionId: e.session_id, path: rel, tool: e.tool_name ?? 'Edit', ...(stills.length ? { stills } : {}) });
         }
-        return undefined;
+        return r(undefined);
       }
       // Sent instead of `Stop` when the turn ends on an error (out of usage, an API error). Without it the turn would
       // read as running until `endStaleTurns`, an hour later. What it changed before failing is still a version.
       case 'StopFailure': {
-        if (!this.store.state.running[e.session_id]) return undefined;
+        if (!this.store.state.running[e.session_id]) return r(undefined);
         const said = firstLine(e.last_assistant_message);
         this.#endTurn(lane, actor, e.session_id, session, said || `Stopped: ${e.error ?? 'an error'}`);
-        return undefined;
+        return r(undefined);
       }
       case 'Stop': {
-        if (!this.store.state.running[e.session_id]) return undefined;
+        if (!this.store.state.running[e.session_id]) return r(undefined);
         this.#endTurn(lane, actor, e.session_id, session, firstLine(e.last_assistant_message));
         // The agent maintains the screen map. If it just left the map broken, say so before it goes idle.
         const problems = this.syncMap(lane);
         if (session.agent === 'codex' && !e.managed) {
-          const waiting = this.#takeText(lane.id, actor, e.session_id);
+          const waiting = offer ? this.#offerHook(lane.id, actor, e.session_id) : this.#takeText(lane.id, actor, e.session_id);
           if (waiting || problems.length) {
             // A blocked Stop continues the same native turn without another UserPromptSubmit hook.
             session.baseTree = snapshot(lane.repoRoot);
             this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
-            return { decision: 'block', reason: [waiting, ...problems].filter(Boolean).join('\n') };
+            return r({ decision: 'block', reason: [waiting, ...problems].filter(Boolean).join('\n') }, offer && !!waiting);
           }
         }
-        if (!problems.length) return undefined;
-        return { decision: 'block', reason: `The screen map at .avec/map.json has problems. Fix them:\n- ${problems.join('\n- ')}` };
+        if (!problems.length) return r(undefined);
+        return r({ decision: 'block', reason: `The screen map at .avec/map.json has problems. Fix them:\n- ${problems.join('\n- ')}` });
       }
       default:
-        return undefined;
+        return r(undefined);
     }
   }
 
@@ -522,6 +543,12 @@ export class Lanes {
     return this.#present(got.comments, got.notes);
   }
 
+  /** Like `#takeText`, for a hook's answer: offered until the answer is written (`hook`'s ack), or the session's next sign of life. */
+  #offerHook(laneId: Id, actor: Actor, sessionId: string): string | undefined {
+    if (this.#woken.has(sessionId)) return undefined; // A woken turn gets only what it was offered.
+    return this.#offerText(laneId, actor.kind === 'agent' ? actor.agent : 'claude', sessionId, this.ackMs)?.text;
+  }
+
   /**
    * Like `#takeText`, but nothing counts as handed over until the session confirms it: the comments are offered,
    * and logged as delivered on `ack`, on the session's next sign of life, or when it reads their thread.
@@ -614,6 +641,21 @@ export class Lanes {
   sessionListening(laneId: Id): boolean {
     for (const sessionId of this.#waiters.keys()) if (this.#sessions.get(sessionId)?.laneId === laneId) return true;
     return false;
+  }
+
+  /** The lane a session works in, as its hooks or the log say. */
+  sessionLane(sessionId: string): Id | undefined {
+    if (!sessionId) return undefined;
+    const laneId = (this.#sessions.get(sessionId) ?? this.#recall(sessionId))?.laneId;
+    return laneId && this.store.state.lanes[laneId] ? laneId : undefined;
+  }
+
+  /** Whether this daemon knows `sessionId` as an agent session of this lane: by its hooks, the log, a woken turn or a linked chat. */
+  knowsSession(sessionId: string, laneId: Id): boolean {
+    if (!sessionId) return false;
+    if (this.sessionLane(sessionId) === laneId) return true;
+    if (this.#woken.has(sessionId) && [...this.#inFlight.values()].some((f) => f.sessionId === sessionId && f.laneId === laneId)) return true;
+    return (['claude', 'codex'] as const).some((agent) => this.store.meta(`native:${laneId}:${agent}`) === sessionId || this.store.meta(`binding:${laneId}:${agent}`) === sessionId);
   }
 
   /** Whether something has this session open now: it is listening, or a turn of it is running. */

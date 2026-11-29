@@ -87,6 +87,55 @@ test('the session showing signs of life confirms what it was offered', async () 
   assert.equal(store.state.delivered['c_aaaaaaa3']?.sessionId, 's1');
 });
 
+test('comments in a hook answer count only once the answer was written; a dropped one is offered again', () => {
+  const { store, lanes, lane, say } = setup();
+  const root = lane.repoRoot;
+  const deliveredTo = (id: string) => store.state.delivered[id]?.sessionId;
+  say(me, 'ddddddd1');
+  const prompt = lanes.hook({ hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: root });
+  assert.match(JSON.stringify(prompt.answer), /ddddddd1/);
+  assert.equal(deliveredTo('c_ddddddd1'), undefined, 'not yet: the answer has not been written');
+  assert.deepEqual(lanes.waitingFor(lane.id), [], 'and not offered to anyone else meanwhile');
+  prompt.nack(); // The connection closed first.
+  assert.deepEqual(lanes.waitingFor(lane.id).map((c) => c.id), ['c_ddddddd1']);
+  lanes.hook({ hook_event_name: 'Stop', session_id: 's1', cwd: root }).ack();
+  const again = lanes.hook({ hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: root });
+  assert.match(JSON.stringify(again.answer), /ddddddd1/);
+  again.ack();
+  assert.equal(deliveredTo('c_ddddddd1'), 's1');
+  again.nack();
+  assert.equal(deliveredTo('c_ddddddd1'), 's1', 'a late nack changes nothing');
+  lanes.hook({ hook_event_name: 'Stop', session_id: 's1', cwd: root });
+});
+
+test('a Codex Stop that blocks with comments records them only once the block was written', () => {
+  const { store, lanes, lane } = setup();
+  const root = lane.repoRoot;
+  const codex = (event: string) => lanes.hook({ agent: 'codex', hook_event_name: event, session_id: 'codex:t1', cwd: root });
+  codex('UserPromptSubmit').ack();
+  const comment: Comment = { id: 'c_eeeeeee1', threadId: 't_eeeeeee1', author: me, text: '@codex make it blue', mentions: [{ kind: 'agent', agent: 'codex' }], createdAt: Date.now() };
+  store.append(me, { type: 'thread.opened', thread: { id: 't_eeeeeee1', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment });
+  const stop = codex('Stop');
+  assert.equal((stop.answer as { decision?: string }).decision, 'block');
+  assert.equal(store.state.deliveredByAgent['c_eeeeeee1:codex'], undefined);
+  stop.nack();
+  assert.deepEqual(lanes.waitingFor(lane.id, 'codex').map((c) => c.id), ['c_eeeeeee1']);
+  const again = codex('Stop');
+  assert.equal((again.answer as { decision?: string }).decision, 'block');
+  again.ack();
+  assert.ok(store.state.deliveredByAgent['c_eeeeeee1:codex']);
+});
+
+test('only a session the daemon knows in a lane counts as one of that lane', () => {
+  const { lanes, lane, hook } = setup();
+  hook('UserPromptSubmit', 's-known');
+  assert.equal(lanes.knowsSession('s-known', lane.id), true);
+  assert.equal(lanes.knowsSession('s-unknown', lane.id), false);
+  assert.equal(lanes.knowsSession('', lane.id), false);
+  assert.equal(lanes.knowsSession('s-known', 'lane_other'), false);
+  hook('Stop', 's-known');
+});
+
 test('a chat that acts without asking gets only the owner’s comments; others are held, visibly', async () => {
   const { store, lanes, lane, say, hook } = setup();
   const mine = say(me, 'bbbbbbb1');

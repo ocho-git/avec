@@ -6,7 +6,16 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import sharp, { type Sharp } from 'sharp';
 import { Tiles } from './tiles.ts';
-import { apply, emptyState, type Actor, type CanvasState, type LogEntry, type Op } from '@avec/protocol';
+import { apply, emptyState, type Actor, type CanvasState, type DeviceKey, type LogEntry, type Op } from '@avec/protocol';
+
+/** A browser this Mac's owner trusts to sign answers for them, kept on this Mac only. */
+export interface TrustedDevice {
+  id: string;
+  personId: string;
+  name: string;
+  publicKey: DeviceKey;
+  trustedAt: number;
+}
 
 /** Where Avec keeps its data. `AVEC_HOME` overrides it, which the tests use. */
 export function avecHome(): string {
@@ -25,6 +34,11 @@ export class Store {
   #outbox: LogEntry[] = [];
   #notifying = false;
   #roomHead = 0;
+  /**
+   * Looks at each entry the room sends down before it is copied: returns the entry to copy (maybe changed), or why it
+   * is left out. Set by the daemon once it knows which canvas it shares (devices.ts).
+   */
+  roomGate: ((entry: LogEntry) => LogEntry | string) | undefined;
 
   /** The room's number of the last entry copied down from it. */
   get roomHead(): number {
@@ -41,6 +55,8 @@ export class Store {
     this.#db.exec('pragma journal_mode = wal');
     this.#db.exec('create table if not exists log (seq integer primary key, at integer not null, actor text not null, op text not null)');
     this.#db.exec('create table if not exists meta (key text primary key, value text not null)');
+    // Browsers the owner trusts, decided on this Mac. Never filled from the room.
+    this.#db.exec('create table if not exists devices (id text primary key, person text not null, name text not null, key text not null, trusted_at integer not null)');
     // `room`: set on entries that were born in a shared room and copied down, to the room's number for them.
     if (!(this.#db.prepare('pragma table_info(log)').all() as { name: string }[]).some((column) => column.name === 'room')) this.#db.exec('alter table log add column room integer');
     const head = this.#db.prepare("select value from meta where key = 'roomHead'").get() as { value: string } | undefined;
@@ -63,7 +79,31 @@ export class Store {
   copyDown(entry: LogEntry): LogEntry | undefined {
     if (entry.seq <= this.#roomHead) return undefined;
     this.#setRoomHead(entry.seq);
-    return this.#add({ seq: this.state.seq + 1, at: entry.at, actor: entry.actor, op: entry.op, room: entry.seq });
+    const kept = this.roomGate ? this.roomGate(entry) : entry;
+    if (typeof kept === 'string') {
+      console.log(`${new Date().toISOString()} left out room entry ${entry.seq} (${entry.op.type}): ${kept}`);
+      return undefined;
+    }
+    return this.#add({ seq: this.state.seq + 1, at: kept.at, actor: kept.actor, op: kept.op, room: entry.seq });
+  }
+
+  /** The browsers this Mac's owner trusts. */
+  trustedDevices(): TrustedDevice[] {
+    const rows = this.#db.prepare('select id, person, name, key, trusted_at from devices order by trusted_at').all() as { id: string; person: string; name: string; key: string; trusted_at: number }[];
+    return rows.map((r) => ({ id: r.id, personId: r.person, name: r.name, publicKey: JSON.parse(r.key) as DeviceKey, trustedAt: r.trusted_at }));
+  }
+
+  trustedDevice(id: string): TrustedDevice | undefined {
+    return this.trustedDevices().find((d) => d.id === id);
+  }
+
+  trustDevice(device: Omit<TrustedDevice, 'trustedAt'>, at = Date.now()): void {
+    this.#db.prepare('insert into devices (id, person, name, key, trusted_at) values (?, ?, ?, ?, ?) on conflict (id) do update set person = excluded.person, name = excluded.name, key = excluded.key').run(device.id, device.personId, device.name, JSON.stringify(device.publicKey), at);
+  }
+
+  /** Returns whether there was one. */
+  forgetDevice(id: string): boolean {
+    return Number(this.#db.prepare('delete from devices where id = ?').run(id).changes) > 0;
   }
 
   /** A small thing remembered beside the log, such as which Mac the room takes this one for. */

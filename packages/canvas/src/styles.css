@@ -8302,6 +8302,13 @@ button:disabled {
   opacity: 0.45;
 }
 
+.talk-ask-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
 /* On Claude's face: how many things wait for its owner to allow. */
 .agent-face-asks {
   position: absolute;

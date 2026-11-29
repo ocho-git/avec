@@ -52,6 +52,8 @@ export type PeopleEvent =
 export interface You {
   host: string;
   owner: { id: string; name: string };
+  /** Who owns the shared canvas, as the room told this Mac. */
+  canvasOwner?: string;
 }
 
 /** What became of a proposed op: appended at `seq`, or refused with a reason in plain words. */

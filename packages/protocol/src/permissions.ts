@@ -20,6 +20,27 @@ export function ownsLane(lane: Lane | undefined, person: Id, here: Here = {}): b
   return lane.owner === person || (lane.host === undefined && (here.owners?.has(person) ?? false)) || (lane.host !== undefined && lane.host === here.host && (here.owners?.has(person) ?? false));
 }
 
+/**
+ * Who may resolve, reopen or release a thread: whoever started it, the owner of the Mac that hosts its lane, and the
+ * canvas's owner. Releasing hands the agent's thread back to people, so it is as narrow as resolving.
+ * `canvasOwner`: whether `person` owns the canvas, which the room knows from its members list.
+ */
+export function mayChangeThread(state: CanvasState, threadId: Id, person: Id, here: Here = {}, canvasOwner = false): boolean {
+  const thread = state.threads[threadId];
+  if (!thread) return false;
+  if (canvasOwner) return true;
+  const author = commentsOf(state, threadId)[0]?.author;
+  const self = (id: Id) => id === person || (here.owners?.has(person) === true && here.owners.has(id));
+  return (author?.kind === 'person' && self(author.id)) || ownsLane(state.lanes[thread.anchor.laneId], person, here);
+}
+
+/** Who may remove a drawing or a picture: whoever made it, and the canvas's owner. */
+export function mayRemoveMark(author: { kind: string; id?: Id } | undefined, person: Id, here: Here = {}, canvasOwner = false): boolean {
+  if (canvasOwner) return true;
+  if (author?.kind !== 'person' || !author.id) return false;
+  return author.id === person || (here.owners?.has(person) === true && here.owners.has(author.id));
+}
+
 /** Whether `person` was taken off the canvas and no Mac's owner has let them back in since. */
 export function wasRemoved(state: CanvasState, person: Id): boolean {
   return state.removed?.[person] !== undefined;

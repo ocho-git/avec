@@ -36,7 +36,8 @@ import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
-import { isSeen, maySeeChat, ownsLane, pingsFor } from '@avec/protocol';
+import { isSeen, laneOfTake, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, takeById, type RunWait } from '@avec/protocol';
+import { browserDevice, trustedHere, untrustedLine } from './store/device-key.ts';
 import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
 import { ChatField } from './ui/ChatField.tsx';
@@ -787,6 +788,23 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       names,
     };
   }, [room, roomMe, directory, you, online, source]);
+  // Whether the one looking owns the canvas: they may tidy anyone's threads and pictures.
+  const canvasOwner = room ? roomMe?.canvases.some((c) => c.id === canvasId && c.role === 'owner') === true : !!you?.canvasOwner && viewer.here.owners?.has(you.canvasOwner) === true;
+  const mayChange = useCallback((threadId: Id) => source === 'fixture' || (!!viewer.me && mayChangeThread(state, threadId, viewer.me, viewer.here, canvasOwner)), [source, viewer, state, canvasOwner]);
+  const mayRemove = useCallback((author: Stroke['author'] | undefined) => source === 'fixture' || (!!viewer.me && mayRemoveMark(author, viewer.me, viewer.here, canvasOwner)), [source, viewer, canvasOwner]);
+  // On the shared canvas, this browser's key: offered once, so its person can trust it on their Mac and sign answers.
+  const [deviceId, setDeviceId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!room || !ready || !roomMe) return;
+    let gone = false;
+    void browserDevice().then((d) => {
+      if (gone || !d) return;
+      setDeviceId(d.id);
+      if (!state.devices?.[d.id]) void store.propose({ type: 'device.offered', personId: roomMe.person.id, deviceId: d.id, publicKey: d.publicKey, name: d.name });
+    });
+    return () => void (gone = true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room, ready, roomMe, store]);
   const listeningNow = useMemo<Listening>(() => ({
     // A lane whose Mac is offline says that instead: it takes precedence over "nobody is listening".
     absent: (id) => !laneOffline(state.lanes[id], viewer) && nobodyListening(state, id, listening),
@@ -828,6 +846,34 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (!result.ok) say(result.reason, 'error');
   }, [raised, you, propose, say]);
   const running = useMemo(() => (source === 'daemon' ? othersRunning(state, viewer) : []), [state, rev, source, viewer]);
+  // Changes made for someone below level 3 on a Mac, waiting for a yes from someone who may start processes there.
+  const runAsks = useMemo(() => Object.values(state.runs ?? {}).flatMap((run: RunWait) => {
+    const lane = state.lanes[run.laneId] ?? state.lanes[laneOfTake(state, run.laneId) ?? ''];
+    if (run.allowedAt !== undefined || !lane || !viewer.me || levelOn(state, lane, viewer.me, viewer.here) < 3) return [];
+    return [{ run, lane, mine: ownsLane(lane, viewer.me, viewer.here) }];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [state, rev, viewer]);
+  const allowRun = useCallback(async (run: RunWait) => {
+    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId });
+    if (!result.ok) say(result.reason, 'error');
+  }, [propose, say]);
+  // On this Mac's own page: browsers offered on the shared canvas that this Mac does not trust yet.
+  const [offers, setOffers] = useState<{ id: string; personId: string; name: string; code: string; owner: boolean }[]>([]);
+  const [notNow, setNotNow] = useState<ReadonlySet<string>>(new Set());
+  const offeredCount = Object.keys(state.devices ?? {}).length;
+  useEffect(() => {
+    if (source !== 'daemon' || !ready || !you) return;
+    void fetch(`${imageBase}/devices`).then((r) => (r.ok ? r.json() : { devices: [] })).then((b: { devices?: { id: string; personId: string; name: string; code: string; owner: boolean; trusted: boolean }[] }) => {
+      setOffers((b.devices ?? []).filter((d) => !d.trusted));
+    }, () => undefined);
+  }, [source, ready, you, imageBase, offeredCount]);
+  const trustDevice = useCallback(async (id: string) => {
+    const r = await fetch(`${imageBase}/devices/${id}/trust`, { method: 'POST' }).catch(() => undefined);
+    if (!r?.ok) return say('This browser could not be trusted. Try `avec devices` in a terminal.', 'error');
+    setOffers((list) => list.filter((d) => d.id !== id));
+    say('Trusted. Answers from that browser now count on this Mac.');
+  }, [imageBase, say]);
+  const shownOffers = offers.filter((d) => !notNow.has(d.id));
 
   // Other people on a shared canvas: what we send of ourselves, who is here, what they selected, following one.
   const hub = store.presence;
@@ -1191,7 +1237,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         }
         case 'KeyR': {
           // Resolve the open comment; again to reopen it.
-          if (command || !selectedThread) return;
+          if (command || !selectedThread || !mayChange(selectedThread.id)) return;
           void propose({ type: selectedThread.status === 'resolved' ? 'thread.reopened' : 'thread.resolved', threadId: selectedThread.id });
           break;
         }
@@ -1206,7 +1252,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           break;
         case 'Backspace':
         case 'Delete':
-          if (!selectedMedia) return;
+          if (!selectedMedia || !mayRemove(selectedMedia.author)) return;
           void deleteMedia(selectedMedia.id);
           break;
         case 'Escape':
@@ -1227,7 +1273,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim, helpOpen, hs, huddle, roomApi, canvasId, layout, select, rows, inboxFilter, showResolved, openThreadFromList, selectedThread, propose, panels, side, rightTab]);
+  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim, helpOpen, hs, huddle, roomApi, canvasId, layout, select, rows, inboxFilter, showResolved, openThreadFromList, selectedThread, propose, panels, side, rightTab, mayChange, mayRemove]);
 
 
   // What the open panel belongs to: it floats 20 px right of that (a still, a picture, a drawing, a spot), never
@@ -1542,6 +1588,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             mac={macOf(ownerName(state, lane, viewer), viewer.me !== null && ownsLane(lane, viewer.me, viewer.here))}
             now={now}
             shared={room || you !== null}
+            room={room}
             propose={propose}
           />
         )}
@@ -1619,9 +1666,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               comparing={comparing}
               onBack={selection?.kind === 'thread' && selection.beside ? backToThreadStill : undefined}
               onCopyLink={copyLink}
+              mayChange={mayChange(selectedThread.id)}
             />
           ) : selectedMedia ? (
-            <MediaPanel media={selectedMedia} now={now} onDelete={() => void deleteMedia(selectedMedia.id)} onClose={() => setSelection(null)} />
+            <MediaPanel media={selectedMedia} now={now} onDelete={mayRemove(selectedMedia.author) ? () => void deleteMedia(selectedMedia.id) : undefined} onClose={() => setSelection(null)} />
           ) : selection?.kind === 'place' && lane ? (
             <PlaceComposer lane={lane} at={selection} view={view} propose={propose} onOpenThread={(id) => select({ kind: 'thread', threadId: id })} onClose={() => setSelection(null)} />
           ) : selectedFrame && selection?.kind === 'frame' ? (
@@ -1650,8 +1698,38 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           ) : null}
         </Anchored>
       )}
-      {(raised || running.length > 0 || huddleNotice || (activeTakes && !takesOpen)) && (
+      {(raised || running.length > 0 || huddleNotice || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0) && (
         <div className="mac-notices" role="status">
+          {shownOffers.slice(0, 2).map((d) => (
+            <div key={d.id} className="mac-notice">
+              <span className="mac-notice-text">
+                {d.owner ? 'Your browser' : `${personName(state, d.personId, viewer.names)}’s browser`} “{d.name}” wants to approve for this Mac. Its code is {d.code}.
+              </span>
+              <button type="button" className="text-button" data-strong onClick={() => void trustDevice(d.id)}>
+                Trust this device
+              </button>
+              <button type="button" className="icon-button" onClick={() => setNotNow((s) => new Set([...s, d.id]))} aria-label="Not now">
+                <CloseIcon />
+              </button>
+            </div>
+          ))}
+          {runAsks.slice(0, 2).map(({ run, lane, mine }) => {
+            const mac = mine ? 'this Mac' : macOf(ownerName(state, lane, viewer), false);
+            const take = run.laneId !== lane.id ? takeById(state, run.laneId)?.take : undefined;
+            const untrusted = room && !trustedHere(state, lane.host) ? untrustedLine(mine ? 'your Mac' : mac) : null;
+            return (
+              <div key={run.laneId} className="mac-notice">
+                <span className="mac-notice-text">
+                  {untrusted ?? `${personName(state, run.by.id, viewer.names, run.by.name)}’s ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`}
+                </span>
+                {!untrusted && (
+                  <button type="button" className="text-button" data-strong onClick={() => void allowRun(run)}>
+                    Build and run
+                  </button>
+                )}
+              </div>
+            );
+          })}
           {huddleNotice && (
             <div className="mac-notice">
               <span className="dot" data-kind="done" />

@@ -3,6 +3,7 @@
 // the Mac check that too. What is sent from here is a comment on the lane, so the usual rule decides whether it
 // reaches the agent.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { trustedHere, untrustedLine } from '../store/device-key.ts';
 import { ownsLane, type CanvasState, type Lane, type Op } from '@avec/protocol';
 import { agentPresence, presenceLine, promptText } from '../model/agentpresence.ts';
 import type { Viewer } from '../model/asks.ts';
@@ -29,10 +30,12 @@ export interface ChatPanelProps {
   now: number;
   /** On a shared canvas: the owner can share the conversation from here. */
   shared: boolean;
+  /** On the shared canvas itself (not a Mac's own page): answers go signed by this browser, and its Mac must trust it. */
+  room?: boolean;
   propose(op: Op): Promise<{ ok: true } | { ok: false; reason: string }>;
 }
 
-export function ChatPanel({ active = true, store, state, lane, listening, offline, viewer, owner, mac, now, shared, propose }: ChatPanelProps) {
+export function ChatPanel({ active = true, store, state, lane, listening, offline, viewer, owner, mac, now, shared, room = false, propose }: ChatPanelProps) {
   const view = useSyncExternalStore(store.chat.subscribe, store.chat.get);
   const [text, setText] = useState('');
   const [sent, setSent] = useState<string[]>([]);
@@ -75,7 +78,10 @@ export function ChatPanel({ active = true, store, state, lane, listening, offlin
   const blocks = useMemo(() => chatBlocks(items, mine ? 'You' : owner, myName), [items, mine, owner, myName]);
   const pending = useMemo(() => stillPending(sent, items), [sent, items]);
   // What it waits for the Mac's owner to allow, oldest first. Only the owner can answer.
-  const asks = Object.values(state.approvals).filter((a) => a.laneId === lane.id && !a.sessionId.startsWith('codex:') && !a.answer).sort((a, b) => a.at - b.at);
+  // Older than the Mac waits for an answer: it has stopped asking, even if the canvas never heard.
+  const asks = Object.values(state.approvals).filter((a) => a.laneId === lane.id && !a.sessionId.startsWith('codex:') && !a.answer && now - a.at < APPROVAL_WAIT_MS).sort((a, b) => a.at - b.at);
+  // The Mac takes an answer from the shared canvas only from a browser it trusts. Until then, say so and ask nothing.
+  const untrusted = room && mine && !trustedHere(state, lane.host) ? untrustedLine(mac) : null;
 
   // Stays at the newest line, unless someone scrolled up to read.
   useLayoutEffect(() => {
@@ -209,7 +215,7 @@ export function ChatPanel({ active = true, store, state, lane, listening, offlin
               </div>
             ))}
             {asks.map((a) => (
-              <Ask key={a.id} tool={a.tool} summary={a.summary} name={name} owner={owner} mine={mine} answer={(answer) => void propose({ type: 'approval.answered', requestId: a.id, answer })} />
+              <Ask key={a.id} tool={a.tool} summary={a.summary} name={name} owner={owner} mine={mine} untrusted={untrusted} answer={(answer) => propose({ type: 'approval.answered', requestId: a.id, answer })} />
             ))}
             {presence.kind === 'working' && asks.length === 0 && (
               <div className="talk-working" aria-label="Working">
@@ -245,23 +251,40 @@ export function ChatPanel({ active = true, store, state, lane, listening, offlin
 }
 
 /** Something the agent wants to do that only the Mac's owner can allow. */
-function Ask({ tool, summary, name, owner, mine, answer }: { tool: string; summary: string; name: string; owner: string; mine: boolean; answer(answer: 'allow' | 'deny'): void }) {
+/** How long a Mac waits for an approval before it counts as a no (approvals.ts), and a little more. */
+const APPROVAL_WAIT_MS = 35 * 60_000;
+
+function Ask({ tool, summary, name, owner, mine, untrusted, answer }: { tool: string; summary: string; name: string; owner: string; mine: boolean; untrusted: string | null; answer(answer: 'allow' | 'deny'): Promise<{ ok: true } | { ok: false; reason: string }> }) {
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const say = (a: 'allow' | 'deny') => {
+    setBusy(true);
+    setProblem(null);
+    void answer(a).then((r) => {
+      if (!r.ok) {
+        setBusy(false);
+        setProblem(r.reason);
+      }
+    });
+  };
   const verb = tool === 'Bash' ? 'run' : tool === 'WebFetch' || tool === 'WebSearch' ? 'look this up' : 'do this';
   return (
     <div className="talk-ask" role="group" aria-label={`${name} asks to ${verb}`}>
       <span className="talk-ask-title">{mine ? `${name} wants to ${verb}` : `${name} is waiting for ${owner} to allow this`}</span>
       <code className="talk-ask-what">{summary}</code>
-      {mine ? (
+      {mine && untrusted ? (
+        <p className="talk-ask-note">{untrusted}</p>
+      ) : mine ? (
         <div className="talk-ask-buttons">
-          <button type="button" className="talk-ask-deny" disabled={busy} onClick={() => (setBusy(true), answer('deny'))}>
+          <button type="button" className="talk-ask-deny" disabled={busy} onClick={() => say('deny')}>
             Deny
           </button>
-          <button type="button" className="talk-ask-allow" disabled={busy} onClick={() => (setBusy(true), answer('allow'))}>
+          <button type="button" className="talk-ask-allow" disabled={busy} onClick={() => say('allow')}>
             Allow
           </button>
         </div>
       ) : null}
+      {problem && <p className="talk-ask-note" role="alert">{problem}</p>}
     </div>
   );
 }

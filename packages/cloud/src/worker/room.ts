@@ -539,7 +539,7 @@ export class CanvasRoom extends DurableObject<Env> {
         const hash = op.type === 'media.added' && typeof op.media?.image?.hash === 'string' ? op.media.image.hash : undefined;
         const stored = hash && /^[0-9a-f]{32}$/.test(hash) ? (await this.env.IMAGES.head(`${attached.canvasId}/${hash}`)) !== null : false;
         // Allowing what an agent does needs a real sign-in within the last day, checked in `propose`.
-        const { reply, entry } = room.propose(who.person, message.id, message.op, () => stored, Date.now(), who.signedInAt);
+        const { reply, entry } = room.propose(who.person, message.id, message.op, () => stored, Date.now(), who.signedInAt, who.role === 'owner');
         this.#send(ws, reply);
         if (entry) this.#broadcast(room, [entry]);
       }
@@ -548,7 +548,9 @@ export class CanvasRoom extends DurableObject<Env> {
 
     if (message.t === 'host') {
       ws.serializeAttachment({ ...attached, ready: true } satisfies Attached);
-      for (const answer of room.hostHello(who.host, message.have, who.owner)) this.#send(ws, answer);
+      // Who owns the canvas, for the Mac's own check of changes to its threads.
+      const canvasOwner = (await directory(this.env).members(attached.canvasId).catch(() => [])).find((m) => m.role === 'owner')?.id;
+      for (const answer of room.hostHello(who.host, message.have, who.owner, canvasOwner)) this.#send(ws, answer);
       this.#tellOnline();
       // Back after a drop: what is being watched, and the history for each who is watching.
       this.#tellChatWatch(room);
@@ -558,7 +560,7 @@ export class CanvasRoom extends DurableObject<Env> {
         if (a?.ready && a.who.kind === 'person' && lane?.host === who.host && maySeeChat(room.state, lane, a.who.person.id)) this.#send(ws, { t: 'chatWant', laneId: lane.id, person: a.who.person.id, to: a.conn });
       }
     } else if (message.t === 'forward') {
-      const { reply, appended, refused } = room.forward(who.host, who.owner, message.entries);
+      const { reply, appended, refused } = room.forward(who.host, who.owner, message.entries, Date.now(), who.role === 'owner');
       for (const no of refused) console.warn(`canvas ${attached.canvasId}: refused entry ${no.seq} from ${who.host}: ${no.reason}`);
       this.#send(ws, reply);
       this.#broadcast(room, appended);

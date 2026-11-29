@@ -5,7 +5,7 @@ import { actorName } from '../model/people.ts';
 import { useDirectory } from './People.tsx';
 
 /** A picture someone added: who, when, how large, and a way to take it off the canvas. */
-export function MediaPanel({ media, now, onDelete, onClose }: { media: Media; now: number; onDelete(): void; onClose(): void }) {
+export function MediaPanel({ media, now, onDelete, onClose }: { media: Media; now: number; onDelete?: (() => void) | undefined; onClose(): void }) {
   const dir = useDirectory();
   return (
     <aside className="panel" aria-label="Picture">
@@ -16,10 +16,12 @@ export function MediaPanel({ media, now, onDelete, onClose }: { media: Media; no
             {actorName(media.author, dir)} · {timeAgo(media.createdAt, now)}
           </p>
         </div>
-        <button type="button" className="text-button" onClick={onDelete} title="Delete  ⌫">
-          <TrashIcon />
-          Delete
-        </button>
+        {onDelete && (
+          <button type="button" className="text-button" onClick={onDelete} title="Delete  ⌫">
+            <TrashIcon />
+            Delete
+          </button>
+        )}
         <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
           <CloseIcon />
         </button>

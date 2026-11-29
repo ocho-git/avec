@@ -1,0 +1,181 @@
+// Running a change asked for by someone who may not start processes on this Mac.
+//
+// Level 2 lets someone prompt this Mac's agent; level 3 lets them start processes here. A change the agent made for
+// someone below level 3 runs as soon as anything builds or serves it: a web dev server reloads it, a Swift macro or
+// build plugin in the app's own code runs at build time, the built app runs in the simulator. So running it counts as
+// starting a process. While a lane holds such a change (from a woken turn, or any turn that was handed their words),
+// its web preview is stopped and nothing builds it: not the build and stills after a turn, not a take's build, not
+// the agent's own `build_app`. The log says the build waits (`run.waiting`); the Mac's owner, or someone at level 3
+// here, says yes (`run.allowed`), checked on this Mac, and it builds, takes its stills and restarts the preview as usual.
+import { laneOfTake, levelOn, ownsLane, type Comment, type Id, type Lane, type LogEntry, type Take, type Version } from '@avec/protocol';
+import type { Lanes } from './lanes.ts';
+import type { Store } from './store.ts';
+
+const system = { kind: 'system' } as const;
+
+export type Who = { id: Id; name: string };
+
+interface Hold {
+  by: Who;
+  /** The web preview was running when the hold began: it is started again on a yes. */
+  preview: boolean;
+}
+
+export interface RunsOptions {
+  /** Stops the lane's web preview. Says whether it was running. */
+  stopPreview(lane: Lane): boolean;
+  /** Builds the lane and takes its stills as after any turn, and starts its web preview again if `preview`. */
+  run(lane: Lane, preview: boolean): void;
+}
+
+export class Runs {
+  readonly store: Store;
+  readonly lanes: Lanes;
+  #options: RunsOptions;
+  /** Takes whose build waits, by take id: the build to run on a yes. Kept in memory only. */
+  #takes = new Map<Id, () => Promise<unknown>>();
+  /** `run.allowed` entries this Mac appended for its owner's own action: nothing more to do for them. */
+  #quiet = new Set<string>();
+
+  constructor(store: Store, lanes: Lanes, options: RunsOptions) {
+    this.store = store;
+    this.lanes = lanes;
+    this.#options = options;
+    store.subscribe((entry) => this.#onEntry(entry));
+  }
+
+  /** Whether the person may not start processes on the lane's Mac. */
+  restricted(lane: Lane, person: Id): boolean {
+    return !ownsLane(lane, person, this.lanes.here) && levelOn(this.store.state, lane, person, this.lanes.here) < 3;
+  }
+
+  /** The first author among these comments who may not start processes there. */
+  restrictedAuthor(lane: Lane, comments: readonly Comment[]): Who | undefined {
+    const c = comments.find((c) => c.author.kind === 'person' && this.restricted(lane, c.author.id));
+    return c?.author.kind === 'person' ? { id: c.author.id, name: c.author.name } : undefined;
+  }
+
+  #hold(laneId: Id): Hold | undefined {
+    try {
+      return JSON.parse(this.store.meta(`run-hold:${laneId}`) ?? 'null') ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Whether the lane holds a change nobody who may start processes here has said yes to. */
+  held(laneId: Id): Hold | undefined {
+    return this.#hold(laneId);
+  }
+
+  /** From now on the lane holds `by`'s change: its preview stops and nothing builds it. */
+  hold(laneId: Id, by: Who): void {
+    const lane = this.store.state.lanes[laneId];
+    if (!lane) return;
+    const known = this.#hold(laneId);
+    const stopped = this.#options.stopPreview(lane);
+    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by: known?.by ?? by, preview: (known?.preview ?? false) || stopped } satisfies Hold));
+  }
+
+  /**
+   * A new version of a lane. Returns true when it holds such a change: then the log says the build waits, and the
+   * caller builds nothing. Looks at whose words reached the session that made it, and at a take that was picked.
+   */
+  afterVersion(lane: Lane, version: Version): boolean {
+    const by = this.#hold(lane.id)?.by ?? this.#madeFor(lane, version);
+    if (!by) return false;
+    this.hold(lane.id, by);
+    this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: version.id, by: this.#hold(lane.id)!.by });
+    return true;
+  }
+
+  /** Someone below level 3 whose words this version was made from, if any. */
+  #madeFor(lane: Lane, version: Version): Who | undefined {
+    const state = this.store.state;
+    const versions = state.laneVersions[lane.id] ?? [];
+    const before = state.versions[versions[versions.indexOf(version.id) - 1] ?? '']?.createdAt ?? 0;
+    if (version.sessionId) {
+      const handed = Object.entries(state.delivered).filter(([, d]) => d.sessionId === version.sessionId && d.at > before).map(([id]) => state.comments[id]).filter((c): c is Comment => !!c);
+      const by = this.restrictedAuthor(lane, handed);
+      if (by) return by;
+    }
+    // A take brought in: asked for, or picked, by someone below level 3, and never run here with a yes.
+    const picked = Object.values(state.iterations).find((it) => it.versionId === version.id);
+    if (picked && !state.runs?.[picked.picked ?? '']?.allowedAt) {
+      if (picked.author.kind === 'person' && this.restricted(lane, picked.author.id)) return { id: picked.author.id, name: picked.author.name };
+      if (picked.pickingBy && this.restricted(lane, picked.pickingBy)) return { id: picked.pickingBy, name: nameOf(this.store, picked.pickingBy) };
+    }
+    return undefined;
+  }
+
+  /**
+   * Whether a take's build waits: its lane holds such a change, or the takes were asked for by someone below level 3.
+   * Then the log says so and `build` runs on a yes.
+   */
+  holdTake(lane: Lane, take: Take, build: () => Promise<unknown>): boolean {
+    const it = this.store.state.iterations[this.store.state.takeOf[take.id] ?? ''];
+    const author = it?.author.kind === 'person' && this.restricted(lane, it.author.id) ? { id: it.author.id, name: it.author.name } : undefined;
+    const by = this.#hold(lane.id)?.by ?? author;
+    const versionId = take.versionId ?? this.store.state.iterations[it?.id ?? '']?.takes.find((t) => t.id === take.id)?.versionId;
+    if (!by || !versionId) return false;
+    this.#takes.set(take.id, build);
+    this.store.append(system, { type: 'run.waiting', laneId: take.id, versionId, by });
+    return true;
+  }
+
+  /**
+   * The owner ran the lane themselves (`avec capture`, starting the preview): that is their yes. The hold ends and
+   * the canvas stops asking, with nothing more run for it.
+   */
+  ownerRan(lane: Lane, me: { kind: 'person'; id: Id; name: string }): void {
+    if (!this.#hold(lane.id)) return;
+    this.store.setMeta(`run-hold:${lane.id}`, 'null');
+    const waiting = this.store.state.runs?.[lane.id];
+    if (waiting && waiting.allowedAt === undefined) {
+      this.#quiet.add(`${lane.id}:${waiting.versionId}`);
+      this.store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: waiting.versionId });
+    }
+  }
+
+  #onEntry(entry: LogEntry): void {
+    const { op } = entry;
+    if (op.type === 'comment.delivered') {
+      // Words of someone below level 3 reached the lane's agent: from now on its change is held.
+      const comment = this.store.state.comments[op.commentId];
+      const lane = this.#local(this.store.state.threads[comment?.threadId ?? '']?.anchor.laneId);
+      const by = lane && comment ? this.restrictedAuthor(lane, [comment]) : undefined;
+      if (lane && by) this.hold(lane.id, by);
+      return;
+    }
+    if (op.type !== 'run.allowed') return;
+    if (this.#quiet.delete(`${op.laneId}:${op.versionId}`)) return;
+    const lane = this.#local(op.laneId);
+    // On this Mac, from someone who may start processes here, for the version that waits. Copied down from the room,
+    // it was checked for a trusted browser's signature already (devices.ts).
+    if (!lane || entry.actor.kind !== 'person' || this.restricted(lane, entry.actor.id)) return;
+    const waiting = this.store.state.runs?.[op.laneId];
+    if (!waiting || waiting.versionId !== op.versionId) return;
+    if (op.laneId !== lane.id) {
+      const build = this.#takes.get(op.laneId);
+      this.#takes.delete(op.laneId);
+      if (build) void build().catch((error) => console.error(`${new Date().toISOString()} a take’s build failed: ${error instanceof Error ? error.message : error}`));
+      else console.log(`${new Date().toISOString()} a take’s build was allowed, but this Mac restarted since: its stills stay as they are`);
+      return;
+    }
+    const hold = this.#hold(lane.id);
+    this.store.setMeta(`run-hold:${lane.id}`, 'null');
+    this.#options.run(lane, hold?.preview ?? false);
+  }
+
+  /** This Mac's own lane (or a take of one), when `laneId` is one. */
+  #local(laneId: Id | undefined): Lane | undefined {
+    const state = this.store.state;
+    const lane = state.lanes[laneId ?? ''] ?? state.lanes[laneOfTake(state, laneId ?? '') ?? ''];
+    return lane && (lane.host === undefined || lane.host === this.lanes.here.host) ? lane : undefined;
+  }
+}
+
+function nameOf(store: Store, person: Id): string {
+  const c = Object.values(store.state.comments).findLast((c) => c.author.kind === 'person' && c.author.id === person);
+  return c?.author.kind === 'person' ? c.author.name : 'Someone';
+}

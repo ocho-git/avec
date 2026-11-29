@@ -1,0 +1,162 @@
+// Browsers this Mac's owner trusts, and the check on what the room copies down.
+//
+// The room passes on who said what, and this Mac does not take its word for answers that let something run here:
+// approving what an agent does, granting someone rights, running a change. Such an answer from the shared canvas
+// counts only with a fresh signature by a browser key that the owner trusted on this Mac itself (the local page,
+// or `avec devices`). The trusted keys are kept in this Mac's store and never come from the room (signing.ts).
+// Changes to this Mac's threads are checked here by the room's own rule too, so a misbehaving room cannot cut an
+// agent off.
+import { createHash, createPublicKey, verify } from 'node:crypto';
+import {
+  deviceCode, deviceIdFromHash, deviceKeyText, laneOfTake, levelOn, mayChangeThread, ownsLane, signedText, SIGNATURE_MAX_AGE_MS,
+  type DeviceKey, type Id, type Lane, type LogEntry, type SignedOp,
+} from '@avec/protocol';
+import type { Lanes } from './lanes.ts';
+import type { Store, TrustedDevice } from './store.ts';
+
+const system = { kind: 'system' } as const;
+
+/** The device id a key must have: `dv_` and the start of the SHA-256 of its coordinates. */
+export function deviceIdOf(key: DeviceKey): Id {
+  return deviceIdFromHash(createHash('sha256').update(deviceKeyText(key)).digest('hex'));
+}
+
+/** Whether `sig` (raw r‖s, base64url) is the key's ECDSA P-256 signature on the op for this canvas at that time. */
+export function verifySigned(op: SignedOp, canvasId: string, at: number, sig: string, key: DeviceKey): boolean {
+  try {
+    const publicKey = createPublicKey({ key: { kty: key.kty, crv: key.crv, x: key.x, y: key.y }, format: 'jwk' });
+    return verify('sha256', Buffer.from(signedText(op, canvasId, at)), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url'));
+  } catch {
+    return false;
+  }
+}
+
+export interface DeviceView {
+  id: Id;
+  personId: Id;
+  name: string;
+  /** Eight characters to compare with what the browser shows. */
+  code: string;
+  trusted: boolean;
+  trustedAt?: number;
+  /** Whether it is a browser of this Mac's owner. */
+  owner: boolean;
+}
+
+export class Devices {
+  readonly store: Store;
+  readonly lanes: Lanes;
+  /** The shared canvas's id, which every signature covers. Undefined while this Mac shares nothing. */
+  #canvasId: () => string | undefined;
+  #now: () => number;
+  /** Signatures already taken, so the room cannot play one back. */
+  #seen = new Set<string>();
+
+  constructor(store: Store, lanes: Lanes, canvasId: () => string | undefined, now: () => number = Date.now) {
+    this.store = store;
+    this.lanes = lanes;
+    this.#canvasId = canvasId;
+    this.#now = now;
+  }
+
+  /** Browsers offered on the canvas and the ones trusted here, the owner's first. */
+  list(): DeviceView[] {
+    const owners = this.lanes.here.owners ?? new Set<string>();
+    const trusted = new Map(this.store.trustedDevices().map((d) => [d.id, d]));
+    const offered = Object.values(this.store.state.devices ?? {});
+    const views: DeviceView[] = offered.map((d) => {
+      const t = trusted.get(d.id);
+      return { id: d.id, personId: d.personId, name: d.name, code: deviceCode(d.id), trusted: !!t, ...(t ? { trustedAt: t.trustedAt } : {}), owner: owners.has(d.personId) };
+    });
+    // Trusted here, though the room no longer lists it (another canvas, or a new room).
+    for (const t of trusted.values()) if (!views.some((v) => v.id === t.id)) views.push({ id: t.id, personId: t.personId, name: t.name, code: deviceCode(t.id), trusted: true, trustedAt: t.trustedAt, owner: owners.has(t.personId) });
+    return views.sort((a, b) => Number(b.owner) - Number(a.owner) || a.name.localeCompare(b.name));
+  }
+
+  /** Trusts a browser that was offered on the canvas. Its key must be the one its id was made from. */
+  trust(deviceId: Id): DeviceView {
+    const offered = this.store.state.devices?.[deviceId];
+    if (!offered) throw new Error('No browser with that id was offered on the canvas.');
+    if (deviceIdOf(offered.publicKey) !== offered.id) throw new Error('That browser’s key does not match its id. It was not trusted.');
+    this.store.trustDevice({ id: offered.id, personId: offered.personId, name: offered.name, publicKey: offered.publicKey });
+    this.store.append(system, { type: 'device.trusted', deviceId, trusted: true });
+    return this.list().find((d) => d.id === deviceId)!;
+  }
+
+  /** Stops trusting a browser. Returns whether it was trusted. */
+  remove(deviceId: Id): boolean {
+    const was = this.store.forgetDevice(deviceId);
+    if (was || this.store.state.devices?.[deviceId]?.trustedBy?.length) this.store.append(system, { type: 'device.trusted', deviceId, trusted: false });
+    return was;
+  }
+
+  /** This Mac's own lane (or a take of one), when `laneId` is one. */
+  #local(laneId: Id | undefined): Lane | undefined {
+    const state = this.store.state;
+    const lane = state.lanes[laneId ?? ''] ?? state.lanes[laneOfTake(state, laneId ?? '') ?? ''];
+    return lane && (lane.host === undefined || lane.host === this.lanes.here.host) ? lane : undefined;
+  }
+
+  /** Why a signed answer from `person` is not taken, or undefined when it is. */
+  #unsigned(op: SignedOp, person: Id): string | undefined {
+    const signed = op.signed;
+    if (!signed) return 'Not signed by a browser this Mac trusts.';
+    const device: TrustedDevice | undefined = this.store.trustedDevice(signed.device);
+    if (!device || device.personId !== person) return 'Signed by a browser this Mac does not trust.';
+    const age = this.#now() - signed.at;
+    if (age > SIGNATURE_MAX_AGE_MS || age < -60_000) return 'The signature is too old.';
+    const canvasId = this.#canvasId();
+    if (!canvasId) return 'This Mac shares no canvas.';
+    if (this.#seen.has(signed.sig)) return 'That signature was used already.';
+    if (!verifySigned(op, canvasId, signed.at, signed.sig, device.publicKey)) return 'The signature does not match.';
+    this.#seen.add(signed.sig);
+    if (this.#seen.size > 1000) this.#seen.delete(this.#seen.values().next().value!);
+    return undefined;
+  }
+
+  /** The room gate (Store.roomGate): the entry to copy down, or why it is left out. */
+  gate = (entry: LogEntry): LogEntry | string => {
+    const { op, actor } = entry;
+    const state = this.store.state;
+    const here = this.lanes.here;
+    const person = actor.kind === 'person' ? actor.id : undefined;
+    switch (op.type) {
+      case 'approval.answered': {
+        const lane = this.#local(state.approvals[op.requestId]?.laneId);
+        if (!lane) return entry;
+        if (!person || !ownsLane(lane, person, here)) return 'Only this Mac’s owner answers for its agents.';
+        return this.#unsigned(op, person) ?? entry;
+      }
+      case 'grant.changed': {
+        if (op.host !== here.host) return entry;
+        if (!person || !here.owners?.has(person)) return 'Only this Mac’s owner says who may use it.';
+        const why = this.#unsigned(op, person);
+        if (why) return why;
+        // Never older than a grant taken before, so an old signature cannot undo a newer grant.
+        const key = `grant-signed:${op.person}`;
+        if (op.signed!.at <= Number(this.store.meta(key) ?? 0)) return 'A newer grant for this person was taken already.';
+        this.store.setMeta(key, String(op.signed!.at));
+        return { ...entry, at: Math.min(op.signed!.at, this.#now()) };
+      }
+      case 'run.allowed': {
+        const lane = this.#local(op.laneId);
+        if (!lane) return entry;
+        if (!person || levelOn(state, lane, person, here) < 3) return 'Only people who may start processes on this Mac can run a change on it.';
+        return this.#unsigned(op, person) ?? entry;
+      }
+      case 'thread.resolved':
+      case 'thread.reopened':
+      case 'thread.released': {
+        const thread = state.threads[op.threadId];
+        if (!thread || !this.#local(thread.anchor.laneId)) return entry;
+        const canvasOwner = person !== undefined && person === this.store.meta('canvasOwner');
+        return person && mayChangeThread(state, op.threadId, person, here, canvasOwner) ? entry : 'Only whoever started this thread, the owner of this Mac, or the canvas’s owner can change it.';
+      }
+      // What this Mac trusts is said by this Mac alone.
+      case 'device.trusted':
+        return 'Only this Mac says which browsers it trusts.';
+      default:
+        return entry;
+    }
+  };
+}

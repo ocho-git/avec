@@ -32,18 +32,14 @@ export function nativeMessage(store: Store, lanes: Lanes, base: string, body: Re
   if (bound !== session) return { connected: false };
   store.setMeta(`native-seen:${lane.id}:claude`, String(Date.now()));
   lanes.nativeSeen(lane.id);
+  // A submit whose ack was lost is confirmed by the mod's next call.
+  if (typeof body.ack === 'string') confirm(store, lanes, lane.id, session, body.ack);
   if (action === 'pause') lanes.work.pause(lane.id, 'claude');
   if (action === 'resume') lanes.work.resume(lane.id, 'claude');
   if (action === 'start' || action === 'finish') {
     lanes.onHook({ managed: true, agent: 'claude', cwd: lane.repoRoot, session_id: session, hook_event_name: action === 'start' ? 'UserPromptSubmit' : 'Stop' });
   }
-  if (action === 'ack') {
-    const work = lanes.work.get(lane.id, 'claude');
-    if (work && work.id === body.batch && work.sessionId === session) {
-      for (const id of work.commentIds) if (!store.state.deliveredByAgent[`${id}:claude`]) store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: session }, { type: 'comment.delivered', commentId: id, sessionId: session });
-      lanes.work.transition(lane.id, 'claude', work.id, 'queued');
-    }
-  }
+  if (action === 'ack') confirm(store, lanes, lane.id, session, body.batch);
   if (action !== 'poll') return { connected: true };
   const active = lanes.work.get(lane.id, 'claude');
   if (active?.phase === 'sending' && Date.now() - active.createdAt > 30_000) lanes.work.transition(lane.id, 'claude', active.id, 'review');
@@ -51,4 +47,26 @@ export function nativeMessage(store: Store, lanes: Lanes, base: string, body: Re
   if (!prepared.comments.length || Date.now() - prepared.comments[0]!.createdAt < 500) return { connected: true };
   const batch = lanes.work.reserve(lane.id, 'claude', session, prepared.comments);
   return batch ? { connected: true, batch: batch.id, text: prepared.text } : { connected: true };
+}
+
+/** The mod submitted this batch: its comments are delivered now. A late confirmation also settles a batch sent for review. */
+function confirm(store: Store, lanes: Lanes, laneId: string, session: string, batchId: unknown): void {
+  const work = lanes.work.get(laneId, 'claude');
+  if (!work || work.id !== batchId || work.sessionId !== session) return;
+  for (const id of work.commentIds) if (!store.state.deliveredByAgent[`${id}:claude`]) store.append({ kind: 'agent', agent: 'claude', laneId, sessionId: session }, { type: 'comment.delivered', commentId: id, sessionId: session });
+  if (work.phase === 'review') lanes.work.save(laneId, 'claude', { ...work, phase: 'queued' });
+  else lanes.work.transition(laneId, 'claude', work.id, 'queued');
+}
+
+/**
+ * The poll's answer, with a batch in it, never reached the mod (the connection closed first). Nothing was submitted,
+ * so the batch is let go and its comments wait to be offered again.
+ */
+export function nativeUnsent(store: Store, lanes: Lanes, body: Record<string, unknown>, batchId: string): void {
+  const lane = lanes.laneAt(String(body.cwd ?? ''));
+  const work = lane && lanes.work.get(lane.id, 'claude');
+  if (!lane || !work || work.id !== batchId || work.phase !== 'sending') return;
+  if (work.commentIds.some((id) => store.state.deliveredByAgent[`${id}:claude`])) return;
+  store.setMeta(`work:${lane.id}:claude`, '');
+  store.append({ kind: 'system' }, { type: 'work.updated', laneId: lane.id, agent: 'claude', commentIds: work.commentIds, phase: 'queued' });
 }

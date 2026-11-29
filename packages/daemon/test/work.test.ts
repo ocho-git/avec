@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { parseMentions } from '@avec/protocol';
 import { Store } from '../src/store.ts';
 import { Lanes } from '../src/lanes.ts';
-import { nativeMessage } from '../src/native.ts';
+import { nativeMessage, nativeUnsent } from '../src/native.ts';
 import { SourceRefresh, assertCaptureTree } from '../src/refresh.ts';
 const person = { kind: 'person' as const, id: 'owner', name: 'Owner' };
 function setup(t: test.TestContext) {
@@ -70,6 +70,27 @@ test('Claude native adapter binds one chat, batches comments, requires ack and n
   assert.equal(call('poll').text, undefined, 'Stop keeps pending work paused');
   call('resume');
   assert.match(call('poll').text, /Third change/);
+});
+test('Claude native adapter: a poll answer that never arrived is offered again; a lost ack is confirmed by the next call', async (t) => {
+  const { store, lanes, root, add } = setup(t);
+  const body = (action: string, extra = {}) => ({ cwd: root, session: 'session-one', action, ...extra });
+  const call = (action: string, extra = {}) => nativeMessage(store, lanes, 'http://127.0.0.1:4747', body(action, extra)) as any;
+  call('hello');
+  add('a', '@claude First change', true);
+  const lost = call('poll');
+  assert.match(lost.text, /First change/);
+  nativeUnsent(store, lanes, body('poll'), lost.batch); // The connection closed before the answer was written.
+  assert.equal(store.state.deliveredByAgent['a:claude'], undefined);
+  const again = call('poll');
+  assert.match(again.text, /First change/, 'offered again');
+  assert.notEqual(again.batch, lost.batch);
+  nativeUnsent(store, lanes, body('poll'), lost.batch); // A stale batch id changes nothing.
+  assert.equal(call('poll').text, undefined, 'the new batch still stands');
+  // The mod submitted it, but its ack was lost; the next call carries it.
+  call('poll', { ack: again.batch });
+  assert.ok(store.state.deliveredByAgent['a:claude']);
+  nativeUnsent(store, lanes, body('poll'), again.batch);
+  assert.ok(store.state.deliveredByAgent['a:claude'], 'a confirmed batch is never let go');
 });
 test('quiet Git changes refresh without hooks and never pretend to be agent edits', (t) => {
   const { store, lanes, root, lane } = setup(t);

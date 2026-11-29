@@ -1,7 +1,8 @@
 // The canvas side of the log sync in `@avec/protocol` (wire.ts), against the contract in
 // docs/build/M0-protocol.md: say hello with the last sequence number we have, get `welcome`,
 // then entries in order, first to catch up and then as they happen. Proposals go the same way.
-import { parseServerMessage, type ClientMessage, type ConversationResult, type Op, type Presence } from '@avec/protocol';
+import { isSignable, parseServerMessage, type ClientMessage, type ConversationResult, type Op, type Presence } from '@avec/protocol';
+import { signOp } from './device-key.ts';
 import type { LogSource, ProposeResult, SourceHandle, SourceSink, UploadResult } from './source.ts';
 
 export const DAEMON_HTTP = 'http://127.0.0.1:4747';
@@ -277,8 +278,14 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             return { ok: false, reason: 'Could not reach the Mac that holds this canvas.' };
           }
         },
-        propose(op: Op) {
-          if (!socket || !live) return Promise.resolve({ ok: false, reason: 'Not connected to the Mac that holds this canvas.' });
+        async propose(op: Op) {
+          if (!socket || !live) return { ok: false, reason: 'Not connected to the Mac that holds this canvas.' };
+          // On a shared canvas, answers only a Mac's owner may give go signed by this browser's key: the Mac checks it.
+          if (options.name === 'room' && isSignable(op) && !op.signed) {
+            const signed = await signOp(op, canvasId).catch(() => undefined);
+            if (signed) op = { ...op, signed };
+          }
+          if (!socket || !live) return { ok: false, reason: 'Not connected to the Mac that holds this canvas.' };
           const id = `p${++proposals}`;
           const ws = socket;
           return new Promise<ProposeResult>((resolve) => {

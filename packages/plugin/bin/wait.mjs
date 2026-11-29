@@ -4,6 +4,7 @@
 // It exits 0, silently, when the daemon is not running, the session is not in a lane, or a newer waiter took over.
 // Plain JavaScript with no dependencies, so the plugin works wherever it is installed.
 import { execFileSync } from 'node:child_process';
+import { agentHeaders, base } from './key.mjs';
 
 /**
  * True in a one-shot run (`claude -p "…"`). Such a run does not exit while this process lives, so it must
@@ -42,7 +43,6 @@ try {
 }
 if (!sessionId) process.exit(0);
 if (isOneShot()) process.exit(0);
-const base = process.env.AVEC_DAEMON || 'http://127.0.0.1:4747';
 
 // The daemon may restart while this session is idle. Keep asking for a couple of minutes before giving up,
 // so a restart does not leave the session deaf to comments until its next turn.
@@ -52,7 +52,7 @@ let unreachableSince = 0;
 for (;;) {
   let response;
   try {
-    response = await fetch(`${base}/wait?session=${encodeURIComponent(sessionId)}`);
+    response = await fetch(`${base}/wait?session=${encodeURIComponent(sessionId)}`, { headers: agentHeaders() });
     unreachableSince = 0;
   } catch {
     unreachableSince ||= Date.now();

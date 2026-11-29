@@ -1,0 +1,148 @@
+// Answers from the shared canvas count on this Mac only when signed by a browser its owner trusted here.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { signedText, type Actor, type DeviceKey, type LogEntry, type Op, type SignedOp } from '@avec/protocol';
+import { Approvals } from '../src/approvals.ts';
+import { Devices, deviceIdOf } from '../src/devices.ts';
+import { Lanes } from '../src/lanes.ts';
+import { Store } from '../src/store.ts';
+
+const dirs: string[] = [];
+const temp = (name: string) => {
+  const dir = mkdtempSync(join(tmpdir(), `avec-dev-${name}-`));
+  dirs.push(dir);
+  return dir;
+};
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const sh = (cwd: string, ...args: string[]) => execFileSync(args[0]!, args.slice(1), { cwd, encoding: 'utf8' }).trim();
+const jip: Actor = { kind: 'person', id: 'p_jip', name: 'Jip' };
+const anna: Actor = { kind: 'person', id: 'p_anna', name: 'Anna' };
+const CANVAS = 'c_test';
+
+function browser(): { key: DeviceKey; id: string; privateKey: KeyObject } {
+  const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const jwk = pair.publicKey.export({ format: 'jwk' });
+  const key: DeviceKey = { kty: 'EC', crv: 'P-256', x: jwk.x!, y: jwk.y! };
+  return { key, id: deviceIdOf(key), privateKey: pair.privateKey };
+}
+
+function setup(now = () => Date.now()) {
+  const repo = temp('repo');
+  sh(repo, 'git', 'init', '-q', '-b', 'main');
+  sh(repo, 'git', 'config', 'user.email', 'test@localhost');
+  sh(repo, 'git', 'config', 'user.name', 'Test');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n');
+  sh(repo, 'git', 'add', '-A');
+  sh(repo, 'git', 'commit', '-q', '-m', 'First');
+  const store = new Store(temp('home'));
+  const lanes = new Lanes(store);
+  lanes.here = { host: 'host_mac', owners: new Set(['p_local', 'p_jip']) };
+  const lane = lanes.register(sh(repo, 'git', 'rev-parse', '--show-toplevel'), 'p_local');
+  const devices = new Devices(store, lanes, () => CANVAS, now);
+  store.roomGate = devices.gate;
+  const approvals = new Approvals(store, lanes);
+  let room = 0;
+  const fromRoom = (actor: Actor, op: Op): LogEntry | undefined => store.copyDown({ seq: ++room, at: Date.now(), actor, op });
+  return { store, lanes, lane, devices, approvals, fromRoom };
+}
+
+const signOp = (op: SignedOp, b: { id: string; privateKey: KeyObject }, at = Date.now(), canvas = CANVAS) =>
+  ({ device: b.id, at, sig: sign('sha256', Buffer.from(signedText(op, canvas, at)), { key: b.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url') });
+
+function offerAndTrust(t: ReturnType<typeof setup>, who: Actor = jip) {
+  const b = browser();
+  t.fromRoom(who, { type: 'device.offered', personId: who.kind === 'person' ? who.id : '', deviceId: b.id, publicKey: b.key, name: 'Safari on Mac' });
+  t.devices.trust(b.id);
+  return b;
+}
+
+test('an unsigned or forged approval from the room is left out; a signed one from a trusted browser is taken', async () => {
+  const t = setup();
+  const b = offerAndTrust(t);
+  const id = t.approvals.ask(t.lane.id, 's1', 'Bash', { command: 'make' });
+  const op = { type: 'approval.answered', requestId: id, answer: 'allow' } as const;
+  assert.equal(t.fromRoom(jip, op), undefined, 'unsigned');
+  const forged = signOp(op, b);
+  assert.equal(t.fromRoom(jip, { ...op, signed: { ...forged, sig: signOp({ ...op, answer: 'deny' }, b).sig } }), undefined, 'a signature on something else');
+  assert.equal(t.fromRoom(jip, { ...op, signed: signOp(op, b, Date.now(), 'c_other') }), undefined, 'signed for another canvas');
+  assert.equal(await t.approvals.answer(id, 20), undefined, 'still waiting');
+  assert.equal(t.store.state.approvals[id]?.answer, undefined, 'and the canvas still asks');
+  const good = signOp(op, b);
+  assert.ok(t.fromRoom(jip, { ...op, signed: good }));
+  assert.equal(await t.approvals.answer(id, 20), 'allow');
+  assert.equal(t.store.state.approvals[id]?.answer, 'allow');
+  // The same signature again is not taken twice.
+  const id2 = t.approvals.ask(t.lane.id, 's1', 'Bash', { command: 'make' });
+  assert.equal(t.fromRoom(jip, { type: 'approval.answered', requestId: id2, answer: 'allow', signed: good }), undefined);
+});
+
+test('a stale signature is left out', async () => {
+  const t = setup();
+  const b = offerAndTrust(t);
+  const id = t.approvals.ask(t.lane.id, 's1', 'Bash', { command: 'make' });
+  const op = { type: 'approval.answered', requestId: id, answer: 'allow' } as const;
+  assert.equal(t.fromRoom(jip, { ...op, signed: signOp(op, b, Date.now() - 11 * 60_000) }), undefined);
+  assert.equal(await t.approvals.answer(id, 20), undefined);
+});
+
+test('a key the Mac does not trust, or the owner’s key used for someone else, is left out', async () => {
+  const t = setup();
+  const offered = browser();
+  t.fromRoom(jip, { type: 'device.offered', personId: 'p_jip', deviceId: offered.id, publicKey: offered.key, name: 'Chrome on Mac' });
+  const id = t.approvals.ask(t.lane.id, 's1', 'Bash', { command: 'make' });
+  const op = { type: 'approval.answered', requestId: id, answer: 'allow' } as const;
+  assert.equal(t.fromRoom(jip, { ...op, signed: signOp(op, offered) }), undefined, 'offered, not trusted');
+  // Anna's trusted browser cannot answer for the owner.
+  const hers = offerAndTrust(t, anna);
+  assert.equal(t.fromRoom(anna, { ...op, signed: signOp(op, hers) }), undefined);
+  assert.equal(await t.approvals.answer(id, 20), undefined);
+  // Trusted, then removed: no longer counts.
+  t.devices.trust(offered.id);
+  t.devices.remove(offered.id);
+  assert.equal(t.fromRoom(jip, { ...op, signed: signOp(op, offered) }), undefined);
+  assert.deepEqual(t.store.state.devices?.[offered.id]?.trustedBy, []);
+});
+
+test('a key is trusted only with the id it was made from; the list shows its code', () => {
+  const t = setup();
+  const b = browser();
+  const other = browser();
+  t.fromRoom(jip, { type: 'device.offered', personId: 'p_jip', deviceId: b.id, publicKey: other.key, name: 'Safari on Mac' });
+  assert.throws(() => t.devices.trust(b.id), /does not match/);
+  const ok = offerAndTrust(t);
+  const view = t.devices.list().find((d) => d.id === ok.id)!;
+  assert.equal(view.trusted, true);
+  assert.equal(view.owner, true);
+  assert.match(view.code, /^[0-9A-F]{4}-[0-9A-F]{4}$/);
+});
+
+test('grants from the room count only signed, and never older than one taken', () => {
+  const t = setup();
+  const b = offerAndTrust(t);
+  const grant = { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 3 } as const;
+  assert.equal(t.fromRoom(jip, grant), undefined);
+  const first = signOp(grant, b, Date.now() - 1000);
+  const lower = { ...grant, level: 1 } as const;
+  assert.ok(t.fromRoom(jip, { ...lower, signed: signOp(lower, b) }));
+  assert.equal(t.store.state.grants.host_mac?.p_anna?.level, 1);
+  assert.equal(t.fromRoom(jip, { ...grant, signed: first }), undefined, 'an older signed grant played back later');
+  assert.equal(t.store.state.grants.host_mac?.p_anna?.level, 1);
+});
+
+test('the room cannot resolve or release this Mac’s threads for someone who may not', () => {
+  const t = setup();
+  const thread = { id: 'th_000001', anchor: { laneId: t.lane.id }, status: 'open' as const, createdAt: 1 };
+  t.fromRoom(jip, { type: 'thread.opened', thread, comment: { id: 'c_000001', threadId: thread.id, author: jip, text: '@claude hi', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: 1 } });
+  assert.equal(t.fromRoom(anna, { type: 'thread.resolved', threadId: thread.id }), undefined);
+  assert.equal(t.fromRoom(anna, { type: 'thread.released', threadId: thread.id, released: true }), undefined);
+  assert.equal(t.store.state.threads[thread.id]?.status, 'open');
+  t.store.setMeta('canvasOwner', 'p_anna');
+  assert.ok(t.fromRoom(anna, { type: 'thread.resolved', threadId: thread.id }), 'the canvas’s owner may');
+  assert.ok(t.fromRoom(jip, { type: 'thread.reopened', threadId: thread.id }), 'and so may its author and the Mac’s owner');
+  assert.equal(t.fromRoom(anna, { type: 'device.trusted', deviceId: 'dv_000000000000000000000000', trusted: true }), undefined, 'only this Mac says what it trusts');
+});

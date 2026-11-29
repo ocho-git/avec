@@ -70,9 +70,11 @@ interface ThreadViewProps {
   onBack?: (() => void) | undefined;
   /** Puts a link to this thread on the clipboard. */
   onCopyLink(): void;
+  /** Whether the one looking may resolve, reopen or release it: its author, its Mac's owner, or the canvas's owner. */
+  mayChange?: boolean;
 }
 
-export function ThreadView({ state, thread, now, propose, onClose, onShowCompare, comparing, onBack, onCopyLink }: ThreadViewProps) {
+export function ThreadView({ state, thread, now, propose, onClose, onShowCompare, comparing, onBack, onCopyLink, mayChange = true }: ThreadViewProps) {
   const dir = useDirectory();
   const comments = commentsOf(state, thread.id);
   const lane = state.lanes[thread.anchor.laneId];
@@ -101,7 +103,7 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
     const comment = { id: newId('cm'), threadId: thread.id, author: { kind: 'system' } as Actor, text, mentions: [], createdAt: 0 };
     const added = await propose({ type: 'comment.added', comment });
     if (!added.ok) return added.reason;
-    if (resolved) {
+    if (resolved && mayChange) {
       const reopened = await propose({ type: 'thread.reopened', threadId: thread.id });
       if (!reopened.ok) return reopened.reason;
     }
@@ -124,14 +126,16 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
             </button>
           )}
         </div>
-        <button type="button" className="text-button" onClick={toggle} data-on={resolved || undefined}>
-          {resolved ? 'Reopen' : (
-            <>
-              <CheckIcon />
-              Resolve
-            </>
-          )}
-        </button>
+        {mayChange && (
+          <button type="button" className="text-button" onClick={toggle} data-on={resolved || undefined}>
+            {resolved ? 'Reopen' : (
+              <>
+                <CheckIcon />
+                Resolve
+              </>
+            )}
+          </button>
+        )}
         <button type="button" className="icon-button" onClick={onCopyLink} aria-label="Copy a link to this comment" title="Copy a link to this comment">
           <LinkIcon />
         </button>
@@ -145,7 +149,7 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
         <div className="thread-state" data-kind={resolved ? 'resolved' : agent.kind === 'replied' ? agent.status : agent.kind} data-unheard={unheard || held?.kind === 'offline' || undefined} data-held={held?.kind}>
           <span className="dot" />
           <span>{resolved ? 'Resolved' : held ? requestLine(held) : owner && deliveryLine && agent.kind !== 'replied' ? `${agentName(owner)} · ${deliveryLine}` : desktop && agent.kind !== 'replied' ? desktop.phase === 'error' ? 'Codex · Delivery needs attention' : agent.kind === 'waiting' ? 'Codex · Sending to app chat' : 'Codex · Sent to app chat' : unheard ? `${agentName(owner ?? (agent.kind === 'waiting' ? agent.agent : 'claude'))} · Nobody is listening` : owner ? `${agentName(owner)} · ${shortState(agent)}` : shortState(agent)}</span>
-          {owner && (
+          {owner && mayChange && (
             <button
               type="button"
               role="switch"

@@ -11,6 +11,7 @@
 import type { LogEntry, Op } from './ops.ts';
 import type { Actor, Comment, Id } from './records.ts';
 import { laneOfTake, type CanvasState } from './state.ts';
+import { mayChangeThread, mayRemoveMark } from './permissions.ts';
 import { capReply, parseMentions } from './text.ts';
 
 /** What a host sends up: its own entries only, never ones it copied down, with nothing private in them. */
@@ -28,8 +29,9 @@ type Person = Actor & { kind: 'person' };
  * What the room does with an entry a host forwards. A host speaks for its own lanes and for its owner, and
  * for nothing else: it cannot write to another Mac's lane or put words in another person's mouth.
  * Returns the entry to append (the room gives it its own number), or why it is refused.
+ * `canvasOwner`: the Mac's owner owns the canvas too.
  */
-export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: Person, now: number = entry.at): Omit<LogEntry, 'seq'> | string {
+export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: Person, now: number = entry.at, canvasOwner = false): Omit<LogEntry, 'seq'> | string {
   // A take's id stands in for a lane id: it is this Mac's when its iteration's lane is.
   const mine = (laneId: Id | undefined): boolean => laneId !== undefined && (state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''])?.host === host;
   const iterationMine = (id: Id): boolean => mine(state.iterations[id]?.laneId);
@@ -107,6 +109,9 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'thread.resolved':
     case 'thread.reopened':
     case 'thread.released':
+      // The owner, on the Mac's own page, by the same rule as anyone on the shared canvas.
+      if (!state.threads[op.threadId]) return 'There is no such thread.';
+      return mayChangeThread(state, op.threadId, owner.id, {}, canvasOwner) ? accept(op) : 'Only whoever started this thread, the owner of its Mac, or the canvas’s owner can change it.';
     case 'thread.seen':
       return state.threads[op.threadId] ? accept(op) : 'There is no such thread.';
     // The owner, on the Mac's own page: who may use this Mac, and answers to requests on its lanes.
@@ -121,8 +126,9 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       return accept({ ...op, stroke: { ...op.stroke, author: owner } });
     }
     case 'stroke.removed':
+      return mayRemoveMark(state.strokes[op.strokeId]?.author, owner.id, {}, canvasOwner) ? accept(op) : 'Only whoever drew it, or the canvas’s owner, can remove a drawing.';
     case 'media.removed':
-      return accept(op);
+      return mayRemoveMark(state.media[op.mediaId]?.author, owner.id, {}, canvasOwner) ? accept(op) : 'Only whoever added it, or the canvas’s owner, can remove a picture.';
     case 'media.added': {
       if (state.media[op.media.id]) return 'Bad or reused id.';
       return accept({ ...op, media: { ...op.media, author: owner } });
@@ -142,6 +148,16 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'agent.awake':
     case 'lane.chatShared':
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
+    // Only the Mac says what it trusts and what it holds back.
+    case 'device.trusted':
+      return accept(op);
+    case 'run.waiting':
+      return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
+    case 'run.allowed':
+      return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
+    // A browser offers itself on the shared canvas, never through a Mac.
+    case 'device.offered':
+      return 'Only a browser offers itself.';
     // Only the room says who left the canvas.
     case 'member.removed':
       return 'Only the room can say who left the canvas.';

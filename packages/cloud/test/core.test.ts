@@ -129,7 +129,11 @@ test('allowing what an agent does needs a sign-in within the last day', () => {
   const room = new Room('c1', storage());
   room.forward('host_mac', jip, [own({ type: 'lane.registered', lane }), own({ type: 'approval.needed', laneId: 'lane_zw', sessionId: 's1', requestId: 'ap_000001', tool: 'Bash', summary: 'ls' })]);
   const now = 10 * 86_400_000;
-  const answer: Op = { type: 'approval.answered', requestId: 'ap_000001', answer: 'allow' };
+  // Jip's browser, offered on the canvas and trusted on his Mac: only then does his answer stick.
+  const device = `dv_${'a'.repeat(24)}`;
+  room.propose(jip, 'd1', { type: 'device.offered', personId: 'p_jip', deviceId: device, publicKey: { kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43) }, name: 'Safari on Mac' }, () => false, now);
+  room.forward('host_mac', jip, [own({ type: 'device.trusted', deviceId: device, trusted: true })]);
+  const answer: Op = { type: 'approval.answered', requestId: 'ap_000001', answer: 'allow', signed: { device, at: now, sig: 'x'.repeat(86) } };
   assert.deepEqual(room.propose(jip, 'a1', answer, () => false, now).reply, { t: 'reject', id: 'a1', reason: 'Sign in again to approve.' });
   assert.deepEqual(room.propose(jip, 'a2', answer, () => false, now, now - 25 * 3600_000).reply, { t: 'reject', id: 'a2', reason: 'Sign in again to approve.' });
   assert.equal(room.propose(jip, 'a3', answer, () => false, now, now - 3600_000).reply.t, 'ack');

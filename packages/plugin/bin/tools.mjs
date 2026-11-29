@@ -2,16 +2,21 @@
 // The agent's tools on the Avec canvas, as a small MCP server over stdio.
 // It only forwards to the daemon on 127.0.0.1; the daemon enforces the rules (the one-line cap among them).
 // Plain JavaScript with no dependencies, so the plugin works wherever it is installed.
+import { request } from 'node:http';
 import { createInterface } from 'node:readline';
+import { agentHeaders, base } from './key.mjs';
 
-const base = process.env.AVEC_DAEMON || 'http://127.0.0.1:4747';
-const headers = { 'content-type': 'application/json', ...(process.env.AVEC_TOKEN ? { 'x-avec-session': process.env.AVEC_TOKEN } : {}) };
+// The agent key is read on each call: the daemon may make it after this server started.
+const headers = () => agentHeaders({ 'content-type': 'application/json', ...(process.env.AVEC_TOKEN ? { 'x-avec-session': process.env.AVEC_TOKEN } : {}) });
 // Codex's compatibility plugin loader resolves cwd, but not ${PLUGIN_ROOT} in args.
-// That server runs from the plugin folder, so external chats must name their project for builds.
+// That server runs from the plugin folder, so external chats may need to name their project for builds.
 const externalCodex = process.env.AVEC_AGENT === 'codex' && process.env.AVEC_MANAGED !== '1';
 
 const receipts = new Map();
-const session = process.env.AVEC_SESSION ?? (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : undefined);
+// Which session this is: a woken turn's, the Codex thread's, or the Claude Code session that started this server.
+const session = process.env.AVEC_SESSION
+  ?? (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : undefined)
+  ?? (process.env.AVEC_AGENT !== 'codex' ? process.env.CLAUDE_CODE_SESSION_ID : undefined);
 const tools = [
   {
     name: 'read_comment_context',
@@ -38,7 +43,13 @@ const tools = [
     name: 'build_app',
     description:
       'Build this project with its configured native iOS scheme or web build command. Returns ok or build errors. In a mixed project choose runtime ios or web; commands come from the project map, not tool arguments.',
-    inputSchema: { type: 'object', properties: { runtime: { type: 'string', enum: ['ios', 'web'], description: 'Optional runtime for a mixed project.' }, cwd: { type: 'string', description: 'Absolute working directory of the app checkout to build (the project folder, not the Avec plugin folder).' } }, ...(externalCodex ? { required: ['cwd'] } : {}) },
+    inputSchema: { type: 'object', properties: { runtime: { type: 'string', enum: ['ios', 'web'], description: 'Optional runtime for a mixed project.' }, cwd: { type: 'string', description: 'Absolute working directory of the app checkout to build (the project folder, not the Avec plugin folder). Optional when Avec knows this chat\'s checkout.' } } },
+  },
+  {
+    name: 'capture_screens',
+    description:
+      'Capture this lane\'s screens as they are now: Avec builds the app, walks the screen map in the lane\'s simulator (or snapshots the web preview) and puts fresh stills on the canvas. It waits its turn behind other simulator work and can take minutes. Returns how many stills were taken and any problems.',
+    inputSchema: { type: 'object', properties: { runtime: { type: 'string', enum: ['ios', 'web'], description: 'Optional runtime for a mixed project.' }, cwd: { type: 'string', description: 'Absolute working directory of the app checkout. Optional when Avec knows this chat\'s checkout.' } } },
   },
   {
     name: 'approve',
@@ -50,35 +61,88 @@ const tools = [
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Asks the owner, then asks again every 25 seconds (the daemon holds each request that long) until they answer. */
+const NO_OWNER = 'Avec could not reach its owner; not allowed.';
+/** The longest an approval waits in all, then it is a no. */
+const APPROVE_MS = 30 * 60_000;
+
+/**
+ * Asks the owner, then asks again every 25 seconds (the daemon holds each request that long) until they answer.
+ * Never throws: when the daemon cannot be reached, or no answer came in half an hour, the answer is no.
+ */
 async function approve(args) {
   const input = args?.input ?? {};
-  let response = await fetch(`${base}/tools/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd: process.cwd(), session: process.env.AVEC_SESSION ?? '', tool_name: args?.tool_name, input }) });
-  let body = await response.json();
-  if (!response.ok) return { behavior: 'deny', message: body.error ?? 'Avec could not ask the owner.' };
-  const id = body.id;
+  const until = Date.now() + APPROVE_MS;
+  const ask = async (url, init) => {
+    const left = until - Date.now();
+    if (left <= 0) return undefined;
+    try {
+      const response = await fetch(url, { ...init, headers: headers(), signal: AbortSignal.timeout(Math.min(left, 60_000)) });
+      return { ok: response.ok, body: await response.json().catch(() => ({})) };
+    } catch {
+      return undefined;
+    }
+  };
+  let answer = await ask(`${base}/tools/approve`, { method: 'POST', body: JSON.stringify({ cwd: process.cwd(), session: process.env.AVEC_SESSION ?? '', tool_name: args?.tool_name, input }) });
+  if (!answer) return { behavior: 'deny', message: NO_OWNER };
+  if (!answer.ok) return { behavior: 'deny', message: answer.body.error ?? NO_OWNER };
+  const id = answer.body.id;
+  let body = answer.body;
   while (!body.answer) {
     await sleep(200);
-    response = await fetch(`${base}/tools/approve?id=${encodeURIComponent(id)}`);
-    body = response.ok ? await response.json() : {};
+    answer = await ask(`${base}/tools/approve?id=${encodeURIComponent(id)}`);
+    if (!answer || !answer.ok) return { behavior: 'deny', message: NO_OWNER };
+    body = answer.body;
   }
   if (body.answer === 'allow') return { behavior: 'allow', updatedInput: input };
   return { behavior: 'deny', message: body.answer === 'expired' ? 'The owner of this Mac did not answer in time. Carry on without it, and say what is left.' : 'The owner of this Mac said no. Carry on without it.' };
+}
+
+/**
+ * The checkout a build or capture is for: the one named, else the folder this chat runs in, else the lane of its
+ * session as the daemon knows it. This server's own folder counts only when it is a registered checkout.
+ */
+async function checkout(given) {
+  if (typeof given === 'string' && given.startsWith('/')) return given;
+  const query = new URLSearchParams({ ...(process.env.PWD?.startsWith('/') ? { cwd: process.env.PWD } : {}), ...(session ? { session } : {}), fallback: process.cwd() });
+  const response = await fetch(`${base}/tools/lane?${query}`, { headers: headers() });
+  const body = await response.json();
+  if (!response.ok) throw new Error(externalCodex ? 'Pass the absolute app checkout directory as cwd.' : body.error ?? 'Not a lane on this Mac.');
+  return body.cwd;
+}
+
+/** A POST that may take minutes: `fetch` gives up on an answer after five, so a plain request. */
+function longPost(path, body) {
+  const sent = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = request(`${base}${path}`, { method: 'POST', headers: { ...headers(), 'content-length': Buffer.byteLength(sent) } }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { text += chunk; });
+      res.on('end', () => { try { resolve({ ok: (res.statusCode ?? 500) < 400, status: res.statusCode, body: JSON.parse(text) }); } catch (error) { reject(error); } });
+    });
+    req.on('error', reject);
+    req.end(sent);
+  });
 }
 
 async function call(name, args) {
   if (name === 'approve' && process.env.AVEC_AGENT === 'codex') throw new Error('Codex approvals are handled by its app server.');
   if (name === 'approve') return JSON.stringify(await approve(args));
   if (name === 'build_app') {
-    if (externalCodex && (typeof args?.cwd !== 'string' || !args.cwd.startsWith('/'))) throw new Error('Pass the absolute app checkout directory as cwd.');
-    const response = await fetch(`${base}/tools/build`, { method: 'POST', headers, body: JSON.stringify({ cwd: args?.cwd ?? process.cwd(), ...(args?.runtime ? { runtime: args.runtime } : {}) }) });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error ?? `The daemon answered ${response.status}.`);
+    const cwd = await checkout(args?.cwd);
+    const { ok, status, body } = await longPost('/tools/build', { cwd, ...(args?.runtime ? { runtime: args.runtime } : {}) });
+    if (!ok) throw new Error(body.error ?? `The daemon answered ${status}.`);
     return body.ok ? `Built in ${body.seconds ?? '?'} s.` : `The build failed:\n${body.errors}`;
   }
+  if (name === 'capture_screens') {
+    const cwd = await checkout(args?.cwd);
+    const { ok, status, body } = await longPost('/tools/capture', { cwd, ...(args?.runtime ? { runtime: args.runtime } : {}) });
+    if (!ok) throw new Error(body.error ?? `The daemon answered ${status}.`);
+    return `${body.frames} stills captured in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
+  }
   let response;
-  if (name === 'read_comment_context') response = await fetch(`${base}/tools/context?thread=${encodeURIComponent(args?.thread ?? '')}&agent=${process.env.AVEC_AGENT ?? 'claude'}${session ? `&session=${encodeURIComponent(session)}` : ''}`, { headers });
-  else if (name === 'reply_to_comment') response = await fetch(`${base}/tools/reply`, { method: 'POST', headers, body: JSON.stringify({ ...args, receipt: args?.receipt ?? receipts.get(args?.thread), agent: process.env.AVEC_AGENT ?? 'claude', session: process.env.AVEC_SESSION ?? (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : undefined) }) });
+  if (name === 'read_comment_context') response = await fetch(`${base}/tools/context?thread=${encodeURIComponent(args?.thread ?? '')}&agent=${process.env.AVEC_AGENT ?? 'claude'}${session ? `&session=${encodeURIComponent(session)}` : ''}`, { headers: headers() });
+  else if (name === 'reply_to_comment') response = await fetch(`${base}/tools/reply`, { method: 'POST', headers: headers(), body: JSON.stringify({ ...args, receipt: args?.receipt ?? receipts.get(args?.thread), agent: process.env.AVEC_AGENT ?? 'claude', session }) });
   else throw new Error(`Unknown tool ${name}.`);
   const body = await response.json();
   if (!response.ok) throw new Error(body.error ?? `The daemon answered ${response.status}.`);
@@ -109,7 +173,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     call(params?.name, params?.arguments).then(
       (text) => send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } }),
       (error) => {
-        const text = error?.cause?.code === 'ECONNREFUSED' ? 'The Avec daemon is not running on this Mac. Start it with `avec`.' : String(error?.message ?? error);
+        const text = (error?.cause?.code ?? error?.code) === 'ECONNREFUSED' ? 'The Avec daemon is not running on this Mac. Start it with `avec`.' : String(error?.message ?? error);
         send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], isError: true } });
       },
     );

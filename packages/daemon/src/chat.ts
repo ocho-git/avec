@@ -114,50 +114,80 @@ interface Line {
   attachment?: { type?: string; content?: unknown };
 }
 
-/** The items in some lines of a transcript. Lines that do not parse (a partly written last line) are skipped. */
+/** What the panel shows when a transcript cannot be read at all: its format is Claude Code's own, and may change. */
+export const UNREADABLE = "This chat's history can't be shown with this Claude Code version.";
+const unreadable = (): ChatItem[] => [{ id: 'unreadable', at: Date.now(), kind: 'tool', text: UNREADABLE }];
+
+/**
+ * The items in some lines of a transcript. The format is Claude Code's private one, so any line not understood (a
+ * partly written last line, a shape from a newer version) is skipped.
+ */
 export function parseTranscript(lines: readonly string[], root: string, lookup: CommentLookup = () => undefined): ChatItem[] {
+  return parse(lines, root, lookup).items;
+}
+
+/** A whole transcript's items, or one plain line saying it can't be shown when not one of its lines was understood. */
+export function parseWhole(lines: readonly string[], root: string, lookup: CommentLookup = () => undefined): ChatItem[] {
+  const { items, seen, understood } = parse(lines, root, lookup);
+  return seen && !understood ? unreadable() : items;
+}
+
+function parse(lines: readonly string[], root: string, lookup: CommentLookup): { items: ChatItem[]; seen: number; understood: number } {
   const items: ChatItem[] = [];
+  let seen = 0, understood = 0;
   for (const raw of lines) {
     if (!raw.trim()) continue;
-    let line: Line;
+    seen++;
     try {
-      line = JSON.parse(raw) as Line;
+      if (readLine(raw, root, lookup, items)) understood++;
     } catch {
-      continue;
-    }
-    if (!line.uuid || line.isSidechain) continue;
-    const at = Date.parse(line.timestamp ?? '') || 0;
-    const push = (n: number, item: Omit<ChatItem, 'id' | 'at'>) => {
-      if (item.text.trim()) items.push({ id: `${line.uuid}:${n}`, at, ...item, text: clip(item.text.trim()) });
-    };
-    const comments = (text: string, n: number) => commentsIn(text).forEach((ref, i) => {
-      const c = lookup(ref);
-      if (c) push(n * 100 + i, { kind: 'comment', who: c.who, text: c.text });
-    });
-
-    if (line.type === 'attachment' && line.attachment?.type === 'hook_additional_context') {
-      const parts = Array.isArray(line.attachment.content) ? line.attachment.content : [line.attachment.content];
-      parts.forEach((part, n) => typeof part === 'string' && comments(part, n));
-      continue;
-    }
-    if (line.type === 'user' && !line.isMeta) {
-      const content = line.message?.content;
-      const texts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => String(b.text ?? '')) : [];
-      texts.forEach((text, n) => {
-        if (FROM_AVEC.test(text)) return comments(text, n);
-        // Typed by the owner in the agent's own window. Anything the harness put there itself is left out.
-        if (line.promptSource === 'typed' || (line.promptSource === undefined && !text.trimStart().startsWith('<'))) push(n, { kind: 'owner', text });
-      });
-      continue;
-    }
-    if (line.type === 'assistant' && Array.isArray(line.message?.content)) {
-      (line.message.content as { type?: string; text?: string; name?: string; input?: Record<string, unknown> }[]).forEach((block, n) => {
-        if (block.type === 'text' && block.text) push(n, { kind: 'agent', text: block.text });
-        else if (block.type === 'tool_use' && block.name) push(n, { kind: 'tool', text: toolLine(block.name, block.input ?? {}, root) });
-      });
+      // A shape this parser does not know.
     }
   }
-  return items;
+  return { items, seen, understood };
+}
+
+/** Reads one transcript line into `items`. False when it is not a line of the shape this parser knows. */
+function readLine(raw: string, root: string, lookup: CommentLookup, items: ChatItem[]): boolean {
+  let line: Line;
+  try {
+    line = JSON.parse(raw) as Line;
+  } catch {
+    return false;
+  }
+  if (typeof line !== 'object' || line === null || typeof line.type !== 'string') return false;
+  if (!line.uuid || line.isSidechain) return true;
+  const at = Date.parse(line.timestamp ?? '') || 0;
+  const push = (n: number, item: Omit<ChatItem, 'id' | 'at'>) => {
+    if (item.text.trim()) items.push({ id: `${line.uuid}:${n}`, at, ...item, text: clip(item.text.trim()) });
+  };
+  const comments = (text: string, n: number) => commentsIn(text).forEach((ref, i) => {
+    const c = lookup(ref);
+    if (c) push(n * 100 + i, { kind: 'comment', who: c.who, text: c.text });
+  });
+
+  if (line.type === 'attachment' && line.attachment?.type === 'hook_additional_context') {
+    const parts = Array.isArray(line.attachment.content) ? line.attachment.content : [line.attachment.content];
+    parts.forEach((part, n) => typeof part === 'string' && comments(part, n));
+    return true;
+  }
+  if (line.type === 'user' && !line.isMeta) {
+    const content = line.message?.content;
+    const texts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => String(b.text ?? '')) : [];
+    texts.forEach((text, n) => {
+      if (FROM_AVEC.test(text)) return comments(text, n);
+      // Typed by the owner in the agent's own window. Anything the harness put there itself is left out.
+      if (line.promptSource === 'typed' || (line.promptSource === undefined && !text.trimStart().startsWith('<'))) push(n, { kind: 'owner', text });
+    });
+    return true;
+  }
+  if (line.type === 'assistant' && Array.isArray(line.message?.content)) {
+    (line.message.content as { type?: string; text?: string; name?: string; input?: Record<string, unknown> }[]).forEach((block, n) => {
+      if (block?.type === 'text' && typeof block.text === 'string' && block.text) push(n, { kind: 'agent', text: block.text });
+      else if (block?.type === 'tool_use' && typeof block.name === 'string') push(n, { kind: 'tool', text: toolLine(block.name, block.input ?? {}, root) });
+    });
+  }
+  return true;
 }
 
 /** Reads `from` bytes onwards (at most `max`), returning whole lines and where the next read starts. */
@@ -187,7 +217,7 @@ export class Chats {
   readonly store: Store;
   #home: string;
   #pollMs: number;
-  #watching = new Map<Id, { listeners: Set<Listener>; path?: string; next: number; timer: NodeJS.Timeout }>();
+  #watching = new Map<Id, { listeners: Set<Listener>; path?: string; next: number; timer: NodeJS.Timeout; unreadable?: boolean }>();
 
   constructor(store: Store, options: { home?: string; pollMs?: number } = {}) {
     this.store = store;
@@ -216,7 +246,11 @@ export class Chats {
     const root = this.#root(laneId);
     const path = root && this.#path(laneId, root);
     if (!root || !path) return [];
-    return parseTranscript(readFrom(path, 0).lines, root, logLookup(this.store)).slice(-CHAT_MAX_ITEMS);
+    try {
+      return parseWhole(readFrom(path, 0).lines, root, logLookup(this.store)).slice(-CHAT_MAX_ITEMS);
+    } catch {
+      return unreadable();
+    }
   }
 
   /** Calls `listener` with what is new in the lane's conversation, until the returned function is called. */
@@ -227,7 +261,9 @@ export class Chats {
       const path = root && this.#path(laneId, root);
       const timer = setInterval(() => this.#poll(laneId), this.#pollMs);
       timer.unref();
-      w = { listeners: new Set(), ...(path ? { path } : {}), next: path ? statSync(path).size : 0, timer };
+      let next = 0;
+      try { next = path ? statSync(path).size : 0; } catch { /* Read from the start once it is there. */ }
+      w = { listeners: new Set(), ...(path ? { path } : {}), next, timer };
       this.#watching.set(laneId, w);
     }
     w.listeners.add(listener);
@@ -255,19 +291,27 @@ export class Chats {
     const path = this.#path(laneId, root);
     if (!path) return;
     let update: { items: ChatItem[]; reset: boolean } | undefined;
-    if (path !== w.path) {
-      // Another session took over (a new one, or a woken turn's fork): show it from its start.
-      w.path = path;
-      const read = readFrom(path, 0);
-      w.next = read.next;
-      update = { items: parseTranscript(read.lines, root, logLookup(this.store)).slice(-CHAT_MAX_ITEMS), reset: true };
-    } else {
-      if (statSync(path).size <= w.next) return;
-      const read = readFrom(path, w.next);
-      w.next = read.next;
-      const items = parseTranscript(read.lines, root, logLookup(this.store));
-      if (items.length) update = { items: items.slice(-CHAT_MAX_ITEMS), reset: false };
+    try {
+      if (path !== w.path) {
+        // Another session took over (a new one, or a woken turn's fork): show it from its start.
+        w.path = path;
+        const read = readFrom(path, 0);
+        w.next = read.next;
+        update = { items: parseWhole(read.lines, root, logLookup(this.store)).slice(-CHAT_MAX_ITEMS), reset: true };
+      } else {
+        if (statSync(path).size <= w.next) return;
+        const read = readFrom(path, w.next);
+        w.next = read.next;
+        const items = parseTranscript(read.lines, root, logLookup(this.store));
+        if (items.length) update = { items: items.slice(-CHAT_MAX_ITEMS), reset: false };
+      }
+    } catch {
+      // The file went, or could not be read: say so once, then try again next time.
+      if (w.unreadable) return;
+      w.unreadable = true;
+      update = { items: unreadable(), reset: true };
     }
+    if (update && !update.items.every((item) => item.id === 'unreadable')) w.unreadable = false;
     if (update) for (const listener of w.listeners) listener(update);
   }
 
