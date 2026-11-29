@@ -5,7 +5,7 @@
 // So: no timers, nothing kept only in memory that matters, and pings answered without waking up.
 import { DurableObject } from 'cloudflare:workers';
 import { DEFAULT_RUNG, RUNGS, isRung, levelOn, maySeeChat, parseClientMessage, rungOfByte, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
-import { Room, type RoomStorage, type Who } from '../core.ts';
+import { Room, closes, type RoomStorage, type Who } from '../core.ts';
 import { coverOf, sameGlance, type Glance } from '../glance.ts';
 import { compose, due } from '../mail.ts';
 import { directory, type Env } from './auth.ts';
@@ -73,13 +73,23 @@ export class CanvasRoom extends DurableObject<Env> {
       const room = this.#get(canvasId);
       this.#broadcast(room, [room.removeMember(personId)]);
     }
+    return this.#close({ removed: personId }, 'Taken off this canvas.');
+  }
+
+  /**
+   * A person signed out everywhere (their pages close) or a Mac was unlinked (its connections close). Nobody is
+   * taken off: the Worker refuses them on connecting again, since their session or the Mac's link has ended.
+   */
+  async disconnect(target: { person: string } | { host: string }): Promise<number> {
+    return this.#close(target, 'person' in target ? 'Signed out.' : 'This Mac was unlinked.');
+  }
+
+  #close(target: Parameters<typeof closes>[1], reason: string): number {
     let closed = 0;
     for (const ws of this.ctx.getWebSockets()) {
-      const who = (ws.deserializeAttachment() as Attached | null)?.who;
-      const theirs = who?.kind === 'person' ? who.person.id === personId : who?.kind === 'host' ? who.owner.id === personId : false;
-      if (!theirs) continue;
+      if (!closes((ws.deserializeAttachment() as Attached | null)?.who, target)) continue;
       try {
-        ws.close(4003, 'Taken off this canvas.');
+        ws.close(4003, reason);
       } catch {
         // Already gone.
       }

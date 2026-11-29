@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { comparable, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
-import { Room, type Person, type RoomStorage } from '../src/core.ts';
+import { Room, closes, type Person, type RoomStorage } from '../src/core.ts';
 
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
 const anna: Person = { kind: 'person', id: 'p_anna', name: 'Anna' };
@@ -181,4 +181,11 @@ test('an entry the room cannot keep is neither stored nor applied', () => {
   const next = room.forward('host_mac', jip, [byJip('b2', 'Kept')]);
   assert.equal(next.appended[0]!.seq, 2, 'the next entry takes the number, with no gap');
   assert.deepEqual(replay(kept).threads['th_b2']?.id, 'th_b2');
+});
+
+test('which connections close: a person signed out, a Mac unlinked, someone taken off', () => {
+  const page = { kind: 'person', person: jip } as const, mac = { kind: 'host', host: 'host_mac', owner: jip } as const, other = { kind: 'host', host: 'host_two', owner: anna } as const;
+  assert.deepEqual([page, mac, other].map((who) => closes(who, { person: 'p_jip' })), [true, false, false], 'signing out closes pages, not Macs');
+  assert.deepEqual([page, mac, other].map((who) => closes(who, { host: 'host_mac' })), [false, true, false]);
+  assert.deepEqual([page, mac, other].map((who) => closes(who, { removed: 'p_jip' })), [true, true, false], 'taken off: pages and Macs');
 });

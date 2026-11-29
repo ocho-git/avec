@@ -26,6 +26,17 @@ export interface RoomStorage {
  */
 export type Who = { kind: 'person'; person: Person; signedInAt?: number; role?: 'owner' | 'member' } | { kind: 'host'; host: Id; owner: Person; role?: 'owner' | 'member' };
 
+/**
+ * Whether a connection is one to close: a person's own pages (`person`, signed out everywhere), one Mac's
+ * (`host`, unlinked), or, taken off the canvas (`removed`), both their pages and their Macs.
+ */
+export function closes(who: Who | undefined, target: { person: string } | { host: string } | { removed: string }): boolean {
+  if (!who) return false;
+  if ('host' in target) return who.kind === 'host' && who.host === target.host;
+  if ('person' in target) return who.kind === 'person' && who.person.id === target.person;
+  return who.kind === 'person' ? who.person.id === target.removed : who.owner.id === target.removed;
+}
+
 /** How recent a real sign-in must be to approve what an agent does: a day. A stolen session cookie alone is not enough. */
 export const APPROVAL_SIGN_IN_MS = 24 * 3600_000;
 
