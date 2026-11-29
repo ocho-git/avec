@@ -25,6 +25,12 @@ export interface RoomStorage {
   append(entry: LogEntry): void;
   /** Names this log for its whole life. */
   logId(): string;
+  /**
+   * How far each host's entries were looked at, where that is past its last kept entry: entries it sent that were
+   * refused leave no row, and without this they would be sent and refused again every time the room wakes.
+   */
+  marks?(): Iterable<[Id, number]>;
+  setMark?(host: Id, seq: number): void;
 }
 
 /**
@@ -57,12 +63,16 @@ export class Room {
   #entries: LogEntry[] = [];
   /** Per host: the number, in that host's own log, of its last entry held here. */
   #marks = new Map<Id, number>();
+  /** Per host: how far its entries were looked at and refused, kept so as not to look at them again. */
+  #lookedAt = new Map<Id, number>();
   /** Per host: the lanes where an idle agent session is listening. Not in the log: it is only true while the host is connected. */
   #listening = new Map<Id, string[]>();
 
   constructor(canvasId: string, storage: RoomStorage) {
     this.canvasId = canvasId;
     this.#storage = storage;
+    for (const [host, seq] of storage.marks?.() ?? []) this.#lookedAt.set(host, seq);
+    for (const [host, seq] of this.#lookedAt) this.#marks.set(host, seq);
     for (const entry of storage.load()) {
       try {
         this.#take(entry);
@@ -113,8 +123,7 @@ export class Room {
       this.#state = replay(this.#entries.map((e) => structuredClone(e)));
       if (full.origin) {
         const host = full.origin.host;
-        // Refused entries before it leave no row: one may be looked at again, and is refused again.
-        const mark = this.#entries.reduce((most, e) => (e.origin?.host === host ? Math.max(most, e.origin.seq) : most), 0);
+        const mark = this.#entries.reduce((most, e) => (e.origin?.host === host ? Math.max(most, e.origin.seq) : most), this.#lookedAt.get(host) ?? 0);
         if (mark) this.#marks.set(host, mark);
         else this.#marks.delete(host);
       }
@@ -186,7 +195,9 @@ export class Room {
       const taken = fromHost(entry, this.state, host, owner, now, canvasOwner);
       if (typeof taken === 'string') {
         refused.push({ seq: entry.seq, reason: taken });
-        this.#marks.set(host, upTo); // Looked at and turned down: not asked for again.
+        this.#marks.set(host, upTo); // Looked at and turned down: not asked for again, after a sleep too.
+        this.#lookedAt.set(host, upTo);
+        this.#storage.setMark?.(host, upTo);
         continue;
       }
       try {
@@ -201,6 +212,8 @@ export class Room {
         // It could not be applied: it never will be. Turned down like any other.
         refused.push({ seq: entry.seq, reason: 'The canvas could not take this.' });
         this.#marks.set(host, upTo);
+        this.#lookedAt.set(host, upTo);
+        this.#storage.setMark?.(host, upTo);
       }
     }
     return { reply: { t: 'forwarded', upTo, ...(refused.length ? { refused } : {}) }, appended, refused };

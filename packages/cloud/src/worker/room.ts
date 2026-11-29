@@ -116,6 +116,8 @@ export class CanvasRoom extends DurableObject<Env> {
       append: (entry) => {
         sql.exec('insert into log (seq, at, actor, op, origin_host, origin_seq) values (?, ?, ?, ?, ?, ?)', entry.seq, entry.at, JSON.stringify(entry.actor), JSON.stringify(entry.op), entry.origin?.host ?? null, entry.origin?.seq ?? null);
       },
+      marks: () => sql.exec<{ key: string; value: string }>("select key, value from meta where key like 'mark:%'").toArray().map((row): [string, number] => [row.key.slice(5), Number(row.value)]),
+      setMark: (host, seq) => void sql.exec("insert into meta (key, value) values (?, ?) on conflict (key) do update set value = excluded.value", `mark:${host}`, String(seq)),
       logId: () => {
         const known = sql.exec<{ value: string }>("select value from meta where key = 'logId'").toArray()[0];
         if (known) return known.value;

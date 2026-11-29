@@ -191,3 +191,15 @@ test('which connections close: a person signed out, a Mac unlinked, someone take
   assert.deepEqual([page, mac, other].map((who) => closes(who, { host: 'host_mac' })), [false, true, false]);
   assert.deepEqual([page, mac, other].map((who) => closes(who, { removed: 'p_jip' })), [true, true, false], 'taken off: pages and Macs');
 });
+
+test('an entry refused at the end of a Mac’s log is not asked for again after the room sleeps', () => {
+  seq = 0;
+  const kept: LogEntry[] = [];
+  const marks = new Map<string, number>();
+  const store = (): RoomStorage => ({ load: () => kept, append: (e) => void kept.push(e), logId: () => 'log-1', marks: () => marks.entries(), setMark: (h, s) => void marks.set(h, s) });
+  const room = new Room('c1', store());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  room.forward('host_mac', jip, [own({ type: 'turn.started', turnId: 'turn bad', laneId: 'lane_zwaailicht', sessionId: 's' })]);
+  const woken = new Room('c1', store());
+  assert.equal((woken.hostHello('host_mac', 0)[0] as { yours?: number }).yours, 2, 'its place is past the refused entry');
+});
