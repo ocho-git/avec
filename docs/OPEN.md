@@ -1,6 +1,6 @@
 # Open work
 
-What is half done, waiting, unproven or not started. Updated 23 November 2026. Keep this current: when something here is finished, remove it; when something is left half done, add it.
+What is half done, waiting, unproven or not started. Updated 29 November 2026. Keep this current: when something here is finished, remove it; when something is left half done, add it.
 
 ## Half done
 
@@ -22,6 +22,7 @@ What is half done, waiting, unproven or not started. Updated 23 November 2026. K
 | Waking Claude from the canvas (`packages/daemon/src/wake.ts`) | Built. Claude's face sits beside the people; its card wakes it (level 3) and takes a prompt (level 2, a comment on the lane). Awake means the daemon runs each request as a headless turn of the lane's session (resumed and forked, edits only, no shell) for 30 minutes. Tried through the local room with a stand-in for Claude, and the exact `claude` flags tried alone. Not deployed | Jip wakes zwaailicht's Claude from avec.dev and asks for one change; check the reply and the version arrive. Then Codex |
 | Claude's conversation in the side panel (`packages/daemon/src/chat.ts`, `ui/ChatPanel.tsx`) | Built. Claude's face opens it: what people said to Claude, what it said, one line per thing it did, live from the transcript on the Mac, with the ask box and Wake below. Never its thinking, a tool's output or a command's text. Its owner always sees it; others only once the owner switches it on, and only at level 2 or more (checked by the room and again on the Mac). Not in the log, not kept in the room. Tried through the local room with a real transcript and a stand-in Mac. Not deployed | Jip opens zwaailicht's conversation on avec.dev while Claude works |
 | A woken Claude as a normal session (`daemon/src/wake.ts`, `approvals.ts`) | Built. It continues the lane's real session when nothing has it open, in the normal permission mode with an allow-list (reading and editing the project, the Avec tools, read-only git): anything else waits for the owner's Allow on the canvas (a card in the conversation, a badge on Claude's face, a browser notification, an email after 3 minutes), no after 30 minutes. A `build_app` tool builds the lane's scheme; a failed build after a turn is told to Claude, at most twice in a row. Tried end to end with real Claude (Haiku) on a throwaway daemon: asked, allowed on the canvas, ran, replied. Not deployed | Jip asks a woken Claude on zwaailicht for a change that needs a build; measure the build inside a turn. A 30-minute wait on an answer is untried (2.5 minutes worked) |
+| Pictures kept per Mac (Phase 0, item 9 of `docs/SEAMLESS.md`) | The Worker keeps each Mac's pictures under `<canvas>/hosts/<host>/<hash>` and serves them by Mac with `?host=`; without it, the old canvas-wide copy (first Mac's to finish) is served. Not deployed | The page must name the Mac: `imageUrl` in `canvas/src/images.ts` and its callers (`FrameView`, `FullPagePicture`, `Takes`, `WebFrame`, `Surface`; the home page's cover in `ui/account/Home.tsx`) pass the lane's host. Until then the canvas-wide copy can still be another Mac's. A hash check by the Worker is not possible as pictures are named today (the name is a hash of the original pixels; a smaller copy is sent) |
 | Home page on avec.dev (`ui/account/Home.tsx`) | Built: canvases as cards with the latest changed screen in a phone, who else is in each now, an agent listening, and steps to start. Rooms keep this in D1 (`glances`, migration 0006). Not deployed | Deploy with the migration; a room writes its card the first time someone opens it after that |
 
 ## Never proven
@@ -53,6 +54,9 @@ Asked for by Jip, to do after performance:
 - A pass over the UI design, in its own session.
 
 ## Small things noticed
+
+- The Worker and the room are now tested in Node (`packages/cloud/test/room/harness.ts`): a stand-in for the Durable Object, node:sqlite for its storage, fake D1 and R2. Their own types check with `npx wrangler types` once (writes the git-ignored `worker-configuration.d.ts`), then `npx tsc -p packages/cloud`.
+- Every delivery to an agent now starts with one line for people (`Avec · Sara on Checkout › Pay button: “…”`) followed by the fenced note (`packages/daemon/src/delivery.ts`). That line quotes the person's words outside the fence, clipped and in quotes, and the note says so. Track B decides whether the model sees it at all.
 
 - **Safari and graphics layers (the phone crash, fixed 23 November).** Zooming out killed the page on Jip's iPhone. Not pictures: the page held 26 MB of them. Safari gives every animating element its own layer, drawn at its laid-out size (13 to 30 MB per still at 3x), and stills faded in by the dozen. Stills no longer fade in, nothing on the canvas animates below 30% zoom, and below 30% the canvas is drawn flat. It never reproduced in a simulator or in Chrome. Before adding an animation or `will-change` to anything on the canvas, think of this.
 - A page opened with `?trace` sends a trail of what it holds to the Worker's log (`npx wrangler tail --format json`), for a page that dies on a phone.
