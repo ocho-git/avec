@@ -541,7 +541,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   };
 
   const json = (res: ServerResponse, status: number, body: unknown) => {
-    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    // Line and paragraph separators are written as escapes: read as text by an agent, a raw one breaks a line.
+    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body).replace(/[\u0085\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
   };
   const readJson = async (req: IncomingMessage): Promise<Record<string, unknown>> => {
     let body = '';

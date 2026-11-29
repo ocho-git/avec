@@ -13,7 +13,9 @@ import type { Op } from './ops.ts';
 
 type Check = (value: unknown) => boolean;
 
-const str: Check = (v) => typeof v === 'string';
+/** Text of at most `max` characters. Every string has a cap: what a Mac sends ends up in front of agents. */
+const text = (max: number): Check => (v) => typeof v === 'string' && v.length <= max;
+const str: Check = text(10_000);
 /**
  * An id, as every id a canvas or a Mac makes looks: a short lowercase prefix, an underscore, 6 to 40 letters and
  * digits (`newId` on the Mac and on the page, `admit` for a browser). Nothing else: ids are printed into what an
@@ -45,14 +47,15 @@ const image = obj({ hash: str, width: num, height: num, scale: num });
 const stillImage = obj({ hash: str, width: num, height: num, scale: either(num, nul) });
 const place = obj({ view: str, x: num, y: num });
 const signed = isObject;
-const anchor = obj({ laneId: id, 'appearance?': str, 'screenId?': str, 'stateId?': str, 'element?': str, 'web?': obj({ path: str, viewport: size, scroll: obj({ x: num, y: num }), rect, 'label?': str, 'mode?': str, 'versionId?': id, 'referenceFrameId?': id }), 'flowId?': str, 'stepIndex?': num, 'place?': place });
+// As `admit` holds a browser's anchor: a screen or state of at most 200 characters, an element of 500, a path of 2048.
+const anchor = obj({ laneId: id, 'appearance?': text(10), 'screenId?': text(200), 'stateId?': text(200), 'element?': text(500), 'web?': obj({ path: text(2048), viewport: size, scroll: obj({ x: num, y: num }), rect, 'label?': text(200), 'mode?': text(10), 'versionId?': id, 'referenceFrameId?': id }), 'flowId?': text(200), 'stepIndex?': num, 'place?': place });
 const actor = obj({ kind: str });
 const comment = obj({
-  id: id, threadId: id, author: actor, text: str, mentions: arr(obj({ kind: str })), createdAt: num,
+  id: id, threadId: id, author: actor, text: text(4000), mentions: arr(obj({ kind: str })), createdAt: num,
   'reply?': obj({ status: str, 'commentIds?': arr(id), 'readReceipt?': id, 'turnId?': id, 'versionId?': id, 'commit?': str }),
 });
 const thread = obj({ id: id, anchor, status: (v) => v === 'open' || v === 'resolved', createdAt: num, 'versionId?': id, 'reopenedAt?': num, 'statusAt?': num, 'releasedAt?': num, 'agentReleased?': bool, 'strokes?': arr(id) });
-const lane = obj({ id: id, title: str, platform: str, 'platforms?': arr(str), repoRoot: str, branch: str, 'owner?': str, 'host?': str, 'agent?': str, createdAt: num });
+const lane = obj({ id: id, title: text(200), platform: text(10), 'platforms?': arr(text(10)), repoRoot: text(1000), branch: text(300), 'owner?': str, 'host?': str, 'agent?': str, createdAt: num });
 const version = obj({
   id: id, laneId: id, n: num, kind: str, tree: str, 'ref?': str, 'commit?': str, 'sessionId?': str, 'turnId?': id,
   files: arr(obj({ path: str, status: str, source: str })), summary: str, createdAt: num,

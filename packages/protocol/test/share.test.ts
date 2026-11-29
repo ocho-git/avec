@@ -313,3 +313,13 @@ test('the room keeps only a lane folder’s name, whatever path a Mac sends', ()
   assert.equal(typeof take({ at: 3, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: base } }, 'host_anna', anna), 'object');
   assert.equal(room.state.lanes['lane_pathpath01']!.repoRoot, 'zwaailicht');
 });
+
+test('every string a Mac sends has a cap; an anchor as a browser’s has', () => {
+  const { take, opened } = twoMacs();
+  const op = opened('th_an0010', 'c_an0010', 'th_an0010', 'lane_annaapp', anna) as Extract<Op, { type: 'thread.opened' }>;
+  const big = (anchor: object) => take({ at: 3, actor: anna, op: { ...op, thread: { ...op.thread, anchor: { ...op.thread.anchor, ...anchor } } } }, 'host_anna', anna);
+  assert.match(String(big({ element: 'x'.repeat(501) })), /wrong field/);
+  assert.match(String(big({ screenId: 'x'.repeat(201) })), /wrong field/);
+  assert.match(String(take({ at: 3, actor: { kind: 'system' }, op: { type: 'agent.message', laneId: 'lane_annaapp', sessionId: 's', text: 'x'.repeat(10_001) } }, 'host_anna', anna)), /wrong field/);
+  assert.equal(typeof big({ element: 'x'.repeat(500) }), 'object');
+});

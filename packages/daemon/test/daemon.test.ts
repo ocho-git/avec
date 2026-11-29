@@ -797,3 +797,12 @@ test('a request that is not an address is refused, and the daemon carries on', a
   const health = await fetch(`${base}/health`);
   assert.equal(health.status, 200, 'still answering');
 });
+
+test('a line separator in what the daemon answers is written as an escape', async () => {
+  const me = { kind: 'person', id: daemon.me.id, name: daemon.me.name } as const;
+  const laneId = Object.keys(daemon.store.state.lanes)[0]!;
+  daemon.store.append(me, { type: 'thread.opened', thread: { id: 'th_sep000001', anchor: { laneId, screenId: 'Home\u2028Next\u0085Line' }, status: 'open', createdAt: 1 }, comment: { id: 'c_sep000001', threadId: 'th_sep000001', author: me, text: 'a\u2029b', mentions: [], createdAt: 1 } });
+  const raw = await (await fetch(`${base}/tools/context?thread=th_sep000001`, { headers: agent() })).text();
+  assert.ok(!/[\u0085\u2028\u2029]/.test(raw), 'no raw separator');
+  assert.ok(raw.includes('\\u2028') && raw.includes('\\u0085') && raw.includes('\\u2029'));
+});
