@@ -44,6 +44,7 @@ import { rescaleHelper } from './rescale.ts';
 import { Broadcast } from './stream.ts';
 import { avecHome, Store } from './store.ts';
 import { UpdateChecker } from './update.ts';
+import { OpenCodes } from './open-codes.ts';
 import { AGENT_HEADER, agentKey, cookie, OWNER_COOKIE, OWNER_HEADER, ownerKey, sameKey } from './key.ts';
 
 export { admit } from '@avec/protocol';
@@ -112,6 +113,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const devOrigins = options.devOrigins ?? (process.env.AVEC_DEV === '1' ? ['http://127.0.0.1:5173', 'http://localhost:5173'] : []);
   const key = ownerKey(store.dir);
   const agentSecret = agentKey(store.dir);
+  const openCodes = new OpenCodes();
   const web = new WebProjects(store.dir, () => [`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...devOrigins], lane => lanes.syncMap(lane));
   lanes.endStaleTurns();
   const me = localPerson();
@@ -542,9 +544,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // Unauthenticated, so only whether a newer version exists, and which.
       const newer = update.status();
       if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(newer ? { update: { available: newer.available, latest: newer.latest } } : {}), ...(share ? { share: share.status } : {}), ...(broadcast ? { stream: broadcast.status } : {}) });
-      // The owner's browser gets its cookie here, from the link `avec open` prints.
+      // The owner's browser gets its cookie here, from the link `avec open` prints. The link carries a code that
+      // works once, for a minute, which the CLI asks for with the key; the key itself is never in a link.
+      if (req.method === 'POST' && url.pathname === '/open/code') {
+        if (!isOwner(req)) return json(res, 403, { error: 'Only this Mac’s owner may do that.' });
+        return json(res, 200, { code: openCodes.make() });
+      }
       if (req.method === 'GET' && url.pathname === '/open') {
-        if (!sameKey(url.searchParams.get('key') ?? undefined, key)) return refusePage(res);
+        if (!openCodes.take(url.searchParams.get('code'))) return refusePage(res, 'This link has been used, or is more than a minute old.');
         const to = url.searchParams.get('to') ?? '/';
         const safe = /^\/(?![/\\])[^\\\r\n]*$/.test(to) ? to : '/';
         res.writeHead(303, {
@@ -1084,9 +1091,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 const AGENT = /^\/(hooks|wait|native|delivery|setup)$|^\/tools\//;
 
 /** What a browser without the owner's cookie sees instead of the canvas. */
-function refusePage(res: ServerResponse): void {
-  res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-  res.end('<!doctype html><meta charset="utf-8"><title>Avec</title><body style="font: 15px -apple-system, system-ui, sans-serif; margin: 15vh auto; max-width: 28em; padding: 0 16px; color: #333"><p>This page needs this Mac’s owner.</p><p>Run <code>avec open</code> in a terminal to open it.</p></body>');
+function refusePage(res: ServerResponse, why = 'This page needs this Mac’s owner.'): void {
+  res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+  res.end(`<!doctype html><meta charset="utf-8"><title>Avec</title><body style="font: 15px -apple-system, system-ui, sans-serif; margin: 15vh auto; max-width: 28em; padding: 0 16px; color: #333"><p>${why}</p><p>Run <code>avec open</code> in a terminal to open it.</p></body>`);
 }
 
 const contentTypes: Record<string, string> = {

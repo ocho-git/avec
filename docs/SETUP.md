@@ -62,7 +62,7 @@ Both end in an `.avec/map.json` and stable element identifiers.
 
 ## 4. Open the canvas and check it works
 
-- `avec open` opens the canvas in your browser with a one-time link that signs this browser in as the owner. Run it again for a new tab or another browser.
+- `avec open` opens the canvas in your browser with a link that signs this browser in as the owner. The link works once, for a minute, and never carries the owner key. Run it again for a new tab or another browser.
 - Take the first pictures: `avec capture <simulator-id>` for iOS; web pages appear on their own.
 - `avec doctor` checks the project, the linked chat, the map, the pictures and a comment round trip, then this Mac: Claude Code and its version, the plugin in Claude and in Codex, the Codex versions, and Xcode with a simulator. Each line is ok, or says what to do.
 - Leave one comment on a screen tagged `@claude` or `@codex` and let the agent answer it, so a round trip is seen for real.

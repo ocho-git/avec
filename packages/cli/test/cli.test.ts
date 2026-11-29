@@ -15,7 +15,7 @@ test('CLI fallback respects AVEC_DAEMON and doctor emits machine-readable JSON',
   const server = createServer((req, res) => {
     urls.push(req.url!);
     keys.push(req.headers['x-avec-owner'] as string | undefined);
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(req.url === '/health' ? { ok: true } : req.url === '/lanes' ? { id: 'lane_second', title: 'Second', branch: 'main' } : req.url?.startsWith('/setup') ? { ready: false, checks: [] } : { receipt: 'read_test', thread: 'th_test' }));
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(req.url === '/health' ? { ok: true } : req.url === '/lanes' ? { id: 'lane_second', title: 'Second', branch: 'main' } : req.url === '/open/code' ? { code: 'c'.repeat(22) } : req.url?.startsWith('/setup') ? { ready: false, checks: [] } : { receipt: 'read_test', thread: 'th_test' }));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -35,7 +35,8 @@ test('CLI fallback respects AVEC_DAEMON and doctor emits machine-readable JSON',
   assert.equal(JSON.parse(report.stdout).ready, false);
   const opened = await exec(process.execPath, [cli, 'open', '--no-browser'], { env });
   assert.equal(keys[urls.indexOf('/lanes')], key, 'an owner route is sent the key');
-  assert.match(opened.stdout, new RegExp(`Canvas: http://127\\.0\\.0\\.1:\\d+/open\\?key=${key}&to=%2F%3Flocal%26project%3Dlane_second`));
+  assert.match(opened.stdout, new RegExp(`Canvas: http://127\\.0\\.0\\.1:\\d+/open\\?code=${'c'.repeat(22)}&to=%2F%3Flocal%26project%3Dlane_second`));
+  assert.ok(!opened.stdout.includes(key), 'the owner key is never printed');
 });
 
 test('setup and releases point the plugin at one Node, and leave a pinned command alone', () => {

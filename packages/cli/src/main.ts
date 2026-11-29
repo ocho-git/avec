@@ -100,11 +100,16 @@ async function api(path: string, body?: object): Promise<any> {
   if (!response.ok) throw new Error(result.error ?? result.reason ?? `Avec answered ${response.status}.`);
   return result;
 }
-/** The canvas, through the link that gives this browser the owner's cookie. */
-function canvasLink(laneId: string): string {
+/** The canvas, through a link that gives this browser the owner's cookie: its code works once, for a minute. */
+async function canvasLink(laneId: string): Promise<string> {
   const to = `/?local&project=${encodeURIComponent(laneId)}`;
-  const key = readOwnerKey(home);
-  return key ? `${base}/open?key=${key}&to=${encodeURIComponent(to)}` : `${base}${to}`;
+  try {
+    const { code } = await api('/open/code', {}) as { code?: unknown };
+    if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(code)) throw new Error('No code.');
+    return `${base}/open?code=${code}&to=${encodeURIComponent(to)}`;
+  } catch {
+    return `${base}${to}`; // An older daemon: the page asks for the owner as before.
+  }
 }
 /** This install's root, by the path that lasts: a release's `current` link, not the versioned folder. */
 function installRoot(): string {
@@ -149,10 +154,10 @@ try {
       const agent = process.argv.includes('--codex') ? 'codex' : 'claude';
       const body = (await api('/lanes', { cwd: process.cwd(), agent })) as Lane;
       console.log(`${started ? 'Started the daemon. ' : ''}Lane "${body.title}" on branch ${body.branch}.`);
-      const url = canvasLink(body.id);
       await startProjectWeb(body);
-      // The link carries this Mac's owner key: it signs this browser in to the daemon. Keep it to yourself.
-      console.log(`Canvas: ${url}`);
+      // The link works once, for a minute, so it is asked for last, just before the browser opens it.
+      const url = await canvasLink(body.id);
+      console.log(`Canvas: ${url} (works once, for a minute)`);
       if (!process.argv.includes('--no-browser')) spawn('open', [url], { stdio: 'ignore' }).on('error', () => {});
       console.log(claudePluginInstalled() ? 'Claude Code: the Avec plugin is installed. In your chat, type /avec-connect.' : `Claude Code: run avec setup claude, or start it here with  claude --plugin-dir "${pluginDir}"`);
       console.log('Codex: use its circle in the canvas to link your Codex app chat. Install the plugin with avec setup codex.');
@@ -185,7 +190,7 @@ try {
         pinInstalledPlugin();
         console.log('Installed for Claude. Type /reload-plugins directly in Claude, then /avec-connect. Plugin MCP tools may need a new chat; avec context/reply work immediately.');
       }
-      console.log(`Canvas: ${canvasLink(lane.id)}`);
+      console.log(`Canvas: ${await canvasLink(lane.id)} (works once, for a minute; avec open makes a new one)`);
       await showReadiness();
       break;
     }

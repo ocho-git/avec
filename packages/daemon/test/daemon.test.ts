@@ -356,10 +356,14 @@ test('a new chat takes over from a linked chat only once that one has gone quiet
   } finally { await own.close(); }
 });
 
-test('the owner link sets the cookie once the key is right, and only sends the browser to a page here', async () => {
+test('the owner link sets the cookie once, from a code the key asked for, and only sends the browser to a page here', async () => {
   const open = (query: string) => fetch(`${base}/open?${query}`, { redirect: 'manual' });
-  assert.equal((await open('key=wrong')).status, 403);
-  const good = await open(`key=${daemon.ownerKey}&to=${encodeURIComponent('/?local&project=x')}`);
+  const code = async () => ((await (await fetch(`${base}/open/code`, { method: 'POST', headers: owner() })).json()) as { code: string }).code;
+  assert.equal((await fetch(`${base}/open/code`, { method: 'POST' })).status, 403, 'only the owner gets a code');
+  assert.equal((await open(`key=${daemon.ownerKey}`)).status, 403, 'the key itself no longer opens anything');
+  assert.equal((await open('code=wrong')).status, 403);
+  const first = await code();
+  const good = await open(`code=${first}&to=${encodeURIComponent('/?local&project=x')}`);
   assert.equal(good.status, 303);
   assert.equal(good.headers.get('location'), '/?local&project=x');
   const set = good.headers.get('set-cookie') ?? '';
@@ -367,8 +371,11 @@ test('the owner link sets the cookie once the key is right, and only sends the b
   assert.match(set, /HttpOnly/);
   assert.match(set, /SameSite=Strict/);
   assert.match(set, /Path=\//);
+  const again = await open(`code=${first}`);
+  assert.equal(again.status, 403, 'a code works once');
+  assert.match(await again.text(), /used, or is more than a minute old/);
   for (const to of ['//evil.example/', 'https://evil.example/', '/\\evil.example', 'javascript:alert(1)']) {
-    assert.equal((await open(`key=${daemon.ownerKey}&to=${encodeURIComponent(to)}`)).headers.get('location'), '/', `${to} is not followed`);
+    assert.equal((await open(`code=${await code()}&to=${encodeURIComponent(to)}`)).headers.get('location'), '/', `${to} is not followed`);
   }
 });
 
