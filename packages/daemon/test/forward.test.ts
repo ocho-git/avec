@@ -19,7 +19,23 @@ const temp = (name: string) => { const dir = mkdtempSync(join(tmpdir(), `avec-fo
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 const sh = (cwd: string, ...args: string[]) => execFileSync(args[0]!, args.slice(1), { cwd, encoding: 'utf8' }).trim();
 
-test('a log as a real Mac writes it goes through the room’s rules without one entry refused', async () => {
+/** The room's rules as they were before the review (d2e53cf), read from git; undefined when that commit is not here. */
+async function oldRules(): Promise<{ fromHost: typeof fromHost; apply: typeof apply; emptyState: typeof emptyState } | undefined> {
+  const top = sh(process.cwd(), 'git', 'rev-parse', '--show-toplevel');
+  let files: string[];
+  try {
+    files = sh(top, 'git', 'ls-tree', '--name-only', 'd2e53cf', 'packages/protocol/src/').split('\n');
+  } catch {
+    return undefined;
+  }
+  const dir = temp('old-rules');
+  for (const file of files) writeFileSync(join(dir, file.split('/').at(-1)!), execFileSync('git', ['show', `d2e53cf:${file}`], { cwd: top }));
+  const share = (await import(join(dir, 'share.ts'))) as { fromHost: typeof fromHost };
+  const state = (await import(join(dir, 'state.ts'))) as { apply: typeof apply; emptyState: typeof emptyState };
+  return { fromHost: share.fromHost, apply: state.apply, emptyState: state.emptyState };
+}
+
+test('a log as a real Mac writes it goes through the room’s rules without one entry refused, as before the review', async (t) => {
   const repo = temp('repo');
   sh(repo, 'git', 'init', '-q', '-b', 'main');
   sh(repo, 'git', 'config', 'user.email', 'test@localhost');
@@ -69,6 +85,24 @@ test('a log as a real Mac writes it goes through the room’s rules without one 
   approvals.stop();
   store.append(me, { type: 'grant.changed', host: 'host_mac0001', person: 'p_friend01', level: 2 });
 
+  // Takes, as iterate.ts writes them; work and capture progress, as the queue and the capture code do.
+  const asked = admit({ type: 'iteration.asked', iteration: { id: 'it_AbCdEfGhIjKlMnOp', laneId: lane.id, anchor: { screenId: 'Home', stateId: 'default' }, prompt: 'Try shapes', count: 2 } }, store.state, me, () => false, Date.now(), lanes.here);
+  assert.equal(typeof asked, 'object');
+  store.append(me, asked as never);
+  const system: Actor = { kind: 'system' };
+  store.append(system, { type: 'iteration.planned', iterationId: 'it_AbCdEfGhIjKlMnOp', fromVersionId: versionId, takes: [{ id: 'tk_0123456789abcdef', letter: 'A', direction: 'Round: a round one' }, { id: 'tk_fedcba9876543210', letter: 'B', direction: 'Square: a square one' }] });
+  store.append(system, { type: 'take.updated', iterationId: 'it_AbCdEfGhIjKlMnOp', takeId: 'tk_0123456789abcdef', status: 'building' });
+  store.append(system, { type: 'version.created', version: { id: 'v_take0123456789ab', laneId: 'tk_0123456789abcdef', n: 1, kind: 'turn', tree: 'abc', files: [{ path: 'App.swift', status: 'M', source: 'git' }], summary: 'Made it round.', createdAt: Date.now() } });
+  const takeStills = new Stills(store, { ...lane, id: 'tk_0123456789abcdef' }, 'v_take0123456789ab', lane.id);
+  takeStills.add({ subject: { screenId: 'Home', stateId: 'default' }, source: 'preview', title: 'Home', png, screen: { width: 20, height: 40 }, regions: [] });
+  await takeStills.done();
+  store.append(system, { type: 'take.updated', iterationId: 'it_AbCdEfGhIjKlMnOp', takeId: 'tk_0123456789abcdef', status: 'ready', note: 'Made it round.', versionId: 'v_take0123456789ab' });
+  store.append(system, { type: 'take.updated', iterationId: 'it_AbCdEfGhIjKlMnOp', takeId: 'tk_fedcba9876543210', status: 'failed', note: 'Nothing changed.' });
+  store.append(system, { type: 'iteration.ended', iterationId: 'it_AbCdEfGhIjKlMnOp', outcome: 'dropped' });
+  store.append(system, { type: 'work.updated', laneId: lane.id, agent: 'claude', commentIds: ['c_AbCdEfGhIjKlMnOp'], phase: 'replied' });
+  store.append(system, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating' });
+  store.append(system, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'ready' });
+
   // Forwarded, every entry is taken.
   const owner = { kind: 'person', id: 'p_jip', name: 'Jip' } as const;
   const room = emptyState();
@@ -83,5 +117,21 @@ test('a log as a real Mac writes it goes through the room’s rules without one 
   }
   assert.deepEqual(refused, []);
   const kinds = new Set([...store.since(0)].map((e) => e.op.type));
-  for (const kind of ['lane.registered', 'map.updated', 'turn.started', 'file.changed', 'version.created', 'frame.captured', 'thread.opened', 'comment.added', 'comment.delivered', 'approval.needed', 'approval.answered', 'turn.ended', 'grant.changed']) assert.ok(kinds.has(kind as never), `the log has a ${kind}`);
+  for (const kind of ['lane.registered', 'map.updated', 'turn.started', 'file.changed', 'version.created', 'frame.captured', 'thread.opened', 'comment.added', 'comment.delivered', 'approval.needed', 'approval.answered', 'turn.ended', 'grant.changed', 'iteration.asked', 'iteration.planned', 'take.updated', 'iteration.ended', 'work.updated', 'capture.updated']) assert.ok(kinds.has(kind as never), `the log has a ${kind}`);
+
+  // The same log under the rules from before the review: they took the same entries, so nothing honest is lost.
+  const old = await oldRules();
+  if (!old) return void t.skip('d2e53cf is not in this checkout');
+  const before = old.emptyState();
+  const takenBefore: string[] = [], takenNow = [...store.since(0)].filter((e) => forShare(e)).map((e) => `${e.seq} ${e.op.type}`);
+  let n = 0;
+  for (const entry of store.since(0)) {
+    const shared = forShare(entry);
+    if (!shared) continue;
+    const taken = old.fromHost(shared, before, 'host_mac0001', owner);
+    if (typeof taken === 'string') continue;
+    old.apply(before, { ...taken, seq: ++n } as LogEntry);
+    takenBefore.push(`${entry.seq} ${entry.op.type}`);
+  }
+  assert.deepEqual(takenNow, takenBefore, 'every entry the old rules took, the new ones take');
 });
