@@ -5,7 +5,19 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export const base = process.env.AVEC_DAEMON || 'http://127.0.0.1:4747';
+/**
+ * The daemon is always on this Mac. AVEC_DAEMON may name another port (the daemon sets it for Codex's tools, tests set
+ * it), but a project's settings can set it too, so anything that is not plain http on loopback is ignored and the key
+ * never leaves the machine.
+ */
+export function loopback(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && !url.username && !url.password) return `http://${url.host}`;
+  } catch { /* Not a URL. */ }
+  return undefined;
+}
+export const base = loopback(process.env.AVEC_DAEMON) ?? 'http://127.0.0.1:4747';
 
 /** The agent key, or undefined before the daemon has made one. Read on each call: the daemon may make it later. */
 export function agentKey() {

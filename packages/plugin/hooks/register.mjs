@@ -7,8 +7,22 @@ const sessions = new Map();
 
 const state = async ($) => sessions.get(await $.session.id());
 
-/** The daemon's folder: its keys, and how to start it again. */
-const avecHome = async ($) => await $.env.get('AVEC_HOME') || `${await $.env.get('HOME')}/Library/Application Support/Avec`;
+// Nothing a project can set decides what this plugin runs or where the agent key goes. A project's settings can set
+// environment variables, so none is read here: the daemon is this Mac's own on 127.0.0.1:4747, and the user's home
+// comes from their account (`id`, `dscl`), not from HOME.
+const BASE = 'http://127.0.0.1:4747';
+let account; // { uid, home }, looked up once per load.
+const whoAmI = async ($) => {
+  if (account) return account;
+  const run = async (argv) => { const r = await $.process.run(argv, { timeoutMs: 5_000 }); if (r.exitCode !== 0) throw new Error(argv[0]); return r.stdout.trim(); };
+  const uid = await run(['/usr/bin/id', '-u']);
+  const user = await run(['/usr/bin/id', '-un']);
+  const home = /NFSHomeDirectory:\s*(\/\S.*)$/m.exec(await run(['/usr/bin/dscl', '.', '-read', `/Users/${user}`, 'NFSHomeDirectory']))?.[1]?.trim();
+  if (!/^\d+$/.test(uid) || !home) throw new Error('No account.');
+  return (account = { uid, home });
+};
+/** The daemon's folder: its keys, and the hold `avec stop` and `avec update` leave. */
+const avecHome = async ($) => `${(await whoAmI($)).home}/Library/Application Support/Avec`;
 
 /** The agent key, read each time: the daemon makes it on its first start, which may come after this session's. */
 const agentKey = async ($) => {
@@ -24,31 +38,44 @@ const send = async ($, s, action, extra = {}) => {
   const ack = s.unconfirmed && action !== 'ack' ? { ack: s.unconfirmed } : {};
   let response;
   try {
-    response = await $.http.fetch(`${s.base}/native`, { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'x-avec-agent': key } : {}) }, body: JSON.stringify({ cwd: s.cwd, session: s.id, action, ...ack, ...extra }) });
+    response = await $.http.fetch(`${s.base}/native`, { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'x-avec-agent': key } : {}) }, body: JSON.stringify({ cwd: s.cwd, session: s.id, action, ...(s.mine ? { plugin: s.mine } : {}), ...ack, ...extra }) });
   } catch { throw Object.assign(new Error(DOWN), { down: true }); }
   if (!response.status) throw Object.assign(new Error(DOWN), { down: true });
+  if (response.status === 403 && /agent key/.test(response.text)) throw Object.assign(new Error(response.text), { noKey: true });
   if (!response.ok) throw new Error(response.text);
   if (ack.ack) s.unconfirmed = undefined;
   const answer = JSON.parse(response.text);
   if (answer.status) s.status = answer.status;
+  if (typeof answer.version === 'string') s.version = answer.version;
   return answer;
 };
 
+/** `1.2.3` against `1.2.4`: below zero when a is older. */
+const compare = (a, b) => {
+  const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  return 0;
+};
 /**
- * The status line never goes blank in an Avec project: what Avec is doing, or the one reason it is not, in the words
- * the canvas uses. Outside its projects it says nothing.
+ * The status line never goes blank in an Avec project: what Avec is doing, or the one reason it is not and the one
+ * thing that fixes it, in the words the canvas uses. Outside its projects it says nothing.
  */
 export const statusLine = (s) => {
+  if (!s.project) return undefined;
   if (s.reason === 'starting') return 'Avec · starting';
   if (s.down) {
-    if (!s.project) return undefined;
-    if (s.reason === 'not installed') return 'Avec · not installed';
-    return s.reason === 'could not start' ? 'Avec · could not start · run avec start' : 'Avec · not running';
+    if (s.held === 'updating') return 'Avec · updating';
+    if (s.held === 'stopped') return 'Avec · stopped · run avec start';
+    if (s.reason === 'not installed') return 'Avec · not installed · see avec.dev';
+    if (s.reason === 'could not start') return 'Avec · could not start · run avec start';
+    return 'Avec · not running · run avec start';
   }
-  if (!s.project) return undefined;
-  if (!s.connected) return s.otherChat ? 'Avec · another chat has this lane · /avec-connect' : 'Avec · not linked';
+  if (s.reason === 'no key') return 'Avec · no agent key · run avec setup claude';
+  if (s.version && s.mine && compare(s.version, s.mine) > 0) return `Avec · plugin ${s.mine} is older than Avec ${s.version} · run avec setup claude`;
+  if (s.version && s.mine && compare(s.version, s.mine) < 0) return `Avec · Avec ${s.version} is older than the plugin ${s.mine} · run avec update`;
+  if (!s.connected) return s.otherChat ? 'Avec · another chat has this lane · /avec-connect' : 'Avec · not linked · /avec-connect';
   const { waiting = 0, held = false, updating = false } = s.status ?? {};
-  const parts = ['Avec · linked', held ? `held by you · ${waiting} waiting` : `${waiting} waiting`];
+  const parts = ['Avec · linked', held ? `held by you · ${waiting} waiting · /avec-resume` : `${waiting} waiting`];
   if (updating) parts.push('screens updating');
   return parts.join(' · ');
 };
@@ -72,20 +99,16 @@ const remember = async ($, cwd, isProject) => {
   if (isProject) list.unshift(cwd);
   try { await $.store.set(KNOWN, list.slice(0, 200)); } catch { /* Only a hint. */ }
 };
-// Only a checkout set up for Avec hears that Avec is down, or has it started; other projects are left alone. The
-// daemon's word counts first; a committed `.avec` folder is the hint for a checkout it has not yet answered for.
-const inProject = async ($, s) => {
-  if ((await known($)).includes(s.cwd)) return true;
-  for (let dir = s.cwd; dir && dir !== '/'; dir = dir.slice(0, dir.lastIndexOf('/')) || '/') {
-    if (await $.fs.exists(`${dir}/.avec`).catch(() => false)) return true;
-  }
-  return false;
-};
+// Only a checkout the daemon has called one of its projects hears that Avec is down, or has it started. Nothing in
+// the folder itself counts: a cloned project could carry anything.
+const inProject = async ($, s) => (await known($)).includes(s.cwd);
 const NOT_A_PROJECT = /avec setup first/;
 const hello = async ($, s) => {
   try {
     const answer = await send($, s, 'hello');
     s.down = false;
+    s.held = undefined;
+    if (s.reason === 'no key' || s.reason === 'could not start' || s.reason === 'not installed') s.reason = undefined;
     s.project = true;
     s.connected = answer.connected;
     s.otherChat = !s.connected && !!answer.note;
@@ -93,38 +116,56 @@ const hello = async ($, s) => {
     if (!s.connected && answer.note) await sayOnce($, s, answer.note);
   } catch (error) {
     s.down = !!error?.down;
+    if (error?.noKey) { s.reason = 'no key'; s.project = await inProject($, s); }
     if (!s.down && NOT_A_PROJECT.test(String(error?.message))) { s.project = false; await remember($, s.cwd, false); }
-    if (s.down) s.project = await inProject($, s);
+    if (s.down) { s.project = await inProject($, s); s.held = await heldBy($, await $.clock.now()); }
   }
   showStatus($, s);
 };
 
 // Avec down in one of its projects: the plugin starts it, at most once a minute, from a timer and never while a
-// session starts. The daemon leaves the command that started it in its folder; a release install is the fallback.
+// session starts, and never while the owner holds it (`avec stop`, or an update running). It starts only what the
+// install put in fixed places under the user's own home: the LaunchAgent `avec setup` installs, else the release.
 const START_EVERY_MS = 60_000;
-const startCommand = async ($) => {
+const UPDATE_HOLD_MS = 15 * 60_000;
+const LAUNCH_AGENT = 'dev.avec.daemon';
+export const holdOf = (text, now) => {
   try {
-    const { argv } = JSON.parse(await $.fs.read(`${await avecHome($)}/start.json`));
-    if (Array.isArray(argv) && argv.length === 3 && argv.every((a) => typeof a === 'string') && argv[0].startsWith('/') && argv[2] === 'start') return argv;
-  } catch { /* Not written yet: Avec has never run here, or is older. */ }
-  const release = `${await $.env.get('HOME')}/.local/share/avec/bin/avec`;
-  return await $.fs.exists(release).catch(() => false) ? [release, 'start'] : undefined;
+    const { why, at } = JSON.parse(text);
+    if (why === 'stopped') return why;
+    if (why === 'updating' && typeof at === 'number' && now - at < UPDATE_HOLD_MS) return why;
+  } catch { /* None. */ }
+  return undefined;
+};
+const heldBy = async ($, now) => {
+  try { return holdOf(await $.fs.read(`${await avecHome($)}/held`), now); } catch { return undefined; }
+};
+const exists = async ($, path) => $.fs.exists(path).catch(() => false);
+let starting; // One start at a time for every chat in this Claude process.
+const startOnce = async ($) => {
+  const { uid, home } = await whoAmI($);
+  const plist = `${home}/Library/LaunchAgents/${LAUNCH_AGENT}.plist`;
+  if (await exists($, plist)) {
+    await $.process.run(['/bin/launchctl', 'bootstrap', `gui/${uid}`, plist], { timeoutMs: 10_000 }).catch(() => undefined);
+    const kicked = await $.process.run(['/bin/launchctl', 'kickstart', `gui/${uid}/${LAUNCH_AGENT}`], { timeoutMs: 10_000 });
+    return kicked.exitCode === 0 ? 'started' : 'could not start';
+  }
+  const release = `${home}/.local/share/avec/bin/avec`;
+  if (!await exists($, release)) return 'not installed';
+  return (await $.process.run([release, 'start'], { timeoutMs: 20_000 })).exitCode === 0 ? 'started' : 'could not start';
 };
 const startAvec = async ($, s, now) => {
-  if (now - (s.startedAt ?? -Infinity) < START_EVERY_MS || !await inProject($, s)) return;
+  s.held = await heldBy($, now);
+  if (s.held || now - (s.startedAt ?? -Infinity) < START_EVERY_MS || !await inProject($, s)) return;
   s.startedAt = now;
-  const argv = await startCommand($);
-  if (!argv) { s.reason = 'not installed'; await sayOnce($, s, DOWN); return; }
   s.reason = 'starting';
   showStatus($, s);
-  // The daemon this session talks to, when it is not the usual one.
-  const env = Object.fromEntries(Object.entries({ AVEC_HOME: await $.env.get('AVEC_HOME'), AVEC_DAEMON: await $.env.get('AVEC_DAEMON'), AVEC_PORT: await $.env.get('AVEC_PORT') }).filter(([, value]) => value));
-  try {
-    const ran = await $.process.run(argv, { env, timeoutMs: 20_000 });
-    s.reason = ran.exitCode === 0 ? undefined : 'could not start';
-  } catch { s.reason = 'could not start'; }
+  let outcome;
+  try { outcome = await (starting ??= startOnce($).finally(() => { starting = undefined; })); } catch { outcome = 'could not start'; }
+  s.reason = outcome === 'started' ? undefined : outcome;
   await hello($, s);
-  if (s.down) await sayOnce($, s, DOWN);
+  if (s.down && !s.reason) s.reason = 'could not start';
+  showStatus($, s);
 };
 const poll = async ($, s) => {
   if (s.polling || sessions.get(s.id) !== s) return; // Busy, or the session has ended.
@@ -134,6 +175,7 @@ const poll = async ($, s) => {
     if (!s.connected) await hello($, s);
     if (!s.connected) return;
     const work = await send($, s, 'poll');
+    if (work.connected === false) { s.connected = false; return; } // Another chat took the lane.
     if (!work.text) return;
     // Called from a timer, never awaited inside a running turn's handler.
     const result = await $.prompt.submit({ text: work.text });
@@ -154,23 +196,46 @@ const CURL = '/usr/bin/curl';
 const RETRY_MS = 5_000;
 const waitUrl = (s, once) => `${s.base}/native/wait?cwd=${encodeURIComponent(s.cwd)}&session=${encodeURIComponent(s.id)}${once ? '&once=1' : ''}`;
 
+// What a refusal means. An older daemon has no wait route: it takes it for an owner route and says so (403). A
+// daemon without this chat's key says that (403). A folder that is no project is a 404.
+export const refusal = (code, text) => {
+  if (code === 404) return 'not a project';
+  if (code === 403 && /agent key/.test(text)) return 'no key';
+  if (code === 403 || code === 405) return 'older';
+  return 'down';
+};
+
 /** One stream for the session's life: each `work` line, and each beat while not yet linked, asks the daemon. */
 const stream = async ($, s) => {
   const key = await agentKey($);
-  if (!key) return 'down';
+  if (!key) return 'no key';
   // The key goes on standard input (`-H @-`), never in the arguments, which other processes of this user can read.
-  const child = $.process.spawn({ argv: [CURL, '-sSN', '--fail', '-H', '@-', waitUrl(s, false)], input: `x-avec-agent: ${key}\n` });
-  const lines = child[Symbol.asyncIterator]();
-  let heard = false;
+  // The HTTP code is written last, on a line of its own, so a refusal can be told from a daemon that is down.
+  const child = $.process.spawn({ argv: [CURL, '-sSN', '-H', '@-', '-w', '\n%{http_code}\n', waitUrl(s, false)], input: `x-avec-agent: ${key}\n` });
+  const pieces = child[Symbol.asyncIterator]();
+  // Whole lines only: a beat is an empty line, work is `{"t":"work"}`; a refusal is its body, then the code.
+  let heard = false, refused = '', buffer = '';
   for (;;) {
-    const next = await lines.next();
-    // curl's 22 is an answer of 404 (an older daemon); any other failure before a line is a daemon that is down.
-    if (next.done) return heard || next.value?.code === 0 ? 'ended' : next.value?.code === 22 ? 'missing' : 'down';
-    if (sessions.get(s.id) !== s) { await lines.return?.(); return 'ended'; }
+    const next = await pieces.next();
+    if (next.done) {
+      if (heard) return 'ended';
+      const code = Number(/^(\d{3})$/m.exec(`${refused}\n${buffer}`.split('\n').filter(Boolean).at(-1) ?? '')?.[1] ?? 0);
+      return code === 200 ? 'ended' : refusal(code, refused);
+    }
+    if (sessions.get(s.id) !== s) { await pieces.return?.(); return 'ended'; }
     if (next.value.stream !== 'stdout') continue;
-    heard = true;
+    buffer += next.value.text;
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    let work = false;
+    for (const line of lines) {
+      if (!heard && line !== '' && line !== '{"t":"work"}') { refused = `${refused}\n${line}`.slice(-2000); continue; }
+      heard = true;
+      if (line === '{"t":"work"}') work = true;
+    }
+    if (!heard) continue;
     s.failures = 0;
-    if (next.value.text.includes('"work"') || !s.connected) await poll($, s);
+    if (work || !s.connected) await poll($, s);
   }
 };
 
@@ -180,75 +245,100 @@ const held = async ($, s) => {
   if (!s.connected) return 'ended';
   const key = await agentKey($);
   const response = await $.http.fetch(waitUrl(s, true), { headers: key ? { 'x-avec-agent': key } : {} });
-  if (response.status === 404 && !response.text.includes('avec setup')) return 'missing';
-  if (!response.ok) return 'down';
+  if (!response.ok) return refusal(response.status, response.text);
   if (response.text.includes('"work"')) await poll($, s);
   return 'ended';
 };
 
-/** Called every 1.5 s: keeps the best way of listening running, and polls only when nothing better works. */
+/**
+ * Called every 1.5 s: keeps the best way of listening running, polls only when nothing better works, and keeps
+ * asking at a slow, steady pace while Avec is down or this folder is not (yet) one of its projects.
+ */
+const SLOW_MS = 10_000;
 const tick = async ($, s) => {
   if (s.listening || sessions.get(s.id) !== s) return;
   const now = await $.clock.now();
-  if (s.down) {
+  if (s.down || s.project === false || s.reason === 'no key') {
+    if (now < s.retryAt) return;
     s.listening = true;
-    try { await startAvec($, s, now); } finally { s.listening = false; }
-    if (s.down) return;
+    try {
+      // Down: every 10 s. A folder the daemon said is not a project: every 30 s, in case it becomes one.
+      s.retryAt = now + (s.down ? SLOW_MS : 3 * SLOW_MS);
+      await hello($, s);
+      if (s.down) await startAvec($, s, now);
+    } finally { s.listening = false; }
+    if (s.down || s.project === false || s.reason === 'no key') return;
+    s.retryAt = 0;
   }
+  // An older daemon: the poll, at its old pace.
   if (s.mode === 'poll') return poll($, s);
   if (now < s.retryAt) return;
   s.listening = true;
   try {
     // Where `$.process.spawn` is missing (older Claude Code) the stream throws, and three throws step down to held.
     const outcome = s.mode === 'stream' ? await stream($, s) : await held($, s);
-    if (outcome === 'missing') s.mode = s.mode === 'stream' ? 'held' : 'poll'; // An older daemon.
-    if (outcome === 'down') await hello($, s); // Down, or no key yet: hello says which.
+    if (outcome === 'older') s.mode = 'poll';
+    else if (outcome === 'no key') s.reason = 'no key';
+    else if (outcome === 'not a project') { s.project = false; s.connected = false; await remember($, s.cwd, false); }
+    else if (outcome === 'down') await hello($, s);
     if (outcome !== 'ended') s.retryAt = now + RETRY_MS;
   } catch {
     // The child or the request could not start: back off, and after three tries step down a way.
     await hello($, s);
-    if (s.down) return;
-    s.failures = (s.failures ?? 0) + 1;
-    s.retryAt = now + RETRY_MS;
-    if (s.failures >= 3) { s.failures = 0; s.mode = s.mode === 'stream' ? 'held' : 'poll'; }
-  } finally { s.listening = false; }
+    if (!s.down) {
+      s.failures = (s.failures ?? 0) + 1;
+      s.retryAt = now + RETRY_MS;
+      if (s.failures >= 3) { s.failures = 0; s.mode = s.mode === 'stream' ? 'held' : 'poll'; }
+    }
+  } finally { s.listening = false; showStatus($, s); }
 };
 
-// Avec's own tool calls drawn as one quiet line, in the canvas's words; ctrl+o still shows the whole row. The names
-// cover the tool server (`mcp__plugin_avec_avec__…`) and tools the plugin registers itself (`mcp__avec__…`).
-const AVEC_TOOL = /^mcp__(?:plugin_avec_avec|avec)__([a-z_]+)$/;
-const clip = (text, max = 140) => { const one = String(text ?? '').replace(/\s+/g, ' ').trim(); return one.length > max ? `${one.slice(0, max - 1)}…` : one; };
-export const quietLine = (tool, input, isRunning, isErrored) => {
-  const name = AVEC_TOOL.exec(String(tool))?.[1];
+// Avec's own tool calls drawn as one quiet line, in the canvas's words; ctrl+o still shows the whole row. Only the
+// plugin's own tools count: its tool server's full prefix, and names it registered itself this load, so a project's
+// own server that happens to be called `avec` is left alone.
+const SERVER_PREFIX = 'mcp__plugin_avec_avec__';
+const registered = new Set();
+// No control or direction-changing characters from a reply reach the line, and it is cut on a whole character.
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
+export const clip = (text, max = 140) => {
+  const one = String(text ?? '').replace(UNSAFE, ' ').replace(/\s+/g, ' ').trim();
+  const chars = typeof Intl?.Segmenter === 'function' ? [...new Intl.Segmenter().segment(one)].map((part) => part.segment) : Array.from(one);
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : one;
+};
+const toolName = (tool) => {
+  const name = String(tool);
+  if (name.startsWith(SERVER_PREFIX)) return name.slice(SERVER_PREFIX.length);
+  return registered.has(name) ? name.slice(name.lastIndexOf('__') + 2) : undefined;
+};
+/** The line for a call, and whether it went wrong (drawn differently), or undefined to leave the row alone. */
+export const quietLine = (tool, input, isRunning, isErrored, isInterrupted = false) => {
+  const name = toolName(tool);
   const words = {
-    read_comment_context: ['reading the thread…', 'read the thread', 'could not read the thread'],
-    reply_to_comment: ['replying…', null, 'the reply did not go through'],
-    build_app: ['building…', 'built the app', 'the build did not work'],
-    capture_screens: ['capturing screens…', 'captured the screens', 'the capture did not work'],
-    show_on_canvas: ['moving the canvas…', 'showed it on the canvas', 'could not show it on the canvas'],
+    read_comment_context: ['reading the thread…', 'read the thread', 'did not read the thread'],
+    reply_to_comment: ['replying…', null, 'did not reply'],
+    build_app: ['building…', 'built the app', 'the build did not finish'],
+    capture_screens: ['capturing screens…', 'captured the screens', 'the capture did not finish'],
   }[name];
   if (!words) return undefined;
-  if (isErrored) return `Avec · ${words[2]}`;
-  if (isRunning) return `Avec · ${words[0]}`;
+  if (isInterrupted) return { line: `Avec · stopped: ${words[2]}`, failed: true };
+  if (isErrored) return { line: `Avec · ${words[2]} · ctrl+o for why`, failed: true };
+  if (isRunning) return { line: `Avec · ${words[0]}`, failed: false };
   if (name === 'reply_to_comment') {
     const said = clip(input?.text);
-    return input?.status === 'question' ? `Avec · asked on the canvas: "${said}"` : `Avec · replied on the canvas: "${said}"`;
+    return { line: input?.status === 'question' ? `Avec · asked on the canvas: "${said}"` : `Avec · replied on the canvas: "${said}"`, failed: false };
   }
-  return `Avec · ${words[1]}`;
+  return { line: `Avec · ${words[1]}`, failed: false };
 };
+/** For tools the plugin registers itself (item 6): their full names count as Avec's. */
+export const markRegistered = (fullName) => registered.add(fullName);
 
 export function register(on) {
-  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
-    const line = e.props.isExpanded ? undefined : quietLine(e.props.tool, e.props.input, e.props.isRunning, e.props.isErrored);
-    if (line === undefined) return next(e);
-    const { Text } = $.ui.resolve(e);
-    return h(Text, { dimColor: true }, line);
-  }).catch(($, e, next) => next(e));
   on('session.start', async ($, e, next) => {
     if (!e.isInteractive) return next(e);
     try {
       const id = await $.session.id();
-      const s = { id, cwd: e.cwd, base: await $.env.get('AVEC_DAEMON') || 'http://127.0.0.1:4747', connected: false, polling: false, said: new Set(), unconfirmed: undefined, mode: 'stream', listening: false, retryAt: 0, failures: 0 };
+      const s = { id, cwd: e.cwd, base: BASE, connected: false, polling: false, said: new Set(), unconfirmed: undefined, mode: 'stream', listening: false, retryAt: 0, failures: 0 };
+      try { s.mine = String(JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)).version ?? '') || undefined; } catch { /* Said by nobody. */ }
       sessions.set(id, s);
       await $.command.register({ name: 'avec-connect', description: 'Connect this chat to the Avec canvas', immediate: true });
       await $.command.register({ name: 'avec-resume', description: 'Resume paused Avec canvas delivery', immediate: true });
@@ -292,4 +382,13 @@ export function register(on) {
     } catch { /* The turn goes on. */ }
     return next(e);
   });
+  // Last, and guarded: a Claude Code that refuses this hook loses the quiet line, never the rest of the plugin.
+  try {
+    on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+      const quiet = e.props.isExpanded ? undefined : quietLine(e.props.tool, e.props.input, e.props.isRunning, e.props.isErrored, e.props.isInterrupted);
+      if (!quiet) return next(e);
+      const { Text } = $.ui.resolve(e);
+      return quiet.failed ? h(Text, { color: 'error' }, quiet.line) : h(Text, { dimColor: true }, quiet.line);
+    }).catch(($, e, next) => next(e));
+  } catch { /* Drawn as the engine draws it. */ }
 }

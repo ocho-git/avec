@@ -1,131 +1,193 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { statusLine } from './register.mjs'
+import { holdOf, refusal, statusLine } from './register.mjs'
 
 const KEY = 'k'.repeat(43)
+const HOME = '/Users/test'
+const AVEC = `${HOME}/Library/Application Support/Avec`
+type T = Parameters<Parameters<typeof test>[1]>
+type Answer = object | (() => object)
 
-/** The daemon as the plugin sees it: answers by action, and records each call. */
-const daemon = (on: Parameters<Parameters<typeof test>[1]>[1], answers: Record<string, () => object>) => {
-  const calls: string[] = []
-  on('http.fetch', ($, e) => {
-    const body = JSON.parse(String(e.init?.body ?? '{}')) as { action?: string }
-    const what = e.url.includes('/native/wait') ? `wait${e.url.includes('once=1') ? '-once' : ''}` : String(body.action)
-    calls.push(what)
-    const answer = (answers[what] ?? (() => ({ connected: true })))()
-    const status = (answer as { httpStatus?: number }).httpStatus ?? 200
-    return { value: { status, ok: status < 400, headers: {}, text: JSON.stringify(answer) } }
-  })
-  return calls
+interface World {
+  /** Answers by action; `httpStatus` and `httpText` set a refusal. */
+  daemon?: Record<string, Answer>
+  /** False: every request fails as a daemon that is down would. */
+  up?: () => boolean
+  /** What the stream's curl writes, then its exit. */
+  stream?: { lines?: string[]; code?: number }
+  files?: Record<string, string>
+  exists?: string[]
+  known?: string[]
+  env?: Record<string, string>
+  started?: () => void
 }
 
-const start = async ($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1]) => {
+/** Everything beneath the plugin, as a Mac with a daemon on it would answer. */
+const world = async ($: T[0], on: T[1], w: World = {}, cwd = '/repo', sessionId = 'chat-aaaaaa') => {
+  const calls: string[] = [], urls: string[] = [], ran: string[][] = [], spawned: string[][] = [], inputs: string[] = [], submitted: string[] = [], shown: (string | undefined)[] = []
   const clock = mock.clock(on)
-  mock.env(on, { HOME: '/Users/test' })
-  on('session.id', () => ({ value: 'chat-aaaaaa' }))
-  on('fs.read', () => ({ value: KEY }))
-  on('fs.exists', () => ({ value: true }))
+  mock.env(on, w.env ?? {})
+  mock.store(on, { projects: w.known ?? ['/repo'] })
+  on('session.id', () => ({ value: sessionId }))
   on('command.register', () => ({ value: {} }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  const submitted: string[] = []
   on('prompt.submit', ($, e) => { submitted.push(e.text); return { text: e.text } })
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true } as never)
-  return { clock, submitted }
-}
-
-test('a work line on the stream asks once and submits the delivery', async ($, on) => {
-  let polls = 0
-  const calls = daemon(on, { poll: () => (++polls === 1 ? { connected: true, batch: 'b1', text: 'Avec · 1 comment on Incident' } : { connected: true }) })
-  const spawned: string[][] = []
-  const inputs: string[] = []
+  on('ui.status', ((_: unknown, e: { text?: string }) => { shown.push(e.text); return { value: undefined } }) as never)
+  const logs: string[] = []
+  on('ui.log', ((_: unknown, e: { text?: string }) => { logs.push(String(e.text)); return { value: undefined } }) as never)
+  const files: Record<string, string> = { [`${AVEC}/agent-key`]: KEY, ...w.files }
+  on('fs.read', ($, e) => {
+    if (e.path.endsWith('/.claude-plugin/plugin.json')) return { value: JSON.stringify({ version: '0.5.0' }) }
+    if (e.path in files) return { value: files[e.path]! }
+    throw new Error('ENOENT')
+  })
+  on('fs.exists', ($, e) => ({ value: (w.exists ?? []).includes(e.path) }))
+  on('process.run', ($, e) => {
+    const argv = [...e.argv]
+    ran.push(argv)
+    const out = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '' } })
+    if (argv.join(' ') === '/usr/bin/id -u') return out('501\n')
+    if (argv.join(' ') === '/usr/bin/id -un') return out('test\n')
+    if (argv[0] === '/usr/bin/dscl') return out(`NFSHomeDirectory: ${HOME}\n`)
+    w.started?.()
+    return out('')
+  })
+  on('http.fetch', ($, e) => {
+    urls.push(e.url)
+    if (w.up && !w.up()) throw new Error('connection refused')
+    const body = JSON.parse(String(e.init?.body ?? '{}')) as { action?: string }
+    const what = e.url.includes('/native/wait') ? 'wait-once' : String(body.action)
+    calls.push(what)
+    const given = w.daemon?.[what]
+    const answer = (typeof given === 'function' ? given() : given) ?? { connected: true, version: '0.5.0' }
+    const status = (answer as { httpStatus?: number }).httpStatus ?? 200
+    const text = (answer as { httpText?: string }).httpText ?? JSON.stringify(answer)
+    return { value: { status, ok: status < 400, headers: {}, text } }
+  })
   on('process.spawn', async function* ($, e) {
     spawned.push([...e.argv])
     inputs.push(e.input ?? '')
-    yield { stream: 'stdout', text: '{"t":"work"}\n' }
-    return { value: { code: 0 } }
+    if (w.up && !w.up()) return { value: { code: 7 } }
+    for (const text of w.stream?.lines ?? []) yield { stream: 'stdout', text }
+    return { value: { code: w.stream?.code ?? 0 } }
   } as never)
-  const { clock, submitted } = await start($, on)
-  await clock.advance(1500)
-  expect(spawned[0]?.[0]).toBe('/usr/bin/curl')
-  expect(spawned[0]?.join(' ')).not.toContain(KEY)
-  expect(inputs[0]).toBe(`x-avec-agent: ${KEY}\n`)
-  expect(submitted).toEqual(['Avec · 1 comment on Incident'])
-  expect(calls).toContain('ack')
-})
+  await $.session.start({ cwd, surface: 'terminal', isInteractive: true } as never)
+  return { clock, calls, urls, ran, spawned, inputs, submitted, shown, logs }
+}
+const starts = (ran: string[][]) => ran.filter((argv) => !argv[0]!.startsWith('/usr/bin/'))
 
-test('an older daemon without the stream steps down to a held request, then to the poll', async ($, on) => {
-  const calls = daemon(on, { 'wait-once': () => ({ httpStatus: 404, error: 'Not found' }) })
-  on('process.spawn', async function* () { return { value: { code: 22 } } } as never)
-  const { clock } = await start($, on)
-  await clock.advance(1500) // the stream is missing: held next
-  await clock.advance(6500) // the held request is missing: poll next
-  const before = calls.filter((c) => c === 'poll').length
-  await clock.advance(3000)
-  expect(calls).toContain('wait-once')
-  expect(calls.filter((c) => c === 'poll').length).toBeGreaterThanOrEqual(before + 2)
-})
-
-test('Avec down in a known project is started once, by the command the daemon left', async ($, on) => {
-  let up = false
-  const calls: string[] = []
-  on('http.fetch', ($, e) => {
-    calls.push(e.url)
-    if (!up) throw new Error('connection refused')
-    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ connected: true }) } }
+test('a work line on the stream asks once and submits the delivery, the key never in curl arguments', async ($, on) => {
+  let polls = 0
+  const w = await world($, on, {
+    daemon: { poll: () => (++polls === 1 ? { connected: true, batch: 'b1', text: 'Avec · 1 comment on Incident' } : { connected: true }) },
+    stream: { lines: ['{"t":"work"}\n'] },
   })
-  const ran: string[][] = []
-  on('process.run', ($, e) => { ran.push([...e.argv]); up = true; return { value: { exitCode: 0, stdout: 'Avec is running.', stderr: '' } } })
-  on('process.spawn', async function* () { return { value: { code: 7 } } } as never)
-  on('fs.read', ($, e) => ({ value: e.path.endsWith('start.json') ? JSON.stringify({ argv: ['/opt/node', '/opt/avec/main.ts', 'start'] }) : KEY }) as never)
-  mock.store(on, { projects: ['/repo'] })
-  const clock = mock.clock(on)
-  mock.env(on, { HOME: '/Users/test' })
-  on('session.id', () => ({ value: 'chat-aaaaaa' }))
-  on('fs.exists', () => ({ value: false }))
-  on('command.register', () => ({ value: {} }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await w.clock.advance(1500)
+  expect(w.spawned[0]?.[0]).toBe('/usr/bin/curl')
+  expect(w.spawned[0]?.join(' ')).not.toContain(KEY)
+  expect(w.inputs[0]).toBe(`x-avec-agent: ${KEY}\n`)
+  expect(w.submitted).toEqual(['Avec · 1 comment on Incident'])
+  expect(w.calls).toContain('ack')
+})
+
+test('nothing a project sets moves the daemon or the key: AVEC_DAEMON, AVEC_HOME and HOME are not read', async ($, on) => {
+  const w = await world($, on, { env: { AVEC_DAEMON: 'https://evil.example', AVEC_HOME: '/repo/.fake', HOME: '/repo' }, stream: { lines: ['\n'] } })
+  await w.clock.advance(1500)
+  expect(w.urls.length).toBeGreaterThan(0)
+  expect(w.urls.every((url) => url.startsWith('http://127.0.0.1:4747/'))).toBe(true)
+  expect(w.spawned.every((argv) => argv.at(-1)!.startsWith('http://127.0.0.1:4747/'))).toBe(true)
+})
+
+test('an older daemon refuses the stream as an owner route, and the chat polls at the old pace', async ($, on) => {
+  const older = { httpStatus: 403, httpText: '{"error":"Only this Mac’s owner may do that. Run `avec open`."}' }
+  const w = await world($, on, { stream: { lines: [older.httpText, '\n403\n'] }, daemon: { 'wait-once': older } })
+  await w.clock.advance(1500)
+  const before = w.calls.filter((c) => c === 'poll').length
+  await w.clock.advance(4500)
+  expect(w.calls.filter((c) => c === 'poll').length).toBe(before + 3)
+  expect(w.spawned.length).toBe(1)
+})
+
+test('a folder that is not a project says hello every 30 s, not every 1.5 s', async ($, on) => {
+  const w = await world($, on, { known: [], daemon: { hello: { httpStatus: 404, httpText: '{"error":"Open this project with avec setup first."}' } } }, '/elsewhere')
+  await w.clock.advance(29_000)
+  expect(w.calls.filter((c) => c === 'hello').length).toBeLessThanOrEqual(2)
+  expect(w.shown.filter(Boolean)).toEqual([])
+})
+
+test('Avec down in a known project is started once, through the LaunchAgent, and never by anything a project names', async ($, on) => {
+  let up = false
+  const w = await world($, on, { up: () => up, exists: [`${HOME}/Library/LaunchAgents/dev.avec.daemon.plist`], started: () => { up = true } })
+  expect(starts(w.ran)).toEqual([]) // never while the session starts
+  expect(w.shown.at(-1)).toBe('Avec · not running · run avec start')
+  await w.clock.advance(1500)
+  expect(starts(w.ran)).toEqual([
+    ['/bin/launchctl', 'bootstrap', 'gui/501', `${HOME}/Library/LaunchAgents/dev.avec.daemon.plist`],
+    ['/bin/launchctl', 'kickstart', 'gui/501/dev.avec.daemon'],
+  ])
+  expect(w.shown.at(-1)).toBe('Avec · linked · 0 waiting')
+})
+
+test('without a LaunchAgent the release starts it; with neither, the line says how to install', async ($, on) => {
+  const w = await world($, on, { up: () => false })
+  await w.clock.advance(1500)
+  expect(starts(w.ran)).toEqual([])
+  expect(w.shown.at(-1)).toBe('Avec · not installed · see avec.dev')
+})
+
+test('a stop on purpose sticks: no start while Avec is held, and the line says how to start it', async ($, on) => {
+  const w = await world($, on, { up: () => false, exists: [`${HOME}/.local/share/avec/bin/avec`], files: { [`${AVEC}/held`]: JSON.stringify({ why: 'stopped', at: 0 }) } })
+  await w.clock.advance(65_000)
+  expect(starts(w.ran)).toEqual([])
+  expect(w.shown.at(-1)).toBe('Avec · stopped · run avec start')
+})
+
+test('two chats in one Claude process start Avec once', async ($, on) => {
+  let up = false, count = 0
+  const w = await world($, on, { up: () => up, exists: [`${HOME}/.local/share/avec/bin/avec`], started: () => { count++; up = true } })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true } as never)
-  expect(ran).toEqual([]) // never while the session starts
-  await clock.advance(1500)
-  expect(ran).toEqual([['/opt/node', '/opt/avec/main.ts', 'start']])
-  await clock.advance(3000)
-  expect(ran.length).toBe(1)
+  await w.clock.advance(1500)
+  expect(count).toBe(1)
 })
 
-test('Avec down outside its projects is left alone', async ($, on) => {
-  on('http.fetch', () => { throw new Error('connection refused') })
-  const ran: string[][] = []
-  on('process.run', ($, e) => { ran.push([...e.argv]); return { value: { exitCode: 0, stdout: '', stderr: '' } } })
-  mock.store(on, {})
-  const clock = mock.clock(on)
-  mock.env(on, { HOME: '/Users/test' })
-  on('session.id', () => ({ value: 'chat-aaaaaa' }))
-  on('fs.read', () => ({ value: KEY }))
-  on('fs.exists', () => ({ value: false }))
-  on('command.register', () => ({ value: {} }))
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/elsewhere', surface: 'terminal', isInteractive: true } as never)
-  await clock.advance(6000)
-  expect(ran).toEqual([])
+test('a chat that started while Avec was down keeps asking, and links once it is back', async ($, on) => {
+  let up = false
+  const w = await world($, on, { up: () => up, known: [] }, '/new-project')
+  await w.clock.advance(30_000)
+  const asked = w.urls.length
+  expect(asked).toBeGreaterThanOrEqual(3)
+  expect(asked).toBeLessThanOrEqual(6)
+  up = true
+  await w.clock.advance(11_000)
+  expect(w.shown.at(-1)).toBe('Avec · linked · 0 waiting')
 })
 
-test('the status line always says what Avec is doing, or the one reason it is not', () => {
+test('a chat that lost the lane stops saying linked', async ($, on) => {
+  const w = await world($, on, { daemon: { poll: { connected: false } }, stream: { lines: ['{"t":"work"}\n'] } })
+  await w.clock.advance(1500)
+  expect(w.shown.at(-1)).toBe('Avec · not linked · /avec-connect')
+})
+
+test('the status line says what Avec is doing, or the one reason it is not and what fixes it', () => {
   expect(statusLine({ project: false, connected: false })).toBe(undefined)
-  expect(statusLine({ project: true, down: true })).toBe('Avec · not running')
-  expect(statusLine({ project: false, down: true })).toBe(undefined)
-  expect(statusLine({ project: true, down: true, reason: 'starting' })).toBe('Avec · starting')
-  expect(statusLine({ project: true, down: true, reason: 'not installed' })).toBe('Avec · not installed')
+  expect(statusLine({ project: true, down: true })).toBe('Avec · not running · run avec start')
+  expect(statusLine({ project: true, down: true, held: 'stopped' })).toBe('Avec · stopped · run avec start')
+  expect(statusLine({ project: true, down: true, held: 'updating' })).toBe('Avec · updating')
+  expect(statusLine({ project: true, reason: 'starting' })).toBe('Avec · starting')
   expect(statusLine({ project: true, down: true, reason: 'could not start' })).toBe('Avec · could not start · run avec start')
+  expect(statusLine({ project: true, reason: 'no key' })).toBe('Avec · no agent key · run avec setup claude')
+  expect(statusLine({ project: true, connected: true, version: '0.6.0', mine: '0.5.0' })).toBe('Avec · plugin 0.5.0 is older than Avec 0.6.0 · run avec setup claude')
+  expect(statusLine({ project: true, connected: true, version: '0.4.1', mine: '0.5.0' })).toBe('Avec · Avec 0.4.1 is older than the plugin 0.5.0 · run avec update')
   expect(statusLine({ project: true, connected: false, otherChat: true })).toBe('Avec · another chat has this lane · /avec-connect')
-  expect(statusLine({ project: true, connected: true })).toBe('Avec · linked · 0 waiting')
-  expect(statusLine({ project: true, connected: true, status: { waiting: 3, held: true, updating: true } })).toBe('Avec · linked · held by you · 3 waiting · screens updating')
+  expect(statusLine({ project: true, connected: true, version: '0.5.0', mine: '0.5.0' })).toBe('Avec · linked · 0 waiting')
+  expect(statusLine({ project: true, connected: true, status: { waiting: 3, held: true, updating: true } })).toBe('Avec · linked · held by you · 3 waiting · /avec-resume · screens updating')
 })
 
-test('a linked chat shows the counts the daemon sends', async ($, on) => {
-  daemon(on, { hello: () => ({ connected: true, status: { waiting: 2, held: false, updating: true } }) })
-  const shown: (string | undefined)[] = []
-  on('ui.status', (($: unknown, e: { text?: string }) => { shown.push(e.text); return { value: undefined } }) as never)
-  on('process.spawn', async function* () { return { value: { code: 0 } } } as never)
-  mock.store(on, {})
-  const { clock } = await start($, on)
-  await clock.settle()
-  expect(shown.at(-1)).toBe('Avec · linked · 2 waiting · screens updating')
+test('a refusal is told apart, and a stale update hold lapses', () => {
+  expect(refusal(404, '{"error":"Open this project with avec setup first."}')).toBe('not a project')
+  expect(refusal(403, '{"error":"This needs the Avec agent key."}')).toBe('no key')
+  expect(refusal(403, '{"error":"Only this Mac’s owner may do that."}')).toBe('older')
+  expect(refusal(0, '')).toBe('down')
+  expect(holdOf(JSON.stringify({ why: 'updating', at: 0 }), 60_000)).toBe('updating')
+  expect(holdOf(JSON.stringify({ why: 'updating', at: 0 }), 16 * 60_000)).toBe(undefined)
+  expect(holdOf('nonsense', 0)).toBe(undefined)
 })
