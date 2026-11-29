@@ -412,6 +412,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     return {version,completed,failed,pending:pendingWebSnapshots(store.state.maps[lane.id],webInterest(lane),completed,failed,fullWebCapture.has(lane.id))};
   }
   const sourceRefresh = new SourceRefresh(lanes);
+  // A turn whose Stop never came (the agent crashed, the hook failed) is ended while the daemon runs, not only at
+  // its next start: until then hand edits make no versions and the other agent cannot take work.
+  const staleTurns = setInterval(() => lanes.endStaleTurns(), 5 * 60_000);
+  staleTurns.unref();
   const refreshTimer = setInterval(() => {
     if (closing) return;
     lanes.refreshListening();
@@ -1085,6 +1089,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const closeNow = async (): Promise<void> => {
     closing = true; captureAgain.clear(); link.cancel();
     clearInterval(refreshTimer);
+    clearInterval(staleTurns);
     update.stop();
     webCaptureAbort.abort();
     await web.close();

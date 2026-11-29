@@ -177,7 +177,10 @@ export class Lanes {
     let ended = 0;
     for (const [sessionId, turnId] of Object.entries(state.running)) {
       const turn = state.turns[turnId];
-      if (!turn || now - turn.startedAt < olderThanMs) continue;
+      // Only this Mac's own turns: another Mac ends its own. Quiet for that long counts from the last sign of life.
+      if (!turn || !this.isLocal(state.lanes[turn.laneId])) continue;
+      const lastSign = Math.max(turn.startedAt, turn.edits?.at(-1)?.at ?? 0, this.#sessions.get(sessionId)?.lastSeen ?? 0);
+      if (now - lastSign < olderThanMs) continue;
       this.store.append(system, { type: 'turn.ended', laneId: turn.laneId, sessionId, summary: '' });
       ended++;
     }

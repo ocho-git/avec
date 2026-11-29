@@ -317,3 +317,17 @@ test('reading a thread is capped, and its line separators reach the agent as esc
   const read = await lanes.context('t_fffffff1', { agent: 'claude' });
   assert.ok(JSON.stringify(read).length < 10_000, 'one thread cannot fill the context');
 });
+
+test('a turn that never said Stop is ended after an hour of quiet, counted from its last sign of life, and only on its own Mac', () => {
+  const { store, lanes, lane, hook } = setup();
+  lanes.here = { host: 'host_mine', owners: new Set(['p_me']) };
+  hook('UserPromptSubmit', 's-long', { permission_mode: 'default' });
+  store.copyDown({ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { id: 'lane_theirs0002', title: 'x', platform: 'ios', repoRoot: 'x', branch: 'main', owner: 'p_friend', host: 'host_theirs', createdAt: 0 } } });
+  store.copyDown({ seq: 2, at: 1, actor: { kind: 'system' }, op: { type: 'turn.started', turnId: 'turn_theirs0002', laneId: 'lane_theirs0002', sessionId: 's-theirs' } });
+  const hour = 60 * 60_000, now = Date.now();
+  assert.equal(lanes.endStaleTurns(hour, now + hour / 2), 0, 'half an hour of quiet: still running');
+  assert.equal(lanes.endStaleTurns(hour, now + 2 * hour), 1, 'two hours: ended, and only this Mac’s');
+  assert.equal(store.state.running['s-long'], undefined);
+  assert.ok(store.state.running['s-theirs'], 'another Mac’s turn is its own to end');
+  void lane;
+});
