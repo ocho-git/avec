@@ -167,42 +167,64 @@ export default {
     }
 
     // Pictures. A host puts them; anyone on the canvas may look.
+    // Each Mac's pictures are kept under that Mac (`<canvas>/hosts/<host>/<hash>`): a picture's name is a hash of
+    // the Mac's original pixels, but what is sent is a smaller copy, so the Worker cannot check the bytes against
+    // the name. Kept per Mac, no Mac can put a picture where another Mac's is looked for. A page names whose it
+    // wants with `?host=`. Without it (pages from before), the canvas-wide copy is served: the first Mac's to finish.
     const image = /^\/images\/([0-9a-f]{32})(?:@(\d{2,4}))?$/.exec(rest);
     if (image) {
       const hash = image[1]!, width = image[2];
+      const full = `${canvasId}/${hash}`;
+      const mine = (host: string) => `${canvasId}/hosts/${host}/${hash}`;
       if (request.method === 'PUT') {
         const who = await identify(request, env, 'host', canvasId);
         if (!who || who.kind !== 'host') return text(401, 'Not signed in.');
         if (width && !thumbnailWidths.includes(Number(width) as (typeof thumbnailWidths)[number])) return text(400, 'Not a width we keep.');
         const size = Number(request.headers.get('content-length'));
         if (!request.body || !(size > 0) || size > 12_000_000) return text(413, 'A picture can be at most 12 MB.');
-        // The name is a hash of the Mac's original pixels, but what is sent is a smaller copy made from them,
-        // so the bytes here cannot be checked against it. Instead a picture is the first Mac's to finish:
-        // once its full copy is here, no other Mac may change it or its narrow copies. Narrow copies come
-        // first and the full one last, so the full one is what decides. Pictures from before carry no Mac
-        // and are nobody's to change.
-        const full = `${canvasId}/${hash}`;
+        const bytes = await request.arrayBuffer();
+        const meta = { httpMetadata: { contentType: pictureType(request.headers.get('content-type')) }, customMetadata: { host: who.host } };
+        await env.IMAGES.put(width ? `${mine(who.host)}@${width}` : mine(who.host), bytes, meta);
+        // The canvas-wide copy, for pages that do not say whose: the first Mac's to finish its full copy keeps it.
+        // Narrow copies come first and the full one last, so the full one is what decides. Pictures from before
+        // carry no Mac and are nobody's to change. Another Mac's is never replaced, and not refused either: this
+        // Mac's own copy is already kept above.
         const whose = async (key: string) => { const there = await env.IMAGES.head(key); return there ? (there.customMetadata?.host ?? '') : undefined; };
         const owner = await whose(full);
-        if (owner !== undefined && owner !== who.host) return text(409, 'Another Mac already sent this picture.');
-        await env.IMAGES.put(width ? `${full}@${width}` : full, request.body, { httpMetadata: { contentType: pictureType(request.headers.get('content-type')) }, customMetadata: { host: who.host } });
-        // The full copy is here: narrow ones another Mac sent before it are dropped, and the full one is shown instead.
-        if (!width) {
-          for (const narrow of thumbnailWidths) {
-            const other = await whose(`${full}@${narrow}`);
-            if (other !== undefined && other !== who.host) await env.IMAGES.delete(`${full}@${narrow}`);
+        if (owner === undefined || owner === who.host) {
+          await env.IMAGES.put(width ? `${full}@${width}` : full, bytes, meta);
+          // The full copy is here: narrow ones another Mac sent before it are dropped, and the full one is shown instead.
+          if (!width) {
+            for (const narrow of thumbnailWidths) {
+              const other = await whose(`${full}@${narrow}`);
+              if (other !== undefined && other !== who.host) await env.IMAGES.delete(`${full}@${narrow}`);
+            }
           }
         }
         return text(200, 'Stored.');
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') return text(405, 'Not allowed.');
-      if (!(await identify(request, env, 'person', canvasId)) && !(await identify(request, env, 'host', canvasId))) return text(401, 'Not signed in.');
+      const asHost = await identify(request, env, 'host', canvasId);
+      if (!asHost && !(await identify(request, env, 'person', canvasId))) return text(401, 'Not signed in.');
+      // Whose: as asked, or a Mac asking about its own.
+      const named = url.searchParams.get('host');
+      if (named !== null && !hostId.test(named)) return text(400, 'Which Mac?');
+      const host = named ?? (asHost?.kind === 'host' ? asHost.host : undefined);
       // The narrowest copy at least as wide as asked for, else the full picture.
       const asked = Number(url.searchParams.get('w')) || undefined;
       const bucket = width ? Number(width) : asked ? thumbnailWidths.find((w) => w >= asked) : undefined;
-      const key = `${canvasId}/${hash}`;
-      if (request.method === 'HEAD') return (await env.IMAGES.head(bucket && width ? `${key}@${bucket}` : key)) ? text(200, '') : text(404, '');
-      const found = (bucket ? await env.IMAGES.get(`${key}@${bucket}`) : null) ?? (await env.IMAGES.get(key));
+      // A Mac asking whether it already sent a picture means its own copy; a page falls back to the canvas-wide one,
+      // and to the copies from before pictures were kept per Mac.
+      const keys = host ? [mine(host), ...(asHost?.kind === 'host' && !named ? [] : [full])] : [full];
+      if (request.method === 'HEAD') {
+        for (const key of keys) if (await env.IMAGES.head(bucket && width ? `${key}@${bucket}` : key)) return text(200, '');
+        return text(404, '');
+      }
+      let found: R2ObjectBody | null = null;
+      for (const key of keys) {
+        found = (bucket ? await env.IMAGES.get(`${key}@${bucket}`) : null) ?? (await env.IMAGES.get(key));
+        if (found) break;
+      }
       if (!found) return text(404, 'No such picture.');
       // Named by what it shows, so it never changes: keep it for good, but only in this person's browser.
       return new Response(found.body, { headers: { 'content-type': pictureType(found.httpMetadata?.contentType), 'cache-control': 'private, max-age=31536000, immutable', etag: found.httpEtag, 'x-content-type-options': 'nosniff' } });

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import type { Lane, LogEntry } from '@avec/protocol';
 import { roomHeaders } from '../src/room-headers.ts';
 import type { Who } from '../src/core.ts';
-import { FakeSocket, makeRoom } from './room/harness.ts';
+import { FakeSocket, makeRoom, makeWorker } from './room/harness.ts';
 
 const jip = { kind: 'person', id: 'p_jip', name: 'Jip' } as const;
 const anna = { kind: 'person', id: 'p_anna', name: 'Anna' } as const;
@@ -48,4 +48,21 @@ test('signing out and unlinking close the right connections in the room itself',
   assert.ok(page.closed && !mac.closed, 'his page closes; his Mac stays');
   assert.equal(await room.disconnect({ host: 'host_aaa' }), 1);
   assert.ok(mac.closed && !other.closed);
+});
+
+test('a picture is kept per Mac: another Mac cannot put one where this Mac’s is looked for', async () => {
+  const { call, asMac, asPerson } = await makeWorker();
+  const hash = 'a'.repeat(32);
+  const put = (host: string, body: string) => call(`/c/c1/images/${hash}`, { method: 'PUT', body, headers: { ...asMac(host), 'content-type': 'image/webp', 'content-length': String(body.length) } });
+  // The other Mac gets there first with its own bytes under the same name.
+  assert.equal((await put('host_evil', 'forged')).status, 200);
+  assert.equal((await put('host_real', 'honest')).status, 200, 'not refused: the honest Mac’s upload never blocks');
+  const read = async (query: string) => (await call(`/c/c1/images/${hash}${query}`, { headers: asPerson })).text();
+  assert.equal(await read('?host=host_real'), 'honest', 'a page that names the Mac gets that Mac’s picture');
+  assert.equal(await read('?host=host_evil'), 'forged');
+  assert.equal(await read(''), 'forged', 'a page from before gets the canvas-wide copy, as before');
+  // A Mac asking whether it already sent a picture is told about its own copy only.
+  assert.equal((await call(`/c/c1/images/${'b'.repeat(32)}`, { method: 'HEAD', headers: asMac('host_real') })).status, 404);
+  assert.equal((await call(`/c/c1/images/${hash}`, { method: 'HEAD', headers: asMac('host_real') })).status, 200);
+  assert.equal((await call(`/c/c1/images/${hash}?host=nope`, { headers: asPerson })).status, 400);
 });

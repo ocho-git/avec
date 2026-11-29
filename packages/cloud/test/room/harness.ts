@@ -126,3 +126,33 @@ export async function makeRoom() {
   const say = (ws: FakeSocket, message: object) => room.webSocketMessage(ws as never, JSON.stringify(message));
   return { room, ctx, env, connect, say };
 }
+
+/** R2, in memory: enough for the Worker's pictures. */
+export class FakeR2 {
+  objects = new Map<string, { bytes: Uint8Array; httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string> }>();
+  async put(key: string, value: ArrayBuffer | Uint8Array, options: { httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string> } = {}) {
+    this.objects.set(key, { bytes: new Uint8Array(value instanceof Uint8Array ? value : new Uint8Array(value)), ...options });
+  }
+  async head(key: string) {
+    const o = this.objects.get(key);
+    return o ? { customMetadata: o.customMetadata, httpMetadata: o.httpMetadata } : null;
+  }
+  async get(key: string) {
+    const o = this.objects.get(key);
+    return o ? { body: o.bytes, httpMetadata: o.httpMetadata, customMetadata: o.customMetadata, httpEtag: '"e"' } : null;
+  }
+  async delete(key: string) {
+    this.objects.delete(key);
+  }
+}
+
+/** The Worker, in development mode: a Mac is let in with the dev secret, a person with the dev cookie. */
+export async function makeWorker() {
+  const path = '../../src/worker/index.ts';
+  const worker = ((await import(path)) as { default: { fetch(r: Request, env: unknown): Promise<Response> } }).default;
+  const env = { DEV: '1', DEV_HOST_SECRET: 'dev-secret', DB: new FakeD1(), IMAGES: new FakeR2() };
+  const asMac = (host: string) => ({ authorization: 'Bearer dev-secret', 'x-avec-host': host, 'x-avec-owner': encodeURIComponent(JSON.stringify({ id: `p_${host.slice(5)}`, name: host })) });
+  const asPerson = { cookie: `avec_dev=${encodeURIComponent(JSON.stringify({ id: 'p_viewer', name: 'Viewer' }))}` };
+  const call = (path: string, init: RequestInit = {}) => worker.fetch(new Request(`https://avec.dev${path}`, init), env);
+  return { env, call, asMac, asPerson };
+}
