@@ -18,7 +18,7 @@ try {
     mkdirSync(join(stage, 'packages', name), { recursive: true });
     try { cpSync(join(root, 'packages', name, 'package.json'), join(stage, 'packages', name, 'package.json')); } catch {}
   }
-  for (const folder of ['packages/daemon/src', 'packages/protocol/src', 'packages/cli/src', 'packages/plugin', 'packages/canvas/dist', '.claude-plugin', '.agents', 'docs']) cpSync(join(root, folder), join(stage, folder), { recursive: true });
+  for (const folder of ['packages/daemon/src', 'packages/protocol/src', 'packages/cli/src', 'packages/plugin', 'packages/canvas/dist', '.claude-plugin', '.agents', 'docs', 'scripts/install-release.sh']) cpSync(join(root, folder), join(stage, folder), { recursive: true });
   cpSync(join(root, 'README.md'), join(stage, 'README.md'));
   execFileSync('npm', ['ci', '--omit=dev', '--workspace=@avec/daemon', '--workspace=@avec/protocol', '--workspace=avec-cli', '--include-workspace-root'], { cwd: stage, stdio: 'inherit' });
   mkdirSync(join(stage, 'bin'), { recursive: true });

@@ -43,6 +43,7 @@ import { clearOldStills, convertStills, type Converted } from './keep.ts';
 import { rescaleHelper } from './rescale.ts';
 import { Broadcast } from './stream.ts';
 import { avecHome, Store } from './store.ts';
+import { UpdateChecker } from './update.ts';
 import { AGENT_HEADER, agentKey, cookie, OWNER_COOKIE, OWNER_HEADER, ownerKey, sameKey } from './key.ts';
 
 export { admit } from '@avec/protocol';
@@ -89,6 +90,8 @@ export interface DaemonOptions {
   takesDir?: string;
   /** How a woken agent's turn runs. Tests put a stand-in here; the default is Claude Code, headless. */
   wakeRun?: WakeRun;
+  /** The daily look for a newer Avec. Tests put one with a stand-in fetch here. */
+  update?: UpdateChecker;
 }
 
 /** The Mac's owner. In private mode there is one person. */
@@ -328,6 +331,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     },
   });
   // Browsers the owner trusts to answer from the shared canvas, and the check on what the room copies down.
+  // A newer Avec, if GitHub has one. Off with AVEC_NO_UPDATE_CHECK=1.
+  const update = options.update ?? new UpdateChecker({ dir: store.dir });
+  update.start();
   const devices = new Devices(store, lanes, () => share?.config.canvasId ?? store.meta('canvasId'));
   store.roomGate = devices.gate;
   const iterations = new Iterations(store, lanes, {
@@ -533,7 +539,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const origin = req.headers.origin;
     if (origin) res.setHeader('access-control-allow-origin', origin);
     try {
-      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(share ? { share: share.status } : {}), ...(broadcast ? { stream: broadcast.status } : {}) });
+      // Unauthenticated, so only whether a newer version exists, and which.
+      const newer = update.status();
+      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(newer ? { update: { available: newer.available, latest: newer.latest } } : {}), ...(share ? { share: share.status } : {}), ...(broadcast ? { stream: broadcast.status } : {}) });
       // The owner's browser gets its cookie here, from the link `avec open` prints.
       if (req.method === 'GET' && url.pathname === '/open') {
         if (!sameKey(url.searchParams.get('key') ?? undefined, key)) return refusePage(res);
@@ -644,6 +652,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return json(res, 200, { ok: true });
       }
       // How much the stills take, and what clearing old ones would free. For `avec status`.
+      if (req.method === 'GET' && url.pathname === '/update') return json(res, 200, update.status() ?? { current: update.install.version, available: false, kind: update.install.kind });
       if (req.method === 'GET' && url.pathname === '/stills') return json(res, 200, stillsStatus());
       // Browsers that may answer for this Mac's owner from the shared canvas. Trusted here only, by the owner.
       if (req.method === 'GET' && url.pathname === '/devices') return json(res, 200, { devices: devices.list() });
@@ -1046,6 +1055,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const closeNow = async (): Promise<void> => {
     closing = true; captureAgain.clear(); link.cancel();
     clearInterval(refreshTimer);
+    update.stop();
     webCaptureAbort.abort();
     await web.close();
     await conversations.stop();
@@ -1093,7 +1103,7 @@ export function roomPage(url: URL, share: Pick<Share, 'config' | 'status'> | und
   return `${share.config.url.replace(/\/$/, '')}/c/${encodeURIComponent(share.config.canvasId)}`;
 }
 
-const OURS = /^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull|stills|touch|projects|open|stop|connect|native|delivery|setup|devices)(\/|$)/;
+const OURS = /^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull|stills|touch|projects|open|stop|connect|native|delivery|setup|devices|update)(\/|$)/;
 
 /** Serves a file of the built canvas, or its index for any path that is not a file. False when there is no build. */
 function serveCanvas(dir: string, pathname: string, res: ServerResponse): boolean {

@@ -3252,6 +3252,19 @@ button:disabled {
   white-space: nowrap;
 }
 
+.mac-notice-text code {
+  font: 12px/1.4 var(--mono);
+}
+
+.mac-notice a.text-button {
+  text-decoration: none;
+}
+
+/* A quiet notice that can still be dismissed. */
+.mac-notice[data-quiet]:has(.icon-button) {
+  padding-right: 8px;
+}
+
 /* Other people on a shared canvas. Cursors sit in the layer that pans and zooms, and are drawn page-sized. */
 .peer-cursor {
   position: absolute;

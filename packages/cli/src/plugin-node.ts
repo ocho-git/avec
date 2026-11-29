@@ -78,3 +78,20 @@ export function claudePluginInstalled(): boolean {
     return false;
   }
 }
+
+/** The newest Avec plugin version Claude Code has installed. */
+export function claudePluginVersion(): string | undefined {
+  const claudeHome = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude');
+  try {
+    const installed = JSON.parse(readFileSync(join(claudeHome, 'plugins', 'installed_plugins.json'), 'utf8')) as { plugins?: Record<string, { version?: string }[]> };
+    const versions = Object.entries(installed.plugins ?? {}).filter(([name]) => name.startsWith('avec@')).flatMap(([, copies]) => copies.map((c) => c.version)).filter((v): v is string => typeof v === 'string');
+    return versions.sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).at(-1);
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when Codex has a copy of the Avec plugin in its cache. */
+export function codexPluginInstalled(): boolean {
+  try { return readdirSync(join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'plugins', 'cache', 'avec-local', 'avec')).length > 0; } catch { return false; }
+}

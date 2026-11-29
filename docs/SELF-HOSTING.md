@@ -58,3 +58,7 @@ The Worker serves `packages/canvas/dist` as well, so build the canvas first.
 ## 5. Point Macs at it
 
 In the app checkout on each Mac, run `avec share https://<your domain>`. The Mac keeps that address. The canvas's **Share** button uses avec.dev unless the daemon runs with `AVEC_ROOMS=https://<your domain>`.
+
+## Releases from a fork
+
+`avec update` and the daily update check read releases from `ocho-git/avec`. A fork changes `REPO` in `packages/daemon/src/update.ts` to its own `owner/repo`, and publishes archives named `avec-<version>-darwin-<arch>.tar.gz` with a `.sha256` beside each.

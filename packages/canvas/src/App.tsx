@@ -66,6 +66,9 @@ import { Tools } from './ui/ZoomControl.tsx';
 import { ViewportController } from './viewport/controller.ts';
 import { fitRect, toWorld, type Insets, type Point, type Viewport } from './viewport/math.ts';
 
+/** The Avec version whose update notice its owner dismissed, on this browser. */
+const UPDATE_DISMISSED = 'avec.update.dismissed';
+
 const EMPTY: Layout = { view: 'grid', frames: [], groups: [], connectors: [], missing: [], bounds: { x: 0, y: 0, width: 0, height: 0 }, headroom: 0 };
 const VIEW_IDS = VIEWS.map((v) => v.id);
 /** The daemon's own name for this Mac's owner, on the Mac's own page. */
@@ -874,6 +877,24 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     say('Trusted. Answers from that browser now count on this Mac.');
   }, [imageBase, say]);
   const shownOffers = offers.filter((d) => !notNow.has(d.id));
+  // On this Mac's own page: a newer Avec, until its owner dismisses that version.
+  const [newerAvec, setNewerAvec] = useState<{ latest: string; notes?: string } | null>(null);
+  useEffect(() => {
+    if (source !== 'daemon' || !ready) return;
+    const look = () => void fetch(`${imageBase}/update`).then((r) => (r.ok ? r.json() : undefined)).then((u?: { available?: boolean; latest?: string; notes?: string }) => {
+      if (!u?.available || !u.latest) return setNewerAvec(null);
+      let dismissed: string | null = null;
+      try { dismissed = localStorage.getItem(UPDATE_DISMISSED); } catch { /* Shown again next time. */ }
+      setNewerAvec(dismissed === u.latest ? null : { latest: u.latest, ...(u.notes ? { notes: u.notes } : {}) });
+    }, () => undefined);
+    look();
+    const hourly = setInterval(look, 3_600_000);
+    return () => clearInterval(hourly);
+  }, [source, ready, imageBase]);
+  const dismissUpdate = useCallback(() => {
+    if (newerAvec) try { localStorage.setItem(UPDATE_DISMISSED, newerAvec.latest); } catch { /* Only for this page. */ }
+    setNewerAvec(null);
+  }, [newerAvec]);
 
   // Other people on a shared canvas: what we send of ourselves, who is here, what they selected, following one.
   const hub = store.presence;
@@ -1698,7 +1719,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           ) : null}
         </Anchored>
       )}
-      {(raised || running.length > 0 || huddleNotice || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0) && (
+      {(raised || running.length > 0 || huddleNotice || newerAvec || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0) && (
         <div className="mac-notices" role="status">
           {shownOffers.slice(0, 2).map((d) => (
             <div key={d.id} className="mac-notice">
@@ -1758,6 +1779,21 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               <span>{raised.name} may now prompt your agents</span>
               <button type="button" className="text-button" onClick={() => void undoRaise()}>
                 Undo
+              </button>
+            </div>
+          )}
+          {newerAvec && (
+            <div className="mac-notice" data-quiet>
+              <span className="mac-notice-text">
+                Avec {newerAvec.latest} is available. Run <code>avec update</code>.
+              </span>
+              {newerAvec.notes && (
+                <a className="text-button" href={newerAvec.notes} target="_blank" rel="noreferrer">
+                  What’s new
+                </a>
+              )}
+              <button type="button" className="icon-button" onClick={dismissUpdate} aria-label="Dismiss">
+                <CloseIcon />
               </button>
             </div>
           )}

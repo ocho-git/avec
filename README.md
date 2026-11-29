@@ -29,6 +29,8 @@ Follow [docs/SETUP.md](docs/SETUP.md). In short, on a Mac with Claude Code or Co
 3. Open a new Claude chat and type `/avec-connect`, or start a new Codex chat.
 4. `avec open` opens the canvas. `avec doctor` says what is missing.
 
+`avec update` installs a newer release when there is one; see [Updating](docs/SETUP.md#updating).
+
 Contributors run it from a clone instead: `npm ci && npm run build -w @avec/canvas`, then `npx --prefix <path to avec> avec …`. `npm test` and `npm run typecheck` check the code. Hosting shared canvases yourself: [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
 
 ## Claude and Codex

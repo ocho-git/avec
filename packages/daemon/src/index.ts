@@ -14,3 +14,4 @@ export * from './share.ts';
 export * from './stream.ts';
 export * from './store.ts';
 export * from './key.ts';
+export * from './update.ts';

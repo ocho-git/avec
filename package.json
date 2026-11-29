@@ -6,7 +6,7 @@
   "workspaces": ["packages/*"],
   "engines": { "node": ">=26" },
   "scripts": {
-    "test": "node --test \"packages/*/test/*.test.ts\"",
+    "test": "AVEC_NO_UPDATE_CHECK=1 node --test \"packages/*/test/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json",
     "codex:types": "node packages/daemon/scripts/codex-types.mjs"
   },

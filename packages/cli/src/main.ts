@@ -2,15 +2,15 @@
 // The `avec` command. Run it in an app's checkout: it starts the daemon if needed and makes the checkout a lane.
 import './node-version.ts';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { avecHome, defaultPort, OWNER_HEADER, readOwnerKey, startDaemon } from '@avec/daemon';
+import { avecHome, defaultPort, downloadRelease, latestRelease, newer, OWNER_HEADER, readOwnerKey, sourceAdvice, startDaemon, thisInstall, updateLine } from '@avec/daemon';
 import type { Lane } from '@avec/protocol';
 import { codexCLI, CODEX_VERSION } from '../../daemon/src/codex/rpc.ts';
-import { claudePluginInstalled, installedPluginCopies, pinPluginNode, stableNode } from './plugin-node.ts';
+import { claudePluginInstalled, claudePluginVersion, codexPluginInstalled, installedPluginCopies, pinPluginNode, stableNode } from './plugin-node.ts';
 import { installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, removeLaunchAgent, unloadLaunchAgent } from './launch-agent.ts';
 
 const port = Number(process.env.AVEC_PORT ?? (process.env.AVEC_DAEMON ? new URL(process.env.AVEC_DAEMON).port : undefined)) || defaultPort;
@@ -20,7 +20,7 @@ const pidFile = join(home, 'daemon.pid');
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginDir = join(here, '..', '..', 'plugin');
 
-type Health = { seq: number; lanes: number; listening?: number; pid?: number };
+type Health = { seq: number; lanes: number; listening?: number; pid?: number; update?: { available?: boolean; latest?: string } };
 const health = async (): Promise<Health | undefined> => {
   try {
     const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(1500) });
@@ -128,10 +128,16 @@ async function startProjectWeb(lane: Lane): Promise<void> {
     console.log(`Web preview: ${preview.origin}`);
   } catch (error) { console.log(`Web preview needs attention: ${error instanceof Error ? error.message : error}`); }
 }
+/** One line when the daemon has seen a newer Avec. */
+const newerAvec = (state: Health | undefined): string | undefined =>
+  state?.update?.available && typeof state.update.latest === 'string' ? updateLine(state.update.latest) : undefined;
 async function showReadiness(): Promise<void> {
   const report = await api(`/setup?cwd=${encodeURIComponent(process.cwd())}`);
   if (process.argv.includes('--json')) { console.log(JSON.stringify(report, null, 2)); return; }
   for (const check of report.checks) console.log(`${check.ok ? '✓' : '○'} ${check.name}: ${check.detail}`);
+  // A warning, never a failure.
+  const update = newerAvec(await health());
+  if (update) console.log(`○ ${update}`);
   console.log(report.ready ? 'Project checks passed. Keep the linked chat and Avec running.' : 'Setup is not yet verified end to end. Complete the checks above, then run avec doctor again.');
 }
 
@@ -150,6 +156,8 @@ try {
       if (!process.argv.includes('--no-browser')) spawn('open', [url], { stdio: 'ignore' }).on('error', () => {});
       console.log(claudePluginInstalled() ? 'Claude Code: the Avec plugin is installed. In your chat, type /avec-connect.' : `Claude Code: run avec setup claude, or start it here with  claude --plugin-dir "${pluginDir}"`);
       console.log('Codex: use its circle in the canvas to link your Codex app chat. Install the plugin with avec setup codex.');
+      const update = newerAvec(await health());
+      if (update) console.log(update);
       break;
     }
     case 'setup': {
@@ -167,18 +175,13 @@ try {
       await ensureDaemon();
       const lane = await api('/lanes', { cwd: process.cwd(), agent });
       await startProjectWeb(lane);
-      const root = join(here, '..', '..', '..');
       if (agent === 'codex') {
-        for (const args of [['plugin', 'marketplace', 'add', root], ['plugin', 'add', 'avec@avec-local']]) {
-          const result = spawnSync(process.execPath, [codexCLI(), ...args], { stdio: 'inherit' });
-          if (result.status !== 0) throw new Error('Codex plugin installation did not finish. Run setup again to repair it.');
-        }
+        installCodexPlugin();
         pinInstalledPlugin();
         if (process.env.CODEX_THREAD_ID) await api('/connect', { cwd: process.cwd(), thread: process.env.CODEX_THREAD_ID });
         console.log('Installed for Codex. Review Avec’s hooks in Codex. If tools are missing in this chat, use avec context/reply now; reload or open a new chat to load the plugin.');
       } else {
-        const result = spawnSync('claude', ['plugin', 'install', 'avec', '--marketplace', root], { stdio: 'inherit' });
-        if (result.status !== 0) throw new Error('Claude plugin installation did not finish. Install Claude Code, then run setup again.');
+        installClaudePlugin();
         pinInstalledPlugin();
         console.log('Installed for Claude. Type /reload-plugins directly in Claude, then /avec-connect. Plugin MCP tools may need a new chat; avec context/reply work immediately.');
       }
@@ -353,12 +356,19 @@ try {
     case 'status': {
       const state = await health();
       console.log(state ? `Running on ${base}: ${state.lanes} lane${state.lanes === 1 ? '' : 's'}, ${state.seq} log entries. ${state.listening ? 'An agent is listening for comments.' : 'No agent is listening: open Claude Code in the lane to pick up comments.'}` : 'Not running.');
+      const update = newerAvec(state);
+      if (update) console.log(update);
       const stills = state ? ((await fetch(`${base}/stills`, { headers: ownerHeaders(), signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.json() : undefined), () => undefined)) as { stills: number; tiles: number; bytes: number; files: number; keepDays: number | null; old: { stills: number; bytes: number } } | undefined) : undefined;
       if (stills) {
         const mb = (n: number) => `${(n / 1e6).toFixed(1)} MB`;
         console.log(`Stills: ${stills.stills} kept as ${stills.tiles} shared tiles, ${mb(stills.bytes)}.${stills.files ? ` ${stills.files} still to move over.` : ''}`);
         if (stills.old.stills) console.log(stills.keepDays ? `Stills older than ${stills.keepDays} days that nothing shows any more are cleared daily; ${stills.old.stills} are waiting (${mb(stills.old.bytes)}).` : `${stills.old.stills} stills are older than 30 days and shown nowhere; clearing them would free ${mb(stills.old.bytes)}. To clear such stills daily, set "keepStillsDays": 30 in settings.json.`);
       }
+      break;
+    }
+    case 'update': {
+      if (process.argv.includes('--finish')) { await finishUpdate(); break; }
+      await update(process.argv.includes('--check'));
       break;
     }
     case 'stop': {
@@ -370,8 +380,8 @@ try {
       break;
     }
     default:
-      console.log('Web: avec web start|stop|status (routes and sizes live in .avec/map.json)\nSetup: avec setup [claude|codex] [--no-launch-agent] | avec uninstall-agent | avec connect codex | avec doctor [--json] | avec context <thread> | avec reply <thread> | avec pause|resume [claude|codex]');
-      console.log('Usage: avec [open | start | capture <simulator UDID> | share [address] | unshare | pull [lane] | devices | status | stop | daemon]\n  open    (default) start the daemon if needed, make this checkout a lane, and open the canvas\n  start   start the daemon\n  web     start|stop|status the project’s live web preview; install prepares its snapshot browser\n  capture [--web] save web snapshots, or build the app, walk the flows of the screen map in that simulator, add the stills\n  share   link this Mac to a shared canvas; you agree in a signed-in browser\n  unshare stop sharing from this Mac\n  devices list the browsers that may approve for you here; --trust <id> or --remove <id>\n  status  show whether the daemon runs\n  stop    stop the daemon\n  daemon  run the daemon in the foreground');
+      console.log('Web: avec web start|stop|status (routes and sizes live in .avec/map.json)\nSetup: avec setup [claude|codex] [--no-launch-agent] | avec update [--check] | avec uninstall-agent | avec connect codex | avec doctor [--json] | avec context <thread> | avec reply <thread> | avec pause|resume [claude|codex]');
+      console.log('Usage: avec [open | start | capture <simulator UDID> | share [address] | unshare | pull [lane] | devices | status | stop | daemon]\n  open    (default) start the daemon if needed, make this checkout a lane, and open the canvas\n  start   start the daemon\n  web     start|stop|status the project’s live web preview; install prepares its snapshot browser\n  capture [--web] save web snapshots, or build the app, walk the flows of the screen map in that simulator, add the stills\n  share   link this Mac to a shared canvas; you agree in a signed-in browser\n  unshare stop sharing from this Mac\n  devices list the browsers that may approve for you here; --trust <id> or --remove <id>\n  status  show whether the daemon runs\n  update  install the newest release; --check only reports\n  stop    stop the daemon\n  daemon  run the daemon in the foreground');
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
@@ -382,4 +392,85 @@ try {
 function pinInstalledPlugin(): void {
   const node = agentNode();
   for (const copy of installedPluginCopies()) pinPluginNode(copy, { claude: node, codex: node });
+}
+
+/** Where the plugin marketplaces point: a release's `current` link, which an update moves, or the checkout. */
+function marketplaceRoot(): string {
+  const install = thisInstall();
+  return install.prefix ? join(install.prefix, 'current') : join(here, '..', '..', '..');
+}
+
+function installClaudePlugin(): void {
+  const result = spawnSync('claude', ['plugin', 'install', 'avec', '--marketplace', marketplaceRoot()], { stdio: 'inherit' });
+  if (result.status !== 0) throw new Error('Claude plugin installation did not finish. Install Claude Code, then run setup again.');
+}
+
+function installCodexPlugin(): void {
+  for (const args of [['plugin', 'marketplace', 'add', marketplaceRoot()], ['plugin', 'add', 'avec@avec-local']]) {
+    const result = spawnSync(process.execPath, [codexCLI(), ...args], { stdio: 'inherit' });
+    if (result.status !== 0) throw new Error('Codex plugin installation did not finish. Run setup again to repair it.');
+  }
+}
+
+/** `avec update`: download the newest release, check it, install it beside this one, then hand over to it. */
+async function update(checkOnly: boolean): Promise<void> {
+  const install = thisInstall();
+  if (install.kind === 'source' && !checkOnly) { console.log(sourceAdvice(install.root)); return; }
+  const release = await latestRelease();
+  if (!release || !newer(release.version, install.version)) { console.log(`Avec ${install.version} is the newest release.`); return; }
+  const notes = release.notes ? ` Notes: ${release.notes}` : '';
+  if (checkOnly || install.kind === 'source') {
+    console.log(`Avec ${release.version} is available (this is ${install.version}).${notes}`);
+    console.log(install.kind === 'source' ? sourceAdvice(install.root) : 'Run `avec update` to install it.');
+    return;
+  }
+  const script = join(install.root, 'scripts', 'install-release.sh');
+  if (!existsSync(script)) throw new Error(`This install has no install-release.sh. Download Avec ${release.version} from ${release.notes ?? 'GitHub'} and install it by hand.`);
+  const prefix = install.prefix!;
+  const temp = mkdtempSync(join(tmpdir(), 'avec-update-'));
+  try {
+    console.log(`Downloading Avec ${release.version}…`);
+    const archive = await downloadRelease(release, temp);
+    // Checked against its checksum above; install-release.sh checks it again before unpacking.
+    const running = !!(await health());
+    if (running) await stopDaemon();
+    const installed = spawnSync('/bin/sh', [script, archive, prefix], { stdio: ['ignore', 'ignore', 'inherit'] });
+    if (installed.status !== 0) {
+      if (running) await ensureDaemon();
+      throw new Error('The new release did not install. Avec is unchanged.');
+    }
+    // The rest runs as the new release: its plugin, its daemon.
+    const finish = spawnSync(join(prefix, 'bin', 'avec'), ['update', '--finish', '--from', install.version, ...(release.notes ? ['--notes', release.notes] : []), ...(running ? ['--start'] : [])], { stdio: 'inherit', env: daemonEnv() });
+    if (finish.status !== 0) throw new Error('Avec was updated, but the plugins or the daemon need attention. Run avec doctor.');
+  } finally { rmSync(temp, { recursive: true, force: true }); }
+}
+
+/** The second half of `avec update`, run by the new release: re-pin the plugins and start the daemon again. */
+async function finishUpdate(): Promise<void> {
+  const install = thisInstall(), from = option('--from');
+  const root = marketplaceRoot();
+  const problems: string[] = [];
+  if (claudePluginInstalled()) {
+    const claude = (...args: string[]) => spawnSync('claude', args, { stdio: ['ignore', 'ignore', 'inherit'] }).status === 0;
+    claude('plugin', 'marketplace', 'update', 'avec');
+    claude('plugin', 'update', 'avec@avec');
+    // An install from an older Avec points its marketplace at that release's own folder: point it at `current`.
+    if (claudePluginVersion() !== install.version) {
+      claude('plugin', 'marketplace', 'remove', 'avec');
+      if (!claude('plugin', 'install', 'avec', '--marketplace', root)) problems.push('The Claude plugin did not update. Run avec setup claude.');
+    }
+  }
+  if (codexPluginInstalled()) {
+    spawnSync(process.execPath, [codexCLI(), 'plugin', 'marketplace', 'remove', 'avec-local'], { stdio: 'ignore' });
+    try { installCodexPlugin(); } catch { problems.push('The Codex plugin did not update. Run avec setup codex.'); }
+  }
+  pinInstalledPlugin();
+  if (process.argv.includes('--start')) {
+    try { await ensureDaemon(); } catch (error) { problems.push(error instanceof Error ? error.message : String(error)); }
+  }
+  const notes = option('--notes');
+  console.log(`Updated Avec ${from ? `${from} to ` : 'to '}${install.version}.${notes ? ` What changed: ${notes}` : ''}`);
+  for (const problem of problems) console.log(problem);
+  console.log('Open a new Claude chat to use the new plugin.');
+  if (problems.length) process.exitCode = 1;
 }

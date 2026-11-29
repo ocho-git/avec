@@ -67,6 +67,17 @@ Both end in an `.avec/map.json` and stable element identifiers.
 - `avec doctor` checks the project, the linked chat, the map, the pictures and a comment round trip, then this Mac: Claude Code and its version, the plugin in Claude and in Codex, the Codex versions, and Xcode with a simulator. Each line is ok, or says what to do.
 - Leave one comment on a screen tagged `@claude` or `@codex` and let the agent answer it, so a round trip is seen for real.
 
+## Updating
+
+Avec looks for a newer release once a day and says so in `avec status`, `avec open`, `avec doctor` and on the canvas. It never updates itself.
+
+```bash
+avec update --check    # only report
+avec update            # download, check its SHA-256, install, restart Avec and update the plugins
+```
+
+Then open a new Claude chat to use the new plugin. In a source checkout, `avec update` only says to `git pull`, `npm install`, `avec stop` and `avec start`. Set `AVEC_NO_UPDATE_CHECK=1` to turn the daily check off.
+
 ## 5. Report (agents)
 
 In a few lines: which checks passed, which did not, and what is left for the person. Installing alone is not a pass.
