@@ -143,7 +143,7 @@ test('a chat that acts without asking gets only the owner’s comments; others a
   const text = hook('UserPromptSubmit', 's1', { permission_mode: 'bypassPermissions' }) as { hookSpecificOutput: { additionalContext: string } };
   assert.match(text.hookSpecificOutput.additionalContext, new RegExp(mine.id));
   assert.doesNotMatch(text.hookSpecificOutput.additionalContext, new RegExp(theirs.id));
-  assert.deepEqual(store.state.held?.[`${lane.id}:claude`], { commentIds: [theirs.id], note: 'Held: your chat is in bypassPermissions, which acts without asking.', at: store.state.held?.[`${lane.id}:claude`]?.at });
+  assert.deepEqual(store.state.held?.[`${lane.id}:claude`], { commentIds: [theirs.id], note: 'The chat is in bypassPermissions, which may act without asking.', at: store.state.held?.[`${lane.id}:claude`]?.at });
   hook('Stop', 's1');
   // Back in the normal mode: the held comment goes, and the note goes away.
   const again = hook('UserPromptSubmit', 's1', { permission_mode: 'default' }) as { hookSpecificOutput: { additionalContext: string } };
@@ -260,7 +260,7 @@ test('until a chat’s mode is known, only the owner’s comments reach it; held
   const batch = lanes.desktopComments(lane.id, 'http://127.0.0.1:4747', 'claude');
   assert.deepEqual(batch.comments.map((c) => c.id), [mine.id], 'twelve held comments do not take the owner’s place');
   assert.equal(store.state.held?.[`${lane.id}:claude`]?.commentIds.length, 12);
-  assert.match(store.state.held?.[`${lane.id}:claude`]?.note ?? '', /does not know yet whether your chat asks before it acts/);
+  assert.match(store.state.held?.[`${lane.id}:claude`]?.note ?? '', /does not know yet whether the chat asks before it acts/);
   store.setMeta('permission-mode:native4', 'default');
   assert.equal(lanes.desktopComments(lane.id, 'http://127.0.0.1:4747', 'claude').comments.length, 10, 'once known: ten at a time');
 });

@@ -557,7 +557,8 @@ export class Lanes {
     const known = this.store.state.held?.[`${laneId}:${agent}`]?.commentIds ?? [];
     const ids = held.map((c) => c.id);
     if (known.length === ids.length && known.every((id, i) => id === ids[i])) return;
-    const note = mode ? `Held: your chat is in ${mode}, which acts without asking.` : 'Held: Avec does not know yet whether your chat asks before it acts. It will once the chat has run a turn.';
+    // The reason only: the canvas words it for the owner and for whoever else sees it (canvas model/asks.ts).
+    const note = mode ? `The chat is in ${mode}, which may act without asking.` : 'Avec does not know yet whether the chat asks before it acts.';
     this.store.append(system, { type: 'delivery.held', laneId, agent, commentIds: ids, ...(ids.length ? { note } : {}) });
   }
 
@@ -867,7 +868,7 @@ export class Lanes {
         text: cap(c.text, 4000),
         ...(c.reply ? { replyStatus: c.reply.status } : {}),
       })),
-      ...(held.length ? { heldBack: `${held.length} comment${held.length === 1 ? '' : 's'} in this thread wait${held.length === 1 ? 's' : ''} for the owner: this chat acts without asking.` } : {}),
+      ...(held.length ? { heldBack: `${held.length} comment${held.length === 1 ? '' : 's'} in this thread wait${held.length === 1 ? 's' : ''} for the owner: ${identity?.sessionId && this.#modeOf(identity.sessionId) ? 'this chat may act without asking' : 'Avec does not know yet whether this chat asks before it acts'}.` } : {}),
       // Hook and tool output is text only, so pictures are handed over as file paths to read.
       screenshot: image,
       ...(image && thread.anchor.web ? { screenshotNote: thread.anchor.web.referenceFrameId ? 'Exact saved full-page image on which this comment was placed. Viewport and scroll are recorded in web context.' : 'Reference snapshot of the mapped route at its configured viewport. The live comment may show a different route, scroll position or interactive state; use the web context to reproduce it.' } : {}),
