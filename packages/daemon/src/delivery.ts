@@ -81,7 +81,7 @@ export function renderDelivery(state: CanvasState, here: Here, waiting: readonly
   }
   // Avec's own part holds only ids that look like ids and words of ours. Anything a person chose (a name, a
   // screen, state or element, a label) is a JSON string here, flattened and capped, or inside a fenced block.
-  const quoted = (text: string, max = 80) => JSON.stringify(words(inline(text), max));
+  const quoted = (text: string, max = 80) => quote(inline(text), max);
   // Ids as the log holds them. What reaches the log from elsewhere is held to ID_PATTERN; one made on this Mac is
   // at least plain letters, digits, `-` and `_`, which cannot start a line or a sentence.
   const idOf = (value: string) => (ID_PATTERN.test(value) || /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : 'unknown');
@@ -194,7 +194,8 @@ export function fenceFor(kind: 'comment' | 'request'): { fence: string; clean: (
 
 /** Text a person chose, for a line of ours: on one line, capped, and as a JSON string. */
 export function quote(text: string, max = 80): string {
-  return JSON.stringify(words(text.replace(/[\r\n\u0085\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim(), max));
+  // A double quote becomes a single one, as in `line`: the JSON string stays plain to read, with no \".
+  return JSON.stringify(words(text.replace(/[\r\n\u0085\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').replace(/["“”]/g, "'").trim(), max));
 }
 
 /**

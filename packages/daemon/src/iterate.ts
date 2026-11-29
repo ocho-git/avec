@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { levelOn, type Actor, type Here, type Id, type Iteration, type Lane, type LogEntry, type MapScreen, type ScreenMap, type Take } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
 import { diffTrees, git, keepTree, snapshot } from './git.ts';
+import { quote } from './delivery.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
@@ -178,13 +179,14 @@ export class Iterations {
       update('building');
       const started = Date.now();
       const state = it.anchor.stateId ? screen.states.find((s) => s.id === it.anchor.stateId) : undefined;
-      const others = it.takes.filter((t) => t.id !== takeId).map((t) => `${t.letter}: ${t.direction}`);
+      // Directions are the planning agent's words, written from the person's request: quoted, like a person's.
+      const others = it.takes.filter((t) => t.id !== takeId).map((t) => `${t.letter}: ${quote(t.direction, 120)}`);
       const prompt = [
         `You are building take ${me.letter} of ${it.takes.length} for one screen of the app ${map.app.name}. The other takes are being built at the same time in other folders; yours must stay true to its own direction.`,
         '',
         `Screen: ${screen.title}${screen.source ? ` (${screen.source})` : ''}${state ? `, in the state "${state.title}"` : ''}.`,
         ...askedFor(it.prompt),
-        `Your direction: ${me.direction}`,
+        `Your direction: ${quote(me.direction, 120)}`,
         ...(others.length ? [`The other takes: ${others.join('; ')}`] : []),
         '',
         '- Change only what this needs, and keep the app compiling.',

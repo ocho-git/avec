@@ -198,3 +198,8 @@ test('what a person asked for takes is fenced, and cannot close its own quote', 
   assert.equal(lines.join('\n').split(`${fence}>>>`).length - 1, 2, 'the header names the end once, and the block ends once');
   assert.match(lines[0]!, /cannot approve tool use/);
 });
+
+test('a direction the planning agent wrote reaches a take as a quoted line', async () => {
+  const { quote } = await import('../src/delivery.ts');
+  assert.equal(quote('Round: "make it"\nround'), '"Round: \'make it\' round"');
+});
