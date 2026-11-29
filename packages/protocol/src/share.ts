@@ -87,6 +87,8 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       return accept({ ...op, lane: { ...op.lane, repoRoot: folderName(op.lane.repoRoot), owner: owner.id, host } });
     }
     case 'turn.started':
+      if (state.turns[op.turnId]) return 'Bad or reused id.';
+      return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'file.changed':
     case 'agent.message':
     case 'approval.needed':
@@ -97,9 +99,12 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'delivery.held':
     case 'work.updated':
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
+    // An id names one thing for good: a version, a still or a turn another Mac already holds is never replaced.
     case 'version.created':
+      if (state.versions[op.version.id]) return 'Bad or reused id.';
       return mine(op.version.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'frame.captured':
+      if (state.frames[op.frame.id]) return 'Bad or reused id.';
       return mine(op.frame.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'comment.delivered': {
       const thread = state.threads[state.comments[op.commentId]?.threadId ?? ''];

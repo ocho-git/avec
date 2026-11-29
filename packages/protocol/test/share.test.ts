@@ -323,3 +323,25 @@ test('every string a Mac sends has a cap; an anchor as a browser’s has', () =>
   assert.match(String(take({ at: 3, actor: { kind: 'system' }, op: { type: 'agent.message', laneId: 'lane_annaapp', sessionId: 's', text: 'x'.repeat(10_001) } }, 'host_anna', anna)), /wrong field/);
   assert.equal(typeof big({ element: 'x'.repeat(500) }), 'object');
 });
+
+test('another Mac cannot replace a version, a still or a turn by reusing its id', () => {
+  const { room, take } = twoMacs();
+  const sys: Actor = { kind: 'system' };
+  const version = (laneId: string, summary: string): Op => ({ type: 'version.created', version: { id: 'v_shared00001', laneId, n: 1, kind: 'turn', tree: 't', files: [], summary, createdAt: 1 } });
+  assert.equal(typeof take({ at: 3, actor: sys, op: version('lane_zwaailicht', 'Jip’s') }, 'host_jip', jip), 'object');
+  assert.equal(take({ at: 4, actor: sys, op: version('lane_annaapp', 'Anna’s') }, 'host_anna', anna), 'Bad or reused id.');
+  assert.equal(room.state.versions['v_shared00001']!.summary, 'Jip’s');
+  const still = (laneId: string, title: string): Op => ({ type: 'frame.captured', frame: { id: 'f_shared00001', laneId, versionId: 'v_shared00001', subject: { screenId: 'Home' }, source: 'preview', title, image: { hash: 'a'.repeat(32), width: 1, height: 1, scale: 1 }, regions: [], capturedAt: 1 } });
+  assert.equal(typeof take({ at: 3, actor: sys, op: still('lane_zwaailicht', 'Jip’s') }, 'host_jip', jip), 'object');
+  assert.equal(take({ at: 4, actor: sys, op: still('lane_annaapp', 'Anna’s') }, 'host_anna', anna), 'Bad or reused id.');
+  const turn = (laneId: string): Op => ({ type: 'turn.started', turnId: 'turn_shared00001', laneId, sessionId: 's' });
+  assert.equal(typeof take({ at: 3, actor: sys, op: turn('lane_zwaailicht') }, 'host_jip', jip), 'object');
+  assert.equal(take({ at: 4, actor: sys, op: turn('lane_annaapp') }, 'host_anna', anna), 'Bad or reused id.');
+  assert.equal(room.state.turns['turn_shared00001']!.laneId, 'lane_zwaailicht');
+  // And a log that holds one anyway keeps the first.
+  const state = emptyState();
+  apply(state, { seq: 1, at: 1, actor: sys, op: version('lane_a', 'first') });
+  apply(state, { seq: 2, at: 2, actor: sys, op: version('lane_b', 'second') });
+  assert.equal(state.versions['v_shared00001']!.summary, 'first');
+  assert.deepEqual(state.laneVersions['lane_b'] ?? [], []);
+});
