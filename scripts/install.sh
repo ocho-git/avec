@@ -1,5 +1,5 @@
 #!/bin/sh
-# Avec in one line:  curl -fsSL https://raw.githubusercontent.com/ocho-git/avec/main/scripts/install.sh | sh
+# Avec in one line:  curl -fsSL https://github.com/ocho-git/avec/releases/latest/download/install.sh | sh
 # Downloads the newest release for this Mac, checks its checksum, installs it in ~/.local/share/avec, puts avec on
 # your PATH, keeps it running at login and installs the Claude plugin. Nothing is run before the checksum matches.
 set -eu

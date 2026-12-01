@@ -4,10 +4,20 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { pinPluginNode } from '../packages/cli/src/plugin-node.ts';
+import { RELEASE_PUBLIC_KEY } from '../packages/daemon/src/release-key.ts';
 if (process.platform !== 'darwin') throw new Error('Build releases on macOS for their target architecture.');
 const root = resolve(import.meta.dirname, '..');
+// Every release is signed: Avec installs by itself only what this key signed. The private key lives outside the
+// repository, at the path AVEC_RELEASE_KEY names (docs/RELEASING.md), and matches the public key in release-key.ts.
+// Checked before anything is built.
+const keyPath = process.env.AVEC_RELEASE_KEY ? resolve(process.env.AVEC_RELEASE_KEY) : undefined;
+if (!keyPath) throw new Error('Set AVEC_RELEASE_KEY to the path of the release signing key. See docs/RELEASING.md. No release was made.');
+if (keyPath === root || keyPath.startsWith(root + '/')) throw new Error('The release signing key must live outside the repository. No release was made.');
+if (!RELEASE_PUBLIC_KEY) throw new Error('Put the public half of the release key in packages/daemon/src/release-key.ts first. See docs/RELEASING.md. No release was made.');
+const privateKey = createPrivateKey(readFileSync(keyPath, 'utf8'));
+if (createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString().trim() !== RELEASE_PUBLIC_KEY.trim()) throw new Error('That key does not match the public key in release-key.ts. No release was made.');
 execFileSync('npm', ['run', 'build', '-w', '@avec/canvas'], { cwd: root, stdio: 'inherit' });
 const temp = mkdtempSync(join(tmpdir(), 'avec-release-')), stage = join(temp, 'avec');
 const output = resolve(process.argv[2] ?? join(root, 'output', 'releases'));
@@ -47,6 +57,10 @@ try {
   chmodSync(join(stage, 'bin/avec'), 0o755);
   const name = `avec-${JSON.parse(readFileSync(join(root, "packages/plugin/.claude-plugin/plugin.json"), "utf8")).version}-darwin-${process.arch}.tar.gz`, archive = join(output, name);
   execFileSync('tar', ['-czf', archive, '-C', temp, 'avec']);
-  writeFileSync(`${archive}.sha256`, `${createHash('sha256').update(readFileSync(archive)).digest('hex')}  ${name}\n`);
-  console.log(`Built ${archive}. No release was published.`);
+  const sums = `${createHash('sha256').update(readFileSync(archive)).digest('hex')}  ${name}\n`;
+  writeFileSync(`${archive}.sha256`, sums);
+  writeFileSync(`${archive}.sha256.sig`, sign(null, Buffer.from(sums), privateKey).toString('base64') + '\n');
+  // The one-line install is a download of the release, so the line fetches what that version shipped, not main.
+  cpSync(join(root, 'scripts/install.sh'), join(output, 'install.sh'));
+  console.log(`Built and signed ${archive}. Upload it with its .sha256, .sha256.sig and install.sh. No release was published.`);
 } finally { rmSync(temp, { recursive: true, force: true }); }

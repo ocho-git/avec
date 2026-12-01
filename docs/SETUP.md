@@ -15,7 +15,7 @@ For a person, or for a coding agent (Claude Code or Codex) asked to set up Avec 
 In a terminal:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ocho-git/avec/main/scripts/install.sh | sh
+curl -fsSL https://github.com/ocho-git/avec/releases/latest/download/install.sh | sh
 ```
 
 It downloads the newest release for this Mac, checks its checksum before running anything, installs it in `~/.local/share/avec`, adds it to your PATH (in `~/.zshrc`), keeps Avec running at login and installs the Claude plugin. Then open your app's project in Claude and type `/avec`: it adds the project and opens its canvas.

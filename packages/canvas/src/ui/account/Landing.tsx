@@ -11,7 +11,7 @@ const GITHUB = 'https://github.com/ocho-git/avec';
 const X = 'https://x.com/jipvandervelde';
 
 /** The one-line install, the same as docs/SETUP.md. */
-export const INSTALL = 'curl -fsSL https://raw.githubusercontent.com/ocho-git/avec/main/scripts/install.sh | sh';
+export const INSTALL = 'curl -fsSL https://github.com/ocho-git/avec/releases/latest/download/install.sh | sh';
 
 /** Pasted into Claude Code in the app's folder: the same steps as docs/SETUP.md, in the same order. */
 export const PROMPT = `Set up Avec for this app.

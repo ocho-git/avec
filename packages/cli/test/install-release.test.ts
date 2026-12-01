@@ -66,3 +66,17 @@ test('avec update --off and --on say so and are kept', async () => {
     assert.equal(autoUpdate(home).on, true);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('a release is never made unsigned, or with a key kept in the repository', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const script = fileURLToPath(new URL('../../../scripts/package-release.mjs', import.meta.url));
+  const root = fileURLToPath(new URL('../../..', import.meta.url));
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.AVEC_RELEASE_KEY;
+  const none = spawnSync(process.execPath, [script], { env, encoding: 'utf8', timeout: 30_000 });
+  assert.notEqual(none.status, 0);
+  assert.match(none.stderr, /Set AVEC_RELEASE_KEY/);
+  const inside = spawnSync(process.execPath, [script], { env: { ...env, AVEC_RELEASE_KEY: join(root, 'signing-key.pem') }, encoding: 'utf8', timeout: 30_000 });
+  assert.notEqual(inside.status, 0);
+  assert.match(inside.stderr, /outside the repository/);
+});
