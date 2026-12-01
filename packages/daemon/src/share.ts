@@ -120,6 +120,11 @@ export class Share {
     this.#unsubscribe.push(this.#store.subscribe(entry => { this.#remember(entry); void this.#pump(); }));
     this.#unsubscribe.push(this.#lanes.onListening((lanes) => this.#say({ t: 'listening', lanes: lanes.filter(id => this.includes(id)) })));
     this.#unsubscribe.push(this.#store.onProgress(() => this.#sayProgress()));
+    // Pictures that stepped aside before a restart are tried again.
+    try {
+      for (const hash of JSON.parse(this.#store.meta(`share-aside:${this.config.canvasId}`) ?? '[]') as string[]) if (typeof hash === 'string') this.#stepAside.add(hash);
+    } catch { /* None kept. */ }
+    if (this.#stepAside.size) this.#later(this.pictureRetryMs, () => void this.#retryAside());
     this.#connect();
   }
 
@@ -368,6 +373,7 @@ export class Share {
       if (tries < this.pictureTries) throw error;
       console.error(`${new Date().toISOString()} a picture could not be sent after ${tries} tries; its entry goes up without it and the picture is tried again later: ${message}`);
       this.#stepAside.add(hash);
+      this.#saveAside();
       this.#later(this.pictureRetryMs, () => void this.#retryAside());
     }
   }
@@ -380,6 +386,10 @@ export class Share {
   pictureRetryMs = 60_000;
   #failures = new Map<string, number>();
   #stepAside = new Set<string>();
+  /** Kept on disk: after a restart the pictures that stepped aside are still sent, not forgotten. */
+  #saveAside(): void {
+    this.#store.setMeta(`share-aside:${this.config.canvasId}`, JSON.stringify([...this.#stepAside]));
+  }
 
   async #retryAside(): Promise<void> {
     for (const hash of [...this.#stepAside]) {
@@ -388,6 +398,7 @@ export class Share {
         await this.#upload(hash);
         this.#stepAside.delete(hash);
         this.#failures.delete(hash);
+        this.#saveAside();
       } catch {
         // Still not: tried again on the next round.
       }
