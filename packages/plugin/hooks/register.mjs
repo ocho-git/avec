@@ -348,9 +348,17 @@ const held = async ($, s) => {
  * asking at a slow, steady pace while Avec is down or this folder is not (yet) one of its projects.
  */
 const SLOW_MS = 10_000;
+const ALIVE_MS = 60_000;
 const tick = async ($, s) => {
-  if (s.listening || s.handedOver || sessions.get(s.id) !== s) return;
+  if (sessions.get(s.id) !== s) return;
   const now = await $.clock.now();
+  // While a turn of the linked chat runs, it says it is alive about once a minute: a turn that only reads or runs
+  // commands makes no edit the daemon would see, and would otherwise be swept as stalled. Not a hook on each tool.
+  if (s.turnAt !== undefined && s.connected && now - (s.aliveAt ?? s.turnAt) >= ALIVE_MS) {
+    s.aliveAt = now;
+    void send($, s, 'alive').catch(() => undefined);
+  }
+  if (s.listening || s.handedOver) return;
   if (s.down || s.project === false || s.reason === 'no key') {
     if (now < s.retryAt) return;
     s.listening = true;
@@ -651,7 +659,7 @@ export function register(on, options = {}) {
       // Typing in a chat of an Avec project makes it the lane's chat (the daemon keeps a delivery in flight where it is).
       if (s && !s.handedOver && (s.connected || s.project) && !e.agentId) {
         const answer = await send($, s, 'start');
-        if (answer.connected) { s.connected = true; s.otherChat = false; s.project = true; }
+        if (answer.connected) { s.connected = true; s.otherChat = false; s.project = true; s.turnAt = await $.clock.now(); s.aliveAt = undefined; }
         showStatus($, s);
       }
     } catch { /* The turn goes on. */ }
@@ -660,6 +668,7 @@ export function register(on, options = {}) {
   on('turn.complete', async ($, e, next) => {
     try {
       const s = await state($);
+      if (s && !e.agentId) s.turnAt = undefined; // Done or aborted: no more alive.
       if (s?.connected && !e.agentId) {
         if (e.isAborted) await send($, s, 'pause');
         await send($, s, 'finish');

@@ -273,3 +273,19 @@ test('if the rows cannot be added, the batch goes back at once and this chat lea
 test('a new project’s first build waiting is said in the status line', () => {
   expect(statusLine({ project: true, connected: true, status: { waiting: 0, held: false, updating: false, branch: 'main', firstBuildWaits: true } })).toBe('Avec · main · linked · first build waits for your yes on the canvas')
 })
+
+test('while a turn runs the chat says it is alive about once a minute, and stops when the turn ends', async ($, on) => {
+  on('turn.start', ((_: unknown, e: { turnId: string }) => ({ turnId: e.turnId })) as never)
+  on('turn.complete', (() => ({ text: '' })) as never)
+  const w = await world($, on, { stream: { lines: ['\n'] } })
+  await $.turn.start({ turnId: 't1' } as never)
+  await w.clock.advance(59_000)
+  expect(w.calls.filter((c) => c === 'alive').length).toBe(0)
+  await w.clock.advance(3_000)
+  expect(w.calls.filter((c) => c === 'alive').length).toBe(1)
+  await w.clock.advance(60_000)
+  expect(w.calls.filter((c) => c === 'alive').length).toBe(2)
+  await $.turn.complete({ turnId: 't1', isAborted: false, answer: '' } as never)
+  await w.clock.advance(180_000)
+  expect(w.calls.filter((c) => c === 'alive').length).toBe(2)
+})

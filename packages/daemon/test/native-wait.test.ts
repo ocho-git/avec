@@ -244,3 +244,25 @@ test('a batch the chat could not take in is let go at once, to be offered again'
     assert.ok((await native('poll')).batch, 'let go: offered again at once');
   } finally { await own.close(); }
 });
+
+test('a turn that says it is alive is not swept as stalled; once it stops saying so, it is', async () => {
+  const own = await startDaemon({ port: 0, home: temp('home-alive'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const repo = temp('repo-alive');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const root = sh('git', 'rev-parse', '--show-toplevel');
+  const native = (action: string) => fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session: 'chat-alive1', action }) });
+  try {
+    await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: root }) });
+    await native('hello');
+    await native('start');
+    assert.ok(own.store.state.running['chat-alive1'], 'a turn runs');
+    await sleep(80);
+    await native('alive');
+    assert.equal(own.lanes.endStaleTurns(60), 0, 'alive a moment ago: kept');
+    await sleep(80);
+    assert.equal(own.lanes.endStaleTurns(60), 1, 'quiet since: swept');
+  } finally { await own.close(); }
+});

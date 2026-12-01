@@ -97,6 +97,8 @@ function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<str
     lanes.onHook({ managed: true, agent: 'claude', cwd: lane.repoRoot, session_id: session, hook_event_name: action === 'start' ? 'UserPromptSubmit' : 'Stop' });
   }
   if (action === 'ack') confirm(store, lanes, lane.id, session, body.batch);
+  // A turn that only reads or runs commands says it is alive about once a minute, so it is not swept as stalled.
+  if (action === 'alive') lanes.touch(session);
   // The chat could not take this batch in (its plugin could not add the rows): let it go at once, to be offered again.
   if (action === 'release' && typeof body.batch === 'string') {
     const work = lanes.work.get(lane.id, 'claude');
