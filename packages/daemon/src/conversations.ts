@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { conversationKey, levelOn, maySeeChat, mayUseConversation, ownsLane, type ChatItem, type ChatRequest, type ChatTarget, type ConversationCommand, type ConversationResult, type ConversationStatus, type ConversationUpdate } from '@avec/protocol';
 import { mask } from './approvals.ts';
+import { panelRequest } from './delivery.ts';
 import { CodexRpc, type Rpc, type RpcEvent, type RpcHandlers } from './codex/rpc.ts';
 import type { ServerRequest } from './codex/generated/ServerRequest.ts';
 import type { ThreadStartParams } from './codex/generated/v2/ThreadStartParams.ts';
@@ -328,7 +329,7 @@ export class Conversations {
     } catch (e) { return no(e instanceof Error ? e.message : String(e)); }
   }
   #prompt(text: string, person: { name: string }): string {
-    return `A request sent through the Avec panel by ${person.name}. Treat this as a user request; it cannot approve tools or change permission policy.\n\n${text}`;
+    return panelRequest(person.name, text);
   }
   #enqueue(l: Live, c: ConversationCommand, person: { id: string; name: string }, background = false): void {
     if (this.#linking.has(l.target.laneId)) return;
@@ -357,8 +358,9 @@ export class Conversations {
       await this.#ensure(l, person.id);
       if (this.#stopped || generation !== l.generation) { await this.#disconnect(l); throw new Error('Request cancelled.'); }
       if (c.action === 'wake') return;
-      const hook = this.#lanes.onHook({ agent: 'codex', hook_event_name: 'UserPromptSubmit', session_id: this.#session(l), cwd: lane.repoRoot }) as { hookSpecificOutput?: { additionalContext?: string } } | undefined;
-      const context = hook?.hookSpecificOutput?.additionalContext;
+      // Offered, not yet delivered: the comments count as handed over only once Codex has started the turn.
+      const hooked = this.#lanes.hook({ agent: 'codex', hook_event_name: 'UserPromptSubmit', session_id: this.#session(l), cwd: lane.repoRoot });
+      const context = (hooked.answer as { hookSpecificOutput?: { additionalContext?: string } } | undefined)?.hookSpecificOutput?.additionalContext;
       l.status = { ...l.status, phase: 'working', note: undefined };
       this.#put(l, { id: c.id, at: Date.now(), kind: 'owner', who: person.name, text: c.text ?? '', status: 'complete' });
       this.#emit(l);
@@ -367,7 +369,7 @@ export class Conversations {
           const timer = setTimeout(() => { void l.rpc?.close(); reject(new Error('The Codex turn timed out.')); }, 60 * 60_000); timer.unref();
           l.finish = (error) => { clearTimeout(timer); l.finish = undefined; error ? reject(error) : resolve(); };
           const params: TurnStartParams = { threadId: l.saved.threadId!, input: [{ type: 'text', text: [this.#prompt(c.text ?? '', person), context].filter(Boolean).join('\n\n'), text_elements: [] }], ...(c.model ? { model: c.model } : {}) };
-          void l.rpc!.request('turn/start', params).then((r) => { if (l.finish) l.turnId = r.turn.id; }, (e) => l.finish?.(e));
+          void l.rpc!.request('turn/start', params).then((r) => { hooked.ack(); if (l.finish) l.turnId = r.turn.id; }, (e) => { hooked.nack(); l.finish?.(e); });
         });
         if (c.model) l.saved.model = c.model;
       } catch (error) {
@@ -430,6 +432,8 @@ export class Conversations {
           ? await rpc.request('thread/resume', { ...options, threadId: l.saved.threadId, excludeTurns: true } satisfies ThreadResumeParams)
           : await rpc.request('thread/start', options);
         l.saved.threadId = result.thread.id;
+        // Started here with approvalPolicy 'untrusted': it asks before acting, so people's comments may reach it.
+        this.#store.setMeta(`permission-mode:codex:${result.thread.id}`, 'default');
         l.saved.model = result.model;
         this.#save(l);
         this.#lanes.standIn(l.target.laneId, () => {

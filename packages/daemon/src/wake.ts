@@ -45,7 +45,7 @@ export interface WakeOptions {
    * Called before a turn that acts on words of someone below level 3 here: their change may not run until someone
    * who may start processes here says yes (runs.ts).
    */
-  hold?: (laneId: Id, by: { id: Id; name: string }) => void;
+  hold?: (laneId: Id, by: { id: Id; name: string }, sessionId?: string) => void;
 }
 
 interface Awake {
@@ -145,7 +145,7 @@ export class Wakes {
         if (restricted) {
           // Before anything is edited: the preview stops, and what the turn changes waits for a yes to run.
           const author = offered.comments.find((c) => c.author.kind === 'person' && !ownsLane(lane, c.author.id, this.lanes.here) && levelOn(this.store.state, lane, c.author.id, this.lanes.here) < 3)?.author;
-          if (author?.kind === 'person') this.#options.hold?.(laneId, { id: author.id, name: author.name });
+          if (author?.kind === 'person') this.#options.hold?.(laneId, { id: author.id, name: author.name }, sessionId);
         }
         try {
           await this.lanes.serial(laneId, () => this.#options.run({ cwd: lane.repoRoot, ...(resume ? { resume } : {}), fork, sessionId, prompt: offered.text, model, restricted }));

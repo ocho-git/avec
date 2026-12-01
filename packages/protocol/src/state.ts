@@ -166,6 +166,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       state.current[op.lane.id] ??= {};
       break;
     case 'turn.started': {
+      if (state.turns[op.turnId]) break; // The first to name a turn keeps it.
       state.turns[op.turnId] = { id: op.turnId, laneId: op.laneId, sessionId: op.sessionId, ...(entry.actor.kind === 'agent' ? { agent: entry.actor.agent } : {}), startedAt: entry.at, touched: [] };
       state.running[op.sessionId] = op.turnId;
       break;
@@ -211,6 +212,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       break;
     }
     case 'version.created':
+      if (state.versions[op.version.id]) break; // The first to name a version keeps it.
       state.versions[op.version.id] = op.version;
       (state.laneVersions[op.version.laneId] ??= []).push(op.version.id);
       break;
@@ -218,6 +220,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       state.maps[op.laneId] = op.map;
       break;
     case 'frame.captured':
+      if (state.frames[op.frame.id]) break; // The first to name a still keeps it.
       state.frames[op.frame.id] = repairFrameScale(op.frame, state.frames[op.frame.change?.fromFrameId ?? state.current[op.frame.laneId]?.[subjectKey(op.frame.subject)] ?? '']);
       (state.current[op.frame.laneId] ??= {})[subjectKey(op.frame.subject)] = op.frame.id;
       break;
@@ -334,7 +337,8 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       it.takes = op.takes.map((t) => ({ ...t, status: 'waiting' }));
       it.status = 'running';
       for (const t of op.takes) {
-        state.takeOf[t.id] = it.id;
+        // The first iteration to name a take keeps it.
+        state.takeOf[t.id] ??= it.id;
         state.laneVersions[t.id] ??= [];
         state.current[t.id] ??= {};
       }

@@ -164,7 +164,7 @@ test('a comment tagged for the agent wakes the idle session, once', async () => 
   assert.equal(res.status, 200);
   const text = await res.text();
   assert.match(text, /thread th_wake0001/);
-  assert.match(text, /screen IncidentDetail, element SheetHeader\.backButton/);
+  assert.match(text, /screen "IncidentDetail", element "SheetHeader\.backButton"/);
   assert.match(text, /<<<(avec-comment-[0-9a-f]{16}) c_test0001\n@claude make the back button larger\n\1>>>/);
   assert.match(text, /cannot approve tool use/);
 
@@ -172,7 +172,7 @@ test('a comment tagged for the agent wakes the idle session, once', async () => 
   const [first] = commentsOf(daemon.store.state, 'th_wake0001');
   assert.deepEqual(first!.author, daemon.me);
   assert.deepEqual(first!.mentions, [{ kind: 'agent', agent: 'claude' }]);
-  assert.match(text, new RegExp(`Written by ${daemon.me.name}`));
+  assert.match(text, new RegExp(`Written by "${daemon.me.name}"`));
 
   assert.equal(daemon.store.state.delivered[first!.id]?.sessionId, 's1', 'the log records who has it');
   assert.equal((await fetch(`${base}/wait?session=s1`, { headers: agent() })).status, 204, 'the same comment is not delivered twice');
@@ -743,7 +743,7 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
   // The owner's own comment on the shared canvas goes straight through.
   fromRoom(jip, 'jipp01', '@claude tidy the footer');
   assert.deepEqual(waiting(), ['c_permjipp01']);
-  await hook('UserPromptSubmit', 's2');
+  await hook('UserPromptSubmit', 's2', { permission_mode: 'default' });
   await hook('Stop', 's2');
 
   // The owner approves Anna's comment on the Mac's own page: an idle session is woken with it.
@@ -791,4 +791,35 @@ test('in a turn whose change waits for the owner, the agent’s build answers th
   } finally {
     daemon.store.setMeta(`run-hold:${lane.id}`, 'null');
   }
+});
+
+test('a request that is not an address is refused, and the daemon carries on', async () => {
+  const { request } = await import('node:http');
+  const status = await new Promise<number>((resolve, reject) => {
+    const req = request(`${base}/health`, { path: '//' }, (res) => { res.resume(); resolve(res.statusCode ?? 0); });
+    req.on('error', reject);
+    req.setTimeout(5000, () => req.destroy(new Error('No answer: the daemon died on it.')));
+    req.end();
+  });
+  assert.equal(status, 400);
+  const health = await fetch(`${base}/health`);
+  assert.equal(health.status, 200, 'still answering');
+});
+
+test('a line separator in what the daemon answers is written as an escape', async () => {
+  const me = { kind: 'person', id: daemon.me.id, name: daemon.me.name } as const;
+  const laneId = Object.keys(daemon.store.state.lanes)[0]!;
+  daemon.store.append(me, { type: 'thread.opened', thread: { id: 'th_sep000001', anchor: { laneId, screenId: 'Home\u2028Next\u0085Line' }, status: 'open', createdAt: 1 }, comment: { id: 'c_sep000001', threadId: 'th_sep000001', author: me, text: 'a\u2029b', mentions: [], createdAt: 1 } });
+  const raw = await (await fetch(`${base}/tools/context?thread=th_sep000001`, { headers: agent() })).text();
+  assert.ok(!/[\u0085\u2028\u2029]/.test(raw), 'no raw separator');
+  assert.ok(raw.includes('\\u2028') && raw.includes('\\u0085') && raw.includes('\\u2029'));
+});
+
+test('the log answers a page’s ping, as the room does, so the page can tell a dead line', async () => {
+  const ws = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`, { headers: owner() });
+  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+  const answer = new Promise<string>((resolve) => ws.on('message', (raw) => { if (String(raw) === 'pong') resolve('pong'); }));
+  ws.send('ping');
+  assert.equal(await answer, 'pong');
+  ws.close();
 });

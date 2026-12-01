@@ -2,11 +2,21 @@
 // The Durable Object in room.ts is a thin shell around this: it keeps the entries in its SQLite and the sockets open.
 // Kept apart so it runs, and is tested, in plain Node.
 import {
-  admit, apply, emptyState, fromHost,
+  LogGapError, admit, apply, emptyState, fromHost, replay,
   type Actor, type CanvasState, type Id, type LogEntry, type Op, type ServerMessage,
 } from '@avec/protocol';
 
 export type Person = Actor & { kind: 'person' };
+
+/** Keeping an entry failed: it was not stored, and may be sent again. */
+class StorageFailed extends Error {
+  constructor(cause: unknown) {
+    super(`Could not store the entry: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
+
+/** An entry that could not be applied, as it is read and sent on: the same number, an op every reader skips. */
+const skipped = (entry: LogEntry): LogEntry => ({ ...entry, op: { type: 'entry.skipped' } as unknown as Op });
 
 /** Where the room keeps its log. In the Durable Object this is its own SQLite. */
 export interface RoomStorage {
@@ -15,6 +25,12 @@ export interface RoomStorage {
   append(entry: LogEntry): void;
   /** Names this log for its whole life. */
   logId(): string;
+  /**
+   * How far each host's entries were looked at, where that is past its last kept entry: entries it sent that were
+   * refused leave no row, and without this they would be sent and refused again every time the room wakes.
+   */
+  marks?(): Iterable<[Id, number]>;
+  setMark?(host: Id, seq: number): void;
 }
 
 /**
@@ -23,23 +39,51 @@ export interface RoomStorage {
  */
 export type Who = { kind: 'person'; person: Person; signedInAt?: number; role?: 'owner' | 'member' } | { kind: 'host'; host: Id; owner: Person; role?: 'owner' | 'member' };
 
+/**
+ * Whether a connection is one to close: a person's own pages (`person`, signed out everywhere), one Mac's
+ * (`host`, unlinked), or, taken off the canvas (`removed`), both their pages and their Macs.
+ */
+export function closes(who: Who | undefined, target: { person: string } | { host: string } | { removed: string }): boolean {
+  if (!who) return false;
+  if ('host' in target) return who.kind === 'host' && who.host === target.host;
+  if ('person' in target) return who.kind === 'person' && who.person.id === target.person;
+  return who.kind === 'person' ? who.person.id === target.removed : who.owner.id === target.removed;
+}
+
 /** How recent a real sign-in must be to approve what an agent does: a day. A stolen session cookie alone is not enough. */
 export const APPROVAL_SIGN_IN_MS = 24 * 3600_000;
 
 export class Room {
   readonly canvasId: string;
-  readonly state: CanvasState = emptyState();
+  #state: CanvasState = emptyState();
+  get state(): CanvasState {
+    return this.#state;
+  }
   #storage: RoomStorage;
   #entries: LogEntry[] = [];
   /** Per host: the number, in that host's own log, of its last entry held here. */
   #marks = new Map<Id, number>();
+  /** Per host: how far its entries were looked at and refused, kept so as not to look at them again. */
+  #lookedAt = new Map<Id, number>();
   /** Per host: the lanes where an idle agent session is listening. Not in the log: it is only true while the host is connected. */
   #listening = new Map<Id, string[]>();
 
   constructor(canvasId: string, storage: RoomStorage) {
     this.canvasId = canvasId;
     this.#storage = storage;
-    for (const entry of storage.load()) this.#take(entry);
+    for (const [host, seq] of storage.marks?.() ?? []) this.#lookedAt.set(host, seq);
+    for (const [host, seq] of this.#lookedAt) this.#marks.set(host, seq);
+    for (const entry of storage.load()) {
+      try {
+        this.#take(entry);
+      } catch (error) {
+        if (error instanceof LogGapError) throw error;
+        // One bad row must not keep the canvas from ever opening again. It stays in storage as it was, and is
+        // read here, and sent on, as an entry that changes nothing: every reader skips an op it does not know.
+        console.warn(`canvas ${canvasId}: entry ${entry.seq} skipped, it could not be applied: ${error instanceof Error ? error.message : String(error)}`);
+        this.#take(skipped(entry));
+      }
+    }
   }
 
   get head(): number {
@@ -49,17 +93,42 @@ export class Room {
   /** When the newest entry was made. */
   lastAt: number | undefined;
 
+  /** Applies an entry, or throws with the state as it was before it. */
   #take(entry: LogEntry): void {
-    apply(this.state, structuredClone(entry));
+    try {
+      apply(this.#state, structuredClone(entry));
+    } catch (error) {
+      // Applying may have changed part of the state before it threw: read it again from what was taken.
+      this.#state = replay(this.#entries.map((e) => structuredClone(e)));
+      throw error;
+    }
     this.lastAt = Math.max(this.lastAt ?? 0, entry.at);
     this.#entries.push(entry);
     if (entry.origin) this.#marks.set(entry.origin.host, Math.max(this.#marks.get(entry.origin.host) ?? 0, entry.origin.seq));
   }
 
+  /**
+   * Keeps an entry and applies it, both or neither: one that cannot be applied is never stored, so it cannot
+   * stop the room from waking later. Nothing is sent or acknowledged until this returns, so applying first loses
+   * nothing if the room dies before storing.
+   */
   #append(entry: Omit<LogEntry, 'seq'>): LogEntry {
     const full: LogEntry = { ...entry, seq: this.state.seq + 1 };
-    this.#storage.append(full); // Kept first, then counted: a crash in between loses nothing that was acknowledged.
     this.#take(full);
+    try {
+      this.#storage.append(full);
+    } catch (error) {
+      // Taken back whole: the entry, the state, and how far its Mac's entries go here.
+      this.#entries.pop();
+      this.#state = replay(this.#entries.map((e) => structuredClone(e)));
+      if (full.origin) {
+        const host = full.origin.host;
+        const mark = this.#entries.reduce((most, e) => (e.origin?.host === host ? Math.max(most, e.origin.seq) : most), this.#lookedAt.get(host) ?? 0);
+        if (mark) this.#marks.set(host, mark);
+        else this.#marks.delete(host);
+      }
+      throw new StorageFailed(error);
+    }
     return full;
   }
 
@@ -102,7 +171,13 @@ export class Room {
     if (op?.type === 'approval.answered' && (!signedInAt || now - signedInAt > APPROVAL_SIGN_IN_MS)) return { reply: { t: 'reject', id, reason: 'Sign in again to approve.' } };
     const admitted = admit(op, this.state, person, hasImage, now, {}, canvasOwner);
     if (typeof admitted === 'string') return { reply: { t: 'reject', id, reason: admitted } };
-    const entry = this.#append({ at: now, actor: person, op: admitted });
+    let entry: LogEntry;
+    try {
+      entry = this.#append({ at: now, actor: person, op: admitted });
+    } catch (error) {
+      console.error(`canvas ${this.canvasId}: a proposal of ${person.id} not taken: ${error instanceof Error ? error.message : String(error)}`);
+      return { reply: { t: 'reject', id, reason: 'The canvas could not take this.' } };
+    }
     return { reply: { t: 'ack', id, seq: entry.seq }, entry };
   }
 
@@ -111,7 +186,7 @@ export class Room {
    * One it may not send is refused and skipped; the rest still go in, since a host's later entries do not
    * depend on our view of an earlier one.
    */
-  forward(host: Id, owner: Person, entries: LogEntry[], now: number = Date.now(), canvasOwner = false): { reply: ServerMessage; appended: LogEntry[]; refused: { seq: number; reason: string }[] } {
+  forward(host: Id, owner: Person, entries: LogEntry[], now: number = Date.now(), canvasOwner = false): { reply: ServerMessage; appended: LogEntry[]; refused: { seq: number; reason: string }[]; retry?: true } {
     const appended: LogEntry[] = [], refused: { seq: number; reason: string }[] = [];
     let upTo = this.#marks.get(host) ?? 0;
     for (const entry of [...entries].sort((a, b) => a.seq - b.seq)) {
@@ -120,12 +195,28 @@ export class Room {
       const taken = fromHost(entry, this.state, host, owner, now, canvasOwner);
       if (typeof taken === 'string') {
         refused.push({ seq: entry.seq, reason: taken });
-        this.#marks.set(host, upTo); // Looked at and turned down: not asked for again.
+        this.#marks.set(host, upTo); // Looked at and turned down: not asked for again, after a sleep too.
+        this.#lookedAt.set(host, upTo);
+        this.#storage.setMark?.(host, upTo);
         continue;
       }
-      appended.push(this.#append(taken));
+      try {
+        appended.push(this.#append(taken));
+      } catch (error) {
+        console.error(`canvas ${this.canvasId}: entry ${entry.seq} from ${host} not taken: ${error instanceof Error ? error.message : String(error)}`);
+        // Storage failed: nothing of it was kept, and the Mac must send it again. Its place stays where it was,
+        // and nothing after it is taken now, or the gap would be skipped for good.
+        if (error instanceof StorageFailed) {
+          return { reply: { t: 'forwarded', upTo: this.#marks.get(host) ?? 0, ...(refused.length ? { refused } : {}) }, appended, refused, retry: true };
+        }
+        // It could not be applied: it never will be. Turned down like any other.
+        refused.push({ seq: entry.seq, reason: 'The canvas could not take this.' });
+        this.#marks.set(host, upTo);
+        this.#lookedAt.set(host, upTo);
+        this.#storage.setMark?.(host, upTo);
+      }
     }
-    return { reply: { t: 'forwarded', upTo }, appended, refused };
+    return { reply: { t: 'forwarded', upTo, ...(refused.length ? { refused } : {}) }, appended, refused };
   }
 
   /**

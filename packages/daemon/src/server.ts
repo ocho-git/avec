@@ -106,7 +106,49 @@ function localPerson(): Actor & { kind: 'person' } {
   return { kind: 'person', id: 'p_local', name: name || userInfo().username };
 }
 
+export interface Settings { devices: Record<string, string>; trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent; takeModel?: string }
+
+/**
+ * `settings.json`, with what it leaves out at its default. People edit this file by hand: a file without
+ * `devices`, or with something else there, must not stop the daemon a few seconds after it starts.
+ */
+export function readSettings(file: string): Settings {
+  const read: unknown = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  const settings = (typeof read === 'object' && read !== null && !Array.isArray(read) ? read : {}) as Partial<Settings>;
+  const devices = typeof settings.devices === 'object' && settings.devices !== null && !Array.isArray(settings.devices)
+    ? Object.fromEntries(Object.entries(settings.devices).filter((e): e is [string, string] => typeof e[1] === 'string'))
+    : {};
+  return { ...settings, devices };
+}
+
+/** Said to an agent that asks to build or capture a worktree lane its owner has not run yet. */
+const NEW_CHECKOUT = 'This lane is a new worktree of the project. Its screen map holds build commands, and nothing in this checkout has been run on this Mac yet: the owner says yes once by capturing it (avec capture here, or Capture on the canvas). Finish the change and reply without building.';
+
+/** A request's address, or undefined for one that is not an address at all (`//`, for one). */
+function parseAddress(path: string | undefined, port: number): URL | undefined {
+  try {
+    return new URL(path ?? '/', `http://127.0.0.1:${port}`);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A promise nobody waited on must not take the daemon down with every lane in it: it is written to the log
+ * instead. Set once per process. A thrown error outside any promise still stops it, as it should: the state
+ * may be half changed, and the LaunchAgent starts it again.
+ */
+let strayGuarded = false;
+function guardStrayRejections(): void {
+  if (strayGuarded) return;
+  strayGuarded = true;
+  process.on('unhandledRejection', (reason) => {
+    console.error(`${new Date().toISOString()} an error nobody handled: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}`);
+  });
+}
+
 export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> {
+  guardStrayRejections();
   const store = new Store(options.home ?? avecHome());
   const lanes = new Lanes(store);
   const webCaptureAbort = new AbortController();
@@ -141,7 +183,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const settingsFile = join(store.dir, 'settings.json');
   // `trusted` is from before builds were agreed to one version at a time. It is still read, and kept, but no longer
   // counts as a yes.
-  const settings: { devices: Record<string, string>; trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent; takeModel?: string } = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : { devices: {} };
+  const settings = readSettings(settingsFile);
 
   // Stills from before the tile store move into it, in the background; then old ones go, if the owner said so
   // (`keepStillsDays` in settings.json; without it nothing is ever removed).
@@ -349,6 +391,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     derivedDir: join(store.dir, 'derived'),
     ...(options.takesDir ? { takesDir: options.takesDir } : {}),
   });
+  // The worktrees takes are built in are never lanes of their own.
+  lanes.notLanes = [...new Set([...lanes.notLanes, iterations.takesDir])];
   iterations.endStale();
   // Lanes' conversations with their agents, read from the transcripts on this Mac for whoever may see them.
   const chats = new Chats(store);
@@ -356,7 +400,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // What a woken agent asks its owner to allow.
   const approvals = new Approvals(store, lanes);
   // Agents woken from the canvas. Anyone awake when the daemon last stopped is asleep now: say so.
-  const wakes = new Wakes(store, lanes, { ...(options.wakeRun ? { run: options.wakeRun } : {}), hold: (laneId, by) => runs.hold(laneId, by) });
+  const wakes = new Wakes(store, lanes, { ...(options.wakeRun ? { run: options.wakeRun } : {}), hold: (laneId, by, sessionId) => runs.hold(laneId, by, sessionId) });
   // Only this Mac's own lanes: one born here carries no host in this Mac's log.
   for (const [laneId, wake] of Object.entries(store.state.wakes)) {
     if (wake.until && store.state.lanes[laneId] && store.state.lanes[laneId]!.host === undefined) store.append({ kind: 'system' }, { type: 'agent.awake', laneId, until: null });
@@ -394,6 +438,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     return {version,completed,failed,pending:pendingWebSnapshots(store.state.maps[lane.id],webInterest(lane),completed,failed,fullWebCapture.has(lane.id))};
   }
   const sourceRefresh = new SourceRefresh(lanes);
+  // A turn whose Stop never came (the agent crashed, the hook failed) is ended while the daemon runs, not only at
+  // its next start: until then hand edits make no versions and the other agent cannot take work.
+  const staleTurns = setInterval(() => lanes.endStaleTurns(), 5 * 60_000);
+  staleTurns.unref();
   const refreshTimer = setInterval(() => {
     if (closing) return;
     lanes.refreshListening();
@@ -457,6 +505,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   });
   /** The lane's app, built as after a turn. Says what failed, briefly, so the agent can fix it. */
   async function buildForAgent(lane: Lane, runtime?: 'ios' | 'web'): Promise<{ ok: boolean; seconds?: number; errors?: string }> {
+    if (lanes.newCheckout(lane.id)) return { ok: false, errors: NEW_CHECKOUT };
     const held = runs.held(lane.id);
     if (held) return { ok: false, errors: `This change was asked for by ${held.by.name}, who may not start processes on this Mac. The build waits for its owner to say yes on the canvas. Finish the change and reply without building.` };
     if ((runtime ?? lane.platform) === 'web') return web.build(lane);
@@ -523,7 +572,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   };
 
   const json = (res: ServerResponse, status: number, body: unknown) => {
-    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    // Line and paragraph separators are written as escapes: read as text by an agent, a raw one breaks a line.
+    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body).replace(/[\u0085\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
   };
   const readJson = async (req: IncomingMessage): Promise<Record<string, unknown>> => {
     let body = '';
@@ -537,7 +587,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   };
 
   const http: Server = createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    const url = parseAddress(req.url, port);
+    if (!url) return void res.writeHead(400).end('Not an address.');
     // No page of the daemon's may be framed: a page elsewhere could line up a click with Allow.
     res.setHeader('content-security-policy', "frame-ancestors 'none'");
     res.setHeader('x-frame-options', 'DENY');
@@ -613,7 +664,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           return json(res, 200, { ...web.status(lane), ...(map?.app.web ? { routes: routeInventory(lane.repoRoot, map) } : {}), capture: store.state.captures?.[lane.id], snapshots: {queued:webQueue(lane).pending.size > 0, current: subjects.filter(k => current.has(k)).length,total:subjects.length,failures:Object.values(webSnapshotFailures(store,lane.id,version))} });
         }
         // The owner starting it is their yes to a change that waits.
-        if (req.method === 'POST' && webRoute[2] === 'start') { runs.ownerRan(lane, me); lanes.syncMap(lane); const status = await web.start(lane);
+        if (req.method === 'POST' && webRoute[2] === 'start') { runs.ownerRan(lane, me); lanes.checkoutAllowed(lane.id); lanes.syncMap(lane); const status = await web.start(lane);
           // First stills are asynchronous: pages are usable while browser setup/capture finishes.
           requestCapture(lane);
           return json(res, 200, status); }
@@ -721,6 +772,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return json(res, 200, answer);
       }
       if (req.method === 'GET' && url.pathname === '/wait') {
+        // The chat's permission mode now, when the plugin sends it: a switch while idle is seen before anything is handed over.
+        const mode = url.searchParams.get('mode');
+        if (mode) lanes.setMode(url.searchParams.get('session') ?? '', mode);
         const { result, cancel } = lanes.wait(url.searchParams.get('session') ?? '');
         res.on('close', cancel);
         const outcome = await result;
@@ -791,6 +845,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
         const token = req.headers['x-avec-session'];
         if (token && (typeof token !== 'string' || conversations.identity(token)?.laneId !== lane.id)) return json(res, 403, { error: 'That capture is not in this agent’s lane.' });
+        if (lanes.newCheckout(lane.id)) return json(res, 200, { ok: false, errors: NEW_CHECKOUT });
         // A change made for someone below level 3 here is built only after a yes (runs.ts).
         const held = runs.held(lane.id);
         if (held) return json(res, 200, { ok: false, errors: `This change was asked for by ${held.by.name}, who may not start processes on this Mac. The build and stills wait for its owner to say yes on the canvas.` });
@@ -813,6 +868,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) throw new Error('That folder is not a lane. Run `avec` in it first.');
         runs.ownerRan(lane, me); // The owner capturing it is their yes to a change that waits.
+        lanes.checkoutAllowed(lane.id); // And to a new worktree's build commands.
         if (lane.platform === 'web' || body.runtime === 'web') { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
         const udid = String(body.device ?? '');
         if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to use as "device": its UDID.');
@@ -956,7 +1012,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // The log, live. A canvas says how far it has got and receives everything after that.
   const sockets = new WebSocketServer({ noServer: true });
   http.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    const url = parseAddress(req.url, port);
+    if (!url) return void socket.end('HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n');
     // Both sockets act as the owner: the log takes their proposals as theirs, and input drives the simulator.
     if (!allowed(req) || !isOwner(req)) {
       socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n');
@@ -992,6 +1049,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let unchat: (() => void) | undefined;
     let conversationStops: (() => void)[] = [];
     ws.on('message', (raw) => {
+      // A page checking its line is alive, as the room answers it.
+      if (String(raw) === 'ping') return void (ws.readyState === ws.OPEN && ws.send('pong'));
       const message = parseClientMessage(String(raw));
       if (!message) return;
       if (message.t === 'conversations') {
@@ -1091,6 +1150,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     closing = true; captureAgain.clear(); link.cancel();
     nativeStreams.close();
     clearInterval(refreshTimer);
+    clearInterval(staleTurns);
     update.stop();
     webCaptureAbort.abort();
     await web.close();

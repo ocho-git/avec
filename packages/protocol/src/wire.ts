@@ -72,8 +72,11 @@ export type ServerMessage =
   | { t: 'here'; you: string; people: { conn: string; person: { id: string; name: string } }[] }
   | { t: 'presence'; conn: string; person: { id: string; name: string }; presence: Presence }
   | { t: 'left'; conn: string }
-  /** To a host: the room now holds this host's entries up to that number of the host's own log. */
-  | { t: 'forwarded'; upTo: number }
+  /**
+   * To a host: the room now holds this host's entries up to that number of the host's own log. `refused`: the
+   * ones it looked at and turned down, by the host's own number, and why. They are not asked for again.
+   */
+  | { t: 'forwarded'; upTo: number; refused?: { seq: number; reason: string }[] }
   /** Entries in order. Sent after `welcome` to catch up, then as they happen. */
   | { t: 'entries'; entries: LogEntry[] }
   | { t: 'ack'; id: string; seq: number }
@@ -187,7 +190,10 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   if (o.t === 'entries' && Array.isArray(o.entries) && o.entries.every((e) => typeof e === 'object' && e !== null && Number.isInteger((e as { seq?: unknown }).seq))) {
     return { t: 'entries', entries: o.entries as LogEntry[] };
   }
-  if (o.t === 'forwarded' && Number.isInteger(o.upTo)) return { t: 'forwarded', upTo: o.upTo as number };
+  if (o.t === 'forwarded' && Number.isInteger(o.upTo)) {
+    const refused = Array.isArray(o.refused) ? o.refused.filter((r): r is { seq: number; reason: string } => typeof r === 'object' && r !== null && Number.isInteger(r.seq) && typeof r.reason === 'string').map((r) => ({ seq: r.seq, reason: r.reason.slice(0, 500) })) : [];
+    return { t: 'forwarded', upTo: o.upTo as number, ...(refused.length ? { refused } : {}) };
+  }
   if (o.t === 'hosts' && Array.isArray(o.online) && o.online.every((h) => typeof h === 'string')) return { t: 'hosts', online: o.online as string[] };
   const who = (p: unknown): { id: string; name: string } | undefined => {
     const person = p as { id?: unknown; name?: unknown } | null;

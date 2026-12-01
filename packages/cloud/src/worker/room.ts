@@ -5,10 +5,11 @@
 // So: no timers, nothing kept only in memory that matters, and pings answered without waking up.
 import { DurableObject } from 'cloudflare:workers';
 import { DEFAULT_RUNG, RUNGS, isRung, levelOn, maySeeChat, parseClientMessage, rungOfByte, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
-import { Room, type RoomStorage, type Who } from '../core.ts';
+import { Room, closes, type RoomStorage, type Who } from '../core.ts';
 import { coverOf, sameGlance, type Glance } from '../glance.ts';
 import { compose, due } from '../mail.ts';
 import { directory, type Env } from './auth.ts';
+import { streamOf } from '../room-headers.ts';
 import { conversationKey, mayUseConversation, type ChatTarget, type ConversationWatcher } from '@avec/protocol';
 
 /** Kept with each socket, and still there after the room has slept. */
@@ -65,20 +66,35 @@ export class CanvasRoom extends DurableObject<Env> {
    * Someone was taken off this canvas: every connection of theirs closes now (pages, streams, and their Macs).
    * They cannot connect again, since the Worker checks the canvas's list on every connect. Returns how many closed.
    */
-  async kick(personId: string): Promise<number> {
+  async kick(personId: string, removal?: number): Promise<number> {
     // Said in the log first, so the Macs drop what they had asked of their agents, then their connections close.
-    const canvasId = this.ctx.storage.sql.exec<{ value: string }>("select value from meta where key = 'canvasId'").toArray()[0]?.value;
-    if (canvasId) {
+    // Once per removal: `removal` names it (when it was decided), so asking again only closes connections.
+    const sql = this.ctx.storage.sql;
+    const canvasId = sql.exec<{ value: string }>("select value from meta where key = 'canvasId'").toArray()[0]?.value;
+    const key = `removed:${personId}`;
+    const said = removal !== undefined && sql.exec<{ value: string }>('select value from meta where key = ?', key).toArray()[0]?.value === String(removal);
+    if (canvasId && !said) {
       const room = this.#get(canvasId);
       this.#broadcast(room, [room.removeMember(personId)]);
+      if (removal !== undefined) sql.exec('insert into meta (key, value) values (?, ?) on conflict (key) do update set value = excluded.value', key, String(removal));
     }
+    return this.#close({ removed: personId }, 'Taken off this canvas.');
+  }
+
+  /**
+   * A person signed out everywhere (their pages close) or a Mac was unlinked (its connections close). Nobody is
+   * taken off: the Worker refuses them on connecting again, since their session or the Mac's link has ended.
+   */
+  async disconnect(target: { person: string } | { host: string }): Promise<number> {
+    return this.#close(target, 'person' in target ? 'Signed out.' : 'This Mac was unlinked.');
+  }
+
+  #close(target: Parameters<typeof closes>[1], reason: string): number {
     let closed = 0;
     for (const ws of this.ctx.getWebSockets()) {
-      const who = (ws.deserializeAttachment() as Attached | null)?.who;
-      const theirs = who?.kind === 'person' ? who.person.id === personId : who?.kind === 'host' ? who.owner.id === personId : false;
-      if (!theirs) continue;
+      if (!closes((ws.deserializeAttachment() as Attached | null)?.who, target)) continue;
       try {
-        ws.close(4003, 'Taken off this canvas.');
+        ws.close(4003, reason);
       } catch {
         // Already gone.
       }
@@ -100,6 +116,8 @@ export class CanvasRoom extends DurableObject<Env> {
       append: (entry) => {
         sql.exec('insert into log (seq, at, actor, op, origin_host, origin_seq) values (?, ?, ?, ?, ?, ?)', entry.seq, entry.at, JSON.stringify(entry.actor), JSON.stringify(entry.op), entry.origin?.host ?? null, entry.origin?.seq ?? null);
       },
+      marks: () => sql.exec<{ key: string; value: string }>("select key, value from meta where key like 'mark:%'").toArray().map((row): [string, number] => [row.key.slice(5), Number(row.value)]),
+      setMark: (host, seq) => void sql.exec("insert into meta (key, value) values (?, ?) on conflict (key) do update set value = excluded.value", `mark:${host}`, String(seq)),
       logId: () => {
         const known = sql.exec<{ value: string }>("select value from meta where key = 'logId'").toArray()[0];
         if (known) return known.value;
@@ -133,7 +151,8 @@ export class CanvasRoom extends DurableObject<Env> {
     }
     if (!canvasId || !who || request.headers.get('upgrade') !== 'websocket') return new Response('Not a room connection.', { status: 400 });
     const pair = new WebSocketPair();
-    const stream = request.headers.get('x-avec-stream') ?? undefined;
+    const stream = streamOf(request.headers, who);
+    if (stream === null) return new Response('A Mac sends only its own stream.', { status: 403 });
     const attached: Attached = { who, canvasId, conn: crypto.randomUUID().slice(0, 8), ...(stream ? { stream } : {}) };
     // A stream connection is kept apart from the log's connections: it is never sent entries, and video never reaches them.
     this.ctx.acceptWebSocket(pair[1], [stream ? `${who.kind === 'host' ? 'sh' : 'sv'}:${stream}` : who.kind === 'host' ? `host:${who.host}` : 'person']);
@@ -547,9 +566,13 @@ export class CanvasRoom extends DurableObject<Env> {
     }
 
     if (message.t === 'host') {
-      ws.serializeAttachment({ ...attached, ready: true } satisfies Attached);
-      // Who owns the canvas, for the Mac's own check of changes to its threads.
+      // A hello again on a ready socket (the Mac found itself in a new room): not ready until its catch-up is sent.
+      if (attached.ready) ws.serializeAttachment({ ...attached, ready: false } satisfies Attached);
+      // Who owns the canvas, for the Mac's own check of changes to its threads. Looked up before the Mac counts as
+      // ready: an entry broadcast while this waits would reach it ahead of its catch-up and move its place past it.
       const canvasOwner = (await directory(this.env).members(attached.canvasId).catch(() => [])).find((m) => m.role === 'owner')?.id;
+      // From here to the last answer nothing waits, so no entry can come between the catch-up and being ready.
+      ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attached), ready: true } satisfies Attached);
       for (const answer of room.hostHello(who.host, message.have, who.owner, canvasOwner)) this.#send(ws, answer);
       this.#tellOnline();
       // Back after a drop: what is being watched, and the history for each who is watching.
@@ -560,10 +583,12 @@ export class CanvasRoom extends DurableObject<Env> {
         if (a?.ready && a.who.kind === 'person' && lane?.host === who.host && maySeeChat(room.state, lane, a.who.person.id)) this.#send(ws, { t: 'chatWant', laneId: lane.id, person: a.who.person.id, to: a.conn });
       }
     } else if (message.t === 'forward') {
-      const { reply, appended, refused } = room.forward(who.host, who.owner, message.entries, Date.now(), who.role === 'owner');
+      const { reply, appended, refused, retry } = room.forward(who.host, who.owner, message.entries, Date.now(), who.role === 'owner');
       for (const no of refused) console.warn(`canvas ${attached.canvasId}: refused entry ${no.seq} from ${who.host}: ${no.reason}`);
       this.#send(ws, reply);
       this.#broadcast(room, appended);
+      // Storing failed: the Mac connects again and its welcome says where the room's copy ends, so it sends the rest again.
+      if (retry) ws.close(1011, 'The room could not store that. Send it again.');
     } else if (message.t === 'conversationItems') {
       const lane = room.state.lanes[message.update.target.laneId];
       if (lane?.host !== who.host) return;

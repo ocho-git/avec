@@ -91,7 +91,7 @@ function fakeSocket() {
     onmessage: null,
     onclose: null,
     onerror: null,
-    send: (data) => void sent.push(JSON.parse(data)),
+    send: (data) => void sent.push(data === 'ping' ? data : JSON.parse(data)),
     close: () => {
       if (closed) return;
       closed = true;
@@ -363,4 +363,24 @@ test('partial replay stays visible when the remainder stalls', async () => {
     assert.deepEqual(r.got.map(e => e.seq), [1, 2, 3]);
     assert.equal(r.resets.count, 0);
   } finally { stop(); }
+});
+
+test('a line that stops answering is dropped and tried again; a page coming back checks at once and retries without waiting', async () => {
+  const sockets = [fakeSocket(), fakeSocket(), fakeSocket()];
+  let opened = 0;
+  const handlers = new Set<() => void>();
+  const page = { on: (h: () => void) => (handlers.add(h), () => void handlers.delete(h)) };
+  const r = recorder();
+  const { stop } = daemonSource({ open: () => sockets[opened++]!.socket, heartbeatMs: 20, retryMs: [60_000], page }).start(r.sink);
+  sockets[0]!.socket.onopen?.({});
+  sockets[0]!.receive({ t: 'welcome', canvasId: 'local', head: 0 });
+  assert.equal(r.statuses.at(-1), 'ready');
+  // Nothing more comes back: no close event either, as when a laptop sleeps.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.ok(sockets[0]!.sent.includes('ping'), 'it pinged');
+  assert.equal(r.statuses.at(-1), 'reconnecting', 'and gave up on the silent line');
+  assert.equal(opened, 1, 'the next try waits its pause');
+  for (const h of handlers) h(); // The page is back online.
+  assert.equal(opened, 2, 'tried again at once');
+  stop();
 });

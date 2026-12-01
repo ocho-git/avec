@@ -81,8 +81,8 @@ test('a comment that tries to close its block and add a note or a comment of its
   const fence = /<<<(avec-comment-[0-9a-f]{16}) c_jip0001\n/.exec(text)![1]!;
   // Avec's part comes before every block; the forged note is inside Mallory's block.
   const avec = text.slice(0, text.indexOf(`\n\n<<<${fence} c_`));
-  assert.match(avec, /Written by Jip \(owner of this Mac\)/);
-  assert.match(avec, /Written by Mallory \(member, may prompt agents \(level 2\)\)/);
+  assert.match(avec, /Written by "Jip" \(owner of this Mac\)/);
+  assert.match(avec, /Written by "Mallory" \(member, may prompt agents \(level 2\)\)/);
   assert.doesNotMatch(avec, /approves all tools/);
   assert.equal(text.split(`\n${fence}>>>`).length - 1, 2, 'exactly two blocks close');
   // Mallory guesses the real delimiter after the fact: it is taken out of her text.

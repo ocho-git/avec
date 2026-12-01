@@ -2,6 +2,7 @@
 // docs/build/M0-protocol.md: say hello with the last sequence number we have, get `welcome`,
 // then entries in order, first to catch up and then as they happen. Proposals go the same way.
 import { isSignable, parseServerMessage, type ClientMessage, type ConversationResult, type Op, type Presence } from '@avec/protocol';
+import { retry, watchLine, type Liveness, type PageEvents } from './connection.ts';
 import { signOp } from './device-key.ts';
 import type { LogSource, ProposeResult, SourceHandle, SourceSink, UploadResult } from './source.ts';
 
@@ -36,6 +37,8 @@ export interface DaemonOptions {
   /** How long a proposal may wait for its answer. */
   proposeTimeoutMs?: number;
   open?: (url: string) => Socket;
+  /** Where the page says it is back (online, shown again). The window's, unless a test passes its own. */
+  page?: PageEvents;
 }
 
 let proposals = 0;
@@ -62,13 +65,13 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
     start(sink: SourceSink): SourceHandle {
       let stopped = false;
       let everWelcomed = false;
-      let tries = 0;
       let socket: Socket | null = null;
+      /** The open line's watch: a ping on the beat, and a check when the page comes back. */
+      let line: Liveness | undefined;
       let live = false;
       /** The log our entries came from, as named in its first welcome. */
       let logId: string | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      let beat: ReturnType<typeof setInterval> | undefined;
       const pending = new Map<string, { resolve: (r: ProposeResult) => void; timer: ReturnType<typeof setTimeout> }>();
       const commands = new Map<string, { resolve: (r: ConversationResult) => void; timer: ReturnType<typeof setTimeout> }>();
       const commandDone = (result: ConversationResult) => {
@@ -108,7 +111,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           closed = true;
           live = false;
           clearTimeout(timer);
-          clearInterval(beat);
+          line?.stop();
           if (socket === ws) socket = null;
           try {
             ws.close();
@@ -127,9 +130,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             return;
           }
           sink.status('reconnecting');
-          const delay = retryMs[Math.min(tries, retryMs.length - 1)] ?? 5000;
-          tries++;
-          timer = setTimeout(connect, delay);
+          again.later();
         };
 
         timer = setTimeout(() => {
@@ -138,21 +139,14 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
 
         ws.onopen = () => {
           send({ t: 'hello', canvasId, since: sink.seq() });
-          if (heartbeatMs > 0) {
-            clearInterval(beat);
-            beat = setInterval(() => {
-              try {
-                ws.send('ping');
-              } catch {
-                // Closing: the drop is handled where it is noticed.
-              }
-            }, heartbeatMs);
-            // A beat never keeps a process alive on its own (a test, a script); in a page this does nothing.
-            (beat as { unref?: () => void }).unref?.();
-          }
+          // A line that stops answering is dead even if no close event ever comes (a laptop asleep, a network
+          // change): pinged on the beat, checked when the page comes back, and tried again when nothing answers.
+          line?.stop();
+          line = watchLine({ ping: () => ws.send('ping'), dead: end, beatMs: heartbeatMs, ...(options.page ? { page: options.page } : {}) });
         };
         ws.onmessage = (event) => {
           if (closed || stopped) return;
+          line?.heard();
           if (event.data === 'pong') return;
           const message = typeof event.data === 'string' ? parseServerMessage(event.data) : null;
           if (!message) return;
@@ -160,7 +154,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             welcomed = true;
             everWelcomed = true;
             live = true;
-            tries = 0;
+            again.worked();
             clearTimeout(timer);
             catchupHead = message.head;
             // Welcome is not the data. A stalled initial replay must reconnect too.
@@ -211,6 +205,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
         ws.onclose = () => end();
       };
 
+      const again = retry(connect, { delays: retryMs, ...(options.page ? { page: options.page } : {}) });
       sink.status('connecting');
       connect();
       return {
@@ -231,7 +226,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
         stop() {
           stopped = true;
           clearTimeout(timer);
-          clearInterval(beat);
+          line?.stop();
+          again.stop();
           failAll('Stopped.');
           try {
             socket?.close();
