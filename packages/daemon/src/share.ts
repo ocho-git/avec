@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { WebSocket } from 'ws';
-import { forShare, maySeeChat, parseServerMessage, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
+import { forShare, maySeeChat, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
 import type { Lanes } from './lanes.ts';
 import type { Chats } from './chat.ts';
@@ -112,6 +112,7 @@ export class Share {
     for (const entry of this.#store.since(0)) this.#remember(entry);
     this.#unsubscribe.push(this.#store.subscribe(entry => { this.#remember(entry); void this.#pump(); }));
     this.#unsubscribe.push(this.#lanes.onListening((lanes) => this.#say({ t: 'listening', lanes: lanes.filter(id => this.includes(id)) })));
+    this.#unsubscribe.push(this.#store.onProgress(() => this.#sayProgress()));
     this.#connect();
   }
 
@@ -191,6 +192,7 @@ export class Share {
         this.#retry = 1000;
         this.#problem = undefined;
         this.#say({ t: 'listening', lanes: this.#lanes.listening().filter(id => this.includes(id)) });
+        this.#sayProgress();
         void this.#pump();
       } else if (message.t === 'forwarded') {
         // The room turned something of ours down: said in the log here, with why, and kept for the status.
@@ -286,6 +288,12 @@ export class Share {
     return { app: join(dir, app), bundleId: build.bundleId, dir };
   }
 
+  /** Where delivery and captures stand on this Mac's shared lanes, sent to the room whole: it keeps only the latest. */
+  #sayProgress(): void {
+    if (!this.#welcomed) return;
+    this.#say({ t: 'progress', progress: progressOf(this.#store.progress, (laneId) => this.includes(laneId) && this.#lanes.isLocal(this.#store.state.lanes[laneId])) });
+  }
+
   /** Sends up what the room does not have yet, oldest first, a batch at a time. One run at a time. */
   async #pump(): Promise<void> {
     if (this.#pumping) return void (this.#again = true);
@@ -299,7 +307,8 @@ export class Share {
           const next = this.#store.since(this.#sent, this.batch);
           if (!next.length) break;
           for (const entry of next) {
-            if (!this.#workStatus && (entry.op.type === 'work.updated' || entry.op.type === 'capture.updated')) continue;
+            // Progress from before it left the log: it goes up as live state now (`#sayProgress`), never as an entry.
+            if (entry.op.type === 'work.updated' || entry.op.type === 'capture.updated') continue;
             if (this.config.laneId && !projectOp(entry.op, this.config.laneId, this.#store.state, this.#removed, this.config.host)) continue;
             const shared = forShare(entry);
             if (!shared) continue;

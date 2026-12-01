@@ -44,13 +44,16 @@ export class Conversations {
   constructor(store: Store, lanes: Lanes, url: () => string, factory: CodexConnect = connect, desktop: DesktopTransport = desktopTransport) {
     this.#store = store; this.#lanes = lanes; this.#url = url; this.#connect = factory;
     this.#desktop = desktop;
-    this.#unsubscribe = store.subscribe((entry) => {
+    // Delivery to a linked Codex chat moved on: its status says so.
+    const offProgress = store.onProgress(() => {
+      for (const [key, live] of this.#live) {
+        const laneId = key.slice(0, key.lastIndexOf(':'));
+        if (key.endsWith(':codex') && this.#link(laneId)) { live.status = this.#attachedStatus(laneId); this.#emit(live); }
+      }
+    });
+    const offEntries = store.subscribe((entry) => {
       const op = entry.op;
       const starter = entry.actor.kind === 'person' ? entry.actor : undefined;
-      if (op.type === 'work.updated') {
-        const live = this.#live.get(`${op.laneId}:codex`);
-        if (live && this.#link(op.laneId)) { live.status = this.#attachedStatus(op.laneId); this.#emit(live); }
-      }
       if (op.type === 'thread.opened' || op.type === 'comment.added') {
         const laneId = store.state.threads[op.comment.threadId]?.anchor.laneId;
         if (laneId) this.#pickUp(laneId, starter);
@@ -71,6 +74,7 @@ export class Conversations {
       const target = { laneId: op.laneId, agent: 'codex' as const };
       this.#enqueue(this.#get(target), { id: `wake-${entry.seq}`, target, action: 'wake' }, entry.actor, true);
     });
+    this.#unsubscribe = () => { offProgress(); offEntries(); };
   }
   /** Call after the HTTP listener is ready, so tools can reach it during recovered work. */
   resumeWaiting(): void {

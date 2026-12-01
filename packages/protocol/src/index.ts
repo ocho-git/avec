@@ -14,4 +14,5 @@ export * from './chat.ts';
 export * from './conversation.ts';
 export * from './arrangement.ts';
 export * from './signing.ts';
+export * from './progress.ts';
 export * from './shape.ts';

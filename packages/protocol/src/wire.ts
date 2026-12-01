@@ -1,5 +1,6 @@
 // Messages on the WebSocket between a canvas and whoever holds the log:
 // the local daemon in private mode, the shared room later. Same messages both ways.
+import { parseProgress, type Progress } from './progress.ts';
 import { parseChatItems, type ChatItem } from './chat.ts';
 import type { LogEntry, Op } from './ops.ts';
 import type { ViewMode } from './records.ts';
@@ -48,9 +49,13 @@ export type ClientMessage =
    * From a host: part of a lane's conversation. `reset`: everything shown so far is replaced by these. `to`: for
    * one connection only (the history it asked for); without it, for everyone watching that lane.
    */
-  | { t: 'chatItems'; laneId: string; items: ChatItem[]; reset?: boolean; to?: string };
+  | { t: 'chatItems'; laneId: string; items: ChatItem[]; reset?: boolean; to?: string }
+  /** From a host: where delivery and captures stand on its lanes now, all of it. Beside the log, never in it. */
+  | { t: 'progress'; progress: Progress };
 
 export type ServerMessage =
+  /** Where delivery and captures stand now, on every lane the sender knows of. Beside the log, never in it. */
+  | { t: 'progress'; progress: Progress }
   | { t: 'conversation'; update: ConversationUpdate }
   | { t: 'conversationResult'; result: ConversationResult }
   | { t: 'conversationWatch'; watchers: ConversationWatcher[] }
@@ -149,6 +154,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   if (o.t === 'host' && typeof o.canvasId === 'string' && Number.isInteger(o.have) && (o.have as number) >= 0) return { t: 'host', canvasId: o.canvasId, have: o.have as number };
   if (o.t === 'forward' && Array.isArray(o.entries) && o.entries.length <= 500 && o.entries.every(isEntry)) return { t: 'forward', entries: o.entries as LogEntry[] };
   if (o.t === 'listening' && Array.isArray(o.lanes) && o.lanes.length <= 1000 && o.lanes.every((l) => typeof l === 'string')) return { t: 'listening', lanes: o.lanes as string[] };
+  if (o.t === 'progress') { const progress = parseProgress(o.progress); return progress && { t: 'progress', progress }; }
   if (o.t === 'presence') {
     const presence = parsePresence(o.presence);
     return presence && { t: 'presence', presence };
@@ -190,6 +196,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   if (o.t === 'entries' && Array.isArray(o.entries) && o.entries.every((e) => typeof e === 'object' && e !== null && Number.isInteger((e as { seq?: unknown }).seq))) {
     return { t: 'entries', entries: o.entries as LogEntry[] };
   }
+  if (o.t === 'progress') { const progress = parseProgress(o.progress); return progress && { t: 'progress', progress }; }
   if (o.t === 'forwarded' && Number.isInteger(o.upTo)) {
     const refused = Array.isArray(o.refused) ? o.refused.filter((r): r is { seq: number; reason: string } => typeof r === 'object' && r !== null && Number.isInteger(r.seq) && typeof r.reason === 'string').map((r) => ({ seq: r.seq, reason: r.reason.slice(0, 500) })) : [];
     return { t: 'forwarded', upTo: o.upTo as number, ...(refused.length ? { refused } : {}) };

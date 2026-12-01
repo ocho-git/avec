@@ -1,5 +1,5 @@
 // The canvas's copy of the log, replayed into a state. One interface whatever the source.
-import { apply, emptyState, LogGapError, type CanvasState, type LogEntry, type Op, type Presence } from '@avec/protocol';
+import { apply, emptyProgress, emptyState, LogGapError, overlayProgress, type CanvasState, type LogEntry, type Op, type Presence, type Progress } from '@avec/protocol';
 import { ChatHub } from './chat.ts';
 import { ConversationHub } from './conversations.ts';
 import type { ChatTarget, ConversationCommand, ConversationResult } from '@avec/protocol';
@@ -26,6 +26,8 @@ export interface Snapshot {
 
 export class CanvasStore {
   private state = emptyState();
+  /** Where delivery and captures stand, as last said beside the log. Laid over the state as `work` and `captures`. */
+  private progress: Progress = emptyProgress();
   private snapshot: Snapshot = { state: this.state, rev: 0, source: null, status: 'connecting', imageBase: '', listening: null, online: null, you: null };
   private readonly listeners = new Set<() => void>();
   private handle: SourceHandle | null = null;
@@ -66,7 +68,11 @@ export class CanvasStore {
         break;
       }
     }
-    if (changed) this.set({ rev: this.snapshot.rev + 1 });
+    if (changed) {
+      // An old log's progress entries never win over newer live progress.
+      overlayProgress(this.state, this.progress);
+      this.set({ rev: this.snapshot.rev + 1 });
+    }
     return fits;
   }
 
@@ -75,6 +81,7 @@ export class CanvasStore {
     this.stopCurrent?.();
     this.presence.reset();
     this.state = emptyState();
+    this.progress = emptyProgress();
     this.set({ state: this.state, rev: this.snapshot.rev + 1, source: source.name, status: 'connecting', imageBase: source.imageBase, listening: source.name === 'fixture' ? 'all' : null, online: null, you: null });
     let live = true;
     const sink: SourceSink = {
@@ -99,6 +106,13 @@ export class CanvasStore {
         const now = this.snapshot.listening;
         const same = lanes === null ? now === null : Array.isArray(now) && now.length === lanes.length && lanes.every((l) => now.includes(l));
         if (!same) this.set({ listening: lanes ? [...lanes] : null });
+      },
+      progress: (progress) => {
+        if (!live) return;
+        // Laid over what the log says: a Mac from before this still writes progress into the log, and the newer wins.
+        this.progress = progress;
+        overlayProgress(this.state, progress);
+        this.set({ rev: this.snapshot.rev + 1 });
       },
       hosts: (online) => {
         if (!live) return;

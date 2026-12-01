@@ -815,3 +815,20 @@ test('the log answers a page’s ping, as the room does, so the page can tell a 
   assert.equal(await answer, 'pong');
   ws.close();
 });
+
+test('a page is told where captures stand beside the log, when it says hello and as it changes', async () => {
+  const ws = new WebSocket(`ws://127.0.0.1:${daemon.port}/sync`, { headers: owner() });
+  const said: { t: string; progress?: { captures: Record<string, { phase: string }> } }[] = [];
+  ws.on('message', (raw) => { const m = JSON.parse(String(raw)); if (m.t === 'progress') said.push(m); });
+  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+  ws.send(JSON.stringify({ t: 'hello', canvasId: 'local', since: daemon.store.state.seq }));
+  for (let i = 0; i < 100 && !said.length; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(said.length >= 1, 'on hello');
+  const laneId = Object.keys(daemon.store.state.lanes)[0]!;
+  const seq = daemon.store.state.seq;
+  daemon.store.append({ kind: 'system' }, { type: 'capture.updated', laneId, versionId: 'v_progress1', phase: 'updating' });
+  for (let i = 0; i < 100 && !said.at(-1)?.progress?.captures[laneId]; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(said.at(-1)?.progress?.captures[laneId]?.phase, 'updating', 'as it changes');
+  assert.equal(daemon.store.state.seq, seq, 'and the log did not grow');
+  ws.close();
+});

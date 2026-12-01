@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  ID_PATTERN, admit, apply, comparable, emptyState, forShare, fromHost, parseClientMessage, parseServerMessage, replay,
+  ID_PATTERN, admit, apply, comparable, emptyProgress, emptyState, forShare, fromHost, overlayProgress, parseClientMessage, parseServerMessage, progressOf, replay, takeProgress,
   type Actor, type CanvasState, type Comment, type Frame, type Lane, type LogEntry, type Op,
 } from '../src/index.ts';
 
@@ -344,4 +344,22 @@ test('another Mac cannot replace a version, a still or a turn by reusing its id'
   apply(state, { seq: 2, at: 2, actor: sys, op: version('lane_b', 'second') });
   assert.equal(state.versions['v_shared00001']!.summary, 'first');
   assert.deepEqual(state.laneVersions['lane_b'] ?? [], []);
+});
+
+test('progress travels beside the log: newer wins over what an old log says, and the wire keeps it to its shape', () => {
+  const state = emptyState();
+  apply(state, { seq: 1, at: 100, actor: { kind: 'system' }, op: { type: 'capture.updated', laneId: 'lane_a', versionId: 'v_1', phase: 'updating' } });
+  const progress = emptyProgress();
+  takeProgress(progress, { type: 'capture.updated', laneId: 'lane_a', versionId: 'v_1', phase: 'ready' }, 200);
+  overlayProgress(state, progress);
+  assert.equal(state.captures?.['lane_a']?.phase, 'ready', 'live progress, newer, wins');
+  apply(state, { seq: 2, at: 50, actor: { kind: 'system' }, op: { type: 'work.updated', laneId: 'lane_a', agent: 'claude', commentIds: [], phase: 'queued' } });
+  takeProgress(progress, { type: 'work.updated', laneId: 'lane_a', agent: 'claude', commentIds: [], phase: 'sending' }, 10);
+  overlayProgress(state, progress);
+  assert.equal(state.work?.['lane_a:claude']?.phase, 'queued', 'an older live value does not undo a newer one');
+  const wire = parseServerMessage(JSON.stringify({ t: 'progress', progress: { work: { 'lane_a:claude': { commentIds: ['c_1'], phase: 'bogus', at: 1 } }, captures: { lane_a: { versionId: 'v_1', phase: 'ready', at: 2, note: 'x'.repeat(900) } } } }));
+  assert.ok(wire?.t === 'progress');
+  assert.deepEqual(Object.keys(wire.progress.work), [], 'an unknown phase is dropped');
+  assert.equal(wire.progress.captures['lane_a']!.note!.length, 500);
+  assert.deepEqual(Object.keys(progressOf(wire.progress, (laneId) => laneId !== 'lane_a').captures), []);
 });
