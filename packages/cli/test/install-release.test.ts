@@ -37,3 +37,32 @@ test('installing keeps one previous release and removes the rest', () => {
     assert.ok(existsSync(join(prefix, 'bin', 'avec')));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('rollback swaps current and previous, and refuses when there is nothing to go back to', async () => {
+  const { swapReleases } = await import('../src/release-links.ts');
+  const { symlinkSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'avec-rollback-'));
+  try {
+    assert.throws(() => swapReleases(dir), /no earlier version/);
+    mkdirSync(join(dir, 'releases', 'a'), { recursive: true });
+    mkdirSync(join(dir, 'releases', 'b'), { recursive: true });
+    symlinkSync(join(dir, 'releases', 'b'), join(dir, 'current'));
+    symlinkSync(join(dir, 'releases', 'a'), join(dir, 'previous'));
+    swapReleases(dir);
+    assert.equal(readlinkSync(join(dir, 'current')), join(dir, 'releases', 'a'));
+    assert.equal(readlinkSync(join(dir, 'previous')), join(dir, 'releases', 'b'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('avec update --off and --on say so and are kept', async () => {
+  const { autoUpdate } = await import('../../daemon/src/update.ts');
+  const home = mkdtempSync(join(tmpdir(), 'avec-update-off-'));
+  const cli = fileURLToPath(new URL('../src/main.ts', import.meta.url));
+  try {
+    const env = { ...process.env, AVEC_HOME: home, AVEC_PORT: '1' };
+    assert.match(execFileSync(process.execPath, [cli, 'update', '--off'], { env, encoding: 'utf8' }), /no longer updates itself/);
+    assert.equal(autoUpdate(home).on, false);
+    assert.match(execFileSync(process.execPath, [cli, 'update', '--on'], { env, encoding: 'utf8' }), /updates itself again/);
+    assert.equal(autoUpdate(home).on, true);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

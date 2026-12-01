@@ -335,7 +335,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   });
   // Browsers the owner trusts to answer from the shared canvas, and the check on what the room copies down.
   // A newer Avec, if GitHub has one. Off with AVEC_NO_UPDATE_CHECK=1.
-  const update = options.update ?? new UpdateChecker({ dir: store.dir });
+  // Updates install themselves only when a restart cuts nothing short: no turn running, no capture, no screens updating.
+  // (Asked first while the daemon is still starting, before the capture jobs exist: not idle yet.)
+  const idle = () => { try { return !Object.keys(store.state.running ?? {}).length && !captureJobs.size && !Object.values(store.state.captures ?? {}).some((c) => c.phase === 'updating'); } catch { return false; } };
+  const update = options.update ?? new UpdateChecker({ dir: store.dir, idle });
   update.start();
   const devices = new Devices(store, lanes, () => share?.config.canvasId ?? store.meta('canvasId'));
   store.roomGate = devices.gate;

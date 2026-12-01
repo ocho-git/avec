@@ -71,7 +71,7 @@ Both end in an `.avec/map.json` and stable element identifiers.
 
 ## Updating
 
-Avec looks for a newer release once a day and says so in `avec status`, `avec open`, `avec doctor` and on the canvas. It never updates itself.
+Avec looks for a newer release once a day and says so in `avec status`, `avec open`, `avec doctor` and on the canvas. An installed release then updates itself at an idle moment, when no turn, capture or build is running: it downloads the archive, checks its checksum, keeps the version before it, and restarts. `avec rollback` goes back one version, and that version is not installed again by itself. `avec update --off` stops the updates it makes by itself; `avec update --on` starts them again; `avec update` installs a new version at once. A source checkout never updates itself: it says to `git pull`.
 
 ```bash
 avec update --check    # only report

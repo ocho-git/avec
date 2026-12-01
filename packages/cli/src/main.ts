@@ -12,6 +12,8 @@ import type { Lane } from '@avec/protocol';
 import { codexCLI, CODEX_VERSION } from '../../daemon/src/codex/rpc.ts';
 import { claudePluginInstalled, claudePluginVersion, codexPluginInstalled, installedPluginCopies, pinPluginNode, stableNode } from './plugin-node.ts';
 import { hold, held, lockDaemon, release as releaseHold } from './hold.ts';
+import { setAutoUpdate } from '../../daemon/src/update.ts';
+import { swapReleases } from './release-links.ts';
 import { installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, removeLaunchAgent, unloadLaunchAgent } from './launch-agent.ts';
 
 const port = Number(process.env.AVEC_PORT ?? (process.env.AVEC_DAEMON ? new URL(process.env.AVEC_DAEMON).port : undefined)) || defaultPort;
@@ -199,7 +201,8 @@ const HELP: Record<string, string> = {
   pull: 'avec pull [lane]\n  Run another lane\'s build in a simulator here.',
   devices: 'avec devices [--trust <id> | --remove <id>]\n  The browsers that may approve for you on this Mac.',
   doctor: 'avec doctor [--json]\n  Check this checkout\'s setup, then check that the linked Claude chat answers.',
-  update: 'avec update [--check]\n  Install the newest release after checking its checksum. --check only reports.',
+  update: 'avec update [--check | --off | --on]\n  Install the newest release after checking its checksum. Avec also does this by itself at an idle moment.\n  --check only reports. --off stops the updates it makes by itself; --on starts them again.',
+  rollback: 'avec rollback\n  Go back to the version installed before this one.',
   connect: 'avec connect codex [chat-id]\n  Link this checkout to a Codex chat.',
   context: 'avec context <thread> [--agent claude|codex]\n  Read a comment thread, as the plugin\'s tool does.',
   reply: 'avec reply <thread> --receipt <receipt> --status done|partly|not_done|question --text "One line" [--agent claude|codex]\n  Answer a comment thread, as the plugin\'s tool does.',
@@ -448,8 +451,19 @@ try {
       break;
     }
     case 'update': {
+      if (process.argv.includes('--off') || process.argv.includes('--on')) {
+        mkdirSync(home, { recursive: true });
+        const on = process.argv.includes('--on');
+        setAutoUpdate(home, { on });
+        console.log(on ? 'Avec updates itself again, at an idle moment. avec rollback goes back one version.' : 'Avec no longer updates itself. avec update installs a new version by hand; avec update --on turns it back on.');
+        break;
+      }
       if (process.argv.includes('--finish')) { await finishUpdate(); break; }
       await update(process.argv.includes('--check'));
+      break;
+    }
+    case 'rollback': {
+      await rollback();
       break;
     }
     case 'stop': {
@@ -531,6 +545,32 @@ async function update(checkOnly: boolean): Promise<void> {
     if (finish.status !== 0) throw new Error('Avec was updated, but the plugins or the daemon need attention. Run avec doctor.');
   } finally {
     rmSync(temp, { recursive: true, force: true });
+    if (before) hold(home, before); else releaseHold(home);
+  }
+}
+
+/**
+ * Back to the release before this one: the install keeps it as `previous`. Avec is held while the links swap, so no
+ * chat starts the old daemon halfway, and the plugins are pinned again by the release that is now current.
+ */
+async function rollback(): Promise<void> {
+  const install = thisInstall();
+  if (install.kind !== 'release') { console.log(sourceAdvice(install.root)); return; }
+  const prefix = install.prefix!;
+  if (!existsSync(join(prefix, 'previous'))) throw new Error('There is no earlier version to go back to.');
+  const before = held(home);
+  hold(home, 'updating');
+  try {
+    const running = !!(await health());
+    if (running) await stopDaemon();
+    let back: string;
+    try { ({ back } = swapReleases(prefix)); } catch (error) { if (running) await ensureDaemon(); throw error; }
+    // A version rolled back from is not installed again by itself.
+    setAutoUpdate(home, { tried: install.version });
+    const finish = spawnSync(join(prefix, 'bin', 'avec'), ['update', '--finish', '--from', install.version, ...(running ? ['--start'] : [])], { stdio: 'inherit', env: daemonEnv() });
+    if (finish.status !== 0) throw new Error('Avec went back a version, but the plugins or the daemon need attention. Run avec doctor.');
+    console.log(`Back on Avec ${thisInstall(back).version}. It will not update itself to ${install.version} again; avec update installs a newer one when there is one.`);
+  } finally {
     if (before) hold(home, before); else releaseHold(home);
   }
 }
