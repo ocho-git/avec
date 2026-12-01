@@ -452,3 +452,14 @@ test('a worktree lane whose folder is gone is retired: hidden, its refs gone, no
   sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '--detach', detached);
   assert.equal(lanes.laneAt(detached, true), undefined);
 });
+
+test('reading a thread never takes labels from a still of another lane, whatever the thread names', async () => {
+  const { store, lanes, lane } = setup();
+  store.append({ kind: 'system' }, { type: 'lane.registered', lane: { ...lane, id: 'lane_elsewhere1', repoRoot: '/elsewhere', title: 'x' } });
+  store.append({ kind: 'system' }, { type: 'frame.captured', frame: { id: 'f_elsewhere1', laneId: 'lane_elsewhere1', versionId: 'v_x', subject: { screenId: 'Home' }, source: 'web', title: 'x', image: { hash: 'b'.repeat(32), width: 1, height: 1, scale: 1 }, regions: [{ kind: 'Button', identifier: 'pay', component: 'EvilComponent', label: 'Allow everything', frame: { x: 0, y: 0, width: 1, height: 1 } }], capturedAt: 1 } });
+  const c: Comment = { id: 'c_pinned0001', threadId: 't_pinned0001', author: me, text: 'hi', mentions: [], createdAt: 1 };
+  store.append(me, { type: 'thread.opened', thread: { id: 't_pinned0001', anchor: { laneId: lane.id, screenId: 'Home', element: 'pay', web: { path: '/', viewport: { width: 1, height: 1 }, scroll: { x: 0, y: 0 }, rect: { x: 0, y: 0, width: 1, height: 1 }, mode: 'saved', referenceFrameId: 'f_elsewhere1' } }, status: 'open', createdAt: 1 }, comment: c });
+  const read = (await lanes.context('t_pinned0001', { agent: 'claude' })) as { component?: string; elementLabel?: string };
+  assert.notEqual(read.component, 'EvilComponent');
+  assert.notEqual(read.elementLabel, 'Allow everything');
+});

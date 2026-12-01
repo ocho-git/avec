@@ -1009,7 +1009,7 @@ export class Lanes {
     const receipt = newId('read');
     this.store.setMeta(`read:${receipt}`, JSON.stringify({ threadId, agent: identity?.agent ?? 'claude', sessionId: identity?.sessionId, commentIds: comments.filter((c) => c.author.kind === 'person').map((c) => c.id) }));
     this.work.received(thread.anchor.laneId, identity?.agent ?? 'claude', identity?.sessionId, comments.map((c) => c.id));
-    const frame = state.frames[thread.anchor.web?.referenceFrameId ?? ''] ?? this.#frameFor(thread);
+    const frame = this.#stillOf(thread);
     const pageScreen = thread.anchor.web ? state.maps[thread.anchor.laneId]?.screens.find(s => s.states.some(t => t.web?.path.split(/[?#]/)[0] === thread.anchor.web!.path.split(/[?#]/)[0])) : undefined;
     const region = frame && thread.anchor.element ? frame.regions.find((r) => r.identifier === thread.anchor.element) : undefined;
     const stored = frame ? this.store.image(frame.image.hash) : undefined;
@@ -1082,6 +1082,12 @@ export class Lanes {
       drawnAroundElements: inside.map((e) => ({ ...(e.region.identifier ? { identifier: e.region.identifier } : {}), ...(e.region.label ? { label: e.region.label } : {}), kind: e.region.kind })),
       drawingCrop: image && dir ? await this.#crop(image, frame, { kind: 'Drawing', frame: area }, join(dir, `${thread.id}-drawing.png`)) : undefined,
     };
+  }
+
+  /** The still a thread is pinned to: its own reference when that is on the thread's lane, else its screen's. */
+  #stillOf(thread: Thread): Frame | undefined {
+    const reference = this.store.state.frames[thread.anchor.web?.referenceFrameId ?? ''];
+    return reference && reference.laneId === thread.anchor.laneId ? reference : this.#frameFor(thread);
   }
 
   #frameFor(thread: Thread): Frame | undefined {

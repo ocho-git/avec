@@ -156,7 +156,9 @@ function place(state: CanvasState, thread: Thread, frameFor?: (thread: Thread) =
   if (!screenId) return 'the canvas';
   const screen = state.maps[laneId]?.screens.find((s) => s.id === screenId);
   const screenState = screen?.states.find((s) => s.id === stateId);
-  const frame = state.frames[thread.anchor.web?.referenceFrameId ?? ''] ?? frameFor?.(thread);
+  // A still of another lane never lends this thread its labels, whatever its anchor names.
+  const reference = state.frames[thread.anchor.web?.referenceFrameId ?? ''];
+  const frame = reference && reference.laneId === laneId ? reference : frameFor?.(thread);
   const label = element ? (frame?.regions.find((r) => r.identifier === element)?.label ?? element) : undefined;
   const parts = [screen?.title ?? screenId, screenState && screenState.id !== 'default' ? screenState.title : undefined, label, thread.strokes?.length ? 'a drawing' : undefined];
   return parts.filter(Boolean).join(' › ');
