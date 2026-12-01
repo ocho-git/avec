@@ -57,7 +57,8 @@ test('/avec in a known project registers it and has Claude open the canvas in th
   const w = await chat($, on, { known: ['/repo'], pane: true })
   const answer = await w.run()
   await w.clock.settle()
-  expect(cli(w.ran).map((r) => r.argv)).toEqual([[RELEASE, 'open', '--no-browser']])
+  // Claude opens the pane, so it gets a viewer link: it can answer nothing for the owner.
+  expect(cli(w.ran).map((r) => r.argv)).toEqual([[RELEASE, 'open', '--no-browser', '--view']])
   expect(w.ran.find((r) => r.argv[0] === RELEASE)?.cwd).toBe('/repo')
   expect(w.appended().join('\n')).toContain(LINK)
   expect(w.submitted).toEqual(['Avec · open the canvas'])

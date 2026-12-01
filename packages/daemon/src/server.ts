@@ -44,7 +44,7 @@ import { rescaleHelper } from './rescale.ts';
 import { Broadcast } from './stream.ts';
 import { avecHome, Store } from './store.ts';
 import { UpdateChecker } from './update.ts';
-import { OpenCodes } from './open-codes.ts';
+import { OpenCodes, OWNER_ONLY, viewerMay, VIEWER_OPS, VIEW_COOKIE, viewToken } from './open-codes.ts';
 import { AGENT_HEADER, agentKey, cookie, OWNER_COOKIE, OWNER_HEADER, ownerKey, sameKey } from './key.ts';
 
 export { admit } from '@avec/protocol';
@@ -569,6 +569,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (sameKey(cookie(req.headers.cookie, OWNER_COOKIE), key)) return true;
     return req.headers.origin !== undefined && devOrigins.includes(req.headers.origin);
   };
+  /** The canvas in a pane Claude can drive (`/avec`): it reads and comments, and answers nothing for the owner. */
+  const viewSecret = viewToken(key);
+  const isViewer = (req: IncomingMessage): boolean => sameKey(cookie(req.headers.cookie, VIEW_COOKIE), viewSecret);
   /** Agent routes: what hooks and tools call. They never act as the owner, and a browser page may not call them. */
   const agentCaller = (req: IncomingMessage): boolean => req.headers.origin === undefined || ownOrigins().includes(req.headers.origin);
   /** The agent key, which the plugin reads from its file, or the owner key, which the CLI sends. */
@@ -609,17 +612,22 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // works once, for a minute, which the CLI asks for with the key; the key itself is never in a link.
       if (req.method === 'POST' && url.pathname === '/open/code') {
         if (!isOwner(req)) return json(res, 403, { error: 'Only this Mac’s owner may do that.' });
-        return json(res, 200, { code: openCodes.make() });
+        const asked = await readJson(req).catch(() => ({} as Record<string, unknown>));
+        return json(res, 200, { code: openCodes.make(asked.role === 'viewer' ? 'viewer' : 'owner') });
       }
       if (req.method === 'GET' && url.pathname === '/open') {
-        if (!openCodes.take(url.searchParams.get('code'))) return refusePage(res, 'This link has been used, or is more than a minute old.');
+        const role = openCodes.take(url.searchParams.get('code'));
+        if (!role) return refusePage(res, 'This link has been used, or is more than a minute old.');
         const to = url.searchParams.get('to') ?? '/';
         // A path here and nothing else: no second slash or backslash, and no whitespace or control character, which
         // browsers drop (`/\t/evil.example` would become `//evil.example`).
         const safe = /^\/(?![/\\])[^\\\s\u0000-\u001f\u007f]*$/.test(to) ? to : '/';
         res.writeHead(303, {
           location: safe, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-          'set-cookie': `${OWNER_COOKIE}=${key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`,
+          // A viewer link also takes away an owner cookie that browser may have from before.
+          'set-cookie': role === 'owner'
+            ? `${OWNER_COOKIE}=${key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`
+            : [`${VIEW_COOKIE}=${viewSecret}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, `${OWNER_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`],
         });
         return void res.end();
       }
@@ -630,7 +638,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const asking = url.searchParams.get('session');
         if (asking) lanes.touch(asking);
       } else if (!isOwner(req)) {
-        return req.method === 'GET' && (req.headers.accept ?? '').includes('text/html') ? refusePage(res) : json(res, 403, { error: 'Only this Mac’s owner may do that. Run `avec open`.' });
+        if (isViewer(req)) { if (!viewerMay(req.method, url.pathname)) return json(res, 403, { error: OWNER_ONLY }); }
+        else return req.method === 'GET' && (req.headers.accept ?? '').includes('text/html') ? refusePage(res) : json(res, 403, { error: 'Only this Mac’s owner may do that. Run `avec open`.' });
       }
       if (req.method === 'POST' && url.pathname === '/stop') {
         json(res, 200, { ok: true });
@@ -1027,11 +1036,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const url = parseAddress(req.url, port);
     if (!url) return void socket.end('HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n');
     // Both sockets act as the owner: the log takes their proposals as theirs, and input drives the simulator.
-    if (!allowed(req) || !isOwner(req)) {
+    // A viewer's page has the canvas's own line and nothing else: it does not drive the simulator.
+    const viewer = !isOwner(req) && isViewer(req) && url.pathname === '/sync';
+    if (!allowed(req) || !(isOwner(req) || viewer)) {
       socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n');
       return;
     }
-    if (url.pathname === '/sync') return void sockets.handleUpgrade(req, socket, head, (ws) => serve(ws));
+    if (url.pathname === '/sync') return void sockets.handleUpgrade(req, socket, head, (ws) => serve(ws, viewer));
     const simRoute = /^\/projects\/([A-Za-z0-9_-]+)\/sim\/input$/.exec(url.pathname);
     const project = simRoute ? simRoute[1]! : undefined;
     if (simRoute || url.pathname === '/sim/input') {
@@ -1054,7 +1065,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     });
   }
 
-  function serve(ws: WebSocket): void {
+  function serve(ws: WebSocket, viewer = false): void {
     const send = (message: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(message));
     let unsubscribe: (() => void) | undefined;
     let unlisten: (() => void) | undefined;
@@ -1072,6 +1083,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return;
       }
       if (message.t === 'conversationCommand') {
+        if (viewer) return; // Asking or waking an agent is the owner's, in their own browser.
         void conversations.command(message.command, me).then((result) => send({ t: 'conversationResult', result }));
         return;
       }
@@ -1109,6 +1121,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return;
       }
       if (message.t !== 'propose') return; // A host's messages are for the room, not for a daemon.
+      if (viewer && !VIEWER_OPS.has((message.op as { type?: string }).type ?? '')) return void send({ t: 'reject', id: message.id, reason: OWNER_ONLY });
       // The owner may tidy anyone's threads when they own the shared canvas too.
       const canvasOwner = lanes.here.owners?.has(store.meta('canvasOwner') ?? '') ?? false;
       const op = admit(message.op, store.state, me, (hash) => store.hasImage(hash), Date.now(), lanes.here, canvasOwner);

@@ -473,7 +473,10 @@ export const avecCommandRun = async ($, s) => {
   if (!cli) return 'Avec is not installed on this Mac. See avec.dev for the one-line install.';
   const fresh = !(await known($)).includes(s.cwd);
   const env = await safeEnv($);
-  const opened = await $.process.run([...cli, 'open', '--no-browser', ...(fresh ? ['--no-start'] : [])], { cwd: s.cwd, env, timeoutMs: 60_000 });
+  // Beside the chat, Claude opens the canvas, so it gets a viewer link: it shows the canvas and takes comments, and
+  // can answer nothing for the owner. In the person's own browser it is the owner's link, which Claude never sees.
+  const pane = (await $.tool.list().catch(() => [])).some((tool) => tool.name === 'mcp__Claude_Browser__preview_start');
+  const opened = await $.process.run([...cli, 'open', '--no-browser', ...(pane ? ['--view'] : []), ...(fresh ? ['--no-start'] : [])], { cwd: s.cwd, env, timeoutMs: 60_000 });
   if (opened.exitCode !== 0) return (opened.stderr || opened.stdout).trim().split('\n').at(-1) || 'Avec could not open this project.';
   await hello($, s);
   const url = CANVAS_LINK.exec(opened.stdout)?.[1];
@@ -481,9 +484,9 @@ export const avecCommandRun = async ($, s) => {
   const said = lane ? `Avec · ${lane[1]} on ${lane[2]}` : 'Avec · this project';
   let where = '';
   if (url) {
-    const pane = (await $.tool.list().catch(() => [])).some((tool) => tool.name === 'mcp__Claude_Browser__preview_start');
     if (pane) {
-      // The link works once, within a minute, so it is safe for Claude to see; it opens it with the pane's own tool.
+      // A viewer link, good once within a minute: safe for Claude to see and open with the pane's own tool, since it can
+      // answer nothing for the owner.
       await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: `Open the Avec canvas beside this chat: call mcp__Claude_Browser__preview_start with the url ${url} . The link works once, within a minute. Say nothing else about it.` }] } });
       $.clock.after(0, () => $.prompt.submit({ text: 'Avec · open the canvas' }).catch(() => undefined));
       where = ' · opening the canvas beside the chat';

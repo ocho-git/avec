@@ -106,10 +106,10 @@ async function api(path: string, body?: object): Promise<any> {
   return result;
 }
 /** The canvas, through a link that gives this browser the owner's cookie: its code works once, for a minute. */
-async function canvasLink(laneId: string): Promise<string> {
+async function canvasLink(laneId: string, role: 'owner' | 'viewer' = 'owner'): Promise<string> {
   const to = `/?local&project=${encodeURIComponent(laneId)}`;
   try {
-    const { code } = await api('/open/code', {}) as { code?: unknown };
+    const { code } = await api('/open/code', { role }) as { code?: unknown };
     if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(code)) throw new Error('No code.');
     return `${base}/open?code=${code}&to=${encodeURIComponent(to)}`;
   } catch {
@@ -189,7 +189,7 @@ async function showReadiness(roundTrip = false): Promise<void> {
 
 /** One entry per command: how to call it and what it does. `--help` after a command prints its entry and runs nothing. */
 const HELP: Record<string, string> = {
-  open: 'avec open [--no-browser] [--no-start] [--codex]\n  Start Avec if needed, add this checkout as a lane and open its canvas with a link that works once, for a minute.\n  --no-start adds the checkout without starting its web preview, so none of the project\'s own commands run.',
+  open: 'avec open [--no-browser] [--no-start] [--view] [--codex]\n  Start Avec if needed, add this checkout as a lane and open its canvas with a link that works once, for a minute.\n  --no-start adds the checkout without starting its web preview, so none of the project\'s own commands run.',
   setup: 'avec setup [claude|codex] [--no-launch-agent] [--no-project]\n  Add this checkout, keep Avec running at login, and install the plugin for Claude Code or Codex.\n  --no-project does all but add a checkout, as the one-line install does.',
   start: 'avec start\n  Start Avec. Also lifts an avec stop.',
   stop: 'avec stop\n  Stop Avec. It stays off, even for open Claude chats, until avec start.',
@@ -229,7 +229,8 @@ try {
       // runs none of them until its owner says yes (the Claude plugin's /avec asks).
       if (!process.argv.includes('--no-start')) await startProjectWeb(body);
       // The link works once, for a minute, so it is asked for last, just before the browser opens it.
-      const url = await canvasLink(body.id);
+      // --view: a link for a pane Claude can drive. It shows the canvas and takes comments, and answers nothing for you.
+      const url = await canvasLink(body.id, process.argv.includes('--view') ? 'viewer' : 'owner');
       console.log(`Canvas: ${url} (works once, for a minute)`);
       if (!process.argv.includes('--no-browser')) spawn('open', [url], { stdio: 'ignore' }).on('error', () => {});
       console.log(claudePluginInstalled() ? 'Claude Code: the Avec plugin is installed. In your chat, type /avec-connect.' : `Claude Code: run avec setup claude, or start it here with  claude --plugin-dir "${pluginDir}"`);
