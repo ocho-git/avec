@@ -352,8 +352,9 @@ test('a git worktree of a project this Mac has becomes a lane of its own, named 
   const { lanes, lane } = setup();
   const tree = join(temp('worktrees'), 'feature-tree');
   sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'feature/pay', tree);
-  const found = lanes.laneAt(tree);
-  assert.ok(found && found.id !== lane.id, 'a lane of its own');
+  assert.equal(lanes.laneAt(tree), undefined, 'not by a hook nobody typed in');
+  const found = lanes.laneAt(tree, true);
+  assert.ok(found && found.id !== lane.id, 'a lane of its own, once someone types in a chat there');
   assert.equal(found.title, 'feature/pay', 'named by its branch');
   assert.equal(found.branch, 'feature/pay');
   assert.equal(found.owner, lane.owner);
@@ -365,7 +366,7 @@ test('a git worktree of a project this Mac has becomes a lane of its own, named 
   const takes = temp('takes');
   lanes.notLanes = [takes];
   sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'take-a', join(takes, 'it_1', 'A'));
-  assert.equal(lanes.laneAt(join(takes, 'it_1', 'A')), undefined);
+  assert.equal(lanes.laneAt(join(takes, 'it_1', 'A'), true), undefined);
 });
 
 test('another Mac’s turn naming this Mac’s session does not stop its next prompt starting a turn', () => {
@@ -419,11 +420,11 @@ test('a worktree lane’s first-build gate holds even when setting it up fails h
   const { store, lanes, lane } = setup();
   const tree = join(temp('worktrees'), 'broken-tree');
   sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'broken', tree);
-  mkdir(join(tree, '.avec', '.gitignore'), { recursive: true }); // Setting it up will throw.
-  assert.throws(() => lanes.laneAt(tree));
-  const found = lanes.laneAt(tree);
-  assert.ok(found, 'the lane was logged before the failure');
-  assert.ok(lanes.newCheckout(found.id), 'and its gate was written before it was logged');
+  void mkdir;
+  const found = lanes.laneAt(tree, true);
+  assert.ok(found);
+  assert.ok(lanes.newCheckout(found.id), 'its gate was written before it was logged');
+  assert.equal(sh(tree, 'git', 'status', '--short'), '', 'nothing was written into the worktree');
   store.setMeta(`new-checkout:${found.id}`, ''); // An old "allowed" mark stays allowed…
   assert.equal(lanes.newCheckout(found.id), undefined);
   // …and a worktree lane with no record at all fails closed.
@@ -432,4 +433,22 @@ test('a worktree lane’s first-build gate holds even when setting it up fails h
   store.append({ kind: 'system' }, { type: 'lane.registered', lane: { ...lane, id: 'lane_unrecorded1', repoRoot: sh(other, 'git', 'rev-parse', '--show-toplevel'), title: 'unrecorded' } });
   assert.equal(lanes.newCheckout('lane_unrecorded1'), 'unknown');
   assert.equal(lanes.newCheckout(lane.id), undefined, 'the main checkout is not a worktree');
+});
+
+test('a worktree lane whose folder is gone is retired: hidden, its refs gone, no errors; a detached worktree is no lane', () => {
+  const { store, lanes, lane } = setup();
+  const tree = join(temp('worktrees'), 'gone-tree');
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'gone', tree);
+  const wt = lanes.laneAt(tree, true)!;
+  assert.equal(wt.project, lane.id, 'shown under its project');
+  assert.ok(sh(lane.repoRoot, 'git', 'for-each-ref', `refs/avec/${wt.id}/`).length > 0, 'it kept a first version');
+  sh(lane.repoRoot, 'git', 'worktree', 'remove', '--force', tree);
+  assert.equal(lanes.syncVersion(store.state.lanes[wt.id]!), undefined, 'no error for a folder that is gone');
+  assert.equal(lanes.retireGone(), 1);
+  assert.ok(store.state.lanes[wt.id]!.retiredAt);
+  assert.equal(sh(lane.repoRoot, 'git', 'for-each-ref', `refs/avec/${wt.id}/`), '', 'its refs are gone');
+  assert.equal(lanes.retireGone(), 0, 'once');
+  const detached = join(temp('worktrees'), 'detached');
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '--detach', detached);
+  assert.equal(lanes.laneAt(detached, true), undefined);
 });

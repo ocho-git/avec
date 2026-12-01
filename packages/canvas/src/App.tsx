@@ -119,7 +119,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     window.addEventListener('popstate', change);
     return () => { window.removeEventListener('hashchange', change); window.removeEventListener('popstate', change); };
   }, []);
-  const laneId = requested ?? (source === 'daemon' ? undefined : Object.keys(state.lanes)[0]);
+  const laneId = requested ?? (source === 'daemon' ? undefined : Object.values(state.lanes).find((l) => !l.retiredAt)?.id);
   const lane = laneId ? state.lanes[laneId] : undefined;
   const viewport = useMemo(() => source === 'fixture' ? controller : new ViewportController(), [controller, laneId, source]);
   useEffect(() => { if (lane) document.title = `${lane.title} · Avec`; else if (source !== 'room') document.title = 'Projects · Avec'; }, [lane?.title, source]);
@@ -214,7 +214,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const propose = useCallback((op: Parameters<CanvasStore['propose']>[0]) => store.propose(op), [store]);
 
   // Every mounted canvas owns one project; URL changes remount its UI state.
-  const lane = project ? state.lanes[project] : Object.values(state.lanes)[0];
+  const lane = project ? state.lanes[project] : Object.values(state.lanes).find((l) => !l.retiredAt);
   const laneId = lane?.id;
   useEffect(() => {
     store.openConversations(laneId ? [{ laneId, agent: 'claude' }, { laneId, agent: 'codex' }] : []);

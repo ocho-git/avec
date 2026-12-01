@@ -30,3 +30,16 @@ test('three projects persist viewport, panels and rail width without overwriting
     assert.equal(loadRailWidth(storage), 400 + n * 40);
   }
 });
+
+test('worktree lanes show under their project, and retired lanes nowhere', async () => {
+  const { localProjects, worktreeLanes } = await import('../src/model/projects.ts');
+  const base = { platform: 'ios' as const, repoRoot: '/r', branch: 'main', owner: 'p', createdAt: 1 };
+  const lanes = {
+    a: { ...base, id: 'a', title: 'App' },
+    b: { ...base, id: 'b', title: 'feature', project: 'a', createdAt: 2 },
+    c: { ...base, id: 'c', title: 'old', project: 'a', retiredAt: 3 },
+    d: { ...base, id: 'd', title: 'Gone', retiredAt: 3 },
+  };
+  assert.deepEqual(localProjects(lanes).map((l) => l.id), ['a']);
+  assert.deepEqual(worktreeLanes(lanes, 'a').map((l) => l.id), ['b']);
+});

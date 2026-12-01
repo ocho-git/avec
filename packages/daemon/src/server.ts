@@ -434,7 +434,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const sourceRefresh = new SourceRefresh(lanes);
   // A turn whose Stop never came (the agent crashed, the hook failed) is ended while the daemon runs, not only at
   // its next start: until then hand edits make no versions and the other agent cannot take work.
-  const staleTurns = setInterval(() => lanes.endStaleTurns(), 5 * 60_000);
+  // Lanes whose folder is gone (a worktree removed) are retired at the same pace, and once at start.
+  lanes.retireGone();
+  const staleTurns = setInterval(() => { lanes.endStaleTurns(); lanes.retireGone(); }, 5 * 60_000);
   staleTurns.unref();
   const refreshTimer = setInterval(() => {
     if (closing) return;

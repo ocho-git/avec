@@ -140,11 +140,12 @@ export class Lanes {
   // Lanes
 
   /** Registers the checkout that holds `cwd` as a lane. Asking again for the same checkout returns the same lane. */
-  register(cwd: string, owner: Id, agent: AgentKind = 'claude', title?: string, beforeLogged?: (laneId: Id) => void): Lane {
+  register(cwd: string, owner: Id, agent: AgentKind = 'claude', title?: string, beforeLogged?: (laneId: Id) => void, project?: Id): Lane {
     const root = repoRoot(cwd);
     if (!root) throw new Error(`${cwd} is not inside a git repository.`);
     const existing = this.#laneAtRoot(root);
-    prepareWeb(root);
+    // A worktree lane gets nothing written into its checkout until something needs it (its map, its pictures).
+    if (!project) prepareWeb(root);
     const platforms = platformsAt(root);
     if (existing) {
       if (JSON.stringify(existing.platforms) !== JSON.stringify(platforms)) {
@@ -159,11 +160,12 @@ export class Lanes {
     beforeLogged?.(id);
     const lane: Lane = {
       id, title: title ?? root.split('/').at(-1) ?? root, platform: platforms[0]!, platforms, repoRoot: root, branch: currentBranch(root), owner, agent, createdAt: Date.now(),
+      ...(project ? { project } : {}),
     };
     this.store.append(system, { type: 'lane.registered', lane });
     // The ignore file for the agent's pictures is made now, so it is part of the first version and is never
-    // mistaken for something a turn changed.
-    contextDir(root);
+    // mistaken for something a turn changed. Not in a worktree lane: it would show there as an untracked folder.
+    if (!project) contextDir(root);
     // A first version, so stills have something to belong to before any turn has run.
     const tree = snapshot(root);
     const firstVersion = newId('v');
@@ -200,6 +202,7 @@ export class Lanes {
    */
   syncVersion(lane: Lane): Id | undefined {
     const state = this.store.state;
+    if (lane.retiredAt || !existsSync(lane.repoRoot)) return undefined; // Its folder is gone: nothing to read.
     if (Object.values(state.turns).some((t) => t.laneId === lane.id && t.endedAt === undefined && state.running[t.sessionId] === t.id)) return undefined; // A turn is running: its end makes the version.
     const versions = state.laneVersions[lane.id] ?? [];
     const last = state.versions[versions.at(-1) ?? ''];
@@ -276,9 +279,13 @@ export class Lanes {
     if (this.notLanes.map(real).some((dir) => root === dir || root.startsWith(`${dir}/`))) return undefined;
     const common = this.#commonDir(root);
     if (!common) return undefined;
+    // A detached worktree has no branch to name it by, and is someone's scratch space, not a line of work.
+    let branch = '';
+    try { branch = git(root, ['branch', '--show-current']); } catch { /* Not readable: no lane. */ }
+    if (!branch) return undefined;
     const project = Object.values(this.store.state.lanes).find((lane) => this.isLocal(lane) && lane.repoRoot !== root && this.#commonDir(lane.repoRoot) === common);
     if (!project) return undefined;
-    return this.register(root, project.owner, project.agent ?? 'claude', currentBranch(root), (laneId) => this.store.setMeta(`new-checkout:${laneId}`, project.id));
+    return this.register(root, project.owner, project.agent ?? 'claude', currentBranch(root), (laneId) => this.store.setMeta(`new-checkout:${laneId}`, project.id), project.id);
   }
 
   /**
@@ -314,15 +321,42 @@ export class Lanes {
 
   /** This Mac's own lane in that folder. Another Mac's lane can name any path, so it never counts here. */
   #laneAtRoot(root: string): Lane | undefined {
-    return Object.values(this.store.state.lanes).find((lane) => lane.repoRoot === root && this.isLocal(lane));
+    return Object.values(this.store.state.lanes).find((lane) => lane.repoRoot === root && this.isLocal(lane) && !lane.retiredAt);
   }
 
-  /** The lane a working directory belongs to. Sessions anywhere else are left alone. */
-  laneAt(cwd: string): Lane | undefined {
+  /**
+   * This Mac's lanes whose folder is gone (a worktree removed) are retired: hidden everywhere, their private refs
+   * removed from the repository, and nothing more is asked of them. Returns how many.
+   */
+  retireGone(): number {
+    let retired = 0;
+    for (const lane of Object.values(this.store.state.lanes)) {
+      if (!this.isLocal(lane) || lane.retiredAt || existsSync(lane.repoRoot)) continue;
+      const home = this.store.state.lanes[lane.project ?? ''];
+      if (home && existsSync(home.repoRoot)) {
+        try {
+          const refs = git(home.repoRoot, ['for-each-ref', '--format=%(refname)', `refs/avec/${lane.id}/`]).split('\n').filter(Boolean);
+          for (const ref of refs) git(home.repoRoot, ['update-ref', '-d', ref]);
+        } catch {
+          // The refs stay; the lane is retired all the same.
+        }
+      }
+      this.store.append(system, { type: 'lane.registered', lane: { ...lane, retiredAt: Date.now() } });
+      retired++;
+    }
+    return retired;
+  }
+
+  /**
+   * The lane a working directory belongs to. Sessions anywhere else are left alone. `chat`: a person typed in a chat
+   * open there, so a git worktree of a project this Mac has may become a lane of its own (never for a subagent's
+   * worktree, which says nothing typed, or a detached one).
+   */
+  laneAt(cwd: string, chat = false): Lane | undefined {
     const known = this.#roots.get(cwd);
     if (!known || (known.root === undefined && Date.now() - known.at > this.notRepoMs)) this.#roots.set(cwd, { root: repoRoot(cwd), at: Date.now() });
     const root = this.#roots.get(cwd)!.root;
-    return root ? this.#laneAtRoot(root) ?? this.#worktreeLane(root) : undefined;
+    return root ? this.#laneAtRoot(root) ?? (chat ? this.#worktreeLane(root) : undefined) : undefined;
   }
 
   /** A sign of life from a session that is not a hook: a call to Avec's tools, a permission it waits on. */
@@ -372,7 +406,8 @@ export class Lanes {
   #onHook(e: HookPayload, offer: boolean): { answer: object | undefined; offered?: boolean } {
     const r = (answer: object | undefined, offered = false) => ({ answer, offered });
     if (!e.session_id || !e.cwd) return r(undefined);
-    const lane = this.laneAt(e.cwd);
+    // Only a prompt someone typed makes a worktree a lane: other hooks only find lanes that are there.
+    const lane = this.laneAt(e.cwd, e.hook_event_name === 'UserPromptSubmit');
     if (!lane) return r(undefined); // Not one of our lanes: say nothing, change nothing.
     const session = this.#sessions.get(e.session_id) ?? { laneId: lane.id, agent: e.agent ?? 'claude', lastSeen: 0 };
     session.laneId = lane.id;

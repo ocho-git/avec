@@ -29,6 +29,10 @@ export interface Lane {
   host?: Id;
   agent?: AgentKind;
   createdAt: Time;
+  /** On a lane in a git worktree of another lane's checkout: that lane, the project it is shown under. */
+  project?: Id;
+  /** Its folder is gone (a worktree removed): hidden everywhere, kept in the log for what was said on it. */
+  retiredAt?: Time;
 }
 
 export interface ChangedFile {
