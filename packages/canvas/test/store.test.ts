@@ -1,3 +1,4 @@
+import { memoryCache } from '../src/store/logcache.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { LogEntry, ServerMessage } from '@avec/protocol';
@@ -406,4 +407,33 @@ test('the store says which part of the state an op touched: a comment moves thre
   assert.equal(after.threads, before.threads + 1);
   assert.equal(after.frames, before.frames, 'the layout of stills need not be worked out again');
   assert.equal(after.versions, before.versions);
+});
+
+test('a page that opens again reads the log kept in the browser and asks only for what is new; a replaced log starts over', async (t) => {
+  const cache = memoryCache();
+  const first = new CanvasStore({ cache });
+  t.after(() => first.stop());
+  const fake = fakeSocket();
+  first.use(daemonSource({ open: () => fake.socket }));
+  await new Promise((r) => setTimeout(r, 0));
+  fake.socket.onopen?.({});
+  fake.receive({ t: 'welcome', canvasId: 'local', head: 5, logId: 'log-a' });
+  fake.receive({ t: 'entries', entries });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal([...cache.held.values()][0]?.entries.length, 5, 'kept in the browser');
+
+  // Opened again: the kept log first, then hello from there.
+  const again = new CanvasStore({ cache });
+  t.after(() => again.stop());
+  const fake2 = fakeSocket();
+  again.use(daemonSource({ open: () => fake2.socket }));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(again.getSnapshot().state.seq, 5, 'drawn before the network answers');
+  fake2.socket.onopen?.({});
+  assert.deepEqual(fake2.sent[0], { t: 'hello', canvasId: 'local', since: 5 }, 'only what is new is asked for');
+
+  // The log on the other side was replaced: what was kept goes.
+  fake2.receive({ t: 'welcome', canvasId: 'local', head: 2, logId: 'log-b' });
+  assert.equal(again.getSnapshot().state.seq, 0);
+  assert.equal(cache.held.size, 0);
 });

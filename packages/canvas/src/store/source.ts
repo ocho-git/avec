@@ -28,6 +28,10 @@ export interface SourceSink {
   entries(entries: LogEntry[]): boolean;
   /** Drops everything held. Called when the log on the other side is not the one these entries came from. */
   reset(): void;
+  /** The name of the log what is held came from, when it was kept in the browser. */
+  knownLogId?(): string | undefined;
+  /** The other side named its log. */
+  logIdIs?(logId: string): void;
   status(status: SourceStatus): void;
   /**
    * The lanes where an agent session is idle and waiting for comments, as the daemon last said. Null when it is
@@ -83,5 +87,7 @@ export interface LogSource {
   readonly name: SourceName;
   /** Prefix of image addresses: `${imageBase}/images/<hash>`. Empty for this page's own server. */
   readonly imageBase: string;
+  /** Names this canvas's log for keeping it in the browser. Absent: nothing is kept. */
+  readonly cacheKey?: string;
   start(sink: SourceSink): SourceHandle;
 }

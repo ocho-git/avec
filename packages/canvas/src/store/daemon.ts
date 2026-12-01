@@ -62,6 +62,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
   return {
     name: options.name ?? 'daemon',
     imageBase,
+    cacheKey: `${options.name ?? 'daemon'}|${url}|${canvasId}`,
     start(sink: SourceSink): SourceHandle {
       let stopped = false;
       let everWelcomed = false;
@@ -69,8 +70,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
       /** The open line's watch: a ping on the beat, and a check when the page comes back. */
       let line: Liveness | undefined;
       let live = false;
-      /** The log our entries came from, as named in its first welcome. */
-      let logId: string | undefined;
+      /** The log our entries came from, as named in its first welcome, or as kept in the browser from before. */
+      let logId: string | undefined = sink.knownLogId?.();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const pending = new Map<string, { resolve: (r: ProposeResult) => void; timer: ReturnType<typeof setTimeout> }>();
       const commands = new Map<string, { resolve: (r: ConversationResult) => void; timer: ReturnType<typeof setTimeout> }>();
@@ -163,7 +164,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             // (another name, or shorter than what we have). Everything here describes a canvas that is gone,
             // lanes included, so drop it and read the new log from the start.
             const replaced = (logId !== undefined && message.logId !== undefined && message.logId !== logId) || message.head < sink.seq();
-            if (message.logId !== undefined) logId = message.logId;
+            if (message.logId !== undefined) { logId = message.logId; sink.logIdIs?.(message.logId); }
             sink.you?.(message.you ?? null);
             if (replaced) {
               clearTimeout(timer);
