@@ -190,7 +190,7 @@ async function showReadiness(roundTrip = false): Promise<void> {
 /** One entry per command: how to call it and what it does. `--help` after a command prints its entry and runs nothing. */
 const HELP: Record<string, string> = {
   open: 'avec open [--no-browser] [--no-start] [--codex]\n  Start Avec if needed, add this checkout as a lane and open its canvas with a link that works once, for a minute.\n  --no-start adds the checkout without starting its web preview, so none of the project\'s own commands run.',
-  setup: 'avec setup [claude|codex] [--no-launch-agent]\n  Add this checkout, keep Avec running at login, and install the plugin for Claude Code or Codex.',
+  setup: 'avec setup [claude|codex] [--no-launch-agent] [--no-project]\n  Add this checkout, keep Avec running at login, and install the plugin for Claude Code or Codex.\n  --no-project does all but add a checkout, as the one-line install does.',
   start: 'avec start\n  Start Avec. Also lifts an avec stop.',
   stop: 'avec stop\n  Stop Avec. It stays off, even for open Claude chats, until avec start.',
   status: 'avec status\n  Say whether Avec is running.',
@@ -251,8 +251,9 @@ try {
         }
       }
       await ensureDaemon();
-      const lane = await api('/lanes', { cwd: process.cwd(), agent });
-      await startProjectWeb(lane);
+      // --no-project: the one-line install, run outside any checkout. Avec and the plugin only; /avec adds projects.
+      const project = !process.argv.includes('--no-project');
+      if (project) await startProjectWeb(await api('/lanes', { cwd: process.cwd(), agent }));
       if (agent === 'codex') {
         installCodexPlugin();
         pinInstalledPlugin();
@@ -261,8 +262,9 @@ try {
       } else {
         installClaudePlugin();
         pinInstalledPlugin();
-        console.log('Installed for Claude. Type /reload-plugins directly in Claude, then /avec-connect. Plugin MCP tools may need a new chat; avec context/reply work immediately.');
+        console.log(project ? 'Installed for Claude. In a Claude chat in this project, type /avec.' : 'Installed for Claude.');
       }
+      if (!project) { console.log('Open a project in Claude and type /avec.'); break; }
       console.log('Open the canvas with avec open.');
       await showReadiness();
       break;
