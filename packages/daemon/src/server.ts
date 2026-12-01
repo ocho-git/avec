@@ -642,6 +642,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         else return req.method === 'GET' && (req.headers.accept ?? '').includes('text/html') ? refusePage(res) : json(res, 403, { error: 'Only this Mac’s owner may do that. Run `avec open`.' });
       }
       if (req.method === 'POST' && url.pathname === '/stop') {
+        // An update stops Avec only at a quiet moment: checked again right before the switch.
+        if ((await readJson(req).catch(() => ({} as Record<string, unknown>))).reason === 'update' && !idle()) return json(res, 409, { error: 'Busy: the update waits for a quiet moment.' });
         json(res, 200, { ok: true });
         setImmediate(() => void close().then(() => options.onStop?.()));
         return;

@@ -3,12 +3,13 @@
 // `avec update --off` stops that. A source checkout is only told to pull. The CLI downloads and checks a release
 // with the same code.
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey, verify } from 'node:crypto';
 import { createWriteStream, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { compareVersions } from './readiness.ts';
+import { RELEASE_PUBLIC_KEY } from './release-key.ts';
 
 /** Where releases come from. A fork changes this one line. */
 export const REPO = 'ocho-git/avec';
@@ -19,13 +20,14 @@ const CACHE = 'update.json';
 export const AUTO_FILE = 'auto-update.json';
 
 /** On unless the owner turned it off with `avec update --off`. */
-export function autoUpdate(dir: string): { on: boolean; tried?: string } {
+export function autoUpdate(dir: string): { on: boolean; tried?: string; failed?: string } {
   try {
-    const saved = JSON.parse(readFileSync(join(dir, AUTO_FILE), 'utf8')) as { on?: unknown; tried?: unknown };
-    return { on: saved.on !== false, ...(typeof saved.tried === 'string' ? { tried: saved.tried } : {}) };
+    const saved = JSON.parse(readFileSync(join(dir, AUTO_FILE), 'utf8')) as { on?: unknown; tried?: unknown; failed?: unknown };
+    return { on: saved.on !== false, ...(typeof saved.tried === 'string' ? { tried: saved.tried } : {}), ...(typeof saved.failed === 'string' ? { failed: saved.failed } : {}) };
   } catch { return { on: true }; }
 }
-export function setAutoUpdate(dir: string, change: { on?: boolean; tried?: string }): void {
+/** `failed`: a version that did not start after an update and was rolled back from; said until a newer one works. */
+export function setAutoUpdate(dir: string, change: { on?: boolean; tried?: string | undefined; failed?: string | undefined }): void {
   writeFileSync(join(dir, AUTO_FILE), JSON.stringify({ ...autoUpdate(dir), ...change }) + '\n', { mode: 0o600 });
 }
 
@@ -56,6 +58,14 @@ export interface Release {
   /** This Mac's archive and its checksum, when the release has them. */
   archive?: { name: string; url: string };
   checksum?: { name: string; url: string };
+  /** The checksum file's Ed25519 signature, base64, made with the release key. */
+  signature?: { name: string; url: string };
+}
+
+/** Whether `signature` (base64) is the release key's signature of `text`. Never throws. */
+export function signedBy(text: string, signature: string, publicKey: string | undefined = RELEASE_PUBLIC_KEY): boolean {
+  if (!publicKey) return false;
+  try { return verify(null, Buffer.from(text, 'utf8'), createPublicKey(publicKey), Buffer.from(signature.trim(), 'base64')); } catch { return false; }
 }
 
 /** `v1.2.3` to `1.2.3`; anything else, a pre-release tag included, to undefined. */
@@ -86,9 +96,9 @@ export function readRelease(body: any, arch = macArch(), repo = REPO): Release |
     return found && typeof found.browser_download_url === 'string' && downloadAllowed(found.browser_download_url, repo) ? { name, url: found.browser_download_url as string } : undefined;
   };
   const name = `avec-${version}-darwin-${arch}.tar.gz`;
-  const archive = asset(name), checksum = asset(`${name}.sha256`);
+  const archive = asset(name), checksum = asset(`${name}.sha256`), signature = asset(`${name}.sha256.sig`);
   const notes = typeof body.html_url === 'string' && body.html_url.startsWith(`https://github.com/${repo}/releases/`) ? body.html_url : undefined;
-  return { version, ...(notes ? { notes } : {}), ...(archive && checksum ? { archive, checksum } : {}) };
+  return { version, ...(notes ? { notes } : {}), ...(archive && checksum ? { archive, checksum, ...(signature ? { signature } : {}) } : {}) };
 }
 
 export type Fetch = typeof fetch;
@@ -111,6 +121,8 @@ export interface UpdateStatus {
   notes?: string;
   checkedAt?: number;
   kind: 'release' | 'source';
+  /** A version that did not start after an update; Avec went back to the one before. */
+  failed?: string;
 }
 
 export interface CheckerOptions {
@@ -122,6 +134,8 @@ export interface CheckerOptions {
   env?: NodeJS.ProcessEnv;
   arch?: string;
   log?: (line: string) => void;
+  /** The release key; the self-update installs only what it signed. Tests give their own. */
+  publicKey?: string | undefined;
   /** True when nothing would be cut short by a restart: no turn running, no capture, no build. */
   idle?: () => boolean;
   /** Starts the update for a version. By default `avec update --auto`, detached, from this install's own `bin/avec`. */
@@ -136,6 +150,7 @@ export class UpdateChecker {
   #found: { checkedAt: number; release?: Release } | undefined;
   #timer: ReturnType<typeof setInterval> | undefined;
   #logged = false;
+  #unsigned = false;
 
   constructor(options: CheckerOptions) {
     this.#options = options;
@@ -175,6 +190,13 @@ export class UpdateChecker {
     if (!status?.available || this.install.kind !== 'release' || !status.latest) return false;
     const auto = autoUpdate(this.#options.dir);
     if (!auto.on || auto.tried === status.latest) return false;
+    // Only a signed version installs by itself; until there is one, `avec update` by hand, said once.
+    const key = 'publicKey' in this.#options ? this.#options.publicKey : RELEASE_PUBLIC_KEY;
+    if (!key || !this.#found?.release?.signature) {
+      if (!this.#unsigned) (this.#options.log ?? console.log)(`${new Date().toISOString()} Avec ${status.latest} is out; it installs by itself once versions are signed. Run avec update.`);
+      this.#unsigned = true;
+      return false;
+    }
     if (!(this.#options.idle?.() ?? false)) return false;
     try { setAutoUpdate(this.#options.dir, { tried: status.latest }); } catch { return false; }
     (this.#options.log ?? console.log)(`${new Date().toISOString()} installing Avec ${status.latest} at an idle moment`);
@@ -209,7 +231,8 @@ export class UpdateChecker {
     const release = this.#found.release, current = this.install.version;
     // An installed release can only move to a release with this Mac's archive.
     const available = !!release && newer(release.version, current) && (this.install.kind === 'source' || !!release.archive);
-    return { current, ...(release ? { latest: release.version } : {}), available, ...(release?.notes ? { notes: release.notes } : {}), checkedAt: this.#found.checkedAt, kind: this.install.kind };
+    const failed = autoUpdate(this.#options.dir).failed;
+    return { current, ...(release ? { latest: release.version } : {}), available, ...(failed ? { failed } : {}), ...(release?.notes ? { notes: release.notes } : {}), checkedAt: this.#found.checkedAt, kind: this.install.kind };
   }
 }
 
@@ -232,9 +255,19 @@ async function fetchAllowed(url: string, fetcher: Fetch, repo: string): Promise<
  * to disk and hashed on the way, never held in memory. Nothing from it is unpacked or run here; a mismatch leaves
  * nothing behind.
  */
-export async function downloadRelease(release: Release, dir: string, fetcher: Fetch = fetch, repo = REPO): Promise<string> {
-  if (!release.archive || !release.checksum) throw new Error(`Release ${release.version} has no archive for this Mac.`);
-  const sums = (await (await fetchAllowed(release.checksum.url, fetcher, repo)).text()).trim().split(/\s+/);
+export async function downloadRelease(release: Release, dir: string, fetcher: Fetch = fetch, repo = REPO, signing: { required?: boolean; publicKey?: string | undefined } = {}): Promise<string> {
+  if (!release.archive || !release.checksum) throw new Error(`Version ${release.version} has no download for this Mac.`);
+  const sumsText = await (await fetchAllowed(release.checksum.url, fetcher, repo)).text();
+  // The checksum proves the download is whole; the signature on it proves Avec made it. Checked before anything is
+  // unpacked, whenever there is a key to check with.
+  const publicKey = 'publicKey' in signing ? signing.publicKey : RELEASE_PUBLIC_KEY;
+  if (publicKey && release.signature) {
+    const signature = await (await fetchAllowed(release.signature.url, fetcher, repo)).text();
+    if (!signedBy(sumsText, signature, publicKey)) throw new Error('This download is not signed by Avec. Nothing was installed.');
+  } else if (signing.required) {
+    throw new Error('This version is not signed. Nothing was installed.');
+  }
+  const sums = sumsText.trim().split(/\s+/);
   const res = await fetchAllowed(release.archive.url, fetcher, repo);
   const path = join(dir, release.archive.name);
   const hash = createHash('sha256');

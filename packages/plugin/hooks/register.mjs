@@ -47,6 +47,7 @@ const send = async ($, s, action, extra = {}) => {
   const answer = JSON.parse(response.text);
   if (answer.status) s.status = answer.status;
   if (typeof answer.version === 'string') s.version = answer.version;
+  s.updateFailed = typeof answer.updateFailed === 'string' ? answer.updateFailed : undefined;
   return answer;
 };
 
@@ -70,6 +71,8 @@ export const statusLine = (s) => {
     if (s.reason === 'could not start') return 'Avec · could not start · run avec start';
     return 'Avec · not running · run avec start';
   }
+  // An update that did not start: Avec went back by itself, and says so until a newer one works.
+  if (s.updateFailed && s.connected) return `Avec · the update to ${s.updateFailed} did not start · still on ${s.version ?? 'the version before'}`;
   if (s.reason === 'no key') return 'Avec · no agent key · run avec setup claude';
   if (s.version && s.mine && compare(s.version, s.mine) > 0) return `Avec · plugin ${s.mine} is older than Avec ${s.version} · run avec setup claude`;
   if (s.version && s.mine && compare(s.version, s.mine) < 0) return `Avec · Avec ${s.version} is older than the plugin ${s.mine} · run avec update`;

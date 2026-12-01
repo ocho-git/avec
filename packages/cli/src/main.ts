@@ -516,11 +516,19 @@ function installCodexPlugin(): void {
 }
 
 /** `avec update`: download the newest release, check it, install it beside this one, then hand over to it. */
+/**
+ * `avec update`: by hand, or with `--auto [--to <version>]` as Avec starts it at an idle moment. The auto run installs
+ * only a signed version, asks Avec to stop for the update (it refuses while a turn or a capture runs, and the run gives
+ * up quietly to try again later), and goes back to the version before by itself if the new one does not start.
+ */
 async function update(checkOnly: boolean): Promise<void> {
+  const auto = process.argv.includes('--auto'), to = option('--to');
+  const say = (line: string) => { if (!auto) console.log(line); };
   const install = thisInstall();
-  if (install.kind === 'source' && !checkOnly) { console.log(sourceAdvice(install.root)); return; }
+  if (install.kind === 'source' && !checkOnly) { say(sourceAdvice(install.root)); return; }
   const release = await latestRelease();
-  if (!release || !newer(release.version, install.version)) { console.log(`Avec ${install.version} is the newest release.`); return; }
+  if (!release || !newer(release.version, install.version)) { say(`Avec ${install.version} is the newest version.`); return; }
+  if (to && release.version !== to) return; // Asked for one version; the newest is another: the next check decides.
   const notes = release.notes ? ` Notes: ${release.notes}` : '';
   if (checkOnly || install.kind === 'source') {
     console.log(`Avec ${release.version} is available (this is ${install.version}).${notes}`);
@@ -528,26 +536,43 @@ async function update(checkOnly: boolean): Promise<void> {
     return;
   }
   const script = join(install.root, 'scripts', 'install-release.sh');
-  if (!existsSync(script)) throw new Error(`This install has no install-release.sh. Download Avec ${release.version} from ${release.notes ?? 'GitHub'} and install it by hand.`);
+  if (!existsSync(script)) throw new Error(`This install cannot update itself. Download Avec ${release.version} from ${release.notes ?? 'GitHub'} and install it by hand.`);
   const prefix = install.prefix!;
   const temp = mkdtempSync(join(tmpdir(), 'avec-update-'));
   // Held for the whole update, so no chat starts the old daemon halfway; what was there before comes back after.
   const before = held(home);
   hold(home, 'updating');
   try {
-    console.log(`Downloading Avec ${release.version}…`);
-    const archive = await downloadRelease(release, temp);
-    // Checked against its checksum above; install-release.sh checks it again before unpacking.
+    say(`Downloading Avec ${release.version}…`);
+    const archive = await downloadRelease(release, temp, undefined, undefined, { required: auto });
+    // Checked against its checksum (and signature) above; install-release.sh checks the checksum again.
     const running = !!(await health());
-    if (running) await stopDaemon();
+    if (running) {
+      if (auto) {
+        // Checked again right before the switch: Avec refuses to stop for an update while something is running.
+        const stopped = await fetch(`${base}/stop`, { method: 'POST', headers: { ...ownerHeaders(), 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'update' }), signal: AbortSignal.timeout(5000) }).catch(() => undefined);
+        if (stopped?.status === 409) { setAutoUpdate(home, { tried: undefined }); return; }
+        if (!stopped?.ok || !await waitFor(false, 100)) throw new Error('Avec did not stop for the update.');
+        if (launchAgentServes(home, port)) unloadLaunchAgent();
+      } else await stopDaemon();
+    }
     const installed = spawnSync('/bin/sh', [script, archive, prefix], { stdio: ['ignore', 'ignore', 'inherit'] });
     if (installed.status !== 0) {
       if (running) await ensureDaemon();
-      throw new Error('The new release did not install. Avec is unchanged.');
+      throw new Error('The new version did not install. Avec is unchanged.');
     }
-    // The rest runs as the new release: its plugin, its daemon.
-    const finish = spawnSync(join(prefix, 'bin', 'avec'), ['update', '--finish', '--from', install.version, ...(release.notes ? ['--notes', release.notes] : []), ...(running ? ['--start'] : [])], { stdio: 'inherit', env: daemonEnv() });
-    if (finish.status !== 0) throw new Error('Avec was updated, but the plugins or the daemon need attention. Run avec doctor.');
+    // The rest runs as the new version: its plugin, its daemon.
+    const finish = spawnSync(join(prefix, 'bin', 'avec'), ['update', '--finish', '--from', install.version, ...(release.notes ? ['--notes', release.notes] : []), ...(running ? ['--start'] : [])], { stdio: auto ? 'ignore' : 'inherit', env: daemonEnv() });
+    // A new version that does not answer within 20 s is rolled back from, by itself, and that is said.
+    if (running && !(await waitFor(true, 200))) {
+      swapReleases(prefix);
+      setAutoUpdate(home, { failed: release.version });
+      // The version before finishes as it does after any update: its own plugins pinned again, its daemon started.
+      spawnSync(join(prefix, 'bin', 'avec'), ['update', '--finish', '--from', release.version, '--start'], { stdio: 'ignore', env: daemonEnv() });
+      throw new Error(`Avec ${release.version} did not start, so Avec went back to ${install.version}.`);
+    }
+    setAutoUpdate(home, { failed: undefined });
+    if (finish.status !== 0) throw new Error('Avec was updated, but its plugins need attention. Run avec doctor.');
   } finally {
     rmSync(temp, { recursive: true, force: true });
     if (before) hold(home, before); else releaseHold(home);

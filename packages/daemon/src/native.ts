@@ -2,7 +2,7 @@
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
 import { randomUUID } from 'node:crypto';
-import { thisInstall } from './update.ts';
+import { autoUpdate, thisInstall } from './update.ts';
 
 /** Doctor pings waiting for a chat's answer, by id. */
 const pings = new Map<string, { laneId: string; done: (session: string) => void }>();
@@ -29,7 +29,8 @@ export function nativeStatus(store: Store, lanes: Lanes, laneId: string): Native
 export function nativeMessage(store: Store, lanes: Lanes, base: string, body: Record<string, unknown>): object {
   const answer = nativeAnswer(store, lanes, base, body) as Record<string, unknown>;
   const lane = lanes.laneAt(String(body.cwd ?? ''));
-  return { ...answer, version: daemonVersion(), ...(lane ? { status: nativeStatus(store, lanes, lane.id) } : {}) };
+  const failed = autoUpdate(store.dir).failed;
+  return { ...answer, version: daemonVersion(), ...(failed ? { updateFailed: failed } : {}), ...(lane ? { status: nativeStatus(store, lanes, lane.id) } : {}) };
 }
 
 /** Claude's permission modes, as hooks name them. Only these are kept. */
