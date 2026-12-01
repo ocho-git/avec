@@ -25,6 +25,7 @@ const chat = async ($: T[0], on: T[1], refuse = false) => {
     ran.push({ argv: [...e.argv], stdin: e.init?.stdin })
     if (e.argv[0] === '/usr/bin/id') return { value: { exitCode: 0, stdout: e.argv[1] === '-u' ? '501\n' : 'test\n', stderr: '' } }
     if (e.argv[0] === '/usr/bin/dscl') return { value: { exitCode: 0, stdout: 'NFSHomeDirectory: /Users/test\n', stderr: '' } }
+    if (e.argv.at(-1)?.endsWith('/tools/capture')) return { value: { exitCode: 0, stdout: '{"ok":false,"waits":true,"errors":"This project is new to Avec on this Mac, so its first build waits for its owner’s yes on the canvas. Finish the change and reply without building."}\n200', stderr: '' } }
     return { value: { exitCode: 0, stdout: '{"ok":true,"seconds":12}\n200', stderr: '' } }
   })
   on('http.fetch', ($, e) => {
@@ -106,4 +107,11 @@ test('one reply per read: a second reply on the same receipt is refused until th
   expect(second.isError).toBe(true)
   expect(second.text).toContain('Read it again')
   expect(w.fetched.filter((f) => f.url.endsWith('/tools/reply')).length).toBe(1)
+})
+
+test('a capture that waits for the owner says so in the daemon’s words, not as a count', async ($, on) => {
+  await chat($, on)
+  const captured = await $.tool.run({ tool: 'mcp__avec__capture_screens' } as never) as { text?: string; isError?: boolean }
+  expect(captured.isError).toBeFalsy()
+  expect(captured.text).toContain('first build waits for its owner')
 })

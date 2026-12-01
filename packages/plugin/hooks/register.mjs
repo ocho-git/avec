@@ -102,12 +102,13 @@ export const statusLine = (s) => {
   if (s.version && s.mine && compare(s.version, s.mine) > 0) return 'Avec · updated · open a new chat';
   if (s.version && s.mine && compare(s.version, s.mine) < 0) return 'Avec · needs updating · run avec update';
   if (!s.connected) return s.otherChat ? 'Avec · in use by another chat · type /avec-connect' : 'Avec · not linked · type /avec-connect';
-  const { waiting = 0, held = false, updating = false, branch } = s.status ?? {};
+  const { waiting = 0, held = false, updating = false, branch, firstBuildWaits = false } = s.status ?? {};
   const comments = (n) => (n === 1 ? '1 comment waiting' : `${n} comments waiting`);
   // Named by its branch, so a worktree's chat says which one it is.
   const parts = [branch ? `Avec · ${branch} · linked` : 'Avec · linked'];
   if (held) parts.push(`paused · ${comments(waiting)} · type /avec-resume`);
   else if (waiting) parts.push(comments(waiting));
+  if (firstBuildWaits) parts.push('first build waits for your yes on the canvas');
   if (updating) parts.push('screens updating');
   return parts.join(' · ');
 };
@@ -403,8 +404,9 @@ const toolName = (tool) => {
   return registered.has(name) ? name.slice(name.lastIndexOf('__') + 2) : undefined;
 };
 /** The line for a call, and whether it went wrong (drawn differently), or undefined to leave the row alone. */
-export const quietLine = (tool, input, isRunning, isErrored, isInterrupted = false) => {
+export const quietLine = (tool, input, isRunning, isErrored, isInterrupted = false, output = undefined) => {
   const name = toolName(tool);
+  if ((name === 'build_app' || name === 'capture_screens') && !isRunning && /first build waits for its owner/.test(String(output ?? ''))) return { line: 'Avec · first build waits for your yes on the canvas', failed: false };
   const words = {
     read_comment_context: ['reading the thread…', 'read the thread', 'did not read the thread'],
     reply_to_comment: ['replying…', null, 'did not reply'],
@@ -470,7 +472,10 @@ const SERVED = new Set(TOOLS.map((t) => `${SERVER_PREFIX}${t.name}`));
 const toolAnswer = (name, body, ok, status) => {
   if (!ok) throw new Error(body?.error ?? `Avec answered ${status}.`);
   if (name === 'reply_to_comment') return `Posted (${body.status}): ${body.text}`;
+  // A build that waits (a new project's first, or one someone else asked for) is not a failure: the daemon's words.
+  if ((name === 'build_app' || name === 'capture_screens') && body.ok === false && body.waits) return String(body.errors);
   if (name === 'build_app') return body.ok ? `Built in ${body.seconds ?? '?'} s.` : `The build failed:\n${body.errors}`;
+  if (name === 'capture_screens' && body.ok === false) return String(body.errors ?? 'The capture did not finish.');
   if (name === 'capture_screens') return `${body.frames} screens taken in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
   return JSON.stringify(body, null, 2);
 };
@@ -556,7 +561,8 @@ export const avecCommandRun = async ($, s) => {
       where = ' · opened the canvas in your browser';
     }
   }
-  return `${said}${where}.`;
+  const waits = /first build waits for your yes on the canvas/.test(opened.stdout) ? ' Its first build waits for your yes on the canvas, in your own browser.' : '';
+  return `${said}${where}.${waits}`;
 };
 
 export function register(on, options = {}) {
@@ -658,7 +664,7 @@ export function register(on, options = {}) {
   // Last, and guarded: a Claude Code that refuses this hook loses the quiet line, never the rest of the plugin.
   try {
     on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
-      const quiet = e.props.isExpanded ? undefined : quietLine(e.props.tool, e.props.input, e.props.isRunning, e.props.isErrored, e.props.isInterrupted);
+      const quiet = e.props.isExpanded ? undefined : quietLine(e.props.tool, e.props.input, e.props.isRunning, e.props.isErrored, e.props.isInterrupted, typeof e.props.output === 'string' ? e.props.output : JSON.stringify(e.props.output ?? ''));
       if (!quiet) return next(e);
       const { Text } = $.ui.resolve(e);
       return quiet.failed ? h(Text, { color: 'error' }, quiet.line) : h(Text, { dimColor: true }, quiet.line);

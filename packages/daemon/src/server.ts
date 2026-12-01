@@ -133,9 +133,11 @@ export function readSettings(file: string): Settings {
 }
 
 /** Said to an agent that asks to build or capture a worktree lane its owner has not run yet. */
-const NEW_CHECKOUT = 'This checkout is new to Avec. Its screen map holds build commands that have not run on this Mac yet, so its first build waits for its owner’s yes on the canvas. Finish the change and reply without building.';
-/** Said to the owner's own tools (the CLI, web start) when a checkout's first build still waits. */
-const WAITING_FOR_OWNER = 'This checkout’s first build waits for its owner to say yes on the canvas (the card “Build and run it?”).';
+/** Said to an agent whose build or capture meets a new project's gate: what waits, and what to do instead. */
+const NEW_CHECKOUT = 'This project is new to Avec on this Mac, so its first build waits for its owner’s yes on the canvas. Finish the change and reply without building.';
+/** Said to the owner wherever they meet the gate (the CLI, /avec, web start): one line, the same everywhere. */
+export const FIRST_BUILD_WAITS = 'Its first build waits for your yes on the canvas, in your own browser.';
+const WAITING_FOR_OWNER = FIRST_BUILD_WAITS;
 
 /** A request's address, or undefined for one that is not an address at all (`//`, for one). */
 function parseAddress(path: string | undefined, port: number): URL | undefined {
@@ -525,8 +527,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   }
 
   /** The lane's app, built as after a turn. Says what failed, briefly, so the agent can fix it. */
-  async function buildForAgent(lane: Lane, runtime?: 'ios' | 'web'): Promise<{ ok: boolean; seconds?: number; errors?: string }> {
-    if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return { ok: false, errors: NEW_CHECKOUT }; }
+  async function buildForAgent(lane: Lane, runtime?: 'ios' | 'web'): Promise<{ ok: boolean; seconds?: number; errors?: string; waits?: boolean }> {
+    if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return { ok: false, waits: true, errors: NEW_CHECKOUT }; }
     const held = runs.held(lane.id);
     if (held) return { ok: false, errors: `This change was asked for by ${held.by.name}, who may not start processes on this Mac. The build waits for its owner to say yes on the canvas. Finish the change and reply without building.` };
     if ((runtime ?? lane.platform) === 'web') return web.build(lane);
@@ -885,7 +887,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const token = req.headers['x-avec-session'];
         if (token && (typeof token !== 'string' || conversations.identity(token)?.laneId !== lane.id)) return json(res, 403, { error: 'That capture is not in this agent’s lane.' });
         if (!callerOwnsLane(body, lane.id)) return json(res, 403, { error: 'That capture is not in this agent’s lane.' });
-        if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return json(res, 200, { ok: false, errors: NEW_CHECKOUT }); }
+        if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return json(res, 200, { ok: false, waits: true, errors: NEW_CHECKOUT }); }
         // A change made for someone below level 3 here is built only after a yes (runs.ts).
         const held = runs.held(lane.id);
         if (held) return json(res, 200, { ok: false, errors: `This change was asked for by ${held.by.name}, who may not start processes on this Mac. The build and stills wait for its owner to say yes on the canvas.` });
@@ -899,7 +901,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // The owner's side: registering a checkout as a lane.
       if (req.method === 'POST' && url.pathname === '/lanes') {
         const body = await readJson(req);
-        return json(res, 200, lanes.register(String(body.cwd ?? ''), me.id, body.agent === 'codex' ? 'codex' : 'claude'));
+        const registered = lanes.register(String(body.cwd ?? ''), me.id, body.agent === 'codex' ? 'codex' : 'claude');
+        // Whether its first build still waits for the owner's yes, so the CLI and /avec can say so and start nothing.
+        return json(res, 200, { ...registered, ...(lanes.newCheckout(registered.id) ? { firstBuildWaits: true } : {}) });
       }
 
       // Captures: build the lane's app, walk the map's flows in a simulator, log one still per step.

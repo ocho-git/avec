@@ -269,3 +269,7 @@ test('if the rows cannot be added, the batch goes back at once and this chat lea
   await w.clock.advance(6000)
   expect(w.calls.length).toBe(after)
 })
+
+test('a new project’s first build waiting is said in the status line', () => {
+  expect(statusLine({ project: true, connected: true, status: { waiting: 0, held: false, updating: false, branch: 'main', firstBuildWaits: true } })).toBe('Avec · main · linked · first build waits for your yes on the canvas')
+})

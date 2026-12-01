@@ -16,6 +16,8 @@ import { setAutoUpdate } from '../../daemon/src/update.ts';
 import { swapReleases } from './release-links.ts';
 import { installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, removeLaunchAgent, unloadLaunchAgent } from './launch-agent.ts';
 
+/** The same line the daemon says wherever a new project's gate is met. */
+const FIRST_BUILD_WAITS = 'Its first build waits for your yes on the canvas, in your own browser.';
 const port = Number(process.env.AVEC_PORT ?? (process.env.AVEC_DAEMON ? new URL(process.env.AVEC_DAEMON).port : undefined)) || defaultPort;
 const base = `http://127.0.0.1:${port}`;
 const home = avecHome();
@@ -231,7 +233,10 @@ try {
       console.log(`${started ? 'Started Avec. ' : ''}Project "${body.title}" on branch ${body.branch}.`);
       // --no-start: register only. A project's map holds its own commands, so a checkout Avec has not seen before
       // runs none of them until its owner says yes (the Claude plugin's /avec asks).
-      if (!process.argv.includes('--no-start')) await startProjectWeb(body);
+      const waits = (body as Lane & { firstBuildWaits?: boolean }).firstBuildWaits === true;
+      // A new project runs none of its own commands until its owner says yes on the canvas; this never says it for them.
+      if (waits) console.log(FIRST_BUILD_WAITS);
+      else if (!process.argv.includes('--no-start')) await startProjectWeb(body);
       // The link works once, for a minute, so it is asked for last, just before the browser opens it.
       // --view: a link for a pane Claude can drive. It shows the canvas and takes comments, and answers nothing for you.
       const url = await canvasLink(body.id, process.argv.includes('--view') ? 'viewer' : 'owner');

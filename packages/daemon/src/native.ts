@@ -16,13 +16,15 @@ export const STALE_MS = 30_000;
 const OTHER_CHAT = 'Another chat is linked to Avec here. Type /avec-connect to use this one.';
 
 /** What the chat's status line says about this lane: how many comments wait, whether you held them, screens updating. */
-export interface NativeStatus { waiting: number; held: boolean; updating: boolean; branch?: string }
+export interface NativeStatus { waiting: number; held: boolean; updating: boolean; branch?: string; firstBuildWaits?: boolean }
 export function nativeStatus(store: Store, lanes: Lanes, laneId: string): NativeStatus {
   return {
     branch: store.state.lanes[laneId]?.branch,
     waiting: lanes.waitingFor(laneId, 'claude').length,
     held: lanes.work.get(laneId, 'claude')?.phase === 'paused',
     updating: store.state.captures?.[laneId]?.phase === 'updating',
+    // A new project's first build waits for its owner's yes on the canvas: said, never answered, from the chat.
+    ...(lanes.newCheckout(laneId) ? { firstBuildWaits: true } : {}),
   };
 }
 

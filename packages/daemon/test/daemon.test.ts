@@ -872,7 +872,7 @@ test('a newly registered checkout waits for its owner’s yes on the canvas befo
   const fresh = (await (await post('/lanes', { cwd: other })).json()) as Lane;
   assert.equal(daemon.store.state.runs?.[fresh.id]?.by.id, 'new-checkout', 'the card is on the canvas at once');
   const capture = await post('/capture', { cwd: other, device: 'X' });
-  assert.match(((await capture.json()) as { error?: string }).error ?? '', /waits for its owner to say yes on the canvas/);
+  assert.match(((await capture.json()) as { error?: string }).error ?? '', /first build waits for your yes on the canvas/);
   const web = await post(`/projects/${fresh.id}/web/start`, {});
   assert.equal(web.status, 409);
   assert.ok(daemon.lanes.newCheckout(fresh.id), 'still waiting');

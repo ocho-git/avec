@@ -52,3 +52,22 @@ test('--help after a command prints its help and runs nothing', async () => {
     assert.equal(existsSync(join(home, 'held')), false, 'stop --help did not stop anything');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('avec open in a new project says its first build waits, and starts nothing', async (t) => {
+  const seen: string[] = [];
+  const server = createServer((req, res) => {
+    seen.push(req.url!);
+    const answer = req.url === '/health' ? { ok: true } : req.url === '/lanes' ? { id: 'lane_new', title: 'New', branch: 'main', platform: 'web', platforms: ['web'], firstBuildWaits: true } : req.url === '/open/code' ? { code: 'c'.repeat(22) } : {};
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(answer));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const home = mkdtempSync(join(tmpdir(), 'avec-gate-cli-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  writeFileSync(join(home, 'owner-key'), 'k'.repeat(43) + '\n', { mode: 0o600 });
+  const env: NodeJS.ProcessEnv = { ...process.env, AVEC_HOME: home, AVEC_DAEMON: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+  delete env.AVEC_PORT;
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'open', '--no-browser'], { env });
+  assert.match(stdout, /Its first build waits for your yes on the canvas, in your own browser\./);
+  assert.ok(!seen.some((u) => u.includes('/web')), 'no web preview was started');
+});

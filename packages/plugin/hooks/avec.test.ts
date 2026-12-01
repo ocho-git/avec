@@ -5,7 +5,7 @@ const RELEASE = `${HOME}/.local/share/avec/bin/avec`
 const LINK = `http://127.0.0.1:4747/open?code=${'c'.repeat(22)}&to=%2F%3Flocal`
 type T = Parameters<Parameters<typeof test>[1]>
 
-const chat = async ($: T[0], on: T[1], w: { known?: string[]; pane?: boolean; installed?: boolean; answer?: string } = {}) => {
+const chat = async ($: T[0], on: T[1], w: { known?: string[]; pane?: boolean; installed?: boolean; answer?: string; waits?: boolean } = {}) => {
   let registered = (w.known ?? []).includes('/repo')
   const ran: { argv: string[]; cwd?: string; env?: Record<string, string> }[] = [], submitted: string[] = [], asked: string[] = [], logs: string[] = []
   const clock = mock.clock(on)
@@ -39,7 +39,7 @@ const chat = async ($: T[0], on: T[1], w: { known?: string[]; pane?: boolean; in
     if (argv[0] === '/usr/bin/id') return out(argv[1] === '-u' ? '501\n' : 'test\n')
     if (argv[0] === '/usr/bin/dscl') return out(`NFSHomeDirectory: ${HOME}\n`)
     if (argv[1] === 'open') registered = true
-    if (argv[1] === 'open') return out(`Project "zwaailicht" on branch main.\nCanvas: ${LINK} (works once, for a minute)\n`)
+    if (argv[1] === 'open') return out(`Project "zwaailicht" on branch main.\n${w.waits ? 'Its first build waits for your yes on the canvas, in your own browser.\n' : ''}Canvas: ${LINK} (works once, for a minute)\n`)
     if (argv[1] === 'capture') return out('Using the booted simulator X.\n12 screens taken in 40 s.\n')
     return out('')
   })
@@ -98,4 +98,10 @@ for (const known of [[], ['/repo']]) {
 test('/avec without Avec installed says where to get it', async ($, on) => {
   const w = await chat($, on, { installed: false })
   expect((await w.run()).text).toBe('Avec is not installed on this Mac. See avec.dev for the one-line install.')
+})
+
+test('/avec says the first build waits, and starts nothing', async ($, on) => {
+  const w = await chat($, on, { known: ['/repo'], waits: true })
+  const answer = await w.run()
+  expect(answer.text).toBe('Avec · zwaailicht on main · opened the canvas in your browser. Its first build waits for your yes on the canvas, in your own browser.')
 })

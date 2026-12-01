@@ -54,3 +54,9 @@ test('each Avec tool says what it did, failures look different, and reply text i
   expect(long.endsWith('👍🏽…')).toBe(true)
   expect(Array.from(new Intl.Segmenter().segment(long)).length).toBe(140)
 })
+
+test('a build that waits for the owner reads as waiting, not as a failure', () => {
+  const waits = 'This project is new to Avec on this Mac, so its first build waits for its owner’s yes on the canvas. Finish the change and reply without building.'
+  expect(quietLine('mcp__plugin_avec_avec__build_app', {}, false, false, false, waits)).toEqual({ line: 'Avec · first build waits for your yes on the canvas', failed: false })
+  expect(quietLine('mcp__plugin_avec_avec__build_app', {}, false, false, false, 'Built in 3 s.')?.line).toBe('Avec · built the app')
+})

@@ -133,13 +133,15 @@ async function call(name, args) {
   if (name === 'build_app') {
     const cwd = await checkout(args?.cwd);
     const { ok, status, body } = await longPost('/tools/build', { cwd, ...(args?.runtime ? { runtime: args.runtime } : {}) });
-    if (!ok) throw new Error(body.error ?? `The daemon answered ${status}.`);
+    if (!ok) throw new Error(body.error ?? `Avec answered ${status}.`);
+    if (body.ok === false && body.waits) return String(body.errors);
     return body.ok ? `Built in ${body.seconds ?? '?'} s.` : `The build failed:\n${body.errors}`;
   }
   if (name === 'capture_screens') {
     const cwd = await checkout(args?.cwd);
     const { ok, status, body } = await longPost('/tools/capture', { cwd, ...(args?.runtime ? { runtime: args.runtime } : {}) });
-    if (!ok) throw new Error(body.error ?? `The daemon answered ${status}.`);
+    if (!ok) throw new Error(body.error ?? `Avec answered ${status}.`);
+    if (body.ok === false) return String(body.errors ?? 'The capture did not finish.');
     return `${body.frames} screens taken in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
   }
   // One reply per read: a second reply on the same receipt is refused here.
