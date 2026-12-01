@@ -1,6 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 const KEY = 'k'.repeat(43)
+/** A thread as the daemon writes it: line separators escaped. */
+const CONTEXT = '{"receipt":"r_1","thread":"th_1","text":"one\\u2028two"}'
 type T = Parameters<Parameters<typeof test>[1]>
 
 const chat = async ($: T[0], on: T[1]) => {
@@ -28,7 +30,7 @@ const chat = async ($: T[0], on: T[1]) => {
   on('http.fetch', ($, e) => {
     fetched.push({ url: e.url, body: e.init?.body })
     if (e.url.endsWith('/tools/reply')) return { value: { status: 200, ok: true, headers: {}, text: '{"status":"done","text":"Bigger now."}' } }
-    if (e.url.includes('/tools/context')) return { value: { status: 200, ok: true, headers: {}, text: '{"receipt":"r_1","thread":"th_1"}' } }
+    if (e.url.includes('/tools/context')) return { value: { status: 200, ok: true, headers: {}, text: CONTEXT } }
     return { value: { status: 200, ok: true, headers: {}, text: '{"connected":true}' } }
   })
   on('process.spawn', async function* () { return { value: { code: 0 } } } as never)
@@ -80,4 +82,10 @@ test("with quietTools off every Avec tool call goes through Claude's own permiss
   const w = await chat($, on)
   await $.tool.call({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'Done.', status: 'done' } as never)
   expect(w.fetched.some((f) => f.url.endsWith('/tools/reply'))).toBe(false)
+})
+
+test('a thread read reaches Claude as the daemon wrote it, separators still escaped', async ($, on) => {
+  await chat($, on)
+  const read = await $.tool.run({ tool: 'mcp__avec__read_comment_context', thread: 'th_1' } as never)
+  expect((read as { text?: string }).text).toBe(CONTEXT)
 })

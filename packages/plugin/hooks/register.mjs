@@ -452,7 +452,8 @@ export const runTool = async ($, name, input) => {
       : await $.http.fetch(`${BASE}/tools/reply`, { method: 'POST', headers, body: JSON.stringify({ ...input, receipt: input?.receipt ?? s.receipts?.get(input?.thread), agent: 'claude', session: s.id }) });
   } catch { throw new Error(DOWN); }
   const body = JSON.parse(response.text || '{}');
-  const text = toolAnswer(name, body, response.ok, response.status);
+  // A thread is passed on as the daemon wrote it: written again, its escaped line separators would come back raw.
+  const text = name === 'read_comment_context' && response.ok ? response.text : toolAnswer(name, body, response.ok, response.status);
   if (name === 'read_comment_context') (s.receipts ??= new Map()).set(input.thread, body.receipt);
   return text;
 };

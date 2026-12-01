@@ -1,0 +1,32 @@
+// The tool server passes the daemon's thread text to the model as it came: escaped line separators stay escaped.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const tools = fileURLToPath(new URL('../../plugin/bin/tools.mjs', import.meta.url));
+
+test('read_comment_context keeps U+2028, U+2029 and U+0085 escaped', async (t) => {
+  const raw = '{"receipt":"r_1","comments":[{"text":"one\\u2028two\\u2029three\\u0085four"}]}';
+  const server = createServer((req, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(raw));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const home = mkdtempSync(join(tmpdir(), 'avec-tools-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  writeFileSync(join(home, 'agent-key'), 'k'.repeat(43));
+  const child = spawn(process.execPath, [tools], { env: { ...process.env, AVEC_HOME: home, AVEC_DAEMON: `http://127.0.0.1:${(server.address() as { port: number }).port}` }, stdio: ['pipe', 'pipe', 'ignore'] });
+  t.after(() => child.kill());
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) + '\n');
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'read_comment_context', arguments: { thread: 'th_1' } } }) + '\n');
+  for (let i = 0; i < 100 && !out.includes('"id":2'); i++) await new Promise((r) => setTimeout(r, 20));
+  const answer = JSON.parse(out.split('\n').find((l) => l.includes('"id":2'))!) as { result: { content: { text: string }[] } };
+  const text = answer.result.content[0]!.text;
+  assert.equal(text, raw, 'passed through as it came');
+  assert.ok(!/[\u2028\u2029\u0085]/.test(text), 'no raw separator reaches the model');
+});

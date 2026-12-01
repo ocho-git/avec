@@ -144,11 +144,14 @@ async function call(name, args) {
   if (name === 'read_comment_context') response = await fetch(`${base}/tools/context?thread=${encodeURIComponent(args?.thread ?? '')}&agent=${process.env.AVEC_AGENT ?? 'claude'}${session ? `&session=${encodeURIComponent(session)}` : ''}`, { headers: headers() });
   else if (name === 'reply_to_comment') response = await fetch(`${base}/tools/reply`, { method: 'POST', headers: headers(), body: JSON.stringify({ ...args, receipt: args?.receipt ?? receipts.get(args?.thread), agent: process.env.AVEC_AGENT ?? 'claude', session }) });
   else throw new Error(`Unknown tool ${name}.`);
-  const body = await response.json();
+  // The daemon's text goes to the model as it came: parsing and writing it again would turn its escaped line
+  // separators (U+2028, U+2029, U+0085) back into raw ones.
+  const raw = await response.text();
+  const body = JSON.parse(raw);
   if (!response.ok) throw new Error(body.error ?? `The daemon answered ${response.status}.`);
   if (name === 'read_comment_context') receipts.set(args.thread, body.receipt);
   if (name === 'reply_to_comment') return `Posted (${body.status}): ${body.text}`;
-  return JSON.stringify(body, null, 2);
+  return raw;
 }
 
 const send = (message) => process.stdout.write(JSON.stringify(message) + '\n');
