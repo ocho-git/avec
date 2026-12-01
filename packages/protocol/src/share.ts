@@ -128,6 +128,13 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       // The comment that opens a thread is in that thread, not one somewhere else.
       if (op.comment.threadId !== op.thread.id) return 'The comment is not in the thread it opens.';
       if (!state.lanes[op.thread.anchor.laneId]) return 'The comment is not attached to a known lane.';
+      // What the thread points at is on its own lane: a still or a version of another lane would lend its
+      // component, source and labels to this one.
+      const laneOfThread = op.thread.anchor.laneId;
+      const web = op.thread.anchor.web;
+      if (web?.referenceFrameId && state.frames[web.referenceFrameId]?.laneId !== laneOfThread) return 'The still is not on the thread’s lane.';
+      if (web?.versionId && state.versions[web.versionId]?.laneId !== laneOfThread) return 'The version is not on the thread’s lane.';
+      if (op.thread.versionId && state.versions[op.thread.versionId]?.laneId !== laneOfThread) return 'The version is not on the thread’s lane.';
       if (op.comment.reply && !mine(op.thread.anchor.laneId)) return 'A reply in a thread on another Mac.';
       const comment = cleaned(op.comment, author, op.thread.anchor.laneId);
       if (typeof comment === 'string') return comment;

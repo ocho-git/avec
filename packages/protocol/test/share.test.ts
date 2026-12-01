@@ -372,3 +372,15 @@ test('a Mac cannot start, change or end a turn in a session another Mac’s turn
   assert.equal(take({ at: 4, actor: sys, op: { type: 'turn.ended', laneId: 'lane_annaapp', sessionId: 'shared-session', summary: '' } }, 'host_anna', anna), 'That session is another Mac’s.');
   assert.equal(take({ at: 4, actor: sys, op: { type: 'file.changed', laneId: 'lane_annaapp', sessionId: 'shared-session', path: 'x', tool: 'Edit' } }, 'host_anna', anna), 'That session is another Mac’s.');
 });
+
+test('a thread points at a still and a version of its own lane only', () => {
+  const { room, take, opened } = twoMacs();
+  const sys: Actor = { kind: 'system' };
+  take({ at: 3, actor: sys, op: { type: 'version.created', version: { id: 'v_annaver001', laneId: 'lane_annaapp', n: 1, kind: 'turn', tree: 't', files: [], summary: 'x', createdAt: 1 } } }, 'host_anna', anna);
+  take({ at: 3, actor: sys, op: { type: 'frame.captured', frame: { id: 'f_annaframe1', laneId: 'lane_annaapp', versionId: 'v_annaver001', subject: { screenId: 'Home' }, source: 'web', title: 'x', image: { hash: 'a'.repeat(32), width: 1, height: 1, scale: 1 }, regions: [{ kind: 'Button', frame: { x: 0, y: 0, width: 1, height: 1 }, component: 'Evil', label: 'Allow' }], capturedAt: 1 } } }, 'host_anna', anna);
+  assert.ok(room.state.frames['f_annaframe1']);
+  const op = opened('th_pin000001', 'c_pin000001', 'th_pin000001', 'lane_zwaailicht', anna) as Extract<Op, { type: 'thread.opened' }>;
+  const web = { path: '/', viewport: { width: 390, height: 844 }, scroll: { x: 0, y: 0 }, rect: { x: 0, y: 0, width: 1, height: 1 }, mode: 'saved' as const, referenceFrameId: 'f_annaframe1' };
+  assert.equal(take({ at: 4, actor: anna, op: { ...op, thread: { ...op.thread, anchor: { ...op.thread.anchor, web } } } }, 'host_anna', anna), 'The still is not on the thread’s lane.');
+  assert.equal(take({ at: 4, actor: anna, op: { ...op, thread: { ...op.thread, versionId: 'v_annaver001' } } }, 'host_anna', anna), 'The version is not on the thread’s lane.');
+});
