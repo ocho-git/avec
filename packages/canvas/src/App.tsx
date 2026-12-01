@@ -26,6 +26,7 @@ import { outline as outlineOf, type OutlineRow } from './model/outline.ts';
 import { loadPlace, savePlace, type Panels } from './model/place.ts';
 import { changedSinceLook, createSeenStore } from './model/seen.ts';
 import { framesWithOpenThreads, lastAgentReply, matchFrame, newId, placePins, threadsOf } from './model/threads.ts';
+import { resendId, strokesLeft, type Pending } from './model/resend.ts';
 import { compareFor, framesAsOf, stillsForReply, versionsOf, versionToShow } from './model/versions.ts';
 import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
@@ -457,14 +458,17 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     setDraft((now) => (now && now.strokes.length > 1 ? { ...now, strokes: now.strokes.slice(0, -1) } : null));
   }, []);
 
+  /** The thread and comment ids of a drawing being sent, kept for a retry. */
+  const drawingThread = useRef<Pending | null>(null);
+  const drawingComment = useRef<Pending | null>(null);
   /** Sends the drawing: its strokes first, then the thread that names them. */
   const sendDrawing = useCallback(async (text: string): Promise<string | null> => {
     if (!draft || !laneId) return 'There is no drawing.';
-    const ids: Id[] = [];
-    for (const stroke of draft.strokes) {
+    // A retry after a failure sends only the strokes not on the canvas yet, and the thread under the id it had.
+    const ids: Id[] = draft.strokes.map((s) => s.id);
+    for (const stroke of strokesLeft(store.getSnapshot().state, draft.strokes)) {
       const result = await propose({ type: 'stroke.added', stroke });
-      if (!result.ok) return result.reason;
-      ids.push(stroke.id);
+      if (!result.ok && !/reused id/i.test(result.reason)) return result.reason;
     }
     const first = draft.strokes[0]!.anchor;
     let anchor: Anchor;
@@ -473,10 +477,14 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       const box = strokeBox(draft.strokes)!;
       anchor = { laneId, place: { view, x: Math.round(box.x + box.width), y: Math.round(box.y) } };
     } else anchor = drawingAnchor(first);
-    const thread = { id: newId('th'), anchor, status: 'open' as const, strokes: ids, createdAt: 0 };
-    const comment = { id: newId('cm'), threadId: thread.id, author: { kind: 'system' as const }, text, mentions: [], createdAt: 0 };
+    const threadId = (drawingThread.current = resendId(drawingThread.current, ids.join(' '), () => newId('th'))).id;
+    const commentId = (drawingComment.current = resendId(drawingComment.current, ids.join(' '), () => newId('cm'))).id;
+    const thread = { id: threadId, anchor, status: 'open' as const, strokes: ids, createdAt: 0 };
+    const comment = { id: commentId, threadId, author: { kind: 'system' as const }, text, mentions: [], createdAt: 0 };
     const result = await propose({ type: 'thread.opened', thread, comment });
-    if (!result.ok) return result.reason;
+    if (!result.ok && !/reused id/i.test(result.reason)) return result.reason;
+    drawingThread.current = null;
+    drawingComment.current = null;
     const placedKey = draft.placedKey;
     setDraft(null);
     setSelection({ kind: 'thread', threadId: thread.id, ...(placedKey ? { key: `${thread.id}@${placedKey}` } : {}) });
