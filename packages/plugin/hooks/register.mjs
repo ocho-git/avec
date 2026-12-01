@@ -5,7 +5,30 @@ const DOWN = "Avec isn't running. Run `avec start`.";
 /** Per session id: its checkout, whether it is linked, whether a poll is running, what it said, a submit not yet confirmed, and how it listens. */
 const sessions = new Map();
 
-const state = async ($) => sessions.get(await $.session.id());
+/** Set once an interactive chat has started in this Claude process: only then is a chat's state made again. */
+let interactive = false;
+let toolsRegistered = false;
+const beginning = new Map();
+/**
+ * A chat's state. After /clear no session.start follows, and the state that session.end dropped is made again on the
+ * chat's next event, so Avec keeps working in that chat.
+ */
+const state = async ($) => {
+  const id = await $.session.id();
+  const known = sessions.get(id);
+  if (known || !interactive) return known;
+  if (!beginning.has(id)) beginning.set(id, (async () => begin($, id, await $.session.cwd()))().finally(() => beginning.delete(id)));
+  return beginning.get(id);
+};
+/** A chat's state and its timer: at session start, and again after /clear. */
+const begin = async ($, id, cwd) => {
+  const s = { id, cwd, base: BASE, connected: false, polling: false, said: new Set(), unconfirmed: undefined, mode: 'stream', listening: false, retryAt: 0, failures: 0, ownTools: toolsRegistered };
+  try { s.mine = String(JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)).version ?? '') || undefined; } catch { /* Said by nobody. */ }
+  sessions.set(id, s);
+  await hello($, s);
+  $.clock.every(1500, () => tick($, s));
+  return s;
+};
 
 // Nothing a project can set decides what this plugin runs or where the agent key goes. A project's settings can set
 // environment variables, so none is read here: the daemon is this Mac's own on 127.0.0.1:4747, and the user's home
@@ -523,16 +546,13 @@ export function register(on, options = {}) {
   on('session.start', async ($, e, next) => {
     if (!e.isInteractive) return next(e);
     try {
+      interactive = true;
       const id = await $.session.id();
-      const s = { id, cwd: e.cwd, base: BASE, connected: false, polling: false, said: new Set(), unconfirmed: undefined, mode: 'stream', listening: false, retryAt: 0, failures: 0 };
-      try { s.mine = String(JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)).version ?? '') || undefined; } catch { /* Said by nobody. */ }
-      sessions.set(id, s);
       await $.command.register({ name: 'avec', description: 'Start Avec, add this project and open its canvas', immediate: true });
       await $.command.register({ name: 'avec-connect', description: 'Connect this chat to the Avec canvas', immediate: true });
       await $.command.register({ name: 'avec-resume', description: 'Resume paused Avec canvas delivery', immediate: true });
-      try { await registerTools($); s.ownTools = true; } catch { /* An older Claude Code: the tool server's tools stand. */ }
-      await hello($, s);
-      $.clock.every(1500, () => tick($, s));
+      try { await registerTools($); toolsRegistered = true; } catch { /* An older Claude Code: the tool server's tools stand. */ }
+      await begin($, id, e.cwd);
     } catch { /* Avec never stops a session from starting. */ }
     return next(e);
   });

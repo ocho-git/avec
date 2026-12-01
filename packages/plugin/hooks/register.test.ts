@@ -28,6 +28,7 @@ const world = async ($: T[0], on: T[1], w: World = {}, cwd = '/repo', sessionId 
   mock.env(on, w.env ?? {})
   mock.store(on, { projects: w.known ?? ['/repo'] })
   on('session.id', () => ({ value: sessionId }))
+  on('session.cwd', (() => ({ value: cwd })) as never)
   on('command.register', () => ({ value: {} }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', ($, e) => { submitted.push(e.text); return { text: e.text } })
@@ -245,4 +246,17 @@ test('a linked chat that ends says bye, so the lane is free at once', async ($, 
   const w = await world($, on)
   await $.session.end({ reason: 'exit', sessionId: 'chat-aaaaaa' } as never)
   expect(w.calls).toContain('bye')
+})
+
+test('after /clear the chat keeps working: its state is made again on the next event', async ($, on) => {
+  on('session.end', ((_: unknown, e: object) => ({ ...e, sessionId: 'chat-aaaaaa' })) as never)
+  on('turn.start', ((_: unknown, e: { turnId: string }) => ({ turnId: e.turnId })) as never)
+  const w = await world($, on, { stream: { lines: ['\n'] } })
+  await $.session.end({ reason: 'clear', sessionId: 'chat-aaaaaa' } as never)
+  const before = w.calls.length
+  await $.turn.start({ turnId: 't2' } as never)
+  expect(w.calls.slice(before)).toContain('hello')
+  expect(w.calls.slice(before)).toContain('start')
+  await w.clock.advance(1500)
+  expect(w.spawned.length).toBeGreaterThan(0)
 })
