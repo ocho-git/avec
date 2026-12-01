@@ -402,3 +402,14 @@ test('an agent here can neither read nor answer a thread on another Mac’s lane
   await assert.rejects(lanes.context('t_theirs0004', { agent: 'claude' }), /another Mac/);
   assert.throws(() => lanes.reply('t_theirs0004', 'Done.', 'done', { agent: 'claude' }), /another Mac/);
 });
+
+test('a chat linked once does not keep every other chat of the lane from comments once it has gone quiet', () => {
+  const { store, lanes, lane, say, hook } = setup();
+  lanes.nativeQuietMs = 50;
+  store.setMeta(`native:${lane.id}:claude`, 'linked-gone');
+  store.setMeta(`binding:${lane.id}:claude`, 'linked-gone');
+  store.setMeta(`native-seen:${lane.id}:claude`, String(Date.now() - 1000)); // Quiet for a second: closed.
+  say(me, 'hhhhhhh1');
+  const answer = hook('UserPromptSubmit', 's-other', { permission_mode: 'default' }) as { hookSpecificOutput?: { additionalContext: string } } | undefined;
+  assert.match(answer?.hookSpecificOutput?.additionalContext ?? '', /c_hhhhhhh1/, 'another chat of the lane gets it');
+});

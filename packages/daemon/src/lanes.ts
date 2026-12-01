@@ -600,8 +600,11 @@ export class Lanes {
     // A linked chat that is open owns delivery. Once it has been quiet for a while it is closed, and the hooks
     // and a woken turn deliver again: otherwise a lane linked once would get nothing for good.
     if (this.nativeActive(laneId, agent)) return undefined;
+    // The chat linked last has the lane while it is open; once it has been quiet as long as a closed one, any
+    // session of the lane may be handed comments again (the same rule as the linked chat itself, `nativeActive`).
     const bound = this.store.meta(`binding:${laneId}:${agent}`);
-    if (bound && bound !== sessionId && !this.#woken.has(sessionId)) return undefined;
+    const boundOpen = bound !== undefined && bound !== '' && (this.store.meta(`native:${laneId}:${agent}`) !== bound || this.nativeActive(laneId, agent));
+    if (bound && boundOpen && bound !== sessionId && !this.#woken.has(sessionId)) return undefined;
     if (this.work.get(laneId, agent)?.phase === 'paused') return undefined;
     // Linked desktop chats receive comments through their durable Codex inbox.
     // Hooks (including other chats in this checkout) must not race that delivery.
