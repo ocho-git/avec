@@ -58,7 +58,7 @@ test('/avec in a known project registers it and has Claude open the canvas in th
   const answer = await w.run()
   await w.clock.settle()
   // Claude opens the pane, so it gets a viewer link: it can answer nothing for the owner.
-  expect(cli(w.ran).map((r) => r.argv)).toEqual([[RELEASE, 'open', '--no-browser', '--view']])
+  expect(cli(w.ran).map((r) => r.argv)).toEqual([[RELEASE, 'open', '--no-browser', '--view', '--no-start']])
   expect(w.ran.find((r) => r.argv[0] === RELEASE)?.cwd).toBe('/repo')
   expect(w.appended().join('\n')).toContain(LINK)
   expect(w.submitted).toEqual(['Avec · open the canvas'])
@@ -79,26 +79,20 @@ test('/avec runs what it starts with a fixed PATH and Avec’s own folder, whate
 test('without a Browser pane the canvas opens in the browser', async ($, on) => {
   const w = await chat($, on, { known: ['/repo'] })
   const answer = await w.run()
-  expect(cli(w.ran).map((r) => r.argv)).toEqual([[RELEASE, 'open', '--no-browser'], ['/usr/bin/open', LINK]])
+  expect(cli(w.ran).map((r) => r.argv)).toEqual([[RELEASE, 'open', '--no-browser', '--no-start'], ['/usr/bin/open', LINK]])
   expect(answer.text).toBe('Avec · zwaailicht on main · opened the canvas in your browser.')
 })
 
-test('a checkout Avec has not seen runs none of its commands until the person says yes, once', async ($, on) => {
-  const no = await chat($, on, { answer: 'Not now' })
-  await no.run()
-  await no.clock.settle()
-  expect(cli(no.ran).map((r) => r.argv)[0]).toEqual([RELEASE, 'open', '--no-browser', '--no-start'])
-  expect(no.asked.length).toBe(1)
-  expect(cli(no.ran).some((r) => r.argv[1] === 'capture')).toBe(false)
-})
-
-test('a yes captures the screens', async ($, on) => {
-  const w = await chat($, on, { answer: 'Capture now' })
-  await w.run()
-  await w.clock.settle()
-  expect(cli(w.ran).some((r) => r.argv.join(' ') === `${RELEASE} capture`)).toBe(true)
-  expect(w.logs.at(-1)).toBe('Avec · 12 stills captured in 40 s.')
-})
+for (const known of [[], ['/repo']]) {
+  test(`/avec never runs the project’s own commands or answers the first-build question (${known.length ? 'known' : 'new'} project)`, async ($, on) => {
+    const w = await chat($, on, { known })
+    await w.run()
+    await w.clock.settle()
+    expect(cli(w.ran).every((r) => r.argv[0] === '/usr/bin/open' || r.argv.includes('--no-start'))).toBe(true)
+    expect(cli(w.ran).some((r) => r.argv[1] === 'capture' || r.argv[1] === 'web')).toBe(false)
+    expect(w.asked).toEqual([])
+  })
+}
 
 test('/avec without Avec installed says where to get it', async ($, on) => {
   const w = await chat($, on, { installed: false })

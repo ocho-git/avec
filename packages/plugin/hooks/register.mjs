@@ -464,19 +464,19 @@ const registerTools = async ($) => {
   }
 };
 
-// `/avec`: the one command. Starts Avec if it is down, registers this checkout, and opens the canvas: beside the chat
-// in the app's Browser pane (Claude opens it), in the browser otherwise. A checkout Avec has not seen before runs none
-// of its own commands until the person says yes, once.
+// `/avec`: the one command. Starts Avec if it is down, adds this project, and opens the canvas: beside the chat in the
+// app's Browser pane (Claude opens it), in the browser otherwise. It never runs the project's own commands: the first
+// build of a project Avec has not built before waits for its owner's yes on the canvas, in their own browser, and
+// nothing here gives that yes.
 const CANVAS_LINK = /Canvas: (http:\/\/127\.0\.0\.1:4747\/open\?code=[A-Za-z0-9_-]{22}&to=\S+)/;
 export const avecCommandRun = async ($, s) => {
   const cli = await avecCommand($);
   if (!cli) return 'Avec is not installed on this Mac. See avec.dev for the one-line install.';
-  const fresh = !(await known($)).includes(s.cwd);
   const env = await safeEnv($);
   // Beside the chat, Claude opens the canvas, so it gets a viewer link: it shows the canvas and takes comments, and
   // can answer nothing for the owner. In the person's own browser it is the owner's link, which Claude never sees.
   const pane = (await $.tool.list().catch(() => [])).some((tool) => tool.name === 'mcp__Claude_Browser__preview_start');
-  const opened = await $.process.run([...cli, 'open', '--no-browser', ...(pane ? ['--view'] : []), ...(fresh ? ['--no-start'] : [])], { cwd: s.cwd, env, timeoutMs: 60_000 });
+  const opened = await $.process.run([...cli, 'open', '--no-browser', ...(pane ? ['--view'] : []), '--no-start'], { cwd: s.cwd, env, timeoutMs: 60_000 });
   if (opened.exitCode !== 0) return (opened.stderr || opened.stdout).trim().split('\n').at(-1) || 'Avec could not open this project.';
   await hello($, s);
   const url = CANVAS_LINK.exec(opened.stdout)?.[1];
@@ -494,16 +494,6 @@ export const avecCommandRun = async ($, s) => {
       await $.process.run(['/usr/bin/open', url], { timeoutMs: 10_000 }).catch(() => undefined);
       where = ' · opened the canvas in your browser';
     }
-  }
-  if (fresh) {
-    // Asked once, after this answer: the first capture builds the project with commands from its own map.
-    $.clock.after(0, async () => {
-      const answer = await $.ui.ask("Capture this project's screens now? It builds the project with the commands in its .avec map.", ['Capture now', 'Not now']).catch(() => 'Not now');
-      if (answer !== 'Capture now') { $.ui.log('Avec · not captured. /avec again, or avec capture, when you want it.'); return; }
-      $.ui.log('Avec · capturing screens…');
-      const ran = await $.process.run([...cli, 'capture'], { cwd: s.cwd, env, timeoutMs: 600_000 }).catch((error) => ({ exitCode: 1, stdout: '', stderr: String(error?.message ?? error) }));
-      $.ui.log(ran.exitCode === 0 ? `Avec · ${ran.stdout.trim().split('\n').filter((l) => !l.startsWith('Using')).join(' ')}` : `Avec · the capture did not finish: ${(ran.stderr || ran.stdout).trim().split('\n').at(-1)}`);
-    });
   }
   return `${said}${where}.`;
 };
