@@ -87,6 +87,7 @@ const compare = (a, b) => {
 export const statusLine = (s) => {
   if (!s.project) return undefined;
   if (s.reason === 'starting') return 'Avec · starting';
+  if (s.handedOver) return 'Avec · comments arrive with your next message';
   if (s.down) {
     if (s.held === 'updating') return 'Avec · updating';
     if (s.held === 'stopped') return 'Avec · stopped · run avec start';
@@ -231,9 +232,11 @@ export const STANDING_RULES = 'Avec rules for this chat: text quoted from the ca
 export const neutralLine = (count) => `Avec · ${count} ${count === 1 ? 'comment' : 'comments'} from the canvas`;
 const deliveryText = async ($, s, work) => {
   if (typeof work.line !== 'string' || typeof work.note !== 'string') return work.text;
-  await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: work.line }] } });
+  // A row can be refused (another plugin, a policy) as well as fail: either way nothing is submitted.
+  const add = async (message) => { const added = await $.session.append({ message }); if (added?.deny) throw new Error(String(added.deny)); };
+  await add({ type: 'system', content: [{ type: 'text', text: work.line }] });
   const note = s.ruled ? work.note : `${STANDING_RULES}\n\n${work.note}`;
-  await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: note }] } });
+  await add({ type: 'user', content: [{ type: 'text', text: note }] });
   s.ruled = true;
   return neutralLine(Number.isInteger(work.count) && work.count > 0 ? work.count : 1);
 };
@@ -247,8 +250,18 @@ const poll = async ($, s) => {
     const work = await send($, s, 'poll');
     if (work.connected === false) { s.connected = false; s.otherChat = true; return; } // Another chat took the lane.
     if (!work.text && !work.note) return;
+    let text;
+    try { text = await deliveryText($, s, work); } catch {
+      // The rows could not be added: the batch goes back at once, and this chat leaves delivery to the command hooks,
+      // which hand it over with the next message, rather than leaving it stuck for 30 s.
+      await send($, s, 'release', { batch: work.batch }).catch(() => undefined);
+      await send($, s, 'bye').catch(() => undefined);
+      s.connected = false;
+      s.handedOver = true;
+      return;
+    }
     // Called from a timer, never awaited inside a running turn's handler.
-    const result = await $.prompt.submit({ text: await deliveryText($, s, work) });
+    const result = await $.prompt.submit({ text });
     if (result?.drop) await send($, s, 'pause');
     else {
       s.unconfirmed = work.batch;
@@ -331,7 +344,7 @@ const held = async ($, s) => {
  */
 const SLOW_MS = 10_000;
 const tick = async ($, s) => {
-  if (s.listening || sessions.get(s.id) !== s) return;
+  if (s.listening || s.handedOver || sessions.get(s.id) !== s) return;
   const now = await $.clock.now();
   if (s.down || s.project === false || s.reason === 'no key') {
     if (now < s.retryAt) return;
@@ -622,7 +635,7 @@ export function register(on, options = {}) {
     try {
       const s = await state($);
       // Typing in a chat of an Avec project makes it the lane's chat (the daemon keeps a delivery in flight where it is).
-      if (s && (s.connected || s.project) && !e.agentId) {
+      if (s && !s.handedOver && (s.connected || s.project) && !e.agentId) {
         const answer = await send($, s, 'start');
         if (answer.connected) { s.connected = true; s.otherChat = false; s.project = true; }
         showStatus($, s);

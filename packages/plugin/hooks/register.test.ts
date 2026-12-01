@@ -260,3 +260,17 @@ test('after /clear the chat keeps working: its state is made again on the next e
   await w.clock.advance(1500)
   expect(w.spawned.length).toBeGreaterThan(0)
 })
+
+test('if the rows cannot be added, the batch goes back at once and this chat leaves delivery to the hooks', async ($, on) => {
+  on('session.append', (() => ({ deny: 'refused' })) as never)
+  let polls = 0
+  const w = await world($, on, { daemon: { poll: () => (++polls === 1 ? { connected: true, batch: 'b1', count: 1, line: 'Avec · Sara: "hi"', note: 'note', text: 'note' } : { connected: true }) }, stream: { lines: ['{"t":"work"}\n'] } })
+  await w.clock.advance(1500)
+  expect(w.submitted).toEqual([])
+  expect(w.calls).toContain('release')
+  expect(w.calls).toContain('bye')
+  expect(w.shown.at(-1)).toBe('Avec · comments arrive with your next message')
+  const after = w.calls.length
+  await w.clock.advance(6000)
+  expect(w.calls.length).toBe(after)
+})

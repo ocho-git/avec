@@ -95,6 +95,14 @@ function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<str
     lanes.onHook({ managed: true, agent: 'claude', cwd: lane.repoRoot, session_id: session, hook_event_name: action === 'start' ? 'UserPromptSubmit' : 'Stop' });
   }
   if (action === 'ack') confirm(store, lanes, lane.id, session, body.batch);
+  // The chat could not take this batch in (its plugin could not add the rows): let it go at once, to be offered again.
+  if (action === 'release' && typeof body.batch === 'string') {
+    const work = lanes.work.get(lane.id, 'claude');
+    if (work?.id === body.batch && work.sessionId === session && work.phase === 'sending' && !work.commentIds.some((id) => store.state.deliveredByAgent[`${id}:claude`])) {
+      store.setMeta(`work:${lane.id}:claude`, '');
+      store.append({ kind: 'system' }, { type: 'work.updated', laneId: lane.id, agent: 'claude', commentIds: work.commentIds, phase: 'queued' });
+    }
+  }
   if (action === 'pong' && typeof body.id === 'string') { const ping = pings.get(body.id); if (ping?.laneId === lane.id) ping.done(session); }
   if (action !== 'poll') return { connected: true };
   const active = lanes.work.get(lane.id, 'claude');

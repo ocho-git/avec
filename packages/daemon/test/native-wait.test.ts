@@ -223,3 +223,24 @@ test('a linked chat leaves no binding behind: none is written, an old one is cle
     assert.ok(!own.store.meta(`binding:${lane.id}:claude`));
   } finally { await own.close(); }
 });
+
+test('a batch the chat could not take in is let go at once, to be offered again', async () => {
+  const own = await startDaemon({ port: 0, home: temp('home-release'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const repo = temp('repo-release');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const root = sh('git', 'rev-parse', '--show-toplevel');
+  const native = async (action: string, extra: object = {}) => (await (await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session: 'chat-rel001', action, ...extra }) })).json()) as { batch?: string };
+  try {
+    const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: root }) })).json()) as Lane;
+    await native('hello');
+    own.store.append(own.me, { type: 'thread.opened', thread: { id: 't_rel00001', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() - 1000 }, comment: { id: 'c_rel00001', threadId: 't_rel00001', author: own.me, text: '@claude hi', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() - 1000 } });
+    const first = await native('poll');
+    assert.ok(first.batch);
+    assert.equal((await native('poll')).batch, undefined, 'on its way: not offered twice');
+    await native('release', { batch: first.batch });
+    assert.ok((await native('poll')).batch, 'let go: offered again at once');
+  } finally { await own.close(); }
+});
