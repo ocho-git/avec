@@ -5,7 +5,7 @@
 // So: no timers, nothing kept only in memory that matters, and pings answered without waking up.
 import { DurableObject } from 'cloudflare:workers';
 import { DEFAULT_RUNG, RUNGS, emptyProgress, isRung, levelOn, maySeeChat, parseClientMessage, progressOf, rungOfByte, type Progress, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
-import { Room, closes, type RoomStorage, type Who } from '../core.ts';
+import { Room, closes, splitParts, type RoomStorage, type Who } from '../core.ts';
 import { coverOf, sameGlance, type Glance } from '../glance.ts';
 import { compose, due } from '../mail.ts';
 import { directory, type Env } from './auth.ts';
@@ -131,8 +131,7 @@ export class CanvasRoom extends DurableObject<Env> {
         return { ...(version ? { version } : {}), seq, marks, ...(lastAt !== undefined ? { lastAt } : {}), state: rows.map((row) => row.data).join('') };
       },
       saveSnapshot: (snapshot) => {
-        const parts: string[] = [];
-        for (let i = 0; i < snapshot.state.length; i += SNAPSHOT_PART) parts.push(snapshot.state.slice(i, i + SNAPSHOT_PART));
+        const parts = splitParts(snapshot.state, SNAPSHOT_PART);
         this.ctx.storage.transactionSync(() => {
           sql.exec('delete from snapshot');
           parts.forEach((data, part) => sql.exec('insert into snapshot (part, data) values (?, ?)', part, data));

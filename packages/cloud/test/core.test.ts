@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { comparable, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
-import { REDUCER_VERSION, Room, SNAPSHOT_EVERY, closes, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
+import { REDUCER_VERSION, Room, SNAPSHOT_EVERY, closes, splitParts, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
 
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
 const anna: Person = { kind: 'person', id: 'p_anna', name: 'Anna' };
@@ -248,4 +248,22 @@ test('a stored row that cannot be applied is stored as skipped, so a page readin
   const kept: LogEntry[] = [own({ type: 'lane.registered', lane }), { seq: 2, at: 1, actor: { kind: 'system' }, op: { type: 'frame.captured', frame: { id: 'f_bad' } } } as unknown as LogEntry];
   new Room('c1', { load: () => kept, append: () => {}, logId: () => 'l', replace: (e) => { kept[e.seq - 1] = e; } });
   assert.equal(kept[1]!.op.type as string, 'entry.skipped');
+});
+
+test('snapshot parts are never cut inside a character', () => {
+  const text = `a${'😀'.repeat(5)}b`;
+  for (let size = 1; size <= 6; size++) {
+    const parts = splitParts(text, Math.max(2, size));
+    assert.equal(parts.join(''), text);
+    assert.ok(parts.every((p) => !/[\uD800-\uDBFF]$/.test(p) && !/^[\uDC00-\uDFFF]/.test(p)), `whole characters at ${size}`);
+  }
+});
+
+test('a snapshot that cannot be saved is not tried again on every entry', () => {
+  seq = 0;
+  let tries = 0;
+  const room = new Room('c1', { load: () => [], append: () => {}, logId: () => 'l', saveSnapshot: () => { tries++; throw new Error('too big'); } });
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  for (let i = 0; i < SNAPSHOT_EVERY + 300; i++) room.forward('host_mac', jip, [own({ type: 'agent.message', laneId: 'lane_zwaailicht', sessionId: 's', text: `${i}` })]);
+  assert.equal(tries, 1, 'tried once, then again only after as many entries more');
 });
