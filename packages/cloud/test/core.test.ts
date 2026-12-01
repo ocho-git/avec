@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { comparable, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
-import { REDUCER_VERSION, Room, SNAPSHOT_EVERY, closes, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
+import { REDUCER_VERSION, Room, SNAPSHOT_EVERY, closes, splitParts, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
 
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
 const anna: Person = { kind: 'person', id: 'p_anna', name: 'Anna' };
@@ -248,4 +248,51 @@ test('a stored row that cannot be applied is stored as skipped, so a page readin
   const kept: LogEntry[] = [own({ type: 'lane.registered', lane }), { seq: 2, at: 1, actor: { kind: 'system' }, op: { type: 'frame.captured', frame: { id: 'f_bad' } } } as unknown as LogEntry];
   new Room('c1', { load: () => kept, append: () => {}, logId: () => 'l', replace: (e) => { kept[e.seq - 1] = e; } });
   assert.equal(kept[1]!.op.type as string, 'entry.skipped');
+});
+
+test('snapshot parts are never cut inside a character', () => {
+  const text = `a${'😀'.repeat(5)}b`;
+  for (let size = 1; size <= 6; size++) {
+    const parts = splitParts(text, Math.max(2, size));
+    assert.equal(parts.join(''), text);
+    assert.ok(parts.every((p) => !/[\uD800-\uDBFF]$/.test(p) && !/^[\uDC00-\uDFFF]/.test(p)), `whole characters at ${size}`);
+  }
+});
+
+test('a snapshot that cannot be saved is not tried again on every entry', () => {
+  seq = 0;
+  let tries = 0;
+  const room = new Room('c1', { load: () => [], append: () => {}, logId: () => 'l', saveSnapshot: () => { tries++; throw new Error('too big'); } });
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  for (let i = 0; i < SNAPSHOT_EVERY + 300; i++) room.forward('host_mac', jip, [own({ type: 'agent.message', laneId: 'lane_zwaailicht', sessionId: 's', text: `${i}` })]);
+  assert.equal(tries, 1, 'tried once, then again only after as many entries more');
+});
+
+test('a room woken from a snapshot knows how far each Mac got, refused entries included', () => {
+  seq = 0;
+  const kept: LogEntry[] = [];
+  let saved: Snapshot | undefined;
+  const marks = new Map<string, number>();
+  const store = (): RoomStorage => ({ load: (after = 0) => kept.filter((e) => e.seq > after), append: (e) => void kept.push(e), logId: () => 'l', snapshot: () => saved, saveSnapshot: (s) => void (saved = s), marks: () => marks.entries(), setMark: (h, s) => void marks.set(h, s) });
+  const room = new Room('c1', store());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  room.forward('host_anna', anna, [{ ...own({ type: 'lane.registered', lane: { ...lane, id: 'lane_annaapp' } }) }]);
+  for (let i = 0; i < SNAPSHOT_EVERY; i++) room.forward('host_mac', jip, [own({ type: 'agent.message', laneId: 'lane_zwaailicht', sessionId: 's', text: `${i}` })]);
+  const refused = own({ type: 'turn.started', turnId: 'turn bad', laneId: 'lane_annaapp', sessionId: 'x' });
+  room.forward('host_anna', anna, [refused]);
+  assert.ok(saved, 'a snapshot was saved');
+  const woken = new Room('c1', store());
+  const yours = (host: string) => (woken.hostHello(host, 0)[0] as { yours?: number }).yours;
+  assert.equal(yours('host_mac'), (room.hostHello('host_mac', 0)[0] as { yours?: number }).yours);
+  assert.equal(yours('host_anna'), refused.seq, 'past its refused entry');
+});
+
+test('mixed versions: a v0.4.1 Mac still forwards progress as entries, and the new room takes them', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  const answer = room.forward('host_mac', jip, [own({ type: 'capture.updated', laneId: 'lane_zwaailicht', versionId: 'v_oldversion', phase: 'updating' }), own({ type: 'work.updated', laneId: 'lane_zwaailicht', agent: 'claude', commentIds: [], phase: 'queued' })]);
+  assert.equal(answer.refused.length, 0);
+  assert.equal(room.state.captures?.['lane_zwaailicht']?.phase, 'updating', 'pages read it from the log as before');
+  assert.equal((room.hostHello('host_mac', 0)[0] as { workStatus?: boolean }).workStatus, true, 'the room still says it takes them');
 });

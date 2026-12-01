@@ -202,8 +202,10 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             if (!fits) end();
             else {
               clearTimeout(timer);
+              // Ready means caught up to the head the welcome named, not the first batch of it: what is worked out
+              // from the whole log (who has seen what, what to tell) must not start from part of it.
               if (sink.seq() < catchupHead) timer = setTimeout(end, welcomeTimeoutMs);
-              sink.status('ready');
+              else sink.status('ready');
             }
           } else if (message.t === 'progress') {
             sink.progress?.(message.progress);

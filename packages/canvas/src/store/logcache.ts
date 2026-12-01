@@ -18,8 +18,11 @@ export interface LogCache {
   clear(key: string): void;
 }
 
+/** How many canvases a browser keeps: the one used longest ago goes first. */
+export const KEPT_CANVASES = 20;
+
 /** In memory, for tests and for pages with no IndexedDB. */
-export function memoryCache(): LogCache & { held: Map<string, CachedLog> } {
+export function memoryCache(limit = KEPT_CANVASES): LogCache & { held: Map<string, CachedLog> } {
   const held = new Map<string, CachedLog>();
   return {
     held,
@@ -30,7 +33,9 @@ export function memoryCache(): LogCache & { held: Map<string, CachedLog> } {
     append: (key, logId, entries, person) => {
       const log = held.get(key);
       const base = log && log.logId === logId && log.person === person ? log.entries : [];
+      held.delete(key); // Most recently used last.
       held.set(key, { ...(logId ? { logId } : {}), ...(person ? { person } : {}), entries: [...base, ...entries.filter((e) => e.seq > (base.at(-1)?.seq ?? 0))] });
+      while (held.size > limit) held.delete(held.keys().next().value!);
     },
     clear: (key) => void held.delete(key),
   };
@@ -43,11 +48,13 @@ const DB = 'avec-log';
  * where IndexedDB is missing (a private window, a test): the page then reads the whole log as before. Writes are
  * queued in order, and adding entries never rewrites the ones held.
  */
-export function indexedCache(): LogCache | undefined {
-  if (typeof indexedDB === 'undefined') return undefined;
+export function indexedCache(limit = KEPT_CANVASES, factory: IDBFactory | undefined = typeof indexedDB === 'undefined' ? undefined : indexedDB): LogCache | undefined {
+  if (!factory) return undefined;
+  /** Set when a write failed (the disk full, the quota spent): from then on nothing is kept, and the page carries on. */
+  let broken = false;
   let db: Promise<IDBDatabase> | undefined;
   const open = () => (db ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB, 1);
+    const request = factory.open(DB, 1);
     request.onupgradeneeded = () => {
       request.result.createObjectStore('entries');
       request.result.createObjectStore('logs');
@@ -62,11 +69,20 @@ export function indexedCache(): LogCache | undefined {
       const request = work(t.objectStore('entries'), t.objectStore('logs'));
       t.oncomplete = () => resolve(request ? request.result : undefined);
       t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error ?? new Error('The browser stopped a write.'));
     }));
   let queue: Promise<unknown> = Promise.resolve();
-  const later = (job: () => Promise<unknown>) => { queue = queue.then(job, job).catch(() => undefined); };
+  const later = (job: () => Promise<unknown>) => {
+    if (broken) return;
+    queue = queue.then(job, job).catch(() => {
+      // A write that failed: keep nothing more, drop what is there, and let the page go on without it.
+      broken = true;
+      void open().then((d) => { const t = d.transaction(['entries', 'logs'], 'readwrite'); t.objectStore('entries').clear(); t.objectStore('logs').clear(); }).catch(() => undefined);
+    });
+  };
   return {
     load: async (key) => {
+      if (broken) return undefined;
       try {
         const log = await tx<{ logId?: string; person?: string }>('readonly', (_e, logs) => logs.get(key));
         const entries = await tx<LogEntry[]>('readonly', (e) => e.getAll(range(key)));
@@ -81,9 +97,16 @@ export function indexedCache(): LogCache | undefined {
         // Another log, or another person, under this canvas: what was held goes.
         const same = !!log && log.logId === logId && log.person === person;
         if (log && !same) e.delete(range(key));
-        if (!same) logs.put({ ...(logId ? { logId } : {}), ...(person ? { person } : {}) }, key);
+        logs.put({ ...(logId ? { logId } : {}), ...(person ? { person } : {}), usedAt: Date.now() }, key);
         for (const entry of entries) e.put(entry, [key, entry.seq]);
       });
+      // More canvases than the limit: the one used longest ago goes.
+      const all = await tx<{ usedAt?: number }[]>('readonly', (_e, logs) => logs.getAll());
+      const keys = await tx<IDBValidKey[]>('readonly', (_e, logs) => logs.getAllKeys());
+      if (all && keys && all.length > limit) {
+        const oldest = keys.map((k, i) => ({ k: String(k), at: all[i]?.usedAt ?? 0 })).sort((a, b) => a.at - b.at).slice(0, all.length - limit);
+        await tx('readwrite', (e, logs) => { for (const { k } of oldest) { e.delete(range(k)); logs.delete(k); } });
+      }
     }),
     clear: (key) => later(() => tx('readwrite', (e, logs) => { e.delete(range(key)); logs.delete(key); })),
   };

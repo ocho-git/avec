@@ -65,6 +65,23 @@ export const REDUCER_VERSION = (() => {
   return hash.toString(16);
 })();
 
+/**
+ * A long text cut into parts of at most `size` UTF-16 units, never between the two halves of one character (an
+ * emoji, say), so the parts joined again are the text exactly.
+ */
+export function splitParts(text: string, size: number): string[] {
+  const parts: string[] = [];
+  let at = 0;
+  while (at < text.length) {
+    let end = Math.min(text.length, at + size);
+    const code = text.charCodeAt(end - 1);
+    if (end < text.length && code >= 0xd800 && code <= 0xdbff) end--; // A high surrogate: its pair goes with it.
+    parts.push(text.slice(at, end));
+    at = end;
+  }
+  return parts;
+}
+
 /** How many entries a room holds in memory after its snapshot before it saves a new one. */
 export const SNAPSHOT_EVERY = 500;
 
@@ -153,14 +170,18 @@ export class Room {
   }
 
   /** Saves the state once enough entries followed the last snapshot; the room then holds only what comes after. */
+  /** How many entries after the snapshot before the next try: it doubles after a failed save, so one is not retried on every entry. */
+  #snapshotAfter = SNAPSHOT_EVERY;
   #snapshotIfDue(): void {
-    if (!this.#storage.saveSnapshot || this.#entries.length < SNAPSHOT_EVERY) return;
+    if (!this.#storage.saveSnapshot || this.#entries.length < this.#snapshotAfter) return;
     const snapshot: Snapshot = { version: REDUCER_VERSION, seq: this.#state.seq, state: JSON.stringify(this.#state), marks: [...this.#marks], ...(this.lastAt !== undefined ? { lastAt: this.lastAt } : {}) };
     try {
       this.#storage.saveSnapshot(snapshot);
       this.#base = snapshot;
       this.#entries = [];
+      this.#snapshotAfter = SNAPSHOT_EVERY;
     } catch (error) {
+      this.#snapshotAfter = this.#entries.length + this.#snapshotAfter;
       console.warn(`canvas ${this.canvasId}: a snapshot could not be saved; the room keeps its entries: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
