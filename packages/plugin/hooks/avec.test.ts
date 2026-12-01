@@ -74,6 +74,7 @@ test('/avec runs what it starts with a fixed PATH and Avec’s own folder, whate
   expect(env.NODE_OPTIONS).toBe('')
   expect(env.AVEC_HOME).toBe(`${HOME}/Library/Application Support/Avec`)
   expect(env.AVEC_DAEMON).toBe('')
+  expect(env.HOME).toBe(HOME)
 })
 
 test('without a Browser pane the canvas opens in the browser', async ($, on) => {

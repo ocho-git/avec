@@ -324,6 +324,8 @@ try {
       process.on('exit', unlock);
       const daemon = await startDaemon({ port, onStop: done });
       writeFileSync(pidFile, String(process.pid));
+      // Where the plugin's hooks find this daemon: they read no environment, so a daemon on another port says so here.
+      writeFileSync(join(home, 'address'), `http://127.0.0.1:${daemon.port}\n`, { mode: 0o600 });
       console.log(`${new Date().toISOString()} avec daemon on ${base}, data in ${daemon.store.dir}`);
       for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void daemon.close().then(done));
       break;

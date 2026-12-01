@@ -15,7 +15,7 @@ test('Codex command hook namespaces sessions, forwards context and skips managed
   await new Promise<void>((r) => http.listen(0, '127.0.0.1', r));
   const port = (http.address() as { port: number }).port;
   const run = (managed: boolean) => new Promise<string>((resolve, reject) => {
-    const child = spawn(process.execPath, [join(PLUGIN_DIR, 'bin/codex-hook.mjs')], { env: { ...process.env, AVEC_MANAGED: managed ? '1' : '0', AVEC_DAEMON: `http://127.0.0.1:${port}` }, stdio: 'pipe' });
+    const child = spawn(process.execPath, [join(PLUGIN_DIR, 'bin/codex-hook.mjs'), `--avec-daemon=http://127.0.0.1:${port}`], { env: { ...process.env, AVEC_MANAGED: managed ? '1' : '0' }, stdio: 'pipe' });
     let out = ''; child.stdout.on('data', (b) => out += b); child.on('error', reject); child.on('close', () => resolve(out));
     child.stdin.end(JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: '/test', session_id: 'native' }));
   });

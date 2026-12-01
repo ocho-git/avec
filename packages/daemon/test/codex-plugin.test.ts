@@ -28,7 +28,7 @@ test('installed Codex plugin starts with literal args, reads context and builds 
   cpSync(PLUGIN_DIR, dir, { recursive: true });
   const config = JSON.parse(readFileSync(join(dir, 'codex.mcp.json'), 'utf8')).mcpServers.avec;
   // The compatibility loader resolves cwd against the install, but passes args verbatim.
-  const child = spawn(config.command, config.args, { cwd: resolve(dir, config.cwd ?? '.'), env: { ...process.env, ...config.env, AVEC_HOME: home, PWD: '/not/a/lane', AVEC_MANAGED: '0', AVEC_DAEMON: `http://127.0.0.1:${(http.address() as { port: number }).port}` }, stdio: 'pipe' });
+  const child = spawn(config.command, [...config.args, `--avec-home=${home}`, `--avec-daemon=http://127.0.0.1:${(http.address() as { port: number }).port}`], { cwd: resolve(dir, config.cwd ?? '.'), env: { ...process.env, ...config.env, PWD: '/not/a/lane', AVEC_MANAGED: '0' }, stdio: 'pipe' });
   let errors = ''; child.stderr.on('data', (b) => errors += b);
   const pending = new Map<number, { resolve(v: any): void; reject(e: Error): void }>();
   const lines = createInterface({ input: child.stdout });
@@ -74,8 +74,9 @@ test('installed Codex plugin starts with literal args, reads context and builds 
 });
 
 /** Starts the plugin's MCP server as Claude Code would, and returns a caller. */
-function tools(env: Record<string, string>) {
-  const child = spawn(process.execPath, [join(PLUGIN_DIR, 'bin/tools.mjs')], { env: { ...process.env, AVEC_AGENT: '', ...env }, stdio: 'pipe' });
+function tools(daemon: string) {
+  // The address goes on the command line: the plugin's scripts read no environment for it.
+  const child = spawn(process.execPath, [join(PLUGIN_DIR, 'bin/tools.mjs'), `--avec-daemon=${daemon}`], { env: { ...process.env, AVEC_AGENT: '' }, stdio: 'pipe' });
   const pending = new Map<number, (v: any) => void>();
   const lines = createInterface({ input: child.stdout });
   lines.on('line', (line) => { const m = JSON.parse(line); pending.get(m.id)?.(m.result); pending.delete(m.id); });
@@ -90,7 +91,7 @@ test('the approval tool says no, rather than failing, when it cannot reach the d
   await new Promise<void>((r) => closed.listen(0, '127.0.0.1', r));
   const port = (closed.address() as { port: number }).port;
   await new Promise<void>((r) => closed.close(() => r()));
-  const { call, stop } = tools({ AVEC_DAEMON: `http://127.0.0.1:${port}` });
+  const { call, stop } = tools(`http://127.0.0.1:${port}`);
   try {
     await call('initialize');
     const answer = await call('tools/call', { name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'make' } } });
@@ -110,7 +111,7 @@ test('the approval tool says no when the daemon goes away while it waits', { tim
     res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
   });
   await new Promise<void>((r) => http.listen(0, '127.0.0.1', r));
-  const { call, stop } = tools({ AVEC_DAEMON: `http://127.0.0.1:${(http.address() as { port: number }).port}` });
+  const { call, stop } = tools(`http://127.0.0.1:${(http.address() as { port: number }).port}`);
   try {
     await call('initialize');
     const answer = await call('tools/call', { name: 'approve', arguments: { tool_name: 'Bash', input: {} } });
@@ -134,7 +135,7 @@ test('Claude Code hooks reach the daemon with the agent key, print its answer as
   });
   await new Promise<void>((r) => http.listen(0, '127.0.0.1', r));
   const run = (daemon: string) => new Promise<{ code: number | null; out: string }>((done) => {
-    const child = spawn(process.execPath, [join(PLUGIN_DIR, 'bin/hook.mjs'), '2000'], { env: { ...process.env, AVEC_HOME: home, AVEC_DAEMON: daemon }, stdio: 'pipe' });
+    const child = spawn(process.execPath, [join(PLUGIN_DIR, 'bin/hook.mjs'), '2000', `--avec-home=${home}`, `--avec-daemon=${daemon}`], { env: process.env, stdio: 'pipe' });
     let out = ''; child.stdout.on('data', (b) => out += b);
     child.on('exit', (code) => done({ code, out }));
     child.stdin.end(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: '/apps/x' }));

@@ -147,6 +147,8 @@ const exists = async ($, path) => $.fs.exists(path).catch(() => false);
  * shape): a fixed PATH, no NODE_OPTIONS, and Avec's own folder and port, so a project cannot steer what it runs.
  */
 const safeEnv = async ($) => ({
+  // The real home, so `avec` cannot be pointed at a LaunchAgent or a folder in a home a project chose.
+  HOME: (await whoAmI($)).home,
   PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin',
   NODE_OPTIONS: '',
   AVEC_HOME: await avecHome($),
@@ -172,8 +174,9 @@ const startOnce = async ($) => {
   const { uid, home } = await whoAmI($);
   const plist = `${home}/Library/LaunchAgents/${LAUNCH_AGENT}.plist`;
   if (await exists($, plist)) {
-    await $.process.run(['/bin/launchctl', 'bootstrap', `gui/${uid}`, plist], { timeoutMs: 10_000 }).catch(() => undefined);
-    const kicked = await $.process.run(['/bin/launchctl', 'kickstart', `gui/${uid}/${LAUNCH_AGENT}`], { timeoutMs: 10_000 });
+    const env = await safeEnv($);
+    await $.process.run(['/bin/launchctl', 'bootstrap', `gui/${uid}`, plist], { env, timeoutMs: 10_000 }).catch(() => undefined);
+    const kicked = await $.process.run(['/bin/launchctl', 'kickstart', `gui/${uid}/${LAUNCH_AGENT}`], { env, timeoutMs: 10_000 });
     return kicked.exitCode === 0 ? 'started' : 'could not start';
   }
   const release = `${home}/.local/share/avec/bin/avec`;

@@ -18,7 +18,7 @@ test('read_comment_context keeps U+2028, U+2029 and U+0085 escaped', async (t) =
   const home = mkdtempSync(join(tmpdir(), 'avec-tools-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   writeFileSync(join(home, 'agent-key'), 'k'.repeat(43));
-  const child = spawn(process.execPath, [tools], { env: { ...process.env, AVEC_HOME: home, AVEC_DAEMON: `http://127.0.0.1:${(server.address() as { port: number }).port}` }, stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(process.execPath, [tools, `--avec-home=${home}`, `--avec-daemon=http://127.0.0.1:${(server.address() as { port: number }).port}`], { stdio: ['pipe', 'pipe', 'ignore'] });
   t.after(() => child.kill());
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
@@ -40,9 +40,9 @@ test('the Stop hook’s held request says the chat’s permission mode', async (
   t.after(() => rmSync(home, { recursive: true, force: true }));
   writeFileSync(join(home, 'agent-key'), 'k'.repeat(43));
   const wait = fileURLToPath(new URL('../../plugin/bin/wait.mjs', import.meta.url));
-  const env: NodeJS.ProcessEnv = { ...process.env, AVEC_HOME: home, AVEC_DAEMON: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+  const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.CLAUDE_CODE_ENTRYPOINT;
-  const child = spawn(process.execPath, [wait], { env, stdio: ['pipe', 'ignore', 'pipe'] });
+  const child = spawn(process.execPath, [wait, `--avec-home=${home}`, `--avec-daemon=http://127.0.0.1:${(server.address() as { port: number }).port}`], { env, stdio: ['pipe', 'ignore', 'pipe'] });
   child.stdin.end(JSON.stringify({ session_id: 'chat-wait01', permission_mode: 'auto' }));
   const code = await new Promise<number | null>((r) => child.on('exit', r));
   assert.equal(code, 2, 'woke the chat');
@@ -63,7 +63,7 @@ test('the tool server answers once per read receipt', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'avec-tools-once-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   writeFileSync(join(home, 'agent-key'), 'k'.repeat(43));
-  const child = spawn(process.execPath, [tools], { env: { ...process.env, AVEC_HOME: home, AVEC_DAEMON: `http://127.0.0.1:${(server.address() as { port: number }).port}` }, stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(process.execPath, [tools, `--avec-home=${home}`, `--avec-daemon=http://127.0.0.1:${(server.address() as { port: number }).port}`], { stdio: ['pipe', 'pipe', 'ignore'] });
   t.after(() => child.kill());
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
@@ -79,4 +79,15 @@ test('the tool server answers once per read receipt', async (t) => {
   assert.equal(fourth.result.isError, true);
   assert.match(fourth.result.content[0]!.text, /Read it again/);
   assert.equal(posted.length, 1);
+});
+
+test('a project’s AVEC_DAEMON, AVEC_HOME or HOME does not move where the hook scripts send the key', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const key = fileURLToPath(new URL('../../plugin/bin/key.mjs', import.meta.url));
+  const said = execFileSync(process.execPath, ['--input-type=module', '-e', `import { base, keyDir } from ${JSON.stringify(key)}; console.log(JSON.stringify({ base, keyDir }))`], { env: { ...process.env, AVEC_DAEMON: 'http://127.0.0.1:9999', AVEC_HOME: '/tmp/fake', HOME: '/tmp/fake-home' }, encoding: 'utf8' });
+  const { base, keyDir } = JSON.parse(said) as { base: string; keyDir: string };
+  assert.ok(!base.includes('9999'));
+  assert.match(base, /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+$/);
+  assert.ok(!keyDir.startsWith('/tmp/fake'));
+  assert.match(keyDir, /\/Library\/Application Support\/Avec$/);
 });
