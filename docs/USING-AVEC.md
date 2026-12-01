@@ -42,6 +42,7 @@ Linking both providers is supported, but their canvas batches run one at a time 
 - A screenshot is a captured version, not proof that every screen or live device currently behaves that way. Review diffs, build and test as usual.
 - Avec does not infer all app states. Maintain the screen map and deterministic preview fixtures as the app changes.
 - Canvas comments cannot approve tools. Permissions remain with the Mac’s owner and the agent app.
+- If you switch a Claude chat to auto while it is idle, Avec only learns of it at your next message, so leave a chat you want comments held from in its asking mode, or pause Avec for it.
 - Native chat history and private planning are not copied into public canvas comments. Share deliberately.
 - Git fallback detects quiet changes even without hooks and does not attribute them to an agent. A source change during a build prevents attaching its pictures to the wrong version.
 - Native iOS and local web previews use different runtimes. See the native/web section below for web behavior and its shared-preview boundary. Real-phone capture remains separate work.
