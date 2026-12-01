@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { CanvasSummary, Me, RoomApi } from '../../auth/api.ts';
 import type { Route } from '../../route.ts';
+import { forgetKeptCanvases } from '../../store/logcache.ts';
 import { Home } from './Home.tsx';
 import { Landing } from './Landing.tsx';
 import { destination, quickApproval, suggestedProject } from './share-flow.ts';
@@ -11,11 +12,12 @@ const WHAT = 'Avec shows every branch of an app as it runs, with its agent and t
 
 const canvasPath = (id: string) => `/c/${encodeURIComponent(id)}`;
 
-/** Signs out of ours and of Firebase, then back to the start. */
+/** Signs out of ours and of Firebase, forgets the canvases this browser kept, then back to the start. */
 export async function signOut(api: RoomApi): Promise<void> {
   await api.signOut();
   const { signOutFirebase } = await import('../../auth/firebase.ts');
   await signOutFirebase();
+  await forgetKeptCanvases();
   location.assign('/');
 }
 
@@ -25,6 +27,8 @@ export async function signOutEverywhere(api: RoomApi): Promise<void> {
   if (!answer.ok && answer.status !== 401) return void alert(answer.reason);
   const { signOutFirebase } = await import('../../auth/firebase.ts');
   await signOutFirebase();
+  // This browser's kept canvases go too; other browsers' are kept for that person only, and unused by anyone else.
+  await forgetKeptCanvases();
   location.assign('/');
 }
 

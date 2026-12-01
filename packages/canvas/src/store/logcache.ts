@@ -111,3 +111,17 @@ export function indexedCache(limit = KEPT_CANVASES, factory: IDBFactory | undefi
     clear: (key) => later(() => tx('readwrite', (e, logs) => { e.delete(range(key)); logs.delete(key); })),
   };
 }
+
+/**
+ * Forgets every canvas this browser keeps, at sign-out: the next person on this browser starts with none. Resolves
+ * once the database is gone, or at once where there is none; never throws.
+ */
+export function forgetKeptCanvases(factory: IDBFactory | undefined = typeof indexedDB === 'undefined' ? undefined : indexedDB): Promise<void> {
+  if (!factory) return Promise.resolve();
+  return new Promise((resolve) => {
+    try {
+      const request = factory.deleteDatabase(DB);
+      request.onsuccess = request.onerror = request.onblocked = () => resolve();
+    } catch { resolve(); }
+  });
+}
