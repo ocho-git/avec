@@ -10,7 +10,7 @@
       "type": "boolean",
       "default": true,
       "title": "Read and reply without asking",
-      "description": "Let Avec's read_comment_context and reply_to_comment tools run without Claude's permission prompt. They only touch Avec. Building and capturing always ask. On by default."
+      "description": "Let Claude read and reply on the canvas without asking. Building and capturing always ask."
     }
   }
 }

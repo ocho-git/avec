@@ -32,7 +32,7 @@ test('capture without an id uses the stored simulator; open --no-start starts no
   delete env.AVEC_PORT;
   const captured = await promisify(execFile)(process.execPath, [cli, 'capture'], { env });
   assert.equal(JSON.parse(seen.find((s) => s.url === '/capture')!.body).device, UDID);
-  assert.match(captured.stdout, /3 stills captured in 9 s/);
+  assert.match(captured.stdout, /3 screens taken in 9 s/);
   seen.length = 0;
   await promisify(execFile)(process.execPath, [cli, 'open', '--no-browser', '--no-start'], { env });
   assert.ok(seen.some((s) => s.url === '/lanes'));

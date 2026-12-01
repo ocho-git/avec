@@ -299,7 +299,7 @@ export async function downloadRelease(release: Release, dir: string, fetcher: Fe
 
 /** What `avec update` says in a git checkout. */
 export const sourceAdvice = (root: string): string =>
-  `This is a source checkout: run \`git pull\` and \`npm install\` in ${root}, then \`avec stop\` and \`avec start\`.`;
+  `This Avec runs from its source: run \`git pull\` and \`npm install\` in ${root}, then \`avec stop\` and \`avec start\`.`;
 
 /** The one line for status, open and doctor. */
 export const updateLine = (latest: string): string => `Avec ${latest} is available: run \`avec update\`.`;

@@ -19,7 +19,7 @@ test('an Avec reply is one quiet line, on every surface', async ($) => {
 
 test('an interrupted or failed call reads as one, on every surface', async ($) => {
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
-    for (const [flags, words] of [[{ isInterrupted: true }, 'Avec · stopped: did not reply'], [{ isErrored: true }, 'Avec · did not reply · ctrl+o for why']] as const) {
+    for (const [flags, words] of [[{ isInterrupted: true }, 'Avec · interrupted · did not reply'], [{ isErrored: true }, 'Avec · did not reply · ctrl+o for why']] as const) {
       const ui = await $.ui.mount({ ...row(REPLY, { text: 'Done.' }, flags), surface } as never)
       expect((await ui.find({ type: 'Text', text: /Avec/ }))?.text).toBe(words)
       await ui.unmount()

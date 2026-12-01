@@ -97,13 +97,17 @@ export const statusLine = (s) => {
   }
   // An update that did not start: Avec went back by itself, and says so until a newer one works.
   if (s.updateFailed && s.connected) return `Avec · the update to ${s.updateFailed} did not start · still on ${s.version ?? 'the version before'}`;
-  if (s.reason === 'no key') return 'Avec · no agent key · run avec setup claude';
-  if (s.version && s.mine && compare(s.version, s.mine) > 0) return `Avec · plugin ${s.mine} is older than Avec ${s.version} · run avec setup claude`;
-  if (s.version && s.mine && compare(s.version, s.mine) < 0) return `Avec · Avec ${s.version} is older than the plugin ${s.mine} · run avec update`;
-  if (!s.connected) return s.otherChat ? 'Avec · another chat has this lane · /avec-connect' : 'Avec · not linked · /avec-connect';
+  if (s.reason === 'no key') return 'Avec · setup not finished · run avec setup claude';
+  // Avec updated itself and this chat still runs the plugin it started with: a new chat loads the new one.
+  if (s.version && s.mine && compare(s.version, s.mine) > 0) return 'Avec · updated · open a new chat';
+  if (s.version && s.mine && compare(s.version, s.mine) < 0) return 'Avec · needs updating · run avec update';
+  if (!s.connected) return s.otherChat ? 'Avec · in use by another chat · type /avec-connect' : 'Avec · not linked · type /avec-connect';
   const { waiting = 0, held = false, updating = false, branch } = s.status ?? {};
-  // The lane is named by its branch, so a worktree's chat says which one it is.
-  const parts = [branch ? `Avec · ${branch} · linked` : 'Avec · linked', held ? `held by you · ${waiting} waiting · /avec-resume` : `${waiting} waiting`];
+  const comments = (n) => (n === 1 ? '1 comment waiting' : `${n} comments waiting`);
+  // Named by its branch, so a worktree's chat says which one it is.
+  const parts = [branch ? `Avec · ${branch} · linked` : 'Avec · linked'];
+  if (held) parts.push(`paused · ${comments(waiting)} · type /avec-resume`);
+  else if (waiting) parts.push(comments(waiting));
   if (updating) parts.push('screens updating');
   return parts.join(' · ');
 };
@@ -408,7 +412,7 @@ export const quietLine = (tool, input, isRunning, isErrored, isInterrupted = fal
     capture_screens: ['capturing screens…', 'captured the screens', 'the capture did not finish'],
   }[name];
   if (!words) return undefined;
-  if (isInterrupted) return { line: `Avec · stopped: ${words[2]}`, failed: true };
+  if (isInterrupted) return { line: `Avec · interrupted · ${words[2]}`, failed: true };
   if (isErrored) return { line: `Avec · ${words[2]} · ctrl+o for why`, failed: true };
   if (isRunning) return { line: `Avec · ${words[0]}`, failed: false };
   if (name === 'reply_to_comment') {
@@ -467,7 +471,7 @@ const toolAnswer = (name, body, ok, status) => {
   if (!ok) throw new Error(body?.error ?? `Avec answered ${status}.`);
   if (name === 'reply_to_comment') return `Posted (${body.status}): ${body.text}`;
   if (name === 'build_app') return body.ok ? `Built in ${body.seconds ?? '?'} s.` : `The build failed:\n${body.errors}`;
-  if (name === 'capture_screens') return `${body.frames} stills captured in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
+  if (name === 'capture_screens') return `${body.frames} screens taken in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
   return JSON.stringify(body, null, 2);
 };
 /** A build or capture can take minutes, past a fetch's 30 s: curl, with the key on standard input as for the stream. */
@@ -537,7 +541,7 @@ export const avecCommandRun = async ($, s) => {
   if (opened.exitCode !== 0) return (opened.stderr || opened.stdout).trim().split('\n').at(-1) || 'Avec could not open this project.';
   await hello($, s);
   const url = CANVAS_LINK.exec(opened.stdout)?.[1];
-  const lane = /Lane "([^"]*)" on branch (\S+)\./.exec(opened.stdout);
+  const lane = /Project "([^"]*)" on branch (\S+)\./.exec(opened.stdout);
   const said = lane ? `Avec · ${lane[1]} on ${lane[2]}` : 'Avec · this project';
   let where = '';
   if (url) {
@@ -562,8 +566,8 @@ export function register(on, options = {}) {
       interactive = true;
       const id = await $.session.id();
       await $.command.register({ name: 'avec', description: 'Start Avec, add this project and open its canvas', immediate: true });
-      await $.command.register({ name: 'avec-connect', description: 'Connect this chat to the Avec canvas', immediate: true });
-      await $.command.register({ name: 'avec-resume', description: 'Resume paused Avec canvas delivery', immediate: true });
+      await $.command.register({ name: 'avec-connect', description: 'Make this chat the one Avec sends comments to', immediate: true });
+      await $.command.register({ name: 'avec-resume', description: 'Let paused comments reach this chat again', immediate: true });
       try { await registerTools($); toolsRegistered = true; } catch { /* An older Claude Code: the tool server's tools stand. */ }
       await begin($, id, e.cwd);
     } catch { /* Avec never stops a session from starting. */ }
@@ -623,7 +627,7 @@ export function register(on, options = {}) {
       s.connected = (await send($, s, e.command === 'avec-connect' ? 'connect' : 'resume')).connected;
       if (s.connected) { s.project = true; s.otherChat = false; }
       showStatus($, s);
-      await $.ui.log(s.connected ? 'Avec is connected to this chat.' : 'Avec is not connected yet.');
+      await $.ui.log(s.connected ? 'Avec is linked to this chat.' : 'Avec is not linked to this chat yet.');
     } catch (error) {
       await $.ui.log(error instanceof Error ? error.message : String(error)).catch(() => {});
     }

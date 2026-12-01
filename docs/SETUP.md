@@ -18,7 +18,7 @@ In a terminal:
 curl -fsSL https://github.com/ocho-git/avec/releases/latest/download/install.sh | sh
 ```
 
-It downloads the newest release for this Mac, checks its checksum before running anything, installs it in `~/.local/share/avec`, adds it to your PATH (in `~/.zshrc`), keeps Avec running at login and installs the Claude plugin. Then open your app's project in Claude and type `/avec`: it adds the project and opens its canvas.
+It downloads the newest version for this Mac, checks the download before running anything, installs it in `~/.local/share/avec`, adds it to your PATH (two lines in `~/.zshrc`), starts Avec at login and installs the Claude plugin, and says each of these as it does it, with how to undo it. Then open your app's project in Claude and type `/avec`: it adds the project and opens its canvas.
 
 To install by hand instead: from [Releases](https://github.com/ocho-git/avec/releases), download three files into one folder: `avec-<version>-darwin-arm64.tar.gz` (or `-x64` on an Intel Mac), the `.sha256` file beside it, and `install-release.sh`. Then:
 
@@ -51,9 +51,9 @@ avec setup claude     # or: avec setup codex
 
 Setup registers the checkout, starts Avec and installs the plugin. It also installs a LaunchAgent so Avec keeps running after a restart; add `--no-launch-agent` to skip that, and use `avec start` and `avec stop` yourself. Running setup again repairs it.
 
-If Avec is not running when you open a Claude chat in one of its projects, the plugin starts it: through the LaunchAgent if setup installed one, otherwise the release install in `~/.local/share/avec`. It tries at most once a minute, only in projects Avec has already registered, and never after `avec stop`: a stop on purpose lasts until `avec start` (or any command that starts Avec). `avec update` holds it the same way while it runs.
+If Avec is not running when you open a Claude chat in one of its projects, the plugin starts it: through the LaunchAgent if setup installed one, otherwise the install in `~/.local/share/avec`. It tries at most once a minute, only in projects Avec already knows, and never after `avec stop`: a stop on purpose lasts until `avec start` (or any command that starts Avec). `avec update` holds it the same way while it runs.
 
-- **Claude Code:** open a new chat in the checkout (the plugin's tools only load in a new chat), then type `/avec-connect`.
+- **Claude Code:** open a chat in the project and type `/avec`. The chat links by itself; an older Claude Code needs a new chat before Avec's tools appear.
 - **Codex:** setup run inside a Codex chat links that chat. Otherwise run `avec connect codex <chat-id>`. In the Codex app, trust Avec's hooks when Codex asks, then start a new chat or restart the app; the hooks don't fire in a chat that was open before.
 - Until the plugin's tools load, `avec context` and `avec reply` on the command line do the same.
 
@@ -79,7 +79,7 @@ Both end in an `.avec/map.json` and stable element identifiers.
 
 ## Updating
 
-Avec looks for a newer release once a day and says so in `avec status`, `avec open`, `avec doctor` and on the canvas. An installed release then updates itself at an idle moment, when no turn, capture or build is running: it downloads the archive, checks its checksum, keeps the version before it, and restarts. `avec rollback` goes back one version, and that version is not installed again by itself. `avec update --off` stops the updates it makes by itself; `avec update --on` starts them again; `avec update` installs a new version at once. A source checkout never updates itself: it says to `git pull`.
+Avec looks for a newer version once a day and says so in `avec status`, `avec open`, `avec doctor` and on the canvas. An installed Avec then updates itself when nothing is running (no reply being written, no capture, no build): it downloads the new version, checks the download and that Avec signed it, keeps the version before, and restarts. If the new version does not start, Avec goes back to the one before by itself and says so. `avec rollback` goes back one version, and that version is not installed again by itself. Until versions are signed, Avec only says a newer one is out, and `avec update` installs it. `avec update --off` stops the updates it makes by itself; `avec update --on` starts them again; `avec update` installs a new version at once. Avec run from its source never updates itself: it says to `git pull`.
 
 ```bash
 avec update --check    # only report

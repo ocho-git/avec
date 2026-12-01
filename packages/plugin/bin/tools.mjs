@@ -140,7 +140,7 @@ async function call(name, args) {
     const cwd = await checkout(args?.cwd);
     const { ok, status, body } = await longPost('/tools/capture', { cwd, ...(args?.runtime ? { runtime: args.runtime } : {}) });
     if (!ok) throw new Error(body.error ?? `The daemon answered ${status}.`);
-    return `${body.frames} stills captured in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
+    return `${body.frames} screens taken in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
   }
   // One reply per read: a second reply on the same receipt is refused here.
   const receipt = name === 'reply_to_comment' ? args?.receipt ?? receipts.get(args?.thread) : undefined;

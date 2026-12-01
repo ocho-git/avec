@@ -125,7 +125,7 @@ test('Avec down in a known project is started once, through the LaunchAgent, and
     ['/bin/launchctl', 'bootstrap', 'gui/501', `${HOME}/Library/LaunchAgents/dev.avec.daemon.plist`],
     ['/bin/launchctl', 'kickstart', 'gui/501/dev.avec.daemon'],
   ])
-  expect(w.shown.at(-1)).toBe('Avec · linked · 0 waiting')
+  expect(w.shown.at(-1)).toBe('Avec · linked')
 })
 
 test('without a LaunchAgent the release starts it; with neither, the line says how to install', async ($, on) => {
@@ -159,13 +159,13 @@ test('a chat that started while Avec was down keeps asking, and links once it is
   expect(asked).toBeLessThanOrEqual(6)
   up = true
   await w.clock.advance(11_000)
-  expect(w.shown.at(-1)).toBe('Avec · linked · 0 waiting')
+  expect(w.shown.at(-1)).toBe('Avec · linked')
 })
 
 test('a chat that lost the lane stops saying linked', async ($, on) => {
   const w = await world($, on, { daemon: { poll: { connected: false } }, stream: { lines: ['{"t":"work"}\n'] } })
   await w.clock.advance(1500)
-  expect(w.shown.at(-1)).toBe('Avec · another chat has this lane · /avec-connect')
+  expect(w.shown.at(-1)).toBe('Avec · in use by another chat · type /avec-connect')
 })
 
 test('the status line says what Avec is doing, or the one reason it is not and what fixes it', () => {
@@ -175,12 +175,12 @@ test('the status line says what Avec is doing, or the one reason it is not and w
   expect(statusLine({ project: true, down: true, held: 'updating' })).toBe('Avec · updating')
   expect(statusLine({ project: true, reason: 'starting' })).toBe('Avec · starting')
   expect(statusLine({ project: true, down: true, reason: 'could not start' })).toBe('Avec · could not start · run avec start')
-  expect(statusLine({ project: true, reason: 'no key' })).toBe('Avec · no agent key · run avec setup claude')
-  expect(statusLine({ project: true, connected: true, version: '0.6.0', mine: '0.5.0' })).toBe('Avec · plugin 0.5.0 is older than Avec 0.6.0 · run avec setup claude')
-  expect(statusLine({ project: true, connected: true, version: '0.4.1', mine: '0.5.0' })).toBe('Avec · Avec 0.4.1 is older than the plugin 0.5.0 · run avec update')
-  expect(statusLine({ project: true, connected: false, otherChat: true })).toBe('Avec · another chat has this lane · /avec-connect')
-  expect(statusLine({ project: true, connected: true, version: '0.5.0', mine: '0.5.0' })).toBe('Avec · linked · 0 waiting')
-  expect(statusLine({ project: true, connected: true, status: { waiting: 3, held: true, updating: true } })).toBe('Avec · linked · held by you · 3 waiting · /avec-resume · screens updating')
+  expect(statusLine({ project: true, reason: 'no key' })).toBe('Avec · setup not finished · run avec setup claude')
+  expect(statusLine({ project: true, connected: true, version: '0.6.0', mine: '0.5.0' })).toBe('Avec · updated · open a new chat')
+  expect(statusLine({ project: true, connected: true, version: '0.4.1', mine: '0.5.0' })).toBe('Avec · needs updating · run avec update')
+  expect(statusLine({ project: true, connected: false, otherChat: true })).toBe('Avec · in use by another chat · type /avec-connect')
+  expect(statusLine({ project: true, connected: true, version: '0.5.0', mine: '0.5.0' })).toBe('Avec · linked')
+  expect(statusLine({ project: true, connected: true, status: { waiting: 3, held: true, updating: true } })).toBe('Avec · linked · paused · 3 comments waiting · type /avec-resume · screens updating')
 })
 
 test('a refusal is told apart, and a stale update hold lapses', () => {
@@ -196,15 +196,15 @@ test('a refusal is told apart, and a stale update hold lapses', () => {
 test('typing in a second chat of the project makes it the linked one', async ($, on) => {
   on('turn.start', ((_: unknown, e: { turnId: string }) => ({ turnId: e.turnId })) as never)
   const w = await world($, on, { daemon: { hello: { connected: false, note: 'Another chat is linked to Avec here.' }, start: { connected: true } } })
-  expect(w.shown.at(-1)).toBe('Avec · another chat has this lane · /avec-connect')
+  expect(w.shown.at(-1)).toBe('Avec · in use by another chat · type /avec-connect')
   await $.turn.start({ turnId: 't1' } as never)
   expect(w.calls).toContain('start')
-  expect(w.shown.at(-1)).toBe('Avec · linked · 0 waiting')
+  expect(w.shown.at(-1)).toBe('Avec · linked')
 })
 
 test('the line names the lane by its branch', async ($, on) => {
   const w = await world($, on, { daemon: { hello: { connected: true, status: { waiting: 1, held: false, updating: false, branch: 'feature/pay' } } }, stream: { lines: ['\n'] } })
-  expect(w.shown.at(-1)).toBe('Avec · feature/pay · linked · 1 waiting')
+  expect(w.shown.at(-1)).toBe('Avec · feature/pay · linked · 1 comment waiting')
 })
 
 test('a ping on the stream is answered with a pong at once', async ($, on) => {

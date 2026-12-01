@@ -39,8 +39,8 @@ const chat = async ($: T[0], on: T[1], w: { known?: string[]; pane?: boolean; in
     if (argv[0] === '/usr/bin/id') return out(argv[1] === '-u' ? '501\n' : 'test\n')
     if (argv[0] === '/usr/bin/dscl') return out(`NFSHomeDirectory: ${HOME}\n`)
     if (argv[1] === 'open') registered = true
-    if (argv[1] === 'open') return out(`Lane "zwaailicht" on branch main.\nCanvas: ${LINK} (works once, for a minute)\n`)
-    if (argv[1] === 'capture') return out('Using the booted simulator X.\n12 stills captured in 40 s.\n')
+    if (argv[1] === 'open') return out(`Project "zwaailicht" on branch main.\nCanvas: ${LINK} (works once, for a minute)\n`)
+    if (argv[1] === 'capture') return out('Using the booted simulator X.\n12 screens taken in 40 s.\n')
     return out('')
   })
   on('http.fetch', () => ({ value: registered ? { status: 200, ok: true, headers: {}, text: '{"connected":true}' } : { status: 404, ok: false, headers: {}, text: '{"error":"Open this project with avec setup first."}' } }))
