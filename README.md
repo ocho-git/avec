@@ -6,7 +6,7 @@ A self-run, multiplayer canvas where every git branch of an app is a living lane
 
 ## Multiple local projects
 
-Run `avec open` in each checkout to open its own canvas tab. All projects share one localhost daemon; `http://127.0.0.1:4747/?local` is the project picker. Each project has its own URL, comments, agent chats and view settings. Use different simulators for simultaneous live apps. See [the usage guide](docs/USING-AVEC.md#several-projects-on-one-mac).
+Run `/avec` in a Claude chat (or `avec open`) in each project to open its own canvas tab. All projects share one Avec on this Mac; `http://127.0.0.1:4747/?local` is the project picker. Each project has its own URL, comments, agent chats and view settings. Use different simulators for simultaneous live apps. See [the usage guide](docs/USING-AVEC.md#several-projects-on-one-mac).
 
 ## Native and web
 
@@ -16,20 +16,19 @@ See [the web workflow](packages/plugin/skills/canvas-ready/web.md) and [implemen
 
 ## Status
 
-Planning and six spikes are done. Step 2 of the build order, the local canvas, works end to end on one Mac: a canvas of real stills of an iOS app that updates after every agent turn, where a comment pinned to an element wakes Claude Code and comes back as a one-line reply with before and after.
+Version 0.5.0 (December 2026). The local canvas works end to end on one Mac: real screens of an iOS app or a website that update after every agent turn, where a comment pinned to an element reaches the Claude or Codex chat and comes back as a one-line reply with before and after. Sharing on avec.dev and simulator capture work.
 
-Sharing and simulator capture are implemented. Current acceptance boundaries are tracked in [docs/OPEN.md](docs/OPEN.md).
+0.5.0 makes setup one line and `/avec`, keeps the Claude chat and the canvas in step (a held stream instead of a poll, a status line, Avec's tool calls as one quiet line, the chat you last typed in gets comments), makes every new project's first build wait for its owner's yes, opens the canvas beside the chat as a viewer that cannot answer for its owner, and lets Avec update itself once versions are signed. What is unproven is tracked in [docs/OPEN.md](docs/OPEN.md).
 
 ## Run it
 
 Follow [docs/SETUP.md](docs/SETUP.md). In short, on a Mac with Claude Code or Codex signed in:
 
-1. Install the release archive from [Releases](https://github.com/ocho-git/avec/releases) with `install-release.sh`, and put `~/.local/share/avec/bin` on your PATH.
-2. In your app's git checkout: `avec setup claude` or `avec setup codex`. This installs the plugin and keeps Avec running.
-3. Open a new Claude chat and type `/avec-connect`, or start a new Codex chat.
-4. `avec open` opens the canvas. `avec doctor` says what is missing.
+1. `curl -fsSL https://github.com/ocho-git/avec/releases/latest/download/install.sh | sh`
+2. Open your app's project in Claude and type `/avec`. For Codex: `avec setup codex` in the project.
+3. Say yes to the project's first build on the canvas. `avec doctor` says what is missing.
 
-`avec update` installs a newer release when there is one; see [Updating](docs/SETUP.md#updating).
+Avec updates itself once versions are signed; see [Updating](docs/SETUP.md#updating).
 
 Contributors run it from a clone instead: `npm ci && npm run build -w @avec/canvas`, then `npx --prefix <path to avec> avec …`. `npm test` and `npm run typecheck` check the code. Hosting shared canvases yourself: [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
 
