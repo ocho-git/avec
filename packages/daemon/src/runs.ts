@@ -71,9 +71,21 @@ export class Runs {
     }
   }
 
-  /** Whether the lane holds a change nobody who may start processes here has said yes to. */
+  /**
+   * Whether the lane holds a change nobody who may start processes here has said yes to: its own, or one held on a
+   * lane whose folder holds this one's (a worktree inside the checkout a restricted turn could write into).
+   */
   held(laneId: Id): Hold | undefined {
-    return this.#hold(laneId);
+    const own = this.#hold(laneId);
+    if (own) return own;
+    const lane = this.store.state.lanes[laneId];
+    if (!lane) return undefined;
+    for (const outer of Object.values(this.store.state.lanes)) {
+      if (outer.id === laneId || !lane.repoRoot.startsWith(`${outer.repoRoot}/`)) continue;
+      const hold = this.#hold(outer.id);
+      if (hold) return hold;
+    }
+    return undefined;
   }
 
   /** From now on the lane holds `by`'s change: its preview stops and nothing builds it. */
@@ -92,7 +104,7 @@ export class Runs {
    * caller builds nothing. Looks at whose words reached the session that made it, and at a take that was picked.
    */
   afterVersion(lane: Lane, version: Version): boolean {
-    const by = this.#hold(lane.id)?.by ?? this.#madeFor(lane, version);
+    const by = this.held(lane.id)?.by ?? this.#madeFor(lane, version);
     if (!by) return false;
     this.hold(lane.id, by);
     this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: version.id, by: this.#hold(lane.id)!.by });

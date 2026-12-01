@@ -217,3 +217,14 @@ test('a batch handed to the linked chat and not yet confirmed is not handed to a
   await tick();
   assert.ok(runs.every((r) => !r.prompt.includes('c_fffffff1')), 'not twice');
 });
+
+test('a restricted woken turn may not edit the lanes and worktrees inside its folder, nor installed packages', async () => {
+  const { wakeRules, nestedLanes } = await import('../src/wake.ts');
+  const { store, lane } = setup(async () => {});
+  store.append(me, { type: 'lane.registered', lane: { ...lane, id: 'lane_nested0001', repoRoot: `${lane.repoRoot}/.claude/worktrees/feature`, title: 'feature' } });
+  const nested = nestedLanes(store.state, lane);
+  assert.deepEqual(nested, ['.claude/worktrees/feature']);
+  const { denied } = wakeRules(true, nested);
+  for (const rule of ['Edit(./.claude/worktrees/feature/**)', 'Edit(./.claude/worktrees/**)', 'Edit(**/.avec/**)', 'Edit(**/node_modules/**)']) assert.ok(denied.includes(rule), rule);
+  assert.ok(!wakeRules(false, nested).denied.includes('Edit(./.claude/worktrees/feature/**)'), 'the owner’s own turn is not held back');
+});

@@ -157,3 +157,11 @@ test('a hold lets go only while the checkout is as it was, and only on this Macâ
   store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's1', summary: 'Done.' });
   assert.equal(runs.held(lane.id), undefined, 'this Macâ€™s own agent, nothing changed: let go');
 });
+
+test('a hold on a lane holds every lane whose folder is inside it', () => {
+  const { store, lane, runs } = setup();
+  store.append(me, { type: 'lane.registered', lane: { ...lane, id: 'lane_inner0001', repoRoot: `${lane.repoRoot}/.claude/worktrees/x`, title: 'x' } });
+  assert.equal(runs.held('lane_inner0001'), undefined);
+  runs.hold(lane.id, { id: 'p_anna', name: 'Anna' });
+  assert.equal(runs.held('lane_inner0001')?.by.name, 'Anna', 'its worktree is held too');
+});
