@@ -105,7 +105,7 @@ test('one reply per read: a second reply on the same receipt is refused until th
   const second = await $.tool.run({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'And the next 140 characters.', status: 'done' } as never) as { isError?: boolean; text?: string }
   expect(first.isError).toBeFalsy()
   expect(second.isError).toBe(true)
-  expect(second.text).toContain('Read it again')
+  expect(second.text).toBe('This read was answered already. Read the thread again to reply again.')
   expect(w.fetched.filter((f) => f.url.endsWith('/tools/reply')).length).toBe(1)
 })
 
@@ -114,4 +114,13 @@ test('a capture that waits for the owner says so in the daemon’s words, not as
   const captured = await $.tool.run({ tool: 'mcp__avec__capture_screens' } as never) as { text?: string; isError?: boolean }
   expect(captured.isError).toBeFalsy()
   expect(captured.text).toContain('first build waits for its owner')
+})
+
+test('the same reply again (a retry) goes through to the daemon, as the daemon allows', async ($, on) => {
+  const w = await chat($, on)
+  await $.tool.run({ tool: 'mcp__avec__read_comment_context', thread: 'th_1' } as never)
+  await $.tool.run({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'Done.', status: 'done' } as never)
+  const again = await $.tool.run({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'Done.', status: 'done' } as never) as { isError?: boolean }
+  expect(again.isError).toBeFalsy()
+  expect(w.fetched.filter((f) => f.url.endsWith('/tools/reply')).length).toBe(2)
 })

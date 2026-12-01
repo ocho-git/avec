@@ -499,17 +499,23 @@ export const runTool = async ($, name, input) => {
   const headers = { 'content-type': 'application/json', ...(key ? { 'x-avec-agent': key } : {}) };
   // One reply per read: a second reply on the same receipt is refused here, so a thread cannot be drained one line at
   // a time without reading it again.
+  // As the daemon rules it: the same reply again (a retry) goes through and gets the one posted; any other is refused,
+  // in the daemon's words, until the thread is read again.
   const receipt = name === 'reply_to_comment' ? input?.receipt ?? s.receipts?.get(input?.thread) : undefined;
-  if (receipt && s.replied?.has(receipt)) throw new Error('This thread was already answered for that read. Read it again with read_comment_context to answer anything new.');
+  const said = `${input?.status}\n${input?.text}`;
+  const before = receipt ? s.replied?.get(receipt) : undefined;
+  if (before !== undefined && before !== said) throw new Error(ANSWERED);
   // Taken before the reply is sent, since calls can run side by side; given back if the reply does not go through.
-  if (receipt) (s.replied ??= new Set()).add(receipt);
+  if (receipt && before === undefined) (s.replied ??= new Map()).set(receipt, said);
   try {
     return await answerTool($, s, name, input, headers);
   } catch (error) {
-    if (receipt) s.replied.delete(receipt);
+    if (receipt && before === undefined) s.replied.delete(receipt);
     throw error;
   }
 };
+/** The daemon's words for a second, different reply on one read. */
+const ANSWERED = 'This read was answered already. Read the thread again to reply again.';
 const answerTool = async ($, s, name, input, headers) => {
   let response;
   try {

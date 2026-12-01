@@ -77,7 +77,7 @@ test('the tool server answers once per read receipt', async (t) => {
   for (let i = 0; i < 100 && !out.includes('"id":4'); i++) await new Promise((r) => setTimeout(r, 20));
   const fourth = JSON.parse(out.split('\n').find((l) => l.includes('"id":4'))!) as { result: { isError?: boolean; content: { text: string }[] } };
   assert.equal(fourth.result.isError, true);
-  assert.match(fourth.result.content[0]!.text, /Read it again/);
+  assert.equal(fourth.result.content[0]!.text, 'This read was answered already. Read the thread again to reply again.');
   assert.equal(posted.length, 1);
 });
 

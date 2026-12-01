@@ -13,8 +13,8 @@ const headers = () => agentHeaders({ 'content-type': 'application/json', ...(pro
 const externalCodex = process.env.AVEC_AGENT === 'codex' && process.env.AVEC_MANAGED !== '1';
 
 const receipts = new Map();
-/** Receipts already answered: one reply per read. */
-const replied = new Set();
+/** Receipts already answered, with the reply they carried: one reply per read. */
+const replied = new Map();
 // Which session this is: a woken turn's, the Codex thread's, or the Claude Code session that started this server.
 const session = process.env.AVEC_SESSION
   ?? (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : undefined)
@@ -144,12 +144,15 @@ async function call(name, args) {
     if (body.ok === false) return String(body.errors ?? 'The capture did not finish.');
     return `${body.frames} screens taken in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
   }
-  // One reply per read: a second reply on the same receipt is refused here.
+  // One reply per read, as the daemon rules it: the same reply again (a retry) goes through; any other is refused, in
+  // the daemon's words, until the thread is read again.
   const receipt = name === 'reply_to_comment' ? args?.receipt ?? receipts.get(args?.thread) : undefined;
-  if (receipt && replied.has(receipt)) throw new Error('This thread was already answered for that read. Read it again with read_comment_context to answer anything new.');
+  const said = `${args?.status}\n${args?.text}`;
+  const before = receipt ? replied.get(receipt) : undefined;
+  if (before !== undefined && before !== said) throw new Error('This read was answered already. Read the thread again to reply again.');
   // Taken before the reply is sent, since calls run side by side; given back if the reply does not go through.
-  if (receipt) replied.add(receipt);
-  try { return await answer(name, args, receipt); } catch (error) { if (receipt) replied.delete(receipt); throw error; }
+  if (receipt && before === undefined) replied.set(receipt, said);
+  try { return await answer(name, args, receipt); } catch (error) { if (receipt && before === undefined) replied.delete(receipt); throw error; }
 }
 
 async function answer(name, args, receipt) {
