@@ -610,7 +610,10 @@ export class Lanes {
     const key = `${laneId}:${agent}`;
     const notes = this.#notes.get(key) ?? [];
     this.#notes.delete(key);
-    const delivery = this.#render(this.waitingFor(laneId, agent), { notes, mode, agent });
+    // Handed to a linked chat and not confirmed or let go yet: that chat's batch has them, and no other session may.
+    const batch = this.work.get(laneId, agent);
+    const pending = new Set(batch && batch.sessionId !== sessionId && (batch.phase === 'sending' || batch.phase === 'review') ? batch.commentIds : []);
+    const delivery = this.#render(this.waitingFor(laneId, agent).filter((c) => !pending.has(c.id)), { notes, mode, agent });
     this.#sayHeld(laneId, agent, delivery.held, mode);
     return { comments: delivery.comments, notes, key, delivery };
   }

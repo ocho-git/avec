@@ -204,3 +204,16 @@ test('a woken turn resuming a closed chat leaves that chat’s mode as it was', 
   await tick();
   assert.equal(store.meta('permission-mode:s-plain'), 'auto', 'reopened in auto, it is still known to be in auto');
 });
+
+test('a batch handed to the linked chat and not yet confirmed is not handed to a woken turn as well', async () => {
+  const runs: { prompt: string }[] = [];
+  const { store, lanes, lane } = setup(async (r) => void runs.push(r));
+  lanes.nativeQuietMs = 0;
+  store.setMeta(`native:${lane.id}:claude`, 'linked-chat');
+  store.append(me, { type: 'thread.opened', ...tagged('fffffff1', lane.id) });
+  // The linked chat's poll took it; its confirmation has not come.
+  lanes.work.reserve(lane.id, 'claude', 'linked-chat', lanes.waitingFor(lane.id));
+  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
+  await tick();
+  assert.ok(runs.every((r) => !r.prompt.includes('c_fffffff1')), 'not twice');
+});
