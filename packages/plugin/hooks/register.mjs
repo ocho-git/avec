@@ -157,6 +157,7 @@ const safeEnv = async ($) => ({
   AVEC_HOME: await avecHome($),
   AVEC_PORT: '4747',
   AVEC_DAEMON: '',
+  AVEC_RELEASES: '',
 });
 const unxml = (text) => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 /** The install's own `avec`: the release, else the CLI the LaunchAgent runs. Never anything a project names. */

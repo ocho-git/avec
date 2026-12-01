@@ -38,11 +38,14 @@ if [ -L "$prefix/current" ]; then
 fi
 ln -s "$release" "$prefix/.current-$$"
 mv -fh "$prefix/.current-$$" "$prefix/current"
-keep_previous=$( [ -L "$prefix/previous" ] && readlink "$prefix/previous" || true )
+# Compared by folder name: the same folder can be spelled two ways (/var and /private/var).
+keep_current=$(basename "$release")
+keep_previous=$( [ -L "$prefix/previous" ] && basename "$(readlink "$prefix/previous")" || true )
 for old in "$prefix"/releases/avec-*; do
   [ -d "$old" ] || continue
-  [ "$old" = "$release" ] && continue
-  [ "$old" = "$keep_previous" ] && continue
+  name=$(basename "$old")
+  [ "$name" = "$keep_current" ] && continue
+  [ "$name" = "$keep_previous" ] && continue
   rm -rf "$old"
 done
 cat > "$prefix/bin/avec" <<'EOF'

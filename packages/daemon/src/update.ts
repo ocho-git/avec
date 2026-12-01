@@ -77,10 +77,24 @@ export const newer = (latest: string, current: string): boolean => compareVersio
 
 const macArch = (): string => (process.arch === 'x64' ? 'x64' : 'arm64');
 
-/** Only release files of this repository, on GitHub's own hosts. */
+/**
+ * A stand-in for GitHub, for tests: AVEC_RELEASES, plain http on loopback only. The plugin clears it for everything it
+ * starts, so a project cannot set it; and the self-update installs only what the release key signed anyway.
+ */
+export function releasesBase(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  try {
+    const url = new URL(env.AVEC_RELEASES ?? '');
+    if (url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname) && !url.username && !url.password) return `http://${url.host}`;
+  } catch { /* None. */ }
+  return undefined;
+}
+
+/** Only release files of this repository, on GitHub's own hosts (or the test stand-in). */
 export function downloadAllowed(url: string, repo = REPO): boolean {
   let parsed: URL;
   try { parsed = new URL(url); } catch { return false; }
+  const standIn = releasesBase();
+  if (standIn && url.startsWith(`${standIn}/`)) return true;
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return false;
   if (parsed.hostname === 'github.com') return parsed.pathname.startsWith(`/${repo}/releases/download/`);
   return parsed.hostname === 'objects.githubusercontent.com' || parsed.hostname === 'release-assets.githubusercontent.com';
@@ -105,7 +119,7 @@ export type Fetch = typeof fetch;
 
 /** The newest release. Throws when GitHub does not answer. */
 export async function latestRelease(fetcher: Fetch = fetch, arch = macArch(), repo = REPO): Promise<Release | undefined> {
-  const res = await fetcher(`https://api.github.com/repos/${repo}/releases/latest`, {
+  const res = await fetcher(`${releasesBase() ?? 'https://api.github.com'}/repos/${repo}/releases/latest`, {
     headers: { accept: 'application/vnd.github+json', 'user-agent': 'avec-update-check' },
     signal: AbortSignal.timeout(10_000),
   });

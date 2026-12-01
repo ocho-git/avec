@@ -565,7 +565,10 @@ async function update(checkOnly: boolean): Promise<void> {
     const finish = spawnSync(join(prefix, 'bin', 'avec'), ['update', '--finish', '--from', install.version, ...(release.notes ? ['--notes', release.notes] : []), ...(running ? ['--start'] : [])], { stdio: auto ? 'ignore' : 'inherit', env: daemonEnv() });
     // A new version that does not answer within 20 s is rolled back from, by itself, and that is said.
     if (running && !(await waitFor(true, 200))) {
-      swapReleases(prefix);
+      const { from: failedDir } = swapReleases(prefix);
+      // The version that did not start is removed, so `avec rollback` can never land on it.
+      rmSync(join(prefix, 'previous'), { force: true });
+      rmSync(failedDir, { recursive: true, force: true });
       setAutoUpdate(home, { failed: release.version });
       // The version before finishes as it does after any update: its own plugins pinned again, its daemon started.
       spawnSync(join(prefix, 'bin', 'avec'), ['update', '--finish', '--from', release.version, '--start'], { stdio: 'ignore', env: daemonEnv() });
@@ -599,7 +602,8 @@ async function rollback(): Promise<void> {
     setAutoUpdate(home, { tried: install.version });
     const finish = spawnSync(join(prefix, 'bin', 'avec'), ['update', '--finish', '--from', install.version, ...(running ? ['--start'] : [])], { stdio: 'inherit', env: daemonEnv() });
     if (finish.status !== 0) throw new Error('Avec went back a version, but the plugins or the daemon need attention. Run avec doctor.');
-    console.log(`Back on Avec ${thisInstall(back).version}. It will not update itself to ${install.version} again; avec update installs a newer one when there is one.`);
+    void back;
+    console.log(`Avec will not update itself to ${install.version} again. avec update installs a newer version when there is one.`);
   } finally {
     if (before) hold(home, before); else releaseHold(home);
   }
@@ -629,7 +633,8 @@ async function finishUpdate(): Promise<void> {
     try { await ensureDaemon(); } catch (error) { problems.push(error instanceof Error ? error.message : String(error)); }
   }
   const notes = option('--notes');
-  console.log(`Updated Avec ${from ? `${from} to ` : 'to '}${install.version}.${notes ? ` What changed: ${notes}` : ''}`);
+  const back = !!from && newer(from, install.version);
+  console.log(back ? `Back on Avec ${install.version}.` : `Updated Avec ${from ? `${from} to ` : 'to '}${install.version}.${notes ? ` What changed: ${notes}` : ''}`);
   for (const problem of problems) console.log(problem);
   console.log('Open a new Claude chat to use the new plugin.');
   if (problems.length) process.exitCode = 1;
