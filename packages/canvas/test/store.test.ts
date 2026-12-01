@@ -358,7 +358,8 @@ test('partial replay stays visible when the remainder stalls', async () => {
     fake.socket.onopen?.({});
     fake.receive({ t: 'welcome', canvasId: 'local', head: 5 });
     fake.receive({ t: 'entries', entries: entries.slice(0, 3) });
-    assert.equal(r.statuses.at(-1), 'ready');
+    assert.deepEqual(r.got.map(e => e.seq), [1, 2, 3], 'drawn as it comes');
+    assert.notEqual(r.statuses.at(-1), 'ready', 'but not caught up yet');
     await new Promise(resolve => setTimeout(resolve, 25));
     assert.equal(r.statuses.at(-1), 'reconnecting');
     assert.deepEqual(r.got.map(e => e.seq), [1, 2, 3]);
@@ -509,4 +510,17 @@ test('progress no longer said is gone from the page', () => {
   assert.equal(store.getSnapshot().state.captures?.['lane_a']?.phase, 'updating');
   m.sink().progress?.({ work: {}, captures: {} }); // Its Mac left.
   assert.equal(store.getSnapshot().state.captures?.['lane_a'], undefined);
+});
+
+test('ready means caught up to the head the welcome named', () => {
+  const fake = fakeSocket();
+  const r = recorder();
+  const { stop } = daemonSource({ open: () => fake.socket }).start(r.sink);
+  fake.socket.onopen?.({});
+  fake.receive({ t: 'welcome', canvasId: 'local', head: 5 });
+  fake.receive({ t: 'entries', entries: entries.slice(0, 2) });
+  assert.notEqual(r.statuses.at(-1), 'ready', 'two of five is not caught up');
+  fake.receive({ t: 'entries', entries: entries.slice(2) });
+  assert.equal(r.statuses.at(-1), 'ready');
+  stop();
 });
