@@ -263,9 +263,9 @@ try {
       } else {
         installClaudePlugin();
         pinInstalledPlugin();
-        console.log(project ? 'Installed for Claude. In a Claude chat in this project, type /avec.' : 'Installed for Claude.');
+        console.log(`Installed the Avec plugin in Claude Code. To remove it: claude plugin uninstall avec@avec${project ? '. In a Claude chat in this project, type /avec.' : ''}`);
       }
-      if (!project) { console.log('Open a project in Claude and type /avec.'); break; }
+      if (!project) break; // The one-line install says the next step itself, once.
       console.log('Open the canvas with avec open.');
       await showReadiness();
       break;
@@ -505,7 +505,7 @@ function marketplaceRoot(): string {
 
 function installClaudePlugin(): void {
   const result = spawnSync('claude', ['plugin', 'install', 'avec', '--marketplace', marketplaceRoot()], { stdio: 'inherit' });
-  if (result.status !== 0) throw new Error('Claude plugin installation did not finish. Install Claude Code, then run setup again.');
+  if (result.status !== 0) throw new Error('The Claude plugin did not install. Install Claude Code, then run avec setup claude again.');
 }
 
 function installCodexPlugin(): void {
