@@ -1,5 +1,5 @@
 // The canvas's copy of the log, replayed into a state. One interface whatever the source.
-import { apply, emptyProgress, emptyState, LogGapError, overlayProgress, type CanvasState, type LogEntry, type Op, type Presence, type Progress } from '@avec/protocol';
+import { apply, emptyProgress, emptyState, LogGapError, overlayProgress, SLICES, touches, type CanvasState, type LogEntry, type Op, type Presence, type Progress, type Slice } from '@avec/protocol';
 import { ChatHub } from './chat.ts';
 import { ConversationHub } from './conversations.ts';
 import type { ChatTarget, ConversationCommand, ConversationResult } from '@avec/protocol';
@@ -10,6 +10,11 @@ export interface Snapshot {
   state: CanvasState;
   /** Goes up whenever the state changed. The state object itself is changed in place. */
   rev: number;
+  /**
+   * Per part of the state (`touches` in the protocol), goes up when an op changed that part. A view that depends
+   * on threads only is redrawn when `revs.threads` moves, not on every still or cursor-free op that arrives.
+   */
+  revs: Readonly<Record<Slice, number>>;
   source: SourceName | null;
   status: SourceStatus;
   imageBase: string;
@@ -24,11 +29,18 @@ export interface Snapshot {
   you: You | null;
 }
 
+const allRevs = (n: number): Record<Slice, number> => Object.fromEntries(SLICES.map((s) => [s, n])) as Record<Slice, number>;
+const bump = (revs: Readonly<Record<Slice, number>>, slices: Iterable<Slice>): Record<Slice, number> => {
+  const next = { ...revs };
+  for (const slice of slices) next[slice]++;
+  return next;
+};
+
 export class CanvasStore {
   private state = emptyState();
   /** Where delivery and captures stand, as last said beside the log. Laid over the state as `work` and `captures`. */
   private progress: Progress = emptyProgress();
-  private snapshot: Snapshot = { state: this.state, rev: 0, source: null, status: 'connecting', imageBase: '', listening: null, online: null, you: null };
+  private snapshot: Snapshot = { state: this.state, rev: 0, revs: allRevs(0), source: null, status: 'connecting', imageBase: '', listening: null, online: null, you: null };
   private readonly listeners = new Set<() => void>();
   private handle: SourceHandle | null = null;
   private stopCurrent: (() => void) | null = null;
@@ -57,11 +69,13 @@ export class CanvasStore {
   private take(entries: readonly LogEntry[]): boolean {
     let changed = false;
     let fits = true;
+    const touched = new Set<Slice>();
     for (const entry of entries) {
       if (entry.seq <= this.state.seq) continue;
       try {
         apply(this.state, entry);
         changed = true;
+        for (const slice of touches(entry.op)) touched.add(slice);
       } catch (error) {
         if (!(error instanceof LogGapError)) throw error;
         fits = false;
@@ -71,7 +85,7 @@ export class CanvasStore {
     if (changed) {
       // An old log's progress entries never win over newer live progress.
       overlayProgress(this.state, this.progress);
-      this.set({ rev: this.snapshot.rev + 1 });
+      this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, touched) });
     }
     return fits;
   }
@@ -82,7 +96,7 @@ export class CanvasStore {
     this.presence.reset();
     this.state = emptyState();
     this.progress = emptyProgress();
-    this.set({ state: this.state, rev: this.snapshot.rev + 1, source: source.name, status: 'connecting', imageBase: source.imageBase, listening: source.name === 'fixture' ? 'all' : null, online: null, you: null });
+    this.set({ state: this.state, rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, SLICES), source: source.name, status: 'connecting', imageBase: source.imageBase, listening: source.name === 'fixture' ? 'all' : null, online: null, you: null });
     let live = true;
     const sink: SourceSink = {
       seq: () => this.state.seq,
@@ -91,7 +105,7 @@ export class CanvasStore {
         if (!live) return;
         this.conversations.reset();
         this.state = emptyState();
-        this.set({ state: this.state, rev: this.snapshot.rev + 1 });
+        this.set({ state: this.state, rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, SLICES) });
       },
       status: (status) => {
         if (!live) return;
@@ -112,7 +126,7 @@ export class CanvasStore {
         // Laid over what the log says: a Mac from before this still writes progress into the log, and the newer wins.
         this.progress = progress;
         overlayProgress(this.state, progress);
-        this.set({ rev: this.snapshot.rev + 1 });
+        this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, ['progress']) });
       },
       hosts: (online) => {
         if (!live) return;

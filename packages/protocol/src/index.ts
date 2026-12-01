@@ -16,3 +16,4 @@ export * from './arrangement.ts';
 export * from './signing.ts';
 export * from './progress.ts';
 export * from './shape.ts';
+export * from './slices.ts';

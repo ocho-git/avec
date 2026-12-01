@@ -393,3 +393,17 @@ test('progress said beside the log shows in the state, over what an older log sa
   m.sink().progress?.({ work: {}, captures: { lane_a: { versionId: 'v_1', phase: 'ready', at: 200 } } });
   assert.equal(store.getSnapshot().state.captures?.['lane_a']?.phase, 'ready');
 });
+
+test('the store says which part of the state an op touched: a comment moves threads, not stills', () => {
+  const store = new CanvasStore();
+  const m = manual('daemon');
+  store.use(m.source);
+  m.sink().entries(entries);
+  const before = store.getSnapshot().revs;
+  const n = store.getSnapshot().state.seq;
+  m.sink().entries([{ seq: n + 1, at: 1, actor: { kind: 'system' }, op: { type: 'thread.opened', thread: { id: 'th_revs0001', anchor: { laneId: 'lane_zw' }, status: 'open', createdAt: 1 }, comment: { id: 'c_revs0001', threadId: 'th_revs0001', author: { kind: 'system' }, text: 'hi', mentions: [], createdAt: 1 } } }]);
+  const after = store.getSnapshot().revs;
+  assert.equal(after.threads, before.threads + 1);
+  assert.equal(after.frames, before.frames, 'the layout of stills need not be worked out again');
+  assert.equal(after.versions, before.versions);
+});

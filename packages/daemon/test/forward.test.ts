@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import sharp from 'sharp';
-import { admit, apply, emptyState, forShare, fromHost, type Actor, type LogEntry } from '@avec/protocol';
+import { SLICE_FIELDS, admit, apply, emptyState, forShare, fromHost, touches, type Actor, type LogEntry } from '@avec/protocol';
 import { Approvals } from '../src/approvals.ts';
 import { Stills } from '../src/capture/stills.ts';
 import { Lanes } from '../src/lanes.ts';
@@ -103,6 +103,15 @@ test('a log as a real Mac writes it goes through the room’s rules without one 
   store.append(system, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating' });
   store.append(system, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'ready' });
 
+  // Progress as an old log holds it, for the check of what each op touches.
+  const progressEntries: LogEntry[] = [
+    { seq: 0, at: 1, actor: system, op: { type: 'work.updated', laneId: lane.id, agent: 'claude', commentIds: [], phase: 'queued' } },
+    { seq: 0, at: 1, actor: system, op: { type: 'capture.updated', laneId: lane.id, versionId, phase: 'ready' } },
+    { seq: 0, at: 1, actor: me, op: { type: 'thread.seen', threadId: 'th_AbCdEfGhIjKlMnOp' } },
+    { seq: 0, at: 1, actor: me, op: { type: 'stroke.added', stroke: { id: 'st_AbCdEfGhIjKlMnOp', anchor: { laneId: lane.id }, points: [[0, 0, 0.5]], color: '#000000', width: 2, author: me, createdAt: 1 } } },
+    { seq: 0, at: 1, actor: system, op: { type: 'member.removed', personId: 'p_friend01' } },
+  ];
+
   // Forwarded, every entry is taken.
   const owner = { kind: 'person', id: 'p_jip', name: 'Jip' } as const;
   const room = emptyState();
@@ -122,6 +131,17 @@ test('a log as a real Mac writes it goes through the room’s rules without one 
   assert.ok(!kinds.has('work.updated') && !kinds.has('capture.updated'), 'no progress in the log');
   assert.equal(store.progress.captures[lane.id]?.phase, 'ready');
   assert.equal(store.progress.work[`${lane.id}:claude`]?.phase, 'replied');
+
+  // Each entry changes only the parts of the state its op says it touches: what a page redraws on it is enough.
+  const check = emptyState();
+  for (const entry of [...store.since(0), ...progressEntries]) {
+    const before = Object.fromEntries(Object.entries(check).map(([k, v]) => [k, JSON.stringify(v)]));
+    apply(check, { ...entry, seq: check.seq + 1 });
+    const allowed = new Set(['seq', ...touches(entry.op).flatMap((slice) => SLICE_FIELDS[slice])]);
+    for (const [field, value] of Object.entries(check)) {
+      if (JSON.stringify(value) !== before[field]) assert.ok(allowed.has(field), `${entry.op.type} changed ${field}, which it does not say it touches`);
+    }
+  }
 
   // The same log under the rules from before the review: they took the same entries, so nothing honest is lost.
   const old = await oldRules();
