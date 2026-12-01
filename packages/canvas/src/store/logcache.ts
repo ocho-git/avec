@@ -5,13 +5,15 @@ import type { LogEntry } from '@avec/protocol';
 export interface CachedLog {
   /** The log these entries came from, as its welcome named it. */
   logId?: string;
+  /** Who they were kept for, as the room named them: nobody else's page uses them. */
+  person?: string;
   entries: LogEntry[];
 }
 
 export interface LogCache {
   load(key: string): Promise<CachedLog | undefined>;
-  /** Adds entries after the ones held, under that log's name. Written in the background. */
-  append(key: string, logId: string | undefined, entries: readonly LogEntry[]): void;
+  /** Adds entries after the ones held, under that log's name and that person. Written in the background. */
+  append(key: string, logId: string | undefined, entries: readonly LogEntry[], person?: string): void;
   /** Forgets this canvas's log: it was replaced, or this browser may not keep it. */
   clear(key: string): void;
 }
@@ -23,12 +25,12 @@ export function memoryCache(): LogCache & { held: Map<string, CachedLog> } {
     held,
     load: async (key) => {
       const log = held.get(key);
-      return log && { ...(log.logId ? { logId: log.logId } : {}), entries: [...log.entries] };
+      return log && { ...(log.logId ? { logId: log.logId } : {}), ...(log.person ? { person: log.person } : {}), entries: [...log.entries] };
     },
-    append: (key, logId, entries) => {
+    append: (key, logId, entries, person) => {
       const log = held.get(key);
-      const base = log && log.logId === logId ? log.entries : [];
-      held.set(key, { ...(logId ? { logId } : {}), entries: [...base, ...entries.filter((e) => e.seq > (base.at(-1)?.seq ?? 0))] });
+      const base = log && log.logId === logId && log.person === person ? log.entries : [];
+      held.set(key, { ...(logId ? { logId } : {}), ...(person ? { person } : {}), entries: [...base, ...entries.filter((e) => e.seq > (base.at(-1)?.seq ?? 0))] });
     },
     clear: (key) => void held.delete(key),
   };
@@ -66,19 +68,20 @@ export function indexedCache(): LogCache | undefined {
   return {
     load: async (key) => {
       try {
-        const log = await tx<{ logId?: string }>('readonly', (_e, logs) => logs.get(key));
+        const log = await tx<{ logId?: string; person?: string }>('readonly', (_e, logs) => logs.get(key));
         const entries = await tx<LogEntry[]>('readonly', (e) => e.getAll(range(key)));
-        return entries?.length ? { ...(log?.logId ? { logId: log.logId } : {}), entries } : undefined;
+        return entries?.length ? { ...(log?.logId ? { logId: log.logId } : {}), ...(log?.person ? { person: log.person } : {}), entries } : undefined;
       } catch {
         return undefined;
       }
     },
-    append: (key, logId, entries) => later(async () => {
-      const log = await tx<{ logId?: string }>('readonly', (_e, logs) => logs.get(key));
+    append: (key, logId, entries, person) => later(async () => {
+      const log = await tx<{ logId?: string; person?: string }>('readonly', (_e, logs) => logs.get(key));
       await tx('readwrite', (e, logs) => {
-        // Another log under this canvas: what was held is of the one before, and goes.
-        if (log && log.logId !== logId) e.delete(range(key));
-        if (!log || log.logId !== logId) logs.put({ ...(logId ? { logId } : {}) }, key);
+        // Another log, or another person, under this canvas: what was held goes.
+        const same = !!log && log.logId === logId && log.person === person;
+        if (log && !same) e.delete(range(key));
+        if (!same) logs.put({ ...(logId ? { logId } : {}), ...(person ? { person } : {}) }, key);
         for (const entry of entries) e.put(entry, [key, entry.seq]);
       });
     }),

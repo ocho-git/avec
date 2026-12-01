@@ -1856,7 +1856,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           }}
         />
       )}
-      {room && !lane && status === 'failed' && <RoomGate api={roomApi} canvasId={canvasId} />}
+      {room && status === 'failed' && <RoomGate api={roomApi} canvasId={canvasId} />}
     </div>
     </ListeningContext.Provider>
     </PeopleDirectory.Provider>

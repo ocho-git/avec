@@ -32,6 +32,11 @@ export interface SourceSink {
   knownLogId?(): string | undefined;
   /** The other side named its log. */
   logIdIs?(logId: string): void;
+  /**
+   * The welcome came: the store shows what this browser kept only if it was kept for this person and this log.
+   * `dropped`: it was not, so the source asks again from the start.
+   */
+  welcomed?(info: { person?: string; logId?: string }): 'kept' | 'dropped' | 'none';
   status(status: SourceStatus): void;
   /**
    * The lanes where an agent session is idle and waiting for comments, as the daemon last said. Null when it is
