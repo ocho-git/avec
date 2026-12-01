@@ -524,3 +524,14 @@ test('ready means caught up to the head the welcome named', () => {
   assert.equal(r.statuses.at(-1), 'ready');
   stop();
 });
+
+test('a browser slow to read its kept copy does not hold up the connection for long', async (t) => {
+  const stuck = { load: () => new Promise<undefined>(() => {}), append: () => {}, clear: () => {} };
+  const store = new CanvasStore({ cache: stuck });
+  t.after(() => store.stop());
+  let opened = false;
+  const fake = fakeSocket();
+  store.use(daemonSource({ open: () => ((opened = true), fake.socket) }));
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.ok(opened, 'it connected anyway');
+});
