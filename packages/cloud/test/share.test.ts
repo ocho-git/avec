@@ -266,3 +266,22 @@ test('a picture that keeps failing steps aside: its entry and the ones behind it
     share.stop();
   }
 });
+
+test('an older share that names no lane never sends a worktree lane up by itself', async () => {
+  const mine = new Store(home);
+  const before = room.head;
+  const share = new Share(mine, new Lanes(mine), config); // `config` names no lane.
+  share.start();
+  try {
+    await until(() => share.status.connected && !share.status.syncing, 'caught up');
+    const worktree: Lane = { id: 'lane_worktree01', title: 'feature', platform: 'ios', repoRoot: '/x/.claude/worktrees/feature', branch: 'feature', owner: 'p_local', createdAt: 0, project: 'lane_zwaailicht' };
+    mine.append({ kind: 'system' }, { type: 'lane.registered', lane: worktree });
+    mine.append({ kind: 'agent', agent: 'claude', laneId: worktree.id, sessionId: 'w1' }, { type: 'agent.message', laneId: worktree.id, sessionId: 'w1', text: 'hello' });
+    mine.append({ kind: 'agent', agent: 'claude', laneId: 'lane_zwaailicht', sessionId: 'w2' }, { type: 'agent.message', laneId: 'lane_zwaailicht', sessionId: 'w2', text: 'shared' });
+    await until(() => room.head === before + 1, 'only the shared lane’s entry goes up');
+    assert.equal(room.state.lanes['lane_worktree01'], undefined);
+    assert.equal(share.includes('lane_worktree01'), false);
+  } finally {
+    share.stop();
+  }
+});
