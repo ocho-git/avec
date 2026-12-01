@@ -357,7 +357,8 @@ export class Lanes {
     session.laneId = lane.id;
     session.lastSeen = Date.now();
     this.#sessions.set(e.session_id, session);
-    if (typeof e.permission_mode === 'string' && e.permission_mode && this.store.meta(`permission-mode:${e.session_id}`) !== e.permission_mode) this.store.setMeta(`permission-mode:${e.session_id}`, e.permission_mode);
+    // A woken turn's own mode is not the chat's: it would say `default` for a chat its owner left in auto.
+    if (!this.#woken.has(e.session_id) && typeof e.permission_mode === 'string' && e.permission_mode && this.store.meta(`permission-mode:${e.session_id}`) !== e.permission_mode) this.store.setMeta(`permission-mode:${e.session_id}`, e.permission_mode);
     // The session is working again: whatever was offered to it arrived.
     this.#ack(e.session_id);
     const actor: Actor = { kind: 'agent', agent: session.agent, laneId: lane.id, sessionId: e.session_id };
@@ -774,7 +775,9 @@ export class Lanes {
 
   /** Whether something has this session open now: it is listening, or a turn of it is running. */
   sessionOpen(sessionId: string): boolean {
-    return this.#waiters.has(sessionId) || this.#runningHere(sessionId) !== undefined;
+    if (this.#waiters.has(sessionId) || this.#runningHere(sessionId) !== undefined) return true;
+    // A chat linked to a lane may be open even while it is quiet: a woken turn forks it rather than writing into it.
+    return Object.keys(this.store.state.lanes).some((laneId) => this.store.meta(`native:${laneId}:claude`) === sessionId);
   }
 
   /** Puts a stand-in for the lane's agent in place, or takes it away (`undefined`). */

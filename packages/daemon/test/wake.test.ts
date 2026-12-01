@@ -173,3 +173,34 @@ test('a lane once linked to a Claude chat is woken again once that chat has gone
   assert.equal(runs.length, 1, 'once it is quiet, the woken turn runs');
   assert.match(runs[0]!.prompt, /c_ddddddd1/);
 });
+
+test('a woken turn forks a chat that is linked though quiet, and its hooks leave that chat’s mode alone', async () => {
+  const runs: { prompt: string; resume?: string; sessionId: string; fork?: boolean }[] = [];
+  const { store, lanes, lane } = setup(async (r) => {
+    runs.push(r as never);
+    // The woken turn's own hooks, in its own mode.
+    lanes.onHook({ hook_event_name: 'UserPromptSubmit', session_id: r.sessionId, cwd: lane.repoRoot, permission_mode: 'default' });
+  });
+  lanes.nativeQuietMs = 0; // The linked chat counts as quiet at once.
+  store.setMeta(`native:${lane.id}:claude`, 'linked-chat');
+  lanes.onHook({ hook_event_name: 'UserPromptSubmit', session_id: 'linked-chat', cwd: lane.repoRoot, permission_mode: 'auto' });
+  lanes.onHook({ hook_event_name: 'Stop', session_id: 'linked-chat', cwd: lane.repoRoot, permission_mode: 'auto' });
+  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
+  store.append(me, { type: 'thread.opened', ...tagged('eeeeeee9', lane.id) });
+  await tick();
+  assert.equal(runs.length, 1);
+  assert.notEqual(runs[0]!.sessionId, 'linked-chat', 'a new session, forked from the linked one');
+  assert.equal(store.meta('permission-mode:linked-chat'), 'auto', 'the chat’s own mode is kept');
+});
+
+test('a woken turn resuming a closed chat leaves that chat’s mode as it was', async () => {
+  const { store, lanes, lane } = setup(async (r) => {
+    lanes.onHook({ hook_event_name: 'UserPromptSubmit', session_id: r.sessionId, cwd: lane.repoRoot, permission_mode: 'default' });
+  });
+  lanes.onHook({ hook_event_name: 'UserPromptSubmit', session_id: 's-plain', cwd: lane.repoRoot, permission_mode: 'auto' });
+  lanes.onHook({ hook_event_name: 'Stop', session_id: 's-plain', cwd: lane.repoRoot, permission_mode: 'auto' });
+  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
+  store.append(me, { type: 'thread.opened', ...tagged('eeeeee10', lane.id) });
+  await tick();
+  assert.equal(store.meta('permission-mode:s-plain'), 'auto', 'reopened in auto, it is still known to be in auto');
+});
