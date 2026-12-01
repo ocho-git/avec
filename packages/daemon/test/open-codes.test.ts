@@ -23,3 +23,11 @@ test('a flood of codes keeps only the newest', () => {
   for (let i = 0; i < 40; i++) codes.make();
   assert.equal(codes.take(first), undefined);
 });
+
+test('a viewer reads and adds pictures, and nothing else, not even the simulator', async () => {
+  const { viewerMay } = await import('../src/open-codes.ts');
+  for (const path of ['/', '/health', '/projects/shared', '/devices', '/images/abc', '/projects/x/web']) assert.equal(viewerMay('GET', path), true, path);
+  for (const path of ['/sim', '/sim/stream.mjpeg', '/projects/x/sim', '/projects/x/sim/stream.mjpeg']) assert.equal(viewerMay('GET', path), false, path);
+  assert.equal(viewerMay('POST', '/images'), true);
+  for (const path of ['/open/code', '/stop', '/lanes', '/capture', '/pull', '/projects/x/share/start', '/projects/x/web/start', '/devices/dv_1/trust', '/sim/open', '/native/ping', '/connect']) assert.equal(viewerMay('POST', path), false, path);
+});

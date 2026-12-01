@@ -27,6 +27,7 @@ test('a viewer link signs a pane in as a viewer, who may read and comment but no
     const as = (path: string, init: RequestInit = {}) => fetch(`${at}${path}`, { ...init, headers: { cookie: view, 'content-type': 'application/json', ...(init.headers ?? {}) } });
     assert.equal((await as('/health')).status, 200);
     assert.notEqual((await as('/devices')).status, 403, 'reading is fine');
+    for (const path of ['/sim', '/sim/stream.mjpeg', '/projects/lane_x/sim', '/projects/lane_x/sim/stream.mjpeg']) assert.equal((await as(path)).status, 403, `GET ${path}: reading the simulator wakes it`);
     for (const [method, path] of [['POST', '/open/code'], ['POST', '/native/ping'], ['POST', '/projects/lane_x/share/start'], ['POST', '/devices/d_1/trust'], ['POST', '/stop'], ['POST', '/lanes'], ['POST', '/capture']] as const) {
       const res = await as(path, { method, body: '{}' });
       assert.equal(res.status, 403, `${method} ${path}`);

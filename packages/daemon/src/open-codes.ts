@@ -47,9 +47,12 @@ export class OpenCodes {
   }
 }
 
-/** Requests a viewer may make: reading, the canvas's own line, and pictures for comments. */
+/**
+ * Requests a viewer may make: reading, the canvas's own line, and pictures for comments. Nothing of the simulator,
+ * not even a read: reading it wakes it (`/sim`, `/projects/<id>/sim`, and everything under them).
+ */
 export function viewerMay(method: string | undefined, path: string): boolean {
-  if (method === 'GET' || method === 'HEAD') return !path.startsWith('/sim/') && !/\/sim\//.test(path);
+  if (method === 'GET' || method === 'HEAD') return !/(^|\/)sim(\/|$)/.test(path);
   return method === 'POST' && path === '/images';
 }
 
