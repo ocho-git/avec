@@ -392,7 +392,7 @@ const TOOLS = [
   },
   {
     name: 'reply_to_comment',
-    description: 'Answer a comment thread on the Avec canvas. One line only: it is cut to 140 characters. Say what changed, or the one reason it did not. The before and after pictures are attached for you. Call it once per thread, after the work.',
+    description: 'Answer a comment thread on the Avec canvas. One line only: it is cut to 140 characters. Say what changed, or the one reason it did not. The before and after pictures are attached for you. One reply per read: to reply again, read the thread again first. Call it once per thread, after the work.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -445,6 +445,20 @@ export const runTool = async ($, name, input) => {
   }
   const key = await agentKey($);
   const headers = { 'content-type': 'application/json', ...(key ? { 'x-avec-agent': key } : {}) };
+  // One reply per read: a second reply on the same receipt is refused here, so a thread cannot be drained one line at
+  // a time without reading it again.
+  const receipt = name === 'reply_to_comment' ? input?.receipt ?? s.receipts?.get(input?.thread) : undefined;
+  if (receipt && s.replied?.has(receipt)) throw new Error('This thread was already answered for that read. Read it again with read_comment_context to answer anything new.');
+  // Taken before the reply is sent, since calls can run side by side; given back if the reply does not go through.
+  if (receipt) (s.replied ??= new Set()).add(receipt);
+  try {
+    return await answerTool($, s, name, input, headers);
+  } catch (error) {
+    if (receipt) s.replied.delete(receipt);
+    throw error;
+  }
+};
+const answerTool = async ($, s, name, input, headers) => {
   let response;
   try {
     response = name === 'read_comment_context'

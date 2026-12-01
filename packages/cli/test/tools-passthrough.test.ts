@@ -48,3 +48,35 @@ test('the Stop hook’s held request says the chat’s permission mode', async (
   assert.equal(code, 2, 'woke the chat');
   assert.equal(asked[0], '/wait?session=chat-wait01&mode=auto');
 });
+
+test('the tool server answers once per read receipt', async (t) => {
+  const posted: string[] = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; }).on('end', () => {
+      if (req.url!.startsWith('/tools/reply')) { posted.push(body); return void res.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"done","text":"ok"}'); }
+      res.writeHead(200, { 'content-type': 'application/json' }).end('{"receipt":"r_1"}');
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const home = mkdtempSync(join(tmpdir(), 'avec-tools-once-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  writeFileSync(join(home, 'agent-key'), 'k'.repeat(43));
+  const child = spawn(process.execPath, [tools], { env: { ...process.env, AVEC_HOME: home, AVEC_DAEMON: `http://127.0.0.1:${(server.address() as { port: number }).port}` }, stdio: ['pipe', 'pipe', 'ignore'] });
+  t.after(() => child.kill());
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  const call = (id: number, name: string, args: object) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }) + '\n');
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) + '\n');
+  call(2, 'read_comment_context', { thread: 'th_1' });
+  for (let i = 0; i < 100 && !out.includes('"id":2'); i++) await new Promise((r) => setTimeout(r, 20));
+  // Both replies at once: the second must not slip through while the first is on its way.
+  call(3, 'reply_to_comment', { thread: 'th_1', text: 'Done.', status: 'done' });
+  call(4, 'reply_to_comment', { thread: 'th_1', text: 'More.', status: 'done' });
+  for (let i = 0; i < 100 && !out.includes('"id":4'); i++) await new Promise((r) => setTimeout(r, 20));
+  const fourth = JSON.parse(out.split('\n').find((l) => l.includes('"id":4'))!) as { result: { isError?: boolean; content: { text: string }[] } };
+  assert.equal(fourth.result.isError, true);
+  assert.match(fourth.result.content[0]!.text, /Read it again/);
+  assert.equal(posted.length, 1);
+});

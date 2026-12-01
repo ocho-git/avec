@@ -13,6 +13,8 @@ const headers = () => agentHeaders({ 'content-type': 'application/json', ...(pro
 const externalCodex = process.env.AVEC_AGENT === 'codex' && process.env.AVEC_MANAGED !== '1';
 
 const receipts = new Map();
+/** Receipts already answered: one reply per read. */
+const replied = new Set();
 // Which session this is: a woken turn's, the Codex thread's, or the Claude Code session that started this server.
 const session = process.env.AVEC_SESSION
   ?? (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : undefined)
@@ -27,7 +29,7 @@ const tools = [
   {
     name: 'reply_to_comment',
     description:
-      'Answer a comment thread on the Avec canvas. One line only: it is cut to 140 characters. Say what changed, or the one reason it did not. The before and after pictures are attached for you. Call it once per thread, after the work.',
+      'Answer a comment thread on the Avec canvas. One line only: it is cut to 140 characters. Say what changed, or the one reason it did not. The before and after pictures are attached for you. One reply per read: to reply again, read the thread again first. Call it once per thread, after the work.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -140,6 +142,15 @@ async function call(name, args) {
     if (!ok) throw new Error(body.error ?? `The daemon answered ${status}.`);
     return `${body.frames} stills captured in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
   }
+  // One reply per read: a second reply on the same receipt is refused here.
+  const receipt = name === 'reply_to_comment' ? args?.receipt ?? receipts.get(args?.thread) : undefined;
+  if (receipt && replied.has(receipt)) throw new Error('This thread was already answered for that read. Read it again with read_comment_context to answer anything new.');
+  // Taken before the reply is sent, since calls run side by side; given back if the reply does not go through.
+  if (receipt) replied.add(receipt);
+  try { return await answer(name, args, receipt); } catch (error) { if (receipt) replied.delete(receipt); throw error; }
+}
+
+async function answer(name, args, receipt) {
   let response;
   if (name === 'read_comment_context') response = await fetch(`${base}/tools/context?thread=${encodeURIComponent(args?.thread ?? '')}&agent=${process.env.AVEC_AGENT ?? 'claude'}${session ? `&session=${encodeURIComponent(session)}` : ''}`, { headers: headers() });
   else if (name === 'reply_to_comment') response = await fetch(`${base}/tools/reply`, { method: 'POST', headers: headers(), body: JSON.stringify({ ...args, receipt: args?.receipt ?? receipts.get(args?.thread), agent: process.env.AVEC_AGENT ?? 'claude', session }) });

@@ -96,3 +96,14 @@ test('a thread on another Mac is refused, in the daemon’s words, and nothing i
   expect(read.isError).toBe(true)
   expect(read.text).toBe('That thread is on another Mac.')
 })
+
+test('one reply per read: a second reply on the same receipt is refused until the thread is read again', async ($, on) => {
+  const w = await chat($, on)
+  await $.tool.run({ tool: 'mcp__avec__read_comment_context', thread: 'th_1' } as never)
+  const first = await $.tool.run({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'Done.', status: 'done' } as never) as { isError?: boolean }
+  const second = await $.tool.run({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'And the next 140 characters.', status: 'done' } as never) as { isError?: boolean; text?: string }
+  expect(first.isError).toBeFalsy()
+  expect(second.isError).toBe(true)
+  expect(second.text).toContain('Read it again')
+  expect(w.fetched.filter((f) => f.url.endsWith('/tools/reply')).length).toBe(1)
+})
