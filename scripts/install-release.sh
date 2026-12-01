@@ -28,8 +28,23 @@ if [ -e "$prefix/current" ] && [ ! -L "$prefix/current" ]; then
   echo "$prefix/current is not an installation link; leaving it alone." >&2
   exit 1
 fi
+# The release being replaced is kept as `previous`, for `avec rollback`; any older one is removed.
+if [ -L "$prefix/current" ]; then
+  was=$(readlink "$prefix/current")
+  if [ "$was" != "$release" ]; then
+    ln -s "$was" "$prefix/.previous-$$"
+    mv -fh "$prefix/.previous-$$" "$prefix/previous"
+  fi
+fi
 ln -s "$release" "$prefix/.current-$$"
 mv -fh "$prefix/.current-$$" "$prefix/current"
+keep_previous=$( [ -L "$prefix/previous" ] && readlink "$prefix/previous" || true )
+for old in "$prefix"/releases/avec-*; do
+  [ -d "$old" ] || continue
+  [ "$old" = "$release" ] && continue
+  [ "$old" = "$keep_previous" ] && continue
+  rm -rf "$old"
+done
 cat > "$prefix/bin/avec" <<'EOF'
 #!/bin/sh
 AVEC_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
