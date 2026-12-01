@@ -140,7 +140,7 @@ export class Lanes {
   // Lanes
 
   /** Registers the checkout that holds `cwd` as a lane. Asking again for the same checkout returns the same lane. */
-  register(cwd: string, owner: Id, agent: AgentKind = 'claude', title?: string): Lane {
+  register(cwd: string, owner: Id, agent: AgentKind = 'claude', title?: string, beforeLogged?: (laneId: Id) => void): Lane {
     const root = repoRoot(cwd);
     if (!root) throw new Error(`${cwd} is not inside a git repository.`);
     const existing = this.#laneAtRoot(root);
@@ -154,8 +154,11 @@ export class Lanes {
       }
       this.syncMap(existing); return existing;
     }
+    const id = newId('lane');
+    // Whatever must hold before anyone can see the lane (a worktree's gate) is written before it is logged.
+    beforeLogged?.(id);
     const lane: Lane = {
-      id: newId('lane'), title: title ?? root.split('/').at(-1) ?? root, platform: platforms[0]!, platforms, repoRoot: root, branch: currentBranch(root), owner, agent, createdAt: Date.now(),
+      id, title: title ?? root.split('/').at(-1) ?? root, platform: platforms[0]!, platforms, repoRoot: root, branch: currentBranch(root), owner, agent, createdAt: Date.now(),
     };
     this.store.append(system, { type: 'lane.registered', lane });
     // The ignore file for the agent's pictures is made now, so it is part of the first version and is never
@@ -163,10 +166,10 @@ export class Lanes {
     contextDir(root);
     // A first version, so stills have something to belong to before any turn has run.
     const tree = snapshot(root);
-    const id = newId('v');
+    const firstVersion = newId('v');
     this.store.append(system, {
       type: 'version.created',
-      version: { id, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), files: [], summary: headSubject(root), createdAt: Date.now() },
+      version: { id: firstVersion, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), files: [], summary: headSubject(root), createdAt: Date.now() },
     });
     this.syncMap(lane);
     return lane;
@@ -275,9 +278,7 @@ export class Lanes {
     if (!common) return undefined;
     const project = Object.values(this.store.state.lanes).find((lane) => this.isLocal(lane) && lane.repoRoot !== root && this.#commonDir(lane.repoRoot) === common);
     if (!project) return undefined;
-    const lane = this.register(root, project.owner, project.agent ?? 'claude', currentBranch(root));
-    this.store.setMeta(`new-checkout:${lane.id}`, project.id);
-    return lane;
+    return this.register(root, project.owner, project.agent ?? 'claude', currentBranch(root), (laneId) => this.store.setMeta(`new-checkout:${laneId}`, project.id));
   }
 
   /**
@@ -285,10 +286,30 @@ export class Lanes {
    * capturing it (`avec capture`, the canvas) is the yes, and `checkoutAllowed` clears it.
    */
   newCheckout(laneId: Id): Id | undefined {
-    return this.store.meta(`new-checkout:${laneId}`) || undefined;
+    const gate = this.store.meta(`new-checkout:${laneId}`);
+    if (gate === 'allowed' || gate === '') return undefined;
+    if (gate) return gate;
+    // No record at all: a lane in a git worktree waits for its yes all the same, so a gate lost on the way fails closed.
+    const lane = this.store.state.lanes[laneId];
+    return lane && this.isLocal(lane) && this.#isWorktree(lane.repoRoot) ? 'unknown' : undefined;
   }
   checkoutAllowed(laneId: Id): void {
-    if (this.newCheckout(laneId)) this.store.setMeta(`new-checkout:${laneId}`, '');
+    this.store.setMeta(`new-checkout:${laneId}`, 'allowed');
+  }
+
+  /** Whether a checkout is a linked git worktree: its own git folder is not the repository's shared one. */
+  #worktrees = new Map<string, boolean>();
+  #isWorktree(root: string): boolean {
+    if (!this.#worktrees.has(root)) {
+      let linked = false;
+      try {
+        linked = git(root, ['rev-parse', '--path-format=absolute', '--git-dir']) !== this.#commonDir(root);
+      } catch {
+        linked = false;
+      }
+      this.#worktrees.set(root, linked);
+    }
+    return this.#worktrees.get(root)!;
   }
 
   /** This Mac's own lane in that folder. Another Mac's lane can name any path, so it never counts here. */

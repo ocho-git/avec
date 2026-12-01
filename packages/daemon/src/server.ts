@@ -836,7 +836,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // The owner's side: registering a checkout as a lane.
       if (req.method === 'POST' && url.pathname === '/lanes') {
         const body = await readJson(req);
-        return json(res, 200, lanes.register(String(body.cwd ?? ''), me.id, body.agent === 'codex' ? 'codex' : 'claude'));
+        // The owner registering a checkout is their yes to its build commands, worktree or not.
+        const lane = lanes.register(String(body.cwd ?? ''), me.id, body.agent === 'codex' ? 'codex' : 'claude');
+        lanes.checkoutAllowed(lane.id);
+        return json(res, 200, lane);
       }
 
       // Captures: build the lane's app, walk the map's flows in a simulator, log one still per step.

@@ -413,3 +413,23 @@ test('a chat linked once does not keep every other chat of the lane from comment
   const answer = hook('UserPromptSubmit', 's-other', { permission_mode: 'default' }) as { hookSpecificOutput?: { additionalContext: string } } | undefined;
   assert.match(answer?.hookSpecificOutput?.additionalContext ?? '', /c_hhhhhhh1/, 'another chat of the lane gets it');
 });
+
+test('a worktree lane’s first-build gate holds even when setting it up fails halfway, or its record is lost', async () => {
+  const { mkdirSync: mkdir } = await import('node:fs');
+  const { store, lanes, lane } = setup();
+  const tree = join(temp('worktrees'), 'broken-tree');
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'broken', tree);
+  mkdir(join(tree, '.avec', '.gitignore'), { recursive: true }); // Setting it up will throw.
+  assert.throws(() => lanes.laneAt(tree));
+  const found = lanes.laneAt(tree);
+  assert.ok(found, 'the lane was logged before the failure');
+  assert.ok(lanes.newCheckout(found.id), 'and its gate was written before it was logged');
+  store.setMeta(`new-checkout:${found.id}`, ''); // An old "allowed" mark stays allowed…
+  assert.equal(lanes.newCheckout(found.id), undefined);
+  // …and a worktree lane with no record at all fails closed.
+  const other = join(temp('worktrees'), 'unrecorded');
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'unrecorded', other);
+  store.append({ kind: 'system' }, { type: 'lane.registered', lane: { ...lane, id: 'lane_unrecorded1', repoRoot: sh(other, 'git', 'rev-parse', '--show-toplevel'), title: 'unrecorded' } });
+  assert.equal(lanes.newCheckout('lane_unrecorded1'), 'unknown');
+  assert.equal(lanes.newCheckout(lane.id), undefined, 'the main checkout is not a worktree');
+});
