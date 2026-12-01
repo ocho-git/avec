@@ -10,14 +10,16 @@ import { SignIn } from './SignIn.tsx';
 const GITHUB = 'https://github.com/ocho-git/avec';
 const X = 'https://x.com/jipvandervelde';
 
-/** Pasted into Claude Code in the app's folder: everything from a clone to a shared canvas. */
-const PROMPT = `Set up Avec for this app.
+/** The one-line install, the same as docs/SETUP.md. */
+export const INSTALL = 'curl -fsSL https://raw.githubusercontent.com/ocho-git/avec/main/scripts/install.sh | sh';
 
-1. Clone ${GITHUB} into ~/avec and run \`npm install && npm run build -w @avec/canvas\` there.
-2. Make this app canvas-ready by following ~/avec/packages/plugin/skills/canvas-ready/SKILL.md.
-3. In this folder, run \`npx --prefix ~/avec avec open\`, then \`npx --prefix ~/avec avec capture <UDID>\` with a booted simulator.
-4. Tell me to click Share in the project’s canvas to share it on avec.dev.
-5. Then tell me to restart you with \`claude --plugin-dir ~/avec/packages/plugin\`.`;
+/** Pasted into Claude Code in the app's folder: the same steps as docs/SETUP.md, in the same order. */
+export const PROMPT = `Set up Avec for this app.
+
+1. Install Avec: run \`${INSTALL}\`. It downloads the newest release, checks its checksum, keeps Avec running and installs the Claude plugin.
+2. Tell me to type /avec in this chat. It adds this project and opens its canvas.
+3. Make this app canvas-ready by following the canvas-ready skill that came with the Avec plugin.
+4. Tell me to click Share in the project's canvas when I want others to see it.`;
 
 /** One real change on the demo canvas: zwaailicht's AMBER alert, before and after Claude. */
 /** The demo opens on a real thread: Jip and Claude going back and forth over one screen, five versions long. */

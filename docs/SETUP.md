@@ -12,7 +12,15 @@ For a person, or for a coding agent (Claude Code or Codex) asked to set up Avec 
 
 ## 1. Install Avec
 
-From [Releases](https://github.com/ocho-git/avec/releases), download three files into one folder: `avec-<version>-darwin-arm64.tar.gz` (or `-x64` on an Intel Mac), the `.sha256` file beside it, and `install-release.sh`. Then:
+In a terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ocho-git/avec/main/scripts/install.sh | sh
+```
+
+It downloads the newest release for this Mac, checks its checksum before running anything, installs it in `~/.local/share/avec`, adds it to your PATH (in `~/.zshrc`), keeps Avec running at login and installs the Claude plugin. Then open your app's project in Claude and type `/avec`: it adds the project and opens its canvas.
+
+To install by hand instead: from [Releases](https://github.com/ocho-git/avec/releases), download three files into one folder: `avec-<version>-darwin-arm64.tar.gz` (or `-x64` on an Intel Mac), the `.sha256` file beside it, and `install-release.sh`. Then:
 
 ```bash
 sh install-release.sh avec-<version>-darwin-arm64.tar.gz
