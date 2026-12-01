@@ -503,6 +503,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       requestCapture(lane, version.files, version.sessionId ? version.sessionId.startsWith('codex:') ? 'codex' : 'claude' : undefined);
     });
   });
+  /** A tool call naming its session acts only on that session's own lane. */
+  function callerOwnsLane(body: Record<string, unknown>, laneId: string): boolean {
+    const session = typeof body.session === 'string' ? body.session : '';
+    return !session || lanes.sessionLane(session) === laneId;
+  }
+
   /** The lane's app, built as after a turn. Says what failed, briefly, so the agent can fix it. */
   async function buildForAgent(lane: Lane, runtime?: 'ios' | 'web'): Promise<{ ok: boolean; seconds?: number; errors?: string }> {
     if (lanes.newCheckout(lane.id)) return { ok: false, errors: NEW_CHECKOUT };
@@ -620,6 +626,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (AGENT.test(url.pathname)) {
         if (!agentCaller(req)) return json(res, 403, { error: 'Not allowed from a web page.' });
         if (!hasAgentKey(req)) return json(res, 403, { error: 'This needs the Avec agent key.' });
+        // An agent calling Avec's tools is alive, whatever its hooks say: its turn is not swept as stale.
+        const asking = url.searchParams.get('session');
+        if (asking) lanes.touch(asking);
       } else if (!isOwner(req)) {
         return req.method === 'GET' && (req.headers.accept ?? '').includes('text/html') ? refusePage(res) : json(res, 403, { error: 'Only this Mac’s owner may do that. Run `avec open`.' });
       }
@@ -790,6 +799,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
       if (req.method === 'POST' && url.pathname === '/tools/reply') {
         const body = await readJson(req);
+        if (typeof body.session === 'string') lanes.touch(body.session);
         const token = req.headers['x-avec-session'];
         const identity = typeof token === 'string' ? conversations.identity(token) : undefined;
         if (token && !identity) return json(res, 403, { error: 'This agent session has ended.' });
@@ -827,6 +837,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
         const token = req.headers['x-avec-session'];
         if (token && (typeof token !== 'string' || conversations.identity(token)?.laneId !== lane.id)) return json(res, 403, { error: 'That build is not in this agent’s lane.' });
+        if (!callerOwnsLane(body, lane.id)) return json(res, 403, { error: 'That build is not in this agent’s lane.' });
         return json(res, 200, await buildForAgent(lane, body.runtime === 'web' ? 'web' : body.runtime === 'ios' ? 'ios' : undefined));
       }
 
@@ -845,6 +856,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
         const token = req.headers['x-avec-session'];
         if (token && (typeof token !== 'string' || conversations.identity(token)?.laneId !== lane.id)) return json(res, 403, { error: 'That capture is not in this agent’s lane.' });
+        if (!callerOwnsLane(body, lane.id)) return json(res, 403, { error: 'That capture is not in this agent’s lane.' });
         if (lanes.newCheckout(lane.id)) return json(res, 200, { ok: false, errors: NEW_CHECKOUT });
         // A change made for someone below level 3 here is built only after a yes (runs.ts).
         const held = runs.held(lane.id);
@@ -1082,7 +1094,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         } catch {
           you = undefined;
         }
-        send({ t: 'welcome', canvasId: 'local', head: store.state.seq, logId: store.logId, ...(you && share ? { you } : {}) });
+        send({ t: 'welcome', canvasId: 'local', head: store.state.seq, logId: store.logId, pong: true, ...(you && share ? { you } : {}) });
         const missed = store.since(message.since);
         if (missed.length) send({ t: 'entries', entries: missed });
         unsubscribe = store.subscribe((entry: LogEntry) => send({ t: 'entries', entries: [entry] }));

@@ -70,6 +70,17 @@ export class FakeContext {
   alarm: number | null = null;
   storage = {
     sql: sqlOf(this.db),
+    transactionSync: <T>(fn: () => T): T => {
+      this.db.exec('begin');
+      try {
+        const result = fn();
+        this.db.exec('commit');
+        return result;
+      } catch (error) {
+        this.db.exec('rollback');
+        throw error;
+      }
+    },
     getAlarm: async () => this.alarm,
     setAlarm: async (at: number) => void (this.alarm = at),
   };
@@ -124,7 +135,9 @@ export async function makeRoom() {
     return ctx.sockets.at(-1)!;
   };
   const say = (ws: FakeSocket, message: object) => room.webSocketMessage(ws as never, JSON.stringify(message));
-  return { room, ctx, env, connect, say };
+  /** The same Durable Object after a sleep: a new instance over the same storage and sockets. */
+  const wake = () => new CanvasRoom(ctx as never, env as never);
+  return { room, ctx, env, connect, say, wake };
 }
 
 /** R2, in memory: enough for the Worker's pictures. */

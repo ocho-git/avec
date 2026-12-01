@@ -39,3 +39,18 @@ test('tries again after a pause that grows, from the shortest once it works', as
   assert.equal(tries, 3);
   again.stop();
 });
+
+test('a line whose every ping is answered stays alive however slow its beat; one unanswered past the margin is dead', async () => {
+  let clock = 0, dead = 0;
+  let answered = true;
+  const line = watchLine({ ping: () => { if (answered) line.heard(); }, dead: () => void dead++, beatMs: 5, answerMs: 1000, now: () => clock, page: page() });
+  clock = 60_000; // A hidden tab: the beat ran once in a minute.
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(dead, 0, 'its pings were answered');
+  answered = false;
+  clock = 120_000;
+  await new Promise((r) => setTimeout(r, 12));
+  clock = 122_000;
+  await new Promise((r) => setTimeout(r, 12));
+  assert.equal(dead, 1, 'unanswered for two seconds, past the margin');
+});

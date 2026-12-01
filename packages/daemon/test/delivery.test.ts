@@ -367,3 +367,49 @@ test('a git worktree of a project this Mac has becomes a lane of its own, named 
   sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'take-a', join(takes, 'it_1', 'A'));
   assert.equal(lanes.laneAt(join(takes, 'it_1', 'A')), undefined);
 });
+
+test('another Mac’s turn naming this Mac’s session does not stop its next prompt starting a turn', () => {
+  const { store, lanes, lane, hook, say } = setup();
+  lanes.here = { host: 'host_mine', owners: new Set(['p_me']) };
+  store.copyDown({ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { id: 'lane_theirs0003', title: 'x', platform: 'ios', repoRoot: 'x', branch: 'main', owner: 'p_friend', host: 'host_theirs', createdAt: 0 } } });
+  store.copyDown({ seq: 2, at: 1, actor: { kind: 'system' }, op: { type: 'turn.started', turnId: 'turn_theirs0003', laneId: 'lane_theirs0003', sessionId: 's-mine' } });
+  say(me, 'ggggggg1');
+  const answer = hook('UserPromptSubmit', 's-mine', { permission_mode: 'default' }) as { hookSpecificOutput?: { additionalContext: string } } | undefined;
+  assert.match(answer?.hookSpecificOutput?.additionalContext ?? '', /c_ggggggg1/, 'handed over');
+  assert.equal(store.state.turns[store.state.running['s-mine']!]?.laneId, lane.id, 'its own turn runs');
+});
+
+test('a turn that calls Avec or waits on a permission is alive; one swept anyway still leaves a version at its Stop', async () => {
+  const { store, lanes, lane, hook } = setup();
+  hook('UserPromptSubmit', 's-busy', { permission_mode: 'default' });
+  await new Promise((r) => setTimeout(r, 40));
+  lanes.touch('s-busy'); // It asked for a thread's context, or waits on Allow.
+  assert.equal(lanes.endStaleTurns(30), 0, 'not swept: it just showed it is alive');
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(lanes.endStaleTurns(30), 1, 'quiet for longer than that: swept');
+  writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 3\n');
+  const versions = store.state.laneVersions[lane.id]!.length;
+  hook('Stop', 's-busy', { last_assistant_message: 'Changed a.' });
+  assert.equal(store.state.laneVersions[lane.id]!.length, versions + 1, 'its change is still a version');
+});
+
+test('an agent here can neither read nor answer a thread on another Mac’s lane', async () => {
+  const { store, lanes } = setup();
+  lanes.here = { host: 'host_mine', owners: new Set(['p_me']) };
+  store.copyDown({ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { id: 'lane_theirs0004', title: 'x', platform: 'ios', repoRoot: 'x', branch: 'main', owner: 'p_friend', host: 'host_theirs', createdAt: 0 } } });
+  const c: Comment = { id: 'c_theirs0004', threadId: 't_theirs0004', author: friend, text: 'hi', mentions: [], createdAt: 1 };
+  store.copyDown({ seq: 2, at: 1, actor: friend, op: { type: 'thread.opened', thread: { id: 't_theirs0004', anchor: { laneId: 'lane_theirs0004' }, status: 'open', createdAt: 1 }, comment: c } });
+  await assert.rejects(lanes.context('t_theirs0004', { agent: 'claude' }), /another Mac/);
+  assert.throws(() => lanes.reply('t_theirs0004', 'Done.', 'done', { agent: 'claude' }), /another Mac/);
+});
+
+test('a chat linked once does not keep every other chat of the lane from comments once it has gone quiet', () => {
+  const { store, lanes, lane, say, hook } = setup();
+  lanes.nativeQuietMs = 50;
+  store.setMeta(`native:${lane.id}:claude`, 'linked-gone');
+  store.setMeta(`binding:${lane.id}:claude`, 'linked-gone');
+  store.setMeta(`native-seen:${lane.id}:claude`, String(Date.now() - 1000)); // Quiet for a second: closed.
+  say(me, 'hhhhhhh1');
+  const answer = hook('UserPromptSubmit', 's-other', { permission_mode: 'default' }) as { hookSpecificOutput?: { additionalContext: string } } | undefined;
+  assert.match(answer?.hookSpecificOutput?.additionalContext ?? '', /c_hhhhhhh1/, 'another chat of the lane gets it');
+});

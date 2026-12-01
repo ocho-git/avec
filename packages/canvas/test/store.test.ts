@@ -1,3 +1,4 @@
+import { memoryCache } from '../src/store/logcache.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { LogEntry, ServerMessage } from '@avec/protocol';
@@ -371,12 +372,12 @@ test('a line that stops answering is dropped and tried again; a page coming back
   const handlers = new Set<() => void>();
   const page = { on: (h: () => void) => (handlers.add(h), () => void handlers.delete(h)) };
   const r = recorder();
-  const { stop } = daemonSource({ open: () => sockets[opened++]!.socket, heartbeatMs: 20, retryMs: [60_000], page }).start(r.sink);
+  const { stop } = daemonSource({ open: () => sockets[opened++]!.socket, heartbeatMs: 20, answerMs: 30, retryMs: [60_000], page }).start(r.sink);
   sockets[0]!.socket.onopen?.({});
-  sockets[0]!.receive({ t: 'welcome', canvasId: 'local', head: 0 });
+  sockets[0]!.receive({ t: 'welcome', canvasId: 'local', head: 0, pong: true });
   assert.equal(r.statuses.at(-1), 'ready');
   // Nothing more comes back: no close event either, as when a laptop sleeps.
-  await new Promise((resolve) => setTimeout(resolve, 80));
+  await new Promise((resolve) => setTimeout(resolve, 200));
   assert.ok(sockets[0]!.sent.includes('ping'), 'it pinged');
   assert.equal(r.statuses.at(-1), 'reconnecting', 'and gave up on the silent line');
   assert.equal(opened, 1, 'the next try waits its pause');
@@ -392,4 +393,62 @@ test('progress said beside the log shows in the state, over what an older log sa
   m.sink().entries([{ seq: 1, at: 100, actor: { kind: 'system' }, op: { type: 'capture.updated', laneId: 'lane_a', versionId: 'v_1', phase: 'updating' } }]);
   m.sink().progress?.({ work: {}, captures: { lane_a: { versionId: 'v_1', phase: 'ready', at: 200 } } });
   assert.equal(store.getSnapshot().state.captures?.['lane_a']?.phase, 'ready');
+});
+
+test('the store says which part of the state an op touched: a comment moves threads, not stills', () => {
+  const store = new CanvasStore();
+  const m = manual('daemon');
+  store.use(m.source);
+  m.sink().entries(entries);
+  const before = store.getSnapshot().revs;
+  const n = store.getSnapshot().state.seq;
+  m.sink().entries([{ seq: n + 1, at: 1, actor: { kind: 'system' }, op: { type: 'thread.opened', thread: { id: 'th_revs0001', anchor: { laneId: 'lane_zw' }, status: 'open', createdAt: 1 }, comment: { id: 'c_revs0001', threadId: 'th_revs0001', author: { kind: 'system' }, text: 'hi', mentions: [], createdAt: 1 } } }]);
+  const after = store.getSnapshot().revs;
+  assert.equal(after.threads, before.threads + 1);
+  assert.equal(after.frames, before.frames, 'the layout of stills need not be worked out again');
+  assert.equal(after.versions, before.versions);
+});
+
+test('a page that opens again reads the log kept in the browser and asks only for what is new; a replaced log starts over', async (t) => {
+  const cache = memoryCache();
+  const first = new CanvasStore({ cache });
+  t.after(() => first.stop());
+  const fake = fakeSocket();
+  first.use(daemonSource({ open: () => fake.socket }));
+  await new Promise((r) => setTimeout(r, 0));
+  fake.socket.onopen?.({});
+  fake.receive({ t: 'welcome', canvasId: 'local', head: 5, logId: 'log-a' });
+  fake.receive({ t: 'entries', entries });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal([...cache.held.values()][0]?.entries.length, 5, 'kept in the browser');
+
+  // Opened again: the kept log first, then hello from there.
+  const again = new CanvasStore({ cache });
+  t.after(() => again.stop());
+  const fake2 = fakeSocket();
+  again.use(daemonSource({ open: () => fake2.socket }));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(again.getSnapshot().state.seq, 5, 'drawn before the network answers');
+  fake2.socket.onopen?.({});
+  assert.deepEqual(fake2.sent[0], { t: 'hello', canvasId: 'local', since: 5 }, 'only what is new is asked for');
+
+  // The log on the other side was replaced: what was kept goes.
+  fake2.receive({ t: 'welcome', canvasId: 'local', head: 2, logId: 'log-b' });
+  assert.equal(again.getSnapshot().state.seq, 0);
+  assert.equal(cache.held.size, 0);
+});
+
+test('a daemon that never said it answers pings is not judged by them; a hidden tab’s slow beat with answers stays alive', async () => {
+  const fake = fakeSocket();
+  const handlers = new Set<() => void>();
+  const page = { on: (h: () => void) => (handlers.add(h), () => void handlers.delete(h)) };
+  const r = recorder();
+  const { stop } = daemonSource({ open: () => fake.socket, heartbeatMs: 10, answerMs: 15, page }).start(r.sink);
+  fake.socket.onopen?.({});
+  fake.receive({ t: 'welcome', canvasId: 'local', head: 0 }); // An older daemon: no `pong: true`.
+  for (const h of handlers) h(); // Back to the tab.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(r.statuses.at(-1), 'ready', 'never dropped for silence it was not asked to break');
+  assert.ok(!fake.sent.includes('ping'), 'and never pinged');
+  stop();
 });

@@ -48,6 +48,9 @@ interface Row extends Record<string, SqlStorageValue> {
   origin_seq: number | null;
 }
 
+/** Characters per part of a saved state: at most 1.5 MB even when every character takes three bytes. */
+const SNAPSHOT_PART = 500_000;
+
 export class CanvasRoom extends DurableObject<Env> {
   #room: Room | undefined;
   /** What the directory was last told about this canvas, and when (glance.ts). */
@@ -60,6 +63,8 @@ export class CanvasRoom extends DurableObject<Env> {
     sql.exec('create table if not exists meta (key text primary key, value text not null)');
     // Which pings have gone out as email, so nobody is told the same thing twice.
     sql.exec('create table if not exists emailed (key text primary key, at integer not null)');
+    // The state as of an entry, in parts, so the room wakes from it and the entries after it (core.ts).
+    sql.exec('create table if not exists snapshot (part integer primary key, data text not null)');
     // A connection checks it is still alive with "ping". This answers without waking the room.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -109,12 +114,32 @@ export class CanvasRoom extends DurableObject<Env> {
   #get(canvasId: string): Room {
     if (this.#room) return this.#room;
     const sql = this.ctx.storage.sql;
+    const entriesAfter = (after: number): LogEntry[] =>
+      sql.exec<Row>('select seq, at, actor, op, origin_host, origin_seq from log where seq > ? order by seq', after).toArray().map((row): LogEntry => ({
+        seq: row.seq, at: row.at, actor: JSON.parse(row.actor), op: JSON.parse(row.op),
+        ...(row.origin_host !== null && row.origin_seq !== null ? { origin: { host: row.origin_host, seq: row.origin_seq } } : {}),
+      }));
     const storage: RoomStorage = {
-      load: () =>
-        sql.exec<Row>('select seq, at, actor, op, origin_host, origin_seq from log order by seq').toArray().map((row): LogEntry => ({
-          seq: row.seq, at: row.at, actor: JSON.parse(row.actor), op: JSON.parse(row.op),
-          ...(row.origin_host !== null && row.origin_seq !== null ? { origin: { host: row.origin_host, seq: row.origin_seq } } : {}),
-        })),
+      load: (after = 0) => entriesAfter(after),
+      since: (seq) => entriesAfter(seq),
+      // The state as of an entry, in parts: a row holds at most 2 MB, and a state can be larger.
+      snapshot: () => {
+        const head = sql.exec<{ value: string }>("select value from meta where key = 'snapshot'").toArray()[0];
+        if (!head) return undefined;
+        const { seq, marks, lastAt, parts } = JSON.parse(head.value) as { seq: number; marks: [string, number][]; lastAt?: number; parts: number };
+        const rows = sql.exec<{ data: string }>('select data from snapshot where part < ? order by part', parts).toArray();
+        if (rows.length !== parts) return undefined;
+        return { seq, marks, ...(lastAt !== undefined ? { lastAt } : {}), state: rows.map((row) => row.data).join('') };
+      },
+      saveSnapshot: (snapshot) => {
+        const parts: string[] = [];
+        for (let i = 0; i < snapshot.state.length; i += SNAPSHOT_PART) parts.push(snapshot.state.slice(i, i + SNAPSHOT_PART));
+        this.ctx.storage.transactionSync(() => {
+          sql.exec('delete from snapshot');
+          parts.forEach((data, part) => sql.exec('insert into snapshot (part, data) values (?, ?)', part, data));
+          sql.exec("insert into meta (key, value) values ('snapshot', ?) on conflict (key) do update set value = excluded.value", JSON.stringify({ seq: snapshot.seq, marks: snapshot.marks, lastAt: snapshot.lastAt, parts: parts.length }));
+        });
+      },
       append: (entry) => {
         sql.exec('insert into log (seq, at, actor, op, origin_host, origin_seq) values (?, ?, ?, ?, ?, ?)', entry.seq, entry.at, JSON.stringify(entry.actor), JSON.stringify(entry.op), entry.origin?.host ?? null, entry.origin?.seq ?? null);
       },

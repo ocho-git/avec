@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { comparable, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
-import { Room, closes, type Person, type RoomStorage } from '../src/core.ts';
+import { Room, SNAPSHOT_EVERY, closes, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
 
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
 const anna: Person = { kind: 'person', id: 'p_anna', name: 'Anna' };
@@ -202,4 +202,32 @@ test('an entry refused at the end of a Mac’s log is not asked for again after 
   room.forward('host_mac', jip, [own({ type: 'turn.started', turnId: 'turn bad', laneId: 'lane_zwaailicht', sessionId: 's' })]);
   const woken = new Room('c1', store());
   assert.equal((woken.hostHello('host_mac', 0)[0] as { yours?: number }).yours, 2, 'its place is past the refused entry');
+});
+
+test('a room saves its state now and then, and wakes from it and the entries after it, telling the same story', () => {
+  seq = 0;
+  const kept: LogEntry[] = [];
+  let saved: Snapshot | undefined;
+  let loadedAfter: number | undefined;
+  const store = (): RoomStorage => ({
+    load: (after = 0) => { loadedAfter = after; return kept.filter((e) => e.seq > after); },
+    since: (after) => kept.filter((e) => e.seq > after),
+    append: (e) => void kept.push(e), logId: () => 'log-1',
+    snapshot: () => saved, saveSnapshot: (s) => void (saved = s),
+  });
+  const room = new Room('c1', store());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  const say = (i: number): LogEntry => { const e = own(comment(`s${String(i).padStart(6, '0')}`, `comment ${i}`)); const op = e.op as Extract<Op, { type: 'thread.opened' }>; return { ...e, actor: jip, op: { ...op, comment: { ...op.comment, author: jip } } }; };
+  for (let i = 0; i < SNAPSHOT_EVERY + 20; i++) room.forward('host_mac', jip, [say(i)]);
+  assert.ok(saved, 'a snapshot was saved');
+  assert.equal(saved.seq, SNAPSHOT_EVERY);
+
+  const woken = new Room('c1', store());
+  assert.equal(loadedAfter, SNAPSHOT_EVERY, 'only the entries after the snapshot were read');
+  assert.deepEqual(comparable(woken.state), comparable(replay(kept)), 'the same state as the whole log gives');
+  assert.equal((woken.hostHello('host_mac', 0)[0] as { yours?: number }).yours, SNAPSHOT_EVERY + 21, 'the Mac’s place too');
+  const all = woken.hello(0).flatMap((m) => (m.t === 'entries' ? m.entries : []));
+  assert.equal(all.length, kept.length, 'a page from scratch still gets every entry');
+  const tail = woken.hello(kept.length - 3).flatMap((m) => (m.t === 'entries' ? m.entries : []));
+  assert.deepEqual(tail.map((e) => e.seq), [kept.length - 2, kept.length - 1, kept.length]);
 });

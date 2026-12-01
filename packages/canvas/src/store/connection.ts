@@ -32,14 +32,20 @@ export interface Liveness {
 }
 
 /**
- * Watches one open line. Every `beatMs` (0: no beat) it pings; when nothing at all has arrived for `missed` beats it
- * calls `dead` once. A page coming back checks at once. `dead` is where the caller closes and tries again.
+ * Watches one open line. Every `beatMs` (0: no beat) it pings, unless the last ping is still unanswered; a ping left
+ * unanswered for more than `answerMs` makes the line dead, and `dead` is called once. Silence alone is not death: a
+ * hidden tab's timers run once a minute, and its line is fine as long as each ping it sends is answered. A page
+ * coming back checks at once. `answers` says whether the server answers pings at all (one that does not is never
+ * judged by them). `dead` is where the caller closes and tries again.
  */
-export function watchLine(options: { ping(): void; dead(): void; beatMs: number; missed?: number; checkMs?: number; page?: PageEvents; now?: () => number }): Liveness {
+export function watchLine(options: { ping(): void; dead(): void; beatMs: number; answerMs?: number; checkMs?: number; page?: PageEvents; now?: () => number; answers?: () => boolean }): Liveness {
   const now = options.now ?? (() => Date.now());
-  const missed = options.missed ?? 2;
+  const answers = options.answers ?? (() => true);
+  const answerMs = options.answerMs ?? 10_000;
   const checkMs = options.checkMs ?? 5000;
   let lastHeard = now();
+  /** When the ping not yet answered was sent. */
+  let asked: number | undefined;
   let over = false;
   let checking: ReturnType<typeof setTimeout> | undefined;
   const die = () => {
@@ -55,17 +61,22 @@ export function watchLine(options: { ping(): void; dead(): void; beatMs: number;
     }
   };
   const beat = options.beatMs > 0 ? setInterval(() => {
-    if (now() - lastHeard > options.beatMs * missed) return die();
+    if (!answers()) return;
+    if (asked !== undefined && lastHeard < asked) {
+      if (now() - asked > answerMs) die();
+      return;
+    }
+    asked = now();
     ping();
   }, options.beatMs) : undefined;
   (beat as { unref?: () => void } | undefined)?.unref?.();
   const check = () => {
-    if (over || checking) return;
-    const asked = now();
+    if (over || checking || !answers()) return;
+    const at = now();
     ping();
     checking = setTimeout(() => {
       checking = undefined;
-      if (lastHeard < asked) die();
+      if (lastHeard < at) die();
     }, checkMs);
     (checking as { unref?: () => void }).unref?.();
   };

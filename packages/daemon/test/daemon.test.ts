@@ -840,3 +840,10 @@ test('a page is told where captures stand beside the log, when it says hello and
   assert.equal(daemon.store.state.seq, seq, 'and the log did not grow');
   ws.close();
 });
+
+test('a build or a capture that names its session acts only on that session’s own lane', async () => {
+  const build = await post('/tools/build', { cwd: repo, session: 's-not-of-this-lane' }, agent());
+  assert.equal(build.status, 403);
+  const capture = await post('/tools/capture', { cwd: repo, session: 's-not-of-this-lane' }, agent());
+  assert.equal(capture.status, 403);
+});

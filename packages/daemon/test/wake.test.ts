@@ -173,3 +173,58 @@ test('a lane once linked to a Claude chat is woken again once that chat has gone
   assert.equal(runs.length, 1, 'once it is quiet, the woken turn runs');
   assert.match(runs[0]!.prompt, /c_ddddddd1/);
 });
+
+test('a woken turn forks a chat that is linked though quiet, and its hooks leave that chat’s mode alone', async () => {
+  const runs: { prompt: string; resume?: string; sessionId: string; fork?: boolean }[] = [];
+  const { store, lanes, lane } = setup(async (r) => {
+    runs.push(r as never);
+    // The woken turn's own hooks, in its own mode.
+    lanes.onHook({ hook_event_name: 'UserPromptSubmit', session_id: r.sessionId, cwd: lane.repoRoot, permission_mode: 'default' });
+  });
+  lanes.nativeQuietMs = 0; // The linked chat counts as quiet at once.
+  store.setMeta(`native:${lane.id}:claude`, 'linked-chat');
+  lanes.onHook({ hook_event_name: 'UserPromptSubmit', session_id: 'linked-chat', cwd: lane.repoRoot, permission_mode: 'auto' });
+  lanes.onHook({ hook_event_name: 'Stop', session_id: 'linked-chat', cwd: lane.repoRoot, permission_mode: 'auto' });
+  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
+  store.append(me, { type: 'thread.opened', ...tagged('eeeeeee9', lane.id) });
+  await tick();
+  assert.equal(runs.length, 1);
+  assert.notEqual(runs[0]!.sessionId, 'linked-chat', 'a new session, forked from the linked one');
+  assert.equal(store.meta('permission-mode:linked-chat'), 'auto', 'the chat’s own mode is kept');
+});
+
+test('a woken turn resuming a closed chat leaves that chat’s mode as it was', async () => {
+  const { store, lanes, lane } = setup(async (r) => {
+    lanes.onHook({ hook_event_name: 'UserPromptSubmit', session_id: r.sessionId, cwd: lane.repoRoot, permission_mode: 'default' });
+  });
+  lanes.onHook({ hook_event_name: 'UserPromptSubmit', session_id: 's-plain', cwd: lane.repoRoot, permission_mode: 'auto' });
+  lanes.onHook({ hook_event_name: 'Stop', session_id: 's-plain', cwd: lane.repoRoot, permission_mode: 'auto' });
+  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
+  store.append(me, { type: 'thread.opened', ...tagged('eeeeee10', lane.id) });
+  await tick();
+  assert.equal(store.meta('permission-mode:s-plain'), 'auto', 'reopened in auto, it is still known to be in auto');
+});
+
+test('a batch handed to the linked chat and not yet confirmed is not handed to a woken turn as well', async () => {
+  const runs: { prompt: string }[] = [];
+  const { store, lanes, lane } = setup(async (r) => void runs.push(r));
+  lanes.nativeQuietMs = 0;
+  store.setMeta(`native:${lane.id}:claude`, 'linked-chat');
+  store.append(me, { type: 'thread.opened', ...tagged('fffffff1', lane.id) });
+  // The linked chat's poll took it; its confirmation has not come.
+  lanes.work.reserve(lane.id, 'claude', 'linked-chat', lanes.waitingFor(lane.id));
+  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
+  await tick();
+  assert.ok(runs.every((r) => !r.prompt.includes('c_fffffff1')), 'not twice');
+});
+
+test('a restricted woken turn may not edit the lanes and worktrees inside its folder, nor installed packages', async () => {
+  const { wakeRules, nestedLanes } = await import('../src/wake.ts');
+  const { store, lane } = setup(async () => {});
+  store.append(me, { type: 'lane.registered', lane: { ...lane, id: 'lane_nested0001', repoRoot: `${lane.repoRoot}/.claude/worktrees/feature`, title: 'feature' } });
+  const nested = nestedLanes(store.state, lane);
+  assert.deepEqual(nested, ['.claude/worktrees/feature']);
+  const { denied } = wakeRules(true, nested);
+  for (const rule of ['Edit(./.claude/worktrees/feature/**)', 'Edit(./.claude/worktrees/**)', 'Edit(**/.avec/**)', 'Edit(**/node_modules/**)']) assert.ok(denied.includes(rule), rule);
+  assert.ok(!wakeRules(false, nested).denied.includes('Edit(./.claude/worktrees/feature/**)'), 'the owner’s own turn is not held back');
+});

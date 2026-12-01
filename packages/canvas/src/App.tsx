@@ -27,6 +27,8 @@ import { loadPlace, savePlace, type Panels } from './model/place.ts';
 import { changedSinceLook, createSeenStore } from './model/seen.ts';
 import { framesWithOpenThreads, lastAgentReply, matchFrame, newId, placePins, threadsOf } from './model/threads.ts';
 import { resendId, strokesLeft, type Pending } from './model/resend.ts';
+import { useSelected } from './store/select.ts';
+import type { HuddleState } from './huddle/huddle.ts';
 import { compareFor, framesAsOf, stillsForReply, versionsOf, versionToShow } from './model/versions.ts';
 import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
@@ -134,7 +136,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 }
 
 function ProjectCanvas({ store, controller, project }: { store: CanvasStore; controller: ViewportController; project: string | undefined }) {
-  const { state, rev, source, status, imageBase, listening, online, you } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { state, rev, revs, source, status, imageBase, listening, online, you } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [openingTitle] = useState(() => document.title.replace(/\s*· Avec$/, '') || 'Project');
   const [storage] = useState(() => projectStorage(`${location.pathname}:${project ?? 'fixture'}`));
   const [seen] = useState(() => createSeenStore(storage));
@@ -155,7 +157,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // The right side holds one of: comments (a saved panel, with what needs me at its top), people, or sharing.
   const [side, setSide] = useState<'people' | 'share' | 'chat' | null>(null);
   const [chatAgent, setChatAgent] = useState<'claude' | 'codex'>('claude');
-  const conversationViews = useSyncExternalStore(store.conversations.subscribe, store.conversations.get);
+  // Only each conversation's status: what streams into an open conversation is drawn by its panel, not the canvas.
+  const conversationViews = useSelected(store.conversations.subscribe, store.conversations.get, conversationStatuses, sameStatuses);
   // The shortcut sheet, and what was open when every panel was put away (to bring it back).
   const [helpOpen, setHelpOpen] = useState(false);
   /** The iteration whose takes are open over the canvas. */
@@ -223,9 +226,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const [appearance, setAppearance] = useState<'light' | 'dark' | 'both'>(() => { const a = storage.getItem('appearance'); return a === 'dark' || a === 'both' ? a : 'light'; });
   const viewKey = `${laneId ?? ''}:${view}:${appearance}`;
 
-  // The state is changed in place, so `rev` is what says it changed.
+  // The state is changed in place, so `rev` is what says it changed, and `revs` which part: what depends on
+  // threads only is not worked out again when a still arrives, and the layout not when a comment does.
   /* eslint-disable react-hooks/exhaustive-deps */
-  const versions = useMemo(() => (laneId ? versionsOf(state, laneId) : []), [state, rev, laneId]);
+  const versions = useMemo(() => (laneId ? versionsOf(state, laneId) : []), [state, revs.versions, laneId]);
   const newest = versions[0]?.n;
   const picked = asOf !== null && newest !== undefined && asOf < newest ? asOf : null;
   const [webSnapshots, setWebSnapshots] = useState(false);
@@ -240,7 +244,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const screen=map?.screens.find(s=>s.id===id);
     for(const state of screen?.states ?? []) if(state.web) webRuntime.preview(id,state.id);
   },[laneId,map,webRuntime.preview]);
-  const shownScreens = useMemo(()=>source !== 'daemon' ? new Set(map?.screens.map(s=>s.id)) : representativeWebScreens(map,webExamples,new Set(Object.values(state.threads).filter(t=>t.anchor.laneId===laneId && (t.status==='open' || selection?.kind==='thread' && selection.threadId===t.id)).flatMap(t=>t.anchor.screenId ? [t.anchor.screenId] : []))),[map,webExamples,state,rev,laneId,selection,source]);
+  const shownScreens = useMemo(()=>source !== 'daemon' ? new Set(map?.screens.map(s=>s.id)) : representativeWebScreens(map,webExamples,new Set(Object.values(state.threads).filter(t=>t.anchor.laneId===laneId && (t.status==='open' || selection?.kind==='thread' && selection.threadId===t.id)).flatMap(t=>t.anchor.screenId ? [t.anchor.screenId] : []))),[map,webExamples,state,revs.threads,laneId,selection,source]);
   const outlineMap = useMemo(()=>map ? {...map,screens:map.screens.filter(s=>shownScreens.has(s.id))} : map,[map,shownScreens]);
   const frames = useMemo(() => {
     if (!laneId || !lane) return [];
@@ -249,10 +253,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (reference && reference.laneId === laneId) stills = stills.map(f => f.subject.screenId === reference.subject.screenId && f.subject.stateId === reference.subject.stateId && (f.subject.appearance ?? 'light') === (reference.subject.appearance ?? 'light') && !f.subject.flowId ? reference : f);
     const all = liveWeb ? withWebFrames(stills, map, lane, versions[0]?.id ?? '') : stills;
     return all.filter(f => appearance === 'both' || (f.subject.appearance ?? 'light') === appearance).filter(f=>f.subject.flowId || !map?.screens.some(s=>s.id===f.subject.screenId && s.webTemplate) || shownScreens.has(f.subject.screenId)).map(f => f.web && webSizes[f.id] ? { ...f, viewport: webSizes[f.id]! } : f);
-  }, [state, rev, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance]);
-  const threads = useMemo(() => (laneId ? threadsOf(state, laneId) : []), [state, rev, laneId]);
+  }, [state, revs.frames, revs.threads, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance]);
+  const threads = useMemo(() => (laneId ? threadsOf(state, laneId) : []), [state, revs.threads, laneId]);
   // Since this viewer's last visit. Looking at a frame now clears its dot, not its place in this list.
-  const changed = useMemo(() => changedSinceLook(state, frames, seen.atOpen), [state, rev, frames, seen]);
+  const changed = useMemo(() => changedSinceLook(state, frames, seen.atOpen), [state, revs.frames, frames, seen]);
   const openFrames = useMemo(() => framesWithOpenThreads(threads, frames), [threads, frames]);
   /* eslint-enable react-hooks/exhaustive-deps */
 
@@ -296,7 +300,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [laneId, threads, layout, state, rev, filter, lane?.platform, view, showResolved, openThreadKey]);
+  }, [laneId, threads, layout, state, revs.threads, revs.strokes, filter, lane?.platform, view, showResolved, openThreadKey]);
 
   /* eslint-disable react-hooks/exhaustive-deps */
   const strokes = useMemo(() => {
@@ -305,10 +309,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     // The drawing being made, unless a stroke of it is already back from the log (just sent).
     for (const s of draft?.strokes ?? []) if (!state.strokes[s.id]) shown.push(s);
     return placeStrokes(shown, layout.frames, view);
-  }, [state, rev, draft, laneId, layout, view, threads, selection]);
-  const selectedStrokes = useMemo(() => new Set(selection?.kind === 'thread' ? (state.threads[selection.threadId]?.strokes ?? []) : []), [selection, state, rev]);
+  }, [state, revs.strokes, draft, laneId, layout, view, threads, selection]);
+  const selectedStrokes = useMemo(() => new Set(selection?.kind === 'thread' ? (state.threads[selection.threadId]?.strokes ?? []) : []), [selection, state, revs.threads]);
   const draftStrokes = useMemo(() => new Set((draft?.strokes ?? []).map((s) => s.id)), [draft]);
-  const media = useMemo(() => Object.values(state.media).filter((m) => m.laneId === laneId && m.place.view === view), [state, rev, laneId, view]);
+  const media = useMemo(() => Object.values(state.media).filter((m) => m.laneId === laneId && m.place.view === view), [state, revs.media, laneId, view]);
   /* eslint-enable react-hooks/exhaustive-deps */
 
 
@@ -914,7 +918,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   }, [selection]);
   // The huddle (voice, faces, a shared screen). Off until Join. Whether I am in it goes out with my presence.
   const huddle = useMemo(() => new Huddle(), []);
-  const hs = useSyncExternalStore(huddle.subscribe, huddle.getSnapshot);
+  // Only the huddle's parts this page acts on: who is speaking changes many times a second and is drawn by the faces
+  // and the controls themselves (LiveHuddle), never by a redraw of the whole canvas.
+  const hs = useSelected(huddle.subscribe, huddle.getSnapshot, huddleView, sameHuddleView);
+  const speakingSource = useMemo(() => ({ subscribe: huddle.subscribe, get: () => huddle.getSnapshot().speaking }), [huddle]);
   const { onCursor, setChat, cursorPage } = usePresenceSend({ store, controller, on: room && ready, view, selection: mySelected, inHuddle: hs.status === 'joined' });
   const huddlePeople = useHuddlePeople(hub);
   const inHuddleIds = useMemo(() => new Set(huddlePeople.map((p) => p.id)), [huddlePeople]);
@@ -987,7 +994,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     return () => window.removeEventListener('pagehide', go);
   }, [huddle]);
   const cursorFaces = useMemo(
-    () => (hs.status === 'joined' && huddleOptions.facesOnCursors ? new Map(hs.people.filter((p) => p.face && !p.self).map((p) => [p.personId, p.face!])) : undefined),
+    () => (hs.status === 'joined' && huddleOptions.facesOnCursors ? new Map(hs.faces) : undefined),
     [hs, huddleOptions.facesOnCursors],
   );
   const [floatAt, setFloatAt] = useState<HTMLElement | null>(null);
@@ -1361,8 +1368,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // Joined, on a wide page, the huddle's controls are a row of their own under the tabs; otherwise the join button sits by the faces.
   const joinedWide = hs.status === 'joined' && !narrow;
   const huddleBar = room ? (
-    <HuddleControls
-        state={hs}
+    <LiveHuddleControls
+        huddle={huddle}
         options={huddleOptions}
         onJoin={() => void huddle.join(roomApi, canvasId)}
         onLeave={() => void huddle.leave()}
@@ -1426,7 +1433,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         localImages={source === 'daemon'}
         web={(liveWeb || display === 'full' && source === 'daemon' && picked === null && tool !== 'diff') && map?.app.web ? { ...webRuntime, savedOnly: webSnapshots || picked !== null || tool === 'inspect', enableLive: () => { setWebSnapshots(false); if (tool === 'inspect') { setTool('select'); setWebMode('browse'); } }, examples:exampleGroups, chooseExample, mode: tool === 'inspect' ? 'inspect' : tool === 'note' ? 'comment' : webMode, browse: () => setWebMode('browse'), resize: (id, width, height) => { setWebSizes(s => { const next = { ...s, [id]: { width, height } }; storage.setItem('web-sizes', JSON.stringify(next)); return next; }); }, pick: (placed, region) => { select({ kind: 'frame', frameId: placed.frame.id, key: placed.key, region }); } } : undefined}
         presence={hub}
-        speaking={hs.status === 'joined' ? hs.speaking : undefined}
+        speaking={hs.status === 'joined' ? speakingSource : undefined}
         cursorFaces={cursorFaces}
         onCursor={room ? onCursor : undefined}
         peerMarks={room ? peerMarks : undefined}
@@ -1589,7 +1596,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             {room && (others.length > 0 || hs.status !== 'idle') && (
               <div className="rail-people">
               {!joinedWide && huddleBar}
-              {!narrow && <Faces speaking={hs.speaking} inHuddle={inHuddleIds} people={others} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
+              {!narrow &&  <LiveFaces huddle={huddle} inHuddle={inHuddleIds} people={others} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
               </div>
             )}
             {!room && source === 'daemon' && (
@@ -1832,9 +1839,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         <Takes state={state} iteration={state.iterations[takesOpen]} map={map} imageBase={imageBase} propose={propose} say={say} onClose={() => setTakesOpen(null)} />
       )}
       {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} room={room} />}
-      {hs.status === 'joined' && huddleOptions.facesOnCursors && <ScreenPips state={hs} onStop={() => void huddle.setSharing(false)} />}
-      {hs.status === 'joined' && !huddleOptions.facesOnCursors && <FaceCluster state={hs} tint={huddleOptions.tint} onReframe={() => huddle.reframe()} onStopSharing={() => void huddle.setSharing(false)} onMutePerson={(id, muted) => huddle.setPersonMuted(id, muted)} controls={{ muted: hs.muted, camera: hs.camera, sharing: hs.sharing, onMute: (m) => void huddle.setMuted(m), onCamera: (on) => void huddle.setCamera(on), onShare: (on) => void huddle.setSharing(on), onLeave: () => void huddle.leave(), state: hs, options: huddleOptions, onSameRoom: (on) => huddle.setSameRoom(on), onOptions: chooseHuddleOptions, onFloat: canFloat() ? () => void float() : undefined }} />}
-      {hs.status === 'joined' && floatAt && <FloatStrip target={floatAt} state={hs} onMute={(m) => void huddle.setMuted(m)} />}
+      {hs.status === 'joined' && huddleOptions.facesOnCursors && <LiveHuddle huddle={huddle}>{(hs) => <ScreenPips state={hs} onStop={() => void huddle.setSharing(false)} />}</LiveHuddle>}
+      {hs.status === 'joined' && !huddleOptions.facesOnCursors && <LiveHuddle huddle={huddle}>{(hs) => <FaceCluster state={hs} tint={huddleOptions.tint} onReframe={() => huddle.reframe()} onStopSharing={() => void huddle.setSharing(false)} onMutePerson={(id, muted) => huddle.setPersonMuted(id, muted)} controls={{ muted: hs.muted, camera: hs.camera, sharing: hs.sharing, onMute: (m) => void huddle.setMuted(m), onCamera: (on) => void huddle.setCamera(on), onShare: (on) => void huddle.setSharing(on), onLeave: () => void huddle.leave(), state: hs, options: huddleOptions, onSameRoom: (on) => huddle.setSameRoom(on), onOptions: chooseHuddleOptions, onFloat: canFloat() ? () => void float() : undefined }} />}</LiveHuddle>}
+      {hs.status === 'joined' && floatAt && <LiveHuddle huddle={huddle}>{(hs) => <FloatStrip target={floatAt} state={hs} onMute={(m) => void huddle.setMuted(m)} />}</LiveHuddle>}
       {chatAt && (
         <ChatField
           at={chatAt}
@@ -1850,3 +1857,47 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     </PeopleDirectory.Provider>
   );
 }
+
+/** What the canvas itself needs of the huddle. */
+interface HuddleView {
+  status: HuddleState['status'];
+  problem: string | null;
+  notice: string | null;
+  muted: boolean;
+  sharing: boolean;
+  /** Faces to draw on cursors, by person. */
+  faces: [string, NonNullable<HuddleState['people'][number]['face']>][];
+}
+const huddleView = (h: HuddleState): HuddleView => ({
+  status: h.status, problem: h.problem, notice: h.notice, muted: h.muted, sharing: h.sharing,
+  faces: h.people.filter((p) => p.face && !p.self).map((p) => [p.personId, p.face!]),
+});
+const sameHuddleView = (a: HuddleView, b: HuddleView): boolean =>
+  a.status === b.status && a.problem === b.problem && a.notice === b.notice && a.muted === b.muted && a.sharing === b.sharing
+  && a.faces.length === b.faces.length && a.faces.every(([id, face], i) => b.faces[i]![0] === id && b.faces[i]![1] === face);
+
+type HuddleSource = { subscribe: (l: () => void) => () => void; getSnapshot: () => HuddleState };
+
+/** Whatever draws the whole huddle, redrawn by the huddle's own changes only. */
+function LiveHuddle({ huddle, children }: { huddle: HuddleSource; children: (state: HuddleState) => React.ReactNode }) {
+  return <>{children(useSyncExternalStore(huddle.subscribe, huddle.getSnapshot))}</>;
+}
+
+/** The huddle's controls, redrawn by the huddle's own changes only. */
+function LiveHuddleControls({ huddle, ...props }: Omit<React.ComponentProps<typeof HuddleControls>, 'state'> & { huddle: { subscribe: (l: () => void) => () => void; getSnapshot: () => HuddleState } }) {
+  const state = useSyncExternalStore(huddle.subscribe, huddle.getSnapshot);
+  return <HuddleControls state={state} {...props} />;
+}
+
+/** The faces in the header, lit by who is speaking, redrawn by that alone. */
+function LiveFaces({ huddle, ...props }: Omit<React.ComponentProps<typeof Faces>, 'speaking'> & { huddle: { subscribe: (l: () => void) => () => void; getSnapshot: () => HuddleState } }) {
+  const speaking = useSyncExternalStore(huddle.subscribe, () => huddle.getSnapshot().speaking);
+  return <Faces speaking={speaking} {...props} />;
+}
+
+/** Each conversation's status, by `lane:agent`, in the shape the canvas reads it. */
+function conversationStatuses<V extends { status?: unknown }>(views: ReadonlyMap<string, V>): Map<string, { status: V['status'] }> {
+  return new Map([...views].map(([key, view]) => [key, { status: view.status }]));
+}
+const sameStatuses = (a: Map<string, { status: unknown }>, b: Map<string, { status: unknown }>): boolean =>
+  a.size === b.size && [...a].every(([key, v]) => JSON.stringify(v.status) === JSON.stringify(b.get(key)?.status));

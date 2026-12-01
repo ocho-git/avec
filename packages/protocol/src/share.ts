@@ -39,6 +39,12 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
   // A take's id stands in for a lane id: it is this Mac's when its iteration's lane is.
   const mine = (laneId: Id | undefined): boolean => laneId !== undefined && (state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''])?.host === host;
   const iterationMine = (id: Id): boolean => mine(state.iterations[id]?.laneId);
+  // A session whose turns ran on a lane of another Mac.
+  const sessionElsewhere = (sessionId: string): boolean => {
+    const running = state.turns[state.running[sessionId] ?? ''];
+    if (running && !mine(running.laneId)) return true;
+    return Object.values(state.turns).some((t) => t.sessionId === sessionId && !mine(t.laneId));
+  };
   // A person on a host's local page is that Mac's owner, whatever the local page called them.
   // Only the three kinds of actor there are, rebuilt from their known fields.
   const who = (actor: unknown): Actor | string => {
@@ -54,7 +60,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
   };
   const actor = who(entry.actor);
   if (typeof actor === 'string') return actor;
-  const shape = badShape(entry.op);
+  const shape = badShape(trimmed(entry.op));
   if (shape) return shape;
   // Where the latest change wins by its time, a Mac's clock must not be able to win every time by running ahead.
   // The room's own time caps it. An honest Mac forwards after the fact, so its time is usually kept as it was,
@@ -75,7 +81,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     if (!comment.text.trim() || comment.text.length > 4000) return 'A comment needs text, at most 4000 characters.';
     return { ...comment, author, mentions: parseMentions(comment.text), createdAt };
   };
-  const { op } = entry;
+  const op = trimmed(entry.op);
 
   switch (op.type) {
     case 'lane.registered': {
@@ -88,11 +94,15 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     }
     case 'turn.started':
       if (state.turns[op.turnId]) return 'Bad or reused id.';
+      if (sessionElsewhere(op.sessionId)) return 'That session is another Mac’s.';
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'file.changed':
+    case 'turn.ended':
+      // Turns are kept per session: another Mac's session must not be started, changed or ended from here.
+      if (sessionElsewhere(op.sessionId)) return 'That session is another Mac’s.';
+      return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'agent.message':
     case 'approval.needed':
-    case 'turn.ended':
     case 'map.updated':
     case 'build.published':
     case 'capture.updated':
@@ -118,6 +128,13 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       // The comment that opens a thread is in that thread, not one somewhere else.
       if (op.comment.threadId !== op.thread.id) return 'The comment is not in the thread it opens.';
       if (!state.lanes[op.thread.anchor.laneId]) return 'The comment is not attached to a known lane.';
+      // What the thread points at is on its own lane: a still or a version of another lane would lend its
+      // component, source and labels to this one.
+      const laneOfThread = op.thread.anchor.laneId;
+      const web = op.thread.anchor.web;
+      if (web?.referenceFrameId && state.frames[web.referenceFrameId]?.laneId !== laneOfThread) return 'The still is not on the thread’s lane.';
+      if (web?.versionId && state.versions[web.versionId]?.laneId !== laneOfThread) return 'The version is not on the thread’s lane.';
+      if (op.thread.versionId && state.versions[op.thread.versionId]?.laneId !== laneOfThread) return 'The version is not on the thread’s lane.';
       if (op.comment.reply && !mine(op.thread.anchor.laneId)) return 'A reply in a thread on another Mac.';
       const comment = cleaned(op.comment, author, op.thread.anchor.laneId);
       if (typeof comment === 'string') return comment;
@@ -213,4 +230,21 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
 export function comparable(state: CanvasState): Omit<CanvasState, 'seq'> {
   const { seq: _seq, ...rest } = state;
   return rest;
+}
+
+/**
+ * A still's text cut to what anyone reads of it: iOS gives labels and values of any length, and a Mac from before
+ * this does not cut them itself. Cut here, the still is kept; refused, a whole screen would be missing for one label.
+ */
+function trimmed(op: Op): Op {
+  if (op.type !== 'frame.captured' || typeof op.frame !== 'object' || op.frame === null || !Array.isArray(op.frame.regions)) return op;
+  const cut = (v: unknown, max = 2000) => (typeof v === 'string' && v.length > max ? v.slice(0, max) : v);
+  const fields = ['label', 'value', 'identifier', 'parent', 'component', 'source', 'classes'] as const;
+  const regions = op.frame.regions.map((r) => {
+    if (typeof r !== 'object' || r === null) return r;
+    const out = { ...r } as Record<string, unknown>;
+    for (const f of fields) if (f in out) out[f] = cut(out[f]);
+    return out as unknown as typeof r;
+  });
+  return { ...op, frame: { ...op.frame, title: cut(op.frame.title, 500) as string, regions } };
 }

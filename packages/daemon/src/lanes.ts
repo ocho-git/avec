@@ -183,7 +183,7 @@ export class Lanes {
       const turn = state.turns[turnId];
       // Only this Mac's own turns: another Mac ends its own. Quiet for that long counts from the last sign of life.
       if (!turn || !this.isLocal(state.lanes[turn.laneId])) continue;
-      const lastSign = Math.max(turn.startedAt, turn.edits?.at(-1)?.at ?? 0, this.#sessions.get(sessionId)?.lastSeen ?? 0);
+      const lastSign = Math.max(turn.startedAt, turn.edits?.at(-1)?.at ?? 0, this.#sessions.get(sessionId)?.lastSeen ?? 0, this.#touched.get(sessionId) ?? 0);
       if (now - lastSign < olderThanMs) continue;
       this.store.append(system, { type: 'turn.ended', laneId: turn.laneId, sessionId, summary: '' });
       ended++;
@@ -304,6 +304,22 @@ export class Lanes {
     return root ? this.#laneAtRoot(root) ?? this.#worktreeLane(root) : undefined;
   }
 
+  /** A sign of life from a session that is not a hook: a call to Avec's tools, a permission it waits on. */
+  touch(sessionId: string): void {
+    const session = this.#sessions.get(sessionId);
+    if (session) session.lastSeen = Date.now();
+    else this.#touched.set(sessionId, Date.now());
+  }
+  /** Signs of life from sessions no hook has introduced yet in this process. */
+  #touched = new Map<string, number>();
+
+  /** The turn a session is running on one of this Mac's own lanes. Another Mac's log can name any session. */
+  #runningHere(sessionId: string): Id | undefined {
+    const turnId = this.store.state.running[sessionId];
+    const turn = this.store.state.turns[turnId ?? ''];
+    return turn && this.isLocal(this.store.state.lanes[turn.laneId]) ? turnId : undefined;
+  }
+
   /** The Claude model the lane's agent last answered with, when this daemon has seen it work since it started. */
   agentModel(laneId: Id): string | undefined {
     return this.#models.get(laneId);
@@ -341,7 +357,8 @@ export class Lanes {
     session.laneId = lane.id;
     session.lastSeen = Date.now();
     this.#sessions.set(e.session_id, session);
-    if (typeof e.permission_mode === 'string' && e.permission_mode && this.store.meta(`permission-mode:${e.session_id}`) !== e.permission_mode) this.store.setMeta(`permission-mode:${e.session_id}`, e.permission_mode);
+    // A woken turn's own mode is not the chat's: it would say `default` for a chat its owner left in auto.
+    if (!this.#woken.has(e.session_id) && typeof e.permission_mode === 'string' && e.permission_mode && this.store.meta(`permission-mode:${e.session_id}`) !== e.permission_mode) this.store.setMeta(`permission-mode:${e.session_id}`, e.permission_mode);
     // The session is working again: whatever was offered to it arrived.
     this.#ack(e.session_id);
     const actor: Actor = { kind: 'agent', agent: session.agent, laneId: lane.id, sessionId: e.session_id };
@@ -353,7 +370,7 @@ export class Lanes {
 
     switch (e.hook_event_name) {
       case 'UserPromptSubmit': {
-        if (this.store.state.running[e.session_id]) return r(undefined);
+        if (this.#runningHere(e.session_id)) return r(undefined);
         // The "before" picture. Without it, a person's own edits between turns would be credited to the agent.
         session.baseTree = snapshot(lane.repoRoot);
         this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
@@ -374,13 +391,20 @@ export class Lanes {
       // Sent instead of `Stop` when the turn ends on an error (out of usage, an API error). Without it the turn would
       // read as running until `endStaleTurns`, an hour later. What it changed before failing is still a version.
       case 'StopFailure': {
-        if (!this.store.state.running[e.session_id]) return r(undefined);
+        if (!this.#runningHere(e.session_id)) return r(undefined);
         const said = firstLine(e.last_assistant_message);
         this.#endTurn(lane, actor, e.session_id, session, said || `Stopped: ${e.error ?? 'an error'}`);
         return r(undefined);
       }
       case 'Stop': {
-        if (!this.store.state.running[e.session_id]) return r(undefined);
+        if (!this.#runningHere(e.session_id)) {
+          // Its turn was swept as stale while it was still working: what it changed since is still a version.
+          if (session.baseTree) {
+            this.#snapshotTurn(lane, e.session_id, session, firstLine(e.last_assistant_message));
+            session.baseTree = undefined;
+          }
+          return r(undefined);
+        }
         this.#endTurn(lane, actor, e.session_id, session, firstLine(e.last_assistant_message));
         // The agent maintains the screen map. If it just left the map broken, say so before it goes idle.
         const problems = this.syncMap(lane);
@@ -576,8 +600,11 @@ export class Lanes {
     // A linked chat that is open owns delivery. Once it has been quiet for a while it is closed, and the hooks
     // and a woken turn deliver again: otherwise a lane linked once would get nothing for good.
     if (this.nativeActive(laneId, agent)) return undefined;
+    // The chat linked last has the lane while it is open; once it has been quiet as long as a closed one, any
+    // session of the lane may be handed comments again (the same rule as the linked chat itself, `nativeActive`).
     const bound = this.store.meta(`binding:${laneId}:${agent}`);
-    if (bound && bound !== sessionId && !this.#woken.has(sessionId)) return undefined;
+    const boundOpen = bound !== undefined && bound !== '' && (this.store.meta(`native:${laneId}:${agent}`) !== bound || this.nativeActive(laneId, agent));
+    if (bound && boundOpen && bound !== sessionId && !this.#woken.has(sessionId)) return undefined;
     if (this.work.get(laneId, agent)?.phase === 'paused') return undefined;
     // Linked desktop chats receive comments through their durable Codex inbox.
     // Hooks (including other chats in this checkout) must not race that delivery.
@@ -586,7 +613,10 @@ export class Lanes {
     const key = `${laneId}:${agent}`;
     const notes = this.#notes.get(key) ?? [];
     this.#notes.delete(key);
-    const delivery = this.#render(this.waitingFor(laneId, agent), { notes, mode, agent });
+    // Handed to a linked chat and not confirmed or let go yet: that chat's batch has them, and no other session may.
+    const batch = this.work.get(laneId, agent);
+    const pending = new Set(batch && batch.sessionId !== sessionId && (batch.phase === 'sending' || batch.phase === 'review') ? batch.commentIds : []);
+    const delivery = this.#render(this.waitingFor(laneId, agent).filter((c) => !pending.has(c.id)), { notes, mode, agent });
     this.#sayHeld(laneId, agent, delivery.held, mode);
     return { comments: delivery.comments, notes, key, delivery };
   }
@@ -751,7 +781,9 @@ export class Lanes {
 
   /** Whether something has this session open now: it is listening, or a turn of it is running. */
   sessionOpen(sessionId: string): boolean {
-    return this.#waiters.has(sessionId) || this.store.state.running[sessionId] !== undefined;
+    if (this.#waiters.has(sessionId) || this.#runningHere(sessionId) !== undefined) return true;
+    // A chat linked to a lane may be open even while it is quiet: a woken turn forks it rather than writing into it.
+    return Object.keys(this.store.state.lanes).some((laneId) => this.store.meta(`native:${laneId}:claude`) === sessionId);
   }
 
   /** Puts a stand-in for the lane's agent in place, or takes it away (`undefined`). */
@@ -829,7 +861,13 @@ export class Lanes {
     for (const listener of this.#listeners) listener(lanes);
   }
   refreshListening(): void { this.#announce(); }
-  nativeSeen(laneId: Id): void { this.#nativeSeen.set(laneId, Date.now()); this.#announce(); }
+  nativeSeen(laneId: Id): void {
+    this.#nativeSeen.set(laneId, Date.now());
+    // The linked chat polling is alive: its turn is not swept as stale.
+    const session = this.store.meta(`native:${laneId}:claude`);
+    if (session) this.touch(session);
+    this.#announce();
+  }
 
   /** How long a linked chat may stay quiet and still count as open: it polls every 1.5 s while it is (native.ts). */
   nativeQuietMs = STALE_MS;
@@ -873,6 +911,7 @@ export class Lanes {
     const thread = state.threads[threadId];
     if (!thread) throw new Error(`There is no thread ${threadId}.`);
     if (identity?.laneId && identity.laneId !== thread.anchor.laneId) throw new Error('That thread belongs to another lane.');
+    if (!this.isLocal(state.lanes[thread.anchor.laneId])) throw new Error('That thread is on a lane of another Mac.');
     if (!statuses.includes(status as ReplyStatus)) throw new Error(`Status must be one of: ${statuses.join(', ')}.`);
     const line = capReply(text);
     if (!line) throw new Error('The reply is empty.');
@@ -902,6 +941,8 @@ export class Lanes {
     const state = this.store.state;
     const thread = state.threads[threadId];
     if (!thread) throw new Error(`There is no thread ${threadId}.`);
+    // Only threads on this Mac's own lanes: another Mac's are its agents' to read, and its folder is not here.
+    if (!this.isLocal(state.lanes[thread.anchor.laneId])) throw new Error('That thread is on a lane of another Mac.');
     // Reading the thread shows the agent has what was offered in it.
     this.#ack(identity?.sessionId, threadId, identity?.agent ?? 'claude');
     // Freeze before awaiting image conversion: a comment arriving during that work is for the next read.
