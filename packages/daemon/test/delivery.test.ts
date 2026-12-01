@@ -347,3 +347,23 @@ test('a folder that was not a checkout is asked again after a while: git init ma
   const lane = lanes.register(sh(dir, 'git', 'rev-parse', '--show-toplevel'), 'p_me');
   assert.equal(lanes.laneAt(dir)?.id, lane.id, 'now it is, without a restart');
 });
+
+test('a git worktree of a project this Mac has becomes a lane of its own, named by its branch, and its first build asks', () => {
+  const { lanes, lane } = setup();
+  const tree = join(temp('worktrees'), 'feature-tree');
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'feature/pay', tree);
+  const found = lanes.laneAt(tree);
+  assert.ok(found && found.id !== lane.id, 'a lane of its own');
+  assert.equal(found.title, 'feature/pay', 'named by its branch');
+  assert.equal(found.branch, 'feature/pay');
+  assert.equal(found.owner, lane.owner);
+  assert.equal(lanes.newCheckout(found.id), lane.id, 'its first build waits for a yes');
+  assert.equal(lanes.laneAt(join(tree))?.id, found.id, 'once, not again');
+  lanes.checkoutAllowed(found.id);
+  assert.equal(lanes.newCheckout(found.id), undefined);
+  // The worktrees takes are built in never become lanes.
+  const takes = temp('takes');
+  lanes.notLanes = [takes];
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'take-a', join(takes, 'it_1', 'A'));
+  assert.equal(lanes.laneAt(join(takes, 'it_1', 'A')), undefined);
+});

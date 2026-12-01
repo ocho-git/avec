@@ -1,6 +1,7 @@
 // Lanes and their attached agent sessions: turn snapshots in, comments out.
 // Consolidates spikes 1 and 2 (docs/spikes/1-turn-snapshot.md, 2-comment-wake.md).
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, realpathSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import sharp from 'sharp';
 import {
@@ -9,7 +10,7 @@ import {
 } from '@avec/protocol';
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
-import { currentBranch, diffTrees, headSubject, keepTree, repoRoot, snapshot } from './git.ts';
+import { currentBranch, diffTrees, git, headSubject, keepTree, repoRoot, snapshot } from './git.ts';
 import { newId } from './ids.ts';
 import { STALE_MS } from './native.ts';
 import { describeAnchor, heldFor, renderDelivery, type Delivery } from './delivery.ts';
@@ -139,7 +140,7 @@ export class Lanes {
   // Lanes
 
   /** Registers the checkout that holds `cwd` as a lane. Asking again for the same checkout returns the same lane. */
-  register(cwd: string, owner: Id, agent: AgentKind = 'claude'): Lane {
+  register(cwd: string, owner: Id, agent: AgentKind = 'claude', title?: string): Lane {
     const root = repoRoot(cwd);
     if (!root) throw new Error(`${cwd} is not inside a git repository.`);
     const existing = this.#laneAtRoot(root);
@@ -154,7 +155,7 @@ export class Lanes {
       this.syncMap(existing); return existing;
     }
     const lane: Lane = {
-      id: newId('lane'), title: root.split('/').at(-1) ?? root, platform: platforms[0]!, platforms, repoRoot: root, branch: currentBranch(root), owner, agent, createdAt: Date.now(),
+      id: newId('lane'), title: title ?? root.split('/').at(-1) ?? root, platform: platforms[0]!, platforms, repoRoot: root, branch: currentBranch(root), owner, agent, createdAt: Date.now(),
     };
     this.store.append(system, { type: 'lane.registered', lane });
     // The ignore file for the agent's pictures is made now, so it is part of the first version and is never
@@ -244,6 +245,52 @@ export class Lanes {
     return !!lane && (lane.host === undefined || lane.host === this.here.host);
   }
 
+  /** Folders whose checkouts never become lanes by themselves: the worktrees takes are built in. */
+  notLanes: string[] = [join(homedir(), '.avec', 'takes')];
+  /** Each checkout's shared git folder, as git said: worktrees of one repository share it. */
+  #commonDirs = new Map<string, string | undefined>();
+  #commonDir(root: string): string | undefined {
+    if (!this.#commonDirs.has(root)) {
+      let dir: string | undefined;
+      try {
+        dir = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+      } catch {
+        dir = undefined;
+      }
+      this.#commonDirs.set(root, dir);
+    }
+    return this.#commonDirs.get(root);
+  }
+
+  /**
+   * A git worktree of a project this Mac already has as a lane (a Claude session in its own worktree): a lane of
+   * its own, titled by its branch, owned as the project's lane is. Its first build or capture asks once: its map's
+   * build commands are this checkout's own, which nobody has run here yet (`newCheckout`).
+   */
+  #worktreeLane(root: string): Lane | undefined {
+    // As git names folders: with links resolved (/var is /private/var on a Mac).
+    const real = (dir: string) => { try { return realpathSync(dir); } catch { return dir; } };
+    if (this.notLanes.map(real).some((dir) => root === dir || root.startsWith(`${dir}/`))) return undefined;
+    const common = this.#commonDir(root);
+    if (!common) return undefined;
+    const project = Object.values(this.store.state.lanes).find((lane) => this.isLocal(lane) && lane.repoRoot !== root && this.#commonDir(lane.repoRoot) === common);
+    if (!project) return undefined;
+    const lane = this.register(root, project.owner, project.agent ?? 'claude', currentBranch(root));
+    this.store.setMeta(`new-checkout:${lane.id}`, project.id);
+    return lane;
+  }
+
+  /**
+   * A worktree lane whose build commands have not been run here yet: the project's lane it came from. Its owner
+   * capturing it (`avec capture`, the canvas) is the yes, and `checkoutAllowed` clears it.
+   */
+  newCheckout(laneId: Id): Id | undefined {
+    return this.store.meta(`new-checkout:${laneId}`) || undefined;
+  }
+  checkoutAllowed(laneId: Id): void {
+    if (this.newCheckout(laneId)) this.store.setMeta(`new-checkout:${laneId}`, '');
+  }
+
   /** This Mac's own lane in that folder. Another Mac's lane can name any path, so it never counts here. */
   #laneAtRoot(root: string): Lane | undefined {
     return Object.values(this.store.state.lanes).find((lane) => lane.repoRoot === root && this.isLocal(lane));
@@ -254,7 +301,7 @@ export class Lanes {
     const known = this.#roots.get(cwd);
     if (!known || (known.root === undefined && Date.now() - known.at > this.notRepoMs)) this.#roots.set(cwd, { root: repoRoot(cwd), at: Date.now() });
     const root = this.#roots.get(cwd)!.root;
-    return root ? this.#laneAtRoot(root) : undefined;
+    return root ? this.#laneAtRoot(root) ?? this.#worktreeLane(root) : undefined;
   }
 
   /** The Claude model the lane's agent last answered with, when this daemon has seen it work since it started. */
