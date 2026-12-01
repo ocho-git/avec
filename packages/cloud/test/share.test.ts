@@ -266,3 +266,49 @@ test('a picture that keeps failing steps aside: its entry and the ones behind it
     share.stop();
   }
 });
+
+test('an older share that names no lane never sends a worktree lane up by itself', async () => {
+  const mine = new Store(home);
+  const before = room.head;
+  const share = new Share(mine, new Lanes(mine), config); // `config` names no lane.
+  share.start();
+  try {
+    await until(() => share.status.connected && !share.status.syncing, 'caught up');
+    const worktree: Lane = { id: 'lane_worktree01', title: 'feature', platform: 'ios', repoRoot: '/x/.claude/worktrees/feature', branch: 'feature', owner: 'p_local', createdAt: 0, project: 'lane_zwaailicht' };
+    mine.append({ kind: 'system' }, { type: 'lane.registered', lane: worktree });
+    mine.append({ kind: 'agent', agent: 'claude', laneId: worktree.id, sessionId: 'w1' }, { type: 'agent.message', laneId: worktree.id, sessionId: 'w1', text: 'hello' });
+    mine.append({ kind: 'agent', agent: 'claude', laneId: 'lane_zwaailicht', sessionId: 'w2' }, { type: 'agent.message', laneId: 'lane_zwaailicht', sessionId: 'w2', text: 'shared' });
+    await until(() => room.head === before + 1, 'only the shared lane’s entry goes up');
+    assert.equal(room.state.lanes['lane_worktree01'], undefined);
+    assert.equal(share.includes('lane_worktree01'), false);
+  } finally {
+    share.stop();
+  }
+});
+
+test('a picture that stepped aside is still sent after the Mac restarts', async () => {
+  const png = await sharp({ create: { width: 30, height: 60, channels: 3, background: '#654321' } }).png().toBuffer();
+  const first = new Store(home);
+  const still = await first.putStill(png);
+  failing.add(still.hash);
+  const share = new Share(first, new Lanes(first), config);
+  share.pumpRetryMs = 20; share.pictureTries = 1; share.pictureRetryMs = 60_000;
+  share.start();
+  try {
+    await until(() => share.status.connected && !share.status.syncing, 'caught up');
+    first.append({ kind: 'system' }, { type: 'frame.captured', frame: { id: 'f_restart001', laneId: 'lane_zwaailicht', versionId: 'v_first1', subject: { screenId: 'Restart' }, source: 'preview', title: 'R', image: { ...still, scale: 2 }, regions: [], capturedAt: 0 } });
+    await until(() => !share.status.syncing && !!room.state.frames['f_restart001'], 'the still went up without its picture');
+  } finally {
+    share.stop();
+  }
+  failing.delete(still.hash);
+  const again = new Store(home);
+  const restarted = new Share(again, new Lanes(again), config);
+  restarted.pictureRetryMs = 30;
+  restarted.start();
+  try {
+    await until(() => pictures.has(still.hash), 'sent after the restart');
+  } finally {
+    restarted.stop();
+  }
+});

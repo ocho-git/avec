@@ -44,6 +44,9 @@ function setup() {
   store.append(me, { type: 'grant.changed', host: 'here', person: 'p_anna', level: 2 });
   store.append(me, { type: 'grant.changed', host: 'here', person: 'p_bo', level: 3 });
   lanes.here = { host: 'here', owners: new Set(['p_me']) };
+  // The owner said yes to the checkout's first build on the canvas, as anyone using it has.
+  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId });
+  calls.runs.length = 0;
   return { store, lanes, lane, runs, calls };
 }
 
@@ -164,4 +167,44 @@ test('a hold on a lane holds every lane whose folder is inside it', () => {
   assert.equal(runs.held('lane_inner0001'), undefined);
   runs.hold(lane.id, { id: 'p_anna', name: 'Anna' });
   assert.equal(runs.held('lane_inner0001')?.by.name, 'Anna', 'its worktree is held too');
+});
+
+test('a turn that reported an edit keeps the hold even when git sees no change (an ignored file)', () => {
+  const { store, lane, runs } = setup();
+  const agent: Actor = { kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's5' };
+  store.append(agent, { type: 'turn.started', turnId: 'turn_ignored001', laneId: lane.id, sessionId: 's5' });
+  store.append(agent, { type: 'comment.delivered', commentId: comment(store, lane, anna, 'anna0011'), sessionId: 's5' });
+  store.append(agent, { type: 'file.changed', laneId: lane.id, sessionId: 's5', path: 'node_modules/x/index.js', tool: 'Edit' });
+  store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's5', summary: 'Done.' });
+  assert.ok(runs.held(lane.id), 'still held');
+});
+
+test('a hold stays when the held change was stashed or the checkout moved to another branch', async () => {
+  const { writeFileSync: write } = await import('node:fs');
+  const { join: at } = await import('node:path');
+  const { store, lane, runs } = setup();
+  const agent: Actor = { kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's6' };
+  store.append(agent, { type: 'comment.delivered', commentId: comment(store, lane, anna, 'anna0012'), sessionId: 's6' });
+  write(at(lane.repoRoot, 'A.swift'), 'let a = 9\n');
+  sh(lane.repoRoot, 'git', 'stash', '-q');
+  store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's6', summary: 'Done.' });
+  assert.ok(runs.held(lane.id), 'stashed: the change is out of sight, not gone');
+});
+
+test('a new worktree’s first build is a card on the canvas, answered like any run request', () => {
+  const { store, lanes, lane, runs, calls } = setup();
+  const tree = `${temp('worktrees')}/card-tree`;
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'card', tree);
+  const wt = lanes.laneAt(tree, true)!;
+  assert.ok(lanes.newCheckout(wt.id));
+  runs.askCheckout(wt);
+  const waiting = store.state.runs?.[wt.id];
+  assert.equal(waiting?.by.id, 'new-checkout', 'the canvas asks');
+  store.append(anna, { type: 'run.allowed', laneId: wt.id, versionId: waiting!.versionId });
+  assert.ok(lanes.newCheckout(wt.id), 'not from someone below level 3');
+  store.append(bo, { type: 'run.allowed', laneId: wt.id, versionId: waiting!.versionId });
+  assert.ok(lanes.newCheckout(wt.id), 'not even from someone at level 3: a checkout’s build commands are its owner’s to allow');
+  store.append(me, { type: 'run.allowed', laneId: wt.id, versionId: waiting!.versionId });
+  assert.equal(lanes.newCheckout(wt.id), undefined, 'the owner’s yes');
+  assert.deepEqual(calls.runs.at(-1), { lane: wt.id, preview: false }, 'and it builds');
 });

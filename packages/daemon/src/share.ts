@@ -83,7 +83,14 @@ export class Share {
 
   #localOwner: string;
   #removed = new Map<string, string>();
-  includes(laneId: string): boolean { return !this.config.laneId || this.config.laneId === laneId; }
+  /**
+   * Whether a lane is shared. The one the owner shared, or with an older share that names none, every lane except
+   * worktree lanes: a Claude session's worktree is never shared by itself, only when the owner shares it.
+   */
+  includes(laneId: string): boolean {
+    if (this.config.laneId) return this.config.laneId === laneId;
+    return !this.#store.state.lanes[laneId]?.project;
+  }
   #remember(entry: LogEntry): void {
     if (entry.op.type === 'stroke.added') this.#removed.set(entry.op.stroke.id, entry.op.stroke.anchor.laneId);
     if (entry.op.type === 'media.added') this.#removed.set(entry.op.media.id, entry.op.media.laneId);
@@ -113,6 +120,11 @@ export class Share {
     this.#unsubscribe.push(this.#store.subscribe(entry => { this.#remember(entry); void this.#pump(); }));
     this.#unsubscribe.push(this.#lanes.onListening((lanes) => this.#say({ t: 'listening', lanes: lanes.filter(id => this.includes(id)) })));
     this.#unsubscribe.push(this.#store.onProgress(() => this.#sayProgress()));
+    // Pictures that stepped aside before a restart are tried again.
+    try {
+      for (const hash of JSON.parse(this.#store.meta(`share-aside:${this.config.canvasId}`) ?? '[]') as string[]) if (typeof hash === 'string') this.#stepAside.add(hash);
+    } catch { /* None kept. */ }
+    if (this.#stepAside.size) this.#later(this.pictureRetryMs, () => void this.#retryAside());
     this.#connect();
   }
 
@@ -288,6 +300,14 @@ export class Share {
     return { app: join(dir, app), bundleId: build.bundleId, dir };
   }
 
+  #worktreeOp(op: LogEntry['op']): boolean {
+    const state = this.#store.state;
+    if (op.type === 'lane.registered') return !!op.lane.project;
+    // An op that is not about any one lane (a grant, a trusted browser) belongs to no worktree.
+    if (projectOp(op, ' none ', state, this.#removed, this.config.host)) return false;
+    return Object.values(state.lanes).some((lane) => lane.project && projectOp(op, lane.id, state, this.#removed, this.config.host));
+  }
+
   /** Where delivery and captures stand on this Mac's shared lanes, sent to the room whole: it keeps only the latest. */
   #sayProgress(): void {
     if (!this.#welcomed) return;
@@ -310,6 +330,8 @@ export class Share {
             // Progress from before it left the log: it goes up as live state now (`#sayProgress`), never as an entry.
             if (entry.op.type === 'work.updated' || entry.op.type === 'capture.updated') continue;
             if (this.config.laneId && !projectOp(entry.op, this.config.laneId, this.#store.state, this.#removed, this.config.host)) continue;
+            // An older share that names no lane: everything but worktree lanes, which the owner shares one by one.
+            if (!this.config.laneId && this.#worktreeOp(entry.op)) continue;
             const shared = forShare(entry);
             if (!shared) continue;
             await this.#pictures_of(shared);
@@ -351,6 +373,7 @@ export class Share {
       if (tries < this.pictureTries) throw error;
       console.error(`${new Date().toISOString()} a picture could not be sent after ${tries} tries; its entry goes up without it and the picture is tried again later: ${message}`);
       this.#stepAside.add(hash);
+      this.#saveAside();
       this.#later(this.pictureRetryMs, () => void this.#retryAside());
     }
   }
@@ -363,6 +386,10 @@ export class Share {
   pictureRetryMs = 60_000;
   #failures = new Map<string, number>();
   #stepAside = new Set<string>();
+  /** Kept on disk: after a restart the pictures that stepped aside are still sent, not forgotten. */
+  #saveAside(): void {
+    this.#store.setMeta(`share-aside:${this.config.canvasId}`, JSON.stringify([...this.#stepAside]));
+  }
 
   async #retryAside(): Promise<void> {
     for (const hash of [...this.#stepAside]) {
@@ -371,6 +398,7 @@ export class Share {
         await this.#upload(hash);
         this.#stepAside.delete(hash);
         this.#failures.delete(hash);
+        this.#saveAside();
       } catch {
         // Still not: tried again on the next round.
       }

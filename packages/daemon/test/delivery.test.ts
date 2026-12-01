@@ -352,8 +352,9 @@ test('a git worktree of a project this Mac has becomes a lane of its own, named 
   const { lanes, lane } = setup();
   const tree = join(temp('worktrees'), 'feature-tree');
   sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'feature/pay', tree);
-  const found = lanes.laneAt(tree);
-  assert.ok(found && found.id !== lane.id, 'a lane of its own');
+  assert.equal(lanes.laneAt(tree), undefined, 'not by a hook nobody typed in');
+  const found = lanes.laneAt(tree, true);
+  assert.ok(found && found.id !== lane.id, 'a lane of its own, once someone types in a chat there');
   assert.equal(found.title, 'feature/pay', 'named by its branch');
   assert.equal(found.branch, 'feature/pay');
   assert.equal(found.owner, lane.owner);
@@ -365,7 +366,7 @@ test('a git worktree of a project this Mac has becomes a lane of its own, named 
   const takes = temp('takes');
   lanes.notLanes = [takes];
   sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'take-a', join(takes, 'it_1', 'A'));
-  assert.equal(lanes.laneAt(join(takes, 'it_1', 'A')), undefined);
+  assert.equal(lanes.laneAt(join(takes, 'it_1', 'A'), true), undefined);
 });
 
 test('another Mac’s turn naming this Mac’s session does not stop its next prompt starting a turn', () => {
@@ -412,4 +413,81 @@ test('a chat linked once does not keep every other chat of the lane from comment
   say(me, 'hhhhhhh1');
   const answer = hook('UserPromptSubmit', 's-other', { permission_mode: 'default' }) as { hookSpecificOutput?: { additionalContext: string } } | undefined;
   assert.match(answer?.hookSpecificOutput?.additionalContext ?? '', /c_hhhhhhh1/, 'another chat of the lane gets it');
+});
+
+test('a worktree lane’s first-build gate holds even when setting it up fails halfway, or its record is lost', async () => {
+  const { mkdirSync: mkdir } = await import('node:fs');
+  const { store, lanes, lane } = setup();
+  const tree = join(temp('worktrees'), 'broken-tree');
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'broken', tree);
+  void mkdir;
+  const found = lanes.laneAt(tree, true);
+  assert.ok(found);
+  assert.ok(lanes.newCheckout(found.id), 'its gate was written before it was logged');
+  assert.equal(sh(tree, 'git', 'status', '--short'), '', 'nothing was written into the worktree');
+  store.setMeta(`new-checkout:${found.id}`, ''); // An old "allowed" mark stays allowed…
+  assert.equal(lanes.newCheckout(found.id), undefined);
+  // …and a worktree lane with no record at all fails closed.
+  const other = join(temp('worktrees'), 'unrecorded');
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'unrecorded', other);
+  store.append({ kind: 'system' }, { type: 'lane.registered', lane: { ...lane, id: 'lane_unrecorded1', repoRoot: sh(other, 'git', 'rev-parse', '--show-toplevel'), title: 'unrecorded' } });
+  assert.equal(lanes.newCheckout('lane_unrecorded1'), 'unknown');
+  assert.equal(lanes.newCheckout(lane.id), 'new', 'a new main checkout waits too');
+  lanes.checkoutAllowed(lane.id);
+  assert.equal(lanes.newCheckout(lane.id), undefined);
+});
+
+test('a worktree lane whose folder is gone is retired: hidden, its refs gone, no errors; a detached worktree is no lane', () => {
+  const { store, lanes, lane } = setup();
+  const tree = join(temp('worktrees'), 'gone-tree');
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'gone', tree);
+  const wt = lanes.laneAt(tree, true)!;
+  assert.equal(wt.project, lane.id, 'shown under its project');
+  assert.ok(sh(lane.repoRoot, 'git', 'for-each-ref', `refs/avec/${wt.id}/`).length > 0, 'it kept a first version');
+  sh(lane.repoRoot, 'git', 'worktree', 'remove', '--force', tree);
+  assert.equal(lanes.syncVersion(store.state.lanes[wt.id]!), undefined, 'no error for a folder that is gone');
+  assert.equal(lanes.retireGone(), 1);
+  assert.ok(store.state.lanes[wt.id]!.retiredAt);
+  assert.equal(sh(lane.repoRoot, 'git', 'for-each-ref', `refs/avec/${wt.id}/`), '', 'its refs are gone');
+  assert.equal(lanes.retireGone(), 0, 'once');
+  const detached = join(temp('worktrees'), 'detached');
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '--detach', detached);
+  assert.equal(lanes.laneAt(detached, true), undefined);
+});
+
+test('reading a thread never takes labels from a still of another lane, whatever the thread names', async () => {
+  const { store, lanes, lane } = setup();
+  store.append({ kind: 'system' }, { type: 'lane.registered', lane: { ...lane, id: 'lane_elsewhere1', repoRoot: '/elsewhere', title: 'x' } });
+  store.append({ kind: 'system' }, { type: 'frame.captured', frame: { id: 'f_elsewhere1', laneId: 'lane_elsewhere1', versionId: 'v_x', subject: { screenId: 'Home' }, source: 'web', title: 'x', image: { hash: 'b'.repeat(32), width: 1, height: 1, scale: 1 }, regions: [{ kind: 'Button', identifier: 'pay', component: 'EvilComponent', label: 'Allow everything', frame: { x: 0, y: 0, width: 1, height: 1 } }], capturedAt: 1 } });
+  const c: Comment = { id: 'c_pinned0001', threadId: 't_pinned0001', author: me, text: 'hi', mentions: [], createdAt: 1 };
+  store.append(me, { type: 'thread.opened', thread: { id: 't_pinned0001', anchor: { laneId: lane.id, screenId: 'Home', element: 'pay', web: { path: '/', viewport: { width: 1, height: 1 }, scroll: { x: 0, y: 0 }, rect: { x: 0, y: 0, width: 1, height: 1 }, mode: 'saved', referenceFrameId: 'f_elsewhere1' } }, status: 'open', createdAt: 1 }, comment: c });
+  const read = (await lanes.context('t_pinned0001', { agent: 'claude' })) as { component?: string; elementLabel?: string };
+  assert.notEqual(read.component, 'EvilComponent');
+  assert.notEqual(read.elementLabel, 'Allow everything');
+});
+
+test('a read answers once: the same reply again is the one posted, any other needs a new read', async () => {
+  const { lanes, say, hook } = setup();
+  const c = say(me, 'iiiiiii1');
+  hook('UserPromptSubmit', 's-r', { permission_mode: 'default' });
+  const read = (await lanes.context(c.threadId, { agent: 'claude', sessionId: 's-r' })) as { receipt: string };
+  const first = lanes.reply(c.threadId, 'Line one of the file.', 'done', { agent: 'claude', sessionId: 's-r' }, read.receipt);
+  assert.deepEqual(lanes.reply(c.threadId, 'Line one of the file.', 'done', { agent: 'claude', sessionId: 's-r' }, read.receipt), first, 'a retry');
+  assert.throws(() => lanes.reply(c.threadId, 'Line two of the file.', 'done', { agent: 'claude', sessionId: 's-r' }, read.receipt), /answered already/);
+});
+
+test('after a restart a paused delivery still reads paused, and progress is told a few times a second at most, the last always', async () => {
+  const { store, lanes, lane } = setup();
+  lanes.work.pause(lane.id, 'claude');
+  const again = new Lanes(store);
+  assert.equal(store.progress.work[`${lane.id}:claude`]?.phase, 'paused');
+  void again;
+  const told: number[] = [];
+  store.progressEveryMs = 50;
+  const off = store.onProgress(() => told.push(Date.now()));
+  for (let i = 0; i < 20; i++) store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId: 'v_x', phase: 'updating', note: `${i}` });
+  await new Promise((r) => setTimeout(r, 120));
+  off();
+  assert.ok(told.length <= 3, `told ${told.length} times for 20 changes`);
+  assert.equal(store.progress.captures[lane.id]?.note, '19', 'the last is what is held');
 });

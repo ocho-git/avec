@@ -119,7 +119,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     window.addEventListener('popstate', change);
     return () => { window.removeEventListener('hashchange', change); window.removeEventListener('popstate', change); };
   }, []);
-  const laneId = requested ?? (source === 'daemon' ? undefined : Object.keys(state.lanes)[0]);
+  const laneId = requested ?? (source === 'daemon' ? undefined : Object.values(state.lanes).find((l) => !l.retiredAt)?.id);
   const lane = laneId ? state.lanes[laneId] : undefined;
   const viewport = useMemo(() => source === 'fixture' ? controller : new ViewportController(), [controller, laneId, source]);
   useEffect(() => { if (lane) document.title = `${lane.title} · Avec`; else if (source !== 'room') document.title = 'Projects · Avec'; }, [lane?.title, source]);
@@ -214,7 +214,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const propose = useCallback((op: Parameters<CanvasStore['propose']>[0]) => store.propose(op), [store]);
 
   // Every mounted canvas owns one project; URL changes remount its UI state.
-  const lane = project ? state.lanes[project] : Object.values(state.lanes)[0];
+  const lane = project ? state.lanes[project] : Object.values(state.lanes).find((l) => !l.retiredAt);
   const laneId = lane?.id;
   useEffect(() => {
     store.openConversations(laneId ? [{ laneId, agent: 'claude' }, { laneId, agent: 'codex' }] : []);
@@ -865,7 +865,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const runAsks = useMemo(() => Object.values(state.runs ?? {}).flatMap((run: RunWait) => {
     const lane = state.lanes[run.laneId] ?? state.lanes[laneOfTake(state, run.laneId) ?? ''];
     if (run.allowedAt !== undefined || !lane || !viewer.me || levelOn(state, lane, viewer.me, viewer.here) < 3) return [];
-    return [{ run, lane, mine: ownsLane(lane, viewer.me, viewer.here) }];
+    const mine = ownsLane(lane, viewer.me, viewer.here);
+    // A new checkout's first build is its owner's to allow, nobody else's.
+    if (run.by.id === 'new-checkout' && !mine) return [];
+    return [{ run, lane, mine }];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [state, rev, viewer]);
   const allowRun = useCallback(async (run: RunWait) => {
@@ -1756,7 +1759,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             return (
               <div key={run.laneId} className="mac-notice">
                 <span className="mac-notice-text">
-                  {untrusted ?? `${personName(state, run.by.id, viewer.names, run.by.name)}’s ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`}
+                  {untrusted ?? (run.by.id === 'new-checkout'
+                    ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
+                    : `${personName(state, run.by.id, viewer.names, run.by.name)}’s ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
                 </span>
                 {!untrusted && (
                   <button type="button" className="text-button" data-strong onClick={() => void allowRun(run)}>
@@ -1851,7 +1856,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           }}
         />
       )}
-      {room && !lane && status === 'failed' && <RoomGate api={roomApi} canvasId={canvasId} />}
+      {room && status === 'failed' && <RoomGate api={roomApi} canvasId={canvasId} />}
     </div>
     </ListeningContext.Provider>
     </PeopleDirectory.Provider>

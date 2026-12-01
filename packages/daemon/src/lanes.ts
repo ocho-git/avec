@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import sharp from 'sharp';
 import {
-  asksIn, capReply, commentsOf, mayReachAgent,
+  asksIn, capReply, commentsOf, mayReachAgent, overlayProgress,
   type Actor, type AgentKind, type CanvasState, type Comment, type ElementRegion, type Frame, type Here, type Id, type Lane, type LogEntry, type ReplyStatus, type Thread,
 } from '@avec/protocol';
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
@@ -15,7 +15,7 @@ import { newId } from './ids.ts';
 import { STALE_MS } from './native.ts';
 import { describeAnchor, heldFor, renderDelivery, type Delivery } from './delivery.ts';
 import type { Store } from './store.ts';
-import { WorkQueue } from './work.ts';
+import { WorkQueue, type WorkBatch } from './work.ts';
 import { platformsAt, prepareWeb } from './project.ts';
 import { syncWebRoutes } from './routes.ts';
 
@@ -46,6 +46,9 @@ export interface HookPayload {
 export { ASKING_MODES, present, roleOn } from './delivery.ts';
 
 /** The first line that says something, short enough for a summary. */
+/** The gate of a new checkout that is not a worktree of another lane. */
+const NEW_PROJECT = 'new';
+
 /** At most `max` characters, with an ellipsis when cut. */
 const cap = <T extends string | undefined>(text: T, max: number): T => (text !== undefined && text.length > max ? (`${text.slice(0, max - 1)}…` as T) : text);
 const firstLine = (text: string | undefined): string => (text ?? '').split('\n').find((line) => line.trim())?.trim().slice(0, 200) ?? '';
@@ -131,6 +134,15 @@ export class Lanes {
   here: Here = {};
 
   constructor(store: Store) {
+    // Where delivery stood before a restart, as the queue kept it: a paused delivery still reads paused.
+    for (const [key, value] of store.metaPrefixed('work:')) {
+      try {
+        const batch = JSON.parse(value) as WorkBatch;
+        const [laneId, agent] = key.slice('work:'.length).split(':') as [string, AgentKind];
+        if (batch?.phase && laneId && agent) store.progress.work[`${laneId}:${agent}`] = { commentIds: batch.commentIds ?? [], phase: batch.phase, at: batch.createdAt ?? 0 };
+      } catch { /* An empty or old record: nothing to say. */ }
+    }
+    overlayProgress(store.state, store.progress);
     this.store = store;
     this.work = new WorkQueue(store);
     store.subscribe((entry) => this.#onEntry(entry));
@@ -140,11 +152,12 @@ export class Lanes {
   // Lanes
 
   /** Registers the checkout that holds `cwd` as a lane. Asking again for the same checkout returns the same lane. */
-  register(cwd: string, owner: Id, agent: AgentKind = 'claude', title?: string): Lane {
+  register(cwd: string, owner: Id, agent: AgentKind = 'claude', title?: string, beforeLogged?: (laneId: Id) => void, project?: Id): Lane {
     const root = repoRoot(cwd);
     if (!root) throw new Error(`${cwd} is not inside a git repository.`);
     const existing = this.#laneAtRoot(root);
-    prepareWeb(root);
+    // A worktree lane gets nothing written into its checkout until something needs it (its map, its pictures).
+    if (!project) prepareWeb(root);
     const platforms = platformsAt(root);
     if (existing) {
       if (JSON.stringify(existing.platforms) !== JSON.stringify(platforms)) {
@@ -154,21 +167,30 @@ export class Lanes {
       }
       this.syncMap(existing); return existing;
     }
+    const id = newId('lane');
+    // Every new checkout's first build waits for its owner's yes on the canvas: its map's commands have not run here.
+    // Written before the lane is logged, so it holds even if what follows fails. A worktree's names its project.
+    this.store.setMeta(`new-checkout:${id}`, NEW_PROJECT);
+    beforeLogged?.(id);
     const lane: Lane = {
-      id: newId('lane'), title: title ?? root.split('/').at(-1) ?? root, platform: platforms[0]!, platforms, repoRoot: root, branch: currentBranch(root), owner, agent, createdAt: Date.now(),
+      id, title: title ?? root.split('/').at(-1) ?? root, platform: platforms[0]!, platforms, repoRoot: root, branch: currentBranch(root), owner, agent, createdAt: Date.now(),
+      ...(project ? { project } : {}),
     };
     this.store.append(system, { type: 'lane.registered', lane });
     // The ignore file for the agent's pictures is made now, so it is part of the first version and is never
-    // mistaken for something a turn changed.
-    contextDir(root);
+    // mistaken for something a turn changed. Not in a worktree lane: it would show there as an untracked folder.
+    if (!project) contextDir(root);
     // A first version, so stills have something to belong to before any turn has run.
     const tree = snapshot(root);
-    const id = newId('v');
+    const firstVersion = newId('v');
     this.store.append(system, {
       type: 'version.created',
-      version: { id, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), files: [], summary: headSubject(root), createdAt: Date.now() },
+      version: { id: firstVersion, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), files: [], summary: headSubject(root), createdAt: Date.now() },
     });
     this.syncMap(lane);
+    // The card on the canvas, at once: nothing has to ask to build first for the owner to be asked.
+    const newest = this.store.state.laneVersions[lane.id]?.at(-1);
+    if (newest) this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: newest, by: { id: 'new-checkout', name: lane.title } });
     return lane;
   }
 
@@ -197,6 +219,7 @@ export class Lanes {
    */
   syncVersion(lane: Lane): Id | undefined {
     const state = this.store.state;
+    if (lane.retiredAt || !existsSync(lane.repoRoot)) return undefined; // Its folder is gone: nothing to read.
     if (Object.values(state.turns).some((t) => t.laneId === lane.id && t.endedAt === undefined && state.running[t.sessionId] === t.id)) return undefined; // A turn is running: its end makes the version.
     const versions = state.laneVersions[lane.id] ?? [];
     const last = state.versions[versions.at(-1) ?? ''];
@@ -273,11 +296,13 @@ export class Lanes {
     if (this.notLanes.map(real).some((dir) => root === dir || root.startsWith(`${dir}/`))) return undefined;
     const common = this.#commonDir(root);
     if (!common) return undefined;
+    // A detached worktree has no branch to name it by, and is someone's scratch space, not a line of work.
+    let branch = '';
+    try { branch = git(root, ['branch', '--show-current']); } catch { /* Not readable: no lane. */ }
+    if (!branch) return undefined;
     const project = Object.values(this.store.state.lanes).find((lane) => this.isLocal(lane) && lane.repoRoot !== root && this.#commonDir(lane.repoRoot) === common);
     if (!project) return undefined;
-    const lane = this.register(root, project.owner, project.agent ?? 'claude', currentBranch(root));
-    this.store.setMeta(`new-checkout:${lane.id}`, project.id);
-    return lane;
+    return this.register(root, project.owner, project.agent ?? 'claude', currentBranch(root), (laneId) => this.store.setMeta(`new-checkout:${laneId}`, project.id), project.id);
   }
 
   /**
@@ -285,23 +310,70 @@ export class Lanes {
    * capturing it (`avec capture`, the canvas) is the yes, and `checkoutAllowed` clears it.
    */
   newCheckout(laneId: Id): Id | undefined {
-    return this.store.meta(`new-checkout:${laneId}`) || undefined;
+    const gate = this.store.meta(`new-checkout:${laneId}`);
+    if (gate === 'allowed' || gate === '') return undefined;
+    if (gate) return gate;
+    // No record at all: a lane in a git worktree waits for its yes all the same, so a gate lost on the way fails closed.
+    const lane = this.store.state.lanes[laneId];
+    return lane && this.isLocal(lane) && this.#isWorktree(lane.repoRoot) ? 'unknown' : undefined;
   }
   checkoutAllowed(laneId: Id): void {
-    if (this.newCheckout(laneId)) this.store.setMeta(`new-checkout:${laneId}`, '');
+    this.store.setMeta(`new-checkout:${laneId}`, 'allowed');
+  }
+
+  /** Whether a checkout is a linked git worktree: its own git folder is not the repository's shared one. */
+  #worktrees = new Map<string, boolean>();
+  #isWorktree(root: string): boolean {
+    if (!this.#worktrees.has(root)) {
+      let linked = false;
+      try {
+        linked = git(root, ['rev-parse', '--path-format=absolute', '--git-dir']) !== this.#commonDir(root);
+      } catch {
+        linked = false;
+      }
+      this.#worktrees.set(root, linked);
+    }
+    return this.#worktrees.get(root)!;
   }
 
   /** This Mac's own lane in that folder. Another Mac's lane can name any path, so it never counts here. */
   #laneAtRoot(root: string): Lane | undefined {
-    return Object.values(this.store.state.lanes).find((lane) => lane.repoRoot === root && this.isLocal(lane));
+    return Object.values(this.store.state.lanes).find((lane) => lane.repoRoot === root && this.isLocal(lane) && !lane.retiredAt);
   }
 
-  /** The lane a working directory belongs to. Sessions anywhere else are left alone. */
-  laneAt(cwd: string): Lane | undefined {
+  /**
+   * This Mac's lanes whose folder is gone (a worktree removed) are retired: hidden everywhere, their private refs
+   * removed from the repository, and nothing more is asked of them. Returns how many.
+   */
+  retireGone(): number {
+    let retired = 0;
+    for (const lane of Object.values(this.store.state.lanes)) {
+      if (!this.isLocal(lane) || lane.retiredAt || existsSync(lane.repoRoot)) continue;
+      const home = this.store.state.lanes[lane.project ?? ''];
+      if (home && existsSync(home.repoRoot)) {
+        try {
+          const refs = git(home.repoRoot, ['for-each-ref', '--format=%(refname)', `refs/avec/${lane.id}/`]).split('\n').filter(Boolean);
+          for (const ref of refs) git(home.repoRoot, ['update-ref', '-d', ref]);
+        } catch {
+          // The refs stay; the lane is retired all the same.
+        }
+      }
+      this.store.append(system, { type: 'lane.registered', lane: { ...lane, retiredAt: Date.now() } });
+      retired++;
+    }
+    return retired;
+  }
+
+  /**
+   * The lane a working directory belongs to. Sessions anywhere else are left alone. `chat`: a person typed in a chat
+   * open there, so a git worktree of a project this Mac has may become a lane of its own (never for a subagent's
+   * worktree, which says nothing typed, or a detached one).
+   */
+  laneAt(cwd: string, chat = false): Lane | undefined {
     const known = this.#roots.get(cwd);
     if (!known || (known.root === undefined && Date.now() - known.at > this.notRepoMs)) this.#roots.set(cwd, { root: repoRoot(cwd), at: Date.now() });
     const root = this.#roots.get(cwd)!.root;
-    return root ? this.#laneAtRoot(root) ?? this.#worktreeLane(root) : undefined;
+    return root ? this.#laneAtRoot(root) ?? (chat ? this.#worktreeLane(root) : undefined) : undefined;
   }
 
   /** A sign of life from a session that is not a hook: a call to Avec's tools, a permission it waits on. */
@@ -351,7 +423,8 @@ export class Lanes {
   #onHook(e: HookPayload, offer: boolean): { answer: object | undefined; offered?: boolean } {
     const r = (answer: object | undefined, offered = false) => ({ answer, offered });
     if (!e.session_id || !e.cwd) return r(undefined);
-    const lane = this.laneAt(e.cwd);
+    // Only a prompt someone typed makes a worktree a lane: other hooks only find lanes that are there.
+    const lane = this.laneAt(e.cwd, e.hook_event_name === 'UserPromptSubmit');
     if (!lane) return r(undefined); // Not one of our lanes: say nothing, change nothing.
     const session = this.#sessions.get(e.session_id) ?? { laneId: lane.id, agent: e.agent ?? 'claude', lastSeen: 0 };
     session.laneId = lane.id;
@@ -921,10 +994,16 @@ export class Lanes {
     const read = receipt ? JSON.parse(this.store.meta(`read:${receipt}`) ?? 'null') : undefined;
     if (receipt && (!read || read.threadId !== threadId || read.agent !== agent || (read.sessionId && read.sessionId !== identity?.sessionId))) throw new Error('Read this discussion again before replying: the receipt does not match this chat.');
     const commentIds: string[] = read?.commentIds ?? commentsOf(state, threadId).filter((c) => c.author.kind === 'person' && !!state.deliveredByAgent[`${c.id}:${agent}`]).map((c) => c.id);
-    // Retrying a tool after a connection loss must not post a second reply.
-    if (read?.reply) return read.reply;
-    const posted = receipt ? commentsOf(state, threadId).find((c) => c.reply?.readReceipt === receipt) : undefined;
-    if (posted?.reply) return { text: posted.text, status: posted.reply.status };
+    // A read answers once. The same reply again (a retry after a lost connection) gets the one posted; any other
+    // needs a new read: otherwise one read could carry a file out a line at a time.
+    const answered = read?.reply ?? (() => {
+      const posted = receipt ? commentsOf(state, threadId).find((c) => c.reply?.readReceipt === receipt) : undefined;
+      return posted?.reply ? { text: posted.text, status: posted.reply.status } : undefined;
+    })();
+    if (answered) {
+      if (answered.text === line && answered.status === status) return answered;
+      throw new Error('This read was answered already. Read the thread again to reply again.');
+    }
     const turn = Object.values(state.turns).find((t) => t.laneId === thread.anchor.laneId && (t.agent ?? 'claude') === agent && (!identity?.sessionId || t.sessionId === identity.sessionId) && t.endedAt === undefined && state.running[t.sessionId] === t.id);
     const author: Actor = { kind: 'agent', agent, laneId: thread.anchor.laneId, ...(identity?.sessionId || turn ? { sessionId: identity?.sessionId ?? turn!.sessionId } : {}) };
     this.store.append(author, {
@@ -953,7 +1032,7 @@ export class Lanes {
     const receipt = newId('read');
     this.store.setMeta(`read:${receipt}`, JSON.stringify({ threadId, agent: identity?.agent ?? 'claude', sessionId: identity?.sessionId, commentIds: comments.filter((c) => c.author.kind === 'person').map((c) => c.id) }));
     this.work.received(thread.anchor.laneId, identity?.agent ?? 'claude', identity?.sessionId, comments.map((c) => c.id));
-    const frame = state.frames[thread.anchor.web?.referenceFrameId ?? ''] ?? this.#frameFor(thread);
+    const frame = this.#stillOf(thread);
     const pageScreen = thread.anchor.web ? state.maps[thread.anchor.laneId]?.screens.find(s => s.states.some(t => t.web?.path.split(/[?#]/)[0] === thread.anchor.web!.path.split(/[?#]/)[0])) : undefined;
     const region = frame && thread.anchor.element ? frame.regions.find((r) => r.identifier === thread.anchor.element) : undefined;
     const stored = frame ? this.store.image(frame.image.hash) : undefined;
@@ -1026,6 +1105,12 @@ export class Lanes {
       drawnAroundElements: inside.map((e) => ({ ...(e.region.identifier ? { identifier: e.region.identifier } : {}), ...(e.region.label ? { label: e.region.label } : {}), kind: e.region.kind })),
       drawingCrop: image && dir ? await this.#crop(image, frame, { kind: 'Drawing', frame: area }, join(dir, `${thread.id}-drawing.png`)) : undefined,
     };
+  }
+
+  /** The still a thread is pinned to: its own reference when that is on the thread's lane, else its screen's. */
+  #stillOf(thread: Thread): Frame | undefined {
+    const reference = this.store.state.frames[thread.anchor.web?.referenceFrameId ?? ''];
+    return reference && reference.laneId === thread.anchor.laneId ? reference : this.#frameFor(thread);
   }
 
   #frameFor(thread: Thread): Frame | undefined {

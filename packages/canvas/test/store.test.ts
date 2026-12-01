@@ -428,14 +428,23 @@ test('a page that opens again reads the log kept in the browser and asks only fo
   const fake2 = fakeSocket();
   again.use(daemonSource({ open: () => fake2.socket }));
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(again.getSnapshot().state.seq, 5, 'drawn before the network answers');
+  assert.equal(again.getSnapshot().state.seq, 0, 'nothing kept is shown before the welcome says whose it is');
   fake2.socket.onopen?.({});
   assert.deepEqual(fake2.sent[0], { t: 'hello', canvasId: 'local', since: 5 }, 'only what is new is asked for');
+  fake2.receive({ t: 'welcome', canvasId: 'local', head: 5, logId: 'log-a' });
+  assert.equal(again.getSnapshot().state.seq, 5, 'the same log: drawn from the browser');
 
-  // The log on the other side was replaced: what was kept goes.
-  fake2.receive({ t: 'welcome', canvasId: 'local', head: 2, logId: 'log-b' });
-  assert.equal(again.getSnapshot().state.seq, 0);
+  // Opened again, and the log on the other side was replaced: what was kept goes, and it asks from the start.
+  const third = new CanvasStore({ cache });
+  t.after(() => third.stop());
+  const fake3 = fakeSocket();
+  third.use(daemonSource({ open: () => fake3.socket }));
+  await new Promise((r) => setTimeout(r, 0));
+  fake3.socket.onopen?.({});
+  fake3.receive({ t: 'welcome', canvasId: 'local', head: 2, logId: 'log-b' });
+  assert.equal(third.getSnapshot().state.seq, 0);
   assert.equal(cache.held.size, 0);
+  assert.deepEqual(fake3.sent.at(-1), { t: 'hello', canvasId: 'local', since: 0 });
 });
 
 test('a daemon that never said it answers pings is not judged by them; a hidden tab’s slow beat with answers stays alive', async () => {
@@ -451,4 +460,53 @@ test('a daemon that never said it answers pings is not judged by them; a hidden 
   assert.equal(r.statuses.at(-1), 'ready', 'never dropped for silence it was not asked to break');
   assert.ok(!fake.sent.includes('ping'), 'and never pinged');
   stop();
+});
+
+test('a room canvas kept in the browser is shown only to the person it was kept for; a refused connection clears it and shows the gate', async (t) => {
+  const cache = memoryCache();
+  const room = (open: () => Socket) => daemonSource({ name: 'room', canvasId: 'c1', url: 'wss://avec.dev/c/c1/sync', open, retryMs: [60_000] });
+  const first = new CanvasStore({ cache });
+  t.after(() => first.stop());
+  const a = fakeSocket();
+  first.use(room(() => a.socket));
+  await new Promise((r) => setTimeout(r, 0));
+  a.socket.onopen?.({});
+  a.receive({ t: 'welcome', canvasId: 'c1', head: 5, logId: 'L', person: 'p_anna' });
+  a.receive({ t: 'entries', entries });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal([...cache.held.values()][0]?.person, 'p_anna');
+  const key = [...cache.held.keys()][0]!;
+
+  // Someone else in the same browser.
+  const second = new CanvasStore({ cache });
+  t.after(() => second.stop());
+  const b = fakeSocket();
+  second.use(room(() => b.socket));
+  await new Promise((r) => setTimeout(r, 0));
+  b.socket.onopen?.({});
+  b.receive({ t: 'welcome', canvasId: 'c1', head: 5, logId: 'L', person: 'p_bo' });
+  assert.equal(second.getSnapshot().state.seq, 0, 'Bo never sees what was kept for Anna');
+  assert.deepEqual(b.sent.at(-1), { t: 'hello', canvasId: 'c1', since: 0 });
+
+  // Anna again, but the room refuses her now (taken off, signed out): nothing is shown, and it is gone.
+  cache.append(key, 'L', entries, 'p_anna');
+  const third = new CanvasStore({ cache });
+  t.after(() => third.stop());
+  const c = fakeSocket();
+  third.use(room(() => c.socket));
+  await new Promise((r) => setTimeout(r, 0));
+  c.socket.close();
+  assert.equal(third.getSnapshot().state.seq, 0);
+  assert.equal(third.getSnapshot().status, 'failed', 'the page shows its gate');
+  assert.equal(cache.held.size, 0, 'what was kept is gone');
+});
+
+test('progress no longer said is gone from the page', () => {
+  const store = new CanvasStore();
+  const m = manual('daemon');
+  store.use(m.source);
+  m.sink().progress?.({ work: {}, captures: { lane_a: { versionId: 'v_1', phase: 'updating', at: 2 } } });
+  assert.equal(store.getSnapshot().state.captures?.['lane_a']?.phase, 'updating');
+  m.sink().progress?.({ work: {}, captures: {} }); // Its Mac left.
+  assert.equal(store.getSnapshot().state.captures?.['lane_a'], undefined);
 });

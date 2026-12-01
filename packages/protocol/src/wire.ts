@@ -66,7 +66,7 @@ export type ServerMessage =
    * To a host, `yours` is the number, in that host's own log, of its last entry the room already holds,
    * and `you` says which Mac the room takes it for and who its owner is, and who owns the canvas.
    */
-  | { t: 'welcome'; canvasId: string; head: number; logId?: string; yours?: number; workStatus?: boolean; /** This server answers the text `ping` with `pong`. A room always has; a daemon from before 0.5 does not. */ pong?: boolean; you?: { host: string; owner: { id: string; name: string }; canvasOwner?: string } }
+  | { t: 'welcome'; canvasId: string; head: number; logId?: string; yours?: number; workStatus?: boolean; /** This server answers the text `ping` with `pong`. A room always has; a daemon from before 0.5 does not. */ pong?: boolean; /** To a person: who the room takes them for, so a page keeps a log in the browser only for them. */ person?: string; you?: { host: string; owner: { id: string; name: string }; canvasOwner?: string } }
   /** Not part of the log: the Macs that are connected right now. A lane on a Mac that is not listed is offline. */
   | { t: 'hosts'; online: string[] }
   /**
@@ -191,7 +191,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   if (o.t === 'welcome' && typeof o.canvasId === 'string' && Number.isInteger(o.head)) {
     const you = o.you as { host?: unknown; owner?: { id?: unknown; name?: unknown }; canvasOwner?: unknown } | undefined;
     const known = you && typeof you.host === 'string' && typeof you.owner?.id === 'string' && typeof you.owner.name === 'string' ? { you: { host: you.host, owner: { id: you.owner.id, name: you.owner.name }, ...(typeof you.canvasOwner === 'string' ? { canvasOwner: you.canvasOwner } : {}) } } : {};
-    return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(o.workStatus === true ? { workStatus: true } : {}), ...(o.pong === true ? { pong: true } : {}), ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}), ...known };
+    return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(o.workStatus === true ? { workStatus: true } : {}), ...(o.pong === true ? { pong: true } : {}), ...(typeof o.person === 'string' ? { person: o.person } : {}), ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}), ...known };
   }
   if (o.t === 'entries' && Array.isArray(o.entries) && o.entries.every((e) => typeof e === 'object' && e !== null && Number.isInteger((e as { seq?: unknown }).seq))) {
     return { t: 'entries', entries: o.entries as LogEntry[] };

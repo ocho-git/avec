@@ -87,6 +87,8 @@ before(async () => {
   daemon.lanes.graceMs = 60; // How long a lane still counts as listening between two polls.
   base = `http://127.0.0.1:${daemon.port}`;
   lane = (await (await post('/lanes', { cwd: repo })).json()) as Lane;
+  // The owner says yes to the new checkout's first build, as the card on the canvas asks.
+  daemon.store.append({ kind: 'person', id: daemon.me.id, name: daemon.me.name }, { type: 'run.allowed', laneId: lane.id, versionId: daemon.store.state.runs![lane.id]!.versionId });
 });
 after(async () => {
   await daemon.close();
@@ -846,4 +848,32 @@ test('a build or a capture that names its session acts only on that session’s 
   assert.equal(build.status, 403);
   const capture = await post('/tools/capture', { cwd: repo, session: 's-not-of-this-lane' }, agent());
   assert.equal(capture.status, 403);
+});
+
+test('a chat polling for comments is not a sign that a lost turn is still alive; a tool call is', async () => {
+  await hook('UserPromptSubmit', 's-lost', { permission_mode: 'default' });
+  await new Promise((r) => setTimeout(r, 80));
+  const poll = new AbortController();
+  void fetch(`${base}/wait?session=s-lost`, { headers: agent(), signal: poll.signal }).catch(() => undefined);
+  await new Promise((r) => setTimeout(r, 20));
+  poll.abort();
+  daemon.lanes.endStaleTurns(60);
+  assert.equal(daemon.store.state.running['s-lost'], undefined, 'swept: the poll was no sign of life');
+  await hook('UserPromptSubmit', 's-alive', { permission_mode: 'default' });
+  await new Promise((r) => setTimeout(r, 80));
+  await fetch(`${base}/tools/lane?session=s-alive&cwd=${encodeURIComponent(repo)}`, { headers: agent() });
+  daemon.lanes.endStaleTurns(60);
+  assert.ok(daemon.store.state.running['s-alive'], 'a tool call is');
+  await hook('Stop', 's-alive');
+});
+
+test('a newly registered checkout waits for its owner’s yes on the canvas before anything builds it; the owner’s own tools are told so', async () => {
+  const other = makeRepo();
+  const fresh = (await (await post('/lanes', { cwd: other })).json()) as Lane;
+  assert.equal(daemon.store.state.runs?.[fresh.id]?.by.id, 'new-checkout', 'the card is on the canvas at once');
+  const capture = await post('/capture', { cwd: other, device: 'X' });
+  assert.match(((await capture.json()) as { error?: string }).error ?? '', /waits for its owner to say yes on the canvas/);
+  const web = await post(`/projects/${fresh.id}/web/start`, {});
+  assert.equal(web.status, 409);
+  assert.ok(daemon.lanes.newCheckout(fresh.id), 'still waiting');
 });

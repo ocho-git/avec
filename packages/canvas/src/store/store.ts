@@ -45,7 +45,16 @@ export class CanvasStore {
   }
   private state = emptyState();
   /** The kept log this page reads and adds to, and the name of the log it came from. */
-  private kept: { key: string; logId?: string } | undefined;
+  private kept: {
+    key: string;
+    logId?: string;
+    /** Who it is kept for, as the welcome named them. */
+    person?: string;
+    /** Read from the browser and not shown yet: drawn only once the welcome names the same person and log. */
+    pending?: LogEntry[];
+    /** A room that names nobody (an older one): nothing is kept for it. */
+    room: boolean;
+  } | undefined;
   /** Where delivery and captures stand, as last said beside the log. Laid over the state as `work` and `captures`. */
   private progress: Progress = emptyProgress();
   private snapshot: Snapshot = { state: this.state, rev: 0, revs: allRevs(0), source: null, status: 'connecting', imageBase: '', listening: null, online: null, you: null };
@@ -96,7 +105,7 @@ export class CanvasStore {
       // An old log's progress entries never win over newer live progress.
       overlayProgress(this.state, this.progress);
       this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, touched) });
-      if (this.kept && this.cache && !this.reading) this.cache.append(this.kept.key, this.kept.logId, applied);
+      if (this.kept && this.cache && !this.reading && (!this.kept.room || this.kept.person)) this.cache.append(this.kept.key, this.kept.logId, applied, this.kept.person);
     }
     return fits;
   }
@@ -110,8 +119,30 @@ export class CanvasStore {
     this.set({ state: this.state, rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, SLICES), source: source.name, status: 'connecting', imageBase: source.imageBase, listening: source.name === 'fixture' ? 'all' : null, online: null, you: null });
     let live = true;
     const sink: SourceSink = {
-      seq: () => this.state.seq,
+      // Hello asks from the end of what is kept, though it is not shown until the welcome says whose it is.
+      seq: () => this.state.seq || (this.kept?.pending?.at(-1)?.seq ?? 0),
       knownLogId: () => this.kept?.logId,
+      welcomed: ({ person, logId }) => {
+        const kept = this.kept;
+        if (!live || !kept) return 'none';
+        const pending = kept.pending;
+        delete kept.pending;
+        // A room must name the person: one that does not (an older room) gets nothing kept for it.
+        const sameLog = kept.logId === undefined || kept.logId === logId;
+        const ok = sameLog && kept.person === person && (!kept.room || person !== undefined);
+        if (!ok && pending) this.cache?.clear(kept.key);
+        kept.person = person;
+        if (logId !== undefined) kept.logId = logId;
+        if (!pending) return 'none';
+        if (!ok) return 'dropped';
+        this.reading = true;
+        try {
+          if (!this.take(pending)) { this.state = emptyState(); this.cache?.clear(kept.key); this.set({ state: this.state, rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, SLICES) }); return 'dropped'; }
+        } finally {
+          this.reading = false;
+        }
+        return 'kept';
+      },
       logIdIs: (logId) => {
         if (!live || !this.kept || this.kept.logId === logId) return;
         // What is kept came from no named log (an older page) or another one: start the kept copy afresh.
@@ -128,6 +159,8 @@ export class CanvasStore {
       },
       status: (status) => {
         if (!live) return;
+        // Refused, or never reached: what this browser kept of the canvas goes, whoever it was kept for.
+        if (status === 'failed' && this.kept) { this.cache?.clear(this.kept.key); delete this.kept.pending; }
         // Connected again: ask again for the conversation that was open.
         if (status === 'ready' && this.snapshot.status !== 'ready' && this.chat.want) this.handle?.sendChat?.(this.chat.want);
         if (status === 'ready' && this.snapshot.status !== 'ready') this.handle?.sendConversations?.(this.conversations.targets);
@@ -143,6 +176,9 @@ export class CanvasStore {
       progress: (progress) => {
         if (!live) return;
         // Laid over what the log says: a Mac from before this still writes progress into the log, and the newer wins.
+        // What was said before and is not said now (a Mac that left, a capture that is over) goes.
+        for (const key of Object.keys(this.progress.work)) if (!(key in progress.work) && this.state.work?.[key] === this.progress.work[key]) delete this.state.work[key];
+        for (const key of Object.keys(this.progress.captures)) if (!(key in progress.captures) && this.state.captures?.[key] === this.progress.captures[key]) delete this.state.captures[key];
         this.progress = progress;
         overlayProgress(this.state, progress);
         this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, ['progress']) });
@@ -181,18 +217,15 @@ export class CanvasStore {
       handle?.stop();
     };
     // The log kept in this browser from an earlier visit, first: then the other side is asked only for what is new.
-    this.kept = this.cache && source.cacheKey ? { key: source.cacheKey } : undefined;
+    // Nothing of it is shown before the welcome names the same person and log (`welcomed`).
+    this.kept = this.cache && source.cacheKey ? { key: source.cacheKey, room: source.name === 'room' } : undefined;
     if (!this.kept || !this.cache) return begin();
     const kept = this.kept;
     void this.cache.load(kept.key).then((log) => {
       if (!live || !log?.entries.length) return;
-      this.reading = true;
-      try {
-        if (!this.take(log.entries)) { this.state = emptyState(); this.cache?.clear(kept.key); this.set({ state: this.state, rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, SLICES) }); }
-        else if (log.logId) kept.logId = log.logId;
-      } finally {
-        this.reading = false;
-      }
+      kept.pending = log.entries;
+      if (log.logId) kept.logId = log.logId;
+      if (log.person) kept.person = log.person;
     }).catch(() => undefined).finally(begin);
   }
 

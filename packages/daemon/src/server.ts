@@ -2,7 +2,7 @@ import { imageFile } from './image-files.ts';
 // The daemon's one local server: hooks and tools for the agent, the log and images for the canvas.
 // Binds to 127.0.0.1 only. Nothing here runs a command for a caller.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { userInfo } from 'node:os';
@@ -113,7 +113,18 @@ export interface Settings { devices: Record<string, string>; trusted?: string[];
  * `devices`, or with something else there, must not stop the daemon a few seconds after it starts.
  */
 export function readSettings(file: string): Settings {
-  const read: unknown = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  let read: unknown = {};
+  if (existsSync(file)) {
+    const text = readFileSync(file, 'utf8');
+    try {
+      read = text.trim() ? JSON.parse(text) : {};
+    } catch (error) {
+      // Not JSON (a hand edit gone wrong): the daemon starts with the defaults, and the file is kept beside, not lost
+      // to the next save.
+      console.error(`${new Date().toISOString()} settings.json is not valid JSON, so the defaults are used; it is kept as settings.json.broken: ${error instanceof Error ? error.message : String(error)}`);
+      try { renameSync(file, `${file}.broken`); } catch { /* Left where it is. */ }
+    }
+  }
   const settings = (typeof read === 'object' && read !== null && !Array.isArray(read) ? read : {}) as Partial<Settings>;
   const devices = typeof settings.devices === 'object' && settings.devices !== null && !Array.isArray(settings.devices)
     ? Object.fromEntries(Object.entries(settings.devices).filter((e): e is [string, string] => typeof e[1] === 'string'))
@@ -122,7 +133,9 @@ export function readSettings(file: string): Settings {
 }
 
 /** Said to an agent that asks to build or capture a worktree lane its owner has not run yet. */
-const NEW_CHECKOUT = 'This lane is a new worktree of the project. Its screen map holds build commands, and nothing in this checkout has been run on this Mac yet: the owner says yes once by capturing it (avec capture here, or Capture on the canvas). Finish the change and reply without building.';
+const NEW_CHECKOUT = 'This checkout is new to Avec. Its screen map holds build commands that have not run on this Mac yet, so its first build waits for its owner’s yes on the canvas. Finish the change and reply without building.';
+/** Said to the owner's own tools (the CLI, web start) when a checkout's first build still waits. */
+const WAITING_FOR_OWNER = 'This checkout’s first build waits for its owner to say yes on the canvas (the card “Build and run it?”).';
 
 /** A request's address, or undefined for one that is not an address at all (`//`, for one). */
 function parseAddress(path: string | undefined, port: number): URL | undefined {
@@ -440,7 +453,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const sourceRefresh = new SourceRefresh(lanes);
   // A turn whose Stop never came (the agent crashed, the hook failed) is ended while the daemon runs, not only at
   // its next start: until then hand edits make no versions and the other agent cannot take work.
-  const staleTurns = setInterval(() => lanes.endStaleTurns(), 5 * 60_000);
+  // Lanes whose folder is gone (a worktree removed) are retired at the same pace, and once at start.
+  lanes.retireGone();
+  const staleTurns = setInterval(() => { lanes.endStaleTurns(); lanes.retireGone(); }, 5 * 60_000);
   staleTurns.unref();
   const refreshTimer = setInterval(() => {
     if (closing) return;
@@ -511,7 +526,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   /** The lane's app, built as after a turn. Says what failed, briefly, so the agent can fix it. */
   async function buildForAgent(lane: Lane, runtime?: 'ios' | 'web'): Promise<{ ok: boolean; seconds?: number; errors?: string }> {
-    if (lanes.newCheckout(lane.id)) return { ok: false, errors: NEW_CHECKOUT };
+    if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return { ok: false, errors: NEW_CHECKOUT }; }
     const held = runs.held(lane.id);
     if (held) return { ok: false, errors: `This change was asked for by ${held.by.name}, who may not start processes on this Mac. The build waits for its owner to say yes on the canvas. Finish the change and reply without building.` };
     if ((runtime ?? lane.platform) === 'web') return web.build(lane);
@@ -634,9 +649,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (AGENT.test(url.pathname)) {
         if (!agentCaller(req)) return json(res, 403, { error: 'Not allowed from a web page.' });
         if (!hasAgentKey(req)) return json(res, 403, { error: 'This needs the Avec agent key.' });
-        // An agent calling Avec's tools is alive, whatever its hooks say: its turn is not swept as stale.
+        // An agent calling Avec's tools is alive, whatever its hooks say: its turn is not swept as stale. A chat's
+        // poll for comments (`/wait`) is not: an idle chat polls too, and a lost Stop would never be swept.
         const asking = url.searchParams.get('session');
-        if (asking) lanes.touch(asking);
+        if (asking && url.pathname.startsWith('/tools/')) lanes.touch(asking);
       } else if (!isOwner(req)) {
         if (isViewer(req)) { if (!viewerMay(req.method, url.pathname)) return json(res, 403, { error: OWNER_ONLY }); }
         else return req.method === 'GET' && (req.headers.accept ?? '').includes('text/html') ? refusePage(res) : json(res, 403, { error: 'Only this Mac’s owner may do that. Run `avec open`.' });
@@ -684,7 +700,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           return json(res, 200, { ...web.status(lane), ...(map?.app.web ? { routes: routeInventory(lane.repoRoot, map) } : {}), capture: store.state.captures?.[lane.id], snapshots: {queued:webQueue(lane).pending.size > 0, current: subjects.filter(k => current.has(k)).length,total:subjects.length,failures:Object.values(webSnapshotFailures(store,lane.id,version))} });
         }
         // The owner starting it is their yes to a change that waits.
-        if (req.method === 'POST' && webRoute[2] === 'start') { runs.ownerRan(lane, me); lanes.checkoutAllowed(lane.id); lanes.syncMap(lane); const status = await web.start(lane);
+        if (req.method === 'POST' && webRoute[2] === 'start' && lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return json(res, 409, { error: WAITING_FOR_OWNER }); }
+        if (req.method === 'POST' && webRoute[2] === 'start') { runs.ownerRan(lane, me); lanes.syncMap(lane); const status = await web.start(lane);
           // First stills are asynchronous: pages are usable while browser setup/capture finishes.
           requestCapture(lane);
           return json(res, 200, status); }
@@ -868,7 +885,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const token = req.headers['x-avec-session'];
         if (token && (typeof token !== 'string' || conversations.identity(token)?.laneId !== lane.id)) return json(res, 403, { error: 'That capture is not in this agent’s lane.' });
         if (!callerOwnsLane(body, lane.id)) return json(res, 403, { error: 'That capture is not in this agent’s lane.' });
-        if (lanes.newCheckout(lane.id)) return json(res, 200, { ok: false, errors: NEW_CHECKOUT });
+        if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return json(res, 200, { ok: false, errors: NEW_CHECKOUT }); }
         // A change made for someone below level 3 here is built only after a yes (runs.ts).
         const held = runs.held(lane.id);
         if (held) return json(res, 200, { ok: false, errors: `This change was asked for by ${held.by.name}, who may not start processes on this Mac. The build and stills wait for its owner to say yes on the canvas.` });
@@ -890,8 +907,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) throw new Error('That folder is not a lane. Run `avec` in it first.');
+        // A new worktree's first build is answered on the canvas, like any run request: not by whoever holds the key.
+        if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); throw new Error(WAITING_FOR_OWNER); }
         runs.ownerRan(lane, me); // The owner capturing it is their yes to a change that waits.
-        lanes.checkoutAllowed(lane.id); // And to a new worktree's build commands.
         if (lane.platform === 'web' || body.runtime === 'web') { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
         const udid = String(body.device ?? '');
         if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to use as "device": its UDID.');

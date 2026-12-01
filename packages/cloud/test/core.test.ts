@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { comparable, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
-import { Room, SNAPSHOT_EVERY, closes, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
+import { comparable, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
+import { REDUCER_VERSION, Room, SNAPSHOT_EVERY, closes, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
 
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
 const anna: Person = { kind: 'person', id: 'p_anna', name: 'Anna' };
@@ -230,4 +230,22 @@ test('a room saves its state now and then, and wakes from it and the entries aft
   assert.equal(all.length, kept.length, 'a page from scratch still gets every entry');
   const tail = woken.hello(kept.length - 3).flatMap((m) => (m.t === 'entries' ? m.entries : []));
   assert.deepEqual(tail.map((e) => e.seq), [kept.length - 2, kept.length - 1, kept.length]);
+});
+
+test('a snapshot from other rules, or one that cannot be read, is not used: the room wakes from its whole log', () => {
+  seq = 0;
+  const kept: LogEntry[] = [own({ type: 'lane.registered', lane }), own(comment('v1xxxx', 'one'))];
+  const wrong = new Room('c1', { load: (after = 0) => kept.filter((e) => e.seq > after), append: () => {}, logId: () => 'l', snapshot: () => ({ version: 'other-rules', seq: 2, state: JSON.stringify(emptyState()), marks: [] }) });
+  assert.ok(wrong.state.threads['th_v1xxxx'], 'from the whole log');
+  const broken = new Room('c1', { load: (after = 0) => kept.filter((e) => e.seq > after), append: () => {}, logId: () => 'l', snapshot: () => { throw new Error('a corrupt pointer'); } });
+  assert.ok(broken.state.threads['th_v1xxxx'], 'it wakes all the same');
+  const right = new Room('c1', { load: (after = 0) => kept.filter((e) => e.seq > after), append: () => {}, logId: () => 'l', snapshot: () => ({ version: REDUCER_VERSION, seq: 2, state: JSON.stringify(replay(kept)), marks: [] }) });
+  assert.equal(right.head, 2);
+});
+
+test('a stored row that cannot be applied is stored as skipped, so a page reading it from storage gets the same', () => {
+  seq = 0;
+  const kept: LogEntry[] = [own({ type: 'lane.registered', lane }), { seq: 2, at: 1, actor: { kind: 'system' }, op: { type: 'frame.captured', frame: { id: 'f_bad' } } } as unknown as LogEntry];
+  new Room('c1', { load: () => kept, append: () => {}, logId: () => 'l', replace: (e) => { kept[e.seq - 1] = e; } });
+  assert.equal(kept[1]!.op.type as string, 'entry.skipped');
 });

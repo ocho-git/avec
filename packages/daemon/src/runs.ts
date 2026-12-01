@@ -8,13 +8,16 @@
 // the agent's own `build_app`. The log says the build waits (`run.waiting`); the Mac's owner, or someone at level 3
 // here, says yes (`run.allowed`), checked on this Mac, and it builds, takes its stills and restarts the preview as usual.
 import { laneOfTake, levelOn, ownsLane, type Comment, type Id, type Lane, type LogEntry, type Take, type Version } from '@avec/protocol';
-import { snapshot } from './git.ts';
+import { git, snapshot } from './git.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
 
 const system = { kind: 'system' } as const;
 
 export type Who = { id: Id; name: string };
+
+/** Who a new worktree's first build waits for, in its `run.waiting`: no person, the checkout itself. */
+export const NEW_CHECKOUT_BY = 'new-checkout';
 
 interface Hold {
   by: Who;
@@ -27,6 +30,14 @@ interface Hold {
   sessions?: string[];
   /** The working copy's git tree when the hold began: it lets go only while the checkout is still exactly that. */
   tree?: string;
+  /** When the hold began. */
+  since?: number;
+  /**
+   * Where the checkout's commit and stash stood when the hold began. A stash or a switch to another branch can take
+   * the held change out of sight and bring it back later: the hold follows the checkout, not the tree alone.
+   */
+  head?: string;
+  stash?: string;
 }
 
 export interface RunsOptions {
@@ -96,7 +107,8 @@ export class Runs {
     const stopped = this.#options.stopPreview(lane);
     const sessions = [...new Set([...(known?.sessions ?? []), ...(sessionId ? [sessionId] : [])])];
     const tree = known ? known.tree : treeOf(lane.repoRoot);
-    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by: known?.by ?? by, preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}), ...(tree ? { tree } : {}) } satisfies Hold));
+    const where = known ? { head: known.head, stash: known.stash } : placeOf(lane.repoRoot);
+    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by: known?.by ?? by, preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}), ...(tree ? { tree } : {}), since: known?.since ?? Date.now(), ...(where.head !== undefined ? { head: where.head } : {}), ...(where.stash !== undefined ? { stash: where.stash } : {}) } satisfies Hold));
   }
 
   /**
@@ -146,6 +158,18 @@ export class Runs {
   }
 
   /**
+   * A new worktree lane's first build was asked for: its map's commands have not run here yet. The canvas asks
+   * whoever may start processes here, as for any change that waits (`run.waiting`, by `NEW_CHECKOUT_BY`).
+   */
+  askCheckout(lane: Lane): void {
+    const versionId = this.store.state.laneVersions[lane.id]?.at(-1);
+    if (!versionId) return;
+    const waiting = this.store.state.runs?.[lane.id];
+    if (waiting && waiting.versionId === versionId && waiting.allowedAt === undefined) return;
+    this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, by: { id: NEW_CHECKOUT_BY, name: lane.title } });
+  }
+
+  /**
    * The owner ran the lane themselves (`avec capture`, starting the preview): that is their yes. The hold ends and
    * the canvas stops asking, with nothing more run for it.
    */
@@ -179,6 +203,12 @@ export class Runs {
       if (!lane || !hold?.sessions?.includes(op.sessionId) || op.versionId) return;
       if (entry.room !== undefined || entry.actor.kind !== 'agent' || entry.actor.laneId !== lane.id) return;
       if (!hold.tree || treeOf(lane.repoRoot) !== hold.tree) return;
+      // Stashed, committed or on another branch since: the change may be out of sight, not gone.
+      const now = placeOf(lane.repoRoot);
+      if (hold.head === undefined || now.head !== hold.head || now.stash !== hold.stash) return;
+      // A turn that reported an edit changed something, even where git does not look (an ignored file, a package
+      // folder): it keeps the hold until someone says yes.
+      if (Object.values(this.store.state.turns).some((t) => t.sessionId === op.sessionId && t.laneId === lane.id && t.touched.length > 0 && (t.endedAt ?? 0) >= (hold.since ?? 0))) return;
       const sessions = hold.sessions.filter((s) => s !== op.sessionId);
       const waiting = this.store.state.runs?.[lane.id];
       if (sessions.length || (waiting && waiting.allowedAt === undefined)) {
@@ -207,6 +237,12 @@ export class Runs {
     }
     const hold = this.#hold(lane.id);
     this.store.setMeta(`run-hold:${lane.id}`, 'null');
+    // The yes to a new checkout's first build too, from its owner only: someone at level 3 may run a change, not
+    // say yes to a checkout's own build commands.
+    if (this.lanes.newCheckout(lane.id) && waiting.by.id === NEW_CHECKOUT_BY) {
+      if (!ownsLane(lane, entry.actor.id, this.lanes.here)) return;
+      this.lanes.checkoutAllowed(lane.id);
+    }
     this.#options.run(lane, hold?.preview ?? false);
   }
 
@@ -230,4 +266,16 @@ function treeOf(root: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The checkout's commit and the top of its stash, as git says ('' for no stash). */
+function placeOf(root: string): { head?: string; stash?: string } {
+  const ask = (args: string[]): string | undefined => {
+    try {
+      return git(root, args);
+    } catch {
+      return undefined;
+    }
+  };
+  return { head: ask(['rev-parse', 'HEAD']), stash: ask(['rev-parse', '-q', '--verify', 'refs/stash']) ?? '' };
 }

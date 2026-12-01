@@ -21,3 +21,22 @@ test('a settings file without devices, or with something odd there, gets the def
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('an empty or malformed settings file gives the defaults, and a malformed one is kept beside', async () => {
+  const { existsSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'avec-settings-'));
+  try {
+    const file = join(dir, 'settings.json');
+    writeFileSync(file, '');
+    assert.deepEqual(readSettings(file), { devices: {} });
+    writeFileSync(file, '{ "devices": ');
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (...a: unknown[]) => void errors.push(a.join(' '));
+    try { assert.deepEqual(readSettings(file), { devices: {} }); } finally { console.error = original; }
+    assert.ok(existsSync(`${file}.broken`), 'kept as settings.json.broken');
+    assert.match(errors[0] ?? '', /not valid JSON/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

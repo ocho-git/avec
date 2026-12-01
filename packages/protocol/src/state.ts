@@ -148,6 +148,12 @@ export class LogGapError extends Error {
   }
 }
 
+/**
+ * Bumped by hand whenever what `apply` makes changes in a way its own text does not show (a helper it calls). A room
+ * does not wake from a snapshot made by other rules.
+ */
+export const STATE_RULES = 1;
+
 /** Applies one entry in place. Entries must arrive in order with no gaps. Unknown ops are skipped, so old clients survive new ops. */
 export function apply(state: CanvasState, entry: LogEntry): CanvasState {
   if (entry.seq !== state.seq + 1) throw new LogGapError(state.seq + 1, entry.seq);

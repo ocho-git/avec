@@ -2,7 +2,7 @@
 // The Durable Object in room.ts is a thin shell around this: it keeps the entries in its SQLite and the sockets open.
 // Kept apart so it runs, and is tested, in plain Node.
 import {
-  LogGapError, admit, apply, emptyState, fromHost, replay,
+  LogGapError, STATE_RULES, admit, apply, emptyState, fromHost, replay,
   type Actor, type CanvasState, type Id, type LogEntry, type Op, type ServerMessage,
 } from '@avec/protocol';
 
@@ -39,16 +39,31 @@ export interface RoomStorage {
   saveSnapshot?(snapshot: Snapshot): void;
   /** Every entry after `seq`, oldest first: for a page that asks for what came before the snapshot. */
   since?(seq: number): Iterable<LogEntry>;
+  /** Puts this entry in place of the one stored under its number: a row that could not be applied, as skipped. */
+  replace?(entry: LogEntry): void;
 }
 
 /** The room's state as of entry `seq`, with what it knows of each host then. */
 export interface Snapshot {
+  /** The rules it was made by (`REDUCER_VERSION`). */
+  version?: string;
   seq: number;
   /** The state, as JSON. */
   state: string;
   marks: [Id, number][];
   lastAt?: number;
 }
+
+/**
+ * The rules a state is made by: the text of the reducer and of an empty state. Any change to them makes a new
+ * version, and a snapshot made by other rules is not used.
+ */
+export const REDUCER_VERSION = (() => {
+  const text = `${apply.toString()}\n${emptyState.toString()}\n${STATE_RULES}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return hash.toString(16);
+})();
 
 /** How many entries a room holds in memory after its snapshot before it saves a new one. */
 export const SNAPSHOT_EVERY = 500;
@@ -97,17 +112,22 @@ export class Room {
     for (const [host, seq] of storage.marks?.() ?? []) this.#lookedAt.set(host, seq);
     for (const [host, seq] of this.#lookedAt) this.#marks.set(host, seq);
     // From the saved state and what came after it; a snapshot that cannot be read is no reason not to wake.
-    const base = storage.snapshot?.();
-    if (base) {
-      try {
-        this.#state = JSON.parse(base.state) as CanvasState;
+    // Only a snapshot made by these same rules: one from before a change to `apply` would hold a state these
+    // rules never made, and refuse honest entries against it.
+    try {
+      const base = storage.snapshot?.();
+      if (base && base.version !== REDUCER_VERSION) console.log(`canvas ${canvasId}: its snapshot is from other rules, so it wakes from its whole log`);
+      else if (base) {
+        const state = JSON.parse(base.state) as CanvasState;
         for (const [host, seq] of base.marks) this.#marks.set(host, Math.max(this.#marks.get(host) ?? 0, seq));
+        this.#state = state;
         this.lastAt = base.lastAt;
         this.#base = base;
-      } catch (error) {
-        console.warn(`canvas ${canvasId}: its snapshot could not be read, so it wakes from its whole log: ${error instanceof Error ? error.message : String(error)}`);
-        this.#state = emptyState();
       }
+    } catch (error) {
+      console.warn(`canvas ${canvasId}: its snapshot could not be read, so it wakes from its whole log: ${error instanceof Error ? error.message : String(error)}`);
+      this.#state = emptyState();
+      this.#base = undefined;
     }
     for (const entry of storage.load(this.#base?.seq)) {
       if (entry.seq <= this.#state.seq) continue;
@@ -118,6 +138,8 @@ export class Room {
         // One bad row must not keep the canvas from ever opening again. It stays in storage as it was, and is
         // read here, and sent on, as an entry that changes nothing: every reader skips an op it does not know.
         console.warn(`canvas ${canvasId}: entry ${entry.seq} skipped, it could not be applied: ${error instanceof Error ? error.message : String(error)}`);
+        // Stored as skipped too, so every reader gets the same thing, whether from memory or from storage.
+        try { storage.replace?.(skipped(entry)); } catch { /* Still skipped here. */ }
         this.#take(skipped(entry));
       }
     }
@@ -133,7 +155,7 @@ export class Room {
   /** Saves the state once enough entries followed the last snapshot; the room then holds only what comes after. */
   #snapshotIfDue(): void {
     if (!this.#storage.saveSnapshot || this.#entries.length < SNAPSHOT_EVERY) return;
-    const snapshot: Snapshot = { seq: this.#state.seq, state: JSON.stringify(this.#state), marks: [...this.#marks], ...(this.lastAt !== undefined ? { lastAt: this.lastAt } : {}) };
+    const snapshot: Snapshot = { version: REDUCER_VERSION, seq: this.#state.seq, state: JSON.stringify(this.#state), marks: [...this.#marks], ...(this.lastAt !== undefined ? { lastAt: this.lastAt } : {}) };
     try {
       this.#storage.saveSnapshot(snapshot);
       this.#base = snapshot;

@@ -99,6 +99,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
       const connect = () => {
         if (stopped) return;
         let welcomed = false;
+        /** A second hello is out: what comes before its welcome is for the first. */
+        let rehello = false;
         let catchupHead = 0;
         let closed = false;
         let ws: Socket;
@@ -132,6 +134,9 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           if (stopped) return;
           if (!everWelcomed) {
             sink.status('failed');
+            // A room is tried again, so a page that could not connect at first connects once it can (the sign-in
+            // gate shows meanwhile). The daemon on this Mac is not: the page falls back to something else.
+            if (options.name === 'room') again.later();
             return;
           }
           sink.status('reconnecting');
@@ -157,6 +162,13 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           const message = typeof event.data === 'string' ? parseServerMessage(event.data) : null;
           if (!message) return;
           if (message.t === 'welcome') {
+            rehello = false;
+            // What this browser kept is shown only now, and only if it was kept for this person and this log.
+            if (sink.welcomed?.({ ...(message.person ? { person: message.person } : {}), ...(message.logId ? { logId: message.logId } : {}) }) === 'dropped') {
+              rehello = true;
+              send({ t: 'hello', canvasId, since: 0 });
+              return;
+            }
             welcomed = true;
             everWelcomed = true;
             live = true;
@@ -176,12 +188,15 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
               clearTimeout(timer);
               timer = setTimeout(end, welcomeTimeoutMs);
               sink.reset();
+              rehello = true;
               send({ t: 'hello', canvasId, since: 0 });
               return;
             }
             // Nothing to catch up on: we are ready now. Otherwise wait for the entries.
             if (message.head <= sink.seq()) sink.status('ready');
           } else if (message.t === 'entries') {
+            // Entries from before a second hello are for what was dropped: the next welcome starts again.
+            if (rehello) return;
             const fits = sink.entries(message.entries);
             // A gap means we missed something. Start again from what we have.
             if (!fits) end();
