@@ -734,7 +734,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!lane) return json(res, 404, { error: 'Open this project with avec setup first.' });
         res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
         res.socket?.setNoDelay(true);
-        noteMode(store, body.session, body.mode);
+        noteMode(lanes, body.session, body.mode);
         if (url.searchParams.has('once')) return void res.on('close', nativeStreams.addOnce(res));
         const close = nativeStreams.add(res, () => {
           try { nativeMessage(store, lanes, `http://127.0.0.1:${port}`, { ...body, action: 'beat' }); conversations.refreshNative(lane.id); } catch { /* The next poll says why. */ }

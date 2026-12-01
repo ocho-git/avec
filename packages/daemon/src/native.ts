@@ -35,9 +35,9 @@ export function nativeMessage(store: Store, lanes: Lanes, base: string, body: Re
 /** Claude's permission modes, as hooks name them. Only these are kept. */
 const MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions']);
 /** The chat's permission mode as the plugin last saw it, kept where the hooks keep theirs. */
-export function noteMode(store: Store, session: string, mode: unknown): void {
+export function noteMode(lanes: Pick<Lanes, 'setMode'>, session: string, mode: unknown): void {
   if (typeof mode !== 'string' || !MODES.has(mode) || !/^[a-zA-Z0-9_-]{6,100}$/.test(session)) return;
-  if (store.meta(`permission-mode:${session}`) !== mode) store.setMeta(`permission-mode:${session}`, mode);
+  lanes.setMode(session, mode);
 }
 
 function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<string, unknown>): object {
@@ -45,7 +45,7 @@ function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<str
   if (!lane) throw new Error('Open this project with avec setup first.');
   const session = String(body.session ?? '');
   if (!/^[a-zA-Z0-9_-]{6,100}$/.test(session)) throw new Error('Missing chat identity.');
-  noteMode(store, session, body.mode);
+  noteMode(lanes, session, body.mode);
   const key = `native:${lane.id}:claude`;
   const bound = store.meta(key);
   const action = body.action;

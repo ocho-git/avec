@@ -30,3 +30,21 @@ test('read_comment_context keeps U+2028, U+2029 and U+0085 escaped', async (t) =
   assert.equal(text, raw, 'passed through as it came');
   assert.ok(!/[\u2028\u2029\u0085]/.test(text), 'no raw separator reaches the model');
 });
+
+test('the Stop hook’s held request says the chat’s permission mode', async (t) => {
+  const asked: string[] = [];
+  const server = createServer((req, res) => { asked.push(req.url!); res.writeHead(200).end('Avec · 1 comment'); });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const home = mkdtempSync(join(tmpdir(), 'avec-wait-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  writeFileSync(join(home, 'agent-key'), 'k'.repeat(43));
+  const wait = fileURLToPath(new URL('../../plugin/bin/wait.mjs', import.meta.url));
+  const env = { ...process.env, AVEC_HOME: home, AVEC_DAEMON: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+  delete env.CLAUDE_CODE_ENTRYPOINT;
+  const child = spawn(process.execPath, [wait], { env, stdio: ['pipe', 'ignore', 'pipe'] });
+  child.stdin.end(JSON.stringify({ session_id: 'chat-wait01', permission_mode: 'auto' }));
+  const code = await new Promise<number | null>((r) => child.on('exit', r));
+  assert.equal(code, 2, 'woke the chat');
+  assert.equal(asked[0], '/wait?session=chat-wait01&mode=auto');
+});
