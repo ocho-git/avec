@@ -5,7 +5,7 @@ const KEY = 'k'.repeat(43)
 const CONTEXT = '{"receipt":"r_1","thread":"th_1","text":"one\\u2028two"}'
 type T = Parameters<Parameters<typeof test>[1]>
 
-const chat = async ($: T[0], on: T[1]) => {
+const chat = async ($: T[0], on: T[1], refuse = false) => {
   const registered: string[] = [], fetched: { url: string; body?: string }[] = [], ran: { argv: string[]; stdin?: string }[] = []
   mock.clock(on)
   mock.env(on, {})
@@ -30,7 +30,7 @@ const chat = async ($: T[0], on: T[1]) => {
   on('http.fetch', ($, e) => {
     fetched.push({ url: e.url, body: e.init?.body })
     if (e.url.endsWith('/tools/reply')) return { value: { status: 200, ok: true, headers: {}, text: '{"status":"done","text":"Bigger now."}' } }
-    if (e.url.includes('/tools/context')) return { value: { status: 200, ok: true, headers: {}, text: CONTEXT } }
+    if (e.url.includes('/tools/context')) return { value: refuse ? { status: 404, ok: false, headers: {}, text: '{"error":"That thread is on another Mac."}' } : { status: 200, ok: true, headers: {}, text: CONTEXT } }
     return { value: { status: 200, ok: true, headers: {}, text: '{"connected":true}' } }
   })
   on('process.spawn', async function* () { return { value: { code: 0 } } } as never)
@@ -88,4 +88,11 @@ test('a thread read reaches Claude as the daemon wrote it, separators still esca
   await chat($, on)
   const read = await $.tool.run({ tool: 'mcp__avec__read_comment_context', thread: 'th_1' } as never)
   expect((read as { text?: string }).text).toBe(CONTEXT)
+})
+
+test('a thread on another Mac is refused, in the daemon’s words, and nothing is kept for a reply', async ($, on) => {
+  await chat($, on, true)
+  const read = await $.tool.run({ tool: 'mcp__avec__read_comment_context', thread: 'th_9' } as never) as { text?: string; isError?: boolean }
+  expect(read.isError).toBe(true)
+  expect(read.text).toBe('That thread is on another Mac.')
 })
