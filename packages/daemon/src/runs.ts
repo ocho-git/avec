@@ -237,8 +237,12 @@ export class Runs {
     }
     const hold = this.#hold(lane.id);
     this.store.setMeta(`run-hold:${lane.id}`, 'null');
-    // The yes to a new worktree's first build too.
-    this.lanes.checkoutAllowed(lane.id);
+    // The yes to a new checkout's first build too, from its owner only: someone at level 3 may run a change, not
+    // say yes to a checkout's own build commands.
+    if (this.lanes.newCheckout(lane.id) && waiting.by.id === NEW_CHECKOUT_BY) {
+      if (!ownsLane(lane, entry.actor.id, this.lanes.here)) return;
+      this.lanes.checkoutAllowed(lane.id);
+    }
     this.#options.run(lane, hold?.preview ?? false);
   }
 

@@ -865,7 +865,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const runAsks = useMemo(() => Object.values(state.runs ?? {}).flatMap((run: RunWait) => {
     const lane = state.lanes[run.laneId] ?? state.lanes[laneOfTake(state, run.laneId) ?? ''];
     if (run.allowedAt !== undefined || !lane || !viewer.me || levelOn(state, lane, viewer.me, viewer.here) < 3) return [];
-    return [{ run, lane, mine: ownsLane(lane, viewer.me, viewer.here) }];
+    const mine = ownsLane(lane, viewer.me, viewer.here);
+    // A new checkout's first build is its owner's to allow, nobody else's.
+    if (run.by.id === 'new-checkout' && !mine) return [];
+    return [{ run, lane, mine }];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [state, rev, viewer]);
   const allowRun = useCallback(async (run: RunWait) => {
@@ -1757,7 +1760,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               <div key={run.laneId} className="mac-notice">
                 <span className="mac-notice-text">
                   {untrusted ?? (run.by.id === 'new-checkout'
-                    ? `${run.by.name} is a new worktree, and its build has not run on ${mac} yet. Build and run it?`
+                    ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
                     : `${personName(state, run.by.id, viewer.names, run.by.name)}’s ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
                 </span>
                 {!untrusted && (

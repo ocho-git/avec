@@ -432,7 +432,9 @@ test('a worktree lane’s first-build gate holds even when setting it up fails h
   sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'unrecorded', other);
   store.append({ kind: 'system' }, { type: 'lane.registered', lane: { ...lane, id: 'lane_unrecorded1', repoRoot: sh(other, 'git', 'rev-parse', '--show-toplevel'), title: 'unrecorded' } });
   assert.equal(lanes.newCheckout('lane_unrecorded1'), 'unknown');
-  assert.equal(lanes.newCheckout(lane.id), undefined, 'the main checkout is not a worktree');
+  assert.equal(lanes.newCheckout(lane.id), 'new', 'a new main checkout waits too');
+  lanes.checkoutAllowed(lane.id);
+  assert.equal(lanes.newCheckout(lane.id), undefined);
 });
 
 test('a worktree lane whose folder is gone is retired: hidden, its refs gone, no errors; a detached worktree is no lane', () => {

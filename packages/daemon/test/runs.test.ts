@@ -44,6 +44,9 @@ function setup() {
   store.append(me, { type: 'grant.changed', host: 'here', person: 'p_anna', level: 2 });
   store.append(me, { type: 'grant.changed', host: 'here', person: 'p_bo', level: 3 });
   lanes.here = { host: 'here', owners: new Set(['p_me']) };
+  // The owner said yes to the checkout's first build on the canvas, as anyone using it has.
+  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId });
+  calls.runs.length = 0;
   return { store, lanes, lane, runs, calls };
 }
 
@@ -200,6 +203,8 @@ test('a new worktree’s first build is a card on the canvas, answered like any 
   store.append(anna, { type: 'run.allowed', laneId: wt.id, versionId: waiting!.versionId });
   assert.ok(lanes.newCheckout(wt.id), 'not from someone below level 3');
   store.append(bo, { type: 'run.allowed', laneId: wt.id, versionId: waiting!.versionId });
-  assert.equal(lanes.newCheckout(wt.id), undefined, 'a yes from someone who may start processes here');
+  assert.ok(lanes.newCheckout(wt.id), 'not even from someone at level 3: a checkout’s build commands are its owner’s to allow');
+  store.append(me, { type: 'run.allowed', laneId: wt.id, versionId: waiting!.versionId });
+  assert.equal(lanes.newCheckout(wt.id), undefined, 'the owner’s yes');
   assert.deepEqual(calls.runs.at(-1), { lane: wt.id, preview: false }, 'and it builds');
 });

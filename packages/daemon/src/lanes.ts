@@ -46,6 +46,9 @@ export interface HookPayload {
 export { ASKING_MODES, present, roleOn } from './delivery.ts';
 
 /** The first line that says something, short enough for a summary. */
+/** The gate of a new checkout that is not a worktree of another lane. */
+const NEW_PROJECT = 'new';
+
 /** At most `max` characters, with an ellipsis when cut. */
 const cap = <T extends string | undefined>(text: T, max: number): T => (text !== undefined && text.length > max ? (`${text.slice(0, max - 1)}…` as T) : text);
 const firstLine = (text: string | undefined): string => (text ?? '').split('\n').find((line) => line.trim())?.trim().slice(0, 200) ?? '';
@@ -156,7 +159,9 @@ export class Lanes {
       this.syncMap(existing); return existing;
     }
     const id = newId('lane');
-    // Whatever must hold before anyone can see the lane (a worktree's gate) is written before it is logged.
+    // Every new checkout's first build waits for its owner's yes on the canvas: its map's commands have not run here.
+    // Written before the lane is logged, so it holds even if what follows fails. A worktree's names its project.
+    this.store.setMeta(`new-checkout:${id}`, NEW_PROJECT);
     beforeLogged?.(id);
     const lane: Lane = {
       id, title: title ?? root.split('/').at(-1) ?? root, platform: platforms[0]!, platforms, repoRoot: root, branch: currentBranch(root), owner, agent, createdAt: Date.now(),
@@ -174,6 +179,9 @@ export class Lanes {
       version: { id: firstVersion, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), files: [], summary: headSubject(root), createdAt: Date.now() },
     });
     this.syncMap(lane);
+    // The card on the canvas, at once: nothing has to ask to build first for the owner to be asked.
+    const newest = this.store.state.laneVersions[lane.id]?.at(-1);
+    if (newest) this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: newest, by: { id: 'new-checkout', name: lane.title } });
     return lane;
   }
 
