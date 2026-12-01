@@ -18,3 +18,15 @@ test('one click where it can: a new project with nothing to choose, or the one a
   assert.equal(several.choose, true);
   assert.equal(several.name, 'Zwaailicht');
 });
+
+test('one click only for a link just started from this Mac’s own canvas; anything else gets the full page', async () => {
+  const { quickApproval } = await import('../src/ui/account/share-flow.ts');
+  const now = 1_000_000;
+  const fresh = { referrer: 'http://127.0.0.1:4747/', search: '?project=Zwaailicht', createdAt: now - 30_000, now };
+  assert.equal(quickApproval(fresh), true);
+  assert.equal(quickApproval({ ...fresh, createdAt: now - 121_000 }), false, 'more than two minutes old');
+  assert.equal(quickApproval({ ...fresh, referrer: 'https://mail.example/' }), false, 'opened from somewhere else');
+  assert.equal(quickApproval({ ...fresh, referrer: '' }), false, 'opened with no page before it');
+  assert.equal(quickApproval({ ...fresh, search: '' }), false, 'without the project');
+  assert.equal(quickApproval({ ...fresh, createdAt: undefined }), false, 'age unknown');
+});

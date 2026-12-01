@@ -31,3 +31,17 @@ export function destination(canvases: readonly Canvas[], suggested: string): { p
   if (!canvases.length) return { pick: 'new', name: suggested, choose: false };
   return { pick: suggested && !mine.length ? 'new' : (mine[0]?.id ?? canvases[0]!.id), name: suggested, choose: true };
 }
+
+/** How long a Mac's code may be old and still get the one-click page. */
+export const QUICK_MS = 120_000;
+
+/**
+ * The one-click page only for a link the owner just started on their own Mac's canvas: opened from a page on this
+ * Mac (the browser says it came from 127.0.0.1 or localhost), less than two minutes old, with the project's name. Any
+ * other link, one sent by someone else included, gets the full page with the choice.
+ */
+export function quickApproval({ referrer, search, createdAt, now = Date.now() }: { referrer: string; search: string; createdAt?: number; now?: number }): boolean {
+  let local = false;
+  try { local = ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(referrer).hostname); } catch { local = false; }
+  return local && typeof createdAt === 'number' && now - createdAt >= 0 && now - createdAt < QUICK_MS && suggestedProject(search) !== '';
+}

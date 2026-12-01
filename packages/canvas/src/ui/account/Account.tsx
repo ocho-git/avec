@@ -3,7 +3,7 @@ import type { CanvasSummary, Me, RoomApi } from '../../auth/api.ts';
 import type { Route } from '../../route.ts';
 import { Home } from './Home.tsx';
 import { Landing } from './Landing.tsx';
-import { destination, suggestedProject } from './share-flow.ts';
+import { destination, quickApproval, suggestedProject } from './share-flow.ts';
 import { SignIn, type SignedIn } from './SignIn.tsx';
 
 /** What a friend reads first, on the sign-in screen. */
@@ -168,6 +168,8 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
   const [host, setHost] = useState<{ name: string; createdAt?: number } | { problem: string } | null>(null);
   // The local canvas sends its project's name along: the destination is picked from it where that is clear.
   const [suggested] = useState(() => suggestedProject(location.search));
+  // Where this page was opened from, read once: the one-click page is only for a link from this Mac's own canvas.
+  const [cameFrom] = useState(() => document.referrer);
   const first = destination(me?.canvases ?? [], suggested);
   const [pick, setPick] = useState<string>(first.pick);
   const [choose, setChoose] = useState(first.choose);
@@ -186,8 +188,12 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
       setHost({ problem: 'This link has no code from a Mac. Open Share in your local Avec canvas and try again.' });
       return;
     }
-    void api.linkInfo(code).then((answer) => setHost(answer.ok ? { name: answer.value.hostName, ...(answer.value.createdAt ? { createdAt: answer.value.createdAt } : {}) } : { problem: answer.reason }));
-  }, [api, code, me, suggested]);
+    void api.linkInfo(code).then((answer) => {
+      setHost(answer.ok ? { name: answer.value.hostName, ...(answer.value.createdAt ? { createdAt: answer.value.createdAt } : {}) } : { problem: answer.reason });
+      // A link someone else started, an old one, or one from anywhere but this Mac's canvas: the full page, with the choice.
+      if (!answer.ok || !quickApproval({ referrer: cameFrom, search: location.search, ...(answer.value.createdAt ? { createdAt: answer.value.createdAt } : {}) })) setChoose(true);
+    });
+  }, [api, code, me, suggested, cameFrom]);
 
   if (!me) {
     return (
@@ -247,20 +253,20 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
         <form className="account-form" onSubmit={(e) => void agree(e)}>
           {/* The name is whatever the asking Mac typed, so it is shown as its words, not as ours. */}
           <p className="account-lead">
-            A Mac that calls itself “{host.name}” asked {host.createdAt ? ago(host.createdAt) : 'in the last few minutes'}.
+            Only approve if you just pressed Share on your own Mac.
           </p>
           <p className="account-lead">
-            Only approve a code you started on your own Mac in the last few minutes. That Mac will act as you on {picked}. It posts and asks agents as you. If someone else sent you this link, do not approve it.
+            A Mac that calls itself “{host.name}” asked {host.createdAt ? ago(host.createdAt) : 'in the last few minutes'}. Once approved, it acts as you on {picked}: it posts and asks agents as you. If someone else sent you this link, do not approve it.
           </p>
           <p className="account-quiet">Everyone on that project sees what the Mac sends. You can unlink it later.</p>
           {!choose ? (
             pick === 'new' ? (
               <label className="account-label">
-                Shared as a new project named
+                Creates a new project named
                 <input className="account-input" aria-label="Name of the new project" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
               </label>
             ) : (
-              <p className="account-label">Shared to your project {picked}.</p>
+              <p className="account-label">Shares to your project {picked}.</p>
             )
           ) : (
           <fieldset className="account-choices">
