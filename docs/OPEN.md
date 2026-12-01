@@ -30,6 +30,9 @@ What is half done, waiting, unproven or not started. Updated 29 November 2026. K
 
 ## Never proven
 
+- 0.5.0 in a real Claude chat: the status line, a comment arriving within a second over the held stream, the quiet tool rows, `/avec` opening the Browser pane as a viewer, the plugin starting Avec. Tested headless and against the plugin test kit only (`docs/spikes/9` to `12`).
+- A real signed release and self-update: there is no release key yet (`docs/RELEASING.md`), so self-update stays quiet. The whole chain (update, rollback, back by itself) is tested in a throwaway home against a stand-in for GitHub, not against GitHub, and not under the LaunchAgent.
+- The one-click share approval depends on browsers sending the local canvas's origin as the referrer; where they do not, the full page shows, which is safe.
 - Takes built by a real agent: how long the directions and the parallel runs take, and whether three takes come out really different.
 - A friend on another network: opening a canvas, commenting, watching and driving the simulator.
 - A second Mac: linking it, pulling a build onto it.
