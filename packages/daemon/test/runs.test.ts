@@ -165,3 +165,13 @@ test('a hold on a lane holds every lane whose folder is inside it', () => {
   runs.hold(lane.id, { id: 'p_anna', name: 'Anna' });
   assert.equal(runs.held('lane_inner0001')?.by.name, 'Anna', 'its worktree is held too');
 });
+
+test('a turn that reported an edit keeps the hold even when git sees no change (an ignored file)', () => {
+  const { store, lane, runs } = setup();
+  const agent: Actor = { kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's5' };
+  store.append(agent, { type: 'turn.started', turnId: 'turn_ignored001', laneId: lane.id, sessionId: 's5' });
+  store.append(agent, { type: 'comment.delivered', commentId: comment(store, lane, anna, 'anna0011'), sessionId: 's5' });
+  store.append(agent, { type: 'file.changed', laneId: lane.id, sessionId: 's5', path: 'node_modules/x/index.js', tool: 'Edit' });
+  store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's5', summary: 'Done.' });
+  assert.ok(runs.held(lane.id), 'still held');
+});

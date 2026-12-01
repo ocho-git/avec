@@ -27,6 +27,8 @@ interface Hold {
   sessions?: string[];
   /** The working copy's git tree when the hold began: it lets go only while the checkout is still exactly that. */
   tree?: string;
+  /** When the hold began. */
+  since?: number;
 }
 
 export interface RunsOptions {
@@ -96,7 +98,7 @@ export class Runs {
     const stopped = this.#options.stopPreview(lane);
     const sessions = [...new Set([...(known?.sessions ?? []), ...(sessionId ? [sessionId] : [])])];
     const tree = known ? known.tree : treeOf(lane.repoRoot);
-    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by: known?.by ?? by, preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}), ...(tree ? { tree } : {}) } satisfies Hold));
+    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by: known?.by ?? by, preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}), ...(tree ? { tree } : {}), since: known?.since ?? Date.now() } satisfies Hold));
   }
 
   /**
@@ -179,6 +181,9 @@ export class Runs {
       if (!lane || !hold?.sessions?.includes(op.sessionId) || op.versionId) return;
       if (entry.room !== undefined || entry.actor.kind !== 'agent' || entry.actor.laneId !== lane.id) return;
       if (!hold.tree || treeOf(lane.repoRoot) !== hold.tree) return;
+      // A turn that reported an edit changed something, even where git does not look (an ignored file, a package
+      // folder): it keeps the hold until someone says yes.
+      if (Object.values(this.store.state.turns).some((t) => t.sessionId === op.sessionId && t.laneId === lane.id && t.touched.length > 0 && (t.endedAt ?? 0) >= (hold.since ?? 0))) return;
       const sessions = hold.sessions.filter((s) => s !== op.sessionId);
       const waiting = this.store.state.runs?.[lane.id];
       if (sessions.length || (waiting && waiting.allowedAt === undefined)) {
