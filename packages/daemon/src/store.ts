@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import sharp, { type Sharp } from 'sharp';
 import { Tiles } from './tiles.ts';
-import { apply, emptyState, type Actor, type CanvasState, type DeviceKey, type LogEntry, type Op } from '@avec/protocol';
+import { apply, emptyProgress, emptyState, isProgress, overlayProgress, takeProgress, type Actor, type CanvasState, type DeviceKey, type LogEntry, type Op, type Progress } from '@avec/protocol';
 
 /** A browser this Mac's owner trusts to sign answers for them, kept on this Mac only. */
 export interface TrustedDevice {
@@ -67,9 +67,28 @@ export class Store {
     for (const entry of this.since(0)) apply(this.state, entry);
   }
 
-  /** Appends an op and returns its entry. The only way anything gets into the log. */
+  /**
+   * Appends an op and returns its entry. The only way anything gets into the log. Progress (`work.updated`,
+   * `capture.updated`) is the exception: it is kept beside the log as live state (`progress`), and the entry
+   * returned for it is not in the log.
+   */
   append(actor: Actor, op: Op, at: number = Date.now()): LogEntry {
+    if (isProgress(op)) {
+      takeProgress(this.progress, op, at);
+      overlayProgress(this.state, this.progress);
+      for (const listener of this.#progressListeners) listener(this.progress);
+      return { seq: this.state.seq, at, actor, op };
+    }
     return this.#add({ seq: this.state.seq + 1, at, actor, op });
+  }
+
+  /** Where delivery and captures stand now. Not in the log; laid over the state so readers see it there too. */
+  readonly progress: Progress = emptyProgress();
+  #progressListeners = new Set<(progress: Progress) => void>();
+  /** Calls `listener` whenever progress changes. Returns how to stop. */
+  onProgress(listener: (progress: Progress) => void): () => void {
+    this.#progressListeners.add(listener);
+    return () => this.#progressListeners.delete(listener);
   }
 
   /**

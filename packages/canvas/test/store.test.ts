@@ -384,3 +384,12 @@ test('a line that stops answering is dropped and tried again; a page coming back
   assert.equal(opened, 2, 'tried again at once');
   stop();
 });
+
+test('progress said beside the log shows in the state, over what an older log said', () => {
+  const store = new CanvasStore();
+  const m = manual('daemon');
+  store.use(m.source);
+  m.sink().entries([{ seq: 1, at: 100, actor: { kind: 'system' }, op: { type: 'capture.updated', laneId: 'lane_a', versionId: 'v_1', phase: 'updating' } }]);
+  m.sink().progress?.({ work: {}, captures: { lane_a: { versionId: 'v_1', phase: 'ready', at: 200 } } });
+  assert.equal(store.getSnapshot().state.captures?.['lane_a']?.phase, 'ready');
+});

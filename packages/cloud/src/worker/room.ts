@@ -4,7 +4,7 @@
 // The room sleeps whenever nobody is sending anything, sockets still open, and costs nothing while it does.
 // So: no timers, nothing kept only in memory that matters, and pings answered without waking up.
 import { DurableObject } from 'cloudflare:workers';
-import { DEFAULT_RUNG, RUNGS, isRung, levelOn, maySeeChat, parseClientMessage, rungOfByte, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
+import { DEFAULT_RUNG, RUNGS, emptyProgress, isRung, levelOn, maySeeChat, parseClientMessage, progressOf, rungOfByte, type Progress, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
 import { Room, closes, type RoomStorage, type Who } from '../core.ts';
 import { coverOf, sameGlance, type Glance } from '../glance.ts';
 import { compose, due } from '../mail.ts';
@@ -20,6 +20,8 @@ interface Attached {
   ready?: boolean;
   /** On a host's socket: where its agents are listening. */
   listening?: string[];
+  /** On a host's socket: where delivery and captures stand on its lanes, as it last said. Kept here, not in the log. */
+  progress?: Progress;
   /** This connection's name among the others on the canvas. */
   conn: string;
   /** Set on a connection that carries a Mac's live simulator instead of the log: which Mac. */
@@ -465,6 +467,18 @@ export class CanvasRoom extends DurableObject<Env> {
     return [...hosts].sort();
   }
 
+  /** Progress on every lane, from what each connected Mac last said. */
+  #progress(): Progress {
+    const all = emptyProgress();
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment() as Attached | null;
+      if (a?.who.kind !== 'host' || a.stream || !a.progress) continue;
+      Object.assign(all.work, a.progress.work);
+      Object.assign(all.captures, a.progress.captures);
+    }
+    return all;
+  }
+
   #tellOnline(except?: WebSocket): void {
     const message: ServerMessage = { t: 'hosts', online: this.#online(except) };
     for (const ws of this.ctx.getWebSockets('person')) {
@@ -546,6 +560,7 @@ export class CanvasRoom extends DurableObject<Env> {
         ws.serializeAttachment({ ...attached, ready: true } satisfies Attached);
         for (const answer of room.hello(message.since)) this.#send(ws, answer);
         this.#send(ws, { t: 'hosts', online: this.#online() });
+        this.#send(ws, { t: 'progress', progress: this.#progress() });
         // Who is already here, and to them: someone arrived.
         const people = this.ctx.getWebSockets('person').filter((other) => other !== ws).map((other) => other.deserializeAttachment() as Attached | null)
           .filter((a): a is Attached & { who: { kind: 'person' } } => !!a?.ready && a.who.kind === 'person').map((a) => ({ conn: a.conn, person: { id: a.who.person.id, name: a.who.person.name } }));
@@ -614,6 +629,11 @@ export class CanvasRoom extends DurableObject<Env> {
         if (!maySeeChat(room.state, lane, a.who.person.id)) continue;
         this.#send(other, { t: 'chat', laneId: lane.id, items: message.items, ...(message.reset ? { reset: true } : {}) });
       }
+    } else if (message.t === 'progress') {
+      // Only what is about this Mac's own lanes.
+      const progress = progressOf(message.progress, (laneId) => room.state.lanes[laneId]?.host === who.host);
+      ws.serializeAttachment({ ...attached, progress } satisfies Attached);
+      this.#text(this.ctx.getWebSockets('person').filter((p) => (p.deserializeAttachment() as Attached | null)?.ready), { t: 'progress', progress: this.#progress() });
     } else if (message.t === 'listening') {
       ws.serializeAttachment({ ...attached, listening: message.lanes } satisfies Attached);
       if (room.setListening(who.host, message.lanes)) {

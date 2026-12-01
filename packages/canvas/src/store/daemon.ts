@@ -183,6 +183,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
               if (sink.seq() < catchupHead) timer = setTimeout(end, welcomeTimeoutMs);
               sink.status('ready');
             }
+          } else if (message.t === 'progress') {
+            sink.progress?.(message.progress);
           } else if (message.t === 'listening') {
             sink.listening?.(message.lanes);
           } else if (message.t === 'hosts') {

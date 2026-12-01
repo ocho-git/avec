@@ -1,5 +1,6 @@
 // Where log entries come from. The store does not care which: a fixture file in development,
 // the daemon's WebSocket in private mode, the shared room later.
+import type { Progress } from '@avec/protocol';
 import type { ChatItem, LogEntry, Op, Presence } from '@avec/protocol';
 import type { ChatTarget, ConversationCommand, ConversationResult, ConversationUpdate } from '@avec/protocol';
 
@@ -33,6 +34,8 @@ export interface SourceSink {
    * not known (not said yet, or the connection dropped). Not part of the log.
    */
   listening?(lanes: string[] | null): void;
+  /** Where delivery and captures stand now, as the daemon or the room last said. Not part of the log. */
+  progress?(progress: Progress): void;
   /** The Macs connected right now, as the room last said; null when not known. Not part of the log. */
   hosts?(online: string[] | null): void;
   /** On a Mac's own page, while it shares: which Mac this is in the room, and who owns it there. */

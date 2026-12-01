@@ -96,3 +96,17 @@ test('taking someone off is said in the log once, however often the close is ask
   await room.kick('p_anna', 2000); // Invited again and taken off again: a new removal.
   assert.equal(removed(), 2);
 });
+
+test('a Mac’s progress reaches people beside the log, only for its own lanes, and is never stored', async () => {
+  const { connect, say, ctx } = await makeRoom();
+  const a = (await connect(roomHeaders(new Headers(), macA, 'c1'))) as FakeSocket;
+  const page = (await connect(roomHeaders(new Headers(), { kind: 'person', person: anna, role: 'member' }, 'c1'))) as FakeSocket;
+  await say(a, { t: 'host', canvasId: 'c1', have: 0 });
+  await say(a, { t: 'forward', entries: [{ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: lane('lane_aaaaaa') } }] });
+  await say(page, { t: 'hello', canvasId: 'c1', since: 0 });
+  await say(a, { t: 'progress', progress: { work: {}, captures: { lane_aaaaaa: { versionId: 'v_aaaaaa', phase: 'updating', at: 5 }, lane_bbbbbb: { versionId: 'v_bbbbbb', phase: 'updating', at: 5 } } } });
+  const said = page.messages().filter((m) => m.t === 'progress').at(-1) as { progress: { captures: Record<string, unknown> } } | undefined;
+  assert.deepEqual(Object.keys(said?.progress.captures ?? {}), ['lane_aaaaaa'], 'not another Mac’s lane');
+  const rows = ctx.storage.sql.exec("select count(*) as n from log where op like '%capture.updated%'").toArray() as { n: number }[];
+  assert.equal(rows[0]!.n, 0, 'not in the log');
+});

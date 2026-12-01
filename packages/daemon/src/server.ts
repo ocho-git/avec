@@ -1046,6 +1046,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const send = (message: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(message));
     let unsubscribe: (() => void) | undefined;
     let unlisten: (() => void) | undefined;
+    let unprogress: (() => void) | undefined;
     let unchat: (() => void) | undefined;
     let conversationStops: (() => void)[] = [];
     ws.on('message', (raw) => {
@@ -1089,6 +1090,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         unlisten?.();
         send({ t: 'listening', lanes: lanes.listening() });
         unlisten = lanes.onListening((listening) => send({ t: 'listening', lanes: listening }));
+        // Beside the log too: where delivery and captures stand, now and as it changes.
+        unprogress?.();
+        send({ t: 'progress', progress: store.progress });
+        unprogress = store.onProgress((progress) => send({ t: 'progress', progress }));
         return;
       }
       if (message.t !== 'propose') return; // A host's messages are for the room, not for a daemon.
@@ -1101,6 +1106,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     ws.on('close', () => {
       unsubscribe?.();
       unlisten?.();
+      unprogress?.();
       unchat?.();
       for (const off of conversationStops) off();
     });

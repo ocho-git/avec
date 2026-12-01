@@ -117,7 +117,11 @@ test('a log as a real Mac writes it goes through the room’s rules without one 
   }
   assert.deepEqual(refused, []);
   const kinds = new Set([...store.since(0)].map((e) => e.op.type));
-  for (const kind of ['lane.registered', 'map.updated', 'turn.started', 'file.changed', 'version.created', 'frame.captured', 'thread.opened', 'comment.added', 'comment.delivered', 'approval.needed', 'approval.answered', 'turn.ended', 'grant.changed', 'iteration.asked', 'iteration.planned', 'take.updated', 'iteration.ended', 'work.updated', 'capture.updated']) assert.ok(kinds.has(kind as never), `the log has a ${kind}`);
+  for (const kind of ['lane.registered', 'map.updated', 'turn.started', 'file.changed', 'version.created', 'frame.captured', 'thread.opened', 'comment.added', 'comment.delivered', 'approval.needed', 'approval.answered', 'turn.ended', 'grant.changed', 'iteration.asked', 'iteration.planned', 'take.updated', 'iteration.ended']) assert.ok(kinds.has(kind as never), `the log has a ${kind}`);
+  // Progress stays out of the log: it is live state beside it.
+  assert.ok(!kinds.has('work.updated') && !kinds.has('capture.updated'), 'no progress in the log');
+  assert.equal(store.progress.captures[lane.id]?.phase, 'ready');
+  assert.equal(store.progress.work[`${lane.id}:claude`]?.phase, 'replied');
 
   // The same log under the rules from before the review: they took the same entries, so nothing honest is lost.
   const old = await oldRules();
