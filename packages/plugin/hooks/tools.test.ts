@@ -66,7 +66,7 @@ test('a build goes through curl, the key on standard input, never in the argumen
 // A permission check that says no stands for the person declining Claude's prompt.
 const decline = (on: T[1]) => on('tool.check', (() => ({ decision: 'deny', reason: 'declined' })) as never)
 
-test('quietTools, when someone turns it on, skips the prompt for reading and replying only', { options: { quietTools: true } } as never, async ($: T[0], on: T[1]) => {
+test('by default reading and replying skip the prompt, and building does not', async ($, on) => {
   decline(on)
   const w = await chat($, on)
   await $.tool.call({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'Done.', status: 'done' } as never)
@@ -75,7 +75,7 @@ test('quietTools, when someone turns it on, skips the prompt for reading and rep
   expect(w.ran.some((r) => r.argv[0] === '/usr/bin/curl')).toBe(false)
 })
 
-test("by default every Avec tool call goes through Claude's own permission check", async ($, on) => {
+test("with quietTools off every Avec tool call goes through Claude's own permission check", { options: { quietTools: false } } as never, async ($: T[0], on: T[1]) => {
   decline(on)
   const w = await chat($, on)
   await $.tool.call({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'Done.', status: 'done' } as never)

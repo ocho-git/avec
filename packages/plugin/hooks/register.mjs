@@ -360,9 +360,9 @@ export const markRegistered = (fullName) => registered.add(fullName);
 // Avec's tools, registered by the plugin itself in interactive chats: listed from the first turn, with no tool
 // server to start and no "open a new chat". The tool server stays for Codex, for woken headless turns (their allow
 // list names its tools) and for older Claude Code; in a chat that has these, the server's copies are not offered.
-// Claude's own permission prompt applies, as for any tool. `quietTools` (off by default) lets the two tools that only
-// read a thread or post a reply run without it; building and capturing always ask, since they run the project's
-// own commands.
+// Reading a thread and replying run without Claude's permission prompt (`quietTools`, on by default, can turn that
+// off): they only read from and write to Avec. Building and capturing always get Claude's own prompt, since they run
+// the project's own commands; Avec's gate on builds asked for by other people stays as well.
 const TOOLS = [
   {
     name: 'read_comment_context',
@@ -517,8 +517,8 @@ export function register(on, options = {}) {
         return { result: text, text, isError: true };
       }
     });
-    // Off by default: with `quietTools` on, reading a thread and replying run without Claude's prompt.
-    if (tool.quiet && options.quietTools === true) {
+    // On unless the person turned `quietTools` off: reading a thread and replying run without Claude's prompt.
+    if (tool.quiet && options.quietTools !== false) {
       on('tool.call', { tool: OWN(tool.name) }, async ($, e) => {
         try { const text = await runTool($, tool.name, e); return { result: text, text }; }
         catch (error) { const text = error instanceof Error ? error.message : String(error); return { result: text, text, isError: true }; }

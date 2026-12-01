@@ -8,9 +8,9 @@
   "userConfig": {
     "quietTools": {
       "type": "boolean",
-      "default": false,
+      "default": true,
       "title": "Read and reply without asking",
-      "description": "Let Avec's read_comment_context and reply_to_comment tools run without Claude's permission prompt. Building and capturing always ask. Off by default."
+      "description": "Let Avec's read_comment_context and reply_to_comment tools run without Claude's permission prompt. They only touch Avec. Building and capturing always ask. On by default."
     }
   }
 }
