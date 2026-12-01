@@ -39,6 +39,8 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   }
   const fs = require('node:fs');
   const letter = process.env.AVEC_TAKE_LETTER;
+  // A take that never finishes, for the test that drops it.
+  if (process.env.AVEC_TEST_HANG && letter === 'B') { fs.writeFileSync(process.env.AVEC_TEST_HANG, String(process.pid)); setInterval(() => {}, 1000); return; }
   if (letter === 'C') { console.log('I left it as it was.'); return; }
   fs.writeFileSync('Pill.swift', 'let shape = "' + letter + '"\\n');
   console.log('working…');
@@ -202,4 +204,22 @@ test('what a person asked for takes is fenced, and cannot close its own quote', 
 test('a direction the planning agent wrote reaches a take as a quoted line', async () => {
   const { quote } = await import('../src/delivery.ts');
   assert.equal(quote('Round: "make it"\nround'), '"Round: \'make it\' round"');
+});
+
+test('dropping takes stops the agents still building them', async () => {
+  const { store, lane } = setup();
+  const pidFile = join(temp('hang'), 'pid');
+  process.env.AVEC_TEST_HANG = pidFile;
+  try {
+    const it = ask(store, lane, 2);
+    await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').length > 0);
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    assert.ok(alive(), 'take B is building');
+    store.append(me, { type: 'iteration.decided', iterationId: it.id, takeId: null });
+    await until(() => !alive(), 5000);
+    assert.equal(store.state.iterations[it.id]!.status, 'dropped');
+  } finally {
+    delete process.env.AVEC_TEST_HANG;
+  }
 });

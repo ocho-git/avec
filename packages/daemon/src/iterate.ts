@@ -163,7 +163,7 @@ export class Iterations {
       `Answer with only a JSON array of ${it.count} strings.`,
       ...(source ? ['', 'The screen’s source:', '```', source, '```'] : []),
     ].join('\n');
-    const answer = await this.#run(it.laneId, 'plan', cwd, prompt, {}, 4 * 60_000);
+    const answer = await this.#run(it.laneId, 'plan', cwd, prompt, {}, 4 * 60_000, this.#signal(it.id));
     const list = parseDirections(answer, it.count);
     if (!list) throw new Error(`The agent did not answer with ${it.count} directions.`);
     return list;
@@ -196,7 +196,7 @@ export class Iterations {
         '',
         'When you are done, answer with one line of at most 100 characters saying what you did.',
       ].join('\n');
-      const said = oneLine(await this.#run(lane.id, 'take', dir, prompt, { AVEC_TAKE_LETTER: me.letter, AVEC_TAKE_DIRECTION: me.direction }, 20 * 60_000), 140);
+      const said = oneLine(await this.#run(lane.id, 'take', dir, prompt, { AVEC_TAKE_LETTER: me.letter, AVEC_TAKE_DIRECTION: me.direction }, 20 * 60_000, this.#signal(id)), 140);
       const tree = snapshot(dir);
       if (tree === fromTree) return void update('failed', { note: said ? `Nothing changed. ${said}` : 'The agent changed nothing.' });
       const files = diffTrees(dir, fromTree, tree).map((f) => ({ ...f, source: 'git' as const }));
@@ -231,18 +231,26 @@ export class Iterations {
    * Claude refuses a model that was not asked for by name (out of credits, or too new for this CLI), the run is done
    * again on Opus 5.5.
    */
-  async #run(laneId: Id, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number): Promise<string> {
+  /** Per iteration: stops its agent runs when it is dropped, picked or fails. */
+  #aborts = new Map<Id, AbortController>();
+  #signal(iterationId: Id): AbortSignal {
+    let controller = this.#aborts.get(iterationId);
+    if (!controller) { controller = new AbortController(); this.#aborts.set(iterationId, controller); }
+    return controller.signal;
+  }
+
+  async #run(laneId: Id, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number, signal?: AbortSignal): Promise<string> {
     const agent = this.#agent();
     const named = this.#options.model?.();
-    if (agent !== 'claude') return runAgent(agent, step, cwd, prompt, env, timeout, named);
+    if (agent !== 'claude') return runAgent(agent, step, cwd, prompt, env, timeout, named, signal);
     const model = named ?? this.lanes.agentModel(laneId) ?? DEFAULT_CLAUDE_MODEL;
     try {
-      return await runAgent(agent, step, cwd, prompt, env, timeout, model);
+      return await runAgent(agent, step, cwd, prompt, env, timeout, model, signal);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (named || model === DEFAULT_CLAUDE_MODEL || !/usage credits|limit|does not support this model|model/i.test(message)) throw error;
+      if (signal?.aborted || named || model === DEFAULT_CLAUDE_MODEL || !/usage credits|limit|does not support this model|model/i.test(message)) throw error;
       console.log(`${new Date().toISOString()} ${model} refused (${oneLine(message, 120)}); running on ${DEFAULT_CLAUDE_MODEL} instead`);
-      return runAgent(agent, step, cwd, prompt, env, timeout, DEFAULT_CLAUDE_MODEL);
+      return runAgent(agent, step, cwd, prompt, env, timeout, DEFAULT_CLAUDE_MODEL, signal);
     }
   }
 
@@ -288,6 +296,9 @@ export class Iterations {
 
   /** Removes the takes' worktrees and builds. Their refs and stills stay. */
   #clear(it: Iteration): void {
+    // Agents still working on its takes are stopped: they would run on for up to twenty minutes, spending tokens.
+    this.#aborts.get(it.id)?.abort();
+    this.#aborts.delete(it.id);
     const lane = this.store.state.lanes[it.laneId];
     const dir = join(this.takesDir, it.id);
     if (lane && existsSync(dir)) {
@@ -330,12 +341,12 @@ async function applyPatch(root: string, patch: string): Promise<void> {
  * may not run commands (Claude) or only inside its folder, with no network (Codex's sandbox). Nobody can
  * approve a tool from here, so nothing that needs approval is offered.
  */
-export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number, model?: string): Promise<string> {
+export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number, model?: string, signal?: AbortSignal): Promise<string> {
   if (agent === 'claude') {
     // Medium effort: a take is one focused change, and three of them run at once.
     const args = ['-p', '--output-format', 'json', '--model', model ?? DEFAULT_CLAUDE_MODEL, '--effort', 'medium', '--permission-mode', step === 'plan' ? 'default' : 'acceptEdits', '--tools', step === 'plan' ? '' : 'Read,Edit,Write,Glob,Grep'];
     if (step === 'plan') args.push('--no-session-persistence');
-    const out = await spawnWith('claude', args, cwd, prompt, env, timeout);
+    const out = await spawnWith('claude', args, cwd, prompt, env, timeout, signal);
     let parsed: unknown;
     try {
       parsed = JSON.parse(out);
@@ -350,7 +361,7 @@ export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: str
   if (agent === 'codex') {
     const file = join(tmpdir(), `avec-take-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
     try {
-      await spawnWith(process.execPath, [codexCLI(), 'exec', ...(model ? ['-m', model] : []), '-s', step === 'plan' ? 'read-only' : 'workspace-write', '--skip-git-repo-check', '-o', file, '-'], cwd, prompt, { ...env, AVEC_MANAGED: '1' }, timeout);
+      await spawnWith(process.execPath, [codexCLI(), 'exec', ...(model ? ['-m', model] : []), '-s', step === 'plan' ? 'read-only' : 'workspace-write', '--skip-git-repo-check', '-o', file, '-'], cwd, prompt, { ...env, AVEC_MANAGED: '1' }, timeout, signal);
       return existsSync(file) ? readFileSync(file, 'utf8') : '';
     } finally {
       rmSync(file, { force: true });
@@ -358,14 +369,18 @@ export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: str
   }
   const [command, ...args] = agent.command;
   if (!command) throw new Error('The take agent command is empty.');
-  return spawnWith(command, args, cwd, prompt, { ...env, AVEC_STEP: step }, timeout);
+  return spawnWith(command, args, cwd, prompt, { ...env, AVEC_STEP: step }, timeout, signal);
 }
 
-export function spawnWith(command: string, args: string[], cwd: string, input: string, env: Record<string, string>, timeout: number): Promise<string> {
+export function spawnWith(command: string, args: string[], cwd: string, input: string, env: Record<string, string>, timeout: number, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error(`${command} was stopped: its iteration is over.`));
     const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '', err = '';
     const timer = setTimeout(() => child.kill('SIGTERM'), timeout);
+    const stop = () => child.kill('SIGTERM');
+    signal?.addEventListener('abort', stop, { once: true });
+    child.on('close', () => signal?.removeEventListener('abort', stop));
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (err += d));
     child.on('error', (error) => {
