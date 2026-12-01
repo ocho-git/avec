@@ -179,3 +179,26 @@ test('a ping nobody answers ends unanswered', async () => {
   const streams = new NativeStreams({ subscribe: () => () => {} });
   assert.equal(await streams.ping('lane_x', 20), undefined);
 });
+
+test('a native poll hands over the line for the person, the note for Claude, and the count', async () => {
+  const own = await startDaemon({ port: 0, home: temp('home-shape'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const repo = temp('repo-shape');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const root = sh('git', 'rev-parse', '--show-toplevel');
+  const native = async (action: string) => (await (await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session: 'chat-shape1', action }) })).json()) as { batch?: string; count?: number; line?: string; note?: string; text?: string };
+  try {
+    const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: root }) })).json()) as Lane;
+    await native('hello');
+    own.store.append(own.me, { type: 'thread.opened', thread: { id: 't_shape001', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() - 1000 }, comment: { id: 'c_shape001', threadId: 't_shape001', author: own.me, text: '@claude make it bigger', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() - 1000 } });
+    const work = await native('poll');
+    assert.ok(work.batch);
+    assert.equal(work.count, 1);
+    assert.match(work.line ?? '', /make it bigger/, 'the person sees who said what');
+    assert.ok(work.note && work.note.length > 0);
+    assert.equal(work.text, work.note, 'an older plugin still gets the note');
+    assert.ok(!work.note!.split('\n')[0]!.includes('make it bigger'), 'the note opens with our own words, not theirs');
+  } finally { await own.close(); }
+});

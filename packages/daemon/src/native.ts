@@ -92,7 +92,9 @@ function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<str
   const prepared = lanes.desktopComments(lane.id, base, 'claude');
   if (!prepared.comments.length || Date.now() - prepared.comments[0]!.createdAt < 500) return { connected: true };
   const batch = lanes.work.reserve(lane.id, 'claude', session, prepared.comments);
-  return batch ? { connected: true, batch: batch.id, text: prepared.text } : { connected: true };
+  // `line` is for the person only (the plugin shows it as a notice Claude never reads), `note` for Claude; `text` is the
+  // same note for an older plugin, and `count` builds the plugin's neutral prompt.
+  return batch ? { connected: true, batch: batch.id, count: prepared.comments.length, line: prepared.line, note: prepared.note, text: prepared.text } : { connected: true };
 }
 
 /** The mod submitted this batch: its comments are delivered now. A late confirmation also settles a batch sent for review. */
