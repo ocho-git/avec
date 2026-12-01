@@ -1,7 +1,7 @@
 // install-release.sh keeps the release it replaces as `previous`, for avec rollback, and removes older ones.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -79,4 +79,15 @@ test('a release is never made unsigned, or with a key kept in the repository', a
   const inside = spawnSync(process.execPath, [script], { env: { ...env, AVEC_RELEASE_KEY: join(root, 'signing-key.pem') }, encoding: 'utf8', timeout: 30_000 });
   assert.notEqual(inside.status, 0);
   assert.match(inside.stderr, /outside the repository/);
+});
+
+test('every place that writes the version says the same one', () => {
+  const root = fileURLToPath(new URL('../../..', import.meta.url));
+  const read = (path: string) => readFileSync(join(root, path), 'utf8');
+  const version = JSON.parse(read('packages/plugin/.claude-plugin/plugin.json')).version;
+  assert.equal(version, '0.5.0');
+  assert.equal(JSON.parse(read('packages/plugin/.codex-plugin/plugin.json')).version, version);
+  assert.equal(JSON.parse(read('packages/plugin/package.json')).version, version);
+  assert.equal(JSON.parse(read('.claude-plugin/marketplace.json')).plugins.find((p: { name: string }) => p.name === 'avec').version, version);
+  assert.equal(/const VERSION = '([^']+)'/.exec(read('packages/plugin/bin/tools.mjs'))?.[1], version);
 });

@@ -12,6 +12,8 @@ const headers = () => agentHeaders({ 'content-type': 'application/json', ...(pro
 // That server runs from the plugin folder, so external chats may need to name their project for builds.
 const externalCodex = process.env.AVEC_AGENT === 'codex' && process.env.AVEC_MANAGED !== '1';
 
+/** This plugin's version, said to the host: the same as its manifest's. */
+const VERSION = '0.5.0';
 const receipts = new Map();
 /** Receipts already answered, with the reply they carried: one reply per read. */
 const replied = new Map();
@@ -182,7 +184,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = message;
   if (id === undefined) continue; // A notification: nothing to answer.
   if (method === 'initialize') {
-    send({ jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'avec', version: '0.1.0' } } });
+    send({ jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'avec', version: VERSION } } });
   } else if (method === 'ping') {
     send({ jsonrpc: '2.0', id, result: {} });
   } else if (method === 'tools/list') {

@@ -9,6 +9,15 @@ import { pinPluginNode } from '../packages/cli/src/plugin-node.ts';
 import { RELEASE_PUBLIC_KEY } from '../packages/daemon/src/release-key.ts';
 if (process.platform !== 'darwin') throw new Error('Build releases on macOS for their target architecture.');
 const root = resolve(import.meta.dirname, '..');
+// One version, written in several places: the plugin for Claude and for Codex, the marketplace, the tool server.
+const version = JSON.parse(readFileSync(join(root, 'packages/plugin/.claude-plugin/plugin.json'), 'utf8')).version;
+const written = {
+  'the Codex plugin': JSON.parse(readFileSync(join(root, 'packages/plugin/.codex-plugin/plugin.json'), 'utf8')).version,
+  'the plugin package': JSON.parse(readFileSync(join(root, 'packages/plugin/package.json'), 'utf8')).version,
+  'the marketplace': JSON.parse(readFileSync(join(root, '.claude-plugin/marketplace.json'), 'utf8')).plugins.find((p) => p.name === 'avec')?.version,
+  'the tool server': /const VERSION = '([^']+)'/.exec(readFileSync(join(root, 'packages/plugin/bin/tools.mjs'), 'utf8'))?.[1],
+};
+for (const [where, said] of Object.entries(written)) if (said !== version) throw new Error(`The version in ${where} is ${said}, not ${version}. No release was made.`);
 // Every release is signed: Avec installs by itself only what this key signed. The private key lives outside the
 // repository, at the path AVEC_RELEASE_KEY names (docs/RELEASING.md), and matches the public key in release-key.ts.
 // Checked before anything is built.
