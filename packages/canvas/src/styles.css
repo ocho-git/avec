@@ -6869,6 +6869,14 @@ button:disabled {
   height: 18px;
 }
 
+.card-branches {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+
 .card-agent {
   flex: 0 0 auto;
   display: inline-flex;
