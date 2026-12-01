@@ -15,7 +15,7 @@ Install Avec and connect your app as in [SETUP.md](SETUP.md). In short: install 
 
 In Claude, `/avec` does the setup steps in one: it starts Avec if needed, adds the checkout and opens the canvas, beside the chat in the desktop app's Browser pane or in your browser. In a checkout Avec has not seen before it asks once before running the project's own build commands.
 
-Ask the agent to prepare stable accessibility identifiers, deterministic previews and `.avec/map.json`, following the canvas-ready skill. Then `avec capture` builds and captures the first screens, in the simulator the checkout used last or the one that is booted (`avec capture <simulator-id>` picks another). `avec doctor` reports what works and what to do next. Click **Share → Share on avec.dev** in the project canvas when you want others to see it.
+Ask the agent to prepare stable accessibility identifiers, deterministic previews and `.avec/map.json`, following the canvas-ready skill. Then `avec capture` builds and captures the first screens, in the simulator the checkout used last or the one that is booted (`avec capture <simulator-id>` picks another). `avec doctor` reports what works and what to do next. Click **Share → Share on avec.dev** in the project canvas when you want others to see it. On avec.dev you sign in if needed and approve this Mac once; with no shared project yet, one is made with your project's name, and one named after it is picked by itself. Then **Copy invite link** gives you a link anyone you send it to can use to comment. The local canvas's Share pane links to the shared project; the shared canvas linking back to this Mac comes later.
 
 ## People and permissions
 

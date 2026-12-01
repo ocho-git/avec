@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { withProject } from './account/share-flow.ts';
 
 type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; project?: string };
 
@@ -18,7 +19,8 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
         if (abort.signal.aborted) return;
         setState(next); setError('');
         if (next.phase === 'waiting' && next.url && popup.current) {
-          if (!popup.current.closed) popup.current.location.replace(next.url);
+          // The project's name goes along, so avec.dev can name the shared project after it.
+          if (!popup.current.closed) popup.current.location.replace(withProject(next.url, name));
           popup.current = null;
         }
         if (next.phase === 'error' || next.phase === 'shared') { popup.current?.close(); popup.current = null; }
@@ -27,7 +29,7 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     };
     void read(); const timer = setInterval(() => void read(), 1000);
     return () => { abort.abort(); clearInterval(timer); popup.current?.close(); popup.current = null; };
-  }, [endpoint]);
+  }, [endpoint, name]);
 
   const command = async (action: 'start' | 'cancel' | 'stop') => {
     setBusy(true); setError('');
@@ -56,7 +58,7 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     <div aria-live="polite" role="status">
       {!state && <p>Checking sharing…</p>}
       {state?.phase === 'starting' && <p>Preparing your sharing link…</p>}
-      {state?.phase === 'waiting' && <><p>Choose a shared project on avec.dev and connect this Mac. Syncing will start here automatically.</p><a className="share-primary" href={state.url} target="_blank" rel="noopener noreferrer">Continue on avec.dev ↗</a></>}
+      {state?.phase === 'waiting' && <><p>Choose a shared project on avec.dev and connect this Mac. Syncing will start here automatically.</p><a className="share-primary" href={withProject(state.url, name)} target="_blank" rel="noopener noreferrer">Continue on avec.dev ↗</a></>}
       {state?.phase === 'shared' && <><p>{state.connected ? state.syncing ? `Syncing this project… ${state.pictures ?? 0} pictures uploaded. Screens appear as they arrive.` : 'Sharing is active. Updates sync in the background.' : 'Connecting… Your project will sync when the connection returns.'}</p><div className="share-actions"><a className="share-primary" href={state.url} target="_blank" rel="noopener noreferrer">Open shared project ↗</a><button type="button" className="text-button" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy link'}</button></div><p>Stopping sharing leaves already shared screens and comments on avec.dev.</p></>}
       {state?.phase === 'other' && <p>{state.project} is already sharing from this local server. Open that project and stop sharing before connecting this one.</p>}
     </div>

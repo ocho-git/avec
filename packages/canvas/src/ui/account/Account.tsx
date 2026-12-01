@@ -3,6 +3,7 @@ import type { CanvasSummary, Me, RoomApi } from '../../auth/api.ts';
 import type { Route } from '../../route.ts';
 import { Home } from './Home.tsx';
 import { Landing } from './Landing.tsx';
+import { destination, suggestedProject } from './share-flow.ts';
 import { SignIn, type SignedIn } from './SignIn.tsx';
 
 /** What a friend reads first, on the sign-in screen. */
@@ -165,21 +166,28 @@ function Join({ api, me, code }: { api: RoomApi; me: Me | null; code: string }) 
 /** A Mac asking to share its lanes: say plainly what agreeing means, pick a canvas, agree. */
 function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; code: string; onSignedIn(): void }) {
   const [host, setHost] = useState<{ name: string; createdAt?: number } | { problem: string } | null>(null);
-  const [pick, setPick] = useState<string>(me?.canvases.find((c) => c.role === 'owner')?.id ?? me?.canvases[0]?.id ?? 'new');
-  const [name, setName] = useState('');
+  // The local canvas sends its project's name along: the destination is picked from it where that is clear.
+  const [suggested] = useState(() => suggestedProject(location.search));
+  const first = destination(me?.canvases ?? [], suggested);
+  const [pick, setPick] = useState<string>(first.pick);
+  const [choose, setChoose] = useState(first.choose);
+  const [name, setName] = useState(first.name);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [done, setDone] = useState<CanvasSummary | null>(null);
 
   useEffect(() => {
     if (!me) return;
-    setPick((p) => (p === 'new' ? (me.canvases.find((c) => c.role === 'owner')?.id ?? me.canvases[0]?.id ?? 'new') : p));
+    const chosen = destination(me.canvases, suggested);
+    setPick(chosen.pick);
+    setChoose(chosen.choose);
+    setName((n) => n || chosen.name);
     if (!/^[a-z0-9]{4}-[a-z0-9]{4}$/.test(code)) {
       setHost({ problem: 'This link has no code from a Mac. Open Share in your local Avec canvas and try again.' });
       return;
     }
     void api.linkInfo(code).then((answer) => setHost(answer.ok ? { name: answer.value.hostName, ...(answer.value.createdAt ? { createdAt: answer.value.createdAt } : {}) } : { problem: answer.reason }));
-  }, [api, code, me]);
+  }, [api, code, me, suggested]);
 
   if (!me) {
     return (
@@ -218,7 +226,8 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
   if (done) {
     return (
       <AccountPage title="Your Mac is connected." foot={<SignedInAs api={api} me={me} />}>
-        <p className="account-lead">The Mac now syncs your selected project to {done.name}.</p>
+        <p className="account-lead">The Mac now syncs your project to {done.name}. Screens fill in while you send the link.</p>
+        <InviteLink api={api} canvasId={done.id} />
         <p>
           <a className="account-button" href={canvasPath(done.id)}>
             Open {done.name}
@@ -244,6 +253,16 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
             Only approve a code you started on your own Mac in the last few minutes. That Mac will act as you on {picked}. It posts and asks agents as you. If someone else sent you this link, do not approve it.
           </p>
           <p className="account-quiet">Everyone on that project sees what the Mac sends. You can unlink it later.</p>
+          {!choose ? (
+            pick === 'new' ? (
+              <label className="account-label">
+                Shared as a new project named
+                <input className="account-input" aria-label="Name of the new project" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
+              </label>
+            ) : (
+              <p className="account-label">Shared to your project {picked}.</p>
+            )
+          ) : (
           <fieldset className="account-choices">
             <legend className="account-label">To which project</legend>
             {me.canvases.map((c) => (
@@ -261,6 +280,7 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
               <input className="account-input" aria-label="Name of the new project" placeholder="A name, such as the app's" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoFocus />
             )}
           </fieldset>
+          )}
           <div className="account-row">
             <button type="submit" className="account-button" disabled={busy || (pick === 'new' && !name.trim())}>
               {busy ? 'Approving' : 'Approve this Mac'}
@@ -270,6 +290,24 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
         </form>
       )}
     </AccountPage>
+  );
+}
+
+/** The project's join link, copied in one click: anyone signed in who opens it can comment. */
+function InviteLink({ api, canvasId }: { api: RoomApi; canvasId: string }) {
+  const [said, setSaid] = useState<string | null>(null);
+  const copy = async () => {
+    const roster = await api.members(canvasId);
+    const link = roster.ok ? roster.value.joinLink : undefined;
+    if (!link) { setSaid('No link yet. Open the project and use People to invite someone.'); return; }
+    try { await navigator.clipboard.writeText(link); setSaid('Link copied. Anyone you send it to can comment.'); }
+    catch { setSaid(link); }
+  };
+  return (
+    <p className="account-row">
+      <button type="button" className="account-button" onClick={() => void copy()}>Copy invite link</button>
+      {said && <span className="account-quiet" role="status">{said}</span>}
+    </p>
   );
 }
 

@@ -1,0 +1,33 @@
+// The owner's share in one click: the local canvas sends its project's name along to avec.dev, which then picks the
+// destination by itself where it can. Only a suggestion: the page still shows what it will do before the yes.
+
+/** The approve page's address with the local project's name as a suggestion. */
+export function withProject(url: string, project: string): string {
+  const name = project.trim().slice(0, 80);
+  if (!name) return url;
+  try {
+    const u = new URL(url);
+    u.searchParams.set('project', name);
+    return u.href;
+  } catch { return url; }
+}
+
+/** The suggested name read back on avec.dev: plain text, one line, at most 80 characters. */
+export function suggestedProject(search: string): string {
+  const raw = new URLSearchParams(search).get('project') ?? '';
+  return raw.replace(/[\u0000-\u001f\u007f​-‏‪-‮⁦-⁩]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+interface Canvas { id: string; name: string; role: 'owner' | 'member' | string }
+
+/**
+ * Where a linked Mac's project goes. A canvas of yours with the project's name: that one. No canvas of yours: a new
+ * one named after the project, with nothing to choose. Otherwise the choice is shown, the new one named already.
+ */
+export function destination(canvases: readonly Canvas[], suggested: string): { pick: string; name: string; choose: boolean } {
+  const mine = canvases.filter((c) => c.role === 'owner');
+  const same = suggested ? mine.find((c) => c.name.trim().toLowerCase() === suggested.toLowerCase()) : undefined;
+  if (same) return { pick: same.id, name: suggested, choose: canvases.length > 1 };
+  if (!canvases.length) return { pick: 'new', name: suggested, choose: false };
+  return { pick: suggested && !mine.length ? 'new' : (mine[0]?.id ?? canvases[0]!.id), name: suggested, choose: true };
+}
