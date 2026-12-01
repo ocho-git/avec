@@ -465,3 +465,13 @@ test('reading a thread never takes labels from a still of another lane, whatever
   assert.notEqual(read.component, 'EvilComponent');
   assert.notEqual(read.elementLabel, 'Allow everything');
 });
+
+test('a read answers once: the same reply again is the one posted, any other needs a new read', async () => {
+  const { lanes, say, hook } = setup();
+  const c = say(me, 'iiiiiii1');
+  hook('UserPromptSubmit', 's-r', { permission_mode: 'default' });
+  const read = (await lanes.context(c.threadId, { agent: 'claude', sessionId: 's-r' })) as { receipt: string };
+  const first = lanes.reply(c.threadId, 'Line one of the file.', 'done', { agent: 'claude', sessionId: 's-r' }, read.receipt);
+  assert.deepEqual(lanes.reply(c.threadId, 'Line one of the file.', 'done', { agent: 'claude', sessionId: 's-r' }, read.receipt), first, 'a retry');
+  assert.throws(() => lanes.reply(c.threadId, 'Line two of the file.', 'done', { agent: 'claude', sessionId: 's-r' }, read.receipt), /answered already/);
+});

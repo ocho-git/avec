@@ -985,10 +985,16 @@ export class Lanes {
     const read = receipt ? JSON.parse(this.store.meta(`read:${receipt}`) ?? 'null') : undefined;
     if (receipt && (!read || read.threadId !== threadId || read.agent !== agent || (read.sessionId && read.sessionId !== identity?.sessionId))) throw new Error('Read this discussion again before replying: the receipt does not match this chat.');
     const commentIds: string[] = read?.commentIds ?? commentsOf(state, threadId).filter((c) => c.author.kind === 'person' && !!state.deliveredByAgent[`${c.id}:${agent}`]).map((c) => c.id);
-    // Retrying a tool after a connection loss must not post a second reply.
-    if (read?.reply) return read.reply;
-    const posted = receipt ? commentsOf(state, threadId).find((c) => c.reply?.readReceipt === receipt) : undefined;
-    if (posted?.reply) return { text: posted.text, status: posted.reply.status };
+    // A read answers once. The same reply again (a retry after a lost connection) gets the one posted; any other
+    // needs a new read: otherwise one read could carry a file out a line at a time.
+    const answered = read?.reply ?? (() => {
+      const posted = receipt ? commentsOf(state, threadId).find((c) => c.reply?.readReceipt === receipt) : undefined;
+      return posted?.reply ? { text: posted.text, status: posted.reply.status } : undefined;
+    })();
+    if (answered) {
+      if (answered.text === line && answered.status === status) return answered;
+      throw new Error('This read was answered already. Read the thread again to reply again.');
+    }
     const turn = Object.values(state.turns).find((t) => t.laneId === thread.anchor.laneId && (t.agent ?? 'claude') === agent && (!identity?.sessionId || t.sessionId === identity.sessionId) && t.endedAt === undefined && state.running[t.sessionId] === t.id);
     const author: Actor = { kind: 'agent', agent, laneId: thread.anchor.laneId, ...(identity?.sessionId || turn ? { sessionId: identity?.sessionId ?? turn!.sessionId } : {}) };
     this.store.append(author, {
