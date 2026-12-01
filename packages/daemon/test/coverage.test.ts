@@ -85,7 +85,7 @@ test('reading a diff, preview blocks and the coverage export', () => {
   const diff = ['diff --git a/App/Detail.swift b/App/Detail.swift', 'index 1..2 100644', '--- a/App/Detail.swift', '+++ b/App/Detail.swift', '@@ -8 +8 @@ struct Detail', '-x', '+y', '@@ -10,2 +10,3 @@', '@@ -20,0 +22,4 @@',
     'diff --git a/App/New.swift b/App/New.swift', 'new file mode 100644', '@@ -0,0 +1,3 @@', 'diff --git a/App/Old.swift b/App/Old.swift', 'deleted file mode 100644', '@@ -1,2 +0,0 @@'].join('\n');
   assert.deepEqual(parseDiff(diff), [
-    { path: 'App/Detail.swift', status: 'M', lines: [8, 10, 11], inserts: [{ after: 20, added: [22, 25] }] },
+    { path: 'App/Detail.swift', status: 'M', lines: [8, 10, 11], inserts: [{ after: 20, added: [22, 25] }], replaced: [{ old: [8, 8], added: [8, 8] }, { old: [10, 11], added: [10, 12] }] },
     { path: 'App/New.swift', status: 'A', lines: [], inserts: [{ after: 0, added: [1, 3] }] },
     { path: 'App/Old.swift', status: 'D', lines: [1, 2], inserts: [] },
   ]);
@@ -164,4 +164,14 @@ test('an edit shows in the stills that ran code in its file, and only those', ()
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('code taken out of a comment is a change: the stills that ran its function are taken again', () => {
+  const commented = detail.replace('            Badge()\n', '            // Badge()\n');
+  const uncommenting: Sources = { all, before: () => commented, after: () => detail };
+  const changes: FileChange[] = [{ path: 'App/Detail.swift', status: 'M', lines: [9], inserts: [], replaced: [{ old: [9, 9], added: [9, 9] }] }];
+  assert.match(retakeReason(detailStill, changes, uncommenting)!, /it ran App\/Detail.swift:6/);
+  // A comment reworded stays a comment: nothing to take again.
+  const reworded: Sources = { all, before: () => commented, after: () => commented.replace('// Badge()', '// The badge, later.') };
+  assert.equal(retakeReason(detailStill, changes, reworded), undefined);
 });

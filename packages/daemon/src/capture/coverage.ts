@@ -92,6 +92,8 @@ export interface FileChange {
   lines: number[];
   /** Text put in with nothing taken out: the old line it follows, and the new file's lines it became. */
   inserts: { after: number; added: Range }[];
+  /** Old lines replaced by new ones: which became which. Absent where nothing came in their place. */
+  replaced?: { old: Range; added: Range }[];
 }
 
 /** Parses `git diff -U0 --no-renames` between two trees. */
@@ -113,7 +115,10 @@ export function parseDiff(text: string): FileChange[] {
       const from = Number(hunk[1]), count = hunk[2] === undefined ? 1 : Number(hunk[2]);
       const to = Number(hunk[3]), added = hunk[4] === undefined ? 1 : Number(hunk[4]);
       if (count === 0) current.inserts.push({ after: from, added: [to, to + added - 1] });
-      else for (let n = from; n < from + count; n++) current.lines.push(n);
+      else {
+        for (let n = from; n < from + count; n++) current.lines.push(n);
+        if (added > 0) (current.replaced ??= []).push({ old: [from, from + count - 1], added: [to, to + added - 1] });
+      }
     }
   }
   return files;
@@ -191,12 +196,19 @@ export function retakeReason(subject: Subject, changes: FileChange[], sources: S
       if (block) return mine(path, block.name) ? `its preview changed` : undefined;
       return `${path}:${from} is outside any function`;
     };
+    const now = change.inserts.length || change.replaced?.length ? sources.after(path)?.split('\n') ?? [] : [];
+    // Whether what came in place of an old line is code: a comment taken out of the way runs from now on.
+    const becameCode = (line: number): boolean => {
+      const hunk = change.replaced?.find((h) => h.old[0] <= line && line <= h.old[1]);
+      if (!hunk) return false;
+      for (let n = hunk.added[0]; n <= hunk.added[1]; n++) if (!blank.test(now[n - 1] ?? '')) return true;
+      return false;
+    };
     for (const line of change.lines) {
-      if (blank.test(old[line - 1] ?? '')) continue; // A comment or an empty line.
+      if (blank.test(old[line - 1] ?? '') && !becameCode(line)) continue; // A comment or an empty line, still one.
       const reason = within(line, line);
       if (reason) return reason;
     }
-    const now = change.inserts.length ? sources.after(path)?.split('\n') ?? [] : [];
     for (const insert of change.inserts) {
       // Only comments and empty lines were put in: nothing to draw differently.
       let silent = now.length > 0;
