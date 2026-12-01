@@ -1756,7 +1756,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             return (
               <div key={run.laneId} className="mac-notice">
                 <span className="mac-notice-text">
-                  {untrusted ?? `${personName(state, run.by.id, viewer.names, run.by.name)}’s ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`}
+                  {untrusted ?? (run.by.id === 'new-checkout'
+                    ? `${run.by.name} is a new worktree, and its build has not run on ${mac} yet. Build and run it?`
+                    : `${personName(state, run.by.id, viewer.names, run.by.name)}’s ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
                 </span>
                 {!untrusted && (
                   <button type="button" className="text-button" data-strong onClick={() => void allowRun(run)}>

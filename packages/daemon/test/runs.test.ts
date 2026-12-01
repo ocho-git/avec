@@ -187,3 +187,19 @@ test('a hold stays when the held change was stashed or the checkout moved to ano
   store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's6', summary: 'Done.' });
   assert.ok(runs.held(lane.id), 'stashed: the change is out of sight, not gone');
 });
+
+test('a new worktree’s first build is a card on the canvas, answered like any run request', () => {
+  const { store, lanes, lane, runs, calls } = setup();
+  const tree = `${temp('worktrees')}/card-tree`;
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'card', tree);
+  const wt = lanes.laneAt(tree, true)!;
+  assert.ok(lanes.newCheckout(wt.id));
+  runs.askCheckout(wt);
+  const waiting = store.state.runs?.[wt.id];
+  assert.equal(waiting?.by.id, 'new-checkout', 'the canvas asks');
+  store.append(anna, { type: 'run.allowed', laneId: wt.id, versionId: waiting!.versionId });
+  assert.ok(lanes.newCheckout(wt.id), 'not from someone below level 3');
+  store.append(bo, { type: 'run.allowed', laneId: wt.id, versionId: waiting!.versionId });
+  assert.equal(lanes.newCheckout(wt.id), undefined, 'a yes from someone who may start processes here');
+  assert.deepEqual(calls.runs.at(-1), { lane: wt.id, preview: false }, 'and it builds');
+});

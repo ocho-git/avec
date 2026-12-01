@@ -16,6 +16,9 @@ const system = { kind: 'system' } as const;
 
 export type Who = { id: Id; name: string };
 
+/** Who a new worktree's first build waits for, in its `run.waiting`: no person, the checkout itself. */
+export const NEW_CHECKOUT_BY = 'new-checkout';
+
 interface Hold {
   by: Who;
   /** The web preview was running when the hold began: it is started again on a yes. */
@@ -155,6 +158,18 @@ export class Runs {
   }
 
   /**
+   * A new worktree lane's first build was asked for: its map's commands have not run here yet. The canvas asks
+   * whoever may start processes here, as for any change that waits (`run.waiting`, by `NEW_CHECKOUT_BY`).
+   */
+  askCheckout(lane: Lane): void {
+    const versionId = this.store.state.laneVersions[lane.id]?.at(-1);
+    if (!versionId) return;
+    const waiting = this.store.state.runs?.[lane.id];
+    if (waiting && waiting.versionId === versionId && waiting.allowedAt === undefined) return;
+    this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, by: { id: NEW_CHECKOUT_BY, name: lane.title } });
+  }
+
+  /**
    * The owner ran the lane themselves (`avec capture`, starting the preview): that is their yes. The hold ends and
    * the canvas stops asking, with nothing more run for it.
    */
@@ -222,6 +237,8 @@ export class Runs {
     }
     const hold = this.#hold(lane.id);
     this.store.setMeta(`run-hold:${lane.id}`, 'null');
+    // The yes to a new worktree's first build too.
+    this.lanes.checkoutAllowed(lane.id);
     this.#options.run(lane, hold?.preview ?? false);
   }
 

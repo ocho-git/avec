@@ -121,7 +121,7 @@ export function readSettings(file: string): Settings {
 }
 
 /** Said to an agent that asks to build or capture a worktree lane its owner has not run yet. */
-const NEW_CHECKOUT = 'This lane is a new worktree of the project. Its screen map holds build commands, and nothing in this checkout has been run on this Mac yet: the owner says yes once by capturing it (avec capture here, or Capture on the canvas). Finish the change and reply without building.';
+const NEW_CHECKOUT = 'This lane is a new worktree of the project. Its screen map holds build commands that have not run on this Mac yet, so its first build waits for its owner’s yes on the canvas. Finish the change and reply without building.';
 
 /** A request's address, or undefined for one that is not an address at all (`//`, for one). */
 function parseAddress(path: string | undefined, port: number): URL | undefined {
@@ -507,7 +507,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   /** The lane's app, built as after a turn. Says what failed, briefly, so the agent can fix it. */
   async function buildForAgent(lane: Lane, runtime?: 'ios' | 'web'): Promise<{ ok: boolean; seconds?: number; errors?: string }> {
-    if (lanes.newCheckout(lane.id)) return { ok: false, errors: NEW_CHECKOUT };
+    if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return { ok: false, errors: NEW_CHECKOUT }; }
     const held = runs.held(lane.id);
     if (held) return { ok: false, errors: `This change was asked for by ${held.by.name}, who may not start processes on this Mac. The build waits for its owner to say yes on the canvas. Finish the change and reply without building.` };
     if ((runtime ?? lane.platform) === 'web') return web.build(lane);
@@ -662,7 +662,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           return json(res, 200, { ...web.status(lane), ...(map?.app.web ? { routes: routeInventory(lane.repoRoot, map) } : {}), capture: store.state.captures?.[lane.id], snapshots: {queued:webQueue(lane).pending.size > 0, current: subjects.filter(k => current.has(k)).length,total:subjects.length,failures:Object.values(webSnapshotFailures(store,lane.id,version))} });
         }
         // The owner starting it is their yes to a change that waits.
-        if (req.method === 'POST' && webRoute[2] === 'start') { runs.ownerRan(lane, me); lanes.checkoutAllowed(lane.id); lanes.syncMap(lane); const status = await web.start(lane);
+        if (req.method === 'POST' && webRoute[2] === 'start' && lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return json(res, 409, { error: 'This lane is a new worktree: say yes to its first build on the canvas.' }); }
+        if (req.method === 'POST' && webRoute[2] === 'start') { runs.ownerRan(lane, me); lanes.syncMap(lane); const status = await web.start(lane);
           // First stills are asynchronous: pages are usable while browser setup/capture finishes.
           requestCapture(lane);
           return json(res, 200, status); }
@@ -824,7 +825,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const token = req.headers['x-avec-session'];
         if (token && (typeof token !== 'string' || conversations.identity(token)?.laneId !== lane.id)) return json(res, 403, { error: 'That capture is not in this agent’s lane.' });
         if (!callerOwnsLane(body, lane.id)) return json(res, 403, { error: 'That capture is not in this agent’s lane.' });
-        if (lanes.newCheckout(lane.id)) return json(res, 200, { ok: false, errors: NEW_CHECKOUT });
+        if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return json(res, 200, { ok: false, errors: NEW_CHECKOUT }); }
         // A change made for someone below level 3 here is built only after a yes (runs.ts).
         const held = runs.held(lane.id);
         if (held) return json(res, 200, { ok: false, errors: `This change was asked for by ${held.by.name}, who may not start processes on this Mac. The build and stills wait for its owner to say yes on the canvas.` });
@@ -838,10 +839,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // The owner's side: registering a checkout as a lane.
       if (req.method === 'POST' && url.pathname === '/lanes') {
         const body = await readJson(req);
-        // The owner registering a checkout is their yes to its build commands, worktree or not.
-        const lane = lanes.register(String(body.cwd ?? ''), me.id, body.agent === 'codex' ? 'codex' : 'claude');
-        lanes.checkoutAllowed(lane.id);
-        return json(res, 200, lane);
+        return json(res, 200, lanes.register(String(body.cwd ?? ''), me.id, body.agent === 'codex' ? 'codex' : 'claude'));
       }
 
       // Captures: build the lane's app, walk the map's flows in a simulator, log one still per step.
@@ -849,8 +847,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) throw new Error('That folder is not a lane. Run `avec` in it first.');
+        // A new worktree's first build is answered on the canvas, like any run request: not by whoever holds the key.
+        if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); throw new Error('This lane is a new worktree: say yes to its first build on the canvas.'); }
         runs.ownerRan(lane, me); // The owner capturing it is their yes to a change that waits.
-        lanes.checkoutAllowed(lane.id); // And to a new worktree's build commands.
         if (lane.platform === 'web' || body.runtime === 'web') { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
         const udid = String(body.device ?? '');
         if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to use as "device": its UDID.');
