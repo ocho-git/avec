@@ -60,7 +60,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
   };
   const actor = who(entry.actor);
   if (typeof actor === 'string') return actor;
-  const shape = badShape(entry.op);
+  const shape = badShape(trimmed(entry.op));
   if (shape) return shape;
   // Where the latest change wins by its time, a Mac's clock must not be able to win every time by running ahead.
   // The room's own time caps it. An honest Mac forwards after the fact, so its time is usually kept as it was,
@@ -81,7 +81,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     if (!comment.text.trim() || comment.text.length > 4000) return 'A comment needs text, at most 4000 characters.';
     return { ...comment, author, mentions: parseMentions(comment.text), createdAt };
   };
-  const { op } = entry;
+  const op = trimmed(entry.op);
 
   switch (op.type) {
     case 'lane.registered': {
@@ -230,4 +230,21 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
 export function comparable(state: CanvasState): Omit<CanvasState, 'seq'> {
   const { seq: _seq, ...rest } = state;
   return rest;
+}
+
+/**
+ * A still's text cut to what anyone reads of it: iOS gives labels and values of any length, and a Mac from before
+ * this does not cut them itself. Cut here, the still is kept; refused, a whole screen would be missing for one label.
+ */
+function trimmed(op: Op): Op {
+  if (op.type !== 'frame.captured' || typeof op.frame !== 'object' || op.frame === null || !Array.isArray(op.frame.regions)) return op;
+  const cut = (v: unknown, max = 2000) => (typeof v === 'string' && v.length > max ? v.slice(0, max) : v);
+  const fields = ['label', 'value', 'identifier', 'parent', 'component', 'source', 'classes'] as const;
+  const regions = op.frame.regions.map((r) => {
+    if (typeof r !== 'object' || r === null) return r;
+    const out = { ...r } as Record<string, unknown>;
+    for (const f of fields) if (f in out) out[f] = cut(out[f]);
+    return out as unknown as typeof r;
+  });
+  return { ...op, frame: { ...op.frame, title: cut(op.frame.title, 500) as string, regions } };
 }

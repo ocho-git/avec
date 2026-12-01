@@ -384,3 +384,11 @@ test('a thread points at a still and a version of its own lane only', () => {
   assert.equal(take({ at: 4, actor: anna, op: { ...op, thread: { ...op.thread, anchor: { ...op.thread.anchor, web } } } }, 'host_anna', anna), 'The still is not on the thread’s lane.');
   assert.equal(take({ at: 4, actor: anna, op: { ...op, thread: { ...op.thread, versionId: 'v_annaver001' } } }, 'host_anna', anna), 'The version is not on the thread’s lane.');
 });
+
+test('a still with one very long label is kept, the label cut, not refused', () => {
+  const { room, take } = twoMacs();
+  const long = 'x'.repeat(20_000);
+  const op: Op = { type: 'frame.captured', frame: { id: 'f_longlabel1', laneId: 'lane_annaapp', versionId: 'v_1longlab', subject: { screenId: 'Home' }, source: 'preview', title: 'Home', image: { hash: 'a'.repeat(32), width: 1, height: 1, scale: 1 }, regions: [{ kind: 'TextView', label: long, value: long, frame: { x: 0, y: 0, width: 1, height: 1 } }], capturedAt: 1 } };
+  assert.equal(typeof take({ at: 3, actor: { kind: 'system' }, op }, 'host_anna', anna), 'object');
+  assert.equal(room.state.frames['f_longlabel1']!.regions[0]!.label!.length, 2000);
+});
