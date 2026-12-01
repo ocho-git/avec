@@ -61,7 +61,7 @@ const send = async ($, s, action, extra = {}) => {
   const ack = s.unconfirmed && action !== 'ack' ? { ack: s.unconfirmed } : {};
   let response;
   try {
-    response = await $.http.fetch(`${s.base}/native`, { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'x-avec-agent': key } : {}) }, body: JSON.stringify({ cwd: s.cwd, session: s.id, action, ...(s.mine ? { plugin: s.mine } : {}), ...(s.permissionMode ? { mode: s.permissionMode } : {}), ...ack, ...extra }) });
+    response = await $.http.fetch(`${s.base}/native`, { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'x-avec-agent': key } : {}) }, body: JSON.stringify({ cwd: s.cwd, session: s.id, action, ...(s.mine ? { plugin: s.mine } : {}), ...ack, ...extra }) });
   } catch { throw Object.assign(new Error(DOWN), { down: true }); }
   if (!response.status) throw Object.assign(new Error(DOWN), { down: true });
   if (response.status === 403 && /agent key/.test(response.text)) throw Object.assign(new Error(response.text), { noKey: true });
@@ -277,7 +277,7 @@ const poll = async ($, s) => {
 // does not touch), then one request held 25 s, then a poll every 1.5 s, as older Claude Code and daemons need.
 const CURL = '/usr/bin/curl';
 const RETRY_MS = 5_000;
-const waitUrl = (s, once) => `${s.base}/native/wait?cwd=${encodeURIComponent(s.cwd)}&session=${encodeURIComponent(s.id)}${s.permissionMode ? `&mode=${encodeURIComponent(s.permissionMode)}` : ''}${once ? '&once=1' : ''}`;
+const waitUrl = (s, once) => `${s.base}/native/wait?cwd=${encodeURIComponent(s.cwd)}&session=${encodeURIComponent(s.id)}${once ? '&once=1' : ''}`;
 
 // What a refusal means. An older daemon has no wait route: it takes it for an owner route and says so (403). A
 // daemon without this chat's key says that (403). A folder that is no project is a 404.
@@ -590,14 +590,12 @@ export function register(on, options = {}) {
       on('tool.call', { tool: OWN(tool.name) }, async ($, e) => {
         try { const text = await runTool($, tool.name, e); return { result: text, text }; }
         catch (error) { const text = error instanceof Error ? error.message : String(error); return { result: text, text, isError: true }; }
-      });
+      }).catch(($, e, next) => next(e)); // Refused or failed here: the call goes the ordinary way, with Claude's prompt.
     }
   }
-  // The chat's permission mode reaches a plugin only with Claude's own hook events, so it is noted at each prompt and
-  // each stop and sent with every call to the daemon. A switch made while the chat is idle is seen at the next one.
-  const noteMode = (e) => { const s = sessions.get(e.session_id); if (s && typeof e.permission_mode === 'string') s.permissionMode = e.permission_mode; };
-  on('classic.UserPromptSubmit', async ($, e, next) => { try { noteMode(e); } catch { /* Only a hint. */ } return next(e); });
-  on('classic.Stop', async ($, e, next) => { try { noteMode(e); } catch { /* Only a hint. */ } return next(e); });
+  // The chat's permission mode is not hooked here: on a Mac with managed settings those sites are refused, and each
+  // refusal costs the chat a turn. The command hooks send it with every prompt (hook.mjs) and while the chat is idle
+  // (wait.mjs), which is all the daemon needs.
   on('session.end', async ($, e, next) => {
     try {
       const id = await $.session.id();
