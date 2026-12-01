@@ -1051,7 +1051,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         } catch {
           you = undefined;
         }
-        send({ t: 'welcome', canvasId: 'local', head: store.state.seq, logId: store.logId, ...(you && share ? { you } : {}) });
+        send({ t: 'welcome', canvasId: 'local', head: store.state.seq, logId: store.logId, pong: true, ...(you && share ? { you } : {}) });
         const missed = store.since(message.since);
         if (missed.length) send({ t: 'entries', entries: missed });
         unsubscribe = store.subscribe((entry: LogEntry) => send({ t: 'entries', entries: [entry] }));

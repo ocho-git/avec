@@ -168,7 +168,7 @@ export class RoomStream {
           this.#step({ kind: 'tick' });
         },
         beatMs: PING_MS,
-        missed: 5,
+        answerMs: 5000,
         dead: lost,
       });
     };

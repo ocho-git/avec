@@ -372,12 +372,12 @@ test('a line that stops answering is dropped and tried again; a page coming back
   const handlers = new Set<() => void>();
   const page = { on: (h: () => void) => (handlers.add(h), () => void handlers.delete(h)) };
   const r = recorder();
-  const { stop } = daemonSource({ open: () => sockets[opened++]!.socket, heartbeatMs: 20, retryMs: [60_000], page }).start(r.sink);
+  const { stop } = daemonSource({ open: () => sockets[opened++]!.socket, heartbeatMs: 20, answerMs: 30, retryMs: [60_000], page }).start(r.sink);
   sockets[0]!.socket.onopen?.({});
-  sockets[0]!.receive({ t: 'welcome', canvasId: 'local', head: 0 });
+  sockets[0]!.receive({ t: 'welcome', canvasId: 'local', head: 0, pong: true });
   assert.equal(r.statuses.at(-1), 'ready');
   // Nothing more comes back: no close event either, as when a laptop sleeps.
-  await new Promise((resolve) => setTimeout(resolve, 80));
+  await new Promise((resolve) => setTimeout(resolve, 200));
   assert.ok(sockets[0]!.sent.includes('ping'), 'it pinged');
   assert.equal(r.statuses.at(-1), 'reconnecting', 'and gave up on the silent line');
   assert.equal(opened, 1, 'the next try waits its pause');
@@ -436,4 +436,19 @@ test('a page that opens again reads the log kept in the browser and asks only fo
   fake2.receive({ t: 'welcome', canvasId: 'local', head: 2, logId: 'log-b' });
   assert.equal(again.getSnapshot().state.seq, 0);
   assert.equal(cache.held.size, 0);
+});
+
+test('a daemon that never said it answers pings is not judged by them; a hidden tab’s slow beat with answers stays alive', async () => {
+  const fake = fakeSocket();
+  const handlers = new Set<() => void>();
+  const page = { on: (h: () => void) => (handlers.add(h), () => void handlers.delete(h)) };
+  const r = recorder();
+  const { stop } = daemonSource({ open: () => fake.socket, heartbeatMs: 10, answerMs: 15, page }).start(r.sink);
+  fake.socket.onopen?.({});
+  fake.receive({ t: 'welcome', canvasId: 'local', head: 0 }); // An older daemon: no `pong: true`.
+  for (const h of handlers) h(); // Back to the tab.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(r.statuses.at(-1), 'ready', 'never dropped for silence it was not asked to break');
+  assert.ok(!fake.sent.includes('ping'), 'and never pinged');
+  stop();
 });
