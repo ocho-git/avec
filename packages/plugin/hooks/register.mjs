@@ -552,7 +552,13 @@ export function register(on, options = {}) {
   on('classic.UserPromptSubmit', async ($, e, next) => { try { noteMode(e); } catch { /* Only a hint. */ } return next(e); });
   on('classic.Stop', async ($, e, next) => { try { noteMode(e); } catch { /* Only a hint. */ } return next(e); });
   on('session.end', async ($, e, next) => {
-    try { sessions.delete(await $.session.id()); } catch { /* Nothing to forget. */ }
+    try {
+      const id = await $.session.id();
+      const s = sessions.get(id);
+      sessions.delete(id);
+      // The lane is free for the next chat at once, rather than after this one has been quiet for a while.
+      if (s?.connected) await send($, s, 'bye').catch(() => undefined);
+    } catch { /* Nothing to forget. */ }
     return next(e);
   });
   on('command.run', { command: 'avec' }, async ($) => {

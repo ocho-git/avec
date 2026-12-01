@@ -239,3 +239,10 @@ test('an older daemon’s joined text is still submitted as before', async ($, o
   await w.clock.advance(1500)
   expect(w.submitted).toEqual(['From Avec · old form'])
 })
+
+test('a linked chat that ends says bye, so the lane is free at once', async ($, on) => {
+  on('session.end', ((_: unknown, e: object) => ({ ...e, sessionId: 'chat-aaaaaa' })) as never)
+  const w = await world($, on)
+  await $.session.end({ reason: 'exit', sessionId: 'chat-aaaaaa' } as never)
+  expect(w.calls).toContain('bye')
+})

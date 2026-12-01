@@ -202,3 +202,24 @@ test('a native poll hands over the line for the person, the note for Claude, and
     assert.ok(!work.note!.split('\n')[0]!.includes('make it bigger'), 'the note opens with our own words, not theirs');
   } finally { await own.close(); }
 });
+
+test('a linked chat leaves no binding behind: none is written, an old one is cleared, and bye frees the lane', async () => {
+  const own = await startDaemon({ port: 0, home: temp('home-bind'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const repo = temp('repo-bind');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const root = sh('git', 'rev-parse', '--show-toplevel');
+  const native = async (session: string, action: string) => (await (await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session, action }) })).json()) as { connected: boolean };
+  try {
+    const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: root }) })).json()) as Lane;
+    own.store.setMeta(`binding:${lane.id}:claude`, 'chat-first1'); // as an earlier version left it
+    assert.equal((await native('chat-first1', 'hello')).connected, true);
+    assert.ok(!own.store.meta(`binding:${lane.id}:claude`), 'the old binding is cleared and no new one written');
+    assert.equal((await native('chat-second', 'hello')).connected, false, 'the first chat still has the lane');
+    await native('chat-first1', 'bye');
+    assert.equal((await native('chat-second', 'hello')).connected, true, 'once it says bye, the next chat links at once');
+    assert.ok(!own.store.meta(`binding:${lane.id}:claude`));
+  } finally { await own.close(); }
+});

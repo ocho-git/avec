@@ -40,7 +40,7 @@ test('the Stop hook’s held request says the chat’s permission mode', async (
   t.after(() => rmSync(home, { recursive: true, force: true }));
   writeFileSync(join(home, 'agent-key'), 'k'.repeat(43));
   const wait = fileURLToPath(new URL('../../plugin/bin/wait.mjs', import.meta.url));
-  const env = { ...process.env, AVEC_HOME: home, AVEC_DAEMON: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+  const env: NodeJS.ProcessEnv = { ...process.env, AVEC_HOME: home, AVEC_DAEMON: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
   delete env.CLAUDE_CODE_ENTRYPOINT;
   const child = spawn(process.execPath, [wait], { env, stdio: ['pipe', 'ignore', 'pipe'] });
   child.stdin.end(JSON.stringify({ session_id: 'chat-wait01', permission_mode: 'auto' }));

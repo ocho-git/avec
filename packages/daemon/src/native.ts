@@ -49,6 +49,17 @@ function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<str
   const key = `native:${lane.id}:claude`;
   const bound = store.meta(key);
   const action = body.action;
+  // A linked chat owns delivery through `native:` while it is open (the hook path stands down by itself then), so no
+  // `binding:` is written for it: one would outlive the chat and keep the hooks of the next chat waiting for good.
+  // One written by an earlier version for a native chat is cleared here.
+  const unbind = (old: string | undefined) => { if (old && store.meta(`binding:${lane.id}:claude`) === old) store.setMeta(`binding:${lane.id}:claude`, ''); };
+  unbind(bound);
+  unbind(session);
+  // The chat ends: the lane is free for the next one at once.
+  if (action === 'bye') {
+    if (bound === session) { store.setMeta(key, ''); store.setMeta(`native-seen:${lane.id}:claude`, ''); }
+    return { connected: false };
+  }
   if (action === 'hello' || action === 'connect') {
     const work = lanes.work.get(lane.id, 'claude');
     const busy = !!work && !lanes.work.finished(work, 'claude');
@@ -59,7 +70,6 @@ function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<str
     }
     if (bound && bound !== session && busy) throw new Error('Finish or review the current canvas batch before switching chats.');
     store.setMeta(key, session);
-    store.setMeta(`binding:${lane.id}:claude`, session);
     store.setMeta(`native-seen:${lane.id}:claude`, String(Date.now()));
     lanes.nativeSeen(lane.id);
     return { connected: true, lane: lane.title };
@@ -70,7 +80,6 @@ function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<str
     const work = lanes.work.get(lane.id, 'claude');
     if (!work || lanes.work.finished(work, 'claude')) {
       store.setMeta(key, session);
-      store.setMeta(`binding:${lane.id}:claude`, session);
       return { ...nativeAnswer(store, lanes, base, body), took: true };
     }
   }
