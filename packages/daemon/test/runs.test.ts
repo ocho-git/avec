@@ -175,3 +175,15 @@ test('a turn that reported an edit keeps the hold even when git sees no change (
   store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's5', summary: 'Done.' });
   assert.ok(runs.held(lane.id), 'still held');
 });
+
+test('a hold stays when the held change was stashed or the checkout moved to another branch', async () => {
+  const { writeFileSync: write } = await import('node:fs');
+  const { join: at } = await import('node:path');
+  const { store, lane, runs } = setup();
+  const agent: Actor = { kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's6' };
+  store.append(agent, { type: 'comment.delivered', commentId: comment(store, lane, anna, 'anna0012'), sessionId: 's6' });
+  write(at(lane.repoRoot, 'A.swift'), 'let a = 9\n');
+  sh(lane.repoRoot, 'git', 'stash', '-q');
+  store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's6', summary: 'Done.' });
+  assert.ok(runs.held(lane.id), 'stashed: the change is out of sight, not gone');
+});

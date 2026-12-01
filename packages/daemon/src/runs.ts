@@ -8,7 +8,7 @@
 // the agent's own `build_app`. The log says the build waits (`run.waiting`); the Mac's owner, or someone at level 3
 // here, says yes (`run.allowed`), checked on this Mac, and it builds, takes its stills and restarts the preview as usual.
 import { laneOfTake, levelOn, ownsLane, type Comment, type Id, type Lane, type LogEntry, type Take, type Version } from '@avec/protocol';
-import { snapshot } from './git.ts';
+import { git, snapshot } from './git.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
 
@@ -29,6 +29,12 @@ interface Hold {
   tree?: string;
   /** When the hold began. */
   since?: number;
+  /**
+   * Where the checkout's commit and stash stood when the hold began. A stash or a switch to another branch can take
+   * the held change out of sight and bring it back later: the hold follows the checkout, not the tree alone.
+   */
+  head?: string;
+  stash?: string;
 }
 
 export interface RunsOptions {
@@ -98,7 +104,8 @@ export class Runs {
     const stopped = this.#options.stopPreview(lane);
     const sessions = [...new Set([...(known?.sessions ?? []), ...(sessionId ? [sessionId] : [])])];
     const tree = known ? known.tree : treeOf(lane.repoRoot);
-    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by: known?.by ?? by, preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}), ...(tree ? { tree } : {}), since: known?.since ?? Date.now() } satisfies Hold));
+    const where = known ? { head: known.head, stash: known.stash } : placeOf(lane.repoRoot);
+    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by: known?.by ?? by, preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}), ...(tree ? { tree } : {}), since: known?.since ?? Date.now(), ...(where.head !== undefined ? { head: where.head } : {}), ...(where.stash !== undefined ? { stash: where.stash } : {}) } satisfies Hold));
   }
 
   /**
@@ -181,6 +188,9 @@ export class Runs {
       if (!lane || !hold?.sessions?.includes(op.sessionId) || op.versionId) return;
       if (entry.room !== undefined || entry.actor.kind !== 'agent' || entry.actor.laneId !== lane.id) return;
       if (!hold.tree || treeOf(lane.repoRoot) !== hold.tree) return;
+      // Stashed, committed or on another branch since: the change may be out of sight, not gone.
+      const now = placeOf(lane.repoRoot);
+      if (hold.head === undefined || now.head !== hold.head || now.stash !== hold.stash) return;
       // A turn that reported an edit changed something, even where git does not look (an ignored file, a package
       // folder): it keeps the hold until someone says yes.
       if (Object.values(this.store.state.turns).some((t) => t.sessionId === op.sessionId && t.laneId === lane.id && t.touched.length > 0 && (t.endedAt ?? 0) >= (hold.since ?? 0))) return;
@@ -235,4 +245,16 @@ function treeOf(root: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The checkout's commit and the top of its stash, as git says ('' for no stash). */
+function placeOf(root: string): { head?: string; stash?: string } {
+  const ask = (args: string[]): string | undefined => {
+    try {
+      return git(root, args);
+    } catch {
+      return undefined;
+    }
+  };
+  return { head: ask(['rev-parse', 'HEAD']), stash: ask(['rev-parse', '-q', '--verify', 'refs/stash']) ?? '' };
 }
