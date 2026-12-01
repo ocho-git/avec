@@ -315,17 +315,58 @@ export class Share {
       } while (this.#again);
     } catch (error) {
       this.#problem = error instanceof Error ? error.message : String(error);
-      this.#later(5000, () => void this.#pump());
+      this.#later(this.pumpRetryMs, () => void this.#pump());
     } finally {
       this.#pumping = false;
     }
   }
 
-  /** Before an entry that names a picture goes up, the picture does: nobody is told about a still they cannot load. */
+  /**
+   * Before an entry that names a picture goes up, the picture does: nobody is told about a still they cannot load.
+   * A picture that keeps failing steps aside after a few tries: the entry goes up without it (shown as a missing
+   * picture), the queue behind it moves on, and the picture is tried again in the background until it is there.
+   */
   async #pictures_of(entry: LogEntry): Promise<void> {
     const { op } = entry;
-    if (op.type === 'frame.captured') await this.#upload(op.frame.image.hash);
-    else if (op.type === 'media.added') await this.#upload(op.media.image.hash);
+    const hash = op.type === 'frame.captured' ? op.frame.image.hash : op.type === 'media.added' ? op.media.image.hash : undefined;
+    if (!hash || this.#stepAside.has(hash)) return;
+    try {
+      await this.#upload(hash);
+      this.#failures.delete(hash);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // The room not taking this Mac at all is not one picture's problem: everything waits for that.
+      if (/did not accept this Mac/.test(message)) throw error;
+      const tries = (this.#failures.get(hash) ?? 0) + 1;
+      this.#failures.set(hash, tries);
+      if (tries < this.pictureTries) throw error;
+      console.error(`${new Date().toISOString()} a picture could not be sent after ${tries} tries; its entry goes up without it and the picture is tried again later: ${message}`);
+      this.#stepAside.add(hash);
+      this.#later(this.pictureRetryMs, () => void this.#retryAside());
+    }
+  }
+
+  /** How long the queue waits before trying again after a failure. */
+  pumpRetryMs = 5000;
+  /** How often a picture is tried before its entry goes up without it. */
+  pictureTries = 3;
+  /** How long until pictures that stepped aside are tried again. */
+  pictureRetryMs = 60_000;
+  #failures = new Map<string, number>();
+  #stepAside = new Set<string>();
+
+  async #retryAside(): Promise<void> {
+    for (const hash of [...this.#stepAside]) {
+      if (this.#stopped) return;
+      try {
+        await this.#upload(hash);
+        this.#stepAside.delete(hash);
+        this.#failures.delete(hash);
+      } catch {
+        // Still not: tried again on the next round.
+      }
+    }
+    if (this.#stepAside.size && !this.#stopped) this.#later(this.pictureRetryMs, () => void this.#retryAside());
   }
 
   /**

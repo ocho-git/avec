@@ -39,6 +39,8 @@ const comment = (id: string, text: string): Op => ({
   comment: { id: `c_${id}`, threadId: `th_${id}`, author: { kind: 'system' }, text, mentions: [], createdAt: 0 },
 });
 
+/** Pictures the stand-in refuses to store, by hash. */
+const failing = new Set<string>();
 /** Sent once, ahead of the next welcome. */
 let stray: object | undefined;
 
@@ -59,6 +61,7 @@ before(async () => {
     }
     const key = /^\/c\/c1\/images\/([0-9a-f]{32}(?:@\d+)?)$/.exec(req.url ?? '')?.[1];
     if (!key || !allowed(req.headers)) return void res.writeHead(key ? 401 : 404).end();
+    if (req.method === 'PUT' && failing.has(key.slice(0, 32))) return void res.writeHead(500).end();
     if (req.method === 'HEAD') return void res.writeHead(pictures.has(key) ? 200 : 404).end();
     let size = 0;
     for await (const chunk of req) size += (chunk as Buffer).length;
@@ -235,6 +238,30 @@ test('an entry that overtakes the welcome does not move the Mac past its catch-u
     assert.ok(have < first.seq);
     assert.ok(mine.state.comments['c_anna0071'], 'the older comment is not skipped');
     assert.ok(mine.state.comments['c_anna0072']);
+  } finally {
+    share.stop();
+  }
+});
+
+test('a picture that keeps failing steps aside: its entry and the ones behind it go up, and the picture follows once it can', async () => {
+  const mine = new Store(home);
+  const share = new Share(mine, new Lanes(mine), config);
+  share.pumpRetryMs = 20;
+  share.pictureTries = 2;
+  share.pictureRetryMs = 50;
+  share.start();
+  try {
+    await until(() => share.status.connected && !share.status.syncing, 'caught up');
+    const png = await sharp({ create: { width: 40, height: 80, channels: 3, background: '#123456' } }).png().toBuffer();
+    const still = await mine.putStill(png);
+    failing.add(still.hash);
+    const before = room.head;
+    mine.append({ kind: 'system' }, { type: 'frame.captured', frame: { id: 'f_aside00001', laneId: 'lane_zwaailicht', versionId: 'v_first1', subject: { screenId: 'Aside' }, source: 'preview', title: 'Aside', image: { ...still, scale: 2 }, regions: [], capturedAt: 0 } });
+    mine.append({ kind: 'agent', agent: 'claude', laneId: 'lane_zwaailicht', sessionId: 's8' }, { type: 'agent.message', laneId: 'lane_zwaailicht', sessionId: 's8', text: 'behind it' });
+    await until(() => room.head === before + 2, 'the still and the entry behind it go up');
+    assert.ok(!pictures.has(still.hash), 'without the picture for now');
+    failing.delete(still.hash);
+    await until(() => pictures.has(still.hash), 'the picture follows');
   } finally {
     share.stop();
   }
