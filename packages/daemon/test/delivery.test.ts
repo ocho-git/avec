@@ -331,3 +331,19 @@ test('a turn that never said Stop is ended after an hour of quiet, counted from 
   assert.ok(store.state.running['s-theirs'], 'another Mac’s turn is its own to end');
   void lane;
 });
+
+test('a folder that was not a checkout is asked again after a while: git init may come later', () => {
+  const store = new Store(temp('home'));
+  const lanes = new Lanes(store);
+  lanes.notRepoMs = 0;
+  const dir = temp('later');
+  assert.equal(lanes.laneAt(dir), undefined, 'not a checkout yet');
+  sh(dir, 'git', 'init', '-q', '-b', 'main');
+  sh(dir, 'git', 'config', 'user.email', 'test@localhost');
+  sh(dir, 'git', 'config', 'user.name', 'Test');
+  writeFileSync(join(dir, 'A.swift'), 'let a = 1\n');
+  sh(dir, 'git', 'add', '-A');
+  sh(dir, 'git', 'commit', '-q', '-m', 'First');
+  const lane = lanes.register(sh(dir, 'git', 'rev-parse', '--show-toplevel'), 'p_me');
+  assert.equal(lanes.laneAt(dir)?.id, lane.id, 'now it is, without a restart');
+});

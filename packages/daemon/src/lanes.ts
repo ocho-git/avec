@@ -87,7 +87,10 @@ export class Lanes {
     this.#turnQueues.set(laneId, next);
     try { return await next; } finally { if (this.#turnQueues.get(laneId) === next) this.#turnQueues.delete(laneId); }
   }
-  #roots = new Map<string, string | undefined>();
+  /** Each folder's checkout, as git said. "Not a checkout" is asked again after a while: `git init` may come later. */
+  #roots = new Map<string, { root: string | undefined; at: number }>();
+  /** How long a folder that is not a checkout is taken at its word. */
+  notRepoMs = 30_000;
   #waiters = new Map<string, Waiter>();
   /** A waiter that answers "nothing yet" asks again at once. For this long after, its lane still counts as listening. */
   graceMs = 5_000;
@@ -248,8 +251,9 @@ export class Lanes {
 
   /** The lane a working directory belongs to. Sessions anywhere else are left alone. */
   laneAt(cwd: string): Lane | undefined {
-    if (!this.#roots.has(cwd)) this.#roots.set(cwd, repoRoot(cwd));
-    const root = this.#roots.get(cwd);
+    const known = this.#roots.get(cwd);
+    if (!known || (known.root === undefined && Date.now() - known.at > this.notRepoMs)) this.#roots.set(cwd, { root: repoRoot(cwd), at: Date.now() });
+    const root = this.#roots.get(cwd)!.root;
     return root ? this.#laneAtRoot(root) : undefined;
   }
 
