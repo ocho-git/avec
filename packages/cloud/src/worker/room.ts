@@ -122,14 +122,15 @@ export class CanvasRoom extends DurableObject<Env> {
     const storage: RoomStorage = {
       load: (after = 0) => entriesAfter(after),
       since: (seq) => entriesAfter(seq),
+      replace: (entry) => void sql.exec('update log set actor = ?, op = ? where seq = ?', JSON.stringify(entry.actor), JSON.stringify(entry.op), entry.seq),
       // The state as of an entry, in parts: a row holds at most 2 MB, and a state can be larger.
       snapshot: () => {
         const head = sql.exec<{ value: string }>("select value from meta where key = 'snapshot'").toArray()[0];
         if (!head) return undefined;
-        const { seq, marks, lastAt, parts } = JSON.parse(head.value) as { seq: number; marks: [string, number][]; lastAt?: number; parts: number };
+        const { version, seq, marks, lastAt, parts } = JSON.parse(head.value) as { version?: string; seq: number; marks: [string, number][]; lastAt?: number; parts: number };
         const rows = sql.exec<{ data: string }>('select data from snapshot where part < ? order by part', parts).toArray();
         if (rows.length !== parts) return undefined;
-        return { seq, marks, ...(lastAt !== undefined ? { lastAt } : {}), state: rows.map((row) => row.data).join('') };
+        return { ...(version ? { version } : {}), seq, marks, ...(lastAt !== undefined ? { lastAt } : {}), state: rows.map((row) => row.data).join('') };
       },
       saveSnapshot: (snapshot) => {
         const parts: string[] = [];
@@ -137,7 +138,7 @@ export class CanvasRoom extends DurableObject<Env> {
         this.ctx.storage.transactionSync(() => {
           sql.exec('delete from snapshot');
           parts.forEach((data, part) => sql.exec('insert into snapshot (part, data) values (?, ?)', part, data));
-          sql.exec("insert into meta (key, value) values ('snapshot', ?) on conflict (key) do update set value = excluded.value", JSON.stringify({ seq: snapshot.seq, marks: snapshot.marks, lastAt: snapshot.lastAt, parts: parts.length }));
+          sql.exec("insert into meta (key, value) values ('snapshot', ?) on conflict (key) do update set value = excluded.value", JSON.stringify({ version: snapshot.version, seq: snapshot.seq, marks: snapshot.marks, lastAt: snapshot.lastAt, parts: parts.length }));
         });
       },
       append: (entry) => {
