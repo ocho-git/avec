@@ -59,7 +59,13 @@ test('GET /native/wait needs the agent key and a lane, and nudges on a new comme
     assert.ok(waited >= 550 && waited < 2000, `nudged once the comment can be offered (${waited} ms)`);
     // Every answer carries what the chat's status line shows.
     const hello = await (await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session: 'chat-aaaaaa', action: 'hello' }) })).json() as { connected: boolean; status: { waiting: number; held: boolean; updating: boolean } };
-    assert.deepEqual(hello.status, { waiting: 1, held: false, updating: false });
+    assert.deepEqual(hello.status, { branch: 'main', waiting: 1, held: false, updating: false });
+    // The chat's permission mode, as the plugin last saw it, is kept where the hooks keep theirs; anything else is not.
+    const say = (mode: string) => fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session: 'chat-aaaaaa', action: 'hello', mode }) });
+    await say('auto');
+    assert.equal(own.store.meta('permission-mode:chat-aaaaaa'), 'auto');
+    await say('anything');
+    assert.equal(own.store.meta('permission-mode:chat-aaaaaa'), 'auto');
     // The daemon stopping ends the stream rather than holding the shutdown.
     const done = reader.read();
     await own.close();

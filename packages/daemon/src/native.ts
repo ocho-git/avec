@@ -12,9 +12,10 @@ export const STALE_MS = 30_000;
 const OTHER_CHAT = 'Another chat is linked to Avec here. Type /avec-connect to use this one.';
 
 /** What the chat's status line says about this lane: how many comments wait, whether you held them, screens updating. */
-export interface NativeStatus { waiting: number; held: boolean; updating: boolean }
+export interface NativeStatus { waiting: number; held: boolean; updating: boolean; branch?: string }
 export function nativeStatus(store: Store, lanes: Lanes, laneId: string): NativeStatus {
   return {
+    branch: store.state.lanes[laneId]?.branch,
     waiting: lanes.waitingFor(laneId, 'claude').length,
     held: lanes.work.get(laneId, 'claude')?.phase === 'paused',
     updating: store.state.captures?.[laneId]?.phase === 'updating',
@@ -27,11 +28,20 @@ export function nativeMessage(store: Store, lanes: Lanes, base: string, body: Re
   return { ...answer, version: daemonVersion(), ...(lane ? { status: nativeStatus(store, lanes, lane.id) } : {}) };
 }
 
+/** Claude's permission modes, as hooks name them. Only these are kept. */
+const MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions']);
+/** The chat's permission mode as the plugin last saw it, kept where the hooks keep theirs. */
+export function noteMode(store: Store, session: string, mode: unknown): void {
+  if (typeof mode !== 'string' || !MODES.has(mode) || !/^[a-zA-Z0-9_-]{6,100}$/.test(session)) return;
+  if (store.meta(`permission-mode:${session}`) !== mode) store.setMeta(`permission-mode:${session}`, mode);
+}
+
 function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<string, unknown>): object {
   const lane = lanes.laneAt(String(body.cwd ?? ''));
   if (!lane) throw new Error('Open this project with avec setup first.');
   const session = String(body.session ?? '');
   if (!/^[a-zA-Z0-9_-]{6,100}$/.test(session)) throw new Error('Missing chat identity.');
+  noteMode(store, session, body.mode);
   const key = `native:${lane.id}:claude`;
   const bound = store.meta(key);
   const action = body.action;

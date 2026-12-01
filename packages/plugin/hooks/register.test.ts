@@ -200,3 +200,13 @@ test('typing in a second chat of the project makes it the linked one', async ($,
   expect(w.calls).toContain('start')
   expect(w.shown.at(-1)).toBe('Avec · linked · 0 waiting')
 })
+
+test('the permission mode seen at a prompt goes with every later call, and the line names the lane by its branch', async ($, on) => {
+  on('classic.UserPromptSubmit', (() => ({})) as never)
+  const w = await world($, on, { daemon: { hello: { connected: true, status: { waiting: 1, held: false, updating: false, branch: 'feature/pay' } } }, stream: { lines: ['\n'] } })
+  expect(w.shown.at(-1)).toBe('Avec · feature/pay · linked · 1 waiting')
+  await $.classic.UserPromptSubmit({ session_id: 'chat-aaaaaa', permission_mode: 'auto', prompt: 'hi' } as never)
+  await w.clock.advance(1500)
+  expect(w.spawned.at(-1)?.at(-1)).toContain('mode=auto')
+  expect(w.calls).not.toContain('wait-once') // still on the stream
+})

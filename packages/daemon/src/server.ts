@@ -27,7 +27,7 @@ import { Conversations, type CodexConnect } from './conversations.ts';
 import { Approvals } from './approvals.ts';
 import { Iterations, type TakeAgent } from './iterate.ts';
 import { newId } from './ids.ts';
-import { nativeMessage, NativeStreams, nativeUnsent } from './native.ts';
+import { nativeMessage, NativeStreams, nativeUnsent, noteMode } from './native.ts';
 import { SourceRefresh, assertCaptureTree } from './refresh.ts';
 import { readiness } from './readiness.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
@@ -675,11 +675,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // The agent's side: hooks, the idle long poll, and the two tools.
       // The Claude plugin's held line: a `work` line when there may be something to ask for, a blank one every 20 s.
       if (req.method === 'GET' && url.pathname === '/native/wait') {
-        const body = { cwd: url.searchParams.get('cwd') ?? '', session: url.searchParams.get('session') ?? '' };
+        const body = { cwd: url.searchParams.get('cwd') ?? '', session: url.searchParams.get('session') ?? '', mode: url.searchParams.get('mode') ?? undefined };
         const lane = lanes.laneAt(body.cwd);
         if (!lane) return json(res, 404, { error: 'Open this project with avec setup first.' });
         res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
         res.socket?.setNoDelay(true);
+        noteMode(store, body.session, body.mode);
         if (url.searchParams.has('once')) return void res.on('close', nativeStreams.addOnce(res));
         const close = nativeStreams.add(res, () => {
           try { nativeMessage(store, lanes, `http://127.0.0.1:${port}`, { ...body, action: 'beat' }); conversations.refreshNative(lane.id); } catch { /* The next poll says why. */ }

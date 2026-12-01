@@ -38,7 +38,7 @@ const send = async ($, s, action, extra = {}) => {
   const ack = s.unconfirmed && action !== 'ack' ? { ack: s.unconfirmed } : {};
   let response;
   try {
-    response = await $.http.fetch(`${s.base}/native`, { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'x-avec-agent': key } : {}) }, body: JSON.stringify({ cwd: s.cwd, session: s.id, action, ...(s.mine ? { plugin: s.mine } : {}), ...ack, ...extra }) });
+    response = await $.http.fetch(`${s.base}/native`, { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'x-avec-agent': key } : {}) }, body: JSON.stringify({ cwd: s.cwd, session: s.id, action, ...(s.mine ? { plugin: s.mine } : {}), ...(s.permissionMode ? { mode: s.permissionMode } : {}), ...ack, ...extra }) });
   } catch { throw Object.assign(new Error(DOWN), { down: true }); }
   if (!response.status) throw Object.assign(new Error(DOWN), { down: true });
   if (response.status === 403 && /agent key/.test(response.text)) throw Object.assign(new Error(response.text), { noKey: true });
@@ -74,8 +74,9 @@ export const statusLine = (s) => {
   if (s.version && s.mine && compare(s.version, s.mine) > 0) return `Avec · plugin ${s.mine} is older than Avec ${s.version} · run avec setup claude`;
   if (s.version && s.mine && compare(s.version, s.mine) < 0) return `Avec · Avec ${s.version} is older than the plugin ${s.mine} · run avec update`;
   if (!s.connected) return s.otherChat ? 'Avec · another chat has this lane · /avec-connect' : 'Avec · not linked · /avec-connect';
-  const { waiting = 0, held = false, updating = false } = s.status ?? {};
-  const parts = ['Avec · linked', held ? `held by you · ${waiting} waiting · /avec-resume` : `${waiting} waiting`];
+  const { waiting = 0, held = false, updating = false, branch } = s.status ?? {};
+  // The lane is named by its branch, so a worktree's chat says which one it is.
+  const parts = [branch ? `Avec · ${branch} · linked` : 'Avec · linked', held ? `held by you · ${waiting} waiting · /avec-resume` : `${waiting} waiting`];
   if (updating) parts.push('screens updating');
   return parts.join(' · ');
 };
@@ -219,7 +220,7 @@ const poll = async ($, s) => {
 // does not touch), then one request held 25 s, then a poll every 1.5 s, as older Claude Code and daemons need.
 const CURL = '/usr/bin/curl';
 const RETRY_MS = 5_000;
-const waitUrl = (s, once) => `${s.base}/native/wait?cwd=${encodeURIComponent(s.cwd)}&session=${encodeURIComponent(s.id)}${once ? '&once=1' : ''}`;
+const waitUrl = (s, once) => `${s.base}/native/wait?cwd=${encodeURIComponent(s.cwd)}&session=${encodeURIComponent(s.id)}${s.permissionMode ? `&mode=${encodeURIComponent(s.permissionMode)}` : ''}${once ? '&once=1' : ''}`;
 
 // What a refusal means. An older daemon has no wait route: it takes it for an owner route and says so (403). A
 // daemon without this chat's key says that (403). A folder that is no project is a 404.
@@ -525,6 +526,11 @@ export function register(on, options = {}) {
       });
     }
   }
+  // The chat's permission mode reaches a plugin only with Claude's own hook events, so it is noted at each prompt and
+  // each stop and sent with every call to the daemon. A switch made while the chat is idle is seen at the next one.
+  const noteMode = (e) => { const s = sessions.get(e.session_id); if (s && typeof e.permission_mode === 'string') s.permissionMode = e.permission_mode; };
+  on('classic.UserPromptSubmit', async ($, e, next) => { try { noteMode(e); } catch { /* Only a hint. */ } return next(e); });
+  on('classic.Stop', async ($, e, next) => { try { noteMode(e); } catch { /* Only a hint. */ } return next(e); });
   on('session.end', async ($, e, next) => {
     try { sessions.delete(await $.session.id()); } catch { /* Nothing to forget. */ }
     return next(e);
