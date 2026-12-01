@@ -392,3 +392,13 @@ test('a turn that calls Avec or waits on a permission is alive; one swept anyway
   hook('Stop', 's-busy', { last_assistant_message: 'Changed a.' });
   assert.equal(store.state.laneVersions[lane.id]!.length, versions + 1, 'its change is still a version');
 });
+
+test('an agent here can neither read nor answer a thread on another Mac’s lane', async () => {
+  const { store, lanes } = setup();
+  lanes.here = { host: 'host_mine', owners: new Set(['p_me']) };
+  store.copyDown({ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { id: 'lane_theirs0004', title: 'x', platform: 'ios', repoRoot: 'x', branch: 'main', owner: 'p_friend', host: 'host_theirs', createdAt: 0 } } });
+  const c: Comment = { id: 'c_theirs0004', threadId: 't_theirs0004', author: friend, text: 'hi', mentions: [], createdAt: 1 };
+  store.copyDown({ seq: 2, at: 1, actor: friend, op: { type: 'thread.opened', thread: { id: 't_theirs0004', anchor: { laneId: 'lane_theirs0004' }, status: 'open', createdAt: 1 }, comment: c } });
+  await assert.rejects(lanes.context('t_theirs0004', { agent: 'claude' }), /another Mac/);
+  assert.throws(() => lanes.reply('t_theirs0004', 'Done.', 'done', { agent: 'claude' }), /another Mac/);
+});

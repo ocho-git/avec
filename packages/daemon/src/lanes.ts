@@ -908,6 +908,7 @@ export class Lanes {
     const thread = state.threads[threadId];
     if (!thread) throw new Error(`There is no thread ${threadId}.`);
     if (identity?.laneId && identity.laneId !== thread.anchor.laneId) throw new Error('That thread belongs to another lane.');
+    if (!this.isLocal(state.lanes[thread.anchor.laneId])) throw new Error('That thread is on a lane of another Mac.');
     if (!statuses.includes(status as ReplyStatus)) throw new Error(`Status must be one of: ${statuses.join(', ')}.`);
     const line = capReply(text);
     if (!line) throw new Error('The reply is empty.');
@@ -937,6 +938,8 @@ export class Lanes {
     const state = this.store.state;
     const thread = state.threads[threadId];
     if (!thread) throw new Error(`There is no thread ${threadId}.`);
+    // Only threads on this Mac's own lanes: another Mac's are its agents' to read, and its folder is not here.
+    if (!this.isLocal(state.lanes[thread.anchor.laneId])) throw new Error('That thread is on a lane of another Mac.');
     // Reading the thread shows the agent has what was offered in it.
     this.#ack(identity?.sessionId, threadId, identity?.agent ?? 'claude');
     // Freeze before awaiting image conversion: a comment arriving during that work is for the next read.
