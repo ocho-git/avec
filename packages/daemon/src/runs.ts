@@ -8,6 +8,7 @@
 // the agent's own `build_app`. The log says the build waits (`run.waiting`); the Mac's owner, or someone at level 3
 // here, says yes (`run.allowed`), checked on this Mac, and it builds, takes its stills and restarts the preview as usual.
 import { laneOfTake, levelOn, ownsLane, type Comment, type Id, type Lane, type LogEntry, type Take, type Version } from '@avec/protocol';
+import { snapshot } from './git.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
 
@@ -24,6 +25,8 @@ interface Hold {
    * ends with it. Absent on holds from before this was kept: those end only with a yes.
    */
   sessions?: string[];
+  /** The working copy's git tree when the hold began: it lets go only while the checkout is still exactly that. */
+  tree?: string;
 }
 
 export interface RunsOptions {
@@ -80,7 +83,8 @@ export class Runs {
     const known = this.#hold(laneId);
     const stopped = this.#options.stopPreview(lane);
     const sessions = [...new Set([...(known?.sessions ?? []), ...(sessionId ? [sessionId] : [])])];
-    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by: known?.by ?? by, preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}) } satisfies Hold));
+    const tree = known ? known.tree : treeOf(lane.repoRoot);
+    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by: known?.by ?? by, preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}), ...(tree ? { tree } : {}) } satisfies Hold));
   }
 
   /**
@@ -156,9 +160,13 @@ export class Runs {
     if (op.type === 'turn.ended') {
       // A turn handed someone's words ended with no change: there is nothing to say yes to, and the hold ends,
       // rather than wait on a card that never comes and hold the owner's own next change in their name.
+      // Only this Mac's own agent saying it stopped, never an end copied down from the room or made by the sweeper,
+      // and only while the checkout is exactly as it was when the hold began: "no version" is not "no change".
       const lane = this.#local(op.laneId);
       const hold = lane ? this.#hold(lane.id) : undefined;
       if (!lane || !hold?.sessions?.includes(op.sessionId) || op.versionId) return;
+      if (entry.room !== undefined || entry.actor.kind !== 'agent' || entry.actor.laneId !== lane.id) return;
+      if (!hold.tree || treeOf(lane.repoRoot) !== hold.tree) return;
       const sessions = hold.sessions.filter((s) => s !== op.sessionId);
       const waiting = this.store.state.runs?.[lane.id];
       if (sessions.length || (waiting && waiting.allowedAt === undefined)) {
@@ -201,4 +209,13 @@ export class Runs {
 function nameOf(store: Store, person: Id): string {
   const c = Object.values(store.state.comments).findLast((c) => c.author.kind === 'person' && c.author.id === person);
   return c?.author.kind === 'person' ? c.author.name : 'Someone';
+}
+
+/** The working copy's git tree, or undefined when it cannot be read. */
+function treeOf(root: string): string | undefined {
+  try {
+    return snapshot(root);
+  } catch {
+    return undefined;
+  }
 }

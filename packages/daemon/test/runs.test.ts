@@ -137,3 +137,23 @@ test('a turn handed someone’s words that changes nothing leaves nothing held, 
   assert.deepEqual(calls.runs, [{ lane: lane.id, preview: true }], 'the preview it stopped starts again');
   assert.equal(runs.afterVersion(lane, version(store, lane, 'v_000009', 's2')), false, 'the owner’s next change builds as usual');
 });
+
+test('a hold lets go only while the checkout is as it was, and only on this Mac’s own Stop', async () => {
+  const { writeFileSync: write } = await import('node:fs');
+  const { join: at } = await import('node:path');
+  const { store, lane, runs } = setup();
+  const agent: Actor = { kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's1' };
+  store.append(agent, { type: 'comment.delivered', commentId: comment(store, lane, anna, 'anna0010'), sessionId: 's1' });
+  // (a) An edit sits in the working copy and the turn ends without a version (the sweeper, say): still held.
+  write(at(lane.repoRoot, 'A.swift'), 'let a = 2\n');
+  store.append({ kind: 'system' }, { type: 'turn.ended', laneId: lane.id, sessionId: 's1', summary: '' });
+  assert.ok(runs.held(lane.id), 'the sweeper’s end lets nothing go');
+  store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's1', summary: 'Done.' });
+  assert.ok(runs.held(lane.id), 'the checkout changed: still held');
+  // (b) An end copied down from the room, with the checkout as it was: still held.
+  write(at(lane.repoRoot, 'A.swift'), 'let a = 1\n');
+  store.copyDown({ seq: 1, at: Date.now(), actor: agent, op: { type: 'turn.ended', laneId: lane.id, sessionId: 's1', summary: '' } });
+  assert.ok(runs.held(lane.id), 'another Mac’s word lets nothing go');
+  store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's1', summary: 'Done.' });
+  assert.equal(runs.held(lane.id), undefined, 'this Mac’s own agent, nothing changed: let go');
+});
