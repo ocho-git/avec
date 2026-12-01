@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import sharp from 'sharp';
 import {
-  asksIn, capReply, commentsOf, mayReachAgent,
+  asksIn, capReply, commentsOf, mayReachAgent, overlayProgress,
   type Actor, type AgentKind, type CanvasState, type Comment, type ElementRegion, type Frame, type Here, type Id, type Lane, type LogEntry, type ReplyStatus, type Thread,
 } from '@avec/protocol';
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
@@ -15,7 +15,7 @@ import { newId } from './ids.ts';
 import { STALE_MS } from './native.ts';
 import { describeAnchor, heldFor, renderDelivery, type Delivery } from './delivery.ts';
 import type { Store } from './store.ts';
-import { WorkQueue } from './work.ts';
+import { WorkQueue, type WorkBatch } from './work.ts';
 import { platformsAt, prepareWeb } from './project.ts';
 import { syncWebRoutes } from './routes.ts';
 
@@ -134,6 +134,15 @@ export class Lanes {
   here: Here = {};
 
   constructor(store: Store) {
+    // Where delivery stood before a restart, as the queue kept it: a paused delivery still reads paused.
+    for (const [key, value] of store.metaPrefixed('work:')) {
+      try {
+        const batch = JSON.parse(value) as WorkBatch;
+        const [laneId, agent] = key.slice('work:'.length).split(':') as [string, AgentKind];
+        if (batch?.phase && laneId && agent) store.progress.work[`${laneId}:${agent}`] = { commentIds: batch.commentIds ?? [], phase: batch.phase, at: batch.createdAt ?? 0 };
+      } catch { /* An empty or old record: nothing to say. */ }
+    }
+    overlayProgress(store.state, store.progress);
     this.store = store;
     this.work = new WorkQueue(store);
     store.subscribe((entry) => this.#onEntry(entry));

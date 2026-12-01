@@ -129,3 +129,17 @@ test('the room saves its state in parts in its own SQLite and wakes from it', as
   const welcome = page.messages().find((m) => m.t === 'welcome') as { head?: number } | undefined;
   assert.equal(welcome?.head, 520);
 });
+
+test('when a Mac leaves, pages are told its progress is gone', async () => {
+  const { connect, say, room } = await makeRoom();
+  const a = (await connect(roomHeaders(new Headers(), macA, 'c1'))) as FakeSocket;
+  const page = (await connect(roomHeaders(new Headers(), { kind: 'person', person: anna, role: 'member' }, 'c1'))) as FakeSocket;
+  await say(a, { t: 'host', canvasId: 'c1', have: 0 });
+  await say(a, { t: 'forward', entries: [{ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: lane('lane_aaaaaa') } }] });
+  await say(page, { t: 'hello', canvasId: 'c1', since: 0 });
+  await say(a, { t: 'progress', progress: { work: {}, captures: { lane_aaaaaa: { versionId: 'v_aaaaaa', phase: 'updating', at: 5 } } } });
+  a.close(1000, 'bye');
+  await (room as unknown as { webSocketClose(ws: unknown): Promise<void> }).webSocketClose(a);
+  const last = page.messages().filter((m) => m.t === 'progress').at(-1) as unknown as { progress: { captures: Record<string, unknown> } };
+  assert.deepEqual(last.progress.captures, {});
+});

@@ -475,3 +475,19 @@ test('a read answers once: the same reply again is the one posted, any other nee
   assert.deepEqual(lanes.reply(c.threadId, 'Line one of the file.', 'done', { agent: 'claude', sessionId: 's-r' }, read.receipt), first, 'a retry');
   assert.throws(() => lanes.reply(c.threadId, 'Line two of the file.', 'done', { agent: 'claude', sessionId: 's-r' }, read.receipt), /answered already/);
 });
+
+test('after a restart a paused delivery still reads paused, and progress is told a few times a second at most, the last always', async () => {
+  const { store, lanes, lane } = setup();
+  lanes.work.pause(lane.id, 'claude');
+  const again = new Lanes(store);
+  assert.equal(store.progress.work[`${lane.id}:claude`]?.phase, 'paused');
+  void again;
+  const told: number[] = [];
+  store.progressEveryMs = 50;
+  const off = store.onProgress(() => told.push(Date.now()));
+  for (let i = 0; i < 20; i++) store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId: 'v_x', phase: 'updating', note: `${i}` });
+  await new Promise((r) => setTimeout(r, 120));
+  off();
+  assert.ok(told.length <= 3, `told ${told.length} times for 20 changes`);
+  assert.equal(store.progress.captures[lane.id]?.note, '19', 'the last is what is held');
+});

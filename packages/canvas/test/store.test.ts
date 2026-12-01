@@ -500,3 +500,13 @@ test('a room canvas kept in the browser is shown only to the person it was kept 
   assert.equal(third.getSnapshot().status, 'failed', 'the page shows its gate');
   assert.equal(cache.held.size, 0, 'what was kept is gone');
 });
+
+test('progress no longer said is gone from the page', () => {
+  const store = new CanvasStore();
+  const m = manual('daemon');
+  store.use(m.source);
+  m.sink().progress?.({ work: {}, captures: { lane_a: { versionId: 'v_1', phase: 'updating', at: 2 } } });
+  assert.equal(store.getSnapshot().state.captures?.['lane_a']?.phase, 'updating');
+  m.sink().progress?.({ work: {}, captures: {} }); // Its Mac left.
+  assert.equal(store.getSnapshot().state.captures?.['lane_a'], undefined);
+});

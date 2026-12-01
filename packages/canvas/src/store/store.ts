@@ -176,6 +176,9 @@ export class CanvasStore {
       progress: (progress) => {
         if (!live) return;
         // Laid over what the log says: a Mac from before this still writes progress into the log, and the newer wins.
+        // What was said before and is not said now (a Mac that left, a capture that is over) goes.
+        for (const key of Object.keys(this.progress.work)) if (!(key in progress.work) && this.state.work?.[key] === this.progress.work[key]) delete this.state.work[key];
+        for (const key of Object.keys(this.progress.captures)) if (!(key in progress.captures) && this.state.captures?.[key] === this.progress.captures[key]) delete this.state.captures[key];
         this.progress = progress;
         overlayProgress(this.state, progress);
         this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, ['progress']) });

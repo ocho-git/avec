@@ -76,7 +76,7 @@ export class Store {
     if (isProgress(op)) {
       takeProgress(this.progress, op, at);
       overlayProgress(this.state, this.progress);
-      for (const listener of this.#progressListeners) listener(this.progress);
+      this.#sayProgress();
       return { seq: this.state.seq, at, actor, op };
     }
     return this.#add({ seq: this.state.seq + 1, at, actor, op });
@@ -85,6 +85,26 @@ export class Store {
   /** Where delivery and captures stand now. Not in the log; laid over the state so readers see it there too. */
   readonly progress: Progress = emptyProgress();
   #progressListeners = new Set<(progress: Progress) => void>();
+  /**
+   * Progress is told at most four times a second, always ending with the latest: a pass of 200 stills is a few
+   * messages, not 200 that each wake the room and reach every viewer.
+   */
+  progressEveryMs = 250;
+  #progressTold = 0;
+  #progressTimer: NodeJS.Timeout | undefined;
+  #sayProgress(): void {
+    if (this.#progressTimer) return;
+    const wait = Math.max(0, this.#progressTold + this.progressEveryMs - Date.now());
+    const tell = () => {
+      this.#progressTimer = undefined;
+      this.#progressTold = Date.now();
+      for (const listener of this.#progressListeners) listener(this.progress);
+    };
+    if (wait === 0) return tell();
+    this.#progressTimer = setTimeout(tell, wait);
+    this.#progressTimer.unref();
+  }
+
   /** Calls `listener` whenever progress changes. Returns how to stop. */
   onProgress(listener: (progress: Progress) => void): () => void {
     this.#progressListeners.add(listener);
@@ -126,6 +146,12 @@ export class Store {
   }
 
   /** A small thing remembered beside the log, such as which Mac the room takes this one for. */
+  /** Every metadata record whose key starts with `prefix`. */
+  metaPrefixed(prefix: string): [string, string][] {
+    const rows = this.#db.prepare("select key, value from meta where key >= ? and key < ?").all(prefix, `${prefix}\uffff`) as { key: string; value: string }[];
+    return rows.map((row) => [row.key, row.value]);
+  }
+
   meta(key: string): string | undefined {
     return (this.#db.prepare('select value from meta where key = ?').get(key) as { value: string } | undefined)?.value;
   }
