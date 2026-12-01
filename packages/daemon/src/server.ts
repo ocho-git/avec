@@ -105,6 +105,21 @@ function localPerson(): Actor & { kind: 'person' } {
   return { kind: 'person', id: 'p_local', name: name || userInfo().username };
 }
 
+export interface Settings { devices: Record<string, string>; trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent; takeModel?: string }
+
+/**
+ * `settings.json`, with what it leaves out at its default. People edit this file by hand: a file without
+ * `devices`, or with something else there, must not stop the daemon a few seconds after it starts.
+ */
+export function readSettings(file: string): Settings {
+  const read: unknown = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  const settings = (typeof read === 'object' && read !== null && !Array.isArray(read) ? read : {}) as Partial<Settings>;
+  const devices = typeof settings.devices === 'object' && settings.devices !== null && !Array.isArray(settings.devices)
+    ? Object.fromEntries(Object.entries(settings.devices).filter((e): e is [string, string] => typeof e[1] === 'string'))
+    : {};
+  return { ...settings, devices };
+}
+
 /** A request's address, or undefined for one that is not an address at all (`//`, for one). */
 function parseAddress(path: string | undefined, port: number): URL | undefined {
   try {
@@ -162,7 +177,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const settingsFile = join(store.dir, 'settings.json');
   // `trusted` is from before builds were agreed to one version at a time. It is still read, and kept, but no longer
   // counts as a yes.
-  const settings: { devices: Record<string, string>; trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent; takeModel?: string } = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : { devices: {} };
+  const settings = readSettings(settingsFile);
 
   // Stills from before the tile store move into it, in the background; then old ones go, if the owner said so
   // (`keepStillsDays` in settings.json; without it nothing is ever removed).
