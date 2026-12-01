@@ -839,3 +839,20 @@ test('a build or a capture that names its session acts only on that session’s 
   const capture = await post('/tools/capture', { cwd: repo, session: 's-not-of-this-lane' }, agent());
   assert.equal(capture.status, 403);
 });
+
+test('a chat polling for comments is not a sign that a lost turn is still alive; a tool call is', async () => {
+  await hook('UserPromptSubmit', 's-lost', { permission_mode: 'default' });
+  await new Promise((r) => setTimeout(r, 80));
+  const poll = new AbortController();
+  void fetch(`${base}/wait?session=s-lost`, { headers: agent(), signal: poll.signal }).catch(() => undefined);
+  await new Promise((r) => setTimeout(r, 20));
+  poll.abort();
+  daemon.lanes.endStaleTurns(60);
+  assert.equal(daemon.store.state.running['s-lost'], undefined, 'swept: the poll was no sign of life');
+  await hook('UserPromptSubmit', 's-alive', { permission_mode: 'default' });
+  await new Promise((r) => setTimeout(r, 80));
+  await fetch(`${base}/tools/lane?session=s-alive&cwd=${encodeURIComponent(repo)}`, { headers: agent() });
+  daemon.lanes.endStaleTurns(60);
+  assert.ok(daemon.store.state.running['s-alive'], 'a tool call is');
+  await hook('Stop', 's-alive');
+});

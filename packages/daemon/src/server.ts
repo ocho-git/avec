@@ -615,9 +615,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (AGENT.test(url.pathname)) {
         if (!agentCaller(req)) return json(res, 403, { error: 'Not allowed from a web page.' });
         if (!hasAgentKey(req)) return json(res, 403, { error: 'This needs the Avec agent key.' });
-        // An agent calling Avec's tools is alive, whatever its hooks say: its turn is not swept as stale.
+        // An agent calling Avec's tools is alive, whatever its hooks say: its turn is not swept as stale. A chat's
+        // poll for comments (`/wait`) is not: an idle chat polls too, and a lost Stop would never be swept.
         const asking = url.searchParams.get('session');
-        if (asking) lanes.touch(asking);
+        if (asking && url.pathname.startsWith('/tools/')) lanes.touch(asking);
       } else if (!isOwner(req)) {
         return req.method === 'GET' && (req.headers.accept ?? '').includes('text/html') ? refusePage(res) : json(res, 403, { error: 'Only this Mac’s owner may do that. Run `avec open`.' });
       }
