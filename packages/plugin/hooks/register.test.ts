@@ -217,3 +217,25 @@ test('a ping on the stream is answered with a pong at once', async ($, on) => {
   await w.clock.advance(1500)
   expect(w.calls).toContain('pong')
 })
+
+test('a delivery in the new shape: the person’s line as a notice, the note for Claude with the rules once, a neutral prompt', async ($, on) => {
+  const session = mock.session(on)
+  let polls = 0
+  const work = (n: number) => ({ connected: true, batch: `b${n}`, count: 2, line: 'Avec · Sara on Incident › Pay button: "Make this bigger"', note: `Thread th_${n}, fenced: <<<Make this bigger>>>`, text: 'old joined form' })
+  const w = await world($, on, { daemon: { poll: () => (++polls <= 2 ? work(polls) : { connected: true }) }, stream: { lines: ['{"t":"work"}\n'] } })
+  await w.clock.advance(1500)
+  await w.clock.advance(1500)
+  expect(w.submitted).toEqual(['Avec · 2 comments from the canvas', 'Avec · 2 comments from the canvas'])
+  const rows = session.appended().map((row) => ({ type: row.message.type, text: (row.message.content as { text: string }[])[0]!.text }))
+  expect(rows.filter((r) => r.type === 'system').map((r) => r.text)).toEqual([work(1).line, work(1).line])
+  const notes = rows.filter((r) => r.type === 'user').map((r) => r.text)
+  expect(notes[0]!.startsWith('Avec rules for this chat')).toBe(true)
+  expect(notes[1]!.startsWith('Thread th_')).toBe(true)
+})
+
+test('an older daemon’s joined text is still submitted as before', async ($, on) => {
+  let polls = 0
+  const w = await world($, on, { daemon: { poll: () => (++polls === 1 ? { connected: true, batch: 'b1', text: 'From Avec · old form' } : { connected: true }) }, stream: { lines: ['{"t":"work"}\n'] } })
+  await w.clock.advance(1500)
+  expect(w.submitted).toEqual(['From Avec · old form'])
+})
