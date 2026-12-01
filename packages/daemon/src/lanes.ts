@@ -304,6 +304,13 @@ export class Lanes {
     return root ? this.#laneAtRoot(root) ?? this.#worktreeLane(root) : undefined;
   }
 
+  /** The turn a session is running on one of this Mac's own lanes. Another Mac's log can name any session. */
+  #runningHere(sessionId: string): Id | undefined {
+    const turnId = this.store.state.running[sessionId];
+    const turn = this.store.state.turns[turnId ?? ''];
+    return turn && this.isLocal(this.store.state.lanes[turn.laneId]) ? turnId : undefined;
+  }
+
   /** The Claude model the lane's agent last answered with, when this daemon has seen it work since it started. */
   agentModel(laneId: Id): string | undefined {
     return this.#models.get(laneId);
@@ -353,7 +360,7 @@ export class Lanes {
 
     switch (e.hook_event_name) {
       case 'UserPromptSubmit': {
-        if (this.store.state.running[e.session_id]) return r(undefined);
+        if (this.#runningHere(e.session_id)) return r(undefined);
         // The "before" picture. Without it, a person's own edits between turns would be credited to the agent.
         session.baseTree = snapshot(lane.repoRoot);
         this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
@@ -374,13 +381,13 @@ export class Lanes {
       // Sent instead of `Stop` when the turn ends on an error (out of usage, an API error). Without it the turn would
       // read as running until `endStaleTurns`, an hour later. What it changed before failing is still a version.
       case 'StopFailure': {
-        if (!this.store.state.running[e.session_id]) return r(undefined);
+        if (!this.#runningHere(e.session_id)) return r(undefined);
         const said = firstLine(e.last_assistant_message);
         this.#endTurn(lane, actor, e.session_id, session, said || `Stopped: ${e.error ?? 'an error'}`);
         return r(undefined);
       }
       case 'Stop': {
-        if (!this.store.state.running[e.session_id]) return r(undefined);
+        if (!this.#runningHere(e.session_id)) return r(undefined);
         this.#endTurn(lane, actor, e.session_id, session, firstLine(e.last_assistant_message));
         // The agent maintains the screen map. If it just left the map broken, say so before it goes idle.
         const problems = this.syncMap(lane);
@@ -751,7 +758,7 @@ export class Lanes {
 
   /** Whether something has this session open now: it is listening, or a turn of it is running. */
   sessionOpen(sessionId: string): boolean {
-    return this.#waiters.has(sessionId) || this.store.state.running[sessionId] !== undefined;
+    return this.#waiters.has(sessionId) || this.#runningHere(sessionId) !== undefined;
   }
 
   /** Puts a stand-in for the lane's agent in place, or takes it away (`undefined`). */

@@ -39,6 +39,12 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
   // A take's id stands in for a lane id: it is this Mac's when its iteration's lane is.
   const mine = (laneId: Id | undefined): boolean => laneId !== undefined && (state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''])?.host === host;
   const iterationMine = (id: Id): boolean => mine(state.iterations[id]?.laneId);
+  // A session whose turns ran on a lane of another Mac.
+  const sessionElsewhere = (sessionId: string): boolean => {
+    const running = state.turns[state.running[sessionId] ?? ''];
+    if (running && !mine(running.laneId)) return true;
+    return Object.values(state.turns).some((t) => t.sessionId === sessionId && !mine(t.laneId));
+  };
   // A person on a host's local page is that Mac's owner, whatever the local page called them.
   // Only the three kinds of actor there are, rebuilt from their known fields.
   const who = (actor: unknown): Actor | string => {
@@ -88,11 +94,15 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     }
     case 'turn.started':
       if (state.turns[op.turnId]) return 'Bad or reused id.';
+      if (sessionElsewhere(op.sessionId)) return 'That session is another Mac’s.';
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'file.changed':
+    case 'turn.ended':
+      // Turns are kept per session: another Mac's session must not be started, changed or ended from here.
+      if (sessionElsewhere(op.sessionId)) return 'That session is another Mac’s.';
+      return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'agent.message':
     case 'approval.needed':
-    case 'turn.ended':
     case 'map.updated':
     case 'build.published':
     case 'capture.updated':

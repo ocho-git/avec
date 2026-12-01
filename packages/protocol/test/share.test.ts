@@ -363,3 +363,12 @@ test('progress travels beside the log: newer wins over what an old log says, and
   assert.equal(wire.progress.captures['lane_a']!.note!.length, 500);
   assert.deepEqual(Object.keys(progressOf(wire.progress, (laneId) => laneId !== 'lane_a').captures), []);
 });
+
+test('a Mac cannot start, change or end a turn in a session another Mac’s turns ran in', () => {
+  const { take } = twoMacs();
+  const sys: Actor = { kind: 'system' };
+  assert.equal(typeof take({ at: 3, actor: sys, op: { type: 'turn.started', turnId: 'turn_jipp000001', laneId: 'lane_zwaailicht', sessionId: 'shared-session' } }, 'host_jip', jip), 'object');
+  assert.equal(take({ at: 4, actor: sys, op: { type: 'turn.started', turnId: 'turn_anna000001', laneId: 'lane_annaapp', sessionId: 'shared-session' } }, 'host_anna', anna), 'That session is another Mac’s.');
+  assert.equal(take({ at: 4, actor: sys, op: { type: 'turn.ended', laneId: 'lane_annaapp', sessionId: 'shared-session', summary: '' } }, 'host_anna', anna), 'That session is another Mac’s.');
+  assert.equal(take({ at: 4, actor: sys, op: { type: 'file.changed', laneId: 'lane_annaapp', sessionId: 'shared-session', path: 'x', tool: 'Edit' } }, 'host_anna', anna), 'That session is another Mac’s.');
+});

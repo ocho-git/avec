@@ -367,3 +367,14 @@ test('a git worktree of a project this Mac has becomes a lane of its own, named 
   sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'take-a', join(takes, 'it_1', 'A'));
   assert.equal(lanes.laneAt(join(takes, 'it_1', 'A')), undefined);
 });
+
+test('another Mac’s turn naming this Mac’s session does not stop its next prompt starting a turn', () => {
+  const { store, lanes, lane, hook, say } = setup();
+  lanes.here = { host: 'host_mine', owners: new Set(['p_me']) };
+  store.copyDown({ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { id: 'lane_theirs0003', title: 'x', platform: 'ios', repoRoot: 'x', branch: 'main', owner: 'p_friend', host: 'host_theirs', createdAt: 0 } } });
+  store.copyDown({ seq: 2, at: 1, actor: { kind: 'system' }, op: { type: 'turn.started', turnId: 'turn_theirs0003', laneId: 'lane_theirs0003', sessionId: 's-mine' } });
+  say(me, 'ggggggg1');
+  const answer = hook('UserPromptSubmit', 's-mine', { permission_mode: 'default' }) as { hookSpecificOutput?: { additionalContext: string } } | undefined;
+  assert.match(answer?.hookSpecificOutput?.additionalContext ?? '', /c_ggggggg1/, 'handed over');
+  assert.equal(store.state.turns[store.state.running['s-mine']!]?.laneId, lane.id, 'its own turn runs');
+});
