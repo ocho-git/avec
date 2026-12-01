@@ -1,7 +1,11 @@
 // The Claude mod polls only for the chat explicitly connected to this checkout.
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
+import { randomUUID } from 'node:crypto';
 import { thisInstall } from './update.ts';
+
+/** Doctor pings waiting for a chat's answer, by id. */
+const pings = new Map<string, { laneId: string; done: (session: string) => void }>();
 
 /** This daemon's version, said on every answer so the plugin can tell when the two differ. */
 let version: string | undefined;
@@ -81,6 +85,7 @@ function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<str
     lanes.onHook({ managed: true, agent: 'claude', cwd: lane.repoRoot, session_id: session, hook_event_name: action === 'start' ? 'UserPromptSubmit' : 'Stop' });
   }
   if (action === 'ack') confirm(store, lanes, lane.id, session, body.batch);
+  if (action === 'pong' && typeof body.id === 'string') { const ping = pings.get(body.id); if (ping?.laneId === lane.id) ping.done(session); }
   if (action !== 'poll') return { connected: true };
   const active = lanes.work.get(lane.id, 'claude');
   if (active?.phase === 'sending' && Date.now() - active.createdAt > 30_000) lanes.work.transition(lane.id, 'claude', active.id, 'review');
@@ -164,6 +169,20 @@ export class NativeStreams {
   }
 
   get size(): number { return this.#open.size; }
+
+  /**
+   * `avec doctor`'s round trip: a `ping` line down every open stream, answered by the plugin with a `pong` (below).
+   * Resolves the chat that answered for this lane first, or undefined after `ms`.
+   */
+  ping(laneId: string, ms = 10_000): Promise<{ session: string; ms: number } | undefined> {
+    const id = randomUUID();
+    const t0 = Date.now();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { pings.delete(id); resolve(undefined); }, ms);
+      pings.set(id, { laneId, done: (session) => { clearTimeout(timer); pings.delete(id); resolve({ session, ms: Date.now() - t0 }); } });
+      for (const stream of this.#open.keys()) if (!this.#once.has(stream)) stream.write(`{"t":"ping","id":"${id}"}\n`);
+    });
+  }
 
   #soon(): void {
     if (this.#timer || !this.#open.size) return;

@@ -688,6 +688,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         res.on('close', close);
         return;
       }
+      // `avec doctor` (the owner): does the linked chat of this checkout really hear Avec? A ping down its stream.
+      if (req.method === 'POST' && url.pathname === '/native/ping') {
+        const lane = lanes.laneAt(String((await readJson(req)).cwd ?? ''));
+        if (!lane) return json(res, 404, { error: 'That folder is not a lane. Run avec open in it first.' });
+        const answer = await nativeStreams.ping(lane.id);
+        return json(res, 200, answer ? { answered: true, ...answer } : { answered: false });
+      }
       if (req.method === 'POST' && url.pathname === '/native') {
         const body = await readJson(req);
         const result = nativeMessage(store, lanes, `http://127.0.0.1:${port}`, body) as { batch?: string };

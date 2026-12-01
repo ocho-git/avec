@@ -254,11 +254,16 @@ const stream = async ($, s) => {
     const lines = buffer.split('\n');
     buffer = lines.pop() ?? '';
     let work = false;
+    const pings = [];
     for (const line of lines) {
       if (!heard && line !== '' && line !== '{"t":"work"}') { refused = `${refused}\n${line}`.slice(-2000); continue; }
       heard = true;
       if (line === '{"t":"work"}') work = true;
+      // `avec doctor` asking whether this chat hears Avec: answered at once.
+      const ping = /^\{"t":"ping","id":"([0-9a-f-]{36})"\}$/.exec(line);
+      if (ping) pings.push(ping[1]);
     }
+    for (const id of pings) await send($, s, 'pong', { id }).catch(() => undefined);
     if (!heard) continue;
     s.failures = 0;
     if (work || !s.connected) await poll($, s);

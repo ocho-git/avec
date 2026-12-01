@@ -210,3 +210,10 @@ test('the permission mode seen at a prompt goes with every later call, and the l
   expect(w.spawned.at(-1)?.at(-1)).toContain('mode=auto')
   expect(w.calls).not.toContain('wait-once') // still on the stream
 })
+
+test('a ping on the stream is answered with a pong at once', async ($, on) => {
+  const id = '12345678-1234-1234-1234-123456789abc'
+  const w = await world($, on, { stream: { lines: ['{"t":"work"}\n', `{"t":"ping","id":"${id}"}\n`] } })
+  await w.clock.advance(1500)
+  expect(w.calls).toContain('pong')
+})

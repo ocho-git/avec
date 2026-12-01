@@ -148,3 +148,34 @@ test('the chat a person last typed in becomes the lane’s chat, unless a delive
     assert.equal((await native('chat-first1', 'start')).connected, false, 'not while a delivery is on its way');
   } finally { await own.close(); }
 });
+
+test('avec doctor’s ping goes down the chat’s stream and comes back with its pong', async () => {
+  const own = await startDaemon({ port: 0, home: temp('home-ping'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const repo = temp('repo-ping');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const root = sh('git', 'rev-parse', '--show-toplevel');
+  const owner = { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey };
+  try {
+    await fetch(`${at}/lanes`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: root }) });
+    assert.equal((await fetch(`${at}/native/ping`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root }) })).status, 403, 'only the owner asks');
+    await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session: 'chat-ping01', action: 'hello' }) });
+    const res = await fetch(`${at}/native/wait?cwd=${encodeURIComponent(root)}&session=chat-ping01`, { headers: { 'x-avec-agent': own.agentKey } });
+    const reader = res.body!.getReader();
+    await reader.read(); // the first work line
+    const asked = fetch(`${at}/native/ping`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: root }) }).then((r) => r.json()) as Promise<{ answered: boolean; session?: string }>;
+    const line = new TextDecoder().decode((await reader.read()).value);
+    const id = /"id":"([0-9a-f-]{36})"/.exec(line)![1];
+    await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session: 'chat-ping01', action: 'pong', id }) });
+    const answer = await asked;
+    assert.equal(answer.answered, true);
+    assert.equal(answer.session, 'chat-ping01');
+  } finally { await own.close(); }
+});
+
+test('a ping nobody answers ends unanswered', async () => {
+  const streams = new NativeStreams({ subscribe: () => () => {} });
+  assert.equal(await streams.ping('lane_x', 20), undefined);
+});

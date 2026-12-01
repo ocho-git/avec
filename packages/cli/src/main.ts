@@ -157,14 +157,32 @@ async function chosenSimulator(): Promise<string> {
 /** One line when the daemon has seen a newer Avec. */
 const newerAvec = (state: Health | undefined): string | undefined =>
   state?.update?.available && typeof state.update.latest === 'string' ? updateLine(state.update.latest) : undefined;
-async function showReadiness(): Promise<void> {
+/**
+ * The last check of `avec doctor`: Avec pings this checkout's linked Claude chat down its open stream and waits for
+ * the answer. Undefined where the daemon is older or the folder is no lane.
+ */
+async function chatRoundTrip(): Promise<{ answered: boolean; ms?: number } | undefined> {
+  try {
+    const answer = await api('/native/ping', { cwd: process.cwd() }) as { answered?: unknown; ms?: unknown };
+    return typeof answer.answered === 'boolean' ? { answered: answer.answered, ...(typeof answer.ms === 'number' ? { ms: answer.ms } : {}) } : undefined;
+  } catch { return undefined; }
+}
+async function showReadiness(roundTrip = false): Promise<void> {
   const report = await api(`/setup?cwd=${encodeURIComponent(process.cwd())}`);
-  if (process.argv.includes('--json')) { console.log(JSON.stringify(report, null, 2)); return; }
+  const chat = roundTrip ? await chatRoundTrip() : undefined;
+  if (process.argv.includes('--json')) { console.log(JSON.stringify({ ...report, ...(roundTrip ? { chat: chat ?? null } : {}) }, null, 2)); return; }
   for (const check of report.checks) console.log(`${check.ok ? '✓' : '○'} ${check.name}: ${check.detail}`);
+  if (roundTrip) {
+    console.log(chat?.answered
+      ? `✓ Claude chat: answered Avec in ${chat.ms} ms`
+      : chat ? '○ Claude chat: no linked chat answered within 10 s. Open a Claude chat in this checkout and type /avec.'
+      : '○ Claude chat: not checked (this Avec is older than the check).');
+  }
   // A warning, never a failure.
   const update = newerAvec(await health());
   if (update) console.log(`○ ${update}`);
-  console.log(report.ready ? 'Project checks passed. Keep the linked chat and Avec running.' : 'Setup is not yet verified end to end. Complete the checks above, then run avec doctor again.');
+  if (report.ready && chat?.answered) console.log('Working: the canvas and the linked Claude chat reach each other.');
+  else console.log(report.ready ? 'Project checks passed. Keep the linked chat and Avec running.' : 'Setup is not yet verified end to end. Complete the checks above, then run avec doctor again.');
 }
 
 /** One entry per command: how to call it and what it does. `--help` after a command prints its entry and runs nothing. */
@@ -283,8 +301,8 @@ try {
     }
     case 'doctor': {
       if (!process.argv.includes('--json')) console.log(`Avec Codex runtime: ${CODEX_VERSION} (pinned)`);
-      if (!await health()) throw new Error('Avec is not running. Run avec setup in your app checkout.');
-      await showReadiness();
+      if (!await health()) throw new Error('Avec is not running. Run avec start, or avec setup in your app checkout.');
+      await showReadiness(true);
       break;
     }
     case 'daemon': {
