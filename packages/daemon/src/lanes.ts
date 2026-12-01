@@ -183,7 +183,7 @@ export class Lanes {
       const turn = state.turns[turnId];
       // Only this Mac's own turns: another Mac ends its own. Quiet for that long counts from the last sign of life.
       if (!turn || !this.isLocal(state.lanes[turn.laneId])) continue;
-      const lastSign = Math.max(turn.startedAt, turn.edits?.at(-1)?.at ?? 0, this.#sessions.get(sessionId)?.lastSeen ?? 0);
+      const lastSign = Math.max(turn.startedAt, turn.edits?.at(-1)?.at ?? 0, this.#sessions.get(sessionId)?.lastSeen ?? 0, this.#touched.get(sessionId) ?? 0);
       if (now - lastSign < olderThanMs) continue;
       this.store.append(system, { type: 'turn.ended', laneId: turn.laneId, sessionId, summary: '' });
       ended++;
@@ -304,6 +304,15 @@ export class Lanes {
     return root ? this.#laneAtRoot(root) ?? this.#worktreeLane(root) : undefined;
   }
 
+  /** A sign of life from a session that is not a hook: a call to Avec's tools, a permission it waits on. */
+  touch(sessionId: string): void {
+    const session = this.#sessions.get(sessionId);
+    if (session) session.lastSeen = Date.now();
+    else this.#touched.set(sessionId, Date.now());
+  }
+  /** Signs of life from sessions no hook has introduced yet in this process. */
+  #touched = new Map<string, number>();
+
   /** The turn a session is running on one of this Mac's own lanes. Another Mac's log can name any session. */
   #runningHere(sessionId: string): Id | undefined {
     const turnId = this.store.state.running[sessionId];
@@ -387,7 +396,14 @@ export class Lanes {
         return r(undefined);
       }
       case 'Stop': {
-        if (!this.#runningHere(e.session_id)) return r(undefined);
+        if (!this.#runningHere(e.session_id)) {
+          // Its turn was swept as stale while it was still working: what it changed since is still a version.
+          if (session.baseTree) {
+            this.#snapshotTurn(lane, e.session_id, session, firstLine(e.last_assistant_message));
+            session.baseTree = undefined;
+          }
+          return r(undefined);
+        }
         this.#endTurn(lane, actor, e.session_id, session, firstLine(e.last_assistant_message));
         // The agent maintains the screen map. If it just left the map broken, say so before it goes idle.
         const problems = this.syncMap(lane);
@@ -836,7 +852,13 @@ export class Lanes {
     for (const listener of this.#listeners) listener(lanes);
   }
   refreshListening(): void { this.#announce(); }
-  nativeSeen(laneId: Id): void { this.#nativeSeen.set(laneId, Date.now()); this.#announce(); }
+  nativeSeen(laneId: Id): void {
+    this.#nativeSeen.set(laneId, Date.now());
+    // The linked chat polling is alive: its turn is not swept as stale.
+    const session = this.store.meta(`native:${laneId}:claude`);
+    if (session) this.touch(session);
+    this.#announce();
+  }
 
   /** How long a linked chat may stay quiet and still count as open: it polls every 1.5 s while it is (native.ts). */
   nativeQuietMs = STALE_MS;
