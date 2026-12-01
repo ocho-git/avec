@@ -21,7 +21,7 @@ const skipped = (entry: LogEntry): LogEntry => ({ ...entry, op: { type: 'entry.s
 /** Where the room keeps its log. In the Durable Object this is its own SQLite. */
 export interface RoomStorage {
   /** Every entry, oldest first. Read once, when the room wakes. */
-  load(): Iterable<LogEntry>;
+  load(after?: number): Iterable<LogEntry>;
   append(entry: LogEntry): void;
   /** Names this log for its whole life. */
   logId(): string;
@@ -31,7 +31,27 @@ export interface RoomStorage {
    */
   marks?(): Iterable<[Id, number]>;
   setMark?(host: Id, seq: number): void;
+  /**
+   * The state as of an entry, saved now and then so a room wakes from it and the entries after it, not from its whole
+   * log. With a snapshot, `load(after)` reads only what follows it, and `since` serves a page that asks for more.
+   */
+  snapshot?(): Snapshot | undefined;
+  saveSnapshot?(snapshot: Snapshot): void;
+  /** Every entry after `seq`, oldest first: for a page that asks for what came before the snapshot. */
+  since?(seq: number): Iterable<LogEntry>;
 }
+
+/** The room's state as of entry `seq`, with what it knows of each host then. */
+export interface Snapshot {
+  seq: number;
+  /** The state, as JSON. */
+  state: string;
+  marks: [Id, number][];
+  lastAt?: number;
+}
+
+/** How many entries a room holds in memory after its snapshot before it saves a new one. */
+export const SNAPSHOT_EVERY = 500;
 
 /**
  * Who a connection is. Decided by the Worker from the sign-in, never by what the connection says. `role`: the
@@ -60,7 +80,10 @@ export class Room {
     return this.#state;
   }
   #storage: RoomStorage;
+  /** The entries after the snapshot the room woke from (all of them, with none), oldest first. */
   #entries: LogEntry[] = [];
+  /** The snapshot the room woke from or saved last: `#entries` follow it. */
+  #base: Snapshot | undefined;
   /** Per host: the number, in that host's own log, of its last entry held here. */
   #marks = new Map<Id, number>();
   /** Per host: how far its entries were looked at and refused, kept so as not to look at them again. */
@@ -73,7 +96,21 @@ export class Room {
     this.#storage = storage;
     for (const [host, seq] of storage.marks?.() ?? []) this.#lookedAt.set(host, seq);
     for (const [host, seq] of this.#lookedAt) this.#marks.set(host, seq);
-    for (const entry of storage.load()) {
+    // From the saved state and what came after it; a snapshot that cannot be read is no reason not to wake.
+    const base = storage.snapshot?.();
+    if (base) {
+      try {
+        this.#state = JSON.parse(base.state) as CanvasState;
+        for (const [host, seq] of base.marks) this.#marks.set(host, Math.max(this.#marks.get(host) ?? 0, seq));
+        this.lastAt = base.lastAt;
+        this.#base = base;
+      } catch (error) {
+        console.warn(`canvas ${canvasId}: its snapshot could not be read, so it wakes from its whole log: ${error instanceof Error ? error.message : String(error)}`);
+        this.#state = emptyState();
+      }
+    }
+    for (const entry of storage.load(this.#base?.seq)) {
+      if (entry.seq <= this.#state.seq) continue;
       try {
         this.#take(entry);
       } catch (error) {
@@ -84,6 +121,33 @@ export class Room {
         this.#take(skipped(entry));
       }
     }
+    this.#snapshotIfDue();
+  }
+
+  /** The state as of the snapshot, fresh, with the entries after it applied: for taking back a change. */
+  #rebuilt(): CanvasState {
+    const state = this.#base ? (JSON.parse(this.#base.state) as CanvasState) : emptyState();
+    return replay(this.#entries.map((e) => structuredClone(e)), state);
+  }
+
+  /** Saves the state once enough entries followed the last snapshot; the room then holds only what comes after. */
+  #snapshotIfDue(): void {
+    if (!this.#storage.saveSnapshot || this.#entries.length < SNAPSHOT_EVERY) return;
+    const snapshot: Snapshot = { seq: this.#state.seq, state: JSON.stringify(this.#state), marks: [...this.#marks], ...(this.lastAt !== undefined ? { lastAt: this.lastAt } : {}) };
+    try {
+      this.#storage.saveSnapshot(snapshot);
+      this.#base = snapshot;
+      this.#entries = [];
+    } catch (error) {
+      console.warn(`canvas ${this.canvasId}: a snapshot could not be saved; the room keeps its entries: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** The entries after `seq`: from memory when they follow the snapshot, else from storage. */
+  #after(seq: number): LogEntry[] {
+    const from = Math.max(0, seq);
+    if (!this.#base || from >= this.#base.seq) return this.#entries.filter((e) => e.seq > from);
+    return [...(this.#storage.since?.(from) ?? [])];
   }
 
   get head(): number {
@@ -99,7 +163,7 @@ export class Room {
       apply(this.#state, structuredClone(entry));
     } catch (error) {
       // Applying may have changed part of the state before it threw: read it again from what was taken.
-      this.#state = replay(this.#entries.map((e) => structuredClone(e)));
+      this.#state = this.#rebuilt();
       throw error;
     }
     this.lastAt = Math.max(this.lastAt ?? 0, entry.at);
@@ -120,15 +184,17 @@ export class Room {
     } catch (error) {
       // Taken back whole: the entry, the state, and how far its Mac's entries go here.
       this.#entries.pop();
-      this.#state = replay(this.#entries.map((e) => structuredClone(e)));
+      this.#state = this.#rebuilt();
       if (full.origin) {
         const host = full.origin.host;
-        const mark = this.#entries.reduce((most, e) => (e.origin?.host === host ? Math.max(most, e.origin.seq) : most), this.#lookedAt.get(host) ?? 0);
+        const before = Math.max(this.#lookedAt.get(host) ?? 0, this.#base?.marks.find(([h]) => h === host)?.[1] ?? 0);
+        const mark = this.#entries.reduce((most, e) => (e.origin?.host === host ? Math.max(most, e.origin.seq) : most), before);
         if (mark) this.#marks.set(host, mark);
         else this.#marks.delete(host);
       }
       throw new StorageFailed(error);
     }
+    this.#snapshotIfDue();
     return full;
   }
 
@@ -139,7 +205,7 @@ export class Room {
 
   /** A canvas says hello: everything after what it already has. */
   hello(since: number): ServerMessage[] {
-    const missed = this.#entries.slice(Math.max(0, since));
+    const missed = this.#after(since);
     // Each message can be applied and painted without waiting for the entire history.
     const batches: ServerMessage[] = [];
     for (let i = 0; i < missed.length; i += 32) batches.push({ t: 'entries', entries: missed.slice(i, i + 32) });
@@ -155,7 +221,7 @@ export class Room {
    * `canvasOwner`: who owns the canvas, so the Mac can check changes to its threads by the same rule as the room.
    */
   hostHello(host: Id, have: number, owner?: Person, canvasOwner?: Id): ServerMessage[] {
-    const missed = this.#for({ kind: 'host', host, owner: { kind: 'person', id: '', name: '' } }, this.#entries.slice(Math.max(0, have)));
+    const missed = this.#for({ kind: 'host', host, owner: { kind: 'person', id: '', name: '' } }, this.#after(have));
     return [
       { t: 'welcome', workStatus: true, canvasId: this.canvasId, head: this.head, logId: this.#storage.logId(), yours: this.#marks.get(host) ?? 0, ...(owner ? { you: { host, owner: { id: owner.id, name: owner.name }, ...(canvasOwner ? { canvasOwner } : {}) } } : {}) },
       ...(missed.length ? [{ t: 'entries', entries: missed } satisfies ServerMessage] : []),

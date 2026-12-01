@@ -110,3 +110,22 @@ test('a Mac’s progress reaches people beside the log, only for its own lanes, 
   const rows = ctx.storage.sql.exec("select count(*) as n from log where op like '%capture.updated%'").toArray() as { n: number }[];
   assert.equal(rows[0]!.n, 0, 'not in the log');
 });
+
+test('the room saves its state in parts in its own SQLite and wakes from it', async () => {
+  const { connect, say, ctx, wake } = await makeRoom();
+  const a = (await connect(roomHeaders(new Headers(), macA, 'c1'))) as FakeSocket;
+  await say(a, { t: 'host', canvasId: 'c1', have: 0 });
+  const entries: LogEntry[] = [{ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: lane('lane_aaaaaa') } }];
+  for (let i = 2; i <= 520; i++) entries.push({ seq: i, at: i, actor: { kind: 'agent', agent: 'claude', laneId: 'lane_aaaaaa', sessionId: 's' }, op: { type: 'agent.message', laneId: 'lane_aaaaaa', sessionId: 's', text: `step ${i}` } });
+  for (let i = 0; i < entries.length; i += 100) await say(a, { t: 'forward', entries: entries.slice(i, i + 100) });
+  const parts = ctx.storage.sql.exec('select count(*) as n from snapshot').toArray() as { n: number }[];
+  assert.ok(parts[0]!.n >= 1, 'saved');
+  // After a sleep: a person says hello and gets the whole log, from SQLite past the snapshot.
+  const woken = wake();
+  const page = (await connect(roomHeaders(new Headers(), { kind: 'person', person: anna, role: 'member' }, 'c1'))) as FakeSocket;
+  await woken.webSocketMessage(page as never, JSON.stringify({ t: 'hello', canvasId: 'c1', since: 0 }));
+  const got = page.messages().flatMap((m) => (m.t === 'entries' ? (m.entries as LogEntry[]) : []));
+  assert.equal(got.length, 520);
+  const welcome = page.messages().find((m) => m.t === 'welcome') as { head?: number } | undefined;
+  assert.equal(welcome?.head, 520);
+});
