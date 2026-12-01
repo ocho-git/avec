@@ -159,3 +159,22 @@ test('a log as a real Mac writes it goes through the room’s rules without one 
   }
   assert.deepEqual(takenNow, takenBefore, 'every entry the old rules took, the new ones take');
 });
+
+test('mixed versions: a new Mac and an old room, an old page and a new room', async () => {
+  const top = sh(process.cwd(), 'git', 'rev-parse', '--show-toplevel');
+  let files: string[];
+  try { files = sh(top, 'git', 'ls-tree', '--name-only', 'd2e53cf', 'packages/protocol/src/').split('\n'); } catch { return; }
+  const dir = temp('old-wire');
+  for (const file of files) writeFileSync(join(dir, file.split('/').at(-1)!), execFileSync('git', ['show', `d2e53cf:${file}`], { cwd: top }));
+  const old = (await import(join(dir, 'wire.ts'))) as { parseClientMessage(raw: string): unknown; parseServerMessage(raw: string): { t: string } | null };
+  // A new Mac's progress, to an old room: not understood, so ignored, never an error.
+  assert.equal(old.parseClientMessage(JSON.stringify({ t: 'progress', progress: { work: {}, captures: {} } })), null);
+  // A new room to an old page: progress and the new welcome fields are passed over, entries read as before.
+  assert.equal(old.parseServerMessage(JSON.stringify({ t: 'progress', progress: { work: {}, captures: {} } })), null);
+  const welcome = old.parseServerMessage(JSON.stringify({ t: 'welcome', canvasId: 'c', head: 3, logId: 'L', person: 'p_a', pong: true }));
+  assert.equal(welcome?.t, 'welcome');
+  const entries = old.parseServerMessage(JSON.stringify({ t: 'entries', entries: [{ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'thread.seen', threadId: 'th_x' } }] }));
+  assert.equal(entries?.t, 'entries');
+  // A forwarded reply that names refusals is still a reply an old Mac reads.
+  assert.equal(old.parseServerMessage(JSON.stringify({ t: 'forwarded', upTo: 3, refused: [{ seq: 2, reason: 'x' }] }))?.t, 'forwarded');
+});
