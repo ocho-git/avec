@@ -70,18 +70,25 @@ export class Simulator {
   /** The screen's size in points, once it has been read. It does not change for a simulator. */
   screen: { width: number; height: number } | undefined;
 
+  /** How long a `simctl` call may take (`simctlTimeout`). */
+  timeouts = { short: 60_000, long: 5 * 60_000 };
+
   constructor(udid: string, port = 0) {
     this.udid = udid;
     this.port = port;
   }
 
+  /**
+   * `xcrun simctl`, with a time limit: one call that hangs would otherwise hold this simulator's queue for good.
+   * Booting and installing get longer.
+   */
   simctl(...args: string[]): Promise<{ stdout: string; stderr: string }> {
-    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000 });
+    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000, timeout: simctlTimeout(args, this.timeouts), killSignal: 'SIGKILL' });
   }
 
   /** `simctl` with extra environment. A variable named `SIMCTL_CHILD_X` reaches a launched app as `X`. */
   simctlWith(env: Record<string, string>, ...args: string[]): Promise<{ stdout: string; stderr: string }> {
-    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000, env: { ...process.env, ...env } });
+    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000, env: { ...process.env, ...env }, timeout: simctlTimeout(args, this.timeouts), killSignal: 'SIGKILL' });
   }
 
   /** Boots the simulator if needed and makes sure serve-sim is attached to it. */
@@ -248,4 +255,9 @@ export class Simulator {
     if (options.location) await this.simctl('location', this.udid, 'set', `${options.location.latitude},${options.location.longitude}`);
     await this.simctlWith(options.env ?? {}, 'launch', this.udid, bundleId, ...(options.arguments ?? []));
   }
+}
+
+/** How long one `simctl` call may take: five minutes to boot or install, one minute for anything else. */
+export function simctlTimeout(args: readonly string[], limits = { short: 60_000, long: 5 * 60_000 }): number {
+  return args[0] === 'bootstatus' || args[0] === 'boot' || args[0] === 'install' ? limits.long : limits.short;
 }
