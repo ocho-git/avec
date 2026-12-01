@@ -2,7 +2,7 @@ import { imageFile } from './image-files.ts';
 // The daemon's one local server: hooks and tools for the agent, the log and images for the canvas.
 // Binds to 127.0.0.1 only. Nothing here runs a command for a caller.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { userInfo } from 'node:os';
@@ -112,7 +112,18 @@ export interface Settings { devices: Record<string, string>; trusted?: string[];
  * `devices`, or with something else there, must not stop the daemon a few seconds after it starts.
  */
 export function readSettings(file: string): Settings {
-  const read: unknown = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  let read: unknown = {};
+  if (existsSync(file)) {
+    const text = readFileSync(file, 'utf8');
+    try {
+      read = text.trim() ? JSON.parse(text) : {};
+    } catch (error) {
+      // Not JSON (a hand edit gone wrong): the daemon starts with the defaults, and the file is kept beside, not lost
+      // to the next save.
+      console.error(`${new Date().toISOString()} settings.json is not valid JSON, so the defaults are used; it is kept as settings.json.broken: ${error instanceof Error ? error.message : String(error)}`);
+      try { renameSync(file, `${file}.broken`); } catch { /* Left where it is. */ }
+    }
+  }
   const settings = (typeof read === 'object' && read !== null && !Array.isArray(read) ? read : {}) as Partial<Settings>;
   const devices = typeof settings.devices === 'object' && settings.devices !== null && !Array.isArray(settings.devices)
     ? Object.fromEntries(Object.entries(settings.devices).filter((e): e is [string, string] => typeof e[1] === 'string'))
