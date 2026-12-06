@@ -113,3 +113,36 @@ test('one yes settles a carried hold: the same chat building again does not hold
     assert.ok(own.store.state.runs![laneB.id]!.allowedAt, 'and no new card');
   } finally { await own.close(); }
 });
+
+test('a no where the words came in does not lock a project the chat only builds in: only a change of its there is held', async () => {
+  const own = await startDaemon({ port: 0, home: temp('home4'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const owner = { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey };
+  const agent = { 'content-type': 'application/json', 'x-avec-agent': own.agentKey };
+  const a = repo('a4'), b = repo('b4');
+  try {
+    const add = async (cwd: string) => {
+      const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd }) })).json()) as Lane;
+      own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: own.store.state.runs![lane.id]!.versionId });
+      await until(() => own.lanes.newCheckout(lane.id) === undefined, 'first build allowed');
+      return lane;
+    };
+    const laneA = await add(a), laneB = await add(b);
+    const treeA = execFileSync('git', ['write-tree'], { cwd: a, encoding: 'utf8' }).trim();
+    own.store.setMeta(`run-hold:${laneA.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, sessions: ['s_anna1'], tree: treeA, since: Date.now() }));
+    // A changed for Anna; its card is said no to.
+    writeFileSync(join(a, 'A.swift'), 'let a = 2 // for Anna\n');
+    own.lanes.syncVersion(laneA);
+    await until(() => own.store.state.runs?.[laneA.id]?.by.id === 'p_anna' && own.store.state.runs[laneA.id]!.allowedAt === undefined, 'A shows its card');
+    own.store.append(own.me, { type: 'run.declined', laneId: laneA.id, versionId: own.store.state.runs![laneA.id]!.versionId });
+    // The same chat works in B and builds it, exactly as it is.
+    await fetch(`${at}/hooks`, { method: 'POST', headers: agent, body: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's_anna1', cwd: b, permission_mode: 'default' }) });
+    await until(() => own.lanes.knowsSession('s_anna1', laneB.id), 'known in B');
+    const build = async () => (await (await fetch(`${at}/tools/build`, { method: 'POST', headers: agent, body: JSON.stringify({ cwd: b, session: 's_anna1' }) })).json()) as { errors?: string };
+    assert.doesNotMatch((await build()).errors ?? '', /asked for by Anna/);
+    assert.equal(own.store.meta(`run-hold:${laneB.id}`) ?? 'null', 'null', 'B has nothing of Anna’s in it');
+    // Once it changes B, that change is held.
+    writeFileSync(join(b, 'A.swift'), 'let b = 2\n');
+    assert.match((await build()).errors ?? '', /asked for by Anna/);
+  } finally { await own.close(); }
+});

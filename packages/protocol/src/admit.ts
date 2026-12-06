@@ -5,7 +5,7 @@ import type { Actor, Anchor } from './records.ts';
 import type { CanvasState } from './state.ts';
 import { judgedAs, levelOn, mayChangeThread, mayRemoveMark, ownsLane, type Here } from './permissions.ts';
 import { deviceKeyOf, deviceSigOf } from './signing.ts';
-import { laneOfTake, runOpen } from './state.ts';
+import { laneOfTake, runDeclined, runOpen } from './state.ts';
 import { parseMentions } from './text.ts';
 
 /**
@@ -172,7 +172,11 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       const run = state.runs?.[laneId];
       const lane = state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''];
       if (!run || !lane) return 'Nothing is waiting to run there.';
-      if (!runOpen(run) || run.versionId !== proposed.versionId) return 'That change is not the one waiting any more.';
+      if (run.versionId !== proposed.versionId) return 'That change is not the one waiting any more.';
+      // Said no to: the Mac's owner may still build it after all, and nobody else may change that answer.
+      if (runDeclined(run) && proposed.type === 'run.allowed') {
+        if (me.kind !== 'person' || !ownsLane(lane, judged, here)) return 'Only the owner of that Mac can build it after a no.';
+      } else if (!runOpen(run)) return 'That change is not the one waiting any more.';
       if (me.kind !== 'person' || levelOn(state, lane, judged, here) < 3) return 'Only people who may start processes on that Mac can build and run it.';
       const signed = deviceSigOf(proposed.signed);
       return { type: proposed.type, laneId, versionId: run.versionId, ...(signed ? { signed } : {}) };

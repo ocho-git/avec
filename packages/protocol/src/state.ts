@@ -4,7 +4,7 @@ import { repairFrameScale } from './frame-geometry.ts';
 import type { ScreenMap } from './map.ts';
 import type { LogEntry } from './ops.ts';
 import type { DeviceKey } from './signing.ts';
-import { levelOn } from './permissions.ts';
+import { levelOn, ownsLane } from './permissions.ts';
 import { subjectKey, type Comment, type Frame, type Id, type Iteration, type Lane, type Take, type Level, type Media, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
 
 export interface CanvasState {
@@ -92,6 +92,9 @@ export interface RunWait {
 
 /** Whether a card still waits for an answer: neither yes nor no yet. */
 export const runOpen = (run: RunWait | undefined): run is RunWait => !!run && run.allowedAt === undefined && run.declinedAt === undefined;
+
+/** Whether a card was said no to and not yes since: its owner may still build it after all. */
+export const runDeclined = (run: RunWait | undefined): run is RunWait => !!run && run.declinedAt !== undefined && run.allowedAt === undefined;
 
 /** In a Mac's own log, `entryHost` for that Mac itself. */
 export const THIS_MAC = '';
@@ -442,7 +445,9 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     case 'run.allowed': {
       const run = state.runs?.[op.laneId];
       const lane = state.lanes[op.laneId] ?? state.lanes[laneOfTake(state, op.laneId) ?? ''];
-      if (!runOpen(run) || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
+      if (!run || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
+      // An open card; or one said no to, which only the Mac's owner may still build after all.
+      if (!runOpen(run) && !(runDeclined(run) && (entry.room !== undefined || ownsLane(lane, entry.actor.id)))) break;
       // From someone who may start processes there; through the room, signed by a browser that Mac trusts. What a
       // Mac copies down it checked itself, with what it knows of who it is.
       const may = entry.room !== undefined || levelOn(state, lane, entry.actor.id) >= 3;

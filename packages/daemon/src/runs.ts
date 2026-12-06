@@ -7,7 +7,7 @@
 // its web preview is stopped and nothing builds it: not the build and stills after a turn, not a take's build, not
 // the agent's own `build_app`. The log says the build waits (`run.waiting`); the Mac's owner, or someone at level 3
 // here, says yes (`run.allowed`), checked on this Mac, and it builds, takes its stills and restarts the preview as usual.
-import { judgedAs, laneOfTake, levelOn, ownsLane, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type Take, type Version } from '@avec/protocol';
+import { judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type Take, type Version } from '@avec/protocol';
 import { git, snapshot } from './git.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
@@ -129,6 +129,8 @@ export class Runs {
    * held lane makes a version, and whenever a build, capture or preview meets the hold.
    */
   askHeld(lane: Lane): void {
+    // A change said no to and then undone: what waited behind it asks on its own.
+    if (this.#gone(lane) && this.lanes.newCheckout(lane.id) !== undefined) return this.askCheckout(lane);
     const hold = this.held(lane.id);
     if (!hold) return;
     // The card is for the change as it is now: an edit not yet a version becomes one, and its version asks.
@@ -141,8 +143,8 @@ export class Runs {
     const people = heldPeople(hold);
     const shows = (w: NonNullable<typeof waiting>) => w.by.id !== NEW_CHECKOUT_BY && people.every((p) => p.id === w.by.id || w.others?.some((o) => o.id === p.id));
     if (runOpen(waiting) && shows(waiting) && (!first || waiting.firstBuild)) return;
-    // Said no to as it is: not asked again until it changes.
-    if (waiting?.declinedAt !== undefined && waiting.versionId === versionId) return;
+    // Said no to as it is: the quiet card stays, for its owner to build it after all, and nothing asks again.
+    if (runDeclined(waiting) && waiting.versionId === versionId) return;
     this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, ...named(people), ...(first ? { firstBuild: true as const } : {}) });
   }
 
@@ -163,6 +165,8 @@ export class Runs {
       if (hold.tree && treeOf(origin.repoRoot) !== hold.tree && this.lanes.syncVersion(origin) === undefined) this.askHeld(origin);
     }
     if (this.held(lane.id) || this.#settled(lane)) return;
+    // Nothing of theirs in it: its own code builds, whatever was answered where the words came in.
+    if (!this.#changedBy(lane, sessionId)) return;
     this.hold(lane.id, by);
     this.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ ...this.#hold(lane.id)!, carried: sessionId }));
   }
@@ -177,6 +181,35 @@ export class Runs {
       const saved = JSON.parse(this.store.meta(`run-source:${sessionId}`) ?? 'null') as { by?: Who; also?: Who[] } | null;
       return saved?.by ? heldPeople({ by: saved.by, ...(saved.also ? { also: saved.also } : {}) }) : undefined;
     } catch { return undefined; }
+  }
+
+  /**
+   * A change said no to that is gone from the working copy: it is exactly as it was when the hold began, on the same
+   * commit and stash, so nothing of that person's is left to build. The hold ends, and what waited behind it (a first
+   * build) asks on its own. Not for a carried hold: it began after its change. Says whether it ended one.
+   */
+  #gone(lane: Lane): boolean {
+    const hold = this.#hold(lane.id);
+    if (!hold || hold.carried !== undefined || !hold.tree || !runDeclined(this.store.state.runs?.[lane.id])) return false;
+    if (treeOf(lane.repoRoot) !== hold.tree) return false;
+    const now = placeOf(lane.repoRoot);
+    if (hold.head === undefined || now.head !== hold.head || now.stash !== hold.stash) return false;
+    this.store.setMeta(`run-hold:${lane.id}`, 'null');
+    return true;
+  }
+
+  /**
+   * Whether a chat changed the lane since it was handed someone's words: an edit not yet a version, or a version it
+   * made since then. A project it only builds or captures in, exactly as it was, has no change of that person's in it.
+   */
+  #changedBy(lane: Lane, sessionId: string): boolean {
+    const state = this.store.state;
+    const versions = state.laneVersions[lane.id] ?? [];
+    const last = state.versions[versions.at(-1) ?? '']?.tree;
+    if (!last || treeOf(lane.repoRoot) !== last) return true;
+    const handed = Object.values(state.delivered).filter((d) => d.sessionId === sessionId).map((d) => d.at);
+    const since = handed.length ? Math.min(...handed) : 0;
+    return versions.some((id) => state.versions[id]?.sessionId === sessionId && (state.versions[id]?.createdAt ?? 0) >= since);
   }
 
   /** Whether the lane is exactly as it was when someone who may start processes here last said yes to it. */
@@ -205,6 +238,8 @@ export class Runs {
    * caller builds nothing. Looks at whose words reached the session that made it, and at a take that was picked.
    */
   afterVersion(lane: Lane, version: Version): boolean {
+    // A change said no to and then undone: a first build that waited behind it asks on its own.
+    if (this.#gone(lane) && this.lanes.newCheckout(lane.id) !== undefined) { this.askCheckout(lane); return true; }
     const made = this.#madeFor(lane, version);
     const known = this.held(lane.id);
     if (!known && !made.length) return false;
@@ -309,8 +344,11 @@ export class Runs {
     // it was checked for a trusted browser's signature already (devices.ts).
     if (!lane || entry.actor.kind !== 'person' || this.restricted(lane, entry.actor.id)) return;
     const waiting = this.store.state.runs?.[op.laneId];
-    // Taken by the log as this very answer: not one to a card already answered, a no included.
-    if (!waiting || waiting.versionId !== op.versionId || waiting.declinedAt !== undefined) return;
+    // Taken by the log as this very answer: not one to a card already answered. After a no, only the owner's yes,
+    // which the log took (state.ts).
+    if (!waiting || waiting.versionId !== op.versionId) return;
+    const afterNo = waiting.declinedAt !== undefined;
+    if (afterNo && (waiting.allowedAt !== entry.at || !ownsLane(lane, entry.actor.id, this.lanes.here))) return;
     if (waiting.allowedAt !== undefined && (waiting.allowedAt !== entry.at || waiting.allowedBy !== entry.actor.id)) return;
     if (op.laneId !== lane.id) {
       const build = this.#takes.get(op.laneId);
@@ -332,6 +370,8 @@ export class Runs {
       try { this.lanes.syncVersion(lane); } catch { this.askHeld(lane); }
       return;
     }
+    // Whoever was told it stays unbuilt is told it builds after all.
+    if (afterNo && hold) this.#tell(lane, hold, `${entry.actor.name} said yes after all, so this change is being built.`, 'done');
     if (holder) this.store.setMeta(`run-hold:${holder}`, 'null');
     // The sessions handed those words keep them: what they change after this yes asks again.
     for (const session of hold?.sessions ?? []) this.store.setMeta(`run-source:${session}`, JSON.stringify({ by: hold!.by, ...(hold!.also ? { also: hold!.also } : {}) }));
@@ -360,6 +400,11 @@ export class Runs {
     if (!lane || lane.id !== laneId || entry.actor.kind !== 'person' || !run || run.versionId !== versionId || run.declinedAt !== entry.at || run.declinedBy !== entry.actor.id) return;
     const hold = this.held(lane.id);
     if (!hold) return;
+    this.#tell(lane, hold, `${entry.actor.name} said no to building this change, so it stays unbuilt.`, 'not_done');
+  }
+
+  /** One line from the agent in every thread whose words the held change was made from. */
+  #tell(lane: Lane, hold: Hold, text: string, status: 'done' | 'not_done'): void {
     const people = new Set(heldPeople(hold).map((p) => p.id));
     const state = this.store.state;
     const threads = new Set<Id>();
@@ -371,14 +416,13 @@ export class Runs {
       const here = delivered.at >= (hold.since ?? 0) - 60_000 && (hold.sessions?.includes(delivered.sessionId) || state.threads[comment.threadId]?.anchor.laneId === lane.id);
       if (carried || here) threads.add(comment.threadId);
     }
-    const text = `${entry.actor.name} said no to building this change, so it stays unbuilt.`;
     for (const threadId of threads) {
       const thread = state.threads[threadId];
       const there = this.#local(thread?.anchor.laneId);
       if (!thread || !there || there.id !== thread.anchor.laneId) continue;
       const agent = Object.keys(state.deliveredByAgent).some((k) => k.endsWith(':codex') && state.comments[k.slice(0, -':codex'.length)]?.threadId === threadId) ? 'codex' : 'claude';
       const actor: Actor = { kind: 'agent', agent, laneId: there.id };
-      this.store.append(actor, { type: 'comment.added', comment: { id: newId('c'), threadId, author: actor, text, mentions: [], createdAt: Date.now(), reply: { status: 'not_done', commentIds: [] } } });
+      this.store.append(actor, { type: 'comment.added', comment: { id: newId('c'), threadId, author: actor, text, mentions: [], createdAt: Date.now(), reply: { status, commentIds: [] } } });
     }
   }
 

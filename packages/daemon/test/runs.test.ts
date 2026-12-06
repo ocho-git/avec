@@ -247,6 +247,7 @@ test('the owner can say no: the change stays unbuilt, the person who asked is to
   const { store, lane, runs, calls } = setup();
   const id = comment(store, lane, anna, 'anna0010');
   store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's1' }, { type: 'comment.delivered', commentId: id, sessionId: 's1' });
+  writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 10 // pink\n');
   runs.afterVersion(lane, version(store, lane, 'v_000010', 's1'));
   // Anna cannot say no to her own change's card for the owner either.
   store.append(anna, { type: 'run.declined', laneId: lane.id, versionId: 'v_000010' });
@@ -262,7 +263,36 @@ test('the owner can say no: the change stays unbuilt, the person who asked is to
   const before = store.state.seq;
   runs.askHeld(lane);
   assert.equal(store.state.runs![lane.id]!.declinedAt !== undefined && store.state.seq === before, true, 'the same change is not asked about again');
-  // A yes after a no is not taken: the card is answered.
-  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: 'v_000010' });
+  // The answer can change, by the owner alone: Bo, who may start processes here, cannot turn the no into a yes.
+  store.append(bo, { type: 'run.allowed', laneId: lane.id, versionId: 'v_000010' });
+  assert.equal(store.state.runs![lane.id]!.allowedAt, undefined);
   assert.deepEqual(calls.runs, []);
+  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: 'v_000010' });
+  assert.ok(store.state.runs![lane.id]!.allowedAt, 'the owner built it after all');
+  assert.deepEqual(calls.runs.map((r) => r.lane), [lane.id]);
+  assert.equal(runs.held(lane.id), undefined);
+  const told = Object.values(store.state.comments).filter((c) => c.threadId === 'th_anna0010' && c.reply).map((c) => c.text);
+  assert.equal(told.at(-1), 'Me said yes after all, so this change is being built.');
+});
+
+test('a change said no to and then undone lets go: a first build that waited behind it gets its own card', () => {
+  const { store, lanes, lane, runs } = setup();
+  const id = comment(store, lane, anna, 'anna0011');
+  store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's1' }, { type: 'comment.delivered', commentId: id, sessionId: 's1' });
+  writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 11 // pink\n');
+  // The project's first build has not been said yes to here: one card says both.
+  (lanes as unknown as { newCheckout: (id: string) => unknown }).newCheckout = (l: string) => (l === lane.id && !allowed ? {} : undefined);
+  let allowed = false;
+  (lanes as unknown as { checkoutAllowed: (id: string) => void }).checkoutAllowed = () => { allowed = true; };
+  runs.afterVersion(lane, version(store, lane, 'v_000011', 's1'));
+  assert.equal(store.state.runs![lane.id]!.firstBuild, true);
+  store.append(me, { type: 'run.declined', laneId: lane.id, versionId: 'v_000011' });
+  assert.equal(allowed, false, 'a no answers nothing about the first build');
+  // The owner undoes Anna's change: nothing of hers is left, so the first build asks on its own.
+  sh(lane.repoRoot, 'git', 'checkout', '--', 'A.swift');
+  runs.askHeld(lane);
+  assert.equal(runs.held(lane.id), undefined);
+  const card = store.state.runs![lane.id]!;
+  assert.equal(card.by.id, 'new-checkout', 'a card for the first build alone');
+  assert.equal(card.declinedAt, undefined);
 });

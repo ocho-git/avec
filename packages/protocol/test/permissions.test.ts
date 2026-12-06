@@ -305,3 +305,16 @@ test('running a held change needs level 3 there; a browser offers only its own k
   assert.equal(typeof offered === 'object' && offered.type === 'device.offered' && offered.personId, 'p_anna', 'always for whoever is signed in');
   assert.match(String(admit({ type: 'device.offered', personId: 'p_anna', deviceId: 'dv_nope', publicKey: key, name: 'x' }, state, anna)), /not a browser key/);
 });
+
+test('after a no, only the Mac’s owner may build the change after all', () => {
+  const { state, propose } = room();
+  trustJipsBrowser(state);
+  apply(state, { seq: state.seq + 1, at: 5000, actor: { kind: 'system' }, op: { type: 'run.waiting', laneId: 'lane_zwaailicht', versionId: 'v_000002', by: { id: 'p_anna', name: 'Anna' } }, origin: { host: 'host_mac', seq: 8 } });
+  propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_bo', level: 3 });
+  assert.equal(propose(jip, { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_000002', signed }), undefined);
+  assert.ok(state.runs?.lane_zwaailicht?.declinedAt, 'said no to');
+  assert.match(propose(bo, { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_000002' }) ?? '', /not the one waiting/, 'a no is not said twice');
+  assert.match(propose(bo, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000002' }) ?? '', /Only the owner/);
+  assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000002', signed }), undefined);
+  assert.equal(state.runs?.lane_zwaailicht?.allowedBy, 'p_jip', 'built after all');
+});

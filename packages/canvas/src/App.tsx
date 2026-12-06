@@ -39,7 +39,7 @@ import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
-import { isSeen, laneOfTake, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, runOpen, takeById, type RunWait } from '@avec/protocol';
+import { isSeen, laneOfTake, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, runDeclined, runOpen, takeById, type RunWait } from '@avec/protocol';
 import { browserDevice, trustedHere, untrustedLine } from './store/device-key.ts';
 import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
@@ -864,13 +864,15 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // Changes made for someone below level 3 on a Mac, waiting for a yes from someone who may start processes there.
   const runAsks = useMemo(() => Object.values(state.runs ?? {}).flatMap((run: RunWait) => {
     const lane = state.lanes[run.laneId] ?? state.lanes[laneOfTake(state, run.laneId) ?? ''];
-    if (!runOpen(run) || !lane || !viewer.me || levelOn(state, lane, viewer.me, viewer.here) < 3) return [];
+    if (!lane || !viewer.me || levelOn(state, lane, viewer.me, viewer.here) < 3) return [];
     const mine = ownsLane(lane, viewer.me, viewer.here);
+    // Said no to: a quiet card for the Mac's owner alone, who may still build it after all.
+    if (!runOpen(run) && !(runDeclined(run) && mine)) return [];
     // A new checkout's first build is its owner's to allow, nobody else's.
     if ((run.by.id === 'new-checkout' || run.firstBuild) && !mine) return [];
     return [{ run, lane, mine }];
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [state, rev, viewer]);
+    // Cards that wait for an answer first; the quiet ones after.
+  }).sort((a, b) => Number(runDeclined(a.run)) - Number(runDeclined(b.run))), [state, rev, viewer]); // eslint-disable-line react-hooks/exhaustive-deps
   const allowRun = useCallback(async (run: RunWait) => {
     const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId });
     if (!result.ok) say(result.reason, 'error');
@@ -1764,13 +1766,26 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             // Everyone whose request is in the change: "Anna’s", "Anna and Bo’s".
             const names = [run.by, ...(run.others ?? [])].map((p) => personName(state, p.id, viewer.names, p.name));
             const whose = `${names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`}’s`;
+            if (runDeclined(run)) {
+              const who = run.declinedBy === viewer.me ? 'You' : personName(state, run.declinedBy ?? '', viewer.names);
+              return (
+                <div key={run.laneId} className="mac-notice" data-quiet>
+                  <span className="mac-notice-text">{who} said no to {whose} change in {lane.title}.</span>
+                  {!untrusted && (
+                    <button type="button" className="text-button" onClick={() => void allowRun(run)}>
+                      Build it after all
+                    </button>
+                  )}
+                </div>
+              );
+            }
             return (
               <div key={run.laneId} className="mac-notice">
                 <span className="mac-notice-text">
                   {untrusted ?? (run.by.id === 'new-checkout'
                     ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
                     : run.firstBuild
-                      ? `${whose} change is ready in ${lane.title}, whose build commands have not run on ${mac} yet. Build and run both?`
+                      ? `${whose} change is ready in ${lane.title}, whose build commands have not run on ${mac} yet. Build and run both? Don’t build keeps the change unbuilt; the first build asks again once it is undone.`
                       : `${whose} ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
                 </span>
                 {!untrusted && run.by.id !== 'new-checkout' && (
