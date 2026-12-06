@@ -230,7 +230,7 @@ export class Runs {
     const sessions = [...new Set([...(known?.sessions ?? []), ...(sessionId ? [sessionId] : [])])];
     const tree = known ? known.tree : treeOf(lane.repoRoot);
     const where = known ? { head: known.head, stash: known.stash } : placeOf(lane.repoRoot);
-    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by, ...(also.length ? { also } : {}), preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}), ...(tree ? { tree } : {}), since: known?.since ?? Date.now(), ...(where.head !== undefined ? { head: where.head } : {}), ...(where.stash !== undefined ? { stash: where.stash } : {}) } satisfies Hold));
+    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by, ...(also.length ? { also } : {}), preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}), ...(tree ? { tree } : {}), since: known?.since ?? Date.now(), ...(where.head !== undefined ? { head: where.head } : {}), ...(where.stash !== undefined ? { stash: where.stash } : {}), ...(known?.carried !== undefined ? { carried: known.carried } : {}) } satisfies Hold));
   }
 
   /**
@@ -374,7 +374,8 @@ export class Runs {
     if (afterNo && hold) this.#tell(lane, hold, `${entry.actor.name} said yes after all, so this change is being built.`, 'done');
     if (holder) this.store.setMeta(`run-hold:${holder}`, 'null');
     // The sessions handed those words keep them: what they change after this yes asks again.
-    for (const session of hold?.sessions ?? []) this.store.setMeta(`run-source:${session}`, JSON.stringify({ by: hold!.by, ...(hold!.also ? { also: hold!.also } : {}) }));
+    // A carried hold's chat too: it names no session of this lane, but it is the chat that has the words.
+    for (const session of new Set([...(hold?.sessions ?? []), ...(hold?.carried ? [hold.carried] : [])])) this.store.setMeta(`run-source:${session}`, JSON.stringify({ by: hold!.by, ...(hold!.also ? { also: hold!.also } : {}) }));
     // The yes to a new checkout's first build, from its owner only: someone at level 3 may run a change, not say yes
     // to a checkout's own build commands.
     if (this.lanes.newCheckout(lane.id) && showedFirst) {

@@ -111,6 +111,14 @@ test('one yes settles a carried hold: the same chat building again does not hold
     await build();
     assert.equal(own.store.meta(`run-hold:${laneB.id}`), 'null', 'B as it was at the yes is not held again');
     assert.ok(own.store.state.runs![laneB.id]!.allowedAt, 'and no new card');
+    // The same chat changes B again and only ends its turn: that change asks again, like any held one.
+    const answered = own.store.state.runs![laneB.id]!.versionId;
+    await fetch(`${at}/hooks`, { method: 'POST', headers: agent, body: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's_anna1', cwd: b, permission_mode: 'default' }) });
+    writeFileSync(join(b, 'A.swift'), 'let b = 3 // again for Anna\n');
+    await fetch(`${at}/hooks`, { method: 'POST', headers: agent, body: JSON.stringify({ hook_event_name: 'Stop', session_id: 's_anna1', cwd: b, permission_mode: 'default' }) });
+    await until(() => own.store.state.runs![laneB.id]!.versionId !== answered, 'a new card for the new change');
+    assert.equal(own.store.state.runs![laneB.id]!.by.id, 'p_anna');
+    assert.equal(own.store.state.runs![laneB.id]!.allowedAt, undefined, 'not built without a yes');
   } finally { await own.close(); }
 });
 

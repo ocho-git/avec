@@ -269,7 +269,7 @@ test('the owner can say no: the change stays unbuilt, the person who asked is to
   assert.deepEqual(calls.runs, []);
   store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: 'v_000010' });
   assert.ok(store.state.runs![lane.id]!.allowedAt, 'the owner built it after all');
-  assert.deepEqual(calls.runs.map((r) => r.lane), [lane.id]);
+  assert.deepEqual((calls.runs as { lane: string }[]).map((r) => r.lane), [lane.id]);
   assert.equal(runs.held(lane.id), undefined);
   const told = Object.values(store.state.comments).filter((c) => c.threadId === 'th_anna0010' && c.reply).map((c) => c.text);
   assert.equal(told.at(-1), 'Me said yes after all, so this change is being built.');
