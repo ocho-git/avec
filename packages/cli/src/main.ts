@@ -68,7 +68,11 @@ async function ensureDaemon(): Promise<boolean> {
 }
 
 /** Stops the daemon: by asking it, or else by its pid, but only when that pid is the daemon that answers. */
-async function stopDaemon(): Promise<'stopped' | 'not running'> {
+/**
+ * Stops Avec. `forUpdate`: an update or rollback asked by hand, so Avec notes the previews that run, for the version
+ * that starts next to start them again, as after an update it makes by itself. Asked by hand, it stops even when busy.
+ */
+async function stopDaemon(forUpdate = false): Promise<'stopped' | 'not running'> {
   // launchd keeps a crashed daemon running, not one that stopped cleanly. It is unloaded too, until the next login.
   const unload = () => { if (launchAgentServes(home, port)) unloadLaunchAgent(); };
   const running = await health();
@@ -78,7 +82,7 @@ async function stopDaemon(): Promise<'stopped' | 'not running'> {
     return 'not running';
   }
   try {
-    const res = await fetch(`${base}/stop`, { method: 'POST', headers: ownerHeaders(), signal: AbortSignal.timeout(5000) });
+    const res = await fetch(`${base}/stop`, { method: 'POST', headers: { ...ownerHeaders(), 'content-type': 'application/json' }, body: JSON.stringify(forUpdate ? { reason: 'update', now: true } : {}), signal: AbortSignal.timeout(5000) });
     if (res.ok && await waitFor(false, 100)) { unload(); return 'stopped'; }
   } catch { /* Fall back to the pid. */ }
   let pid: number | undefined;
@@ -566,7 +570,7 @@ async function update(checkOnly: boolean): Promise<void> {
         if (stopped?.status === 409) { setAutoUpdate(home, { tried: undefined }); return; }
         if (!stopped?.ok || !await waitFor(false, 100)) throw new Error('Avec did not stop for the update.');
         if (launchAgentServes(home, port)) unloadLaunchAgent();
-      } else await stopDaemon();
+      } else await stopDaemon(true);
     }
     const installed = spawnSync('/bin/sh', [script, archive, prefix], { stdio: ['ignore', 'ignore', 'inherit'] });
     if (installed.status !== 0) {
@@ -607,7 +611,7 @@ async function rollback(): Promise<void> {
   hold(home, 'updating');
   try {
     const running = !!(await health());
-    if (running) await stopDaemon();
+    if (running) await stopDaemon(true);
     let back: string;
     try { ({ back } = swapReleases(prefix)); } catch (error) { if (running) await ensureDaemon(); throw error; }
     // A version rolled back from is not installed again by itself.

@@ -697,8 +697,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
       if (req.method === 'POST' && url.pathname === '/stop') {
         // An update stops Avec only at a quiet moment: checked again right before the switch.
-        const forUpdate = (await readJson(req).catch(() => ({} as Record<string, unknown>))).reason === 'update';
-        if (forUpdate && !idle()) return json(res, 409, { error: 'Busy: the update waits for a quiet moment.' });
+        const asked = await readJson(req).catch(() => ({} as Record<string, unknown>));
+        const forUpdate = asked.reason === 'update';
+        // `now`: the owner ran avec update or avec rollback by hand, and it stops as any stop does.
+        if (forUpdate && asked.now !== true && !idle()) return json(res, 409, { error: 'Busy: the update waits for a quiet moment.' });
         // The previews that run now are started again by the new version, so an update takes nothing away.
         if (forUpdate) writeFileSync(join(store.dir, RESUME_PREVIEWS), JSON.stringify({ lanes: web.runningLanes(), at: Date.now() }) + '\n');
         json(res, 200, { ok: true });

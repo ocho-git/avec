@@ -2,7 +2,7 @@
 // turned it off. The keys here are made for the test and thrown away.
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -100,4 +100,19 @@ test('Avec refuses to stop for an update while a turn runs, and stops for one wh
     delete own.store.state.running['s_busy'];
     assert.equal((await stop()).status, 200);
   } finally { await own.close(); }
+});
+
+test('avec update or rollback run by hand stops Avec even when busy, and notes the previews for the next version to start again', async () => {
+  const home = temp('hand');
+  const own = await startDaemon({ port: 0, home, tidyStills: false });
+  own.store.state.running['s_busy'] = 'turn_1';
+  const stopped = await fetch(`http://127.0.0.1:${own.port}/stop`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ reason: 'update', now: true }) });
+  assert.equal(stopped.status, 200);
+  for (let i = 0; i < 50 && !existsSync(join(own.store.dir, 'resume-previews.json')); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(existsSync(join(own.store.dir, 'resume-previews.json')), 'the previews to start again are noted');
+  await own.close().catch(() => undefined);
+  // Both paths the person runs by hand ask for it.
+  const cli = readFileSync(new URL('../../cli/src/main.ts', import.meta.url), 'utf8');
+  assert.match(cli, /} else await stopDaemon\(true\);/, 'avec update');
+  assert.match(cli, /if \(running\) await stopDaemon\(true\);\n\s+let back/, 'avec rollback');
 });
