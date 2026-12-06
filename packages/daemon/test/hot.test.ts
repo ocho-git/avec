@@ -9,6 +9,7 @@ import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import type { Actor, Lane, ScreenMap } from '@avec/protocol';
 import { bothGates, HotHosts } from '../src/capture/hot.ts';
+import { launchHot } from '../src/capture/hot-previews.ts';
 import { Lanes } from '../src/lanes.ts';
 import { Runs } from '../src/runs.ts';
 import { startDaemon } from '../src/server.ts';
@@ -222,6 +223,19 @@ test('the engine’s own “needs a rebuild”, and a host that dies, both build
   d.sim.kill();
   writeFileSync(join(d.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).italic()'));
   assert.deepEqual(await d.hot.reload(d.lane, d.sim, treeOf(d.root)), { kind: 'rebuild', reason: 'the preview host had stopped' });
+});
+
+test('after a capture the host starts with hot reload; one that does not start leaves the capture standing', async () => {
+  const s = setup();
+  s.allow();
+  assert.ok(await s.hot.build(s.lane, map, s.sim));
+  const queue = { run: <T>(job: () => Promise<T>) => job() };
+  await launchHot(s.hot, s.lane, map, Object.assign(s.sim, { queue }) as never, treeOf(s.root));
+  assert.ok(s.hot.running(s.lane.id) !== undefined, 'running, ready for the next change');
+  await s.hot.stop(s.lane.id, s.sim);
+  const failing = Object.assign(s.sim, { simctlWith: async () => { throw new Error('Unable to launch'); } });
+  await launchHot(s.hot, s.lane, map, failing as never, treeOf(s.root));
+  assert.equal(s.hot.running(s.lane.id), undefined, 'no host, so the next change takes today’s build');
 });
 
 test('in the daemon, the hold on a project stops its host with hot reload', async () => {

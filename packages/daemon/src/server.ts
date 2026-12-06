@@ -19,7 +19,7 @@ import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { bothGates, HotHosts } from './capture/hot.ts';
-import { buildPreviews, reloadPreviews } from './capture/hot-previews.ts';
+import { buildPreviews, launchHot, reloadPreviews } from './capture/hot-previews.ts';
 import { Simulator, Queue } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
 import { Runs } from './runs.ts';
@@ -293,10 +293,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // Previews first: they are the steady stills. Then the app itself, for the flows. Each is built only when
     // it has stills to take, or when someone is looking at it live.
     let previews: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
+    let hotReady = false;
     if (host && (read.map.screens.length || (was && !('app' in was)))) {
       // After a turn, the running host takes the change when it can (capture/hot.ts); otherwise today's build.
       const reloaded = files && capturedTree && capturedVersion && read.map.screens.length ? await reloadPreviews(hot, store, lane, read.map, sim, capturedTree, capturedVersion) : undefined;
-      previews = reloaded ?? await buildPreviews(hot, store, lane, read.map, sim, { records }, capturedTree, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree));
+      if (reloaded) previews = reloaded;
+      else ({ ready: hotReady, ...previews } = await buildPreviews(hot, store, lane, read.map, sim, { records }, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree)));
     }
     let built: { seconds: number; app: string } | undefined;
     let flows: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
@@ -308,6 +310,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const versionId = capturedVersion;
       if (built && share && versionId && read.map.app.bundleId) await share.publishBuild(lane.id, versionId, built.app, read.map.app.bundleId).catch((error) => console.error(`${new Date().toISOString()} the build was not published: ${error instanceof Error ? error.message : error}`));
     }
+    // The host just built, launched with hot reload for the next change.
+    if (hotReady && capturedTree) await launchHot(hot, lane, read.map, sim, capturedTree);
     // The capture borrowed the screen. Put back what someone was looking at, now running the new build.
     if (was) await openLive(lane, sim, was).catch(() => showing.delete(udid));
     return {

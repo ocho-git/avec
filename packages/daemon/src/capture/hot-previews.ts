@@ -38,20 +38,25 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
 }
 
 /**
- * Today's path for the preview stills: build, a launch and a still per state, with coverage. With hot reload, the
- * build has its settings, and the host is launched with the library afterwards, ready for the next change.
+ * Today's path for the preview stills: build, a launch and a still per state, with coverage. With hot reload the
+ * build has its settings; `ready` says the host can be launched with the library once the capture is done (`launchHot`).
  */
-export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage: { records: Records }, tree: string | undefined, versionId: Id | undefined, assertTree: () => void): Promise<Shot> {
+export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage: { records: Records }, versionId: Id | undefined, assertTree: () => void): Promise<Shot & { ready: boolean }> {
   const host = map.app.previewHost!;
-  const fast = hot.usable(lane, map) && tree !== undefined;
-  const built = (fast ? await sim.queue.run(() => hot.build(lane, map, sim)) : undefined) ?? await sim.queue.run(() => buildAndInstall(store.dir, lane, map, sim, host));
+  const hotBuilt = hot.usable(lane, map) ? await sim.queue.run(() => hot.build(lane, map, sim)) : undefined;
+  const built = hotBuilt ?? await sim.queue.run(() => buildAndInstall(store.dir, lane, map, sim, host));
   assertTree();
   const shot = await capturePreviews(store, lane, map, sim, built && { records: coverage.records, app: built.app }, undefined, versionId);
-  if (fast && built?.derived.endsWith('-hot')) {
-    await sim.queue.run(() => hot.launch(lane, map, sim, tree)).catch((error) => {
-      console.error(`${new Date().toISOString()} ${lane.title}: the preview host did not start with hot reload: ${error instanceof Error ? error.message : error}`);
-      hot.forget(lane.id);
-    });
-  }
-  return shot;
+  return { ...shot, ready: !!hotBuilt };
+}
+
+/**
+ * After a capture: the host just built, launched with the library, ready for the next change. Last, since walking the
+ * flows and installing the app can stop it.
+ */
+export async function launchHot(hot: HotHosts, lane: Lane, map: ScreenMap, sim: Simulator, tree: string): Promise<void> {
+  await sim.queue.run(() => hot.launch(lane, map, sim, tree)).catch((error) => {
+    console.error(`${new Date().toISOString()} ${lane.title}: the preview host did not start with hot reload: ${error instanceof Error ? error.message : error}`);
+    hot.forget(lane.id);
+  });
 }
