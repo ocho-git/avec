@@ -1,6 +1,6 @@
 // What decides what a build runs, and whether a worktree still has it exactly as the commit it was cut from. A
 // worktree of a project its owner already allowed builds without a card only while this says nothing differs.
-import { lstatSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { ScreenMap } from '@avec/protocol';
 import { git } from './git.ts';
@@ -96,14 +96,27 @@ export function sameBuildInputs(root: string, base: string, map: ScreenMap | und
     }
     // Any submodule not at the commit the project records, or with changes of its own.
     if (git(root, ['diff', '--name-only', base, '--', '.gitmodules'])) return false;
-    // One not checked out yet (-) builds nothing of its own; one at another commit (+) or in conflict (U) does.
-    if (git(root, ['submodule', 'status', '--recursive']).split('\n').some((line) => /^[+U]/.test(line))) return false;
+    // One not checked out yet (-) builds nothing of its own, while its folder is empty; one at another commit (+), in
+    // conflict (U), or not checked out but filled by hand, does: git compares nothing in that folder.
+    for (const line of git(root, ['submodule', 'status', '--recursive']).split('\n').filter(Boolean)) {
+      if (/^[+U]/.test(line)) return false;
+      const path = /^-\S+ (.+?)(?: \(.*\))?$/.exec(line)?.[1];
+      if (path && hasEntries(join(root, path))) return false;
+    }
     const links = gitlinks(root);
     if (links.length && git(root, ['diff', '--name-only', '--ignore-submodules=none', base, '--', ...links.map((p) => `:(literal)${p}`)])) return false;
     return true;
   } catch {
     return false;
   }
+}
+
+/** Whether a folder holds anything; a missing folder holds nothing. A link where the folder should be counts. */
+function hasEntries(path: string): boolean {
+  try {
+    if (lstatSync(path).isSymbolicLink()) return true;
+    return readdirSync(path).length > 0;
+  } catch { return false; }
 }
 
 function isFile(path: string): boolean {

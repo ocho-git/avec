@@ -90,6 +90,9 @@ test('a submodule that differs from what the project records brings the card bac
   const fresh = join(temp(), 'wt3');
   run(main, 'git', 'worktree', 'add', '-q', '-b', 'wt3', fresh);
   assert.equal(sameBuildInputs(fresh, base, undefined, main), true, 'a fresh worktree whose submodule is not checked out yet needs no card');
+  // Its folder filled by hand while git says it is not checked out: git compares nothing there, so it counts as changed.
+  writeFileSync(join(fresh, 'Deps', 'Lib', 'lib.swift'), 'brought by hand\n');
+  assert.equal(sameBuildInputs(fresh, base, undefined, main), false, 'a hand-filled submodule folder');
   writeFileSync(join(tree, 'Deps', 'Lib', 'lib.swift'), '2\n');
   assert.equal(sameBuildInputs(tree, base, undefined), false, 'changed inside');
 });
