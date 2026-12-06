@@ -50,7 +50,10 @@ test('a chat handed Anna’s words in one project carries her hold to another pr
     // A turn of the chat ending with no change does not lift the carried hold: only the owner's yes does.
     const captured = (await (await fetch(`${at}/tools/capture`, { method: 'POST', headers: agent, body: JSON.stringify({ cwd: b, session: 's_anna1' }) })).json()) as { errors?: string };
     assert.match(captured.errors ?? '', /asked for by Anna/);
-    own.store.append(own.me, { type: 'run.allowed', laneId: laneB.id, versionId: card.versionId });
+    // The turn ends: its change is a version, and the card the owner answers is for it.
+    await fetch(`${at}/hooks`, { method: 'POST', headers: agent, body: JSON.stringify({ hook_event_name: 'Stop', session_id: 's_anna1', cwd: b, permission_mode: 'default' }) });
+    await until(() => own.store.state.runs![laneB.id]!.versionId !== card.versionId, 'the card is for the turn’s version');
+    own.store.append(own.me, { type: 'run.allowed', laneId: laneB.id, versionId: own.store.state.runs![laneB.id]!.versionId });
     await until(() => own.store.meta(`run-hold:${laneB.id}`) === 'null', 'the owner’s yes releases B');
     assert.ok(own.store.meta(`run-hold:${laneA.id}`)?.includes('Anna'), 'A still waits for its own answer');
   } finally { await own.close(); }
@@ -99,9 +102,11 @@ test('one yes settles a carried hold: the same chat building again does not hold
     const build = () => fetch(`${at}/tools/build`, { method: 'POST', headers: agent, body: JSON.stringify({ cwd: b, session: 's_anna1' }) });
     await build();
     await until(() => own.store.state.runs?.[laneA.id]?.allowedAt === undefined && own.store.state.runs![laneA.id]!.by.id === 'p_anna', 'A shows its card at once');
-    const cardB = own.store.state.runs![laneB.id]!;
-    assert.equal(cardB.allowedAt, undefined);
-    own.store.append(own.me, { type: 'run.allowed', laneId: laneB.id, versionId: cardB.versionId });
+    assert.equal(own.store.state.runs![laneB.id]!.allowedAt, undefined);
+    const before = own.store.state.runs![laneB.id]!.versionId;
+    await fetch(`${at}/hooks`, { method: 'POST', headers: agent, body: JSON.stringify({ hook_event_name: 'Stop', session_id: 's_anna1', cwd: b, permission_mode: 'default' }) });
+    await until(() => own.store.state.runs![laneB.id]!.versionId !== before, 'the card is for the turn’s version');
+    own.store.append(own.me, { type: 'run.allowed', laneId: laneB.id, versionId: own.store.state.runs![laneB.id]!.versionId });
     await until(() => own.store.meta(`run-hold:${laneB.id}`) === 'null', 'yes on B');
     await build();
     assert.equal(own.store.meta(`run-hold:${laneB.id}`), 'null', 'B as it was at the yes is not held again');

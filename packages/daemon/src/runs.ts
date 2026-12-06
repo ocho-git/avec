@@ -109,6 +109,9 @@ export class Runs {
    */
   askHeld(lane: Lane): void {
     const hold = this.held(lane.id);
+    if (!hold) return;
+    // The card is for the change as it is now: an edit not yet a version becomes one, and its version asks.
+    try { if (this.lanes.syncVersion(lane) !== undefined) return; } catch { /* Asked about the newest version known. */ }
     const versionId = this.store.state.laneVersions[lane.id]?.at(-1);
     if (!hold || !versionId) return;
     const waiting = this.store.state.runs?.[lane.id];
@@ -127,14 +130,24 @@ export class Runs {
   carry(sessionId: string, lane: Lane): void {
     if (!sessionId) return;
     const origins = Object.values(this.store.state.lanes).filter((other) => this.#local(other.id) && this.#hold(other.id)?.sessions?.includes(sessionId));
-    if (!origins.length) return;
+    const by = origins.length ? this.#hold(origins[0]!.id)!.by : this.#source(sessionId);
+    if (!by) return;
     for (const origin of origins) {
       if (origin.id === lane.id) continue;
       const hold = this.#hold(origin.id)!;
       if (hold.tree && treeOf(origin.repoRoot) !== hold.tree && this.lanes.syncVersion(origin) === undefined) this.askHeld(origin);
     }
     if (this.held(lane.id) || this.#settled(lane)) return;
-    this.hold(lane.id, this.#hold(origins[0]!.id)!.by);
+    this.hold(lane.id, by);
+  }
+
+  /**
+   * Whose words a session was handed, once a yes has let go of the hold they began: the session still has them, so
+   * every change it makes after that yes asks again.
+   */
+  #source(sessionId: string | undefined): Who | undefined {
+    if (!sessionId) return undefined;
+    try { return (JSON.parse(this.store.meta(`run-source:${sessionId}`) ?? 'null') as { by?: Who } | null)?.by; } catch { return undefined; }
   }
 
   /** Whether the lane is exactly as it was when someone who may start processes here last said yes to it. */
@@ -173,6 +186,8 @@ export class Runs {
     const state = this.store.state;
     const versions = state.laneVersions[lane.id] ?? [];
     const before = state.versions[versions[versions.indexOf(version.id) - 1] ?? '']?.createdAt ?? 0;
+    const source = this.#source(version.sessionId);
+    if (source) return source;
     if (version.sessionId) {
       const handed = Object.entries(state.delivered).filter(([, d]) => d.sessionId === version.sessionId && d.at > before).map(([id]) => state.comments[id]).filter((c): c is Comment => !!c);
       const by = this.restrictedAuthor(lane, handed);
@@ -273,7 +288,16 @@ export class Runs {
     const showedFirst = waiting.firstBuild === true || waiting.by.id === NEW_CHECKOUT_BY;
     const holder = showedHold ? this.#holderOf(lane.id) : undefined;
     const hold = holder ? this.#hold(holder) : undefined;
+    // The yes is to the card's version. Changed since: that change is a version of its own and gets its own card.
+    const shown = this.store.state.versions[waiting.versionId]?.tree;
+    const now = treeOf(lane.repoRoot);
+    if (hold && shown && now && now !== shown) {
+      try { this.lanes.syncVersion(lane); } catch { this.askHeld(lane); }
+      return;
+    }
     if (holder) this.store.setMeta(`run-hold:${holder}`, 'null');
+    // The sessions handed those words keep them: what they change after this yes asks again.
+    for (const session of hold?.sessions ?? []) this.store.setMeta(`run-source:${session}`, JSON.stringify({ by: hold!.by }));
     // The yes to a new checkout's first build, from its owner only: someone at level 3 may run a change, not say yes
     // to a checkout's own build commands.
     if (this.lanes.newCheckout(lane.id) && showedFirst) {

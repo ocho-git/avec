@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import type { Actor, Lane, Version } from '@avec/protocol';
+import { snapshot } from '../src/git.ts';
 import { Lanes } from '../src/lanes.ts';
 import { Runs } from '../src/runs.ts';
 import { Store } from '../src/store.ts';
@@ -56,7 +57,7 @@ function comment(store: Store, lane: Lane, who: Actor, id: string) {
 }
 
 function version(store: Store, lane: Lane, id: string, sessionId: string): Version {
-  const v: Version = { id, laneId: lane.id, n: (store.state.laneVersions[lane.id]?.length ?? 0) + 1, kind: 'turn', tree: 't', files: [], summary: 'x', createdAt: Date.now() + 1, sessionId };
+  const v: Version = { id, laneId: lane.id, n: (store.state.laneVersions[lane.id]?.length ?? 0) + 1, kind: 'turn', tree: snapshot(lane.repoRoot), files: [], summary: 'x', createdAt: Date.now() + 1, sessionId };
   store.append({ kind: 'system' }, { type: 'version.created', version: v });
   return v;
 }

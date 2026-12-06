@@ -137,3 +137,32 @@ test('a new project already holding a change shows one card that says both', asy
     await until(() => own.store.meta(`run-hold:${lane.id}`) === 'null' && own.lanes.newCheckout(lane.id) === undefined, 'one yes covers both, as the card said');
   } finally { await own.close(); }
 });
+
+test('the yes is to the card’s version: a later edit gets its own card, and a change the same chat makes after the yes asks again', async () => {
+  const repo = temp('repo6'), home = temp('home6');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const own = await startDaemon({ port: 0, home, tidyStills: false });
+  const agent = { 'content-type': 'application/json', 'x-avec-agent': own.agentKey };
+  try {
+    const lane = await heldChange(own, repo);
+    await until(() => own.store.state.runs?.[lane.id]?.by.id === 'p_anna', 'card');
+    const first = own.store.state.runs![lane.id]!;
+    writeFileSync(join(repo, 'A.swift'), 'let a = 3 // more\n');
+    own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: first.versionId });
+    await until(() => own.store.state.runs![lane.id]!.versionId !== first.versionId, 'the later edit has a card of its own');
+    const second = own.store.state.runs![lane.id]!;
+    assert.equal(second.allowedAt, undefined);
+    assert.ok(own.store.meta(`run-hold:${lane.id}`)?.includes('Anna'), 'nothing built: still held');
+    own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: second.versionId });
+    await until(() => own.store.meta(`run-hold:${lane.id}`) === 'null', 'its yes releases it');
+    // The same chat changes it again: Anna's words are still in it, so this asks again.
+    const hook = (event: string) => fetch(`http://127.0.0.1:${own.port}/hooks`, { method: 'POST', headers: agent, body: JSON.stringify({ hook_event_name: event, session_id: 's_anna1', cwd: repo, permission_mode: 'default' }) });
+    await hook('UserPromptSubmit');
+    writeFileSync(join(repo, 'A.swift'), 'let a = 4\n');
+    await hook('Stop');
+    await until(() => own.store.state.runs![lane.id]!.allowedAt === undefined && own.store.state.runs![lane.id]!.versionId !== second.versionId, 'a new card');
+    assert.ok(own.store.meta(`run-hold:${lane.id}`)?.includes('Anna'));
+  } finally { await own.close(); }
+});
