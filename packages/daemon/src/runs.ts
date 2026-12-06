@@ -366,8 +366,10 @@ export class Runs {
     // The yes is to the card's version. Changed since: that change is a version of its own and gets its own card.
     const shown = this.store.state.versions[waiting.versionId]?.tree;
     const now = treeOf(lane.repoRoot);
+    // While the chat's turn still runs, the card stays open for the version known: the turn's end makes the change a
+    // version, and that card is answered. Never built on this yes: what changed after it nobody has seen.
     if (showedHold && shown && now && now !== shown) {
-      try { this.lanes.syncVersion(lane); } catch { this.askHeld(lane); }
+      try { if (this.lanes.syncVersion(lane) === undefined) this.askHeld(lane); } catch { this.askHeld(lane); }
       return;
     }
     // Whoever was told it stays unbuilt is told it builds after all.

@@ -1779,6 +1779,22 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                 </div>
               );
             }
+            // The chat is still changing it: a yes now could only answer what it has done so far, so the card waits.
+            const working = !take && run.by.id !== 'new-checkout' ? Object.values(state.turns).find((t) => t.laneId === lane.id && t.endedAt === undefined) : undefined;
+            if (working) {
+              return (
+                <div key={run.laneId} className="mac-notice" data-quiet>
+                  <span className="mac-notice-text">
+                    {untrusted ?? `${working.agent === 'codex' ? 'Codex' : 'Claude'} is still working on ${whose} change in ${lane.title}. You can build it once it finishes.`}
+                  </span>
+                  {!untrusted && (
+                    <button type="button" className="text-button" onClick={() => void declineRun(run)}>
+                      Don’t build
+                    </button>
+                  )}
+                </div>
+              );
+            }
             return (
               <div key={run.laneId} className="mac-notice">
                 <span className="mac-notice-text">

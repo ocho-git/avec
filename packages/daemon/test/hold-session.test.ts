@@ -50,6 +50,10 @@ test('a chat handed Anna’s words in one project carries her hold to another pr
     // A turn of the chat ending with no change does not lift the carried hold: only the owner's yes does.
     const captured = (await (await fetch(`${at}/tools/capture`, { method: 'POST', headers: agent, body: JSON.stringify({ cwd: b, session: 's_anna1' }) })).json()) as { errors?: string };
     assert.match(captured.errors ?? '', /asked for by Anna/);
+    // A yes while the turn still runs builds nothing it has not shown: the card stays open, and nothing is let go.
+    own.store.append(own.me, { type: 'run.allowed', laneId: laneB.id, versionId: card.versionId });
+    await until(() => own.store.state.runs![laneB.id]!.allowedAt === undefined, 'the card is open again');
+    assert.ok(own.store.meta(`run-hold:${laneB.id}`)?.includes('Anna'), 'still held');
     // The turn ends: its change is a version, and the card the owner answers is for it.
     await fetch(`${at}/hooks`, { method: 'POST', headers: agent, body: JSON.stringify({ hook_event_name: 'Stop', session_id: 's_anna1', cwd: b, permission_mode: 'default' }) });
     await until(() => own.store.state.runs![laneB.id]!.versionId !== card.versionId, 'the card is for the turn’s version');
