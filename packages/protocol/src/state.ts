@@ -80,12 +80,16 @@ export interface RunWait {
   by: { id: Id; name: string };
   /** Everyone else whose request is in the change. */
   others?: { id: Id; name: string }[];
-  /** Also the checkout's first build here: its build commands have not run on that Mac yet. */
+  /** Also the checkout's first build here: its build commands have not run on that Mac yet. Asked on its own. */
   firstBuild?: true;
+  /** The owner said yes to the first build alone, then. */
+  firstAllowedAt?: Time;
+  /** The owner's own edits are in the change too. */
+  mine?: true;
   at: Time;
   allowedAt?: Time;
   allowedBy?: Id;
-  /** The owner, or someone at level 3 there, said no: it stays unbuilt. */
+  /** The Mac's owner said no, to this version or an earlier one of the same change: it stays unbuilt. */
   declinedAt?: Time;
   declinedBy?: Id;
   /** The yes waits for this turn to end before the Mac builds: "Building when Claude finishes", while it runs. */
@@ -441,19 +445,28 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     }
     case 'run.waiting': {
       if (entry.actor.kind === 'person') break;
-      (state.runs ??= {})[op.laneId] = { laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.others?.length ? { others: op.others.slice(0, 20) } : {}), ...(op.firstBuild ? { firstBuild: true as const } : {}), at: entry.at };
+      (state.runs ??= {})[op.laneId] = {
+        laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.others?.length ? { others: op.others.slice(0, 20) } : {}), ...(op.firstBuild ? { firstBuild: true as const } : {}), ...(op.mine ? { mine: true as const } : {}), at: entry.at,
+        ...(op.declined ? { declinedAt: entry.at, declinedBy: op.declined } : {}),
+      };
       break;
     }
     case 'run.allowed': {
       const run = state.runs?.[op.laneId];
       const lane = state.lanes[op.laneId] ?? state.lanes[laneOfTake(state, op.laneId) ?? ''];
       if (!run || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
-      // An open card; or one said no to, which only the Mac's owner may still build after all.
-      if (!runOpen(run) && !(runDeclined(run) && (entry.room !== undefined || ownsLane(lane, entry.actor.id)))) break;
-      // From someone who may start processes there; through the room, signed by a browser that Mac trusts. What a
-      // Mac copies down it checked itself, with what it knows of who it is.
-      const may = entry.room !== undefined || levelOn(state, lane, entry.actor.id) >= 3;
-      if (!may || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
+      // From the Mac's owner alone; through the room, signed by a browser that Mac trusts. What a Mac copies down it
+      // checked itself, with what it knows of who owns it.
+      if ((entry.room === undefined && !ownsLane(lane, entry.actor.id)) || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
+      // The first build alone: the change's own question stays as it was.
+      if (op.firstBuild && run.firstBuild && run.by.id !== 'new-checkout') {
+        if (run.allowedAt !== undefined) break;
+        delete run.firstBuild;
+        run.firstAllowedAt = entry.at;
+        break;
+      }
+      // An open card; or one said no to, which the owner may still build after all.
+      if (!runOpen(run) && !runDeclined(run)) break;
       run.allowedAt = entry.at;
       run.allowedBy = entry.actor.id;
       break;
@@ -470,8 +483,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       // A lane's change only: a take nobody wants is left unpicked.
       const lane = state.lanes[op.laneId];
       if (!runOpen(run) || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
-      const may = entry.room !== undefined || levelOn(state, lane, entry.actor.id) >= 3;
-      if (!may || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
+      if ((entry.room === undefined && !ownsLane(lane, entry.actor.id)) || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
       run.declinedAt = entry.at;
       run.declinedBy = entry.actor.id;
       break;

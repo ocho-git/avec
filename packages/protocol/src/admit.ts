@@ -167,20 +167,19 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
     }
     case 'run.allowed':
     case 'run.declined': {
-      // Running a change is starting a process on that Mac: level 3 there, to say yes or no. The Mac checks again itself.
+      // Running a change is starting a process on that Mac: its owner alone answers. The Mac checks again itself.
       const laneId = typeof proposed.laneId === 'string' ? proposed.laneId : '';
       const run = state.runs?.[laneId];
       const lane = state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''];
       if (!run || !lane) return 'Nothing is waiting to run there.';
       if (run.versionId !== proposed.versionId) return 'That change is not the one waiting any more.';
       if (proposed.type === 'run.declined' && !state.lanes[laneId]) return 'A take is not said no to: leave it unpicked.';
-      // Said no to: the Mac's owner may still build it after all, and nobody else may change that answer.
-      if (runDeclined(run) && proposed.type === 'run.allowed') {
-        if (me.kind !== 'person' || !ownsLane(lane, judged, here)) return 'Only the owner of that Mac can build it after a no.';
-      } else if (!runOpen(run)) return 'That change is not the one waiting any more.';
-      if (me.kind !== 'person' || levelOn(state, lane, judged, here) < 3) return 'Only people who may start processes on that Mac can build and run it.';
+      if (me.kind !== 'person' || !ownsLane(lane, judged, here)) return 'Only the owner of that Mac answers whether a change runs on it.';
+      const firstOnly = proposed.type === 'run.allowed' && proposed.firstBuild === true;
+      const open = firstOnly ? run.firstBuild === true && run.allowedAt === undefined : proposed.type === 'run.allowed' ? runOpen(run) || runDeclined(run) : runOpen(run);
+      if (!open) return 'That change is not the one waiting any more.';
       const signed = deviceSigOf(proposed.signed);
-      return { type: proposed.type, laneId, versionId: run.versionId, ...(signed ? { signed } : {}) };
+      return { type: proposed.type, laneId, versionId: run.versionId, ...(firstOnly ? { firstBuild: true as const } : {}), ...(signed ? { signed } : {}) };
     }
     case 'lane.chatShared': {
       const lane = state.lanes[typeof proposed.laneId === 'string' ? proposed.laneId : ''];

@@ -42,6 +42,8 @@ export interface IterationsOptions {
   capture: (lane: Lane, take: Take, root: string, tree: string, anchor: Iteration['anchor']) => Promise<{ frames: number; problems: string[] }>;
   /** Where the takes' builds go, per take id, so they can be cleared with the take. */
   derivedDir?: string;
+  /** A take is about to come into its project as a version, picked by this person: the hold (runs.ts) may claim it. */
+  picking?: (lane: Lane, person: Id, takeId: Id) => void;
 }
 
 export class Iterations {
@@ -280,6 +282,8 @@ export class Iterations {
     } catch {
       throw new Error(`${take.letter} could not be brought in: the lane has changed the same lines since the takes started.`);
     }
+    // Picked by someone below level 3 here, the version it makes is held in their name (runs.ts).
+    this.#options.picking?.(lane, it.pickingBy ?? '', take.id);
     const tree = snapshot(lane.repoRoot);
     const versions = this.store.state.laneVersions[lane.id] ?? [];
     const last = this.store.state.versions[versions.at(-1) ?? ''];

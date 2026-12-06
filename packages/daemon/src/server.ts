@@ -14,7 +14,7 @@ import {
   admit, parseClientMessage, subjectKey,
   type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type ServerMessage, type Take,
 } from '@avec/protocol';
-import { buildAndInstall } from './capture/build.ts';
+import { buildAndInstall, stopBuilds } from './capture/build.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
@@ -318,6 +318,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   /** Puts a state's preview, or the app itself, on the simulator's screen. Waits its turn behind a capture. */
   async function openLive(lane: Lane, sim: Simulator, what: { app: true } | { screenId: string; stateId?: string; appearance?: 'light' | 'dark' }): Promise<string> {
+    // It launches with arguments and a preview from the working copy's map: the one gate (runs.ts) asks first.
+    const wait = runs.mayRun(lane);
+    if (wait) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
     const read = readMap(lane.repoRoot);
     if (!read || 'problems' in read) throw new Error('This lane has no usable screen map.');
     const map = read.map;
@@ -379,14 +382,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const shot = await capturePreviews(store, takeLane, map, sim, undefined, lane.id);
       return { frames: shot.frames.length, problems: shot.problems };
     });
-    if (runs.holdTake(lane, take, shoot)) return Promise.resolve({ frames: 0, problems: ['Its build waits for a yes from someone who may start processes on this Mac.'] });
+    if (runs.holdTake(lane, take, shoot)) return Promise.resolve({ frames: 0, problems: ['Its build waits for the yes of this Mac’s owner.'] });
     return shoot();
   }
   // Changes made for someone below level 3 here: nothing builds or serves them until a yes (runs.ts).
   const runs = new Runs(store, lanes, {
     stopPreview: (lane) => {
-      if (!web.status(lane).running) return false;
+      // A build of it already running stops too, and so does a capture of its web preview.
+      stopBuilds(lane.id);
+      web.stopBuilds(lane.id);
       webCaptures.get(lane.id)?.abort.abort(new Error('Preview stopped: a change waits for its owner.'));
+      if (!web.status(lane).running && !web.starting(lane.id)) return false;
       captureAgain.delete(lane.id);
       void web.stop(lane.id);
       return true;
@@ -408,6 +414,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   store.roomGate = devices.gate;
   const iterations = new Iterations(store, lanes, {
     capture: captureTake,
+    picking: (lane, person, takeId) => runs.picking(lane, person, takeId),
     agent: () => settings.takeAgent ?? 'claude',
     model: () => settings.takeModel,
     derivedDir: join(store.dir, 'derived'),
@@ -419,6 +426,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // Lanes' conversations with their agents, read from the transcripts on this Mac for whoever may see them.
   const chats = new Chats(store);
   const conversations = new Conversations(store, lanes, () => `http://127.0.0.1:${port}`, options.codexConnect);
+  // Words typed into an awake Codex chat by someone below level 3 here hold what it makes, as a comment's would.
+  conversations.onWords = (laneId, person, sessionId) => {
+    const lane = store.state.lanes[laneId];
+    if (lane && runs.restricted(lane, person.id)) runs.hold(laneId, { id: person.id, name: person.name }, sessionId);
+  };
   // What a woken agent asks its owner to allow.
   const approvals = new Approvals(store, lanes);
   // Agents woken from the canvas. Anyone awake when the daemon last stopped is asleep now: say so.
@@ -878,6 +890,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (token && !identity) return json(res, 403, { error: 'This agent session has ended.' });
         // Without a managed session's token, the reply must name a session this daemon knows in the thread's lane.
         const threadLane = store.state.threads[String(body.thread ?? '')]?.anchor.laneId;
+        if (threadLane && store.state.lanes[threadLane]) runs.carry(identity?.sessionId ?? (typeof body.session === 'string' ? body.session : ''), store.state.lanes[threadLane]!);
         if (!identity && threadLane && !(typeof body.session === 'string' && lanes.knowsSession(body.session, threadLane))) return json(res, 403, { error: 'Reply from an agent session working in this lane.' });
         return json(res, 200, lanes.reply(String(body.thread ?? ''), String(body.text ?? ''), String(body.status ?? ''), identity ?? { agent: body.agent === 'codex' ? 'codex' : 'claude', ...(typeof body.session === 'string' ? { sessionId: body.session } : {}) }, typeof body.receipt === 'string' ? body.receipt : undefined));
       }
@@ -893,6 +906,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
+        runs.carry(String(body.session ?? ''), lane);
         const input = typeof body.input === 'object' && body.input !== null ? (body.input as Record<string, unknown>) : {};
         const id = approvals.ask(lane.id, String(body.session ?? ''), String(body.tool_name ?? 'a tool'), input);
         const answer = await approvals.answer(id);
@@ -908,8 +922,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
-        if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A build acts only on the project of the chat that asks.' });
+        // Any build request from a chat counts as it being seen there, before anything else is checked.
         runs.carry(askerSession(req, body), lane);
+        if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A build acts only on the project of the chat that asks.' });
         return json(res, 200, await buildForAgent(lane, body.runtime === 'web' ? 'web' : body.runtime === 'ios' ? 'ios' : undefined));
       }
 
@@ -919,6 +934,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const asker = url.searchParams.get('session') || (url.searchParams.get('codex') === '1' ? runningCodexSession() ?? '' : '');
         const sessionLane = store.state.lanes[lanes.sessionLane(asker) ?? ''];
         const lane = at(url.searchParams.get('cwd')) ?? sessionLane ?? at(url.searchParams.get('fallback'));
+        if (lane) runs.carry(asker, lane);
         return lane ? json(res, 200, { cwd: lane.repoRoot }) : json(res, 404, { error: 'Not a lane on this Mac.' });
       }
       // A fresh capture of the lane's screens, for the agent: the same capture `avec capture` runs, in the simulator
@@ -927,8 +943,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
-        if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A capture acts only on the project of the chat that asks.' });
         runs.carry(askerSession(req, body), lane);
+        if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A capture acts only on the project of the chat that asks.' });
         // A new project's first build, or a change made for someone below level 3 here, runs only after a yes (runs.ts).
         const wait = runs.mayRun(lane);
         if (wait?.kind === 'first') return json(res, 200, { ok: false, waits: true, errors: NEW_CHECKOUT });

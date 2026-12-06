@@ -9,6 +9,14 @@ import type { Simulator } from './simulator.ts';
 
 const run = promisify(execFile);
 
+/** Builds running now, by lane: a hold (runs.ts) stops them. */
+const running = new Map<string, Set<AbortController>>();
+
+/** Stops every build of the lane that is running now. */
+export function stopBuilds(laneId: string): void {
+  for (const abort of running.get(laneId) ?? []) abort.abort();
+}
+
 /**
  * Builds and installs when the map names a project and a scheme. Without them the app is taken as installed already.
  * Returns how long the build took and where the app is, or undefined when there was nothing to build.
@@ -20,13 +28,20 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
   if (!project || !scheme) return undefined;
   const derived = join(home, 'derived', lane.id);
   const started = Date.now();
+  const abort = new AbortController();
+  const mine = running.get(lane.id) ?? new Set();
+  running.set(lane.id, mine.add(abort));
   try {
-    await run('xcodebuild', ['build', '-project', join(lane.repoRoot, project), '-scheme', scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings], { maxBuffer: 50_000_000, timeout: 20 * 60_000 });
+    await run('xcodebuild', ['build', '-project', join(lane.repoRoot, project), '-scheme', scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal });
   } catch (error) {
+    if (abort.signal.aborted) throw new Error('The build was stopped: a change waits for its owner.');
     const output = String((error as { stdout?: string }).stdout ?? '') + String((error as { stderr?: string }).stderr ?? '');
     const errors = output.split('\n').filter((line) => /error:/.test(line)).slice(0, 8);
     throw new Error(`The app did not build.\n${errors.join('\n') || output.slice(-1500)}`);
+  } finally {
+    mine.delete(abort);
   }
+  if (abort.signal.aborted) throw new Error('The build was stopped: a change waits for its owner.');
   const products = join(derived, 'Build', 'Products', 'Debug-iphonesimulator');
   const apps = existsSync(products) ? readdirSync(products).filter((name) => name.endsWith('.app')) : [];
   let app: string | undefined;

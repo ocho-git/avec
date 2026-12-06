@@ -136,8 +136,11 @@ export class Lanes {
    * that itself; it does not take the room's word for it.
    */
   here: Here = {};
-  /** A session edited, with a tool, a file of another of this Mac's projects than the one it works in (runs.ts). */
-  onForeignEdit: ((sessionId: string, lane: Lane) => void) | undefined;
+  /**
+   * A session showed itself in one of this Mac's projects: a hook from its folder, an edit of a file in it, a shell
+   * command naming its folder (runs.ts).
+   */
+  onSeen: ((sessionId: string, lane: Lane) => void) | undefined;
 
   constructor(store: Store) {
     // Where delivery stood before a restart, as the queue kept it: a paused delivery still reads paused.
@@ -212,7 +215,7 @@ export class Lanes {
       const turn = state.turns[turnId];
       // Only this Mac's own turns: another Mac ends its own. Quiet for that long counts from the last sign of life.
       if (!turn || !this.isLocal(state.lanes[turn.laneId])) continue;
-      const lastSign = Math.max(turn.startedAt, turn.edits?.at(-1)?.at ?? 0, this.#sessions.get(sessionId)?.lastSeen ?? 0, this.#touched.get(sessionId) ?? 0);
+      const lastSign = Math.max(turn.startedAt, turn.edits?.at(-1)?.at ?? 0, this.#sessions.get(sessionId)?.lastSeen ?? 0, this.#touched.get(sessionId) ?? 0, Number(this.store.meta(`last-seen:${sessionId}`) ?? 0));
       if (now - lastSign < olderThanMs) continue;
       this.store.append(system, { type: 'turn.ended', laneId: turn.laneId, sessionId, summary: '' });
       ended++;
@@ -413,6 +416,15 @@ export class Lanes {
     const session = this.#sessions.get(sessionId);
     if (session) session.lastSeen = Date.now();
     else this.#touched.set(sessionId, Date.now());
+    this.#remember(sessionId);
+  }
+  /**
+   * A session's last sign of life, kept in the store too (at most every half minute), so a restart does not take a
+   * chat that is still working for one gone quiet and end its turn under it.
+   */
+  #remember(sessionId: string): void {
+    const now = Date.now();
+    if (now - Number(this.store.meta(`last-seen:${sessionId}`) ?? 0) >= 30_000) this.store.setMeta(`last-seen:${sessionId}`, String(now));
   }
   /** Signs of life from sessions no hook has introduced yet in this process. */
   #touched = new Map<string, number>();
@@ -458,7 +470,9 @@ export class Lanes {
     // Only a prompt someone typed makes a worktree a lane: other hooks only find lanes that are there.
     const lane = this.laneAt(e.cwd, e.hook_event_name === 'UserPromptSubmit');
     if (!lane) return r(undefined); // Not one of our lanes: say nothing, change nothing.
-    const session = this.#sessions.get(e.session_id) ?? { laneId: lane.id, agent: e.agent ?? 'claude', lastSeen: 0 };
+    const session = this.#sessions.get(e.session_id) ?? this.#recall(e.session_id) ?? { laneId: lane.id, agent: e.agent ?? 'claude', lastSeen: 0 };
+    // Where it works now is kept in the store too: after a restart, a build it asks for is judged by the same lane.
+    if (session.laneId !== lane.id || this.store.meta(`session-lane:${e.session_id}`) === undefined) this.store.setMeta(`session-lane:${e.session_id}`, JSON.stringify({ laneId: lane.id, agent: e.agent ?? session.agent }));
     session.laneId = lane.id;
     session.lastSeen = Date.now();
     this.#sessions.set(e.session_id, session);
@@ -466,6 +480,13 @@ export class Lanes {
     if (!this.#woken.has(e.session_id) && typeof e.permission_mode === 'string' && e.permission_mode && this.store.meta(`permission-mode:${e.session_id}`) !== e.permission_mode) this.store.setMeta(`permission-mode:${e.session_id}`, e.permission_mode);
     // The session is working again: whatever was offered to it arrived.
     this.#ack(e.session_id);
+    this.#remember(e.session_id);
+    // Wherever the chat shows itself, a held one is seen: here, and in any other project its shell command names.
+    this.onSeen?.(e.session_id, lane);
+    if (typeof e.tool_input?.command === 'string') {
+      const command = e.tool_input.command;
+      for (const other of Object.values(this.store.state.lanes)) if (other.id !== lane.id && this.isLocal(other) && !other.retiredAt && command.includes(other.repoRoot)) this.onSeen?.(e.session_id, other);
+    }
     const actor: Actor = { kind: 'agent', agent: session.agent, laneId: lane.id, sessionId: e.session_id };
     if (e.transcript_path && e.hook_event_name === 'UserPromptSubmit') this.store.setMeta(`transcript:${lane.id}:${session.agent}`, JSON.stringify({ sessionId: e.session_id, path: e.transcript_path }));
     if (e.transcript_path && (e.hook_event_name === 'Stop' || e.hook_event_name === 'UserPromptSubmit')) {
@@ -490,7 +511,7 @@ export class Lanes {
           const rel = relative(lane.repoRoot, full);
           if (rel.startsWith('../') || isAbsolute(rel)) {
             const other = this.laneAt(dirname(full));
-            if (other && other.id !== lane.id) this.onForeignEdit?.(e.session_id, other);
+            if (other && other.id !== lane.id) this.onSeen?.(e.session_id, other);
             continue;
           }
           const stills = this.#stillsFor(lane, rel);
@@ -1007,8 +1028,10 @@ export class Lanes {
     // Only this Mac's own turns: another Mac's log can name any session.
     const turns = Object.values(this.store.state.turns).filter((t) => t.sessionId === sessionId && this.isLocal(this.store.state.lanes[t.laneId]));
     const last = turns.sort((a, b) => b.startedAt - a.startedAt)[0];
-    if (!last) return undefined;
-    const session: Session = { laneId: last.laneId, agent: last.agent ?? 'claude', lastSeen: last.endedAt ?? last.startedAt };
+    const kept = JSON.parse(this.store.meta(`session-lane:${sessionId}`) ?? 'null') as { laneId: Id; agent: AgentKind } | null;
+    const laneId = kept && this.isLocal(this.store.state.lanes[kept.laneId]) ? kept.laneId : last?.laneId;
+    if (!laneId) return undefined;
+    const session: Session = { laneId, agent: kept?.agent ?? last?.agent ?? 'claude', lastSeen: Math.max(last?.endedAt ?? last?.startedAt ?? 0, Number(this.store.meta(`last-seen:${sessionId}`) ?? 0)) };
     this.#sessions.set(sessionId, session);
     return session;
   }

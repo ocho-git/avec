@@ -289,11 +289,13 @@ test('a drawing or picture is removed only by whoever made it, or the canvas’s
   assert.equal(propose(anna, { type: 'media.removed', mediaId: 'md_000001' }), undefined);
 });
 
-test('running a held change needs level 3 there; a browser offers only its own key', () => {
+test('only the Mac’s owner answers whether a held change runs; a browser offers only its own key', () => {
   const { state, propose } = room();
   apply(state, { seq: state.seq + 1, at: 5000, actor: { kind: 'system' }, op: { type: 'run.waiting', laneId: 'lane_zwaailicht', versionId: 'v_000001', by: { id: 'p_anna', name: 'Anna' } }, origin: { host: 'host_mac', seq: 7 } });
   propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 });
-  assert.match(propose(anna, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001' }) ?? '', /start processes/);
+  assert.match(propose(anna, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001' }) ?? '', /Only the owner/);
+  propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_bo', level: 3 });
+  assert.match(propose(bo, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001' }) ?? '', /Only the owner/, 'not someone at level 3 either');
   assert.match(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_old' }) ?? '', /not the one waiting/);
   assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001' }), undefined);
   assert.equal(state.runs?.lane_zwaailicht?.allowedAt, undefined, 'unsigned through the room: still asked');
@@ -313,7 +315,7 @@ test('after a no, only the Mac’s owner may build the change after all', () => 
   propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_bo', level: 3 });
   assert.equal(propose(jip, { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_000002', signed }), undefined);
   assert.ok(state.runs?.lane_zwaailicht?.declinedAt, 'said no to');
-  assert.match(propose(bo, { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_000002' }) ?? '', /not the one waiting/, 'a no is not said twice');
+  assert.match(propose(jip, { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_000002', signed }) ?? '', /not the one waiting/, 'a no is not said twice');
   assert.match(propose(bo, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000002' }) ?? '', /Only the owner/);
   assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000002', signed }), undefined);
   assert.equal(state.runs?.lane_zwaailicht?.allowedBy, 'p_jip', 'built after all');

@@ -146,3 +146,18 @@ test('the room cannot resolve or release this Mac’s threads for someone who ma
   assert.ok(t.fromRoom(jip, { type: 'thread.reopened', threadId: thread.id }), 'and so may its author and the Mac’s owner');
   assert.equal(t.fromRoom(anna, { type: 'device.trusted', deviceId: 'dv_000000000000000000000000', trusted: true }), undefined, 'only this Mac says what it trusts');
 });
+
+test('a change’s card is answered from the room by this Mac’s owner alone, and the room never says a yes waits for a turn here', () => {
+  const t = setup();
+  const cy: Actor = { kind: 'person', id: 'p_cy', name: 'Cy' };
+  t.store.append(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_cy', level: 3 });
+  t.store.append({ kind: 'system' }, { type: 'run.waiting', laneId: t.lane.id, versionId: 'v_000001', by: { id: 'p_anna', name: 'Anna' } });
+  const fromCy = offerAndTrust(t, cy);
+  const yes = { type: 'run.allowed', laneId: t.lane.id, versionId: 'v_000001' } as const;
+  assert.equal(t.fromRoom(cy, { ...yes, signed: signOp(yes, fromCy) }), undefined, 'Cy may start processes here, signed by a trusted browser, and still does not answer');
+  assert.equal(t.fromRoom({ kind: 'system' }, { type: 'run.queued', laneId: t.lane.id, versionId: 'v_000001', turnId: 'turn_1' }), undefined, 'only this Mac says a yes waits for its own turn');
+  const fromJip = offerAndTrust(t);
+  assert.ok(t.fromRoom(jip, { ...yes, signed: signOp(yes, fromJip) }), 'the owner does');
+  const first = { ...yes, firstBuild: true as const };
+  assert.notEqual(signedText(first, CANVAS, 1), signedText(yes, CANVAS, 1), 'a yes to the first build alone is signed as such');
+});

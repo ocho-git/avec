@@ -861,21 +861,24 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (!result.ok) say(result.reason, 'error');
   }, [raised, you, propose, say]);
   const running = useMemo(() => (source === 'daemon' ? othersRunning(state, viewer) : []), [state, rev, source, viewer]);
-  // Changes made for someone below level 3 on a Mac, waiting for a yes from someone who may start processes there.
+  // Changes made for someone below level 3 on a Mac, waiting for the yes of that Mac's owner, who alone answers.
   const runAsks = useMemo(() => Object.values(state.runs ?? {}).flatMap((run: RunWait) => {
     const lane = state.lanes[run.laneId] ?? state.lanes[laneOfTake(state, run.laneId) ?? ''];
-    if (!lane || !viewer.me || levelOn(state, lane, viewer.me, viewer.here) < 3) return [];
-    const mine = ownsLane(lane, viewer.me, viewer.here);
-    // Said no to: a quiet card for the Mac's owner alone, who may still build it after all. Said yes to while a turn
-    // still runs: a quiet card while that very turn is the running one, as its Mac says (`run.queued`).
-    if (!runOpen(run) && !(runDeclined(run) && mine) && !queuedOn(state, run)) return [];
-    // A new checkout's first build is its owner's to allow, nobody else's.
-    if ((run.by.id === 'new-checkout' || run.firstBuild) && !mine) return [];
+    if (!lane || !viewer.me || !ownsLane(lane, viewer.me, viewer.here)) return [];
+    const mine = true;
+    // Said no to: a quiet card, which may still be built after all. Said yes to while a turn still runs: a quiet card
+    // while that very turn is the running one, as its Mac says (`run.queued`).
+    if (!runOpen(run) && !runDeclined(run) && !queuedOn(state, run)) return [];
     return [{ run, lane, mine }];
     // Cards that wait for an answer first; the quiet ones after.
   }).sort((a, b) => Number(runDeclined(a.run)) - Number(runDeclined(b.run))), [state, rev, viewer]); // eslint-disable-line react-hooks/exhaustive-deps
   const allowRun = useCallback(async (run: RunWait) => {
     const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId });
+    if (!result.ok) say(result.reason, 'error');
+  }, [propose, say]);
+  // The worktree's first build alone, asked on the same card as someone's change: the change's own question stays.
+  const allowFirstBuild = useCallback(async (run: RunWait) => {
+    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, firstBuild: true });
     if (!result.ok) say(result.reason, 'error');
   }, [propose, say]);
   // No: the change stays unbuilt, and whoever asked is told in their thread.
@@ -1767,11 +1770,21 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             // Everyone whose request is in the change: "Anna’s", "Anna and Bo’s".
             const names = [run.by, ...(run.others ?? [])].map((p) => personName(state, p.id, viewer.names, p.name));
             const whose = `${names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`}’s`;
+            // The owner's own edits since are in the same version, and a yes builds them together.
+            const withMine = run.mine ? ', with your own edits in it,' : '';
+            const firstBuild = !untrusted && run.firstBuild && run.by.id !== 'new-checkout' && (
+              <button type="button" className="text-button" onClick={() => void allowFirstBuild(run)}>
+                Allow its first build
+              </button>
+            );
             if (runDeclined(run)) {
               const who = run.declinedBy === viewer.me ? 'You' : personName(state, run.declinedBy ?? '', viewer.names);
               return (
                 <div key={run.laneId} className="mac-notice" data-quiet>
-                  <span className="mac-notice-text">{who} said no to {whose} change in {lane.title}.</span>
+                  <span className="mac-notice-text">
+                    {who} said no to {whose} change in {lane.title}{withMine.replace(/,$/, '')}.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}
+                  </span>
+                  {firstBuild}
                   {!untrusted && (
                     <button type="button" className="text-button" onClick={() => void allowRun(run)}>
                       Build it after all
@@ -1794,9 +1807,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                   {untrusted ?? (run.by.id === 'new-checkout'
                     ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
                     : run.firstBuild
-                      ? `${whose} change is ready in ${lane.title}, whose build commands have not run on ${mac} yet. Build and run both? Don’t build keeps the change unbuilt and answers nothing about the first build.`
-                      : `${whose} ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
+                      ? `${whose} change${withMine} is ready in ${lane.title}, whose build commands have not run on ${mac} yet. Allow its first build on its own, or build and run both.`
+                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready. Build and run it on ${mac}?`)}
                 </span>
+                {firstBuild}
                 {/* A take nobody wants is left unpicked; a no is for a lane's change. */}
                 {!untrusted && run.by.id !== 'new-checkout' && !take && (
                   <button type="button" className="text-button" onClick={() => void declineRun(run)}>

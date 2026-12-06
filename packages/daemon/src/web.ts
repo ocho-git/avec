@@ -42,6 +42,11 @@ export class WebProjects {
     })();
     return running.scan;
   }
+  /** Whether the lane's preview is starting now. */
+  starting(laneId: string): boolean { return this.#starting.has(laneId); }
+  /** Builds of the lane running now, stopped by a hold (runs.ts). */
+  #builds = new Map<string, Set<ChildProcess>>();
+  stopBuilds(laneId: string): void { for (const child of this.#builds.get(laneId) ?? []) this.#kill(child); }
   start(lane: Lane): Promise<object> {
     const pending = this.#starting.get(lane.id);
     if (pending) return pending;
@@ -150,7 +155,10 @@ export class WebProjects {
     const config = read.map.app.web, args = config.build!;
     const started = Date.now();
     return new Promise<{ ok: boolean; seconds: number; errors?: string }>(resolveResult => {
-      const child = spawn(args[0]!, args.slice(1), { cwd: resolve(lane.repoRoot, config.cwd ?? '.'), stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(args[0]!, args.slice(1), { cwd: resolve(lane.repoRoot, config.cwd ?? '.'), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      const builds = this.#builds.get(lane.id) ?? new Set();
+      this.#builds.set(lane.id, builds.add(child));
+      child.once('exit', () => builds.delete(child)); child.once('error', () => builds.delete(child));
       let output = ''; const readOutput = (b: Buffer) => { output = (output + b.toString()).slice(-8000); };
       child.stdout.on('data', readOutput); child.stderr.on('data', readOutput);
       const timer = setTimeout(() => child.kill('SIGTERM'), 300_000);

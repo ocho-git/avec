@@ -8,7 +8,7 @@
 // agent off.
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import {
-  deviceCode, deviceIdFromHash, deviceKeyText, judgedAs, laneOfTake, levelOn, mayChangeThread, ownsLane, runDeclined, signedText, SIGNATURE_MAX_AGE_MS,
+  deviceCode, deviceIdFromHash, deviceKeyText, judgedAs, laneOfTake, mayChangeThread, ownsLane, signedText, SIGNATURE_MAX_AGE_MS,
   type DeviceKey, type Id, type Lane, type LogEntry, type SignedOp,
 } from '@avec/protocol';
 import type { Lanes } from './lanes.ts';
@@ -143,9 +143,7 @@ export class Devices {
       case 'run.declined': {
         const lane = this.#local(op.laneId);
         if (!lane) return entry;
-        if (!person || levelOn(state, lane, person, here) < 3) return 'Only people who may start processes on this Mac can run a change on it.';
-        // After a no, only this Mac's owner may build it after all.
-        if (op.type === 'run.allowed' && runDeclined(state.runs?.[op.laneId]) && !ownsLane(lane, person, here)) return 'Only the owner of this Mac can build it after a no.';
+        if (!person || !ownsLane(lane, person, here)) return 'Only the owner of this Mac answers whether a change runs on it.';
         return this.#unsigned(op, person) ?? entry;
       }
       case 'thread.resolved':
@@ -162,6 +160,7 @@ export class Devices {
       case 'turn.ended':
       case 'file.changed':
       case 'run.waiting':
+      case 'run.queued':
         return this.#local(op.laneId) ? 'Only this Mac says what its own agents do.' : entry;
       case 'version.created':
         return this.#local(op.version.laneId) ? 'Only this Mac says what its own agents do.' : entry;
