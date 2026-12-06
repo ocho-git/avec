@@ -56,6 +56,11 @@ The article's "7.9 s for a file's first save" did not show here: the first save 
 5. **Scope the watcher.** Without `INJECTION_DIRECTORIES` it watches the whole home folder. Give it the lane's worktree and the lane's own build logs, which also makes "one worktree per running host" true by construction.
 6. **The 2-second target holds for the reload itself** (1.3 to 1.8 s to pixels, median). What is left is drawing more sizes and writing files (spikes 19 and 21).
 
+## Found later (spike 21)
+
+- Edits inside a `private` view did not reload at all, while InjectionLite reported success: private symbols are local and cannot be rebound. All edits above were to internal declarations. Building with `-Xfrontend -enable-private-imports` fixes it; see `21-reload-redraw.md`.
+- Xcode keeps only its last few build logs, so InjectionLite can lose a file's compile command after several incremental builds.
+
 ## Not covered
 
 - A large app. zwaailicht has 35 Swift files; compile times per file will grow with file size and imports.

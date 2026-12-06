@@ -10,6 +10,8 @@ sim=$(cat $here/build/sim-main.txt)
 extra=()
 if [[ $mode == hot ]]; then
   extra=(EMIT_FRONTEND_COMMAND_LINES=YES 'OTHER_LDFLAGS=$(inherited) -Xlinker -interposable' COMPILATION_CACHE_ENABLE_CACHING=NO)
+  # PRIVATE=1: private declarations get exported symbols, so a reload can rebind them (spike 21).
+  [[ -n $PRIVATE ]] && extra+=('OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -enable-private-imports')
 fi
 xcodebuild build -project $here/testbed/ios/Zwaailicht.xcodeproj -scheme ZwaailichtPreviewHost -configuration Debug \
   -destination "id=$sim" -derivedDataPath $dd -clonedSourcePackagesDirPath $here/build/spm -quiet \

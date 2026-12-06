@@ -41,7 +41,11 @@ enum SizeRenderer {
         NotificationCenter.default.addObserver(forName: Notification.Name("INJECTION_BUNDLE_NOTIFICATION"), object: nil, queue: .main) { _ in
             Task { @MainActor in
                 reloads += 1
-                await renderAll(targets: targets, devices: devices, out: out + "/reload-\(reloads)", wait: wait, pass: "reload-\(reloads)")
+                // -renderRequest <file>: the previews to draw after this reload, written by the daemon from coverage.
+                var now = targets
+                if let path = UserDefaults.standard.string(forKey: "renderRequest"), let data = FileManager.default.contents(atPath: path),
+                   let asked = try? JSONDecoder().decode([RenderTarget].self, from: data) { now = asked }
+                await renderAll(targets: now, devices: devices, out: out + "/reload-\(reloads)", wait: wait, pass: "reload-\(reloads)")
             }
         }
     }
