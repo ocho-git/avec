@@ -19,9 +19,6 @@ export const defaultClock = '2026-01-15T09:41:00+01:00';
  * `hot`: the host already runs the new code (hot.ts). Each state is opened in it rather than launched, so the reloaded
  * code stays loaded, and the host is left running. Coverage records stay those of the last build.
  */
-/** How often, and how far apart, an on-screen picture that differs from its preview is taken again. */
-export const retake = { times: 2, afterMs: 1500 };
-
 export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id, hot?: { open(preview: { file: string; name: string }): Promise<void>; stale?: () => boolean; only?: Set<string>; join?: (key: string, shot: ScreenCapture) => Promise<Partial<ScreenCapture> | string> }): Promise<{ frames: Id[]; problems: string[]; dropped?: true }> {
   const host = map.app.previewHost;
   if (!host) return { frames: [], problems: [] };
@@ -89,14 +86,7 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
             continue;
           }
           if (hot?.join) {
-            let joined = await hot.join(key, shot);
-            // Something the app loads late (a Look Around picture, an image from the network) can be in the preview and
-            // not yet on screen: wait and look again before keeping the preview.
-            for (let again = 0; typeof joined === 'string' && again < retake.times; again++) {
-              await new Promise((resolve) => setTimeout(resolve, retake.afterMs));
-              shot = await sim.capture(900);
-              joined = await hot.join(key, shot);
-            }
+            const joined = await hot.join(key, shot);
             if (typeof joined === 'string') {
               problems.push(`${screen.id}/${state.id}: ${joined}`);
               continue;
