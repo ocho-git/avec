@@ -10,6 +10,7 @@ import {
 } from '@avec/protocol';
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
+import { sameBuildInputs } from './build-inputs.ts';
 import { currentBranch, diffTrees, git, headSubject, keepTree, repoRoot, snapshot } from './git.ts';
 import { newId } from './ids.ts';
 import { STALE_MS } from './native.ts';
@@ -78,7 +79,6 @@ interface Waiter {
 
 const statuses: readonly ReplyStatus[] = ['done', 'partly', 'not_done', 'question'];
 /** What decides what a build runs, besides the screen map and the files its commands name. */
-const BUILD_INPUTS = ['**/*.xcodeproj/**', '**/*.xcworkspace/**', '**/*.xcconfig', '**/Package.swift', '**/Package.resolved', '**/Podfile', '**/Podfile.lock', '**/Makefile', '**/package.json', '**/package-lock.json', '**/npm-shrinkwrap.json', '**/yarn.lock', '**/pnpm-lock.yaml', '**/bun.lock', '**/bun.lockb', '**/.npmrc'];
 /** Said to an agent that replies without having read the thread. */
 export const READ_FIRST = 'Read the thread first with read_comment_context: a reply answers a read.';
 
@@ -341,20 +341,8 @@ export class Lanes {
     let same = false;
     try {
       const base = git(lane.repoRoot, ['merge-base', 'HEAD', git(project.repoRoot, ['rev-parse', 'HEAD'])]);
-      const named = new Set<string>();
       const read = readMap(lane.repoRoot);
-      if (read && !('problems' in read)) {
-        const web = read.map.app.web;
-        for (const arg of [...(web?.command ?? []), ...(web?.build ?? [])]) {
-          // A command argument that is a file of the project (a script it runs) counts as what the build runs.
-          const path = relative(lane.repoRoot, join(lane.repoRoot, web?.cwd ?? '.', arg));
-          if (!path.startsWith('..') && !isAbsolute(path) && existsSync(join(lane.repoRoot, path))) named.add(path);
-        }
-      }
-      const specs = ['.avec', ...BUILD_INPUTS.map((glob) => `:(glob)${glob}`), ...[...named].map((p) => `:(literal)${p}`)];
-      const changed = git(lane.repoRoot, ['diff', '--name-only', base, '--', ...specs]);
-      const added = git(lane.repoRoot, ['ls-files', '--others', '--exclude-standard', '--', ...specs]);
-      same = !changed && !added;
+      same = sameBuildInputs(lane.repoRoot, base, read && !('problems' in read) ? read.map : undefined);
     } catch { same = false; }
     this.#inputs.set(lane.id, { at: Date.now(), same });
     return same;
