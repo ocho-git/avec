@@ -32,6 +32,7 @@ enum SizeRenderer {
             devices = try JSONDecoder().decode([RenderDevice].self, from: Data(contentsOf: URL(fileURLWithPath: devicesPath)))
             targets = try JSONDecoder().decode([RenderTarget].self, from: Data(contentsOf: URL(fileURLWithPath: targetsPath)))
         } catch { print("SizeRenderer: \(error)"); return }
+        if d.bool(forKey: "renderAccessibility") { enableAccessibility() }
         let wait = d.object(forKey: "renderWaitMs") == nil ? 150 : d.integer(forKey: "renderWaitMs")
         Task {
             try? await Task.sleep(for: .seconds(1.5)) // let the on-screen preview come up first
@@ -71,6 +72,15 @@ enum SizeRenderer {
             h.seekToEndOfFile(); h.write(Data(log.utf8)); try? h.close()
         }
         FileManager.default.createFile(atPath: out + "/done", contents: Data())
+    }
+
+    /// SwiftUI builds its accessibility elements only when something asks for them. Turn that on for this process.
+    static func enableAccessibility() {
+        guard let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW) else { print("SizeRenderer: no libAccessibility"); return }
+        typealias SetBool = @convention(c) (Int32) -> Void
+        for name in ["_AXSSetAutomationEnabled", "_AXSApplicationAccessibilitySetEnabled"] {
+            if let f = dlsym(lib, name) { unsafeBitCast(f, to: SetBool.self)(1); print("SizeRenderer: \(name)(1)") }
+        }
     }
 
     static func slug(_ s: String) -> String { s.replacingOccurrences(of: #"[^A-Za-z0-9]+"#, with: "-", options: .regularExpression) }
@@ -157,12 +167,16 @@ enum Regions {
             guard depth < 40, seen < 3000 else { return }
             seen += 1
             let object = element as? NSObject
-            if let object, object.isAccessibilityElement {
+            // Leaves, and containers that carry one of the app's identifiers (a group made with .accessibilityElement(children: .contain)).
+            let idSelector = NSSelectorFromString("accessibilityIdentifier")
+            let containerId = (object?.responds(to: idSelector) == true ? object?.value(forKey: "accessibilityIdentifier") as? String : nil) ?? ""
+            if let object, object.isAccessibilityElement || (!containerId.isEmpty && !(element is UIWindow)) {
                 let frame = object.accessibilityFrame // screen coordinates
                 let local = window.convert(frame, from: window.screen.coordinateSpace)
                 var row: [String: Any] = ["frame": [local.origin.x, local.origin.y, local.width, local.height]]
                 if let label = object.accessibilityLabel, !label.isEmpty { row["label"] = label }
-                if let id = (object as? UIAccessibilityIdentification)?.accessibilityIdentifier, !id.isEmpty { row["identifier"] = id }
+                // SwiftUI's elements answer accessibilityIdentifier without declaring the protocol, so ask by selector.
+                if object.responds(to: idSelector), let id = object.value(forKey: "accessibilityIdentifier") as? String, !id.isEmpty { row["identifier"] = id }
                 if let value = object.accessibilityValue, !value.isEmpty { row["value"] = value }
                 out.append(row)
             }
