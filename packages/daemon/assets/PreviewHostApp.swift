@@ -132,23 +132,24 @@ enum AvecSizes {
         try? FileManager.default.createDirectory(atPath: ask.out, withIntermediateDirectories: true)
         let log = ask.out + "/pictures.jsonl"
         FileManager.default.createFile(atPath: log, contents: nil)
-        let writes = DispatchGroup()
         let queue = DispatchQueue(label: "avec.sizes.write")
         let all = FindPreviews.findPreviews()
         for (n, picture) in ask.pictures.enumerated() {
             guard let preview = all.first(where: { $0.fileID == picture.file && $0.previews.first?.displayName == picture.name })?.previews.first,
                   let (image, info) = await render(preview, picture) else {
-                queue.async(group: writes) { append(log, ["n": n, "problem": "no preview \(picture.name) in \(picture.file)"]) }
+                queue.async { append(log, ["n": n, "problem": "no preview \(picture.name) in \(picture.file)"]) }
                 continue
             }
-            queue.async(group: writes) {
+            queue.async {
                 guard let png = image.pngData() else { append(log, ["n": n, "problem": "no picture"]); return }
                 try? png.write(to: URL(fileURLWithPath: "\(ask.out)/\(n).png"))
                 try? info.write(to: URL(fileURLWithPath: "\(ask.out)/\(n).json"))
                 append(log, ["n": n])
             }
         }
-        await withCheckedContinuation { done in writes.notify(queue: queue) { append(log, ["done": true]); done.resume() } }
+        // The queue is serial: this runs after every picture is written. A plain closure here would inherit the main
+        // actor and trap on this queue.
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in queue.async { @Sendable in append(log, ["done": true]); done.resume() } }
     }
 
     nonisolated static func append(_ path: String, _ line: [String: Any]) {

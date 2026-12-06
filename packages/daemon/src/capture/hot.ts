@@ -270,7 +270,7 @@ export class HotHosts {
     const problems: string[] = [];
     const deadline = Date.now() + (this.#options.drawMs ?? 5000 + 1500 * pictures.length);
     const log = join(out, 'pictures.jsonl');
-    let read = 0, done = false;
+    let read = 0, done = false, heard = Date.now(), dead = false;
     try {
       while (!done && Date.now() < deadline) {
         const text = existsSync(log) ? readFileSync(log, 'utf8') : '';
@@ -282,15 +282,21 @@ export class HotHosts {
           else if (said.problem) problems.push(said.problem);
           else if (said.n !== undefined) each(said.n, readFileSync(join(out, `${said.n}.png`)), JSON.parse(readFileSync(join(out, `${said.n}.json`), 'utf8')));
         }
+        if (end > read) heard = Date.now();
         read = end;
+        // Quiet for three seconds: a host that has stopped is not waited for.
+        if (!done && Date.now() - heard > 3000) {
+          heard = Date.now();
+          if (!(await this.alive(lane.id, sim))) { dead = true; break; }
+        }
         if (!done) await new Promise((resolve) => setTimeout(resolve, 20));
       }
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
     if (!done) {
-      problems.push('the preview host did not finish drawing the other sizes');
-      if (!(await this.alive(lane.id, sim))) this.forget(lane.id);
+      problems.push(dead ? 'the preview host stopped while drawing the other sizes' : 'the preview host did not finish drawing the other sizes');
+      if (dead || !(await this.alive(lane.id, sim))) this.forget(lane.id);
     }
     return problems;
   }

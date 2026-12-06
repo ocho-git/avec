@@ -57,12 +57,13 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
       mkdirSync(ask.out, { recursive: true });
       const log = join(ask.out, 'pictures.jsonl');
       ask.pictures.forEach((p, n) => {
+        if (p.name === 'Stop') { alive = false; return; }
         if (p.name === 'Missing') { appendFileSync(log, JSON.stringify({ n, problem: `no preview ${p.name} in ${p.file}` }) + '\n'); return; }
         writeFileSync(join(ask.out, `${n}.png`), picture(p.width, p.height, p.dark));
         writeFileSync(join(ask.out, `${n}.json`), JSON.stringify([{ type: 'Application', frame: { x: 0, y: 0, width: p.width, height: p.height }, children: [{ type: 'Button', AXUniqueId: 'Home.menuButton', AXLabel: 'Menu', frame: { x: 16, y: 70, width: 44, height: 44 }, children: [] }] }]));
         appendFileSync(log, JSON.stringify({ n }) + '\n');
       });
-      appendFileSync(log, JSON.stringify({ done: true }) + '\n');
+      if (alive) appendFileSync(log, JSON.stringify({ done: true }) + '\n');
     }
     for (const name of readdirSync(requests).filter((n) => n.endsWith('.request')).sort()) {
       const file = readFileSync(join(requests, name), 'utf8');
@@ -297,6 +298,19 @@ test('size previews line up with the same size in the next version, and never wi
   assert.equal(light.change, undefined, 'the same picture as the same size before: nothing changed');
   // A still of the project's own size, with no size, is another subject.
   assert.notEqual(subjectKey(light.subject), subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' }));
+});
+
+test('a host that stops while drawing sizes is noticed in seconds and dropped, and the pictures it drew are kept', async () => {
+  const s = setup((file) => 'reloaded');
+  await running(s);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const stopping = { ...withPreviews, screens: [{ ...withPreviews.screens[0]!, states: [withPreviews.screens[0]!.states[0]!, { id: 'stop', title: 'Stop', preview: { file: 'App/Home.swift', name: 'Stop' } }] }] } as unknown as ScreenMap;
+  const started = Date.now();
+  const shot = await drawSizes(s.hot, s.store, s.lane, stopping, s.sim, versionId, [IPHONE_SIZES[0]!]);
+  assert.ok(Date.now() - started < 6000, 'not the whole timeout');
+  assert.ok(shot.frames.length >= 1, 'what was drawn before it stopped is kept');
+  assert.match(shot.problems.join(), /stopped while drawing/);
+  assert.equal(s.hot.running(s.lane.id), undefined, 'dropped: the next change builds');
 });
 
 test('a held change draws no sizes, and a host that is not running draws none', async () => {
