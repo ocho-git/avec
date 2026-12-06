@@ -1157,6 +1157,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return json(res, 200, { hash, width, height });
       }
 
+      // A still's details, kept beside the log (`Frame.details`).
+      const details = /^\/details\/([0-9a-f]{32})$/.exec(url.pathname);
+      if (req.method === 'GET' && details) {
+        const bytes = store.detailsBytes(details[1]!);
+        if (!bytes) return void res.writeHead(404).end();
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'private, max-age=31536000, immutable' });
+        return void res.end(bytes);
+      }
       // The canvas's side: stored images. The log itself goes over the WebSocket.
       const image = /^\/images\/([0-9a-f]{32})$/.exec(url.pathname);
       if (req.method === 'GET' && image) {
@@ -1415,7 +1423,7 @@ export function roomPage(url: URL, share: Pick<Share, 'config' | 'status'> | und
   return `${share.config.url.replace(/\/$/, '')}/c/${encodeURIComponent(share.config.canvasId)}`;
 }
 
-const OURS = /^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull|stills|touch|projects|open|stop|connect|native|delivery|setup|devices|update)(\/|$)/;
+const OURS = /^\/(images|details|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull|stills|touch|projects|open|stop|connect|native|delivery|setup|devices|update)(\/|$)/;
 
 /** Serves a file of the built canvas, or its index for any path that is not a file. False when there is no build. */
 function serveCanvas(dir: string, pathname: string, res: ServerResponse): boolean {

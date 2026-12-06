@@ -84,7 +84,8 @@ export async function drawSizes(hot: HotHosts, store: Store, lane: Lane, map: Sc
       // A whole scrolling screen is laid out at the device's height, as a stitched still is.
       ...(whole ? { screen: { width: screen.width, height: whole.height }, pinned: { top: whole.top, bottom: whole.bottom } } : { screen }),
       ...(ask.screen.source ? { sourceFile: ask.screen.source } : {}),
-    });
+    // The other sizes of one state go into the log as one entry.
+    }, ask.own ? undefined : `${ask.screen.id}/${ask.state.id}/${ask.appearance}`);
     if (ask.own && --ownLeft === 0) void stills.settled().then(() => { ownMs = Date.now() - started; });
   });
   const frames = await stills.done();

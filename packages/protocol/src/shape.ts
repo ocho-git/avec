@@ -9,7 +9,7 @@
 // Kept loose where it can be: an honest Mac one version ahead of the room may say a phase the room has not
 // heard of yet, and must not be refused for it. What `apply` repairs (a still's scale written as null by old
 // captures) is accepted as it is.
-import type { Op } from './ops.ts';
+import { framesOf, type Op } from './ops.ts';
 
 type Check = (value: unknown) => boolean;
 
@@ -68,8 +68,10 @@ const frame = obj({
   'webCapture?': obj({ truncated: bool }),
   'referenceFrameId?': id, 'sourceFile?': str, 'sourceLine?': num,
   'viewport?': size, 'pinned?': obj({ top: num, bottom: num }),
-  'change?': obj({ fromFrameId: id, boxes: arr(rect), ratio: num }), 'sizePreview?': bool,
+  'change?': obj({ fromFrameId: id, boxes: arr(rect), ratio: num }), 'sizePreview?': bool, 'details?': (v) => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v),
 });
+/** At most this many stills in one `frames.captured`: the sizes of one state. */
+export const MAX_FRAMES_AT_ONCE = 16;
 // As `validateMap` checks it on the Mac before a map is logged: the canvas reads `app.web` and every list.
 const map = obj({
   version: (v) => v === 1,
@@ -95,6 +97,11 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'version.created': { version },
   'map.updated': { laneId: id, 'versionId?': id, map },
   'frame.captured': { frame },
+  // Each part laid over `common` must be a whole frame.
+  'frames.captured': {
+    common: isObject,
+    frames: (v) => Array.isArray(v) && v.length > 0 && v.length <= MAX_FRAMES_AT_ONCE && v.every(isObject),
+  },
   'build.published': { laneId: id, versionId: id, bundleId: str, bytes: num, 'sha256?': str },
   'thread.opened': { thread, comment },
   'comment.added': { comment },
@@ -134,5 +141,7 @@ export function badShape(op: unknown): string | undefined {
   if (!isObject(op) || typeof op.type !== 'string') return 'Not an op.';
   const fields = Object.hasOwn(shapes, op.type) ? shapes[op.type as Op['type']] : undefined;
   if (!fields) return 'Not an op this room knows.';
-  return obj(fields)(op) ? undefined : `A ${op.type} with a missing or wrong field.`;
+  if (!obj(fields)(op)) return `A ${op.type} with a missing or wrong field.`;
+  if (op.type === 'frames.captured' && !framesOf(op as Op).every((f) => frame(f))) return 'A frames.captured with a missing or wrong field.';
+  return undefined;
 }

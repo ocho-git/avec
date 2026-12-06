@@ -33,6 +33,11 @@ export type Op =
   | { type: 'map.updated'; laneId: Id; versionId?: Id; map: ScreenMap }
   | { type: 'frame.captured'; frame: Frame }
   /**
+   * Several stills of one state at once (the other sizes of a preview): what they share is said once in `common`,
+   * and each of `frames` holds only what is its own. `framesOf` gives the whole frames.
+   */
+  | { type: 'frames.captured'; common: Partial<Frame>; frames: Partial<Frame>[] }
+  /**
    * The lane's app, built for the simulator at that version, is in the room's storage for others to pull and run.
    * `sha256` is the hex hash of the zip that was uploaded. A Mac that pulls it checks the bytes against it, and
    * refuses a build without one.
@@ -181,4 +186,11 @@ export function mayPropose(op: Op): boolean {
   if (!personOps.has(op.type)) return false;
   if (op.type === 'thread.opened' || op.type === 'comment.added') return op.comment.reply === undefined;
   return true;
+}
+
+/** The whole frames of a `frame.captured` or a `frames.captured`: each part laid over what they share. */
+export function framesOf(op: Op): Frame[] {
+  if (op.type === 'frame.captured') return [op.frame];
+  if (op.type !== 'frames.captured') return [];
+  return op.frames.map((part) => ({ ...op.common, ...part, subject: { ...op.common.subject, ...part.subject } }) as Frame);
 }

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { WebSocket } from 'ws';
-import { forShare, maySeeChat, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
+import { forShare, framesOf, maySeeChat, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
 import type { Lanes } from './lanes.ts';
 import type { Chats } from './chat.ts';
@@ -359,8 +359,13 @@ export class Share {
    */
   async #pictures_of(entry: LogEntry): Promise<void> {
     const { op } = entry;
-    const hash = op.type === 'frame.captured' ? op.frame.image.hash : op.type === 'media.added' ? op.media.image.hash : undefined;
-    if (!hash || this.#stepAside.has(hash)) return;
+    // Pictures by their hash, and a frame's details (`Frame.details`) as `details:<hash>`.
+    const items = op.type === 'media.added' ? [op.media.image.hash] : framesOf(op).flatMap((f) => [f.image.hash, ...(f.details ? [`details:${f.details}`] : [])]);
+    for (const item of items) await this.#picture(item);
+  }
+
+  async #picture(hash: string): Promise<void> {
+    if (this.#stepAside.has(hash)) return;
     try {
       await this.#upload(hash);
       this.#failures.delete(hash);
@@ -412,6 +417,7 @@ export class Share {
    */
   async #upload(hash: string): Promise<void> {
     if (this.#uploaded.has(hash)) return;
+    if (hash.startsWith('details:')) return this.#uploadDetails(hash.slice('details:'.length));
     if (!this.#store.hasImage(hash)) return; // Nothing to send; the entry still goes, and shows as a missing picture.
     const picture = () => this.#store.image(hash)!;
     const base = `${this.config.url}/c/${this.config.canvasId}/images/${hash}`;
@@ -433,6 +439,21 @@ export class Share {
       this.#pictures++;
     }
     this.#uploaded.add(hash);
+  }
+
+  /** A frame's details, put where the canvas reads them: the room checks the bytes against the name. */
+  async #uploadDetails(hash: string): Promise<void> {
+    const bytes = this.#store.detailsBytes(hash);
+    if (!bytes) return; // Nothing to send; the frame shows with no regions.
+    const at = `${this.config.url}/c/${this.config.canvasId}/details/${hash}`;
+    const headers = this.#headers();
+    const there = await fetch(at, { method: 'HEAD', headers, signal: AbortSignal.timeout(30_000) });
+    if (there.status === 401) throw new Error('The room did not accept this Mac. Share the canvas again.');
+    if (!there.ok) {
+      const response = await fetch(at, { method: 'PUT', headers: { ...headers, 'content-type': 'application/json', 'content-length': String(bytes.length) }, body: new Uint8Array(bytes), signal: AbortSignal.timeout(60_000) });
+      if (!response.ok) throw new Error(`A still's details could not be sent (${response.status}).`);
+    }
+    this.#uploaded.add(`details:${hash}`);
   }
 }
 

@@ -1,5 +1,6 @@
 // The room itself (worker/room.ts), run in Node with a stand-in for the Durable Object around it.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import type { Lane, LogEntry } from '@avec/protocol';
 import { roomHeaders } from '../src/room-headers.ts';
@@ -65,6 +66,22 @@ test('a picture is kept per Mac: another Mac cannot put one where this Mac’s i
   assert.equal((await call(`/c/c1/images/${'b'.repeat(32)}`, { method: 'HEAD', headers: asMac('host_real') })).status, 404);
   assert.equal((await call(`/c/c1/images/${hash}`, { method: 'HEAD', headers: asMac('host_real') })).status, 200);
   assert.equal((await call(`/c/c1/images/${hash}?host=nope`, { headers: asPerson })).status, 400);
+});
+
+test('a still’s details are kept once for the canvas, and only under the hash of their bytes', async () => {
+  const { call, asMac, asPerson } = await makeWorker();
+  const body = JSON.stringify({ regions: [{ kind: 'Button', label: 'Menu', frame: { x: 1, y: 2, width: 3, height: 4 } }], boxes: [] });
+  const name = createHash('sha256').update(body).digest('hex').slice(0, 32);
+  const put = (at: string, bytes: string, headers: Record<string, string> = asMac('host_real')) => call(`/c/c1/details/${at}`, { method: 'PUT', body: bytes, headers: { ...headers, 'content-type': 'application/json', 'content-length': String(bytes.length) } });
+  assert.equal((await put(name, '{"regions":[],"boxes":[]}')).status, 400, 'bytes that are not what the name says are refused');
+  assert.equal((await put(name, body, asPerson)).status, 401, 'only a Mac puts them');
+  assert.equal((await put(name, body)).status, 200);
+  assert.equal((await call(`/c/c1/details/${name}`, { method: 'HEAD', headers: asMac('host_real') })).status, 200);
+  const read = await call(`/c/c1/details/${name}`, { headers: asPerson });
+  assert.equal(read.headers.get('content-type'), 'application/json');
+  assert.equal(await read.text(), body);
+  assert.equal((await call(`/c/c1/details/${name}`)).status, 401, 'not for someone who is not on the canvas');
+  assert.equal((await call(`/c/c1/details/${'c'.repeat(32)}`, { headers: asPerson })).status, 404);
 });
 
 test('a second hello on a ready socket is not sent entries ahead of its catch-up', async () => {

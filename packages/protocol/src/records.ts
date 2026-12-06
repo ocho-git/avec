@@ -153,7 +153,19 @@ export interface Frame {
   change?: FrameChange;
   /** Drawn off screen at another size, not on a simulator of that size (docs/FAST-CAPTURE.md). Absent: exact. */
   sizePreview?: true;
+  /**
+   * The hash of the frame's details, kept beside the log rather than in it: `{ regions, boxes }` as JSON, named by
+   * its sha256 (`detailsHash`). Where it is set, the entry carries `regions` and `change.boxes` empty, and a reader
+   * fills them from `/details/<hash>`. A reader from before keeps the frame with no regions.
+   */
+  details?: string;
   capturedAt: Time;
+}
+
+/** What `details` names: the parts of a frame too large to keep in the log forever. */
+export interface FrameDetails {
+  regions: ElementRegion[];
+  boxes: Rect[];
 }
 
 /** Where a comment or a drawing is attached. To a screen and an element, never to a pixel position on a still. */

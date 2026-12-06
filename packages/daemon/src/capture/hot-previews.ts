@@ -1,7 +1,7 @@
 // A project's preview stills after a change, through hot reload when it can, otherwise through today's build.
 import { captureAppearances, mapSizes, subjectKey, type Frame, type Id, type Lane, type ScreenMap } from '@avec/protocol';
 import { newId } from '../ids.ts';
-import { previousFrame } from './stills.ts';
+import { forLog, previousFrame } from './stills.ts';
 import type { Store } from '../store.ts';
 import { buildAndInstall } from './build.ts';
 import type { Records } from './coverage.ts';
@@ -88,13 +88,15 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
   try {
     const { take, carried } = carryExact(store, lane, map, versionId);
     if (!take.size) return void console.log(`${new Date().toISOString()} ${lane.title}: no preview changed; ${carried} exact still${carried === 1 ? '' : 's'} carried over`);
+    // The largest share of a screen that differed from its preview where they were still taken to match.
+    let matched = 0;
     const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, {
       open: (preview) => hot.open(lane, sim, preview), stale, only: take,
-      join: (key, shot) => joinExact(store, lane, versionId, key, shot, ownSize(sim.screen)?.top ?? statusBarPoints),
+      join: (key, shot) => joinExact(store, lane, versionId, key, shot, ownSize(sim.screen)?.top ?? statusBarPoints, (d) => { matched = Math.max(matched, d); }),
     });
     const alive = await sim.queue.run(() => hot.alive(lane.id, sim));
     if (!alive) hot.forget(lane.id);
-    console.log(`${new Date().toISOString()} ${lane.title}: ${shot.frames.length} exact still${shot.frames.length === 1 ? '' : 's'} in ${Date.now() - started} ms${carried ? `, ${carried} carried over unchanged` : ''}${shot.dropped ? ', then stopped: something newer came' : ''}${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}${alive ? '' : '; the preview host stopped'}`);
+    console.log(`${new Date().toISOString()} ${lane.title}: ${shot.frames.length} exact still${shot.frames.length === 1 ? '' : 's'} in ${Date.now() - started} ms (at most ${(matched * 100).toFixed(2)}% of a screen apart from its preview)${carried ? `, ${carried} carried over unchanged` : ''}${shot.dropped ? ', then stopped: something newer came' : ''}${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}${alive ? '' : '; the preview host stopped'}`);
   } catch (error) {
     console.error(`${new Date().toISOString()} ${lane.title}: the exact stills were not taken: ${error instanceof Error ? error.message : error}`);
   }
@@ -105,7 +107,7 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
  * of the first screen on screen, once the rest of that screen matches the top of the preview (exact.ts). A string says
  * why the preview stays instead.
  */
-export async function joinExact(store: Store, lane: Lane, versionId: Id, key: string, shot: ScreenCapture, barPoints: number): Promise<Partial<ScreenCapture> | string> {
+export async function joinExact(store: Store, lane: Lane, versionId: Id, key: string, shot: ScreenCapture, barPoints: number, matched: (differing: number) => void = () => undefined): Promise<Partial<ScreenCapture> | string> {
   const preview = store.state.frames[store.state.current[lane.id]?.[key] ?? ''];
   if (!preview?.sizePreview || preview.versionId !== versionId) return 'its preview is not of this version, which stays as it is.';
   const image = store.image(preview.image.hash);
@@ -113,6 +115,7 @@ export async function joinExact(store: Store, lane: Lane, versionId: Id, key: st
   const scale = preview.image.scale;
   const joined = await joinStatusBar(shot.png, image, Math.round(barPoints * scale), Math.round((preview.pinned?.bottom ?? 0) * scale));
   if (!('png' in joined)) return `${joined.why}; the preview stays.`;
+  matched(joined.differing);
   // A whole scrolling screen keeps the regions read in the app, for all of it; one that fits takes the simulator's own.
   return preview.pinned
     ? { png: joined.png, screen: preview.viewport ?? shot.screen, regions: preview.regions, pinned: preview.pinned }
@@ -146,7 +149,7 @@ export function carryExact(store: Store, lane: Lane, map: ScreenMap, versionId: 
   }
   for (const f of carry) {
     const { change: _change, ...rest } = f;
-    store.append({ kind: 'system' }, { type: 'frame.captured', frame: { ...rest, id: newId('f'), versionId, capturedAt: Date.now() } });
+    store.append({ kind: 'system' }, { type: 'frame.captured', frame: forLog(store, { ...rest, id: newId('f'), versionId, capturedAt: Date.now() }) });
   }
   return { take, carried: carry.length };
 }

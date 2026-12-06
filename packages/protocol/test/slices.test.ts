@@ -16,6 +16,7 @@ const every: Record<Op['type'], [Actor, Op]> = {
   'version.created': [sys, { type: 'version.created', version: { id: 'v_aaaaaaaa', laneId: lane.id, n: 1, kind: 'turn', tree: 't', files: [], summary: 's', createdAt: 1 } }],
   'map.updated': [sys, { type: 'map.updated', laneId: lane.id, map: { version: 1, app: { name: 'A' }, screens: [], transitions: [], flows: [] } }],
   'frame.captured': [sys, { type: 'frame.captured', frame }],
+  'frames.captured': [sys, { type: 'frames.captured', common: { ...frame, id: undefined }, frames: [{ id: 'f_bbbbbbbb' }] } as Op],
   'turn.started': [agent, { type: 'turn.started', turnId: 'turn_aaaaaaaa', laneId: lane.id, sessionId: 's1' }],
   'file.changed': [agent, { type: 'file.changed', laneId: lane.id, sessionId: 's1', path: 'a', tool: 'Edit' }],
   'agent.message': [agent, { type: 'agent.message', laneId: lane.id, sessionId: 's1', text: 'x' }],
@@ -70,5 +71,5 @@ test('every op kind changes only the parts of the state it says it touches', () 
       if (JSON.stringify(value) !== before[field]) assert.ok(allowed.has(field), `${type} changed ${field}, which it does not say it touches`);
     }
   }
-  assert.equal(Object.keys(every).length, 44);
+  assert.equal(Object.keys(every).length, 45);
 });

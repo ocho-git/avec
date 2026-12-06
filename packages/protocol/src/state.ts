@@ -2,7 +2,7 @@
 // no clock, no random ids. Two replays of the same log give the same state.
 import { repairFrameScale } from './frame-geometry.ts';
 import type { ScreenMap } from './map.ts';
-import type { LogEntry } from './ops.ts';
+import { framesOf, type LogEntry } from './ops.ts';
 import type { DeviceKey } from './signing.ts';
 import { levelOn, ownsLane } from './permissions.ts';
 import { subjectKey, type Comment, type Frame, type Id, type Iteration, type Lane, type Take, type Level, type Media, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
@@ -253,9 +253,12 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       state.maps[op.laneId] = op.map;
       break;
     case 'frame.captured':
-      if (state.frames[op.frame.id]) break; // The first to name a still keeps it.
-      state.frames[op.frame.id] = repairFrameScale(op.frame, state.frames[op.frame.change?.fromFrameId ?? state.current[op.frame.laneId]?.[subjectKey(op.frame.subject)] ?? '']);
-      (state.current[op.frame.laneId] ??= {})[subjectKey(op.frame.subject)] = op.frame.id;
+    case 'frames.captured':
+      for (const frame of framesOf(op)) {
+        if (state.frames[frame.id]) continue; // The first to name a still keeps it.
+        state.frames[frame.id] = repairFrameScale(frame, state.frames[frame.change?.fromFrameId ?? state.current[frame.laneId]?.[subjectKey(frame.subject)] ?? '']);
+        (state.current[frame.laneId] ??= {})[subjectKey(frame.subject)] = frame.id;
+      }
       break;
     case 'thread.opened':
       state.threads[op.thread.id] = op.thread;
