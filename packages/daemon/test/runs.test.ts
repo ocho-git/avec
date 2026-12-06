@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import type { Actor, Lane, Version } from '@avec/protocol';
+import { admit, type Actor, type Lane, type Version } from '@avec/protocol';
 import { snapshot } from '../src/git.ts';
 import { Lanes } from '../src/lanes.ts';
 import { heldNames, Runs } from '../src/runs.ts';
@@ -114,7 +114,7 @@ test('a woken turn for someone below level 3 holds the lane before it runs', asy
 });
 
 test('a take asked for by someone below level 3 waits for a yes before it is built', async () => {
-  const { store, lane, runs } = setup();
+  const { store, lanes, lane, runs } = setup();
   store.append(anna, { type: 'iteration.asked', iteration: { id: 'it_000001', laneId: lane.id, anchor: { screenId: 'Home' }, prompt: 'bolder', count: 2 } });
   store.append({ kind: 'system' }, { type: 'iteration.planned', iterationId: 'it_000001', fromVersionId: 'v_0', takes: [{ id: 'tk_000001', letter: 'A', direction: 'a' }, { id: 'tk_000002', letter: 'B', direction: 'b' }] });
   store.append({ kind: 'system' }, { type: 'take.updated', iterationId: 'it_000001', takeId: 'tk_000001', status: 'capturing', versionId: 'v_take01' });
@@ -122,6 +122,10 @@ test('a take asked for by someone below level 3 waits for a yes before it is bui
   const take = store.state.iterations.it_000001!.takes[0]!;
   assert.equal(runs.holdTake(lane, take, async () => void built++), true);
   assert.equal(store.state.runs?.tk_000001?.versionId, 'v_take01');
+  // A take is not said no to, where nobody would be told: it is left unpicked.
+  store.append(me, { type: 'run.declined', laneId: 'tk_000001', versionId: 'v_take01' });
+  assert.equal(store.state.runs?.tk_000001?.declinedAt, undefined);
+  assert.match(String(admit({ type: 'run.declined', laneId: 'tk_000001', versionId: 'v_take01' }, store.state, me as Actor & { kind: 'person' }, () => false, 1, lanes.here)), /leave it unpicked/);
   store.append(me, { type: 'run.allowed', laneId: 'tk_000001', versionId: 'v_take01' });
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(built, 1);

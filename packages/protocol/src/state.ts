@@ -458,7 +458,8 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     }
     case 'run.declined': {
       const run = state.runs?.[op.laneId];
-      const lane = state.lanes[op.laneId] ?? state.lanes[laneOfTake(state, op.laneId) ?? ''];
+      // A lane's change only: a take nobody wants is left unpicked.
+      const lane = state.lanes[op.laneId];
       if (!runOpen(run) || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
       const may = entry.room !== undefined || levelOn(state, lane, entry.actor.id) >= 3;
       if (!may || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;

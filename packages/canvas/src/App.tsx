@@ -1788,7 +1788,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                       ? `${whose} change is ready in ${lane.title}, whose build commands have not run on ${mac} yet. Build and run both? Don’t build keeps the change unbuilt; the first build asks again once it is undone.`
                       : `${whose} ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
                 </span>
-                {!untrusted && run.by.id !== 'new-checkout' && (
+                {/* A take nobody wants is left unpicked; a no is for a lane's change. */}
+                {!untrusted && run.by.id !== 'new-checkout' && !take && (
                   <button type="button" className="text-button" onClick={() => void declineRun(run)}>
                     Don’t build
                   </button>

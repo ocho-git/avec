@@ -173,6 +173,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       const lane = state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''];
       if (!run || !lane) return 'Nothing is waiting to run there.';
       if (run.versionId !== proposed.versionId) return 'That change is not the one waiting any more.';
+      if (proposed.type === 'run.declined' && !state.lanes[laneId]) return 'A take is not said no to: leave it unpicked.';
       // Said no to: the Mac's owner may still build it after all, and nobody else may change that answer.
       if (runDeclined(run) && proposed.type === 'run.allowed') {
         if (me.kind !== 'person' || !ownsLane(lane, judged, here)) return 'Only the owner of that Mac can build it after a no.';
