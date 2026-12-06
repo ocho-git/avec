@@ -59,7 +59,13 @@ export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map
  * flows and installing the app can stop it.
  */
 export async function launchHot(hot: HotHosts, lane: Lane, map: ScreenMap, sim: Simulator, tree: string): Promise<void> {
-  await sim.queue.run(() => hot.launch(lane, map, sim, tree)).catch((error) => {
+  // The simulator can turn a launch away as busy (seen while another simulator was booting): once more, a moment later.
+  const once = () => sim.queue.run(() => hot.launch(lane, map, sim, tree));
+  await once().catch(async (error) => {
+    if (!String(error instanceof Error ? error.message : error).includes('Busy')) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    return once();
+  }).catch((error) => {
     console.error(`${new Date().toISOString()} ${lane.title}: the preview host did not start with hot reload: ${error instanceof Error ? error.message : error}`);
     hot.forget(lane.id);
   });

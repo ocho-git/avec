@@ -50,6 +50,7 @@ export const hasDuo = (map: ScreenMap) => !!map.app.devices?.some((g) => g.famil
 export class DuoGroup {
   #options: DuoOptions;
   #seen = new Map<string, number>();
+  #on = new Set<string>();
   /** The host app last built for each project, installed on the Duo when its host is not running. */
   #apps = new Map<string, string>();
   #udid: string | undefined;
@@ -60,12 +61,25 @@ export class DuoGroup {
 
   #now() { return (this.#options.now ?? Date.now)(); }
 
-  /** Someone has the Duo group of this project on screen, or chose it. */
+  /** Someone has the Duo group of this project on screen, or chose it. It stays wanted until `look(…, false)`. */
   want(laneId: string): void {
-    this.#seen.set(laneId, this.#now());
+    this.look(laneId, true);
+  }
+
+  /**
+   * Whether someone has the Duo of this project on screen now. Returns true when that is new. The ten minutes
+   * before it shuts down start when nobody has it on screen any more.
+   */
+  look(laneId: string, on: boolean): boolean {
+    const fresh = on && !this.wanted(laneId);
+    if (on) this.#on.add(laneId);
+    else if (this.#on.delete(laneId)) this.#seen.set(laneId, this.#now());
+    if (on) this.#seen.set(laneId, this.#now());
+    return fresh;
   }
 
   wanted(laneId: string): boolean {
+    if (this.#on.has(laneId)) return true;
     const seen = this.#seen.get(laneId);
     return seen !== undefined && this.#now() - seen < (this.#options.idleMs ?? DUO_IDLE_MS);
   }
@@ -85,6 +99,8 @@ export class DuoGroup {
     if (!hasDuo(map) || !this.wanted(lane.id) || !map.app.previewHost) return none;
     if (!this.#options.mayRun(lane)) return none;
     const { hot, devices } = this.#options;
+    // Nothing to run on it yet: the Duo is not booted for nothing. The next capture builds the host and comes back.
+    if (hot.running(duoKey(lane.id)) === undefined && !this.#apps.has(lane.id)) return none;
     const udid = this.#udid ??= await devices.find();
     const sim = devices.simulator(udid);
     return sim.queue.run(async () => {
@@ -125,7 +141,9 @@ export class DuoGroup {
           }
         });
       }
-      return { frames: await stills.done(), problems };
+      const frames = await stills.done();
+      console.log(`${new Date().toISOString()} ${lane.title}: iPhone Duo, ${frames.length} stills${problems.length ? `; ${problems.join('; ')}` : ''}`);
+      return { frames, problems };
     });
   }
 

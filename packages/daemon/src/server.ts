@@ -422,11 +422,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const duoIdle = setInterval(() => void duo.idle().catch(() => undefined), 60_000);
   duoIdle.unref();
   // Someone chose the Duo group: it boots and takes the newest version. Only the owner: it starts a simulator.
-  const wantDuo = (laneId: string) => {
+  const lookDuo = (laneId: string, on: boolean) => {
     const lane = store.state.lanes[laneId], map = store.state.maps[laneId], version = store.state.versions[store.state.laneVersions[laneId]?.at(-1) ?? ''];
-    const fresh = !duo.wanted(laneId);
-    duo.want(laneId);
-    if (fresh && lane && map && version) void duo.capture(store, lane, map, version.tree, version.id).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: iPhone Duo: ${error instanceof Error ? error.message : error}`));
+    if (duo.look(laneId, on) && lane && map && version) void duo.capture(store, lane, map, version.tree, version.id).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: iPhone Duo: ${error instanceof Error ? error.message : error}`));
   };
   // Browsers the owner trusts to answer from the shared canvas, and the check on what the room copies down.
   // A newer Avec, if GitHub has one. Off with AVEC_NO_UPDATE_CHECK=1.
@@ -1175,6 +1173,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let unprogress: (() => void) | undefined;
     let unchat: (() => void) | undefined;
     let conversationStops: (() => void)[] = [];
+    const duoOn = new Set<string>();
     ws.on('message', (raw) => {
       // A page checking its line is alive, as the room answers it.
       if (String(raw) === 'ping') return void (ws.readyState === ws.OPEN && ws.send('pong'));
@@ -1193,7 +1192,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // This Mac's own page is its owner's: the conversation of any lane here.
       if (message.t === 'inView') {
         hot.inView(message.laneId, message.keys);
-        if (!viewer && message.keys.some((k) => k.includes('@iPhone Duo'))) wantDuo(message.laneId);
+        const on = message.keys.some((k) => k.includes('@iPhone Duo'));
+        if (!viewer && (on || duoOn.has(message.laneId))) { lookDuo(message.laneId, on); if (on) duoOn.add(message.laneId); else duoOn.delete(message.laneId); }
         return;
       }
       if (message.t === 'chat') {
@@ -1239,6 +1239,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       send({ t: 'ack', id: message.id, seq: store.append(actor, op).seq });
     });
     ws.on('close', () => {
+      for (const laneId of duoOn) duo.look(laneId, false);
       unsubscribe?.();
       unlisten?.();
       unprogress?.();

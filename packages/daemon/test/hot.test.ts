@@ -372,10 +372,12 @@ test('the Duo: nothing boots until someone wants it; then closed and open of eve
   let now = 0;
   const duo = new DuoGroup({ hot: s.hot, mayRun: bothGates(s.lanes, s.runs), devices: d.devices, now: () => now, idleMs: 1000 });
   const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
-  duo.built(s.lane.id, '/tmp/App.app');
   assert.deepEqual((await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), versionId)).frames, []);
   assert.equal(d.said.length, 0, 'not wanted: not even found');
   duo.want(s.lane.id);
+  assert.deepEqual((await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), versionId)).frames, []);
+  assert.equal(d.said.length, 0, 'wanted, but no host built yet: not booted for nothing');
+  duo.built(s.lane.id, '/tmp/App.app');
   const shot = await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), versionId);
   assert.ok(d.said.includes('find') && d.said.includes('ready'));
   assert.deepEqual(d.said.filter((x) => x.startsWith('fold') || x.startsWith('shot')), ['fold:0', 'shot:1', 'shot:1', 'fold:180', 'shot:3', 'shot:3'], 'closed on the outer display, open on the inner');
@@ -383,10 +385,14 @@ test('the Duo: nothing boots until someone wants it; then closed and open of eve
   const frames = shot.frames.map((id) => s.store.state.frames[id]!);
   assert.deepEqual(frames.map((f) => f.subject.size), [DUO_POSTURES[0].size, DUO_POSTURES[0].size, DUO_POSTURES[1].size, DUO_POSTURES[1].size], 'both states with a preview, closed and open');
   assert.ok(frames.every((f) => !f.sizePreview), 'exact: a real simulator');
-  // Out of view for a while: shut down. Not before.
+  // Still on screen an hour later: kept up. Out of view for a while: shut down. Not before.
+  now = 3_600_000;
   await duo.idle();
-  assert.ok(!d.said.includes('shutdown'));
-  now = 2000;
+  assert.ok(!d.said.includes('shutdown'), 'kept while someone has it on screen');
+  duo.look(s.lane.id, false);
+  await duo.idle();
+  assert.ok(!d.said.includes('shutdown'), 'not the moment they look away');
+  now += 2000;
   await duo.idle();
   assert.ok(d.said.includes('shutdown'));
   assert.equal(s.hot.running(duoKey(s.lane.id)), undefined);
