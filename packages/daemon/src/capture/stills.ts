@@ -166,6 +166,9 @@ export function forLog(store: Store, frame: Frame): Frame {
 /** One frame as a `frame.captured`; several as one `frames.captured`, with what they share said once. */
 export function grouped(frames: Frame[]): Op {
   if (frames.length === 1) return { type: 'frame.captured', frame: frames[0]! };
+  // They went into the log together: one moment for all, said once.
+  const at = Math.max(...frames.map((f) => f.capturedAt));
+  frames = frames.map((f) => ({ ...f, capturedAt: at }));
   const same = <T extends object>(all: T[], key: keyof T) => all[0]![key] !== undefined && all.every((f) => JSON.stringify(f[key]) === JSON.stringify(all[0]![key]));
   const record = (f: object) => f as Record<string, unknown>;
   const common: Record<string, unknown> = {};
