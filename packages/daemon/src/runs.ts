@@ -119,17 +119,26 @@ export class Runs {
   /**
    * A session handed words from someone below level 3 carries their hold to any lane it builds or captures in, until
    * the owner answers. The carried hold names no session, so a turn that ends with no change does not end it: only the
-   * owner's yes on its card does.
+   * owner's yes on its card does. A lane exactly as it was at the owner's last yes there is not held again: one yes
+   * settles that state for good. The lane the words were delivered in shows its card at once, if it changed.
    */
   carry(sessionId: string, lane: Lane): void {
-    if (!sessionId || this.held(lane.id)) return;
-    for (const other of Object.values(this.store.state.lanes)) {
-      const hold = this.#hold(other.id);
-      if (hold?.sessions?.includes(sessionId)) {
-        this.hold(lane.id, hold.by);
-        return;
-      }
+    if (!sessionId) return;
+    const origins = Object.values(this.store.state.lanes).filter((other) => this.#local(other.id) && this.#hold(other.id)?.sessions?.includes(sessionId));
+    if (!origins.length) return;
+    for (const origin of origins) {
+      if (origin.id === lane.id) continue;
+      const hold = this.#hold(origin.id)!;
+      if (hold.tree && treeOf(origin.repoRoot) !== hold.tree && this.lanes.syncVersion(origin) === undefined) this.askHeld(origin);
     }
+    if (this.held(lane.id) || this.#settled(lane)) return;
+    this.hold(lane.id, this.#hold(origins[0]!.id)!.by);
+  }
+
+  /** Whether the lane is exactly as it was when someone who may start processes here last said yes to it. */
+  #settled(lane: Lane): boolean {
+    const ok = this.store.meta(`run-ok:${lane.id}`);
+    return !!ok && ok === treeOf(lane.repoRoot);
   }
 
   /** From now on the lane holds `by`'s change: its preview stops and nothing builds it. */
@@ -258,6 +267,9 @@ export class Runs {
     const holder = this.#holderOf(lane.id);
     const hold = holder ? this.#hold(holder) : undefined;
     if (holder) this.store.setMeta(`run-hold:${holder}`, 'null');
+    // What was said yes to: the same state is never asked about again.
+    const tree = treeOf(lane.repoRoot);
+    if (tree) this.store.setMeta(`run-ok:${lane.id}`, tree);
     // The yes to a new checkout's first build too, from its owner only: someone at level 3 may run a change, not
     // say yes to a checkout's own build commands.
     if (this.lanes.newCheckout(lane.id) && waiting.by.id === NEW_CHECKOUT_BY) {

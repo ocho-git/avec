@@ -39,6 +39,8 @@ test('a chat handed Anna’s words in one project carries her hold to another pr
     // The same chat, now working in project B: Avec knows it there by its hooks.
     await fetch(`${at}/hooks`, { method: 'POST', headers: agent, body: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's_anna1', cwd: b, permission_mode: 'default' }) });
     await until(() => own.lanes.knowsSession('s_anna1', laneB.id), 'the chat is known in B');
+    // It changed B: B is no longer what the owner said yes to.
+    writeFileSync(join(b, 'A.swift'), 'let a = 3\n');
     const built = (await (await fetch(`${at}/tools/build`, { method: 'POST', headers: agent, body: JSON.stringify({ cwd: b, session: 's_anna1' }) })).json()) as { ok: boolean; errors?: string };
     assert.equal(built.ok, false);
     assert.match(built.errors ?? '', /asked for by Anna/);
@@ -70,5 +72,39 @@ test('a chat no one else handed words to builds in another project without a hol
     await until(() => own.lanes.knowsSession('s_mine1', laneB.id), 'known in B');
     await fetch(`${at}/tools/build`, { method: 'POST', headers: agent, body: JSON.stringify({ cwd: b, session: 's_mine1' }) });
     assert.equal(own.store.meta(`run-hold:${laneB.id}`) ?? 'null', 'null');
+  } finally { await own.close(); }
+});
+
+test('one yes settles a carried hold: the same chat building again does not hold it again, and the project the words came in shows its card at once', async () => {
+  const own = await startDaemon({ port: 0, home: temp('home3'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const owner = { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey };
+  const agent = { 'content-type': 'application/json', 'x-avec-agent': own.agentKey };
+  const a = repo('a3'), b = repo('b3');
+  try {
+    const add = async (cwd: string) => {
+      const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd }) })).json()) as Lane;
+      own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: own.store.state.runs![lane.id]!.versionId });
+      await until(() => own.lanes.newCheckout(lane.id) === undefined, 'first build allowed');
+      return lane;
+    };
+    const laneA = await add(a), laneB = await add(b);
+    const treeA = execFileSync('git', ['write-tree'], { cwd: a, encoding: 'utf8' }).trim();
+    own.store.setMeta(`run-hold:${laneA.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, sessions: ['s_anna1'], tree: treeA, since: Date.now() }));
+    await fetch(`${at}/hooks`, { method: 'POST', headers: agent, body: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's_anna1', cwd: b, permission_mode: 'default' }) });
+    await until(() => own.lanes.knowsSession('s_anna1', laneB.id), 'known in B');
+    // The chat changed A for Anna, then builds B.
+    writeFileSync(join(a, 'A.swift'), 'let a = 2 // for Anna\n');
+    writeFileSync(join(b, 'A.swift'), 'let b = 2\n');
+    const build = () => fetch(`${at}/tools/build`, { method: 'POST', headers: agent, body: JSON.stringify({ cwd: b, session: 's_anna1' }) });
+    await build();
+    await until(() => own.store.state.runs?.[laneA.id]?.allowedAt === undefined && own.store.state.runs![laneA.id]!.by.id === 'p_anna', 'A shows its card at once');
+    const cardB = own.store.state.runs![laneB.id]!;
+    assert.equal(cardB.allowedAt, undefined);
+    own.store.append(own.me, { type: 'run.allowed', laneId: laneB.id, versionId: cardB.versionId });
+    await until(() => own.store.meta(`run-hold:${laneB.id}`) === 'null', 'yes on B');
+    await build();
+    assert.equal(own.store.meta(`run-hold:${laneB.id}`), 'null', 'B as it was at the yes is not held again');
+    assert.ok(own.store.state.runs![laneB.id]!.allowedAt, 'and no new card');
   } finally { await own.close(); }
 });
