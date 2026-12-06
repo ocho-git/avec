@@ -20,7 +20,7 @@ import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { Simulator, Queue } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
-import { Runs } from './runs.ts';
+import { heldNames, Runs } from './runs.ts';
 import { Devices } from './devices.ts';
 import { Chats } from './chat.ts';
 import { Conversations, type CodexConnect } from './conversations.ts';
@@ -566,7 +566,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); return { ok: false, waits: true, errors: NEW_CHECKOUT }; }
     const held = runs.held(lane.id);
     if (held) runs.askHeld(lane);
-    if (held) return { ok: false, errors: `This change was asked for by ${held.by.name}, who may not start processes on this Mac. The build waits for its owner to say yes on the canvas. Finish the change and reply without building.` };
+    if (held) return { ok: false, errors: `This change was asked for by ${heldNames(held)}, who may not start processes on this Mac. The build waits for its owner to say yes on the canvas. Finish the change and reply without building.` };
     if ((runtime ?? lane.platform) === 'web') return web.build(lane);
     const udid = settings.devices[lane.id];
     const read = readMap(lane.repoRoot);
@@ -744,7 +744,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         }
         // Neither a new project's first build nor a held change runs here: only the owner's answer on the card does.
         if (req.method === 'POST' && webRoute[2] === 'start' && lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); return json(res, 409, { error: WAITING_FOR_OWNER }); }
-        if (req.method === 'POST' && webRoute[2] === 'start' && runs.held(lane.id)) { runs.askHeld(lane); return json(res, 409, { error: heldLine(runs.held(lane.id)!.by.name) }); }
+        if (req.method === 'POST' && webRoute[2] === 'start' && runs.held(lane.id)) { runs.askHeld(lane); return json(res, 409, { error: heldLine(heldNames(runs.held(lane.id)!)) }); }
         if (req.method === 'POST' && webRoute[2] === 'start') { lanes.syncMap(lane); const status = await web.start(lane);
           // First stills are asynchronous: pages are usable while browser setup/capture finishes.
           requestCapture(lane);
@@ -932,7 +932,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         // A change made for someone below level 3 here is built only after a yes (runs.ts).
         const held = runs.held(lane.id);
         if (held) runs.askHeld(lane);
-        if (held) return json(res, 200, { ok: false, errors: `This change was asked for by ${held.by.name}, who may not start processes on this Mac. The build and stills wait for its owner to say yes on the canvas.` });
+        if (held) return json(res, 200, { ok: false, errors: `This change was asked for by ${heldNames(held)}, who may not start processes on this Mac. The build and stills wait for its owner to say yes on the canvas.` });
         if (lane.platform === 'web' || body.runtime === 'web') { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
         const udid = settings.devices[lane.id];
         if (!udid) return json(res, 409, { error: 'This lane has no simulator yet. Its owner sets one with avec capture.' });
@@ -958,7 +958,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         // A held change runs only on the owner's answer on the card, in their own browser: the owner key on the command
         // line is not that answer, since an agent allowed to run commands could use it.
         const heldBy = runs.held(lane.id);
-        if (heldBy) { runs.askHeld(lane); throw new Error(heldLine(heldBy.by.name)); }
+        if (heldBy) { runs.askHeld(lane); throw new Error(heldLine(heldNames(heldBy))); }
         if (lane.platform === 'web' || body.runtime === 'web') { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
         const udid = String(body.device ?? '');
         if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to use as "device": its UDID.');

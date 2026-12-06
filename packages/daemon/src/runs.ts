@@ -19,8 +19,21 @@ export type Who = { id: Id; name: string };
 /** Who a new worktree's first build waits for, in its `run.waiting`: no person, the checkout itself. */
 export const NEW_CHECKOUT_BY = 'new-checkout';
 
+/** Everyone whose request is in a held change, the first first. */
+export const heldPeople = (hold: { by: Who; also?: Who[] }): Who[] => [hold.by, ...(hold.also ?? [])];
+/** Their names, as said in a sentence: "Anna", "Anna and Bo", "Anna, Bo and Cy". */
+export function heldNames(hold: { by: Who; also?: Who[] }): string {
+  const names = heldPeople(hold).map((p) => p.name);
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+/** A card's fields for those people. */
+const named = (people: Who[]) => ({ by: people[0]!, ...(people.length > 1 ? { others: people.slice(1) } : {}) });
+const unique = (people: Who[]): Who[] => people.filter((p, i) => people.findIndex((q) => q.id === p.id) === i);
+
 interface Hold {
   by: Who;
+  /** Everyone else whose request is in the held change. */
+  also?: Who[];
   /** The web preview was running when the hold began: it is started again on a yes. */
   preview: boolean;
   /**
@@ -70,8 +83,12 @@ export class Runs {
 
   /** The first author among these comments who may not start processes there. */
   restrictedAuthor(lane: Lane, comments: readonly Comment[]): Who | undefined {
-    const c = comments.find((c) => c.author.kind === 'person' && this.restricted(lane, judgedAs(c.author)!));
-    return c?.author.kind === 'person' ? { id: judgedAs(c.author)!, name: c.author.name } : undefined;
+    return this.restrictedAuthors(lane, comments)[0];
+  }
+
+  /** Every author among these comments who may not start processes there, once each. */
+  restrictedAuthors(lane: Lane, comments: readonly Comment[]): Who[] {
+    return unique(comments.flatMap((c) => (c.author.kind === 'person' && this.restricted(lane, judgedAs(c.author)!) ? [{ id: judgedAs(c.author)!, name: c.author.name }] : [])));
   }
 
   #hold(laneId: Id): Hold | undefined {
@@ -117,8 +134,10 @@ export class Runs {
     const waiting = this.store.state.runs?.[lane.id];
     const first = this.lanes.newCheckout(lane.id) !== undefined;
     // An open card that already shows all of it is enough; a first-build card that does not name the hold is not.
-    if (waiting && waiting.allowedAt === undefined && waiting.by.id !== NEW_CHECKOUT_BY && (!first || waiting.firstBuild)) return;
-    this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, by: hold.by, ...(first ? { firstBuild: true as const } : {}) });
+    const people = heldPeople(hold);
+    const shows = (w: NonNullable<typeof waiting>) => w.by.id !== NEW_CHECKOUT_BY && people.every((p) => p.id === w.by.id || w.others?.some((o) => o.id === p.id));
+    if (waiting && waiting.allowedAt === undefined && shows(waiting) && (!first || waiting.firstBuild)) return;
+    this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, ...named(people), ...(first ? { firstBuild: true as const } : {}) });
   }
 
   /**
@@ -130,8 +149,8 @@ export class Runs {
   carry(sessionId: string, lane: Lane): void {
     if (!sessionId) return;
     const origins = Object.values(this.store.state.lanes).filter((other) => this.#local(other.id) && this.#hold(other.id)?.sessions?.includes(sessionId));
-    const by = origins.length ? this.#hold(origins[0]!.id)!.by : this.#source(sessionId);
-    if (!by) return;
+    const by = origins.length ? unique(origins.flatMap((o) => heldPeople(this.#hold(o.id)!))) : this.#source(sessionId);
+    if (!by?.length) return;
     for (const origin of origins) {
       if (origin.id === lane.id) continue;
       const hold = this.#hold(origin.id)!;
@@ -145,9 +164,12 @@ export class Runs {
    * Whose words a session was handed, once a yes has let go of the hold they began: the session still has them, so
    * every change it makes after that yes asks again.
    */
-  #source(sessionId: string | undefined): Who | undefined {
+  #source(sessionId: string | undefined): Who[] | undefined {
     if (!sessionId) return undefined;
-    try { return (JSON.parse(this.store.meta(`run-source:${sessionId}`) ?? 'null') as { by?: Who } | null)?.by; } catch { return undefined; }
+    try {
+      const saved = JSON.parse(this.store.meta(`run-source:${sessionId}`) ?? 'null') as { by?: Who; also?: Who[] } | null;
+      return saved?.by ? heldPeople({ by: saved.by, ...(saved.also ? { also: saved.also } : {}) }) : undefined;
+    } catch { return undefined; }
   }
 
   /** Whether the lane is exactly as it was when someone who may start processes here last said yes to it. */
@@ -157,15 +179,18 @@ export class Runs {
   }
 
   /** From now on the lane holds `by`'s change: its preview stops and nothing builds it. */
-  hold(laneId: Id, by: Who, sessionId?: string): void {
+  hold(laneId: Id, who: Who | Who[], sessionId?: string): void {
     const lane = this.store.state.lanes[laneId];
     if (!lane) return;
     const known = this.#hold(laneId);
+    const people = unique([...(known ? heldPeople(known) : []), ...(Array.isArray(who) ? who : [who])]);
+    if (!people.length) return;
+    const [by, ...also] = people as [Who, ...Who[]];
     const stopped = this.#options.stopPreview(lane);
     const sessions = [...new Set([...(known?.sessions ?? []), ...(sessionId ? [sessionId] : [])])];
     const tree = known ? known.tree : treeOf(lane.repoRoot);
     const where = known ? { head: known.head, stash: known.stash } : placeOf(lane.repoRoot);
-    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by: known?.by ?? by, preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}), ...(tree ? { tree } : {}), since: known?.since ?? Date.now(), ...(where.head !== undefined ? { head: where.head } : {}), ...(where.stash !== undefined ? { stash: where.stash } : {}) } satisfies Hold));
+    this.store.setMeta(`run-hold:${laneId}`, JSON.stringify({ by, ...(also.length ? { also } : {}), preview: (known?.preview ?? false) || stopped, ...(sessions.length ? { sessions } : {}), ...(tree ? { tree } : {}), since: known?.since ?? Date.now(), ...(where.head !== undefined ? { head: where.head } : {}), ...(where.stash !== undefined ? { stash: where.stash } : {}) } satisfies Hold));
   }
 
   /**
@@ -173,33 +198,34 @@ export class Runs {
    * caller builds nothing. Looks at whose words reached the session that made it, and at a take that was picked.
    */
   afterVersion(lane: Lane, version: Version): boolean {
-    const by = this.held(lane.id)?.by ?? this.#madeFor(lane, version);
-    if (!by) return false;
-    this.hold(lane.id, by);
+    const made = this.#madeFor(lane, version);
+    const known = this.held(lane.id);
+    if (!known && !made.length) return false;
+    this.hold(lane.id, made.length ? made : known!.by);
     const first = this.lanes.newCheckout(lane.id) !== undefined;
-    this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: version.id, by: this.#hold(lane.id)!.by, ...(first ? { firstBuild: true as const } : {}) });
+    // Everyone whose request is in it: the lane's own hold, and that of a folder holding it.
+    const people = unique([...heldPeople(this.held(lane.id)!), ...(known ? heldPeople(known) : [])]);
+    this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: version.id, ...named(people), ...(first ? { firstBuild: true as const } : {}) });
     return true;
   }
 
-  /** Someone below level 3 whose words this version was made from, if any. */
-  #madeFor(lane: Lane, version: Version): Who | undefined {
+  /** Everyone below level 3 whose words this version was made from. */
+  #madeFor(lane: Lane, version: Version): Who[] {
     const state = this.store.state;
     const versions = state.laneVersions[lane.id] ?? [];
     const before = state.versions[versions[versions.indexOf(version.id) - 1] ?? '']?.createdAt ?? 0;
-    const source = this.#source(version.sessionId);
-    if (source) return source;
+    const found: Who[] = [...(this.#source(version.sessionId) ?? [])];
     if (version.sessionId) {
       const handed = Object.entries(state.delivered).filter(([, d]) => d.sessionId === version.sessionId && d.at > before).map(([id]) => state.comments[id]).filter((c): c is Comment => !!c);
-      const by = this.restrictedAuthor(lane, handed);
-      if (by) return by;
+      found.push(...this.restrictedAuthors(lane, handed));
     }
     // A take brought in: asked for, or picked, by someone below level 3, and never run here with a yes.
     const picked = Object.values(state.iterations).find((it) => it.versionId === version.id);
     if (picked && !state.runs?.[picked.picked ?? '']?.allowedAt) {
-      if (picked.author.kind === 'person' && this.restricted(lane, picked.author.id)) return { id: picked.author.id, name: picked.author.name };
-      if (picked.pickingBy && this.restricted(lane, picked.pickingBy)) return { id: picked.pickingBy, name: nameOf(this.store, picked.pickingBy) };
+      if (picked.author.kind === 'person' && this.restricted(lane, picked.author.id)) found.push({ id: picked.author.id, name: picked.author.name });
+      if (picked.pickingBy && this.restricted(lane, picked.pickingBy)) found.push({ id: picked.pickingBy, name: nameOf(this.store, picked.pickingBy) });
     }
-    return undefined;
+    return unique(found);
   }
 
   /**
@@ -237,8 +263,8 @@ export class Runs {
       // Words of someone below level 3 reached the lane's agent: from now on its change is held.
       const comment = this.store.state.comments[op.commentId];
       const lane = this.#local(this.store.state.threads[comment?.threadId ?? '']?.anchor.laneId);
-      const by = lane && comment ? this.restrictedAuthor(lane, [comment]) : undefined;
-      if (lane && by) this.hold(lane.id, by, op.sessionId);
+      const by = lane && comment ? this.restrictedAuthors(lane, [comment]) : [];
+      if (lane && by.length) this.hold(lane.id, by, op.sessionId);
       return;
     }
     if (op.type === 'turn.ended') {
@@ -297,7 +323,7 @@ export class Runs {
     }
     if (holder) this.store.setMeta(`run-hold:${holder}`, 'null');
     // The sessions handed those words keep them: what they change after this yes asks again.
-    for (const session of hold?.sessions ?? []) this.store.setMeta(`run-source:${session}`, JSON.stringify({ by: hold!.by }));
+    for (const session of hold?.sessions ?? []) this.store.setMeta(`run-source:${session}`, JSON.stringify({ by: hold!.by, ...(hold!.also ? { also: hold!.also } : {}) }));
     // The yes to a new checkout's first build, from its owner only: someone at level 3 may run a change, not say yes
     // to a checkout's own build commands.
     if (this.lanes.newCheckout(lane.id) && showedFirst) {

@@ -8,7 +8,7 @@ import { after, test } from 'node:test';
 import type { Actor, Lane, Version } from '@avec/protocol';
 import { snapshot } from '../src/git.ts';
 import { Lanes } from '../src/lanes.ts';
-import { Runs } from '../src/runs.ts';
+import { heldNames, Runs } from '../src/runs.ts';
 import { Store } from '../src/store.ts';
 import { Wakes } from '../src/wake.ts';
 
@@ -208,4 +208,17 @@ test('a new worktree whose build differs from its project’s is a card on the c
   store.append(me, { type: 'run.allowed', laneId: wt.id, versionId: waiting!.versionId });
   assert.equal(lanes.newCheckout(wt.id), undefined, 'the owner’s yes');
   assert.deepEqual(calls.runs.at(-1), { lane: wt.id, preview: false }, 'and it builds');
+});
+
+test('two people’s words in one held change: the card names both, and so does what the agent is told', () => {
+  const { store, lane, runs } = setup();
+  store.append(me, { type: 'grant.changed', host: 'here', person: 'p_cy', level: 2 });
+  const cy: Actor = { kind: 'person', id: 'p_cy', name: 'Cy' };
+  for (const [who, id] of [[anna, 'anna0009'], [cy, 'cy000009']] as const) {
+    store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's1' }, { type: 'comment.delivered', commentId: comment(store, lane, who, id), sessionId: 's1' });
+  }
+  assert.equal(runs.afterVersion(lane, version(store, lane, 'v_000009', 's1')), true);
+  const card = store.state.runs![lane.id]!;
+  assert.deepEqual([card.by.name, ...(card.others ?? []).map((o) => o.name)], ['Anna', 'Cy']);
+  assert.equal(heldNames(runs.held(lane.id)!), 'Anna and Cy');
 });

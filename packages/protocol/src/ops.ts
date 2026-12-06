@@ -110,7 +110,8 @@ export type Op =
    * level 3 there. `laneId` may be a take's id. A newer one replaces it.
    */
   /** `firstBuild`: it is also the checkout's first build here, so the yes says yes to its build commands too. */
-  | { type: 'run.waiting'; laneId: Id; versionId: Id; by: { id: Id; name: string }; firstBuild?: true }
+  /** `others`: everyone else whose request is in the change, after `by`. */
+  | { type: 'run.waiting'; laneId: Id; versionId: Id; by: { id: Id; name: string }; others?: { id: Id; name: string }[]; firstBuild?: true }
   /** Someone who may start processes on that Mac says yes: build and run it. Signed when from the shared canvas. */
   | { type: 'run.allowed'; laneId: Id; versionId: Id; signed?: DeviceSig };
 

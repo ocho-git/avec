@@ -1756,14 +1756,17 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             const mac = mine ? 'this Mac' : macOf(ownerName(state, lane, viewer), false);
             const take = run.laneId !== lane.id ? takeById(state, run.laneId)?.take : undefined;
             const untrusted = room && !trustedHere(state, lane.host) ? untrustedLine(mine ? 'your Mac' : mac) : null;
+            // Everyone whose request is in the change: "Anna’s", "Anna and Bo’s".
+            const names = [run.by, ...(run.others ?? [])].map((p) => personName(state, p.id, viewer.names, p.name));
+            const whose = `${names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`}’s`;
             return (
               <div key={run.laneId} className="mac-notice">
                 <span className="mac-notice-text">
                   {untrusted ?? (run.by.id === 'new-checkout'
                     ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
                     : run.firstBuild
-                      ? `${personName(state, run.by.id, viewer.names, run.by.name)}’s change is ready in ${lane.title}, whose build commands have not run on ${mac} yet. Build and run both?`
-                      : `${personName(state, run.by.id, viewer.names, run.by.name)}’s ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
+                      ? `${whose} change is ready in ${lane.title}, whose build commands have not run on ${mac} yet. Build and run both?`
+                      : `${whose} ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
                 </span>
                 {!untrusted && (
                   <button type="button" className="text-button" data-strong onClick={() => void allowRun(run)}>

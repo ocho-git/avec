@@ -78,6 +78,8 @@ export interface RunWait {
   versionId: Id;
   /** Whose request the change was made for. */
   by: { id: Id; name: string };
+  /** Everyone else whose request is in the change. */
+  others?: { id: Id; name: string }[];
   /** Also the checkout's first build here: its build commands have not run on that Mac yet. */
   firstBuild?: true;
   at: Time;
@@ -428,7 +430,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     }
     case 'run.waiting': {
       if (entry.actor.kind === 'person') break;
-      (state.runs ??= {})[op.laneId] = { laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.firstBuild ? { firstBuild: true as const } : {}), at: entry.at };
+      (state.runs ??= {})[op.laneId] = { laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.others?.length ? { others: op.others.slice(0, 20) } : {}), ...(op.firstBuild ? { firstBuild: true as const } : {}), at: entry.at };
       break;
     }
     case 'run.allowed': {
