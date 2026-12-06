@@ -189,10 +189,12 @@ test('a hold stays when the held change was stashed or the checkout moved to ano
   assert.ok(runs.held(lane.id), 'stashed: the change is out of sight, not gone');
 });
 
-test('a new worktree’s first build is a card on the canvas, answered like any run request', () => {
+test('a new worktree whose build differs from its project’s is a card on the canvas, answered like any run request', async () => {
   const { store, lanes, lane, runs, calls } = setup();
   const tree = `${temp('worktrees')}/card-tree`;
   sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'card', tree);
+  // A build input of its own (a package file the project does not have): what it would run is new here.
+  (await import('node:fs')).writeFileSync(`${tree}/package.json`, '{"scripts":{"build":"make"}}\n');
   const wt = lanes.laneAt(tree, true)!;
   assert.ok(lanes.newCheckout(wt.id));
   runs.askCheckout(wt);

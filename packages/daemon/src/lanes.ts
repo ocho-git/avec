@@ -77,6 +77,8 @@ interface Waiter {
 }
 
 const statuses: readonly ReplyStatus[] = ['done', 'partly', 'not_done', 'question'];
+/** What decides what a build runs, besides the screen map and the files its commands name. */
+const BUILD_INPUTS = ['**/*.xcodeproj/**', '**/*.xcworkspace/**', '**/*.xcconfig', '**/Package.swift', '**/Package.resolved', '**/Podfile', '**/Podfile.lock', '**/Makefile', '**/package.json', '**/package-lock.json', '**/npm-shrinkwrap.json', '**/yarn.lock', '**/pnpm-lock.yaml', '**/bun.lock', '**/bun.lockb', '**/.npmrc'];
 /** Said to an agent that replies without having read the thread. */
 export const READ_FIRST = 'Read the thread first with read_comment_context: a reply answers a read.';
 
@@ -190,9 +192,10 @@ export class Lanes {
       version: { id: firstVersion, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), files: [], summary: headSubject(root), createdAt: Date.now() },
     });
     this.syncMap(lane);
-    // The card on the canvas, at once: nothing has to ask to build first for the owner to be asked.
+    // The card on the canvas, at once: nothing has to ask to build first for the owner to be asked. Not for a worktree
+    // whose build is what its allowed project already runs (`newCheckout`): there is nothing to ask.
     const newest = this.store.state.laneVersions[lane.id]?.at(-1);
-    if (newest) this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: newest, by: { id: 'new-checkout', name: lane.title } });
+    if (newest && (!project || this.newCheckout(lane.id, true))) this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: newest, by: { id: 'new-checkout', name: lane.title } });
     return lane;
   }
 
@@ -311,13 +314,50 @@ export class Lanes {
    * A worktree lane whose build commands have not been run here yet: the project's lane it came from. Its owner
    * capturing it (`avec capture`, the canvas) is the yes, and `checkoutAllowed` clears it.
    */
-  newCheckout(laneId: Id): Id | undefined {
+  newCheckout(laneId: Id, fresh = false): Id | undefined {
     const gate = this.store.meta(`new-checkout:${laneId}`);
     if (gate === 'allowed' || gate === '') return undefined;
+    // A worktree of a project its owner already allowed needs no card of its own while everything that decides what
+    // its build runs is as it was at the commit it was cut from. Judged again before every build (`fresh`), never
+    // recorded as a yes: one changed file and the card is back.
+    const project = gate ? this.store.state.lanes[gate] : undefined;
+    const lane = this.store.state.lanes[laneId];
+    if (project && lane && this.isLocal(lane) && this.newCheckout(project.id) === undefined && this.#sameBuildInputs(lane, project, fresh)) return undefined;
     if (gate) return gate;
     // No record at all: a lane in a git worktree waits for its yes all the same, so a gate lost on the way fails closed.
-    const lane = this.store.state.lanes[laneId];
     return lane && this.isLocal(lane) && this.#isWorktree(lane.repoRoot) ? 'unknown' : undefined;
+  }
+
+  /**
+   * Whether nothing that decides what a worktree's build runs differs from the commit it was cut from: the screen
+   * map, the Xcode project and workspace, Swift packages, package files and lockfiles, and every file the map's
+   * commands name. Committed and uncommitted changes and new files all count. Fails closed. Cached 5 s for the status
+   * line; a build asks with `fresh`.
+   */
+  #inputs = new Map<string, { at: number; same: boolean }>();
+  #sameBuildInputs(lane: Lane, project: Lane, fresh: boolean): boolean {
+    const cached = this.#inputs.get(lane.id);
+    if (!fresh && cached && Date.now() - cached.at < 5_000) return cached.same;
+    let same = false;
+    try {
+      const base = git(lane.repoRoot, ['merge-base', 'HEAD', git(project.repoRoot, ['rev-parse', 'HEAD'])]);
+      const named = new Set<string>();
+      const read = readMap(lane.repoRoot);
+      if (read && !('problems' in read)) {
+        const web = read.map.app.web;
+        for (const arg of [...(web?.command ?? []), ...(web?.build ?? [])]) {
+          // A command argument that is a file of the project (a script it runs) counts as what the build runs.
+          const path = relative(lane.repoRoot, join(lane.repoRoot, web?.cwd ?? '.', arg));
+          if (!path.startsWith('..') && !isAbsolute(path) && existsSync(join(lane.repoRoot, path))) named.add(path);
+        }
+      }
+      const specs = ['.avec', ...BUILD_INPUTS.map((glob) => `:(glob)${glob}`), ...[...named].map((p) => `:(literal)${p}`)];
+      const changed = git(lane.repoRoot, ['diff', '--name-only', base, '--', ...specs]);
+      const added = git(lane.repoRoot, ['ls-files', '--others', '--exclude-standard', '--', ...specs]);
+      same = !changed && !added;
+    } catch { same = false; }
+    this.#inputs.set(lane.id, { at: Date.now(), same });
+    return same;
   }
   checkoutAllowed(laneId: Id): void {
     this.store.setMeta(`new-checkout:${laneId}`, 'allowed');

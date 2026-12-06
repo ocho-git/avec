@@ -542,7 +542,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   /** The lane's app, built as after a turn. Says what failed, briefly, so the agent can fix it. */
   async function buildForAgent(lane: Lane, runtime?: 'ios' | 'web'): Promise<{ ok: boolean; seconds?: number; errors?: string; waits?: boolean }> {
-    if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return { ok: false, waits: true, errors: NEW_CHECKOUT }; }
+    if (lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); return { ok: false, waits: true, errors: NEW_CHECKOUT }; }
     const held = runs.held(lane.id);
     if (held) return { ok: false, errors: `This change was asked for by ${held.by.name}, who may not start processes on this Mac. The build waits for its owner to say yes on the canvas. Finish the change and reply without building.` };
     if ((runtime ?? lane.platform) === 'web') return web.build(lane);
@@ -719,7 +719,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           return json(res, 200, { ...web.status(lane), ...(map?.app.web ? { routes: routeInventory(lane.repoRoot, map) } : {}), capture: store.state.captures?.[lane.id], snapshots: {queued:webQueue(lane).pending.size > 0, current: subjects.filter(k => current.has(k)).length,total:subjects.length,failures:Object.values(webSnapshotFailures(store,lane.id,version))} });
         }
         // Neither a new project's first build nor a held change runs here: only the owner's answer on the card does.
-        if (req.method === 'POST' && webRoute[2] === 'start' && lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return json(res, 409, { error: WAITING_FOR_OWNER }); }
+        if (req.method === 'POST' && webRoute[2] === 'start' && lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); return json(res, 409, { error: WAITING_FOR_OWNER }); }
         if (req.method === 'POST' && webRoute[2] === 'start' && runs.held(lane.id)) return json(res, 409, { error: heldLine(runs.held(lane.id)!.by.name) });
         if (req.method === 'POST' && webRoute[2] === 'start') { lanes.syncMap(lane); const status = await web.start(lane);
           // First stills are asynchronous: pages are usable while browser setup/capture finishes.
@@ -901,7 +901,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
         if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: 'A capture acts only on the project of the chat that asks.' });
-        if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return json(res, 200, { ok: false, waits: true, errors: NEW_CHECKOUT }); }
+        if (lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); return json(res, 200, { ok: false, waits: true, errors: NEW_CHECKOUT }); }
         // A change made for someone below level 3 here is built only after a yes (runs.ts).
         const held = runs.held(lane.id);
         if (held) return json(res, 200, { ok: false, errors: `This change was asked for by ${held.by.name}, who may not start processes on this Mac. The build and stills wait for its owner to say yes on the canvas.` });
@@ -926,7 +926,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) throw new Error('That folder is not a lane. Run `avec` in it first.');
         // A new worktree's first build is answered on the canvas, like any run request: not by whoever holds the key.
-        if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); throw new Error(WAITING_FOR_OWNER); }
+        if (lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); throw new Error(WAITING_FOR_OWNER); }
         // A held change runs only on the owner's answer on the card, in their own browser: the owner key on the command
         // line is not that answer, since an agent allowed to run commands could use it.
         const heldBy = runs.held(lane.id);
