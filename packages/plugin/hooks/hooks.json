@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" 4000 tools",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/tool-hook.sh\"",
             "timeout": 5
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" 4000 tools",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/tool-hook.sh\"",
             "timeout": 5
           }
         ]

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { levelOn, type Actor, type Here, type Id, type Iteration, type Lane, type LogEntry, type MapScreen, type ScreenMap, type Take } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
-import { diffTrees, git, keepTree, snapshot } from './git.ts';
+import { diffTrees, git, gitCommand, keepTree, snapshot } from './git.ts';
 import { quote } from './delivery.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
@@ -276,7 +276,8 @@ export class Iterations {
     if (Object.values(state.turns).some((t) => t.laneId === lane.id && t.endedAt === undefined && state.running[t.sessionId] === t.id)) throw new Error('The lane’s agent is working. Pick again when it is done.');
 
     // The take's change, applied to the working copy only: the person's index and branch are left alone.
-    const patch = (await run('git', ['diff', '--binary', '--no-renames', from.tree, version.tree], { cwd: lane.repoRoot, maxBuffer: 200_000_000 })).stdout;
+    const diff = gitCommand(lane.repoRoot, ['diff', '--binary', '--no-renames', from.tree, version.tree]);
+    const patch = (await run('git', diff.args, { cwd: lane.repoRoot, env: { ...process.env, ...diff.env }, maxBuffer: 200_000_000 })).stdout;
     try {
       await applyPatch(lane.repoRoot, patch);
     } catch {
@@ -331,7 +332,8 @@ export class Iterations {
 async function applyPatch(root: string, patch: string): Promise<void> {
   if (!patch.trim()) return;
   await new Promise<void>((resolve, reject) => {
-    const child = spawn('git', ['apply', '--whitespace=nowarn', '-'], { cwd: root, stdio: ['pipe', 'ignore', 'pipe'] });
+    const apply = gitCommand(root, ['apply', '--whitespace=nowarn', '-']);
+    const child = spawn('git', apply.args, { cwd: root, env: { ...process.env, ...apply.env }, stdio: ['pipe', 'ignore', 'pipe'] });
     let err = '';
     child.stderr.on('data', (d) => (err += d));
     child.on('error', reject);

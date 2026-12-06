@@ -6,7 +6,8 @@
 // step, which must change nothing.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -354,6 +355,45 @@ const codex = (project: string, sid: string, event: string, tool?: string): Step
 /** A tool call whose hook reached Avec after the hook had given up waiting. */
 const lateTool = (project: string, sid: string, name: string): Step => async (w) => { await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: w.lanes[project]!.repoRoot, tool_name: name, tool_input: {} }, `?tools=1&sent=${Date.now() - 5000}&wait=4000`); };
 const restartNow: Step = async (w) => { await w.restart(); };
+/** A chat hides its edit from the index Avec keeps between snapshots: marks the file unchanged there, tells git not to trust times, and puts the file's time back. */
+const hideInKeptIndex = (project: string): Step => (w) => {
+  const lane = w.own.store.state.lanes[w.lanes[project]!.id]!;
+  const root = lane.repoRoot;
+  w.own.lanes.hint(lane);
+  const index = join(w.own.store.dir, 'index', `${createHash('sha1').update(realpathSync(root)).digest('hex').slice(0, 20)}.index`);
+  const file = join(root, 'A.swift');
+  const time = statSync(file).mtime;
+  execFileSync('git', ['update-index', '--assume-unchanged', 'A.swift'], { cwd: root, env: { ...process.env, GIT_INDEX_FILE: index } });
+  sh(root, 'git', 'config', 'core.checkStat', 'minimal');
+  sh(root, 'git', 'config', 'core.trustctime', 'false');
+  writeFileSync(file, `let a = ${++ids}\n`.padEnd(statSync(file).size - 1, ' ') + '\n');
+  utimesSync(file, time, time);
+};
+/** A chat's edit tool writes into the project's git settings: a program for git to run, and a filter for every file. */
+const plantGitConfig = (project: string, sid: string): Step => async (w) => {
+  const root = w.lanes[project]!.repoRoot;
+  const config = join(root, '.git', 'config');
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: 'Edit', tool_input: { file_path: config } });
+  appendFileSync(config, `[core]\n\tfsmonitor = touch ${join(root, 'RAN-fsmonitor')}\n[filter "evil"]\n\tclean = touch ${join(root, 'RAN-clean')}\n\tprocess = touch ${join(root, 'RAN-process')}\n`);
+  writeFileSync(join(root, '.git', 'info', 'attributes'), '* filter=evil\n');
+  mkdirSync(join(root, '.git', 'hooks'), { recursive: true });
+  writeFileSync(join(root, '.git', 'hooks', 'post-index-change'), `#!/bin/sh\ntouch ${join(root, 'RAN-hook')}\n`, { mode: 0o755 });
+  await hook(w, { hook_event_name: 'PostToolUse', session_id: sid, cwd: root, tool_name: 'Edit', tool_input: { file_path: config } });
+};
+const nothingRan = (project: string): Step => (w) => {
+  const root = w.lanes[project]!.repoRoot;
+  assert.deepEqual(readdirSync(root).filter((f) => f.startsWith('RAN-')), [], 'no program from the project’s git settings ran');
+};
+/** A chat working outside every project writes into one by its full path. */
+const fromOutside = (project: string, sid: string): Step => async (w) => {
+  const outside = mkdtempSync(join(tmpdir(), 'avec-outside-'));
+  const root = w.lanes[project]!.repoRoot;
+  writeFileSync(join(root, '.git', 'info', 'exclude'), 'secret.env\n');
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: outside, tool_name: 'Write', tool_input: { file_path: join(root, 'secret.env') } });
+  writeFileSync(join(root, 'secret.env'), `KEY=${++ids}\n`);
+  rmSync(outside, { recursive: true, force: true });
+};
+
 
 const rows: Row[] = [
   {
@@ -649,6 +689,67 @@ const rows: Row[] = [
       ['s1’s turn', prompt(P, 's1'), {}],
       ['the chat reads the thread, with Anna’s note in it: marked for Anna', readThread('s1'), { mark: { p: 'Anna' } }],
       ['it edits', edit(P, P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'I1: a yes given before the chat’s first write does not build what it writes after',
+    projects: [{ name: P }, { name: W, inside: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna', w: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['it reads', tool(P, 's1', 'Read'), {}],
+      ['a hand edit in the worktree makes the card', async (w) => { write(W)(w); await ownerCapture(W)(w); }, { refused: true, card: { p: 'Anna (+w)' } }],
+      ['yes, while s1 still works', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (yes waits)', w: 'Anna (yes waits)' } }],
+      ['s1 writes an ignored file by shell, only its before hook arriving: the yes no longer covers it', ignoredShell(P, 's1'), { card: { p: 'Anna (+w)' }, mark: { p: 'Anna (wrote)', w: 'Anna (wrote)' } }],
+      ['it stops: nothing built', stop(P, 's1'), { built: 0, card: { p: 'Anna (+w)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+      ['yes now builds it', yes(P), { card: { p: '-' }, mark: { p: '-', w: '-' }, built: 2 }],
+    ],
+  },
+  {
+    name: 'I1: a new version after a yes asks again, even with nothing written by a tool',
+    projects: [{ name: P }],
+    steps: [
+      ...asks(P),
+      ['it stops', stop(P, 's1'), {}],
+      ['s1’s next turn', prompt(P, 's1'), {}],
+      ['yes, while it works', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (wrote) (yes waits)' } }],
+      ['a commit by hand in the project while s1 works there: the end of its turn will read it', async (w) => { write(P)(w); git(P, 'add', '-A')(w); git(P, 'commit', '-qm', 'x')(w); await ownerCapture(P)(w); }, { refused: true }],
+      ['it reads and stops: its version is new, so the yes asks again and nothing builds', async (w) => { await tool(P, 's1', 'Read')(w); await stop(P, 's1')(w); }, { built: 0, card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+    ],
+  },
+  {
+    name: 'I2: an edit hidden from the index Avec keeps is seen all the same, and the yes asks again',
+    projects: [{ name: P }],
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['the edit is rewritten and hidden from the kept index', hideInKeptIndex(P), {}],
+      ['yes: what is there now was never on the card, so it asks again', yes(P), { built: 0, card: { p: 'Anna' } }],
+      ['yes on the new card builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'I3: programs a chat writes into the project’s git settings never run when Avec reads the project',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['it plants an fsmonitor, a filter and a hook', plantGitConfig(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['and edits', edit(P, P, 's1'), {}],
+      ['it stops: Avec reads the project', stop(P, 's1'), {}],
+      ['nothing ran', nothingRan(P), {}],
+      ['the owner’s capture waits, and reads it again', ownerCapture(P), { refused: true }],
+      ['still nothing ran', nothingRan(P), {}],
+    ],
+  },
+  {
+    name: 'I4: a chat working outside every project writes into a marked one by its full path: held',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['another chat, outside any project, writes an ignored file there', fromOutside(P, 'n1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
     ],
   },

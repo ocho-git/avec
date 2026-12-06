@@ -53,7 +53,9 @@ test('OPEN.md says the other accepted limits plainly', () => {
   assert.match(open, /someone at level 3 answered under the older rules reads open again on the shared canvas/);
   assert.match(open, /is paused on any tool but a short list that only reads/);
   assert.match(open, /Avec vouches for a turn only when it saw every tool call before it ran/);
-  assert.match(open, /the page says so and asks to update Avec there/);
+  assert.match(open, /the page says so and asks to update Avec on that Mac/);
+  assert.match(open, /sets every setting that runs a program to none/);
+  assert.match(open, /start nothing unless the daemon's folder has a `watching` file/);
   assert.match(open, /keeps reloading paused edits/);
   assert.match(open, /marks a project only when Avec hands it to an agent/);
   assert.match(open, /answers now say which card they were given on/);

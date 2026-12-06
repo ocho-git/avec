@@ -6,6 +6,7 @@
 // counters cannot see (a constant, a stored property, an asset). Measured in docs/spikes/7-coverage.md.
 //
 // Reading the source instead does not work: by name every screen reaches every other through navigation.
+import { gitCommand } from '../git.ts';
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -270,7 +271,8 @@ export class Records {
 
 const show = (root: string, tree: string, path: string): string | undefined => {
   try {
-    return execFileSync('git', ['show', `${tree}:${path}`], { cwd: root, encoding: 'utf8', maxBuffer: 50_000_000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const show = gitCommand(root, ['show', '--no-textconv', `${tree}:${path}`]);
+    return execFileSync('git', show.args, { cwd: root, env: { ...process.env, ...show.env }, encoding: 'utf8', maxBuffer: 50_000_000, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     return undefined;
   }
@@ -303,7 +305,8 @@ export function retakes(root: string, records: Records, tree: string, subjects: 
     let changes = diffs.get(record.tree);
     if (!changes) {
       try {
-        changes = parseDiff(execFileSync('git', ['diff', '-U0', '--no-renames', '--no-color', '--no-ext-diff', record.tree, tree], { cwd: root, encoding: 'utf8', maxBuffer: 200_000_000 }));
+        const diff = gitCommand(root, ['diff', '-U0', '--no-renames', '--no-color', record.tree, tree]);
+        changes = parseDiff(execFileSync('git', diff.args, { cwd: root, env: { ...process.env, ...diff.env }, encoding: 'utf8', maxBuffer: 200_000_000 }));
       } catch {
         answers.set(subject.key, 'the source it was drawn from is gone');
         continue;

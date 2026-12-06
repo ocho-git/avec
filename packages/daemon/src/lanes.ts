@@ -32,6 +32,8 @@ export interface HookPayload {
   cwd?: string;
   tool_name?: string;
   tool_input?: { file_path?: string; command?: string };
+  /** The tool call's own id, the same on its hook before and after it runs. */
+  tool_use_id?: string;
   last_assistant_message?: string;
   /** On `StopFailure`: why the turn ended, such as `rate_limit` or `billing_error`. */
   error?: string;
@@ -149,6 +151,19 @@ export class Lanes {
    * command naming its folder (runs.ts).
    */
   onSeen: ((sessionId: string, lane: Lane) => void) | undefined;
+  /** Whether the lane's repository is marked (runs.ts): its snapshots are taken afresh, never through the kept index. */
+  freshFor: ((lane: Lane) => boolean) | undefined;
+
+  /** The lane's working copy as a tree, as a decision needs it: afresh while its repository is marked. */
+  snap(lane: Lane): string {
+    return this.freshFor?.(lane) ? snapshot(lane.repoRoot) : this.hint(lane);
+  }
+
+  /** The working copy as a tree through the index kept for it, a hint only of what changed. */
+  hint(lane: Lane): string {
+    return snapshot(lane.repoRoot, join(this.store.dir, 'index'));
+  }
+
   /** A session runs a tool (its hooks, or the Codex panel's events): its name, whatever it is, and the projects it works in (runs.ts). */
   onTool: ((sessionId: string, tool: string, where: Lane[]) => void) | undefined;
   /**
@@ -156,7 +171,17 @@ export class Lanes {
    * it cannot vouch for them, if it cannot. Kept in memory only: a turn that began before this daemon started has
    * none, and so counts as unseen.
    */
-  #proof = new Map<string, { pre: number; post: number; why?: string }>();
+  #proof = new Map<string, { at: number; pre: number; post: number; open: Set<string>; why?: string; watched?: boolean }>();
+  /**
+   * Whether some project on this Mac is marked (runs.ts), so the plugin sends tool calls at all: its tool hooks start
+   * only while the marker file is there. When it last stopped: a turn running since then was not watched throughout.
+   */
+  #watching = false;
+  #unwatchedAt = 0;
+  setWatching(on: boolean): void {
+    if (this.#watching && !on) this.#unwatchedAt = Date.now();
+    this.#watching = on;
+  }
   /** People's text is handed to an agent: delivered, given as context, or read with a thread (runs.ts). */
   onHanded: ((laneId: Id, sessionId: string | undefined, comments: readonly Comment[]) => void) | undefined;
 
@@ -262,7 +287,7 @@ export class Lanes {
     if (running.length && !midTurn) return undefined;
     const versions = state.laneVersions[lane.id] ?? [];
     const last = state.versions[versions.at(-1) ?? ''];
-    const tree = snapshot(lane.repoRoot);
+    const tree = this.snap(lane);
     if (!last || last.tree === tree) return undefined;
     const files = diffTrees(lane.repoRoot, last.tree, tree).map((f) => ({ ...f, source: 'git' as const }));
     if (!files.length) return undefined;
@@ -506,7 +531,7 @@ export class Lanes {
     const tool = (e.hook_event_name === 'PreToolUse' || e.hook_event_name === 'PostToolUse') ? e.tool_name || 'a tool with no name' : undefined;
     if (!lane) {
       // Not one of our lanes: say nothing, change nothing. A chat handed someone's words still says what it ran.
-      if (tool) this.onTool?.(e.session_id, tool, []);
+      if (tool) this.onTool?.(e.session_id, tool, this.#touches(e));
       return r(undefined);
     }
     const session = this.#sessions.get(e.session_id) ?? this.#recall(e.session_id) ?? { laneId: lane.id, agent: e.agent ?? 'claude', lastSeen: 0 };
@@ -522,11 +547,8 @@ export class Lanes {
     this.#remember(e.session_id);
     // Wherever the chat shows itself, a held one is seen: here, and in any other project its shell command names.
     this.onSeen?.(e.session_id, lane);
-    const where = [lane];
-    if (typeof e.tool_input?.command === 'string') {
-      const command = e.tool_input.command;
-      for (const other of Object.values(this.store.state.lanes)) if (other.id !== lane.id && this.isLocal(other) && !other.retiredAt && command.includes(other.repoRoot)) { where.push(other); this.onSeen?.(e.session_id, other); }
-    }
+    const where = [lane, ...this.#touches(e).filter((l) => l.id !== lane.id)];
+    for (const other of where.slice(1)) this.onSeen?.(e.session_id, other);
     this.#see(e, session.agent);
     if (tool) this.onTool?.(e.session_id, tool, where);
     const actor: Actor = { kind: 'agent', agent: session.agent, laneId: lane.id, sessionId: e.session_id };
@@ -540,10 +562,11 @@ export class Lanes {
       case 'UserPromptSubmit': {
         if (this.#runningHere(e.session_id)) return r(undefined);
         // The "before" picture. Without it, a person's own edits between turns would be credited to the agent.
-        session.baseTree = snapshot(lane.repoRoot);
+        session.baseTree = this.snap(lane);
         this.#startProof(e, session.agent);
         this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
         const waiting = offer ? this.#offerHook(lane.id, actor, e.session_id) : this.#takeText(lane.id, actor, e.session_id);
+        this.#watched(e.session_id); // After the words are handed over: they mark the project, and the plugin watches from now.
         if (!waiting) return r(undefined);
         return r({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: waiting } }, offer);
       }
@@ -589,8 +612,9 @@ export class Lanes {
           const waiting = offer ? this.#offerHook(lane.id, actor, e.session_id) : this.#takeText(lane.id, actor, e.session_id);
           if (waiting || problems.length) {
             // A blocked Stop continues the same native turn without another UserPromptSubmit hook.
-            session.baseTree = snapshot(lane.repoRoot);
+            session.baseTree = this.snap(lane);
             this.#startProof(e, session.agent);
+            this.#watched(e.session_id);
             this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
             return r({ decision: 'block', reason: [waiting, ...problems].filter(Boolean).join('\n') }, offer && !!waiting);
           }
@@ -626,7 +650,7 @@ export class Lanes {
 
   /** A Claude turn begins: from now on every tool call it makes should show here before it runs. */
   #startProof(e: HookPayload, agent: AgentKind): void {
-    this.#proof.set(e.session_id!, { pre: 0, post: 0, ...(agent !== 'claude' ? { why: agent === 'codex' ? 'Codex does not tell Avec every tool call before it runs' : 'its harness does not tell Avec every tool call before it runs' } : !e.avec_tools ? { why: 'the chat runs an older Avec plugin, which does not tell Avec every tool call' } : {}) });
+    this.#proof.set(e.session_id!, { at: Date.now(), pre: 0, post: 0, open: new Set(), ...(agent !== 'claude' ? { why: agent === 'codex' ? 'Codex does not tell Avec every tool call before it runs' : 'its harness does not tell Avec every tool call before it runs' } : !e.avec_tools ? { why: 'the chat runs an older Avec plugin, which does not tell Avec every tool call' } : {}) });
   }
 
   /** Any hook of a running turn: counts its tool calls, and notes what makes them impossible to vouch for. */
@@ -635,8 +659,32 @@ export class Lanes {
     if (!proof) return;
     if (agent !== 'claude') proof.why ??= 'Codex does not tell Avec every tool call before it runs';
     if (!e.avec_tools) proof.why ??= 'the chat runs an older Avec plugin, which does not tell Avec every tool call';
-    if (e.hook_event_name === 'PreToolUse') proof.pre++;
-    if (e.hook_event_name === 'PostToolUse' && ++proof.post > proof.pre) proof.why ??= 'a tool call ran that Avec did not see before it ran';
+    // Matched by the tool call's id: a call whose hook came only after it ran was not seen in time. A call with no
+    // after hook (it failed) proves nothing either way: its before hook already counted.
+    const id = e.tool_use_id;
+    if (e.hook_event_name === 'PreToolUse') { proof.pre++; if (id) proof.open.add(id); }
+    if (e.hook_event_name === 'PostToolUse') {
+      proof.post++;
+      if (id ? !proof.open.delete(id) : proof.post > proof.pre) proof.why ??= 'a tool call ran that Avec did not see before it ran';
+    }
+  }
+
+  /** Whether the plugin was sending tool calls when the turn's words were handed over. */
+  #watched(sessionId: string): void {
+    const proof = this.#proof.get(sessionId);
+    if (proof) proof.watched = this.#watching;
+  }
+
+  /** The projects a tool call touches: its folder, the file it names, and any project folder its command names. */
+  #touches(e: HookPayload): Lane[] {
+    const found = new Map<Id, Lane>();
+    const add = (lane: Lane | undefined) => { if (lane && this.isLocal(lane) && !lane.retiredAt) found.set(lane.id, lane); };
+    if (e.cwd) add(this.laneAt(e.cwd));
+    const path = e.tool_input?.file_path;
+    if (typeof path === 'string' && path) add(this.laneAt(dirname(isAbsolute(path) || !e.cwd ? path : join(e.cwd, path))));
+    const command = e.tool_input?.command;
+    if (typeof command === 'string') for (const other of Object.values(this.store.state.lanes)) if (command.includes(other.repoRoot)) add(other);
+    return [...found.values()];
   }
 
   /** A tool call's hook reached Avec only after the hook had given up waiting: it may not have been the only one. */
@@ -654,6 +702,7 @@ export class Lanes {
     const proof = this.#proof.get(sessionId);
     if (!proof) return 'the chat was working before Avec last started, or Avec did not see it begin';
     if (proof.why) return proof.why;
+    if (!proof.watched || proof.at <= this.#unwatchedAt) return 'Avec was not watching its tool calls for all of its turn';
     if (!proof.pre) return 'Avec saw no tool calls from it';
     return undefined;
   }
@@ -663,7 +712,7 @@ export class Lanes {
     const state = this.store.state;
     const versions = state.laneVersions[lane.id] ?? [];
     const lastTree = state.versions[versions.at(-1) ?? '']?.tree;
-    const tree = snapshot(lane.repoRoot);
+    const tree = this.snap(lane);
     const before = session.baseTree ?? lastTree;
     if (!before || before === tree) return undefined;
     const turn = state.turns[state.running[sessionId] ?? ''];

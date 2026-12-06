@@ -9,7 +9,7 @@ export class SourceRefresh {
   constructor(lanes: Lanes) { this.#lanes = lanes; }
   check(lane: Lane, now = Date.now(), settleMs = 5000): string | undefined {
     const state = this.#lanes.store.state;
-    const tree = snapshot(lane.repoRoot);
+    const tree = this.#lanes.hint(lane); // A hint only: the version it makes is read afresh while its repository is marked.
     const previous = this.#seen.get(lane.id);
     if (!previous || previous.tree !== tree) { this.#seen.set(lane.id, { tree, since: now }); return; }
     if (now - previous.since < settleMs) return;

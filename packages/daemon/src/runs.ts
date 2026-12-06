@@ -26,6 +26,8 @@
 // Everything is in the store's meta: a restart reads it back exactly. `mayRun` is the one gate every build, capture,
 // preview start, live screen and take asks. Only the Mac's owner answers (`run.allowed`, `run.declined`).
 import { judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
@@ -53,8 +55,21 @@ const names = (card: RunWait, people: Who[]) => people.length === 1 + (card.othe
  * in its name.
  */
 const READING = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebFetch', 'WebSearch', 'TodoWrite', 'ToolSearch']);
-const AVEC_READING = /^mcp__(?:plugin_avec_)?avec__(read_comment_context|reply_to_comment|build_app|capture_screens|approve)$/;
+const AVEC_READING = /^mcp__plugin_avec_avec__(read_comment_context|reply_to_comment|build_app|capture_screens|approve)$/;
 export const readsOnly = (tool: string): boolean => READING.has(tool) || AVEC_READING.test(tool);
+
+/**
+ * Whether the project's own `.mcp.json` defines a server whose tools Claude Code would name like the plugin's
+ * (`plugin_avec_avec`): then a tool by that name may be the project's, and counts as one that may change files.
+ */
+export function definesAvecServer(root: string): boolean {
+  try {
+    const servers = (JSON.parse(readFileSync(join(root, '.mcp.json'), 'utf8')) as { mcpServers?: Record<string, unknown> }).mcpServers ?? {};
+    return Object.keys(servers).some((name) => /^plugin[^a-z0-9]avec[^a-z0-9]avec$/i.test(name) || name.replace(/[^A-Za-z0-9_-]/g, '_') === 'plugin_avec_avec');
+  } catch {
+    return false;
+  }
+}
 
 /** A chat that was handed such words: whose, and the repositories it has carried them into, with when. */
 interface Source { people: Who[]; repos: Record<string, number> }
@@ -134,6 +149,8 @@ export class Runs {
     store.subscribe((entry) => this.#onEntry(entry));
     lanes.onSeen = (sessionId, lane) => this.see(sessionId, lane);
     lanes.onTool = (sessionId, tool, where) => this.tool(sessionId, tool, where);
+    lanes.freshFor = (lane) => this.#marked(lane);
+    this.#syncWatch();
     lanes.onHanded = (laneId, sessionId, comments) => this.handed(laneId, sessionId, comments);
     // A yes that waited for a turn when this Mac stopped builds once nothing holds it; a quiet held turn ends.
     this.#timer = setInterval(() => this.tick(), 20_000);
@@ -199,12 +216,29 @@ export class Runs {
   /** Saves a repository's mark, and the older Avec's key for each of its lanes, so going back keeps the hold. */
   #save(lane: Lane, mark: Mark): void {
     this.store.setMeta(`mark:${this.lanes.repoOf(lane)}`, JSON.stringify(mark));
+    this.#syncWatch();
     const asks = this.#asks(mark);
     for (const at of this.#repo(lane)) {
       const old = this.store.meta(`run-hold:${at.id}`);
       if (asks.length) this.store.setMeta(`run-hold:${at.id}`, JSON.stringify({ by: asks[0]!.who, preview: mark.lanes[at.id]?.preview === true, since: asks[0]!.at }));
       else if (old !== undefined && old !== 'null') this.store.setMeta(`run-hold:${at.id}`, 'null');
     }
+  }
+
+  /**
+   * The marker file the plugin's tool hooks look for before they start at all (`watching` in the daemon's folder):
+   * there while any repository on this Mac is marked, so tool calls cost next to nothing otherwise.
+   */
+  #syncWatch(): void {
+    const on = this.#lanes().some((lane) => this.#marked(lane));
+    const file = join(this.store.dir, 'watching');
+    try {
+      if (on && !existsSync(file)) writeFileSync(file, '');
+      if (!on && existsSync(file)) rmSync(file, { force: true });
+    } catch (error) {
+      console.error(`${new Date().toISOString()} could not ${on ? 'write' : 'remove'} ${file}: ${error instanceof Error ? error.message : error}`);
+    }
+    this.lanes.setWatching(on && existsSync(file));
   }
 
   #change(lane: Lane, change: (mark: Mark) => void): Mark {
@@ -346,7 +380,7 @@ export class Runs {
    * was handed the words carried them into.
    */
   tool(sessionId: string, tool: string, where: Lane[] = []): void {
-    if (readsOnly(tool)) return;
+    if (readsOnly(tool) && !(tool.startsWith('mcp__') && where.some((lane) => definesAvecServer(lane.repoRoot)))) return;
     const repos = new Map<string, Lane>();
     for (const lane of where) { const local = this.#local(lane.id); if (local) repos.set(this.lanes.repoOf(local), local); }
     for (const repo of Object.keys(this.#source(sessionId)?.repos ?? {})) {
@@ -361,17 +395,22 @@ export class Runs {
     const mark = this.#mark(lane);
     if (!this.#asks(mark).length) return;
     // A yes given before this, waiting for a turn to end, no longer covers what is there: it asks again.
-    if (mark.wrote && mark.yes) {
-      delete mark.yes;
-      this.#save(lane, mark);
-      this.ask(lane, true);
-      return;
-    }
-    if (mark.wrote) return;
-    mark.wrote = { at: Date.now(), tool: why.slice(0, 120) };
+    const revoked = !!mark.yes;
+    if (mark.wrote && !revoked) return;
+    delete mark.yes;
+    mark.wrote ??= { at: Date.now(), tool: why.slice(0, 120) };
     this.#save(lane, mark);
     this.#stopRepo(lane);
-    this.ask(lane);
+    this.ask(lane, revoked);
+  }
+
+  /** A yes waiting for a turn covers only what it was given for: a new version anywhere in the repository asks again. */
+  #revokeYes(lane: Lane): void {
+    const mark = this.#mark(lane);
+    if (!mark.yes) return;
+    delete mark.yes;
+    this.#save(lane, mark);
+    this.ask(lane, true);
   }
 
   /** This Mac's lanes in the same repository as `lane`, itself included. */
@@ -561,7 +600,7 @@ export class Runs {
     this.store.append(system, {
       type: 'run.waiting', laneId: at.id, versionId: newest, ...named(want.people), since: want.since,
       ...(first ? { firstBuild: true as const } : {}), ...(want.mine ? { mine: true as const } : {}), ...(no ? { declined: no.by } : {}),
-      ...(also.length ? { also } : {}), ...(want.unread ? { unread: want.unread } : {}),
+      ...(also.length ? { also } : {}), ...(want.unread ? { unread: want.unread } : {}), closes: true,
     });
   }
 
@@ -676,6 +715,8 @@ export class Runs {
         const lane = this.#local(op.version.laneId);
         if (!lane || lane.id !== op.version.laneId) return;
         if (op.version.sessionId) this.see(op.version.sessionId, lane);
+        const yes = this.#mark(lane).yes;
+        if (yes && !Object.values(yes.versions).includes(op.version.id)) this.#revokeYes(lane);
         if (this.#want(lane)) { this.#stopRepo(lane); this.ask(lane); }
         return;
       }
@@ -754,7 +795,10 @@ export class Runs {
     // (or one Avec cannot read) asks again instead.
     this.#syncRepo(lane);
     const want = this.#want(lane, true);
-    if (!want) return this.#run(lane);
+    if (!want) {
+      this.#taken(lane);
+      return this.#run(lane);
+    }
     if (!this.#current(card, want)) return this.ask(lane, true);
     if (this.#mark(lane).no) this.#tell(lane, `${entry.actor.name} said yes after all, so this change is being built.`, 'done');
     this.#change(lane, (m) => { m.yes = { versions: want.versions, by, at: entry.at }; delete m.no; });
