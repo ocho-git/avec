@@ -1,6 +1,6 @@
 // Detect quiet source changes even when the chat cannot run lifecycle hooks.
 import type { Lane } from '@avec/protocol';
-import { snapshot } from './git.ts';
+import { snapshotAsync } from './git.ts';
 import type { Lanes } from './lanes.ts';
 
 export class SourceRefresh {
@@ -19,6 +19,7 @@ export class SourceRefresh {
 }
 
 /** Reject a build whose inputs changed while it ran, before publishing any stills for it. */
-export function assertCaptureTree(root: string, tree: string | undefined): void {
-  if (!tree || snapshot(root) !== tree) throw new Error('Source changed during the build. Waiting for the next quiet version; the previous screens remain visible.');
+export async function assertCaptureTree(root: string, tree: string | undefined): Promise<void> {
+  // Read afresh, off the event loop: a build's whole tree is hashed again.
+  if (!tree || (await snapshotAsync(root)) !== tree) throw new Error('Source changed during the build. Waiting for the next quiet version; the previous screens remain visible.');
 }

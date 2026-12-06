@@ -92,7 +92,7 @@ test('Claude native adapter: a poll answer that never arrived is offered again; 
   nativeUnsent(store, lanes, body('poll'), again.batch);
   assert.ok(store.state.deliveredByAgent['a:claude'], 'a confirmed batch is never let go');
 });
-test('quiet Git changes refresh without hooks and never pretend to be agent edits', (t) => {
+test('quiet Git changes refresh without hooks and never pretend to be agent edits', async (t) => {
   const { store, lanes, root, lane } = setup(t);
   const refresh = new SourceRefresh(lanes);
   const before = store.state.versions[store.state.laneVersions[lane.id]!.at(-1)!]!.tree;
@@ -104,8 +104,8 @@ test('quiet Git changes refresh without hooks and never pretend to be agent edit
   assert.ok(id);
   assert.equal(store.state.versions[id]?.sessionId, undefined);
   assert.equal(refresh.check(lane, 12000), undefined);
-  assert.throws(() => assertCaptureTree(root, before), /Source changed/);
-  assertCaptureTree(root, store.state.versions[id]!.tree);
+  await assert.rejects(assertCaptureTree(root, before), /Source changed/);
+  await assertCaptureTree(root, store.state.versions[id]!.tree);
 });
 test('pausing an idle provider does not block the other provider', (t) => {
   const { lanes, lane, add } = setup(t);

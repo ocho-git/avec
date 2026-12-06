@@ -26,7 +26,7 @@
 // Everything is in the store's meta: a restart reads it back exactly. `mayRun` is the one gate every build, capture,
 // preview start, live screen and take asks. Only the Mac's owner answers (`run.allowed`, `run.declined`).
 import { judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
@@ -150,6 +150,14 @@ export class Runs {
     lanes.onSeen = (sessionId, lane) => this.see(sessionId, lane);
     lanes.onTool = (sessionId, tool, where) => this.tool(sessionId, tool, where);
     lanes.freshFor = (lane) => this.#marked(lane);
+    // The plugin's tool hooks skip Avec while no project is paused only once this Mac's daemon says it keeps the
+    // `watching` file: an older daemon never writes it and relies on every tool call (`watches`, with its process id).
+    // And which Node to start the plugin's hooks with, so nothing on a project's PATH decides it.
+    try {
+      writeFileSync(join(this.store.dir, 'watches'), String(process.pid));
+      writeFileSync(join(this.store.dir, 'node'), process.execPath);
+    } catch { /* The hooks send every call and find Node themselves. */ }
+    rmSync(join(this.store.dir, 'watching'), { force: true });
     this.#syncWatch();
     lanes.onHanded = (laneId, sessionId, comments) => this.handed(laneId, sessionId, comments);
     // A yes that waited for a turn when this Mac stopped builds once nothing holds it; a quiet held turn ends.
@@ -161,7 +169,12 @@ export class Runs {
   #timer: ReturnType<typeof setInterval>;
   #closed = false;
   /** Stops the clock that looks at held turns, before the store closes. */
-  close(): void { this.#closed = true; clearInterval(this.#timer); }
+  close(): void {
+    this.#closed = true;
+    clearInterval(this.#timer);
+    // An Avec started after this one may be an older one, which relies on every tool call.
+    try { if (readFileSync(join(this.store.dir, 'watches'), 'utf8') === String(process.pid)) rmSync(join(this.store.dir, 'watches'), { force: true }); } catch { /* Gone already. */ }
+  }
 
   /** Ends held turns gone quiet, so their cards show, and builds what a yes let through once nothing holds it. */
   tick(): void {
@@ -232,14 +245,24 @@ export class Runs {
   #syncWatch(): void {
     const on = this.#lanes().some((lane) => this.#marked(lane));
     const file = join(this.store.dir, 'watching');
+    const stamp = () => { try { const s = statSync(file); return `${s.ino}:${s.mtimeMs}`; } catch { return undefined; } };
     try {
-      if (on && !existsSync(file)) writeFileSync(file, '');
-      if (!on && existsSync(file)) rmSync(file, { force: true });
+      // The file Avec wrote, untouched: one removed (or removed and made again) in the meantime let tool hooks skip
+      // Avec, so every turn running since counts as unseen (lanes.ts `unproven`).
+      if (on && this.#watchStamp !== undefined && stamp() !== this.#watchStamp) {
+        console.error(`${new Date().toISOString()} ${file} was removed or replaced while a project was paused: running turns count as unseen`);
+        this.lanes.setWatching(false);
+        this.#watchStamp = undefined;
+        rmSync(file, { force: true });
+      }
+      if (on && !existsSync(file)) { writeFileSync(file, ''); this.#watchStamp = stamp(); }
+      if (!on) { this.#watchStamp = undefined; if (existsSync(file)) rmSync(file, { force: true }); }
     } catch (error) {
       console.error(`${new Date().toISOString()} could not ${on ? 'write' : 'remove'} ${file}: ${error instanceof Error ? error.message : error}`);
     }
     this.lanes.setWatching(on && existsSync(file));
   }
+  #watchStamp: string | undefined;
 
   #change(lane: Lane, change: (mark: Mark) => void): Mark {
     const mark = this.#mark(lane);
@@ -533,6 +556,17 @@ export class Runs {
    * reloads every later edit. Undefined when it may; else why not, with the card made sure of and what runs there
    * stopped. Every path that runs project code asks this, and asks again just before the process starts.
    */
+  /** The same, with a marked repository's working copies read off the event loop first: what every route asks. */
+  async mayRunNow(lane: Lane, serve = false): Promise<Wait | undefined> {
+    await this.prepare(lane);
+    return this.mayRun(lane, serve);
+  }
+
+  /** Reads a marked repository's worktrees off the event loop, for the decision that follows (lanes.ts `prepare`). */
+  async prepare(lane: Lane): Promise<void> {
+    if (this.#marked(lane)) await this.lanes.prepare(this.#repo(lane));
+  }
+
   mayRun(lane: Lane, serve = false): Wait | undefined {
     if (this.lanes.newCheckout(lane.id, true) !== undefined) {
       this.ask(lane);
@@ -723,6 +757,7 @@ export class Runs {
       case 'turn.ended': {
         const lane = this.#local(op.laneId);
         if (!lane) return;
+        this.#syncWatch(); // A `watching` file removed during the turn makes it unseen.
         const source = this.#source(op.sessionId);
         // A turn Avec cannot vouch only read (it did not see every tool call before it ran, or the chat's harness does
         // not say) counts as having written, in its project and wherever its chat carried someone's words.

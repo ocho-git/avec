@@ -38,7 +38,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
   const started = Date.now(), read = readMap(lane.repoRoot);
   if (!read || 'problems' in read || !read.map.app.web) throw Error('Configure the web screen map first.');
   const tree = store.state.versions[versionId]?.tree;
-  assertCaptureTree(lane.repoRoot, tree);
+  await assertCaptureTree(lane.repoRoot, tree);
   signal?.throwIfAborted();
   await prepareBrowser();
   signal?.throwIfAborted();
@@ -57,7 +57,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
       signal?.throwIfAborted();
       if (!state.web || !wanted(screen.id,state.id,appearance)) continue;
       if (captured.has(webSubjectKey(screen.id, state.id, appearance))) { progress?.(++done, total); continue; }
-      assertCaptureTree(lane.repoRoot, tree);
+      await assertCaptureTree(lane.repoRoot, tree);
       const recipe = state.web;
       const context = await browser.newContext({ viewport: recipe.viewport, deviceScaleFactor: WEB_CAPTURE_SCALE, reducedMotion: 'reduce', colorScheme: appearance });
       // A hung font, script or navigation must not block the rest of the catalog indefinitely.
@@ -82,7 +82,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
         await waitForQuiet(page, requests);
         const { png, regions, truncated } = await captureWebPage(page, requests);
         requests.stop();
-        assertCaptureTree(lane.repoRoot, tree);
+        await assertCaptureTree(lane.repoRoot, tree);
         signal?.throwIfAborted();
         stills.add({ subject: { screenId: screen.id, stateId: state.id, appearance }, source: 'web', web: recipe, webCapture: { truncated, elementsVersion: 2, chromeVersion: WEB_CAPTURE_CHROME_VERSION }, pinned: { top: 0, bottom: 0 }, title: screen.title, png, screen: recipe.viewport, regions, ...(screen.source ? { sourceFile: screen.source } : {}) });
         // Publish each finished preview and release its PNG before navigating to the next page.
@@ -92,16 +92,16 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
         if (saved) await Promise.all([160, 320].map(width => imageFile(store, saved.image.hash, width, { top: 0, height: Math.min(saved.image.height, recipe.viewport.height * WEB_CAPTURE_SCALE), priority: 20, signal })));
         delete failures[webSubjectKey(screen.id,state.id,appearance)]; saveFailures();
       } catch (error) {
-        signal?.throwIfAborted(); assertCaptureTree(lane.repoRoot,tree);
+        signal?.throwIfAborted(); await assertCaptureTree(lane.repoRoot, tree);
         failures[webSubjectKey(screen.id,state.id,appearance)] = {title:`${screen.title} / ${state.title}`,path:recipe.path,message:String(error instanceof Error ? error.message : error).slice(0,500)};
         saveFailures();
       }
       finally { clearTimeout(deadline); await context.close(); }
       signal?.throwIfAborted();
-      assertCaptureTree(lane.repoRoot, tree);
+      await assertCaptureTree(lane.repoRoot, tree);
       progress?.(++done, total);
     }
-    assertCaptureTree(lane.repoRoot, tree);
+    await assertCaptureTree(lane.repoRoot, tree);
     await stills.done();
     problems.push(...Object.values(failures).map(f => `${f.title}: ${f.message}`));
     return { frames: stills.frames.length, problems, seconds: (Date.now() - started) / 1000 };

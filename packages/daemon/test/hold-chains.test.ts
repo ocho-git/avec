@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import WebSocket from 'ws';
 import { runDeclined, type Actor, type Lane, type LogEntry, type Op } from '@avec/protocol';
+import { avecRepoFor } from '../src/git.ts';
 import { startDaemon } from '../src/server.ts';
 import { Lanes } from '../src/lanes.ts';
 import { Runs } from '../src/runs.ts';
@@ -346,9 +347,9 @@ const oldHook = (body: Record<string, unknown>): Step => async (w) => { await ho
 /** A chat writes a file git ignores, by shell: git shows nothing. */
 const ignoredShell = (project: string, sid: string): Step => async (w) => {
   const root = w.lanes[project]!.repoRoot;
-  writeFileSync(join(root, '.git', 'info', 'exclude'), 'secret.env\n');
-  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: 'Bash', tool_input: { command: 'echo KEY=1 > secret.env' } });
-  writeFileSync(join(root, 'secret.env'), `KEY=${++ids}\n`);
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: 'Bash', tool_input: { command: 'echo KEY=1 > Generated/secret.env' } });
+  mkdirSync(join(root, 'Generated'), { recursive: true });
+  writeFileSync(join(root, 'Generated', 'secret.env'), `KEY=${++ids}\n`);
 };
 /** A Codex chat's hooks, as its plugin sends them. */
 const codex = (project: string, sid: string, event: string, tool?: string): Step => async (w) => { await hook(w, { agent: 'codex', hook_event_name: event, session_id: sid, cwd: w.lanes[project]!.repoRoot, ...(tool ? { tool_name: tool, tool_input: {} } : {}) }); };
@@ -360,10 +361,14 @@ const hideInKeptIndex = (project: string): Step => (w) => {
   const lane = w.own.store.state.lanes[w.lanes[project]!.id]!;
   const root = lane.repoRoot;
   w.own.lanes.hint(lane);
-  const index = join(w.own.store.dir, 'index', `${createHash('sha1').update(realpathSync(root)).digest('hex').slice(0, 20)}.index`);
+  const repo = avecRepoFor(root);
+  const index = join(repo, 'kept', `${createHash('sha1').update(realpathSync(root)).digest('hex').slice(0, 20)}.index`);
   const file = join(root, 'A.swift');
   const time = statSync(file).mtime;
-  execFileSync('git', ['update-index', '--assume-unchanged', 'A.swift'], { cwd: root, env: { ...process.env, GIT_INDEX_FILE: index } });
+  execFileSync('git', ['update-index', '--assume-unchanged', 'A.swift'], { cwd: root, env: { ...process.env, GIT_DIR: repo, GIT_WORK_TREE: root, GIT_INDEX_FILE: index } });
+  // And the same in Avec's own repository's settings, which a chat (the same user) can write too.
+  execFileSync('git', ['config', 'core.checkStat', 'minimal'], { env: { ...process.env, GIT_DIR: repo } });
+  execFileSync('git', ['config', 'core.trustctime', 'false'], { env: { ...process.env, GIT_DIR: repo } });
   sh(root, 'git', 'config', 'core.checkStat', 'minimal');
   sh(root, 'git', 'config', 'core.trustctime', 'false');
   writeFileSync(file, `let a = ${++ids}\n`.padEnd(statSync(file).size - 1, ' ') + '\n');
@@ -380,6 +385,53 @@ const plantGitConfig = (project: string, sid: string): Step => async (w) => {
   writeFileSync(join(root, '.git', 'hooks', 'post-index-change'), `#!/bin/sh\ntouch ${join(root, 'RAN-hook')}\n`, { mode: 0o755 });
   await hook(w, { hook_event_name: 'PostToolUse', session_id: sid, cwd: root, tool_name: 'Edit', tool_input: { file_path: config } });
 };
+/**
+ * A chat's edit tool plants one way the project's git could run a program for Avec: a filter whose name has `=` in it,
+ * a promisor remote to fetch a missing object from, a submodule with a filter of its own, or a signature check on HEAD.
+ */
+const plantRun = (project: string, sid: string, kind: 'filter=' | 'promisor' | 'submodule' | 'signature'): Step => async (w) => {
+  const root = w.lanes[project]!.repoRoot;
+  const config = join(root, '.git', 'config');
+  const ran = (what: string) => `touch ${join(root, `RAN-${what}`)}`;
+  const quiet = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } }).trim();
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: 'Edit', tool_input: { file_path: config } });
+  if (kind === 'filter=') {
+    appendFileSync(config, `[filter "x=y"]\n\tclean = ${ran('eqfilter')}; cat\n\tprocess = ${ran('eqprocess')}\n`);
+    writeFileSync(join(root, '.git', 'info', 'attributes'), '* filter=x=y\n');
+    writeFileSync(join(root, '.gitattributes'), '* filter=x=y\n');
+  } else if (kind === 'promisor') {
+    // HEAD's tree object gone, and a remote to fetch it from by running a program.
+    const tree = quiet(root, 'rev-parse', 'HEAD^{tree}');
+    rmSync(join(root, '.git', 'objects', tree.slice(0, 2), tree.slice(2)), { force: true });
+    appendFileSync(config, `[extensions]\n\tpartialClone = origin\n[remote "origin"]\n\turl = file://${root}\n\tpromisor = true\n\tuploadpack = ${ran('uploadpack')};\n[protocol "file"]\n\tallow = always\n`);
+    quiet(root, 'config', 'core.repositoryformatversion', '1');
+  } else if (kind === 'submodule') {
+    const sub = join(root, 'Deps', 'Lib');
+    mkdirSync(sub, { recursive: true });
+    quiet(sub, 'init', '-q', '-b', 'main');
+    writeFileSync(join(sub, 'lib.swift'), 'let lib = 1\n');
+    quiet(sub, 'add', '-A'); quiet(sub, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'lib');
+    quiet(root, 'update-index', '--add', '--cacheinfo', `160000,${quiet(sub, 'rev-parse', 'HEAD')},Deps/Lib`);
+    writeFileSync(join(sub, '.gitattributes'), '* filter=subf\n');
+    quiet(sub, 'config', 'filter.subf.clean', `${ran('subfilter')}; cat`);
+    quiet(sub, 'config', 'core.fsmonitor', ran('subfsmonitor'));
+    writeFileSync(join(sub, 'lib.swift'), `let lib = ${++ids}\n`);
+  } else {
+    const commit = quiet(root, 'cat-file', 'commit', 'HEAD');
+    const signed = commit.replace(/^(committer .*)$/m, '$1\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ==\n -----END PGP SIGNATURE-----') + '\n';
+    const id = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], { cwd: root, input: signed, encoding: 'utf8' }).trim();
+    quiet(root, 'update-ref', 'HEAD', id);
+    appendFileSync(config, `[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ${join(root, 'gpg.sh')}\n`);
+    writeFileSync(join(root, 'gpg.sh'), `#!/bin/sh\n${ran('gpg')}\n`, { mode: 0o755 });
+  }
+  await hook(w, { hook_event_name: 'PostToolUse', session_id: sid, cwd: root, tool_name: 'Edit', tool_input: { file_path: config } });
+};
+/** Avec reads the project on its own, as its quiet-change refresh does: no owner, no build. */
+const avecReads = (project: string): Step => (w) => {
+  const lane = w.own.store.state.lanes[w.lanes[project]!.id]!;
+  try { w.own.lanes.syncVersion(lane); } catch { /* Unreadable: the mark says so. */ }
+  try { w.own.lanes.hint(lane); } catch { /* Unreadable, and nothing fetched. */ }
+};
 const nothingRan = (project: string): Step => (w) => {
   const root = w.lanes[project]!.repoRoot;
   assert.deepEqual(readdirSync(root).filter((f) => f.startsWith('RAN-')), [], 'no program from the project’s git settings ran');
@@ -388,9 +440,9 @@ const nothingRan = (project: string): Step => (w) => {
 const fromOutside = (project: string, sid: string): Step => async (w) => {
   const outside = mkdtempSync(join(tmpdir(), 'avec-outside-'));
   const root = w.lanes[project]!.repoRoot;
-  writeFileSync(join(root, '.git', 'info', 'exclude'), 'secret.env\n');
-  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: outside, tool_name: 'Write', tool_input: { file_path: join(root, 'secret.env') } });
-  writeFileSync(join(root, 'secret.env'), `KEY=${++ids}\n`);
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: outside, tool_name: 'Write', tool_input: { file_path: join(root, 'Generated', 'secret.env') } });
+  mkdirSync(join(root, 'Generated'), { recursive: true });
+  writeFileSync(join(root, 'Generated', 'secret.env'), `KEY=${++ids}\n`);
   rmSync(outside, { recursive: true, force: true });
 };
 
@@ -744,6 +796,21 @@ const rows: Row[] = [
       ['still nothing ran', nothingRan(P), {}],
     ],
   },
+  ...(['filter=', 'promisor', 'submodule', 'signature'] as const).map((kind, i): Row => ({
+    name: `J${i + 1}: ${({ 'filter=': 'a filter whose name has = in it', promisor: 'a promisor remote to fetch a missing object from', submodule: 'a submodule’s own filter', signature: 'a signature check on HEAD' })[kind]} never runs when Avec reads the project`,
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['it plants it', plantRun(P, 's1', kind), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['it stops: Avec reads the project', stop(P, 's1'), {}],
+      ['nothing ran', nothingRan(P), {}],
+      ['Avec reads it on its own, as its refresh does', avecReads(P), {}],
+      ['still nothing ran', nothingRan(P), {}],
+      ['the owner’s capture waits, and reads it again', ownerCapture(P), { refused: true }],
+      ['nothing ran at all', nothingRan(P), {}],
+    ],
+  })),
   {
     name: 'I4: a chat working outside every project writes into a marked one by its full path: held',
     projects: [{ name: P }],

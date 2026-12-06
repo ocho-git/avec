@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { levelOn, type Actor, type Here, type Id, type Iteration, type Lane, type LogEntry, type MapScreen, type ScreenMap, type Take } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
-import { diffTrees, git, gitCommand, keepTree, snapshot } from './git.ts';
+import { addAvecWorktree, avecGitAsync, commitOf, diffTrees, keepTree, removeAvecWorktree, snapshot } from './git.ts';
 import { quote } from './delivery.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
@@ -134,12 +134,13 @@ export class Iterations {
     const fromId = this.store.state.laneVersions[lane.id]?.at(-1);
     const from = this.store.state.versions[fromId ?? ''];
     if (!from) throw new Error('The lane has no version yet. Take its stills once first.');
-    const base = from.ref ?? keepTree(lane.repoRoot, from.tree, `${lane.id}/${from.n}`, `avec version ${from.n}`);
+    // The takes' worktrees belong to Avec's own repository for the project (git.ts), never to the project's.
+    const base = commitOf(lane.repoRoot, from.tree, `avec version ${from.n}`);
 
     const letters = LETTERS.slice(0, it.count);
     const dirs = letters.map((letter) => join(this.takesDir, id, letter));
     mkdirSync(join(this.takesDir, id), { recursive: true });
-    for (const dir of dirs) git(lane.repoRoot, ['worktree', 'add', '--detach', dir, base]);
+    for (const dir of dirs) addAvecWorktree(lane.repoRoot, dir, base);
 
     const started = Date.now();
     const directions = await this.#plan(it, read.map, screen, dirs[0]!);
@@ -276,8 +277,7 @@ export class Iterations {
     if (Object.values(state.turns).some((t) => t.laneId === lane.id && t.endedAt === undefined && state.running[t.sessionId] === t.id)) throw new Error('The lane’s agent is working. Pick again when it is done.');
 
     // The take's change, applied to the working copy only: the person's index and branch are left alone.
-    const diff = gitCommand(lane.repoRoot, ['diff', '--binary', '--no-renames', from.tree, version.tree]);
-    const patch = (await run('git', diff.args, { cwd: lane.repoRoot, env: { ...process.env, ...diff.env }, maxBuffer: 200_000_000 })).stdout;
+    const patch = await avecGitAsync(lane.repoRoot, ['diff', '--binary', '--no-renames', '--no-ext-diff', '--no-textconv', from.tree, version.tree]);
     try {
       await applyPatch(lane.repoRoot, patch);
     } catch {
@@ -310,16 +310,7 @@ export class Iterations {
       for (const letter of LETTERS) {
         const path = join(dir, letter);
         if (!existsSync(path)) continue;
-        try {
-          git(lane.repoRoot, ['worktree', 'remove', '--force', path]);
-        } catch {
-          rmSync(path, { recursive: true, force: true });
-        }
-      }
-      try {
-        git(lane.repoRoot, ['worktree', 'prune']);
-      } catch {
-        // Nothing to prune.
+        removeAvecWorktree(lane.repoRoot, path);
       }
       rmSync(dir, { recursive: true, force: true });
     }
@@ -331,15 +322,13 @@ export class Iterations {
 
 async function applyPatch(root: string, patch: string): Promise<void> {
   if (!patch.trim()) return;
-  await new Promise<void>((resolve, reject) => {
-    const apply = gitCommand(root, ['apply', '--whitespace=nowarn', '-']);
-    const child = spawn('git', apply.args, { cwd: root, env: { ...process.env, ...apply.env }, stdio: ['pipe', 'ignore', 'pipe'] });
-    let err = '';
-    child.stderr.on('data', (d) => (err += d));
-    child.on('error', reject);
-    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(err.trim() || `git apply exited ${code}`))));
-    child.stdin.end(patch);
-  });
+  // Applied by Avec's repository with the project's folder as its work tree: the working copy only, through none of
+  // the project's settings.
+  try {
+    await avecGitAsync(root, ['apply', '--whitespace=nowarn', '-'], { work: true, input: patch });
+  } catch (error) {
+    throw new Error(String((error as { stderr?: string }).stderr ?? '').trim() || 'git apply failed');
+  }
 }
 
 /**

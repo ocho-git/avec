@@ -1,6 +1,6 @@
 // Lanes and their attached agent sessions: turn snapshots in, comments out.
 // Consolidates spikes 1 and 2 (docs/spikes/1-turn-snapshot.md, 2-comment-wake.md).
-import { closeSync, existsSync, realpathSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, realpathSync, rmSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import sharp from 'sharp';
@@ -11,7 +11,7 @@ import {
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
 import { sameBuildInputs } from './build-inputs.ts';
-import { currentBranch, diffTrees, git, headSubject, keepTree, repoRoot, snapshot } from './git.ts';
+import { avecGitHome, commonDir, currentBranch, diffTrees, dropRefs, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync } from './git.ts';
 import { newId } from './ids.ts';
 import { STALE_MS } from './native.ts';
 import { describeAnchor, heldFor, renderDelivery, type Delivery } from './delivery.ts';
@@ -156,12 +156,43 @@ export class Lanes {
 
   /** The lane's working copy as a tree, as a decision needs it: afresh while its repository is marked. */
   snap(lane: Lane): string {
-    return this.freshFor?.(lane) ? snapshot(lane.repoRoot) : this.hint(lane);
+    if (!this.freshFor?.(lane)) return this.hint(lane);
+    // Read afresh off the event loop just before this decision (`prepare`), or here and now.
+    return this.#ready.get(lane.id) ?? snapshot(lane.repoRoot);
+  }
+
+  /** Trees read afresh off the event loop, by lane: good for the decisions that awaited them, until the event loop turns. */
+  #ready = new Map<Id, string>();
+  /** One read in flight per repository: every decision waiting on it gets the same trees. */
+  #reading = new Map<string, Promise<void>>();
+
+  /**
+   * Reads the working copies afresh off the event loop, for the decision the caller makes next (`snap`): a marked
+   * repository's every worktree is hashed whole, which would block the daemon for seconds. A read that fails, or a
+   * decision that does not come right after, reads here and now instead: slowness never lets anything through.
+   */
+  prepare(lanes: Lane[]): Promise<void> {
+    const live = lanes.filter((l) => !l.retiredAt && existsSync(l.repoRoot));
+    if (!live.length) return Promise.resolve();
+    const key = this.repoOf(live[0]!);
+    const running = this.#reading.get(key);
+    if (running) return running;
+    const read = (async () => {
+      const trees: [Id, string | undefined][] = [];
+      // A few at a time: each is git hashing every file of a worktree.
+      for (let i = 0; i < live.length; i += 4) {
+        trees.push(...await Promise.all(live.slice(i, i + 4).map(async (l): Promise<[Id, string | undefined]> => [l.id, await snapshotAsync(l.repoRoot).catch(() => undefined)])));
+      }
+      for (const [id, tree] of trees) if (tree) this.#ready.set(id, tree); else this.#ready.delete(id);
+      setImmediate(() => { for (const [id, tree] of trees) if (this.#ready.get(id) === tree) this.#ready.delete(id); });
+    })().finally(() => this.#reading.delete(key));
+    this.#reading.set(key, read);
+    return read;
   }
 
   /** The working copy as a tree through the index kept for it, a hint only of what changed. */
   hint(lane: Lane): string {
-    return snapshot(lane.repoRoot, join(this.store.dir, 'index'));
+    return snapshot(lane.repoRoot, true);
   }
 
   /** A session runs a tool (its hooks, or the Codex panel's events): its name, whatever it is, and the projects it works in (runs.ts). */
@@ -197,6 +228,8 @@ export class Lanes {
     overlayProgress(store.state, store.progress);
     this.store = store;
     this.work = new WorkQueue(store);
+    // The index an older Avec kept in its folder: snapshots are taken in Avec's own repositories now (git.ts).
+    rmSync(join(store.dir, 'index'), { recursive: true, force: true });
     store.subscribe((entry) => this.#onEntry(entry));
   }
   readonly work: WorkQueue;
@@ -345,7 +378,7 @@ export class Lanes {
     if (!this.#commonDirs.has(root)) {
       let dir: string | undefined;
       try {
-        dir = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+        dir = commonDir(root);
       } catch {
         dir = undefined;
       }
@@ -367,7 +400,7 @@ export class Lanes {
     if (!common) return undefined;
     // A detached worktree has no branch to name it by, and is someone's scratch space, not a line of work.
     let branch = '';
-    try { branch = git(root, ['branch', '--show-current']); } catch { /* Not readable: no lane. */ }
+    try { branch = headOf(root).branch ?? ''; } catch { /* Not readable: no lane. */ }
     if (!branch) return undefined;
     const project = Object.values(this.store.state.lanes).find((lane) => this.isLocal(lane) && lane.repoRoot !== root && this.#commonDir(lane.repoRoot) === common);
     if (!project) return undefined;
@@ -404,7 +437,9 @@ export class Lanes {
     if (!fresh && cached && Date.now() - cached.at < 5_000) return cached.same;
     let same = false;
     try {
-      const base = git(lane.repoRoot, ['merge-base', 'HEAD', git(project.repoRoot, ['rev-parse', 'HEAD'])]);
+      const mine = headOf(lane.repoRoot).commit, theirs = headOf(project.repoRoot).commit;
+      if (!mine || !theirs) throw new Error('No commits to compare.');
+      const base = mergeBase(lane.repoRoot, mine, theirs);
       const read = readMap(lane.repoRoot);
       same = sameBuildInputs(lane.repoRoot, base, read && !('problems' in read) ? read.map : undefined, project.repoRoot);
     } catch { same = false; }
@@ -421,7 +456,7 @@ export class Lanes {
     if (!this.#worktrees.has(root)) {
       let linked = false;
       try {
-        linked = git(root, ['rev-parse', '--path-format=absolute', '--git-dir']) !== this.#commonDir(root);
+        linked = isLinkedWorktree(root);
       } catch {
         linked = false;
       }
@@ -446,8 +481,7 @@ export class Lanes {
       const home = this.store.state.lanes[lane.project ?? ''];
       if (home && existsSync(home.repoRoot)) {
         try {
-          const refs = git(home.repoRoot, ['for-each-ref', '--format=%(refname)', `refs/avec/${lane.id}/`]).split('\n').filter(Boolean);
-          for (const ref of refs) git(home.repoRoot, ['update-ref', '-d', ref]);
+          dropRefs(home.repoRoot, `refs/avec/${lane.id}/`);
         } catch {
           // The refs stay; the lane is retired all the same.
         }
@@ -684,6 +718,13 @@ export class Lanes {
     if (typeof path === 'string' && path) add(this.laneAt(dirname(isAbsolute(path) || !e.cwd ? path : join(e.cwd, path))));
     const command = e.tool_input?.command;
     if (typeof command === 'string') for (const other of Object.values(this.store.state.lanes)) if (command.includes(other.repoRoot)) add(other);
+    // Avec's own folder holds the repositories it reads every project through (git.ts) and the `watching` file: a
+    // tool that names it touches every project here.
+    const own = [this.store.dir, avecGitHome()].flatMap((dir) => { try { return [dir, realpathSync(dir)]; } catch { return [dir]; } });
+    const full = typeof path === 'string' && path ? (isAbsolute(path) || !e.cwd ? path : join(e.cwd, path)) : '';
+    if (own.some((dir) => (full && (full === dir || full.startsWith(`${dir}/`))) || (typeof command === 'string' && command.includes(dir)) || (e.cwd && (e.cwd === dir || e.cwd.startsWith(`${dir}/`))))) {
+      for (const other of Object.values(this.store.state.lanes)) add(other);
+    }
     return [...found.values()];
   }
 
