@@ -2,7 +2,7 @@
 // Consolidates spikes 1 and 2 (docs/spikes/1-turn-snapshot.md, 2-comment-wake.md).
 import { closeSync, existsSync, realpathSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import sharp from 'sharp';
 import {
   asksIn, capReply, commentsOf, mayReachAgent, overlayProgress,
@@ -136,6 +136,8 @@ export class Lanes {
    * that itself; it does not take the room's word for it.
    */
   here: Here = {};
+  /** A session edited, with a tool, a file of another of this Mac's projects than the one it works in (runs.ts). */
+  onForeignEdit: ((sessionId: string, lane: Lane) => void) | undefined;
 
   constructor(store: Store) {
     // Where delivery stood before a restart, as the queue kept it: a paused delivery still reads paused.
@@ -484,8 +486,13 @@ export class Lanes {
       case 'PostToolUse': {
         const paths = e.tool_input?.file_path ? [e.tool_input.file_path] : session.agent === 'codex' && e.tool_input?.command ? [...e.tool_input.command.matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)].map((m) => m[1]!) : [];
         for (const path of paths) {
-          const rel = relative(lane.repoRoot, isAbsolute(path) ? path : join(e.cwd, path));
-          if (rel.startsWith('../') || isAbsolute(rel)) continue;
+          const full = isAbsolute(path) ? path : join(e.cwd, path);
+          const rel = relative(lane.repoRoot, full);
+          if (rel.startsWith('../') || isAbsolute(rel)) {
+            const other = this.laneAt(dirname(full));
+            if (other && other.id !== lane.id) this.onForeignEdit?.(e.session_id, other);
+            continue;
+          }
           const stills = this.#stillsFor(lane, rel);
           this.store.append(actor, { type: 'file.changed', laneId: lane.id, sessionId: e.session_id, path: rel, tool: e.tool_name ?? 'Edit', ...(stills.length ? { stills } : {}) });
         }

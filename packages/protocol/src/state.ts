@@ -88,13 +88,15 @@ export interface RunWait {
   /** The owner, or someone at level 3 there, said no: it stays unbuilt. */
   declinedAt?: Time;
   declinedBy?: Id;
+  /** The yes waits for this turn to end before the Mac builds: "Building when Claude finishes", while it runs. */
+  queuedTurn?: Id;
 }
 
 /** Whether a card still waits for an answer: neither yes nor no yet. */
 export const runOpen = (run: RunWait | undefined): run is RunWait => !!run && run.allowedAt === undefined && run.declinedAt === undefined;
 
 /** Whether a card was said no to and not yes since: its owner may still build it after all. */
-export const runDeclined = (run: RunWait | undefined): run is RunWait => !!run && run.declinedAt !== undefined && run.allowedAt === undefined;
+export const runDeclined = (run: RunWait | undefined): boolean => !!run && run.declinedAt !== undefined && run.allowedAt === undefined;
 
 /** In a Mac's own log, `entryHost` for that Mac itself. */
 export const THIS_MAC = '';
@@ -454,6 +456,13 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       if (!may || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
       run.allowedAt = entry.at;
       run.allowedBy = entry.actor.id;
+      break;
+    }
+    case 'run.queued': {
+      // The Mac's own word, for its own yes: never a person's.
+      const run = state.runs?.[op.laneId];
+      if (entry.actor.kind !== 'system' || !run || run.versionId !== op.versionId || run.allowedAt === undefined) break;
+      run.queuedTurn = op.turnId;
       break;
     }
     case 'run.declined': {

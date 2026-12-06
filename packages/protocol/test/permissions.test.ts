@@ -318,3 +318,15 @@ test('after a no, only the Mac’s owner may build the change after all', () => 
   assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000002', signed }), undefined);
   assert.equal(state.runs?.lane_zwaailicht?.allowedBy, 'p_jip', 'built after all');
 });
+
+test('only the Mac says a yes waits for a running turn: a person cannot, and it sticks only to a card said yes to', () => {
+  const { state, propose } = room();
+  apply(state, { seq: state.seq + 1, at: 6000, actor: { kind: 'system' }, op: { type: 'run.waiting', laneId: 'lane_zwaailicht', versionId: 'v_000003', by: { id: 'p_anna', name: 'Anna' } }, origin: { host: 'host_mac', seq: 9 } });
+  assert.match(propose(jip, { type: 'run.queued', laneId: 'lane_zwaailicht', versionId: 'v_000003', turnId: 'turn_1' }) ?? '', /cannot send/);
+  apply(state, { seq: state.seq + 1, at: 6001, actor: { kind: 'system' }, op: { type: 'run.queued', laneId: 'lane_zwaailicht', versionId: 'v_000003', turnId: 'turn_1' }, origin: { host: 'host_mac', seq: 10 } });
+  assert.equal(state.runs?.lane_zwaailicht?.queuedTurn, undefined, 'not before a yes');
+  trustJipsBrowser(state);
+  assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000003', signed }), undefined);
+  apply(state, { seq: state.seq + 1, at: 6003, actor: { kind: 'system' }, op: { type: 'run.queued', laneId: 'lane_zwaailicht', versionId: 'v_000003', turnId: 'turn_1' }, origin: { host: 'host_mac', seq: 11 } });
+  assert.equal(state.runs?.lane_zwaailicht?.queuedTurn, 'turn_1');
+});

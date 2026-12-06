@@ -52,6 +52,7 @@ const every: Record<Op['type'], [Actor, Op]> = {
   'run.waiting': [sys, { type: 'run.waiting', laneId: lane.id, versionId: 'v_aaaaaaaa', by: { id: 'p_friend', name: 'F' } }],
   'run.allowed': [owner, { type: 'run.allowed', laneId: lane.id, versionId: 'v_aaaaaaaa' }],
   'run.declined': [owner, { type: 'run.declined', laneId: lane.id, versionId: 'v_aaaaaaaa' }],
+  'run.queued': [{ kind: 'system' }, { type: 'run.queued', laneId: lane.id, versionId: 'v_aaaaaaaa', turnId: 'turn_aaaaaaaa' }],
   'work.updated': [sys, { type: 'work.updated', laneId: lane.id, agent: 'claude', commentIds: [], phase: 'queued' }],
   'capture.updated': [sys, { type: 'capture.updated', laneId: lane.id, versionId: 'v_aaaaaaaa', phase: 'ready' }],
 };
@@ -68,5 +69,5 @@ test('every op kind changes only the parts of the state it says it touches', () 
       if (JSON.stringify(value) !== before[field]) assert.ok(allowed.has(field), `${type} changed ${field}, which it does not say it touches`);
     }
   }
-  assert.equal(Object.keys(every).length, 42);
+  assert.equal(Object.keys(every).length, 43);
 });

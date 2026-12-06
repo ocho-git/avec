@@ -115,7 +115,9 @@ export type Op =
   /** Someone who may start processes on that Mac says yes: build and run it. Signed when from the shared canvas. */
   | { type: 'run.allowed'; laneId: Id; versionId: Id; signed?: DeviceSig }
   /** Someone who may start processes on that Mac says no: the change stays unbuilt, and whoever asked is told. */
-  | { type: 'run.declined'; laneId: Id; versionId: Id; signed?: DeviceSig };
+  | { type: 'run.declined'; laneId: Id; versionId: Id; signed?: DeviceSig }
+  /** The Mac took a yes that waits for this running turn to end before it builds. The Mac's own word only. */
+  | { type: 'run.queued'; laneId: Id; versionId: Id; turnId: Id };
 
 export type OpType = Op['type'];
 

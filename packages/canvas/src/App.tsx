@@ -39,7 +39,7 @@ import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
-import { isSeen, laneOfTake, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, runDeclined, runOpen, takeById, type RunWait } from '@avec/protocol';
+import { isSeen, laneOfTake, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, runDeclined, runOpen, takeById, type CanvasState, type RunWait, type Turn } from '@avec/protocol';
 import { browserDevice, trustedHere, untrustedLine } from './store/device-key.ts';
 import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
@@ -866,8 +866,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const lane = state.lanes[run.laneId] ?? state.lanes[laneOfTake(state, run.laneId) ?? ''];
     if (!lane || !viewer.me || levelOn(state, lane, viewer.me, viewer.here) < 3) return [];
     const mine = ownsLane(lane, viewer.me, viewer.here);
-    // Said no to: a quiet card for the Mac's owner alone, who may still build it after all.
-    if (!runOpen(run) && !(runDeclined(run) && mine)) return [];
+    // Said no to: a quiet card for the Mac's owner alone, who may still build it after all. Said yes to while a turn
+    // still runs: a quiet card while that very turn is the running one, as its Mac says (`run.queued`).
+    if (!runOpen(run) && !(runDeclined(run) && mine) && !queuedOn(state, run)) return [];
     // A new checkout's first build is its owner's to allow, nobody else's.
     if ((run.by.id === 'new-checkout' || run.firstBuild) && !mine) return [];
     return [{ run, lane, mine }];
@@ -1779,19 +1780,11 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                 </div>
               );
             }
-            // The chat is still changing it: a yes now could only answer what it has done so far, so the card waits.
-            const working = !take && run.by.id !== 'new-checkout' ? Object.values(state.turns).find((t) => t.laneId === lane.id && t.endedAt === undefined) : undefined;
-            if (working) {
+            const queued = queuedOn(state, run);
+            if (queued) {
               return (
                 <div key={run.laneId} className="mac-notice" data-quiet>
-                  <span className="mac-notice-text">
-                    {untrusted ?? `${working.agent === 'codex' ? 'Codex' : 'Claude'} is still working on ${whose} change in ${lane.title}. You can build it once it finishes.`}
-                  </span>
-                  {!untrusted && (
-                    <button type="button" className="text-button" onClick={() => void declineRun(run)}>
-                      Don’t build
-                    </button>
-                  )}
+                  <span className="mac-notice-text">Building when {queued.agent === 'codex' ? 'Codex' : 'Claude'} finishes.</span>
                 </div>
               );
             }
@@ -1801,7 +1794,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                   {untrusted ?? (run.by.id === 'new-checkout'
                     ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
                     : run.firstBuild
-                      ? `${whose} change is ready in ${lane.title}, whose build commands have not run on ${mac} yet. Build and run both? Don’t build keeps the change unbuilt; the first build asks again once it is undone.`
+                      ? `${whose} change is ready in ${lane.title}, whose build commands have not run on ${mac} yet. Build and run both? Don’t build keeps the change unbuilt and answers nothing about the first build.`
                       : `${whose} ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
                 </span>
                 {/* A take nobody wants is left unpicked; a no is for a lane's change. */}
@@ -1953,3 +1946,10 @@ function conversationStatuses<V extends { status?: unknown }>(views: ReadonlyMap
 }
 const sameStatuses = (a: Map<string, { status: unknown }>, b: Map<string, { status: unknown }>): boolean =>
   a.size === b.size && [...a].every(([key, v]) => JSON.stringify(v.status) === JSON.stringify(b.get(key)?.status));
+
+/** The turn a yes on this card waits for, while it really is the running one: its Mac said so (`run.queued`). */
+function queuedOn(state: CanvasState, run: RunWait): Turn | undefined {
+  if (run.allowedAt === undefined || !run.queuedTurn) return undefined;
+  const turn = state.turns[run.queuedTurn];
+  return turn && turn.endedAt === undefined && state.running[turn.sessionId] === turn.id ? turn : undefined;
+}

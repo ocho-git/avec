@@ -26,14 +26,15 @@ test('the owner key over the local socket releases a hold, as OPEN.md says', asy
     const lane = (await (await fetch(`http://127.0.0.1:${own.port}/lanes`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: repo }) })).json()) as Lane;
     own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: own.store.state.runs![lane.id]!.versionId });
     await until(() => own.lanes.newCheckout(lane.id) === undefined, 'first build allowed');
-    own.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, since: Date.now() }));
+    own.runs.hold(lane.id, { id: 'p_anna', name: 'Anna' }, 's_anna');
+    writeFileSync(join(repo, 'A.swift'), 'let a = 2 // for Anna\n');
     await fetch(`http://127.0.0.1:${own.port}/capture`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: repo }) });
     const card = own.store.state.runs![lane.id]!;
     assert.equal(card.allowedAt, undefined);
     const ws = new WebSocket(`ws://127.0.0.1:${own.port}/sync`, { headers: { 'x-avec-owner': own.ownerKey } });
     await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
     ws.send(JSON.stringify({ t: 'propose', id: 'p1', op: { type: 'run.allowed', laneId: lane.id, versionId: card.versionId } }));
-    await until(() => own.store.meta(`run-hold:${lane.id}`) === 'null', 'released by whoever holds the owner key');
+    await until(() => own.runs.mayRun(own.store.state.lanes[lane.id]!) === undefined, 'released by whoever holds the owner key');
     ws.close();
     assert.match(readFileSync(new URL('../../../docs/OPEN.md', import.meta.url), 'utf8'), /owner key still releases a held change over the local socket/);
   } finally { await own.close(); }
@@ -41,7 +42,9 @@ test('the owner key over the local socket releases a hold, as OPEN.md says', asy
 
 test('OPEN.md says the other accepted limits plainly', () => {
   const open = readFileSync(new URL('../../../docs/OPEN.md', import.meta.url), 'utf8');
-  assert.match(open, /A carried hold trusts the session id the caller sends/);
+  assert.match(open, /A held chat is known by the session id the caller sends/);
+  assert.match(open, /a second no changes nothing/);
+  assert.match(open, /A take keeps its build in memory/);
   assert.match(open, /first `avec update` by hand from 0\.4\.1 does not start the previews again/);
   assert.match(open, /A Mac still on 0\.4\.1 ignores a no/);
   assert.match(open, /A no pressed while the room still ran the older rules never reached the room/);

@@ -20,7 +20,7 @@ import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { Simulator, Queue } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
-import { heldNames, Runs } from './runs.ts';
+import { agentWaitLine, Runs, waitLine } from './runs.ts';
 import { Devices } from './devices.ts';
 import { Chats } from './chat.ts';
 import { Conversations, type CodexConnect } from './conversations.ts';
@@ -56,6 +56,8 @@ export interface Daemon {
   store: Store;
   lanes: Lanes;
   iterations: Iterations;
+  /** Changes made for someone below level 3 here, and the one gate that keeps them from running (runs.ts). */
+  runs: Runs;
   /** Set when this Mac shares its canvas with a room. */
   share?: Share;
   me: Actor & { kind: 'person' };
@@ -140,8 +142,6 @@ export const FIRST_BUILD_WAITS = 'Its first build waits for your yes on the canv
 const WAITING_FOR_OWNER = FIRST_BUILD_WAITS;
 /** The previews that ran when Avec stopped for an update, for the new version to start again. */
 const RESUME_PREVIEWS = 'resume-previews.json';
-/** Said to the owner's own tools while a change someone else asked for waits for their yes. */
-export const heldLine = (name: string): string => `This change was asked for by ${name}, and waits for your yes on the canvas, in your own browser.`;
 
 /** A request's address, or undefined for one that is not an address at all (`//`, for one). */
 function parseAddress(path: string | undefined, port: number): URL | undefined {
@@ -234,6 +234,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     return lanes.serial(lane.id, async () => {
       lanes.syncMap(lane);
       lanes.syncVersion(lane);
+      // The one gate (runs.ts): every capture builds or snapshots the project's code, whoever asked for it.
+      const wait = runs.mayRun(lane);
+      if (wait) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
       const versionId = store.state.laneVersions[lane.id]?.at(-1);
       if (!versionId) throw new Error('No version to capture.');
       store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating' });
@@ -519,7 +522,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (closing) return;
       // A change made for someone below level 3 here waits for a yes instead of being built, and the owner always
       // gets the card for it, whether or not anything would have built it now.
-      if (runs.afterVersion(lane, version)) return;
+      if (runs.mayRun(lane)) return;
       if (!settings.devices[lane.id] && !web.status(lane).running) return;
       requestCapture(lane, version.files, version.sessionId ? version.sessionId.startsWith('codex:') ? 'codex' : 'claude' : undefined);
     });
@@ -563,10 +566,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   /** The lane's app, built as after a turn. Says what failed, briefly, so the agent can fix it. */
   async function buildForAgent(lane: Lane, runtime?: 'ios' | 'web'): Promise<{ ok: boolean; seconds?: number; errors?: string; waits?: boolean }> {
-    if (lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); return { ok: false, waits: true, errors: NEW_CHECKOUT }; }
-    const held = runs.held(lane.id);
-    if (held) runs.askHeld(lane);
-    if (held) return { ok: false, errors: `This change was asked for by ${heldNames(held)}, who may not start processes on this Mac. The build waits for its owner to say yes on the canvas. Finish the change and reply without building.` };
+    const wait = runs.mayRun(lane);
+    if (wait?.kind === 'first') return { ok: false, waits: true, errors: NEW_CHECKOUT };
+    if (wait) return { ok: false, errors: agentWaitLine(wait) };
     if ((runtime ?? lane.platform) === 'web') return web.build(lane);
     const udid = settings.devices[lane.id];
     const read = readMap(lane.repoRoot);
@@ -743,9 +745,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           return json(res, 200, { ...web.status(lane), ...(map?.app.web ? { routes: routeInventory(lane.repoRoot, map) } : {}), capture: store.state.captures?.[lane.id], snapshots: {queued:webQueue(lane).pending.size > 0, current: subjects.filter(k => current.has(k)).length,total:subjects.length,failures:Object.values(webSnapshotFailures(store,lane.id,version))} });
         }
         // Neither a new project's first build nor a held change runs here: only the owner's answer on the card does.
-        if (req.method === 'POST' && webRoute[2] === 'start' && lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); return json(res, 409, { error: WAITING_FOR_OWNER }); }
-        if (req.method === 'POST' && webRoute[2] === 'start' && runs.held(lane.id)) { runs.askHeld(lane); return json(res, 409, { error: heldLine(heldNames(runs.held(lane.id)!)) }); }
-        if (req.method === 'POST' && webRoute[2] === 'start') { lanes.syncMap(lane); const status = await web.start(lane);
+        if (req.method === 'POST' && webRoute[2] === 'start') { const wait = runs.mayRun(lane); if (wait) return json(res, 409, { error: wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait) });
+          lanes.syncMap(lane); const status = await web.start(lane);
           // First stills are asynchronous: pages are usable while browser setup/capture finishes.
           requestCapture(lane);
           return json(res, 200, status); }
@@ -928,11 +929,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
         if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A capture acts only on the project of the chat that asks.' });
         runs.carry(askerSession(req, body), lane);
-        if (lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); return json(res, 200, { ok: false, waits: true, errors: NEW_CHECKOUT }); }
-        // A change made for someone below level 3 here is built only after a yes (runs.ts).
-        const held = runs.held(lane.id);
-        if (held) runs.askHeld(lane);
-        if (held) return json(res, 200, { ok: false, errors: `This change was asked for by ${heldNames(held)}, who may not start processes on this Mac. The build and stills wait for its owner to say yes on the canvas.` });
+        // A new project's first build, or a change made for someone below level 3 here, runs only after a yes (runs.ts).
+        const wait = runs.mayRun(lane);
+        if (wait?.kind === 'first') return json(res, 200, { ok: false, waits: true, errors: NEW_CHECKOUT });
+        if (wait) return json(res, 200, { ok: false, errors: agentWaitLine(wait) });
         if (lane.platform === 'web' || body.runtime === 'web') { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
         const udid = settings.devices[lane.id];
         if (!udid) return json(res, 409, { error: 'This lane has no simulator yet. Its owner sets one with avec capture.' });
@@ -954,11 +954,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) throw new Error('That folder is not a lane. Run `avec` in it first.');
         // A new worktree's first build is answered on the canvas, like any run request: not by whoever holds the key.
-        if (lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); throw new Error(WAITING_FOR_OWNER); }
         // A held change runs only on the owner's answer on the card, in their own browser: the owner key on the command
         // line is not that answer, since an agent allowed to run commands could use it.
-        const heldBy = runs.held(lane.id);
-        if (heldBy) { runs.askHeld(lane); throw new Error(heldLine(heldNames(heldBy))); }
+        const wait = runs.mayRun(lane);
+        if (wait) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
         if (lane.platform === 'web' || body.runtime === 'web') { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
         const udid = String(body.device ?? '');
         if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to use as "device": its UDID.');
@@ -1223,7 +1222,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (typeof saved.at === 'number' && Date.now() - saved.at < 15 * 60_000 && Array.isArray(saved.lanes)) {
       for (const id of saved.lanes) {
         const lane = typeof id === 'string' ? store.state.lanes[id] : undefined;
-        if (lane && lanes.isLocal(lane) && !lanes.newCheckout(lane.id) && !runs.held(lane.id)) void web.start(lane).then(() => requestCapture(lane), () => undefined);
+        if (lane && lanes.isLocal(lane) && !runs.mayRun(lane)) void web.start(lane).then(() => requestCapture(lane), () => undefined);
       }
     }
   } catch { /* Nothing to start again. */ }
@@ -1286,7 +1285,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     });
   };
 
-  return { port, store, lanes, iterations, me, ownerKey: key, agentKey: agentSecret, get share() { return share; }, close };
+  return { port, store, lanes, runs, iterations, me, ownerKey: key, agentKey: agentSecret, get share() { return share; }, close };
 }
 
 /** Owner routes are everything but these and `/health`. Hooks and the plugin's tools call these with the agent key. */

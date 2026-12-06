@@ -156,6 +156,17 @@ export class Devices {
         const canvasOwner = person !== undefined && person === this.store.meta('canvasOwner');
         return person && mayChangeThread(state, op.threadId, person, here, canvasOwner) ? entry : 'Only whoever started this thread, the owner of this Mac, or the canvas’s owner can change it.';
       }
+      // What this Mac's own agents did, and which of its changes wait, is said by this Mac alone: another Mac's word
+      // on it would end a running turn or ask a card here (runs.ts).
+      case 'turn.started':
+      case 'turn.ended':
+      case 'file.changed':
+      case 'run.waiting':
+        return this.#local(op.laneId) ? 'Only this Mac says what its own agents do.' : entry;
+      case 'version.created':
+        return this.#local(op.version.laneId) ? 'Only this Mac says what its own agents do.' : entry;
+      case 'comment.delivered':
+        return this.#local(state.threads[state.comments[op.commentId]?.threadId ?? '']?.anchor.laneId) ? 'Only this Mac says what its own agents do.' : entry;
       // What this Mac trusts is said by this Mac alone.
       case 'device.trusted':
         return 'Only this Mac says which browsers it trusts.';
