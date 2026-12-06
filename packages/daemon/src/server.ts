@@ -524,6 +524,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       requestCapture(lane, version.files, version.sessionId ? version.sessionId.startsWith('codex:') ? 'codex' : 'claude' : undefined);
     });
   });
+  /**
+   * A build or capture acts only on the lane of the chat that asks: Codex's session token for that lane, or a session
+   * Avec knows in that very lane. Naming no chat is refused, so one chat cannot build another chat's lane.
+   */
+  function askerOwnsLane(req: IncomingMessage, body: Record<string, unknown>, laneId: string): boolean {
+    const token = req.headers['x-avec-session'];
+    if (typeof token === 'string' && token) return conversations.identity(token)?.laneId === laneId;
+    const session = typeof body.session === 'string' ? body.session : '';
+    return !!session && (lanes.sessionLane(session) === laneId || lanes.knowsSession(session, laneId));
+  }
   /** A tool call naming its session acts only on that session's own lane. */
   function callerOwnsLane(body: Record<string, unknown>, laneId: string): boolean {
     const session = typeof body.session === 'string' ? body.session : '';
@@ -873,9 +883,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
-        const token = req.headers['x-avec-session'];
-        if (token && (typeof token !== 'string' || conversations.identity(token)?.laneId !== lane.id)) return json(res, 403, { error: 'That build is not in this agent’s lane.' });
-        if (!callerOwnsLane(body, lane.id)) return json(res, 403, { error: 'That build is not in this agent’s lane.' });
+        if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: 'A build acts only on the project of the chat that asks.' });
         return json(res, 200, await buildForAgent(lane, body.runtime === 'web' ? 'web' : body.runtime === 'ios' ? 'ios' : undefined));
       }
 
@@ -892,9 +900,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
-        const token = req.headers['x-avec-session'];
-        if (token && (typeof token !== 'string' || conversations.identity(token)?.laneId !== lane.id)) return json(res, 403, { error: 'That capture is not in this agent’s lane.' });
-        if (!callerOwnsLane(body, lane.id)) return json(res, 403, { error: 'That capture is not in this agent’s lane.' });
+        if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: 'A capture acts only on the project of the chat that asks.' });
         if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return json(res, 200, { ok: false, waits: true, errors: NEW_CHECKOUT }); }
         // A change made for someone below level 3 here is built only after a yes (runs.ts).
         const held = runs.held(lane.id);

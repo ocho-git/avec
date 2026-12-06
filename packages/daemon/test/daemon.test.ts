@@ -259,8 +259,11 @@ test('an agent tool finds its checkout from the folder it runs in or its session
   assert.equal(await lookup({ cwd: temp('not-a-lane'), session: 's-unknown', fallback: repo }), repo, 'its own folder last');
   assert.equal(await lookup({ session: 's-unknown', fallback: temp('not-a-lane') }), 404);
   // The capture is the owner's own: without a simulator chosen for the lane there is nothing to capture in.
-  const capture = await fetch(`${base}/tools/capture`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent() }, body: JSON.stringify({ cwd: repo }) });
+  const capture = await fetch(`${base}/tools/capture`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent() }, body: JSON.stringify({ cwd: repo, session: 's1' }) });
   assert.equal(capture.status, 409);
+  // Naming no chat is refused: a build or capture acts only on the project of the chat that asks.
+  assert.equal((await fetch(`${base}/tools/capture`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent() }, body: JSON.stringify({ cwd: repo }) })).status, 403, 'no chat named');
+  assert.equal((await fetch(`${base}/tools/build`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent() }, body: JSON.stringify({ cwd: repo }) })).status, 403, 'no chat named');
   assert.match(((await capture.json()) as { error: string }).error, /avec capture/);
   assert.equal((await fetch(`${base}/tools/capture`, { method: 'POST', body: JSON.stringify({ cwd: repo }) })).status, 403, 'not without the agent key');
 });
@@ -788,7 +791,7 @@ test('in a turn whose change waits for the owner, the agent’s build answers th
   daemon.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false }));
   try {
     for (const path of ['/tools/build', '/tools/capture']) {
-      const answer = (await (await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent() }, body: JSON.stringify({ cwd: repo }) })).json()) as { ok: boolean; errors?: string };
+      const answer = (await (await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent() }, body: JSON.stringify({ cwd: repo, session: 's1' }) })).json()) as { ok: boolean; errors?: string };
       assert.equal(answer.ok, false, path);
       assert.match(answer.errors ?? '', /Anna.*waits? for its owner/, path);
     }

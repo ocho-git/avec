@@ -63,6 +63,8 @@ test('a build goes through curl, the key on standard input, never in the argumen
   expect(curl.argv.join(' ')).not.toContain(KEY)
   expect(curl.stdin).toBe(`x-avec-agent: ${KEY}\n`)
   expect(curl.argv.at(-1)).toBe('http://127.0.0.1:4747/tools/build')
+  // It names the chat that asks: a build acts only on that chat's own project.
+  expect(JSON.parse(curl.argv[curl.argv.indexOf('--data-binary') + 1]!)).toEqual({ cwd: '/repo', session: 'chat-aaaaaa' })
   expect((built as { text?: string }).text).toBe('Built in 12 s.')
 })
 

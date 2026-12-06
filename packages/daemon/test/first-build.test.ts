@@ -44,7 +44,7 @@ test('the first build waits everywhere, said in the same words, and only the own
     const hello = (await (await fetch(`${at}/native`, { method: 'POST', headers: agent, body: JSON.stringify({ cwd: root, session: 'chat-gate01', action: 'hello' }) })).json()) as { status: { firstBuildWaits?: boolean } };
     assert.equal(hello.status.firstBuildWaits, true, 'and the status line');
     for (const path of ['/tools/build', '/tools/capture']) {
-      const answer = (await (await fetch(`${at}${path}`, { method: 'POST', headers: agent, body: JSON.stringify({ cwd: root }) })).json()) as { ok: boolean; waits?: boolean; errors?: string };
+      const answer = (await (await fetch(`${at}${path}`, { method: 'POST', headers: agent, body: JSON.stringify({ cwd: root, session: 'chat-gate01' }) })).json()) as { ok: boolean; waits?: boolean; errors?: string };
       assert.deepEqual([answer.ok, answer.waits], [false, true], path);
       assert.match(answer.errors ?? '', /first build waits for its owner’s yes on the canvas/);
     }

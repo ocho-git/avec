@@ -500,7 +500,7 @@ export const runTool = async ($, name, input) => {
   const s = await state($);
   if (!s) throw new Error('Avec works in interactive chats only.');
   if (name === 'build_app' || name === 'capture_screens') {
-    const { ok, status, body } = await longPost($, name === 'build_app' ? '/tools/build' : '/tools/capture', { cwd: s.cwd, ...(input?.runtime ? { runtime: input.runtime } : {}) });
+    const { ok, status, body } = await longPost($, name === 'build_app' ? '/tools/build' : '/tools/capture', { cwd: s.cwd, session: s.id, ...(input?.runtime ? { runtime: input.runtime } : {}) });
     return toolAnswer(name, body, ok, status);
   }
   const key = await agentKey($);
