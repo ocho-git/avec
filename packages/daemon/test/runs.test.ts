@@ -222,3 +222,23 @@ test('two people’s words in one held change: the card names both, and so does 
   assert.deepEqual([card.by.name, ...(card.others ?? []).map((o) => o.name)], ['Anna', 'Cy']);
   assert.equal(heldNames(runs.held(lane.id)!), 'Anna and Cy');
 });
+
+test('a worktree’s card releases that worktree only: the hold around it stays, with its own preview flag', () => {
+  const { store, lane, runs, calls } = setup();
+  const inner = `${lane.repoRoot}/.claude/worktrees/x`;
+  sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'x', inner);
+  store.append(me, { type: 'lane.registered', lane: { ...lane, id: 'lane_inner0002', repoRoot: inner, title: 'x' } });
+  const innerLane = store.state.lanes['lane_inner0002']!;
+  store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_inner01', laneId: innerLane.id, n: 1, kind: 'turn', tree: snapshot(inner), files: [], summary: 'x', createdAt: Date.now() } });
+  runs.hold(lane.id, { id: 'p_anna', name: 'Anna' });
+  assert.equal(calls.stopped, 1, 'the outer preview was stopped');
+  runs.askHeld(innerLane);
+  const card = store.state.runs![innerLane.id]!;
+  assert.equal(card.by.name, 'Anna');
+  store.append(me, { type: 'run.allowed', laneId: innerLane.id, versionId: card.versionId });
+  assert.deepEqual(calls.runs, [{ lane: innerLane.id, preview: false }], 'the worktree builds, with no preview of the outer one');
+  assert.ok(runs.held(lane.id), 'the checkout around it is still held');
+  assert.equal(runs.held(innerLane.id), undefined, 'the worktree, as it was said yes to, is not');
+  writeFileSync(join(inner, 'A.swift'), 'let a = 9\n');
+  assert.equal(runs.held(innerLane.id)?.by.name, 'Anna', 'changed again, the hold around it covers it again');
+});

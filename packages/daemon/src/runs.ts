@@ -115,7 +115,8 @@ export class Runs {
     if (!lane) return undefined;
     for (const outer of Object.values(this.store.state.lanes)) {
       if (outer.id === laneId || !lane.repoRoot.startsWith(`${outer.repoRoot}/`)) continue;
-      if (this.#hold(outer.id)) return outer.id;
+      // Said yes to on its own card, as it is now: the outer hold no longer covers it.
+      if (this.#hold(outer.id) && !this.#settled(lane)) return outer.id;
     }
     return undefined;
   }
@@ -312,12 +313,13 @@ export class Runs {
     // The yes covers what its card showed, and nothing more: a hold it did not name stays, and so does a first build.
     const showedHold = waiting.by.id !== NEW_CHECKOUT_BY;
     const showedFirst = waiting.firstBuild === true || waiting.by.id === NEW_CHECKOUT_BY;
-    const holder = showedHold ? this.#holderOf(lane.id) : undefined;
+    // Each card releases its own lane only: a worktree's yes leaves the hold of the checkout around it alone.
+    const holder = showedHold && this.#hold(lane.id) ? lane.id : undefined;
     const hold = holder ? this.#hold(holder) : undefined;
     // The yes is to the card's version. Changed since: that change is a version of its own and gets its own card.
     const shown = this.store.state.versions[waiting.versionId]?.tree;
     const now = treeOf(lane.repoRoot);
-    if (hold && shown && now && now !== shown) {
+    if (showedHold && shown && now && now !== shown) {
       try { this.lanes.syncVersion(lane); } catch { this.askHeld(lane); }
       return;
     }
@@ -332,10 +334,9 @@ export class Runs {
     }
     // Anything still waiting gets its own card, and nothing builds until it is answered.
     if (this.lanes.newCheckout(lane.id)) return this.askCheckout(lane);
+    // What was said yes to, when the card showed a hold: the same state is never asked about again.
+    if (showedHold && now) this.store.setMeta(`run-ok:${lane.id}`, now);
     if (this.held(lane.id)) return this.askHeld(lane);
-    // What was said yes to: the same state is never asked about again.
-    const tree = treeOf(lane.repoRoot);
-    if (tree) this.store.setMeta(`run-ok:${lane.id}`, tree);
     this.#options.run(lane, hold?.preview ?? false);
   }
 
