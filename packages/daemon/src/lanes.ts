@@ -77,6 +77,8 @@ interface Waiter {
 }
 
 const statuses: readonly ReplyStatus[] = ['done', 'partly', 'not_done', 'question'];
+/** Said to an agent that replies without having read the thread. */
+export const READ_FIRST = 'Read the thread first with read_comment_context: a reply answers a read.';
 
 export class Lanes {
   readonly store: Store;
@@ -990,6 +992,8 @@ export class Lanes {
     if (!line) throw new Error('The reply is empty.');
     const lane = state.lanes[thread.anchor.laneId];
     const agent = identity?.agent ?? 'claude';
+    // Every reply answers a read: without one, replies would have no limit (one read allows one reply, below).
+    if (!receipt) throw new Error(READ_FIRST);
     this.#ack(identity?.sessionId, threadId, agent); // A reply shows the agent had what was offered in this thread.
     const read = receipt ? JSON.parse(this.store.meta(`read:${receipt}`) ?? 'null') : undefined;
     if (receipt && (!read || read.threadId !== threadId || read.agent !== agent || (read.sessionId && read.sessionId !== identity?.sessionId))) throw new Error('Read this discussion again before replying: the receipt does not match this chat.');

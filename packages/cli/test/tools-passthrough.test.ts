@@ -69,6 +69,10 @@ test('the tool server answers once per read receipt', async (t) => {
   child.stdout.on('data', (d) => { out += d; });
   const call = (id: number, name: string, args: object) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }) + '\n');
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) + '\n');
+  // A reply before any read: refused, nothing posted.
+  call(9, 'reply_to_comment', { thread: 'th_1', text: 'Early.', status: 'done' });
+  for (let i = 0; i < 100 && !out.includes('"id":9'); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.match(out.split('\n').find((l) => l.includes('"id":9'))!, /Read the thread first with read_comment_context/);
   call(2, 'read_comment_context', { thread: 'th_1' });
   for (let i = 0; i < 100 && !out.includes('"id":2'); i++) await new Promise((r) => setTimeout(r, 20));
   // Both replies at once: the second must not slip through while the first is on its way.

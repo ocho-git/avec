@@ -107,11 +107,11 @@ test('a comment addressed to both agents reaches each once and replies retain th
   assert.equal(lanes.waitingFor(lane.id, 'claude').length, 1);
   assert.equal(lanes.waitingFor(lane.id, 'codex').length, 1);
   lanes.handOver(lane.id, 'claude-session', 'claude');
-  lanes.reply(threadId, 'Claude checked it.', 'done', { agent: 'claude' });
+  lanes.reply(threadId, 'Claude checked it.', 'done', { agent: 'claude' }, ((await lanes.context(threadId, { agent: 'claude' })) as { receipt: string }).receipt);
   assert.equal(lanes.waitingFor(lane.id, 'claude').length, 0);
   assert.equal(lanes.waitingFor(lane.id, 'codex').length, 1, 'Claude delivery/reply must not consume Codex request');
   lanes.handOver(lane.id, 'codex:session', 'codex');
-  lanes.reply(threadId, 'Codex checked it.', 'done', { agent: 'codex', laneId: lane.id });
+  lanes.reply(threadId, 'Codex checked it.', 'done', { agent: 'codex', laneId: lane.id }, ((await lanes.context(threadId, { agent: 'codex' })) as { receipt: string }).receipt);
   store.append(author, { type: 'comment.added', comment: { id: 'c2', threadId, text: 'And now?', author, mentions: [], createdAt: Date.now() + 1 } });
   assert.equal(lanes.waitingFor(lane.id, 'claude').length, 1);
   assert.equal(lanes.waitingFor(lane.id, 'codex').length, 1);
@@ -283,11 +283,13 @@ test('linked comments and follow-ups queue to desktop once, never to a sidebar o
   assert.equal(calls.length, 0);
   assert.equal(updates.at(-1)?.status?.mode, 'attached');
   assert.equal(updates.at(-1)?.status?.desktopThreadId, desktopId);
+  // The agent reads the first request before the follow-up arrives; its reply answers that read.
+  const firstRead = (await lanes.context('desktop', { agent: 'codex' })) as { receipt: string };
   const author = { kind: 'person' as const, ...owner };
   store.append(author, { type: 'comment.added', comment: { id: 'followup', threadId: 'desktop', text: 'And this too', mentions: [], author, createdAt: Date.now() } });
   await new Promise((r) => setTimeout(r, 650));
   assert.equal(queued.length, 1, 'follow-up waits for the current batch reply');
-  lanes.reply('desktop', 'First request done', 'done', { agent: 'codex' });
+  lanes.reply('desktop', 'First request done', 'done', { agent: 'codex' }, firstRead.receipt);
   await until(() => queued.length === 2);
   acknowledge();
   await until(() => !!store.state.deliveredByAgent['followup:codex']);
@@ -331,7 +333,7 @@ test('desktop routing persists across restart and respects held comments and ord
   resumed.resumeWaiting();
   assert.equal(queued.length, 1);
   assert.doesNotMatch(queued[0]!, /Ordinary note|Please check/);
-  lanes.reply('restart-native', 'Checked', 'done', { agent: 'codex' });
+  lanes.reply('restart-native', 'Checked', 'done', { agent: 'codex' }, ((await lanes.context('restart-native', { agent: 'codex' })) as { receipt: string }).receipt);
   store.append({ kind: 'person', ...owner }, { type: 'comment.answered', commentId: 'held-native-comment', answer: 'approved' });
   await until(() => !!store.state.deliveredByAgent['held-native-comment:codex']);
   assert.equal(queued.length, 2);

@@ -150,6 +150,7 @@ async function call(name, args) {
   // the daemon's words, until the thread is read again.
   const receipt = name === 'reply_to_comment' ? args?.receipt ?? receipts.get(args?.thread) : undefined;
   const said = `${args?.status}\n${args?.text}`;
+  if (name === 'reply_to_comment' && !receipt) throw new Error('Read the thread first with read_comment_context: a reply answers a read.');
   const before = receipt ? replied.get(receipt) : undefined;
   if (before !== undefined && before !== said) throw new Error('This read was answered already. Read the thread again to reply again.');
   // Taken before the reply is sent, since calls run side by side; given back if the reply does not go through.

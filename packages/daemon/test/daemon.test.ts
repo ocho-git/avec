@@ -39,6 +39,8 @@ const owner = () => ({ 'x-avec-owner': daemon.ownerKey });
 const agent = () => ({ 'x-avec-agent': daemon.agentKey });
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...owner(), ...headers }, body: JSON.stringify(body) });
+/** A reply answers a read: the receipt of a fresh read of the thread, as the agent's tool gets it. */
+const readFor = async (thread: string, session: string) => ((await (await fetch(`${base}/tools/context?thread=${thread}&agent=claude&session=${session}`, { headers: owner() })).json()) as { receipt: string }).receipt;
 const hook = async (name: string, session: string, extra: object = {}, cwd = repo) => {
   const res = await post('/hooks', { hook_event_name: name, session_id: session, cwd, ...extra });
   assert.equal(res.status, 200);
@@ -232,7 +234,7 @@ test('the agent reads the thread and replies in one line, attributed to the turn
   assert.equal((await post('/tools/reply', { thread: 'th_wake0001', text: 'Done.', status: 'done' })).status, 403, 'no session: refused');
   assert.equal((await post('/tools/reply', { thread: 'th_wake0001', text: 'Done.', status: 'done', session: 's-made-up' })).status, 403, 'a session the daemon does not know: refused');
   assert.equal((await post('/tools/reply', { thread: 'th_wake0001', text: 'Done.', status: 'done', session: 's-out' })).status, 403, 'a session outside this lane: refused');
-  const res = await post('/tools/reply', { thread: 'th_wake0001', text: `Done.\n\n${'The back button is larger now. '.repeat(20)}`, status: 'done', session: 's1' });
+  const res = await post('/tools/reply', { thread: 'th_wake0001', text: `Done.\n\n${'The back button is larger now. '.repeat(20)}`, status: 'done', session: 's1', receipt: await readFor('th_wake0001', 's1') });
   const posted = (await res.json()) as { text: string };
   assert.ok([...posted.text].length <= replyLimit && !posted.text.includes('\n'));
   await hook('Stop', 's1');
@@ -492,7 +494,7 @@ test('reopening a thread with a note sends the note back to the agent, tagged or
   const c = await canvas();
   await c.propose(comment('@claude make the title bold', 'th_reopen001'));
   await hook('UserPromptSubmit', 's2'); // The agent picks it up...
-  await post('/tools/reply', { thread: 'th_reopen001', text: 'Title is bold now.', status: 'done', session: 's2' });
+  await post('/tools/reply', { thread: 'th_reopen001', text: 'Title is bold now.', status: 'done', session: 's2', receipt: await readFor('th_reopen001', 's2') });
   await hook('Stop', 's2');
   await c.propose({ type: 'thread.resolved', threadId: 'th_reopen001' });
   assert.deepEqual(daemon.lanes.waitingFor(lane.id).filter((w) => w.threadId === 'th_reopen001'), []);
@@ -647,7 +649,7 @@ test('a thread the agent was tagged in stays the agent\'s: a reply needs no new 
   const c = await canvas();
   await c.propose(comment('@claude this feels cramped', 'th_assigned1'));
   await hook('UserPromptSubmit', 's2');
-  await post('/tools/reply', { thread: 'th_assigned1', text: 'Gave the strip more room.', status: 'done', session: 's2' });
+  await post('/tools/reply', { thread: 'th_assigned1', text: 'Gave the strip more room.', status: 'done', session: 's2', receipt: await readFor('th_assigned1', 's2') });
   await hook('Stop', 's2');
 
   const waiter = fetch(`${base}/wait?session=s2`, { headers: agent() }); // The agent is idle again.
@@ -675,7 +677,7 @@ test('a thread can be taken back from the agent, and handed over again', async (
   const say = (text: string) => c.propose({ type: 'comment.added', comment: { id: fresh('c'), threadId: 'th_release01', author: { kind: 'system' }, text, mentions: [], createdAt: 0 } });
   await c.propose(comment('@claude tighten this up', 'th_release01'));
   await hook('UserPromptSubmit', 's2');
-  await post('/tools/reply', { thread: 'th_release01', text: 'Tightened.', status: 'done', session: 's2' });
+  await post('/tools/reply', { thread: 'th_release01', text: 'Tightened.', status: 'done', session: 's2', receipt: await readFor('th_release01', 's2') });
   await hook('Stop', 's2');
 
   assert.equal((await c.propose({ type: 'thread.released', threadId: 'th_release01', released: true })).t, 'ack');
@@ -684,7 +686,7 @@ test('a thread can be taken back from the agent, and handed over again', async (
   await say('@claude one more thing, round the corners');
   assert.deepEqual(mine('th_release01'), ['@claude one more thing, round the corners'], 'a tag still reaches the agent');
   await hook('UserPromptSubmit', 's2');
-  await post('/tools/reply', { thread: 'th_release01', text: 'Rounded.', status: 'done', session: 's2' });
+  await post('/tools/reply', { thread: 'th_release01', text: 'Rounded.', status: 'done', session: 's2', receipt: await readFor('th_release01', 's2') });
   await hook('Stop', 's2');
 
   await c.propose({ type: 'thread.released', threadId: 'th_release01', released: false });

@@ -511,6 +511,7 @@ export const runTool = async ($, name, input) => {
   // in the daemon's words, until the thread is read again.
   const receipt = name === 'reply_to_comment' ? input?.receipt ?? s.receipts?.get(input?.thread) : undefined;
   const said = `${input?.status}\n${input?.text}`;
+  if (name === 'reply_to_comment' && !receipt) throw new Error(READ_FIRST);
   const before = receipt ? s.replied?.get(receipt) : undefined;
   if (before !== undefined && before !== said) throw new Error(ANSWERED);
   // Taken before the reply is sent, since calls can run side by side; given back if the reply does not go through.
@@ -522,6 +523,8 @@ export const runTool = async ($, name, input) => {
     throw error;
   }
 };
+/** The daemon's words for a reply with no read before it. */
+const READ_FIRST = 'Read the thread first with read_comment_context: a reply answers a read.';
 /** The daemon's words for a second, different reply on one read. */
 const ANSWERED = 'This read was answered already. Read the thread again to reply again.';
 const answerTool = async ($, s, name, input, headers) => {

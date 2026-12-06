@@ -76,8 +76,8 @@ test('a log as a real Mac writes it goes through the room’s rules without one 
   assert.equal(typeof opened, 'object');
   store.append(me, opened as never);
   hook('UserPromptSubmit', 's2');
-  await lanes.context('th_AbCdEfGhIjKlMnOp', { agent: 'claude', sessionId: 's2' });
-  lanes.reply('th_AbCdEfGhIjKlMnOp', 'It is bigger now.', 'done', { agent: 'claude', sessionId: 's2', laneId: lane.id });
+  const read = (await lanes.context('th_AbCdEfGhIjKlMnOp', { agent: 'claude', sessionId: 's2' })) as { receipt: string };
+  lanes.reply('th_AbCdEfGhIjKlMnOp', 'It is bigger now.', 'done', { agent: 'claude', sessionId: 's2', laneId: lane.id }, read.receipt);
   const approvals = new Approvals(store, lanes, { timeoutMs: 60_000 });
   const requestId = approvals.ask(lane.id, 's2', 'Bash', { command: 'make' });
   store.append(me, { type: 'approval.answered', requestId, answer: 'allow' });

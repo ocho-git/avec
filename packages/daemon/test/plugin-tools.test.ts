@@ -28,3 +28,29 @@ test('the plugin’s read and reply, called as it calls them, are refused for a 
     assert.ok(reply.status >= 400);
   } finally { await own.close(); }
 });
+
+test('every reply answers a read: without a receipt, none is posted, however many are sent', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { writeFileSync } = await import('node:fs');
+  const home = mkdtempSync(join(tmpdir(), 'avec-ptools-'));
+  const repo = mkdtempSync(join(tmpdir(), 'avec-ptools-repo-'));
+  dirs.push(home, repo);
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const root = sh('git', 'rev-parse', '--show-toplevel');
+  const own = await startDaemon({ port: 0, home, tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const agent = { 'content-type': 'application/json', 'x-avec-agent': own.agentKey };
+  try {
+    const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: root }) })).json()) as { id: string };
+    own.store.append(own.me, { type: 'thread.opened', thread: { id: 'th_noread01', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: 'c_noread01', threadId: 'th_noread01', author: own.me, text: '@claude look', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } });
+    await fetch(`${at}/hooks`, { method: 'POST', headers: agent, body: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's_noread1', cwd: root }) });
+    for (const text of ['one', 'two', 'three']) {
+      const res = await fetch(`${at}/tools/reply`, { method: 'POST', headers: agent, body: JSON.stringify({ thread: 'th_noread01', text, status: 'done', agent: 'claude', session: 's_noread1' }) });
+      assert.equal(res.status, 400, text);
+      assert.match(((await res.json()) as { error: string }).error, /Read the thread first/);
+    }
+    assert.equal(Object.values(own.store.state.comments).filter((c) => c.author.kind === 'agent').length, 0, 'nothing was posted');
+  } finally { await own.close(); }
+});

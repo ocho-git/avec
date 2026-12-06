@@ -72,6 +72,7 @@ const decline = (on: T[1]) => on('tool.check', (() => ({ decision: 'deny', reaso
 test('by default reading and replying skip the prompt, and building does not', async ($, on) => {
   decline(on)
   const w = await chat($, on)
+  await $.tool.call({ tool: 'mcp__avec__read_comment_context', thread: 'th_1' } as never)
   await $.tool.call({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'Done.', status: 'done' } as never)
   await $.tool.call({ tool: 'mcp__avec__build_app' } as never)
   expect(w.fetched.some((f) => f.url.endsWith('/tools/reply'))).toBe(true)
@@ -123,4 +124,12 @@ test('the same reply again (a retry) goes through to the daemon, as the daemon a
   const again = await $.tool.run({ tool: 'mcp__avec__reply_to_comment', thread: 'th_1', text: 'Done.', status: 'done' } as never) as { isError?: boolean }
   expect(again.isError).toBeFalsy()
   expect(w.fetched.filter((f) => f.url.endsWith('/tools/reply')).length).toBe(2)
+})
+
+test('a reply with no read before it is refused, in the daemon’s words', async ($, on) => {
+  const w = await chat($, on)
+  const replied = await $.tool.run({ tool: 'mcp__avec__reply_to_comment', thread: 'th_9', text: 'Done.', status: 'done' } as never) as { isError?: boolean; text?: string }
+  expect(replied.isError).toBe(true)
+  expect(replied.text).toBe('Read the thread first with read_comment_context: a reply answers a read.')
+  expect(w.fetched.some((f) => f.url.endsWith('/tools/reply'))).toBe(false)
 })
