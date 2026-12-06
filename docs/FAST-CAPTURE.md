@@ -1,6 +1,6 @@
 # Avec: fast capture and device groups
 
-6 December 2026. The plan after six spikes (`docs/spikes/18` to `23`). It follows `docs/SEAMLESS.md` and replaces the plan's hot-reload step (InjectionNext with an annotation per view). Steps A to D are built; see Built, below.
+6 December 2026. The plan after six spikes (`docs/spikes/18` to `23`). It follows `docs/SEAMLESS.md` and replaces the plan's hot-reload step (InjectionNext with an annotation per view). Steps A to D are built, and the project-level hold is merged in: every hot-reload build, launch, reload, draw and Duo capture asks its one gate, again just before a build starts or a file's code goes in. See Built, below.
 
 Labels: **measured** (by a spike on a throwaway copy of zwaailicht, M4 Max), **estimate**.
 
@@ -107,12 +107,27 @@ Branch `jip/fast-capture-5f70de`, not pushed. Everything below was measured thro
 | The reload done | 1.5 to 1.8 |
 | The project's own size on the canvas, as previews | 6.1 to 6.5 |
 | All 60 previews (5 sizes × 6 states × light and dark) | 17.2 to 17.8 |
-| The exact stills, when the previews changed | 53 to 55 on a quiet Mac; 84 to 100 in the last runs (see below) |
+| The exact stills, when the previews changed | 175 to 179, with the four tall states stitched on screen (see below) |
 | The exact stills, when no preview changed (carried over) | 17.7 |
 
 - A save that changes nothing a picture shows logs nothing for the other sizes: a picture equal to the one already shown is not logged again.
 - **About 16 s** to the first previews only on a simulator made minutes before, still busy with its first boot, or while other work loads the Mac. Warming the host after it starts made no difference, so it is not done.
-- The exact stills cost about 3 s each on screen. In the last runs the four tall IncidentDetail states took 6.4 to 7.2 s each, because the scrolling on screen failed (below).
+- An exact still costs 3 to 4 s on screen for a state that fits, and 14 to 25 s for a tall one, scrolled and stitched. The 12 take 157 to 167 s. Before touch worked, the tall ones failed in 6 to 7 s and came back one screen high, which is why earlier runs were faster (53 to 100 s).
+- Two of eight stitched stills came out 300 points short (IncidentDetail live and large, light only). The whole preview drawn off screen had the right height for all eight.
+
+### The log per save
+
+What one save writes to the canvas log (`canvas.sqlite`), measured on the clone with the hold merged:
+
+| Save | Entries | Bytes | Of which previews |
+| --- | --- | --- | --- |
+| One screen (IncidentDetail: 6 states, 12 own pictures, 48 other sizes, 12 exact) | 75 | 259 KB | 60 entries, 210 KB |
+| Every screen (`fontDesign` in the shared preview environment: 30 states) | 343 | 685 KB | 300 entries, 639 KB |
+| Every screen, on today's build (`AppClock`, 30 states and 5 flows) | 92 | 233 KB | none |
+
+- A size preview's entry is about 2 to 3.5 KB (regions included); the picture itself is in R2, not the log.
+- The every-screen save took 29 s to its own-size previews and 90 s to all 300; asking the hold's gate before each step cost nothing measurable (one-screen numbers unchanged: 6.1 s and 17.8 s).
+- In that run the 20 tall exact stills were refused and their whole previews kept, because a system alert covered the screen (below).
 
 ### Everyday edits
 
@@ -137,9 +152,11 @@ Adding a modifier or a subview changes the concrete type behind `some View`. The
 
 ### What building it found
 
-- **Touch input does not reach the simulator** in these runs: no swipe moves anything. So tall screens are not stitched on screen (their exact still is one screen), and flow steps that tap fail, on today's path too. Until that is fixed, a whole preview is not replaced by a one-screen exact still: it stays, marked "Preview".
+- **On Xcode 27 the Device Hub cuts a simulator's own touch and keyboard input on every boot.** Taps and swipes reach nothing, in any app, with or without hot reload, so tall screens were not stitched and flow taps failed, on today's path too. It is the OS, not a Mac permission. Before anything runs on a simulator, Avec now checks the flag the Device Hub sets (0.1 s) and, when it is set, clears it and restarts the input services (2 s, once per boot), then attaches serve-sim again. A whole preview is still never replaced by a one-screen exact still, in case a stitch fails.
 - **A scrolling screen is drawn whole off screen where its scroll view grows with the window.** In zwaailicht, 10 of 30 states draw whole: NearbySheet list and withAlert, IncidentDetail live, ambulanceOnly, large and cleared, Menu default and policeHidden, Neighbourhood figures, VehicleTiles all. The other 20 fit on one screen.
 - **A size preview has no status bar.** The exact still brings it.
+- **A system alert over the screen spoils every on-screen still behind it.** On a fresh simulator, walking the flows launched the app itself, which asked for notifications; the alert stayed over the preview host, and no swipe reached it. The whole-preview guard kept the tall previews; the exact stills of states that fit would show the alert. Not handled yet.
+- **A reload of `AppClock.swift` stopped the host** (the daemon noticed and built instead). The file keeps a lazily made `private static let`; the reload probably makes it again. A reload of `PreviewSheet.swift`, which has a plain `static let`, was fine. Not looked into further.
 - **A map is capped at 1,500 pictures per change** (states with a preview × sizes × appearances).
 - **Network images get no second pass yet.**
 - **What is in view is drawn first on this Mac's own canvas.** A shared canvas does not pass it on yet.
@@ -158,3 +175,4 @@ Adding a modifier or a subview changes the concrete type behind `some View`. The
 
 1. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.
 2. Is there an app that builds for iPad or Mac to test those groups with?
+3. **The exact still of a tall screen (proposed, not built):** the whole preview drawn off screen, with the status bar taken from one on-screen picture of the first screen, kept only where the rest of that first screen matches the top of the preview; otherwise the whole preview stays, marked "Preview". About 3.5 s a state instead of 14 to 25 s, and never short. On the IncidentDetail edit that would take the exact stills from about 160 s to about 40 s (estimate).
