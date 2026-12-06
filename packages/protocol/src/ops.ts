@@ -109,9 +109,27 @@ export type Op =
    * The lane's Mac holds back building and running this version: it holds a change asked for by someone below
    * level 3 there. `laneId` may be a take's id. A newer one replaces it.
    */
-  | { type: 'run.waiting'; laneId: Id; versionId: Id; by: { id: Id; name: string } }
-  /** Someone who may start processes on that Mac says yes: build and run it. Signed when from the shared canvas. */
-  | { type: 'run.allowed'; laneId: Id; versionId: Id; signed?: DeviceSig };
+  /** `firstBuild`: it is also the checkout's first build here, asked as a question of its own on the same card. */
+  /** `others`: everyone else whose request is in the change, after `by`. `mine`: the owner's own edits are in it too. */
+  /** `declined`: the owner said no to an earlier version of it, and the no stands on this one: who said it. */
+  /** `since`: when the first request in it was delivered. */
+  /** `also`: the other worktrees of the same repository changed since, each at the version a yes builds: one card for all. */
+  /** `unread`: Avec could not read a worktree's change while requests waited, and why: a yes builds nothing until it can. */
+  | { type: 'run.waiting'; laneId: Id; versionId: Id; by: { id: Id; name: string }; others?: { id: Id; name: string }[]; firstBuild?: true; mine?: true; declined?: Id; since?: Time; also?: { laneId: Id; versionId: Id }[]; unread?: string }
+  /**
+   * The Mac's owner says yes: build and run it, and its first build too if the card asks that. `firstBuild`: a yes to
+   * the first build alone, while the change itself stays waiting or said no to. `back`: after a no, Back to normal:
+   * the owner fixed or reverted it by hand, and what is there now is theirs. Signed when from the shared canvas.
+   * `card`: the card it was given on (its `at`), and `after`: that card's no, when it was said no to then. An answer
+   * for a card since replaced, or since said no to, is refused.
+   */
+  | { type: 'run.allowed'; laneId: Id; versionId: Id; firstBuild?: true; back?: true; card?: Time; after?: Time; signed?: DeviceSig }
+  /** The Mac's owner says no: the change stays unbuilt, and whoever asked is told. */
+  | { type: 'run.declined'; laneId: Id; versionId: Id; card?: Time; signed?: DeviceSig }
+  /** The Mac takes a card away: its repository's one card is on another worktree now, or nothing waits there any more. */
+  | { type: 'run.closed'; laneId: Id }
+  /** The Mac took a yes that waits for this running turn to end before it builds. The Mac's own word only. */
+  | { type: 'run.queued'; laneId: Id; versionId: Id; turnId: Id };
 
 export type OpType = Op['type'];
 
@@ -152,6 +170,7 @@ const personOps: ReadonlySet<OpType> = new Set([
   'approval.answered',
   'device.offered',
   'run.allowed',
+  'run.declined',
 ]);
 
 /**

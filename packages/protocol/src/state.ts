@@ -4,7 +4,7 @@ import { repairFrameScale } from './frame-geometry.ts';
 import type { ScreenMap } from './map.ts';
 import type { LogEntry } from './ops.ts';
 import type { DeviceKey } from './signing.ts';
-import { levelOn } from './permissions.ts';
+import { levelOn, ownsLane } from './permissions.ts';
 import { subjectKey, type Comment, type Frame, type Id, type Iteration, type Lane, type Take, type Level, type Media, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
 
 export interface CanvasState {
@@ -78,10 +78,37 @@ export interface RunWait {
   versionId: Id;
   /** Whose request the change was made for. */
   by: { id: Id; name: string };
+  /** Everyone else whose request is in the change. */
+  others?: { id: Id; name: string }[];
+  /** Also the checkout's first build here: its build commands have not run on that Mac yet. Asked on its own. */
+  firstBuild?: true;
+  /** The owner said yes to the first build alone, then. */
+  firstAllowedAt?: Time;
+  /** The owner's own edits are in the change too. */
+  mine?: true;
+  /** When the first request in it was delivered. */
+  since?: Time;
+  /** The other worktrees of the same repository changed since, each at the version a yes builds: one card for all. */
+  also?: { laneId: Id; versionId: Id }[];
+  /** Avec could not read a worktree's change while requests waited, and why. */
+  unread?: string;
+  /** The yes was Back to normal: the owner fixed it by hand. */
+  back?: true;
   at: Time;
   allowedAt?: Time;
   allowedBy?: Id;
+  /** The Mac's owner said no, to this version or an earlier one of the same change: it stays unbuilt. */
+  declinedAt?: Time;
+  declinedBy?: Id;
+  /** The yes waits for this turn to end before the Mac builds: "Building when Claude finishes", while it runs. */
+  queuedTurn?: Id;
 }
+
+/** Whether a card still waits for an answer: neither yes nor no yet. */
+export const runOpen = (run: RunWait | undefined): run is RunWait => !!run && run.allowedAt === undefined && run.declinedAt === undefined;
+
+/** Whether a card was said no to and not yes since: its owner may still build it after all. */
+export const runDeclined = (run: RunWait | undefined): boolean => !!run && run.declinedAt !== undefined && run.allowedAt === undefined;
 
 /** In a Mac's own log, `entryHost` for that Mac itself. */
 export const THIS_MAC = '';
@@ -426,19 +453,58 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     }
     case 'run.waiting': {
       if (entry.actor.kind === 'person') break;
-      (state.runs ??= {})[op.laneId] = { laneId: op.laneId, versionId: op.versionId, by: op.by, at: entry.at };
+      (state.runs ??= {})[op.laneId] = {
+        laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.others?.length ? { others: op.others.slice(0, 20) } : {}), ...(op.firstBuild ? { firstBuild: true as const } : {}), ...(op.mine ? { mine: true as const } : {}), ...(op.since !== undefined ? { since: op.since } : {}),
+        ...(op.also?.length ? { also: op.also.slice(0, 50) } : {}), ...(op.unread ? { unread: op.unread.slice(0, 300) } : {}), at: entry.at,
+        ...(op.declined ? { declinedAt: entry.at, declinedBy: op.declined } : {}),
+      };
       break;
     }
     case 'run.allowed': {
       const run = state.runs?.[op.laneId];
       const lane = state.lanes[op.laneId] ?? state.lanes[laneOfTake(state, op.laneId) ?? ''];
-      if (!run || run.allowedAt !== undefined || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
-      // From someone who may start processes there; through the room, signed by a browser that Mac trusts. What a
-      // Mac copies down it checked itself, with what it knows of who it is.
-      const may = entry.room !== undefined || levelOn(state, lane, entry.actor.id) >= 3;
-      if (!may || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
+      if (!run || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
+      // From the Mac's owner alone; through the room, signed by a browser that Mac trusts. What a Mac copies down it
+      // checked itself, with what it knows of who owns it.
+      if ((entry.room === undefined && !ownsLane(lane, entry.actor.id)) || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
+      // For the card it was given on, as it was then: not one asked since, nor one said no to since it was given.
+      if (op.card !== undefined && (op.card !== run.at || op.after !== run.declinedAt)) break;
+      // The first build alone: the change's own question stays as it was.
+      if (op.firstBuild && run.firstBuild && run.by.id !== 'new-checkout') {
+        if (run.allowedAt !== undefined) break;
+        delete run.firstBuild;
+        run.firstAllowedAt = entry.at;
+        break;
+      }
+      // An open card; or one said no to, which the owner may still build after all or take back to normal.
+      if (op.back ? !runDeclined(run) : !runOpen(run) && !runDeclined(run)) break;
+      if (op.back) run.back = true;
       run.allowedAt = entry.at;
       run.allowedBy = entry.actor.id;
+      break;
+    }
+    case 'run.queued': {
+      // The Mac's own word, for its own yes: never a person's.
+      const run = state.runs?.[op.laneId];
+      if (entry.actor.kind !== 'system' || !run || run.versionId !== op.versionId || run.allowedAt === undefined) break;
+      run.queuedTurn = op.turnId;
+      break;
+    }
+    case 'run.declined': {
+      const run = state.runs?.[op.laneId];
+      // A lane's change only: a take nobody wants is left unpicked.
+      const lane = state.lanes[op.laneId];
+      if (!runOpen(run) || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
+      if ((entry.room === undefined && !ownsLane(lane, entry.actor.id)) || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
+      if (op.card !== undefined && op.card !== run.at) break;
+      run.declinedAt = entry.at;
+      run.declinedBy = entry.actor.id;
+      break;
+    }
+    case 'run.closed': {
+      // The Mac's own word: never a person's.
+      if (entry.actor.kind !== 'system' || !state.runs?.[op.laneId]) break;
+      delete state.runs[op.laneId];
       break;
     }
     default:

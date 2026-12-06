@@ -8,7 +8,7 @@
 // agent off.
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import {
-  deviceCode, deviceIdFromHash, deviceKeyText, judgedAs, laneOfTake, levelOn, mayChangeThread, ownsLane, signedText, SIGNATURE_MAX_AGE_MS,
+  deviceCode, deviceIdFromHash, deviceKeyText, judgedAs, laneOfTake, mayChangeThread, ownsLane, signedText, SIGNATURE_MAX_AGE_MS,
   type DeviceKey, type Id, type Lane, type LogEntry, type SignedOp,
 } from '@avec/protocol';
 import type { Lanes } from './lanes.ts';
@@ -49,14 +49,15 @@ export class Devices {
   /** The shared canvas's id, which every signature covers. Undefined while this Mac shares nothing. */
   #canvasId: () => string | undefined;
   #now: () => number;
-  /** Signatures already taken, so the room cannot play one back. */
-  #seen = new Set<string>();
 
   constructor(store: Store, lanes: Lanes, canvasId: () => string | undefined, now: () => number = Date.now) {
     this.store = store;
     this.lanes = lanes;
     this.#canvasId = canvasId;
     this.#now = now;
+    // Signatures already taken are kept (`signature-used:`), so the room cannot play one back, even after a restart.
+    // Past their age they are refused anyway, and forgotten.
+    for (const [key, at] of store.metaPrefixed('signature-used:')) if (now() - Number(at) > 2 * SIGNATURE_MAX_AGE_MS) store.deleteMeta(key);
   }
 
   /** Browsers offered on the canvas and the ones trusted here, the owner's first. */
@@ -107,10 +108,9 @@ export class Devices {
     if (age > SIGNATURE_MAX_AGE_MS || age < -60_000) return 'The signature is too old.';
     const canvasId = this.#canvasId();
     if (!canvasId) return 'This Mac shares no canvas.';
-    if (this.#seen.has(signed.sig)) return 'That signature was used already.';
+    if (this.store.meta(`signature-used:${signed.sig}`) !== undefined) return 'That signature was used already.';
     if (!verifySigned(op, canvasId, signed.at, signed.sig, device.publicKey)) return 'The signature does not match.';
-    this.#seen.add(signed.sig);
-    if (this.#seen.size > 1000) this.#seen.delete(this.#seen.values().next().value!);
+    this.store.setMeta(`signature-used:${signed.sig}`, String(signed.at));
     return undefined;
   }
 
@@ -139,10 +139,17 @@ export class Devices {
         this.store.setMeta(key, String(op.signed!.at));
         return { ...entry, at: Math.min(op.signed!.at, this.#now()) };
       }
-      case 'run.allowed': {
+      case 'run.allowed':
+      case 'run.declined': {
         const lane = this.#local(op.laneId);
         if (!lane) return entry;
-        if (!person || levelOn(state, lane, person, here) < 3) return 'Only people who may start processes on this Mac can run a change on it.';
+        if (!person || !ownsLane(lane, person, here)) return 'Only the owner of this Mac answers whether a change runs on it.';
+        // An answer is for the card it was given on: one signed before this card was asked cannot answer it.
+        const card = state.runs?.[op.laneId];
+        if (op.signed && card && op.signed.at < card.at - 60_000) return 'That answer was for an earlier card.';
+        // Bound to the card it was given on, as it was then: a yes held back past a no is not Build it after all.
+        if (op.signed && op.card === undefined) return 'This page is older than its Mac. Reload it, then answer again.';
+        if (op.signed && card && (op.card !== card.at || (op.type === 'run.allowed' && op.after !== card.declinedAt))) return 'That card changed since. Look at it again, then answer.';
         return this.#unsigned(op, person) ?? entry;
       }
       case 'thread.resolved':
@@ -153,6 +160,18 @@ export class Devices {
         const canvasOwner = person !== undefined && person === this.store.meta('canvasOwner');
         return person && mayChangeThread(state, op.threadId, person, here, canvasOwner) ? entry : 'Only whoever started this thread, the owner of this Mac, or the canvas’s owner can change it.';
       }
+      // What this Mac's own agents did, and which of its changes wait, is said by this Mac alone: another Mac's word
+      // on it would end a running turn or ask a card here (runs.ts).
+      case 'turn.started':
+      case 'turn.ended':
+      case 'file.changed':
+      case 'run.waiting':
+      case 'run.queued':
+        return this.#local(op.laneId) ? 'Only this Mac says what its own agents do.' : entry;
+      case 'version.created':
+        return this.#local(op.version.laneId) ? 'Only this Mac says what its own agents do.' : entry;
+      case 'comment.delivered':
+        return this.#local(state.threads[state.comments[op.commentId]?.threadId ?? '']?.anchor.laneId) ? 'Only this Mac says what its own agents do.' : entry;
       // What this Mac trusts is said by this Mac alone.
       case 'device.trusted':
         return 'Only this Mac says which browsers it trusts.';

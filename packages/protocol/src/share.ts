@@ -222,8 +222,11 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'device.trusted':
       return accept(op);
     case 'run.waiting':
+    case 'run.queued':
+    case 'run.closed':
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'run.allowed':
+    case 'run.declined':
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     // A browser offers itself on the shared canvas, never through a Mac.
     case 'device.offered':

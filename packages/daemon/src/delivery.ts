@@ -22,6 +22,8 @@ export interface Delivery {
   text: string;
   /** What is handed over. */
   comments: Comment[];
+  /** Every person's text in it: the comments, and the comment that started a thread given along with a follow-up. */
+  handed: Comment[];
   /** Held back: the receiving chat lets its agent act without asking, and these are not from the Mac's owner. */
   held: Comment[];
 }
@@ -60,7 +62,7 @@ export function renderDelivery(state: CanvasState, here: Here, waiting: readonly
   const notes = options.notes ?? [];
   const held = heldFor(state, here, waiting, options.mode);
   const comments = waiting.filter((c) => !held.includes(c));
-  if (!comments.length && !notes.length) return { line: '', note: '', text: '', comments, held };
+  if (!comments.length && !notes.length) return { line: '', note: '', text: '', comments, handed: [], held };
 
   const fence = `avec-comment-${randomBytes(8).toString('hex')}`;
   // Taken out until none is left: removing one can join two halves into another.
@@ -112,7 +114,7 @@ export function renderDelivery(state: CanvasState, here: Here, waiting: readonly
     ...[...originals.values()].map((comment) => `<<<${fence} context ${idOf(comment.id)}\n${clean(comment.text)}\n${fence}>>>`),
     ...comments.map((comment) => `<<<${fence} ${idOf(comment.id)}\n${clean(comment.text)}\n${fence}>>>`),
   ].join('\n\n');
-  return { line, note, text: note, comments, held };
+  return { line, note, text: note, comments, handed: [...originals.values(), ...comments], held };
 }
 
 /** The text alone, for a chat known to ask before it acts. */

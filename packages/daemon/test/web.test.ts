@@ -229,3 +229,21 @@ test('stills omit Next development badges inside shadow DOM without hiding app U
     assert(!shot.regions.some(r=>r.identifier?.includes('nextjs')));
   } finally {await browser.close();}
 });
+
+test('a preview’s server is not spawned when the gate says no as it starts (the hold, runs.ts)', async () => {
+  const root = temp(), home = temp(), reserve = createServer();
+  reserve.listen(0, '127.0.0.1'); await once(reserve, 'listening');
+  const port = (reserve.address() as { port: number }).port; await new Promise<void>(ok => reserve.close(() => ok()));
+  writeFileSync(join(root, 'server.mjs'), `import {createServer} from 'node:http';createServer((req,res)=>res.end('managed')).listen(${port},'127.0.0.1');`);
+  const map = mapFor(`http://127.0.0.1:${port}`); map.app.web!.command = [process.execPath, 'server.mjs']; saveMap(root, map);
+  const lane: Lane = {id:'lane_heldweb',repoRoot:root,title:'Held',branch:'main',platform:'web',owner:'local',createdAt:1};
+  const runtime = new WebProjects(home, () => ['http://127.0.0.1:4747']);
+  runtime.beforeSpawn = () => { throw new Error('Anna asked for a change here, which waits for your yes.'); };
+  try {
+    await assert.rejects(runtime.start(lane), /waits for your yes/);
+    let up = true;
+    try { await fetch(map.app.web!.origin, { signal: AbortSignal.timeout(300) }); } catch { up = false; }
+    assert.equal(up, false, 'nothing listens: the server was never started');
+    assert.equal(runtime.status(lane).running, false);
+  } finally { await runtime.close(); rmSync(root,{recursive:true,force:true}); rmSync(home,{recursive:true,force:true}); }
+});

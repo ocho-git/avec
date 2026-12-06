@@ -2,7 +2,7 @@
 // Consolidates spikes 1 and 2 (docs/spikes/1-turn-snapshot.md, 2-comment-wake.md).
 import { closeSync, existsSync, realpathSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import sharp from 'sharp';
 import {
   asksIn, capReply, commentsOf, mayReachAgent, overlayProgress,
@@ -136,6 +136,15 @@ export class Lanes {
    * that itself; it does not take the room's word for it.
    */
   here: Here = {};
+  /**
+   * A session showed itself in one of this Mac's projects: a hook from its folder, an edit of a file in it, a shell
+   * command naming its folder (runs.ts).
+   */
+  onSeen: ((sessionId: string, lane: Lane) => void) | undefined;
+  /** A session runs a tool (its hooks, or the Codex panel's events): its name, whatever it is (runs.ts). */
+  onTool: ((sessionId: string, tool: string) => void) | undefined;
+  /** People's text is handed to an agent: delivered, given as context, or read with a thread (runs.ts). */
+  onHanded: ((laneId: Id, sessionId: string | undefined, comments: readonly Comment[]) => void) | undefined;
 
   constructor(store: Store) {
     // Where delivery stood before a restart, as the queue kept it: a paused delivery still reads paused.
@@ -203,19 +212,27 @@ export class Lanes {
    * Ends turns that never reported their end: the session was closed mid-turn, or the Mac slept through it.
    * Left alone, such a turn reads as "the agent is working" for ever. Returns how many were ended.
    */
-  endStaleTurns(olderThanMs = 60 * 60_000, now = Date.now()): number {
+  endStaleTurns(olderThanMs = 60 * 60_000, now = Date.now(), only?: (sessionId: string) => boolean): number {
     const state = this.store.state;
     let ended = 0;
     for (const [sessionId, turnId] of Object.entries(state.running)) {
+      if (only && !only(sessionId)) continue;
       const turn = state.turns[turnId];
       // Only this Mac's own turns: another Mac ends its own. Quiet for that long counts from the last sign of life.
       if (!turn || !this.isLocal(state.lanes[turn.laneId])) continue;
-      const lastSign = Math.max(turn.startedAt, turn.edits?.at(-1)?.at ?? 0, this.#sessions.get(sessionId)?.lastSeen ?? 0, this.#touched.get(sessionId) ?? 0);
-      if (now - lastSign < olderThanMs) continue;
+      if (now - this.lastSign(sessionId) < olderThanMs) continue;
+      // What it ran since its last hook is not known: it counts as having run a tool that may change files (runs.ts).
+      this.onTool?.(sessionId, 'a turn that never said it stopped');
       this.store.append(system, { type: 'turn.ended', laneId: turn.laneId, sessionId, summary: '' });
       ended++;
     }
     return ended;
+  }
+
+  /** When a session running a turn here last showed it was alive: the turn's start, its edits, hooks, tool calls. */
+  lastSign(sessionId: string): number {
+    const turn = this.store.state.turns[this.store.state.running[sessionId] ?? ''];
+    return Math.max(turn?.startedAt ?? 0, turn?.edits?.at(-1)?.at ?? 0, this.#sessions.get(sessionId)?.lastSeen ?? 0, this.#touched.get(sessionId) ?? 0, Number(this.store.meta(`last-seen:${sessionId}`) ?? 0));
   }
 
   /**
@@ -277,6 +294,10 @@ export class Lanes {
   notLanes: string[] = [join(homedir(), '.avec', 'takes')];
   /** Each checkout's shared git folder, as git said: worktrees of one repository share it. */
   #commonDirs = new Map<string, string | undefined>();
+  /** The repository a lane belongs to: its shared git folder, which every worktree of it has, inside or outside its folder. */
+  repoOf(lane: Lane): string {
+    return this.#commonDir(lane.repoRoot) ?? lane.repoRoot;
+  }
   #commonDir(root: string): string | undefined {
     if (!this.#commonDirs.has(root)) {
       let dir: string | undefined;
@@ -342,7 +363,7 @@ export class Lanes {
     try {
       const base = git(lane.repoRoot, ['merge-base', 'HEAD', git(project.repoRoot, ['rev-parse', 'HEAD'])]);
       const read = readMap(lane.repoRoot);
-      same = sameBuildInputs(lane.repoRoot, base, read && !('problems' in read) ? read.map : undefined);
+      same = sameBuildInputs(lane.repoRoot, base, read && !('problems' in read) ? read.map : undefined, project.repoRoot);
     } catch { same = false; }
     this.#inputs.set(lane.id, { at: Date.now(), same });
     return same;
@@ -411,6 +432,15 @@ export class Lanes {
     const session = this.#sessions.get(sessionId);
     if (session) session.lastSeen = Date.now();
     else this.#touched.set(sessionId, Date.now());
+    this.#remember(sessionId);
+  }
+  /**
+   * A session's last sign of life, kept in the store too (at most every half minute), so a restart does not take a
+   * chat that is still working for one gone quiet and end its turn under it.
+   */
+  #remember(sessionId: string): void {
+    const now = Date.now();
+    if (now - Number(this.store.meta(`last-seen:${sessionId}`) ?? 0) >= 30_000) this.store.setMeta(`last-seen:${sessionId}`, String(now));
   }
   /** Signs of life from sessions no hook has introduced yet in this process. */
   #touched = new Map<string, number>();
@@ -455,8 +485,15 @@ export class Lanes {
     if (!e.session_id || !e.cwd) return r(undefined);
     // Only a prompt someone typed makes a worktree a lane: other hooks only find lanes that are there.
     const lane = this.laneAt(e.cwd, e.hook_event_name === 'UserPromptSubmit');
-    if (!lane) return r(undefined); // Not one of our lanes: say nothing, change nothing.
-    const session = this.#sessions.get(e.session_id) ?? { laneId: lane.id, agent: e.agent ?? 'claude', lastSeen: 0 };
+    const tool = (e.hook_event_name === 'PreToolUse' || e.hook_event_name === 'PostToolUse') ? e.tool_name || 'a tool with no name' : undefined;
+    if (!lane) {
+      // Not one of our lanes: say nothing, change nothing. A chat handed someone's words still says what it ran.
+      if (tool) this.onTool?.(e.session_id, tool);
+      return r(undefined);
+    }
+    const session = this.#sessions.get(e.session_id) ?? this.#recall(e.session_id) ?? { laneId: lane.id, agent: e.agent ?? 'claude', lastSeen: 0 };
+    // Where it works now is kept in the store too: after a restart, a build it asks for is judged by the same lane.
+    if (session.laneId !== lane.id || this.store.meta(`session-lane:${e.session_id}`) === undefined) this.store.setMeta(`session-lane:${e.session_id}`, JSON.stringify({ laneId: lane.id, agent: e.agent ?? session.agent }));
     session.laneId = lane.id;
     session.lastSeen = Date.now();
     this.#sessions.set(e.session_id, session);
@@ -464,6 +501,14 @@ export class Lanes {
     if (!this.#woken.has(e.session_id) && typeof e.permission_mode === 'string' && e.permission_mode && this.store.meta(`permission-mode:${e.session_id}`) !== e.permission_mode) this.store.setMeta(`permission-mode:${e.session_id}`, e.permission_mode);
     // The session is working again: whatever was offered to it arrived.
     this.#ack(e.session_id);
+    this.#remember(e.session_id);
+    // Wherever the chat shows itself, a held one is seen: here, and in any other project its shell command names.
+    this.onSeen?.(e.session_id, lane);
+    if (typeof e.tool_input?.command === 'string') {
+      const command = e.tool_input.command;
+      for (const other of Object.values(this.store.state.lanes)) if (other.id !== lane.id && this.isLocal(other) && !other.retiredAt && command.includes(other.repoRoot)) this.onSeen?.(e.session_id, other);
+    }
+    if (tool) this.onTool?.(e.session_id, tool);
     const actor: Actor = { kind: 'agent', agent: session.agent, laneId: lane.id, sessionId: e.session_id };
     if (e.transcript_path && e.hook_event_name === 'UserPromptSubmit') this.store.setMeta(`transcript:${lane.id}:${session.agent}`, JSON.stringify({ sessionId: e.session_id, path: e.transcript_path }));
     if (e.transcript_path && (e.hook_event_name === 'Stop' || e.hook_event_name === 'UserPromptSubmit')) {
@@ -484,11 +529,18 @@ export class Lanes {
       case 'PostToolUse': {
         const paths = e.tool_input?.file_path ? [e.tool_input.file_path] : session.agent === 'codex' && e.tool_input?.command ? [...e.tool_input.command.matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)].map((m) => m[1]!) : [];
         for (const path of paths) {
-          const rel = relative(lane.repoRoot, isAbsolute(path) ? path : join(e.cwd, path));
-          if (rel.startsWith('../') || isAbsolute(rel)) continue;
+          const full = isAbsolute(path) ? path : join(e.cwd, path);
+          const rel = relative(lane.repoRoot, full);
+          if (rel.startsWith('../') || isAbsolute(rel)) {
+            const other = this.laneAt(dirname(full));
+            if (other && other.id !== lane.id) this.onSeen?.(e.session_id, other);
+            continue;
+          }
           const stills = this.#stillsFor(lane, rel);
           this.store.append(actor, { type: 'file.changed', laneId: lane.id, sessionId: e.session_id, path: rel, tool: e.tool_name ?? 'Edit', ...(stills.length ? { stills } : {}) });
         }
+        // An edit in another project carried the chat there just now: it wrote there too.
+        if (tool && paths.length) this.onTool?.(e.session_id, tool);
         return r(undefined);
       }
       // Sent instead of `Stop` when the turn ends on an error (out of usage, an API error). Without it the turn would
@@ -759,6 +811,7 @@ export class Lanes {
     const agent = actor.kind === 'agent' ? actor.agent : 'claude';
     const got = this.#gather(laneId, agent, sessionId);
     if (!got || (!got.comments.length && !got.notes.length)) return undefined;
+    this.onHanded?.(laneId, sessionId, got.delivery.handed);
     this.#deliver(actor, sessionId, got.comments);
     return got.delivery.text;
   }
@@ -776,6 +829,7 @@ export class Lanes {
   #offerText(laneId: Id, agent: AgentKind, sessionId: string, ms?: number): { text: string; comments: Comment[] } | undefined {
     const got = this.#gather(laneId, agent, sessionId);
     if (!got || (!got.comments.length && !got.notes.length)) return undefined;
+    this.onHanded?.(laneId, sessionId, got.delivery.handed);
     this.#reserve(laneId, agent, sessionId, got.comments, { key: got.key, notes: got.notes }, ms);
     return { text: got.delivery.text, comments: got.comments };
   }
@@ -940,6 +994,8 @@ export class Lanes {
     const held = heldFor(this.store.state, this.here, all, mode);
     const delivery = this.#render(all.filter((c) => !held.includes(c)).slice(0, 10), { mode, baseUrl, agent, context: true });
     this.#sayHeld(laneId, agent, held, mode);
+    // Handed to the linked chat as it takes it: whoever wrote any of it marks the project now.
+    if (delivery.handed.length) this.onHanded?.(laneId, session || undefined, delivery.handed);
     return { comments: delivery.comments, text: delivery.text, line: delivery.line, note: delivery.note };
   }
 
@@ -1000,8 +1056,10 @@ export class Lanes {
     // Only this Mac's own turns: another Mac's log can name any session.
     const turns = Object.values(this.store.state.turns).filter((t) => t.sessionId === sessionId && this.isLocal(this.store.state.lanes[t.laneId]));
     const last = turns.sort((a, b) => b.startedAt - a.startedAt)[0];
-    if (!last) return undefined;
-    const session: Session = { laneId: last.laneId, agent: last.agent ?? 'claude', lastSeen: last.endedAt ?? last.startedAt };
+    const kept = JSON.parse(this.store.meta(`session-lane:${sessionId}`) ?? 'null') as { laneId: Id; agent: AgentKind } | null;
+    const laneId = kept && this.isLocal(this.store.state.lanes[kept.laneId]) ? kept.laneId : last?.laneId;
+    if (!laneId) return undefined;
+    const session: Session = { laneId, agent: kept?.agent ?? last?.agent ?? 'claude', lastSeen: Math.max(last?.endedAt ?? last?.startedAt ?? 0, Number(this.store.meta(`last-seen:${sessionId}`) ?? 0)) };
     this.#sessions.set(sessionId, session);
     return session;
   }
@@ -1061,6 +1119,8 @@ export class Lanes {
     // A chat that acts without asking reads nobody's words but the owner's, here as in what it is handed.
     const held = heldFor(state, this.here, reachable, identity?.sessionId ? this.#modeOf(identity.sessionId) : undefined);
     const comments = reachable.filter((c) => !held.includes(c));
+    // Every comment in the thread is handed over here, a note nobody tagged the agent in too.
+    this.onHanded?.(thread.anchor.laneId, identity?.sessionId, comments);
     const receipt = newId('read');
     this.store.setMeta(`read:${receipt}`, JSON.stringify({ threadId, agent: identity?.agent ?? 'claude', sessionId: identity?.sessionId, commentIds: comments.filter((c) => c.author.kind === 'person').map((c) => c.id) }));
     this.work.received(thread.anchor.laneId, identity?.agent ?? 'claude', identity?.sessionId, comments.map((c) => c.id));

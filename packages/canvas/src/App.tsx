@@ -39,7 +39,7 @@ import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
-import { isSeen, laneOfTake, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, takeById, type RunWait } from '@avec/protocol';
+import { isSeen, laneOfTake, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, runDeclined, runOpen, takeById, type CanvasState, type RunWait, type Turn } from '@avec/protocol';
 import { browserDevice, trustedHere, untrustedLine } from './store/device-key.ts';
 import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
@@ -861,18 +861,34 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (!result.ok) say(result.reason, 'error');
   }, [raised, you, propose, say]);
   const running = useMemo(() => (source === 'daemon' ? othersRunning(state, viewer) : []), [state, rev, source, viewer]);
-  // Changes made for someone below level 3 on a Mac, waiting for a yes from someone who may start processes there.
+  // Changes made for someone below level 3 on a Mac, waiting for the yes of that Mac's owner, who alone answers.
   const runAsks = useMemo(() => Object.values(state.runs ?? {}).flatMap((run: RunWait) => {
     const lane = state.lanes[run.laneId] ?? state.lanes[laneOfTake(state, run.laneId) ?? ''];
-    if (run.allowedAt !== undefined || !lane || !viewer.me || levelOn(state, lane, viewer.me, viewer.here) < 3) return [];
-    const mine = ownsLane(lane, viewer.me, viewer.here);
-    // A new checkout's first build is its owner's to allow, nobody else's.
-    if (run.by.id === 'new-checkout' && !mine) return [];
+    if (!lane || !viewer.me || !ownsLane(lane, viewer.me, viewer.here)) return [];
+    const mine = true;
+    // Said no to: a quiet card, which may still be built after all. Said yes to while a turn still runs: a quiet card
+    // while that very turn is the running one, as its Mac says (`run.queued`).
+    if (!runOpen(run) && !runDeclined(run) && !queuedOn(state, run)) return [];
     return [{ run, lane, mine }];
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [state, rev, viewer]);
+    // Cards that wait for an answer first; the quiet ones after.
+  }).sort((a, b) => Number(runDeclined(a.run)) - Number(runDeclined(b.run))), [state, rev, viewer]); // eslint-disable-line react-hooks/exhaustive-deps
   const allowRun = useCallback(async (run: RunWait) => {
-    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId });
+    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, card: run.at, ...(run.declinedAt !== undefined ? { after: run.declinedAt } : {}) });
+    if (!result.ok) say(result.reason, 'error');
+  }, [propose, say]);
+  // The worktree's first build alone, asked on the same card as someone's change: the change's own question stays.
+  const allowFirstBuild = useCallback(async (run: RunWait) => {
+    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, firstBuild: true, card: run.at, ...(run.declinedAt !== undefined ? { after: run.declinedAt } : {}) });
+    if (!result.ok) say(result.reason, 'error');
+  }, [propose, say]);
+  // After a no, Back to normal: the owner fixed or reverted it by hand, and what is there now is theirs.
+  const backToNormal = useCallback(async (run: RunWait) => {
+    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, back: true, card: run.at, ...(run.declinedAt !== undefined ? { after: run.declinedAt } : {}) });
+    if (!result.ok) say(result.reason, 'error');
+  }, [propose, say]);
+  // No: the change stays unbuilt, and whoever asked is told in their thread.
+  const declineRun = useCallback(async (run: RunWait) => {
+    const result = await propose({ type: 'run.declined', laneId: run.laneId, versionId: run.versionId, card: run.at });
     if (!result.ok) say(result.reason, 'error');
   }, [propose, say]);
   // On this Mac's own page: browsers offered on the shared canvas that this Mac does not trust yet.
@@ -1756,13 +1772,66 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             const mac = mine ? 'this Mac' : macOf(ownerName(state, lane, viewer), false);
             const take = run.laneId !== lane.id ? takeById(state, run.laneId)?.take : undefined;
             const untrusted = room && !trustedHere(state, lane.host) ? untrustedLine(mine ? 'your Mac' : mac) : null;
+            // Everyone whose request is in the change: "Anna’s", "Anna and Bo’s".
+            const names = [run.by, ...(run.others ?? [])].map((p) => personName(state, p.id, viewer.names, p.name));
+            const whose = `${names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`}’s`;
+            // The owner's own edits since are in the same version, and a yes builds them together.
+            const withMine = run.mine ? ', with your own edits since then in it,' : '';
+            // One card for the repository: every worktree changed since, built together on a yes.
+            const where = [lane.title, ...(run.also ?? []).map((a) => state.lanes[a.laneId]?.title ?? 'another worktree')];
+            const inWhere = where.length < 2 ? where.join('') : `${where.slice(0, -1).join(', ')} and ${where.at(-1)}`;
+            const unread = run.unread ? ` Avec could not read the change, so nothing builds until it can: ${run.unread}` : '';
+            const asked = run.since !== undefined ? ` Asked ${new Date(run.since).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}.` : '';
+            const firstBuild = !untrusted && run.firstBuild && run.by.id !== 'new-checkout' && (
+              <button type="button" className="text-button" onClick={() => void allowFirstBuild(run)}>
+                Allow its first build
+              </button>
+            );
+            if (runDeclined(run)) {
+              const who = run.declinedBy === viewer.me ? 'You' : personName(state, run.declinedBy ?? '', viewer.names);
+              return (
+                <div key={run.laneId} className="mac-notice" data-quiet>
+                  <span className="mac-notice-text">
+                    {who} said no to {whose} change in {inWhere}{withMine.replace(/,$/, '')}. Nothing in it builds until you build it after all, or go back to normal once you have fixed it by hand.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}{unread}
+                  </span>
+                  {firstBuild}
+                  {!untrusted && (
+                    <button type="button" className="text-button" onClick={() => void backToNormal(run)}>
+                      Back to normal
+                    </button>
+                  )}
+                  {!untrusted && (
+                    <button type="button" className="text-button" onClick={() => void allowRun(run)}>
+                      Build it after all
+                    </button>
+                  )}
+                </div>
+              );
+            }
+            const queued = queuedOn(state, run);
+            if (queued) {
+              return (
+                <div key={run.laneId} className="mac-notice" data-quiet>
+                  <span className="mac-notice-text">Building when {queued.agent === 'codex' ? 'Codex' : 'Claude'} finishes.</span>
+                </div>
+              );
+            }
             return (
               <div key={run.laneId} className="mac-notice">
                 <span className="mac-notice-text">
                   {untrusted ?? (run.by.id === 'new-checkout'
                     ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
-                    : `${personName(state, run.by.id, viewer.names, run.by.name)}’s ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
+                    : run.firstBuild
+                      ? `${whose} change${withMine} is ready in ${inWhere}, whose build commands have not run on ${mac} yet.${asked}${unread} Allow its first build on its own, or build and run both.`
+                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready in ${inWhere}.${asked}${unread} Build and run it on ${mac}?`)}
                 </span>
+                {firstBuild}
+                {/* A take nobody wants is left unpicked; a no is for a lane's change. */}
+                {!untrusted && run.by.id !== 'new-checkout' && !take && (
+                  <button type="button" className="text-button" onClick={() => void declineRun(run)}>
+                    Don’t build
+                  </button>
+                )}
                 {!untrusted && (
                   <button type="button" className="text-button" data-strong onClick={() => void allowRun(run)}>
                     Build and run
@@ -1906,3 +1975,10 @@ function conversationStatuses<V extends { status?: unknown }>(views: ReadonlyMap
 }
 const sameStatuses = (a: Map<string, { status: unknown }>, b: Map<string, { status: unknown }>): boolean =>
   a.size === b.size && [...a].every(([key, v]) => JSON.stringify(v.status) === JSON.stringify(b.get(key)?.status));
+
+/** The turn a yes on this card waits for, while it really is the running one: its Mac said so (`run.queued`). */
+function queuedOn(state: CanvasState, run: RunWait): Turn | undefined {
+  if (run.allowedAt === undefined || !run.queuedTurn) return undefined;
+  const turn = state.turns[run.queuedTurn];
+  return turn && turn.endedAt === undefined && state.running[turn.sessionId] === turn.id ? turn : undefined;
+}

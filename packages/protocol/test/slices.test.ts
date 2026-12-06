@@ -51,6 +51,9 @@ const every: Record<Op['type'], [Actor, Op]> = {
   'device.trusted': [sys, { type: 'device.trusted', deviceId: 'dv_aaaaaaaaaaaaaaaaaaaaaaaa', trusted: true }],
   'run.waiting': [sys, { type: 'run.waiting', laneId: lane.id, versionId: 'v_aaaaaaaa', by: { id: 'p_friend', name: 'F' } }],
   'run.allowed': [owner, { type: 'run.allowed', laneId: lane.id, versionId: 'v_aaaaaaaa' }],
+  'run.declined': [owner, { type: 'run.declined', laneId: lane.id, versionId: 'v_aaaaaaaa' }],
+  'run.queued': [{ kind: 'system' }, { type: 'run.queued', laneId: lane.id, versionId: 'v_aaaaaaaa', turnId: 'turn_aaaaaaaa' }],
+  'run.closed': [{ kind: 'system' }, { type: 'run.closed', laneId: lane.id }],
   'work.updated': [sys, { type: 'work.updated', laneId: lane.id, agent: 'claude', commentIds: [], phase: 'queued' }],
   'capture.updated': [sys, { type: 'capture.updated', laneId: lane.id, versionId: 'v_aaaaaaaa', phase: 'ready' }],
 };
@@ -67,5 +70,5 @@ test('every op kind changes only the parts of the state it says it touches', () 
       if (JSON.stringify(value) !== before[field]) assert.ok(allowed.has(field), `${type} changed ${field}, which it does not say it touches`);
     }
   }
-  assert.equal(Object.keys(every).length, 41);
+  assert.equal(Object.keys(every).length, 44);
 });
