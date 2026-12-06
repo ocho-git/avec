@@ -7,7 +7,9 @@ import { buildAndInstall } from './build.ts';
 import type { Records } from './coverage.ts';
 import type { HotHosts } from './hot.ts';
 import { capturePreviews } from './previews.ts';
-import type { Simulator } from './simulator.ts';
+import { statusBarPoints } from './diff.ts';
+import { joinStatusBar } from './exact.ts';
+import type { ScreenCapture, Simulator } from './simulator.ts';
 import { drawSizes, otherSizes, ownSize, type TallKind } from './sizes.ts';
 
 export const RELOAD_WAITS = 'This change waits for its owner’s yes on the canvas before it runs.';
@@ -88,8 +90,7 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
     if (!take.size) return void console.log(`${new Date().toISOString()} ${lane.title}: no preview changed; ${carried} exact still${carried === 1 ? '' : 's'} carried over`);
     const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, {
       open: (preview) => hot.open(lane, sim, preview), stale, only: take,
-      // A whole scrolling screen is not replaced by one screen of it, when the scrolling on screen could not be followed.
-      accept: (key, shot) => { const shown = store.state.frames[store.state.current[lane.id]?.[key] ?? '']; return !(shown?.sizePreview && shown.pinned && !shot.pinned); },
+      join: (key, shot) => joinExact(store, lane, versionId, key, shot, ownSize(sim.screen)?.top ?? statusBarPoints),
     });
     const alive = await sim.queue.run(() => hot.alive(lane.id, sim));
     if (!alive) hot.forget(lane.id);
@@ -97,6 +98,25 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
   } catch (error) {
     console.error(`${new Date().toISOString()} ${lane.title}: the exact stills were not taken: ${error instanceof Error ? error.message : error}`);
   }
+}
+
+/**
+ * The exact still of one picture: its preview at the project's own size, with the status bar from `shot`, one picture
+ * of the first screen on screen, once the rest of that screen matches the top of the preview (exact.ts). A string says
+ * why the preview stays instead.
+ */
+export async function joinExact(store: Store, lane: Lane, versionId: Id, key: string, shot: ScreenCapture, barPoints: number): Promise<Partial<ScreenCapture> | string> {
+  const preview = store.state.frames[store.state.current[lane.id]?.[key] ?? ''];
+  if (!preview?.sizePreview || preview.versionId !== versionId) return 'its preview is not of this version, which stays as it is.';
+  const image = store.image(preview.image.hash);
+  if (!image) return 'its preview’s picture is missing; the preview stays.';
+  const scale = preview.image.scale;
+  const joined = await joinStatusBar(shot.png, image, Math.round(barPoints * scale), Math.round((preview.pinned?.bottom ?? 0) * scale));
+  if (!('png' in joined)) return `${joined.why}; the preview stays.`;
+  // A whole scrolling screen keeps the regions read in the app, for all of it; one that fits takes the simulator's own.
+  return preview.pinned
+    ? { png: joined.png, screen: preview.viewport ?? shot.screen, regions: preview.regions, pinned: preview.pinned }
+    : { png: joined.png };
 }
 
 /**

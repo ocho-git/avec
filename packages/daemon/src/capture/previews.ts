@@ -7,7 +7,7 @@ import type { Store } from '../store.ts';
 import { profile, type Records } from './coverage.ts';
 import { Stills } from './stills.ts';
 import { captureTall } from './tall.ts';
-import type { Simulator } from './simulator.ts';
+import type { ScreenCapture, Simulator } from './simulator.ts';
 
 const dropped = new Error('A newer change came first.');
 
@@ -19,7 +19,7 @@ export const defaultClock = '2026-01-15T09:41:00+01:00';
  * `hot`: the host already runs the new code (hot.ts). Each state is opened in it rather than launched, so the reloaded
  * code stays loaded, and the host is left running. Coverage records stay those of the last build.
  */
-export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id, hot?: { open(preview: { file: string; name: string }): Promise<void>; stale?: () => boolean; only?: Set<string>; accept?: (key: string, shot: { pinned?: unknown }) => boolean }): Promise<{ frames: Id[]; problems: string[]; dropped?: true }> {
+export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id, hot?: { open(preview: { file: string; name: string }): Promise<void>; stale?: () => boolean; only?: Set<string>; join?: (key: string, shot: ScreenCapture) => Promise<Partial<ScreenCapture> | string> }): Promise<{ frames: Id[]; problems: string[]; dropped?: true }> {
   const host = map.app.previewHost;
   if (!host) return { frames: [], problems: [] };
   const versionId = capturedVersion ?? store.state.laneVersions[lane.id]?.at(-1);
@@ -64,8 +64,9 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
             await new Promise((resolve) => setTimeout(resolve, 300));
             empty = !(await sim.tree()).regions.length;
           }
-          // The whole screen, scrolled and stitched when its content goes on below the fold.
-          const shot = await captureTall(sim, 900);
+          // The whole screen, scrolled and stitched when its content goes on below the fold; with `join`, one picture
+          // of the first screen, which `join` makes the exact still from (exact.ts).
+          let shot = hot?.join ? await sim.capture(900) : await captureTall(sim, 900);
           // A host that crashed while drawing leaves the home screen: that is no still of this state.
           if (await hostGone(sim, host.bundleId)) {
             coverage?.records.drop(key);
@@ -84,9 +85,13 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
             problems.push(`${screen.id}/${state.id}: there is no preview named "${state.preview.name}" in ${state.preview.file}.`);
             continue;
           }
-          if (hot?.accept && !hot.accept(key, shot)) {
-            problems.push(`${screen.id}/${state.id}: the exact still showed less than its preview, which stays.`);
-            continue;
+          if (hot?.join) {
+            const joined = await hot.join(key, shot);
+            if (typeof joined === 'string') {
+              problems.push(`${screen.id}/${state.id}: ${joined}`);
+              continue;
+            }
+            shot = { ...shot, ...joined };
           }
           stills.add({
             subject: { screenId: screen.id, stateId: state.id, appearance }, source: 'preview',

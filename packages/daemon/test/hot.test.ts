@@ -506,13 +506,18 @@ test('in the daemon, the hold on a project stops its host with hot reload', asyn
 
 const oneState = { ...withPreviews, screens: [{ ...withPreviews.screens[0]!, states: [withPreviews.screens[0]!.states[0]!] }] } as unknown as ScreenMap;
 
-/** The fake simulator, able to take exact stills: a screen, a queue, and a picture of the project's own size, darker than the preview's (a status bar, say). */
+/** What is on screen at the project's own size: the preview's picture in the simulator's appearance, with a status bar. */
+const statusBar = await sharp({ create: { width: 402, height: 62, channels: 3, background: '#808080' } }).png().toBuffer();
+const withStatusBar = (dark: boolean) => sharp(picture(402, 874, dark)).composite([{ input: statusBar, left: 0, top: 0 }]).png().toBuffer();
+
+/** The fake simulator, able to take exact stills: a screen, a queue, and what is on screen in the appearance last set. */
 function onScreen(sim: ReturnType<typeof fakeSimulator>, captured: () => void = () => undefined) {
   const region = { kind: 'button', identifier: 'Home.menuButton', label: 'Menu', frame: { x: 16, y: 70, width: 44, height: 44 } };
+  const dark = () => sim.calls.filter((c) => c[0] === 'ui' && c[2] === 'appearance' && c[3]).at(-1)?.[3] === 'dark';
   return Object.assign(sim, {
     screen: { width: 402, height: 874 }, queue: new Queue(),
     async ready() {}, async tree() { return { regions: [region] }; },
-    async capture() { captured(); return { png: picture(402, 874, true), screen: { width: 402, height: 874 }, regions: [region], elements: [] }; },
+    async capture() { captured(); return { png: await withStatusBar(dark()), screen: { width: 402, height: 874 }, regions: [region], elements: [] }; },
   }) as never;
 }
 
@@ -621,8 +626,8 @@ test('exact stills are kept per picture: light unchanged and dark changed, only 
   pictures.set('402x874:true', await sharp({ create: { width: 402, height: 874, channels: 3, background: '#333' } }).png().toBuffer());
   try {
     await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, 'v_dark', [own], own);
+    await exactStills(s.hot, s.store, s.lane, oneState, sim, 'v_dark', s.hot.generation(s.lane.id));
   } finally { pictures.set('402x874:true', dark); }
-  await exactStills(s.hot, s.store, s.lane, oneState, sim, 'v_dark', s.hot.generation(s.lane.id));
   assert.deepEqual(taken, ['dark'], 'only the changed picture');
   const current = s.store.state.current[s.lane.id]!;
   const now = (a: 'light' | 'dark') => s.store.state.frames[current[subjectKey({ screenId: 'Home', stateId: 'list', appearance: a })]!]!;
@@ -755,17 +760,40 @@ test('what is in view counts only from the owner’s page, for a project here, a
   } finally { await own.close(); }
 });
 
-test('a whole preview is not replaced by an exact still of one screen', async () => {
+test('a tall state’s exact still is its whole preview with the status bar from the screen: as high, pinned the same, its regions kept', async () => {
   const s = setup();
   await running(s);
   const own = ownSize({ width: 402, height: 874 })!;
   const tall = { ...oneState, screens: [{ ...oneState.screens[0]!, states: [{ id: 'tall', title: 'Tall', preview: { file: 'App/Home.swift', name: 'Tall' } }] }] } as unknown as ScreenMap;
   const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
   await drawSizes(s.hot, s.store, s.lane, tall, s.sim, versionId, [own], own);
+  const key = subjectKey({ screenId: 'Home', stateId: 'tall', appearance: 'light' });
+  const preview = s.store.state.frames[s.store.state.current[s.lane.id]![key]!]!;
+  assert.ok(preview.sizePreview && preview.pinned, 'drawn whole');
   await exactStills(s.hot, s.store, s.lane, tall, onScreen(s.sim), versionId, s.hot.generation(s.lane.id));
-  const shown = s.store.state.frames[s.store.state.current[s.lane.id]![subjectKey({ screenId: 'Home', stateId: 'tall', appearance: 'light' })]!]!;
-  assert.equal(shown.sizePreview, true, 'the whole preview stays');
-  assert.ok(shown.pinned);
+  const shown = s.store.state.frames[s.store.state.current[s.lane.id]![key]!]!;
+  assert.equal(shown.sizePreview, undefined, 'exact');
+  assert.deepEqual([shown.image.height, shown.pinned, shown.viewport, shown.regions], [preview.image.height, preview.pinned, preview.viewport, preview.regions]);
+  const { data, info } = await s.store.image(shown.image.hash)!.raw().toBuffer({ resolveWithObject: true });
+  assert.equal(data[(10 * info.width + 10) * info.channels], 0x80, 'the status bar is the screen’s');
+});
+
+test('a screen that does not show what its preview shows leaves the preview, marked, and says why', async () => {
+  const s = setup();
+  await running(s);
+  const own = ownSize({ width: 402, height: 874 })!;
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, versionId, [own], own);
+  const sim = onScreen(s.sim);
+  // The simulator shows something else: say, a sheet the preview host left open.
+  (sim as unknown as { capture: () => Promise<unknown> }).capture = async () => ({ png: picture(402, 874, true), screen: { width: 402, height: 874 }, regions: [], elements: [] });
+  const said: string[] = [];
+  const log = console.log;
+  console.log = (line: string) => void said.push(line);
+  try { await exactStills(s.hot, s.store, s.lane, oneState, sim, versionId, s.hot.generation(s.lane.id)); } finally { console.log = log; }
+  const shown = s.store.state.frames[s.store.state.current[s.lane.id]![subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' })]!]!;
+  assert.equal(shown.sizePreview, true, 'the preview stays');
+  assert.match(said.join('\n'), /Home\/list: the screen differed from its preview in \d+\.\d% of it; the preview stays\./);
 });
 
 test('hot-reload builds erase `some View` to AnyView, so a new modifier or subview reloads', () => {
