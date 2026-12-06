@@ -56,13 +56,13 @@ test('installed Codex plugin starts with literal args, reads context and builds 
     knownLane = '/apps/from session';
     const found = await call('tools/call', { name: 'build_app', arguments: {} });
     assert.equal(found.content[0].text, 'Built in 1 s.');
-    assert.deepEqual(requests.at(-1), { url: '/tools/build', body: { cwd: '/apps/from session' } });
+    assert.deepEqual(requests.at(-1), { url: '/tools/build', body: { cwd: '/apps/from session', codex: true } }, 'Codex starts it with no thread id, so it says it is a Codex chat and Avec names the one running');
     const built = await call('tools/call', { name: 'build_app', arguments: { cwd: '/apps/my checkout' } });
     assert.equal(built.content[0].text, 'Built in 1 s.');
-    assert.deepEqual(requests.at(-1), { url: '/tools/build', body: { cwd: '/apps/my checkout' } });
+    assert.deepEqual(requests.at(-1), { url: '/tools/build', body: { cwd: '/apps/my checkout', codex: true } });
     const captured = await call('tools/call', { name: 'capture_screens', arguments: { cwd: '/apps/my checkout' } });
     assert.equal(captured.content[0].text, '3 screens taken in 2 s.');
-    assert.deepEqual(requests.at(-1), { url: '/tools/capture', body: { cwd: '/apps/my checkout' } });
+    assert.deepEqual(requests.at(-1), { url: '/tools/capture', body: { cwd: '/apps/my checkout', codex: true } });
     assert.equal(requests[0]!.url, `/tools/context?thread=th_test&agent=codex${process.env.CODEX_THREAD_ID ? `&session=${encodeURIComponent(`codex:${process.env.CODEX_THREAD_ID}`)}` : ''}`);
     assert.ok(keys.every((k) => k === key), 'every call carries the agent key');
   } finally {

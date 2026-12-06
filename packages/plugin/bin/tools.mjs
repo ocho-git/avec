@@ -107,7 +107,7 @@ async function approve(args) {
  */
 async function checkout(given) {
   if (typeof given === 'string' && given.startsWith('/')) return given;
-  const query = new URLSearchParams({ ...(process.env.PWD?.startsWith('/') ? { cwd: process.env.PWD } : {}), ...(session ? { session } : {}), fallback: process.cwd() });
+  const query = new URLSearchParams({ ...(process.env.PWD?.startsWith('/') ? { cwd: process.env.PWD } : {}), ...(session ? { session } : externalCodex ? { codex: '1' } : {}), fallback: process.cwd() });
   const response = await fetch(`${base}/tools/lane?${query}`, { headers: headers() });
   const body = await response.json();
   if (!response.ok) throw new Error(externalCodex ? 'Pass the absolute app checkout directory as cwd.' : body.error ?? 'Not a lane on this Mac.');
@@ -129,19 +129,25 @@ function longPost(path, body) {
   });
 }
 
+/**
+ * Which chat asks: its session, or for a Codex chat outside Avec's panel (which Codex starts with no thread id), a
+ * flag that has Avec take the one Codex chat whose turn is running.
+ */
+const asker = () => (session ? { session } : externalCodex ? { codex: true } : {});
+
 async function call(name, args) {
   if (name === 'approve' && process.env.AVEC_AGENT === 'codex') throw new Error('Codex approvals are handled by its app server.');
   if (name === 'approve') return JSON.stringify(await approve(args));
   if (name === 'build_app') {
     const cwd = await checkout(args?.cwd);
-    const { ok, status, body } = await longPost('/tools/build', { cwd, ...(session ? { session } : {}), ...(args?.runtime ? { runtime: args.runtime } : {}) });
+    const { ok, status, body } = await longPost('/tools/build', { cwd, ...asker(), ...(args?.runtime ? { runtime: args.runtime } : {}) });
     if (!ok) throw new Error(body.error ?? `Avec answered ${status}.`);
     if (body.ok === false && body.waits) return String(body.errors);
     return body.ok ? `Built in ${body.seconds ?? '?'} s.` : `The build failed:\n${body.errors}`;
   }
   if (name === 'capture_screens') {
     const cwd = await checkout(args?.cwd);
-    const { ok, status, body } = await longPost('/tools/capture', { cwd, ...(session ? { session } : {}), ...(args?.runtime ? { runtime: args.runtime } : {}) });
+    const { ok, status, body } = await longPost('/tools/capture', { cwd, ...asker(), ...(args?.runtime ? { runtime: args.runtime } : {}) });
     if (!ok) throw new Error(body.error ?? `Avec answered ${status}.`);
     if (body.ok === false) return String(body.errors ?? 'The capture did not finish.');
     return `${body.frames} screens taken in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;

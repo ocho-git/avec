@@ -531,14 +531,29 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   function askerOwnsLane(req: IncomingMessage, body: Record<string, unknown>, laneId: string): boolean {
     const token = req.headers['x-avec-session'];
     if (typeof token === 'string' && token) return conversations.identity(token)?.laneId === laneId;
-    const session = typeof body.session === 'string' ? body.session : '';
+    const session = askerSession(req, body);
     return !!session && (lanes.sessionLane(session) === laneId || lanes.knowsSession(session, laneId));
   }
-  /** The session of the chat that asks: Codex's from its token, Claude's as named. */
+  /**
+   * A Codex chat outside Avec's own panel: Codex starts its tool server with no thread id and in the plugin's folder
+   * (measured with Codex 0.169.1), so it cannot say which chat it is. A tool is called only during a turn, so it is the
+   * one Codex chat with a turn running on this Mac. Two at once cannot be told apart, and neither is named.
+   */
+  function runningCodexSession(): string | undefined {
+    const running = Object.keys(store.state.running).filter((s) => s.startsWith('codex:') && lanes.sessionLane(s));
+    return running.length === 1 ? running[0] : undefined;
+  }
+  /** Why a Codex chat outside the panel could not be named, when that is why it was refused. */
+  function unnamedCodex(req: IncomingMessage, body: Record<string, unknown>): string | undefined {
+    if (body.codex !== true || req.headers['x-avec-session'] || body.session || runningCodexSession()) return undefined;
+    return 'Avec could not tell which Codex chat asks: it goes by the one Codex turn running on this Mac, and none or more than one is. Try again when only this one is working.';
+  }
+  /** The session of the chat that asks: Codex's from its token or its running turn, Claude's as named. */
   function askerSession(req: IncomingMessage, body: Record<string, unknown>): string {
     const token = req.headers['x-avec-session'];
     if (typeof token === 'string' && token) return conversations.identity(token)?.sessionId ?? '';
-    return typeof body.session === 'string' ? body.session : '';
+    if (typeof body.session === 'string' && body.session) return body.session;
+    return body.codex === true ? runningCodexSession() ?? '' : '';
   }
   /** A tool call naming its session acts only on that session's own lane. */
   function callerOwnsLane(body: Record<string, unknown>, laneId: string): boolean {
@@ -890,7 +905,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
-        if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: 'A build acts only on the project of the chat that asks.' });
+        if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A build acts only on the project of the chat that asks.' });
         runs.carry(askerSession(req, body), lane);
         return json(res, 200, await buildForAgent(lane, body.runtime === 'web' ? 'web' : body.runtime === 'ios' ? 'ios' : undefined));
       }
@@ -898,7 +913,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // Which checkout a tool call works in, when the agent did not say: the folder it runs in, else its session's lane.
       if (req.method === 'GET' && url.pathname === '/tools/lane') {
         const at = (cwd: string | null) => (cwd ? lanes.laneAt(cwd) : undefined);
-        const sessionLane = store.state.lanes[lanes.sessionLane(url.searchParams.get('session') ?? '') ?? ''];
+        const asker = url.searchParams.get('session') || (url.searchParams.get('codex') === '1' ? runningCodexSession() ?? '' : '');
+        const sessionLane = store.state.lanes[lanes.sessionLane(asker) ?? ''];
         const lane = at(url.searchParams.get('cwd')) ?? sessionLane ?? at(url.searchParams.get('fallback'));
         return lane ? json(res, 200, { cwd: lane.repoRoot }) : json(res, 404, { error: 'Not a lane on this Mac.' });
       }
@@ -908,7 +924,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
-        if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: 'A capture acts only on the project of the chat that asks.' });
+        if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A capture acts only on the project of the chat that asks.' });
         runs.carry(askerSession(req, body), lane);
         if (lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); return json(res, 200, { ok: false, waits: true, errors: NEW_CHECKOUT }); }
         // A change made for someone below level 3 here is built only after a yes (runs.ts).
