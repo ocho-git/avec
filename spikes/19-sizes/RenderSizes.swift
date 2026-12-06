@@ -14,6 +14,9 @@ struct RenderDevice: Codable {
     let width: CGFloat, height: CGFloat, scale: CGFloat
     let top: CGFloat, bottom: CGFloat
     var dark: Bool?
+    var left: CGFloat?, right: CGFloat?
+    /// "regular" for a wide display such as the iPhone Duo's inner screen. Default compact.
+    var horizontal: String?
 }
 
 struct RenderTarget: Codable { let file: String; let name: String }
@@ -53,6 +56,15 @@ enum SizeRenderer {
     static func renderAll(targets: [RenderTarget], devices: [RenderDevice], out: String, wait: Int, pass: String) async {
         try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
         let all = FindPreviews.findPreviews()
+        // What the real window looks like right now (spike 22: which display, which size, which size classes).
+        if let w = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.keyWindow {
+            let t = w.traitCollection, i = w.safeAreaInsets
+            let info: [String: Any] = ["width": w.bounds.width, "height": w.bounds.height, "scale": w.screen.scale,
+                "screenWidth": w.screen.bounds.width, "screenHeight": w.screen.bounds.height,
+                "safe": [i.top, i.left, i.bottom, i.right], "horizontal": t.horizontalSizeClass == .compact ? "compact" : "regular",
+                "vertical": t.verticalSizeClass == .compact ? "compact" : "regular", "idiom": t.userInterfaceIdiom.rawValue]
+            try? JSONSerialization.data(withJSONObject: info, options: [.sortedKeys]).write(to: URL(fileURLWithPath: out + "/screen.json"))
+        }
         let start = Date()
         var log = ""
         for target in targets {
@@ -101,7 +113,7 @@ enum SizeRenderer {
         let window: UIWindow
         if fixedWindow {
             let w = FixedSafeAreaWindow(windowScene: scene)
-            w.fixed = UIEdgeInsets(top: device.top, left: 0, bottom: device.bottom, right: 0)
+            w.fixed = UIEdgeInsets(top: device.top, left: device.left ?? 0, bottom: device.bottom, right: device.right ?? 0)
             window = w
         } else {
             window = inScene ? UIWindow(windowScene: scene) : UIWindow(frame: .zero)
@@ -123,7 +135,7 @@ enum SizeRenderer {
         host.didMove(toParent: container)
         container.setOverrideTraitCollection(UITraitCollection { t in
             t.userInterfaceIdiom = .phone
-            t.horizontalSizeClass = .compact
+            t.horizontalSizeClass = device.horizontal == "regular" ? .regular : .compact
             t.verticalSizeClass = .regular
             t.displayScale = device.scale
         }, forChild: host)
