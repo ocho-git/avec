@@ -75,6 +75,11 @@ export class Stills {
     });
   }
 
+  /** Resolves when everything queued so far is in the log, whatever happened to it. */
+  settled(): Promise<void> {
+    return this.#tail;
+  }
+
   /** Resolves when everything queued is in the log. Throws the first failure, if there was one. */
   async done(): Promise<Id[]> {
     await this.#tail;
@@ -83,13 +88,19 @@ export class Stills {
   }
 }
 
-/** The newest still of the same subject from an earlier version of the lane, to compare against. */
+/**
+ * The newest still of the same subject from an earlier version of the lane, to compare against. A size preview is
+ * compared with a size preview and an exact still with an exact one where the version before has both, so the
+ * difference is what changed, not how the picture was taken (a status bar, a stitch).
+ */
 export function previousFrame(state: CanvasState, frame: Frame): Frame | undefined {
   const key = subjectKey(frame.subject);
   const n = (id: Id) => state.versions[id]?.n ?? 0;
-  return Object.values(state.frames)
+  const before = Object.values(state.frames)
     .filter((f) => f.laneId === frame.laneId && f.versionId !== frame.versionId && subjectKey(f.subject) === key && n(f.versionId) < n(frame.versionId))
-    .sort((a, b) => n(b.versionId) - n(a.versionId) || b.capturedAt - a.capturedAt)[0];
+    .sort((a, b) => n(b.versionId) - n(a.versionId) || b.capturedAt - a.capturedAt);
+  const newest = before[0];
+  return before.find((f) => f.versionId === newest?.versionId && !f.sizePreview === !frame.sizePreview) ?? newest;
 }
 
 /**

@@ -9,8 +9,9 @@ import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
 import { bothGates, HotHosts } from '../src/capture/hot.ts';
-import { launchHot } from '../src/capture/hot-previews.ts';
-import { drawSizes, IPHONE_SIZES, otherSizes } from '../src/capture/sizes.ts';
+import { exactStills, launchHot } from '../src/capture/hot-previews.ts';
+import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
+import { Queue } from '../src/capture/simulator.ts';
 import { DuoGroup, DUO_POSTURES, type DuoDevices } from '../src/capture/duo.ts';
 import { duoKey } from '../src/capture/hot.ts';
 import sharp from 'sharp';
@@ -60,7 +61,7 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
     }
     // What the host file's AvecSizes does: each asked picture as <n>.png and <n>.json, a line each, then done.
     for (const name of readdirSync(requests).filter((n) => n.endsWith('.sizes'))) {
-      const ask = JSON.parse(readFileSync(join(requests, name), 'utf8')) as { out: string; pictures: { file: string; name: string; width: number; height: number; dark: boolean }[] };
+      const ask = JSON.parse(readFileSync(join(requests, name), 'utf8')) as { out: string; pictures: { file: string; name: string; width: number; height: number; dark: boolean; whole?: boolean }[] };
       rmSync(join(requests, name));
       mkdirSync(ask.out, { recursive: true });
       const log = join(ask.out, 'pictures.jsonl');
@@ -69,7 +70,9 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
         if (p.name === 'Missing') { appendFileSync(log, JSON.stringify({ n, problem: `no preview ${p.name} in ${p.file}` }) + '\n'); return; }
         writeFileSync(join(ask.out, `${n}.png`), picture(p.width, p.height, p.dark));
         writeFileSync(join(ask.out, `${n}.json`), JSON.stringify([{ type: 'Application', frame: { x: 0, y: 0, width: p.width, height: p.height }, children: [{ type: 'Button', AXUniqueId: 'Home.menuButton', AXLabel: 'Menu', frame: { x: 16, y: 70, width: 44, height: 44 }, children: [] }] }]));
-        appendFileSync(log, JSON.stringify({ n }) + '\n');
+        // `Tall` scrolls and its scroll view grows (drawn whole when asked); `Sheet` scrolls inside a sheet, which does not.
+        const said = p.name === 'Tall' && p.whole ? { tall: { top: 100, bottom: 34, height: p.height } } : p.name === 'Sheet' && p.whole ? { first: true } : {};
+        appendFileSync(log, JSON.stringify({ n, ...said }) + '\n');
       });
       if (alive) appendFileSync(log, JSON.stringify({ done: true }) + '\n');
     }
@@ -96,6 +99,7 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
     kill() { alive = false; },
     async simctl(...args: string[]) {
       calls.push(args);
+      if (args[0] === 'ui' && args.length === 3) return { stdout: 'light', stderr: '' };
       if (args[0] === 'spawn') return { stdout: alive ? 'UIKitApplication:com.example.host[1234]' : 'UIKitApplication:com.apple.springboard', stderr: '' };
       if (args[0] === 'terminate') alive = false;
       return { stdout: '', stderr: '' };
@@ -466,4 +470,80 @@ test('in the daemon, the hold on a project stops its host with hot reload', asyn
     await until(() => own.store.meta(`run-hold:${lane.id}`)?.includes('Anna') === true, 'held');
     assert.equal(own.hot.running(lane.id), undefined, 'the host is gone with the hold');
   } finally { await own.close(); }
+});
+
+const oneState = { ...withPreviews, screens: [{ ...withPreviews.screens[0]!, states: [withPreviews.screens[0]!.states[0]!] }] } as unknown as ScreenMap;
+
+/** The fake simulator, able to take exact stills: a screen, a queue, and a picture of the project's own size, darker than the preview's (a status bar, say). */
+function onScreen(sim: ReturnType<typeof fakeSimulator>, captured: () => void = () => undefined) {
+  const region = { kind: 'button', identifier: 'Home.menuButton', label: 'Menu', frame: { x: 16, y: 70, width: 44, height: 44 } };
+  return Object.assign(sim, {
+    screen: { width: 402, height: 874 }, queue: new Queue(),
+    async ready() {}, async tree() { return { regions: [region] }; },
+    async capture() { captured(); return { png: picture(402, 874, true), screen: { width: 402, height: 874 }, regions: [region], elements: [] }; },
+  }) as never;
+}
+
+test('the project’s own size is drawn first, as the same screen its exact still will be, and a scrolling screen whole where it can be', async () => {
+  const s = setup();
+  await running(s);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const own = ownSize({ width: 402, height: 874 })!;
+  assert.ok(own, 'a size Avec knows');
+  const three = { ...withPreviews, screens: [{ ...withPreviews.screens[0]!, states: [withPreviews.screens[0]!.states[0]!, { id: 'tall', title: 'Tall', preview: { file: 'App/Home.swift', name: 'Tall' } }, { id: 'sheet', title: 'Sheet', preview: { file: 'App/Home.swift', name: 'Sheet' } }] }] } as unknown as ScreenMap;
+  const shot = await drawSizes(s.hot, s.store, s.lane, three, s.sim, versionId, [IPHONE_SIZES[0]!, own], own);
+  const frames = shot.frames.map((id) => s.store.state.frames[id]!);
+  assert.equal(frames.length, 12);
+  assert.ok(frames.slice(0, 6).every((f) => f.subject.size === undefined && f.sizePreview), 'its own size first, with no size: the exact still’s subject');
+  assert.ok(frames.slice(6).every((f) => f.subject.size === 'iPhone SE 3'));
+  const tall = frames.find((f) => f.subject.stateId === 'tall' && !f.subject.size)!;
+  assert.deepEqual([tall.viewport, tall.pinned], [{ width: 402, height: 874 }, { top: 100, bottom: 34 }], 'whole, laid out at the device’s height');
+  assert.equal(frames.find((f) => f.subject.stateId === 'tall' && f.subject.size)!.pinned, undefined, 'other sizes are one screen');
+  assert.deepEqual(Object.fromEntries(shot.tall), { 'Home/list': 'fits', 'Home/tall': 'whole', 'Home/sheet': 'first' });
+  assert.ok(shot.ownMs !== undefined && shot.ownMs >= 0);
+});
+
+test('the exact still replaces its preview quietly: the same screen of the same version, pinned to the same element, compared like with like', async () => {
+  const s = setup();
+  await running(s);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const own = ownSize({ width: 402, height: 874 })!;
+  const sim = onScreen(s.sim);
+  await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, versionId, [own], own);
+  const key = subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' });
+  const preview = s.store.state.frames[s.store.state.current[s.lane.id]![key]!]!;
+  assert.equal(preview.sizePreview, true);
+  await exactStills(s.hot, s.store, s.lane, oneState, sim, versionId, s.hot.generation(s.lane.id));
+  const exact = s.store.state.frames[s.store.state.current[s.lane.id]![key]!]!;
+  assert.notEqual(exact.id, preview.id, 'replaced');
+  assert.equal(exact.sizePreview, undefined, 'exact: the mark goes');
+  assert.equal(exact.versionId, preview.versionId);
+  assert.equal(exact.regions[0]?.identifier, preview.regions[0]?.identifier, 'a comment pinned to the element stays on it');
+  assert.equal(s.hot.running(s.lane.id) !== undefined, true, 'the host keeps running');
+
+  // The next version: its preview is compared with this version's preview, its exact still with this exact still.
+  const next = 'v_next';
+  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: next, laneId: s.lane.id, n: 9, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
+  const again = await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, next, [own], own);
+  const light = again.frames.map((id) => s.store.state.frames[id]!).find((f) => f.subject.appearance === 'light')!;
+  assert.equal(light.change, undefined, 'the same preview as before: nothing changed, though the exact still differs');
+});
+
+test('exact stills stop between two states when something newer comes, and are not started for a version that is not the newest', async () => {
+  const s = setup();
+  await running(s);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const own = ownSize({ width: 402, height: 874 })!;
+  await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, versionId, [own], own);
+  let shots = 0;
+  const sim = onScreen(s.sim, () => { if (++shots === 1) s.hot.supersede(s.lane.id); });
+  await exactStills(s.hot, s.store, s.lane, oneState, sim, versionId, s.hot.generation(s.lane.id));
+  const current = s.store.state.current[s.lane.id]!;
+  const kind = (appearance: 'light' | 'dark') => s.store.state.frames[current[subjectKey({ screenId: 'Home', stateId: 'list', appearance })]!]!.sizePreview;
+  assert.deepEqual([shots, kind('light'), kind('dark')], [1, undefined, true], 'light was taken; dark stays a preview');
+
+  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_newer', laneId: s.lane.id, n: 9, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
+  shots = 5;
+  await exactStills(s.hot, s.store, s.lane, oneState, sim, versionId, s.hot.generation(s.lane.id));
+  assert.equal(shots, 5, 'nothing taken for an older version');
 });

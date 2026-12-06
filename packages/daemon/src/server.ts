@@ -294,11 +294,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // Previews first: they are the steady stills. Then the app itself, for the flows. Each is built only when
     // it has stills to take, or when someone is looking at it live.
     let previews: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
-    let hotReady = false, hotApp: string | undefined;
+    let hotReady = false, hotApp: string | undefined, exact: (() => Promise<void>) | undefined;
     if (host && (read.map.screens.length || (was && !('app' in was)))) {
       // After a turn, the running host takes the change when it can (capture/hot.ts); otherwise today's build.
       const reloaded = files && capturedTree && capturedVersion && read.map.screens.length ? await reloadPreviews(hot, store, lane, read.map, sim, capturedTree, capturedVersion) : undefined;
-      if (reloaded) previews = reloaded;
+      if (reloaded) ({ exact, ...previews } = reloaded);
       else ({ ready: hotReady, app: hotApp, ...previews } = await buildPreviews(hot, store, lane, read.map, sim, { records }, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree)));
     }
     let built: { seconds: number; app: string } | undefined;
@@ -318,6 +318,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (capturedTree && capturedVersion && hasDuo(read.map)) void duo.capture(store, lane, read.map, capturedTree, capturedVersion).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: iPhone Duo: ${error instanceof Error ? error.message : error}`));
     // The capture borrowed the screen. Put back what someone was looking at, now running the new build.
     if (was) await openLive(lane, sim, was).catch(() => showing.delete(udid));
+    // The previews are on the canvas; the exact stills of the project's own size follow behind, then the screen is
+    // given back to whoever looks at it live.
+    if (exact) void exact().then(() => { const now = showing.get(udid); if (now) return openLive(lane, sim, now).then(() => undefined); }).catch(() => showing.delete(udid));
     return {
       frames: previews.frames.length + flows.frames.length, problems: [...previews.problems, ...flows.problems],
       ...(built ? { buildSeconds: built.seconds } : {}), seconds: Math.round((Date.now() - started) / 1000),
@@ -332,6 +335,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const read = readMap(lane.repoRoot);
     if (!read || 'problems' in read) throw new Error('This lane has no usable screen map.');
     const map = read.map;
+    hot.supersede(lane.id); // Someone looks live: exact stills still being taken in the background stop.
     if ('app' in what) {
       if (!map.app.bundleId) throw new Error('The map does not name the app.');
       await sim.queue.run(() => sim.launch(map.app.bundleId!, map.app.launch ?? {}));

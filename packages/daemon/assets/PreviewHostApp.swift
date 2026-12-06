@@ -111,6 +111,8 @@ enum AvecSizes {
         let file: String, name: String
         let width: CGFloat, height: CGFloat, scale: CGFloat, top: CGFloat, bottom: CGFloat
         let dark: Bool
+        /// When the screen scrolls, draw all of its content: the project's own size.
+        var whole: Bool? = nil
     }
 
     private static var busy = false
@@ -153,15 +155,18 @@ enum AvecSizes {
         let all = FindPreviews.findPreviews()
         for (n, picture) in ask.pictures.enumerated() {
             guard let preview = all.first(where: { $0.fileID == picture.file && $0.previews.first?.displayName == picture.name })?.previews.first,
-                  let (image, info) = await render(preview, picture) else {
+                  let (image, info, drawn) = await render(preview, picture) else {
                 queue.async { append(log, ["n": n, "problem": "no preview \(picture.name) in \(picture.file)"]) }
                 continue
             }
+            let said = (try? JSONSerialization.data(withJSONObject: drawn)) ?? Data("{}".utf8)
             queue.async {
                 guard let png = image.pngData() else { append(log, ["n": n, "problem": "no picture"]); return }
                 try? png.write(to: URL(fileURLWithPath: "\(ask.out)/\(n).png"))
                 try? info.write(to: URL(fileURLWithPath: "\(ask.out)/\(n).json"))
-                append(log, ["n": n])
+                var line = (try? JSONSerialization.jsonObject(with: said)) as? [String: Any] ?? [:]
+                line["n"] = n
+                append(log, line)
             }
         }
         // The queue is serial: this runs after every picture is written. A plain closure here would inherit the main
@@ -177,7 +182,7 @@ enum AvecSizes {
     }
 
     /// A window the size of the device, behind the host's own, that reports the device's safe areas.
-    static func render(_ preview: SnapshotPreviewsCore.Preview, _ p: Picture) async -> (UIImage, Data)? {
+    static func render(_ preview: SnapshotPreviewsCore.Preview, _ p: Picture) async -> (UIImage, Data, [String: Any])? {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return nil }
         let window = AvecSizeWindow(windowScene: scene)
         window.fixed = UIEdgeInsets(top: p.top, left: 0, bottom: p.bottom, right: 0)
@@ -201,6 +206,7 @@ enum AvecSizes {
         window.isHidden = false
         window.layoutIfNeeded()
         try? await Task.sleep(for: .milliseconds(150))
+        let said = p.whole == true ? await grow(window, host.view, p) : [:]
         let format = UIGraphicsImageRendererFormat()
         format.scale = p.scale
         format.opaque = true
@@ -209,11 +215,59 @@ enum AvecSizes {
             _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
         AvecRegions.switchOn()
-        let tree: [String: Any] = ["type": "Application", "frame": ["x": 0, "y": 0, "width": p.width, "height": p.height],
+        let tree: [String: Any] = ["type": "Application", "frame": ["x": 0, "y": 0, "width": p.width, "height": window.bounds.height],
                                    "children": AvecRegions.read(host.view, in: window)]
         window.isHidden = true
         window.rootViewController = nil
-        return (image, (try? JSONSerialization.data(withJSONObject: [tree])) ?? Data())
+        return (image, (try? JSONSerialization.data(withJSONObject: [tree])) ?? Data(), said)
+    }
+
+    /// A screen that scrolls, drawn whole: the window is made as tall as its content, and the scroll view grows with it.
+    /// What stays put above and below the scroll view is said, as a stitched still has it. A scroll view that does not
+    /// grow (a sheet, a fixed frame) leaves the window at the device's height: the first screen, said as `first`.
+    static func grow(_ window: UIWindow, _ root: UIView, _ p: Picture) async -> [String: Any] {
+        guard let scroll = mainScroll(root, in: window) else { return [:] }
+        let frame = scroll.convert(scroll.bounds, to: window)
+        let top = frame.minY, bottom = p.height - frame.maxY
+        // A WebP side holds at most 16383 pixels, as a stitched still does.
+        let most = 16000 / p.scale
+        var grew = false
+        for _ in 0..<6 { // Lazy content measures more of itself as more of it is drawn.
+            let inset = scroll.adjustedContentInset
+            let missing = scroll.contentSize.height + inset.top + inset.bottom - scroll.bounds.height
+            guard missing > 1, window.bounds.height < most else { break }
+            let before = scroll.bounds.height
+            window.frame.size.height = min(most, window.bounds.height + missing)
+            window.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(80))
+            guard scroll.bounds.height > before + 0.5 else { break }
+            grew = true
+        }
+        let inset = scroll.adjustedContentInset
+        if grew && scroll.contentSize.height + inset.top + inset.bottom - scroll.bounds.height <= 1 {
+            return ["tall": ["top": top, "bottom": max(0, bottom), "height": p.height]]
+        }
+        window.frame.size.height = p.height
+        window.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(80))
+        return ["first": true]
+    }
+
+    /// The scroll view that holds the screen's content: the outermost one that scrolls up and down, most of the screen
+    /// tall and nearly all of it wide, with more content than fits.
+    static func mainScroll(_ root: UIView, in window: UIWindow) -> UIScrollView? {
+        var queue = [root]
+        while !queue.isEmpty {
+            let view = queue.removeFirst()
+            if let scroll = view as? UIScrollView, scroll.isScrollEnabled, !scroll.isHidden {
+                let f = scroll.convert(scroll.bounds, to: window)
+                let inset = scroll.adjustedContentInset
+                if f.height >= window.bounds.height * 0.5, f.width >= window.bounds.width * 0.9,
+                   scroll.contentSize.height + inset.top + inset.bottom > scroll.bounds.height + 1 { return scroll }
+            }
+            queue.append(contentsOf: view.subviews)
+        }
+        return nil
     }
 }
 

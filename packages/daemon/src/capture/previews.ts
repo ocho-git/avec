@@ -9,6 +9,8 @@ import { Stills } from './stills.ts';
 import { captureTall } from './tall.ts';
 import type { Simulator } from './simulator.ts';
 
+const dropped = new Error('A newer change came first.');
+
 /** A Thursday morning, 9:41 in Amsterdam, used when the map names no moment of its own. */
 export const defaultClock = '2026-01-15T09:41:00+01:00';
 
@@ -17,7 +19,7 @@ export const defaultClock = '2026-01-15T09:41:00+01:00';
  * `hot`: the host already runs the new code (hot.ts). Each state is opened in it rather than launched, so the reloaded
  * code stays loaded, and the host is left running. Coverage records stay those of the last build.
  */
-export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id, hot?: { open(preview: { file: string; name: string }): Promise<void> }): Promise<{ frames: Id[]; problems: string[] }> {
+export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id, hot?: { open(preview: { file: string; name: string }): Promise<void>; stale?: () => boolean }): Promise<{ frames: Id[]; problems: string[]; dropped?: true }> {
   const host = map.app.previewHost;
   if (!host) return { frames: [], problems: [] };
   const versionId = capturedVersion ?? store.state.laneVersions[lane.id]?.at(-1);
@@ -40,6 +42,8 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
     for (const screen of map.screens) {
       for (const state of screen.states) {
         if (!state.preview) continue;
+        // Taken in the background and something newer came: stop here. What is in the log stays.
+        if (hot?.stale?.()) throw dropped;
         const key = subjectKey({ screenId: screen.id, stateId: state.id, appearance });
         // A fresh launch per preview: nothing carries over from the one before.
         // The app's counters for this one launch: which code ran to draw this state.
@@ -91,6 +95,9 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
       }
     }
     });
+    } catch (error) {
+      if (error !== dropped) throw error;
+      return { frames: await stills.done(), problems, dropped: true as const };
     } finally {
       // The host is not left running, whatever happened, unless it holds reloaded code.
       if (!hot) await sim.simctl('terminate', sim.udid, host.bundleId).catch(() => undefined);

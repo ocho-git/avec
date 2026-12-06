@@ -6,7 +6,7 @@ import type { Records } from './coverage.ts';
 import type { HotHosts } from './hot.ts';
 import { capturePreviews } from './previews.ts';
 import type { Simulator } from './simulator.ts';
-import { drawSizes, otherSizes } from './sizes.ts';
+import { drawSizes, otherSizes, ownSize, type TallKind } from './sizes.ts';
 
 export const RELOAD_WAITS = 'This change waits for its owner’s yes on the canvas before it runs.';
 
@@ -15,9 +15,16 @@ type Shot = { frames: Id[]; problems: string[] };
 /**
  * The fast path: the running host takes the change, and the states in `map` (those coverage names) are drawn again
  * in it. Undefined when the change needs today's build; the reason is logged.
+ *
+ * With a host file that draws off screen, every size is drawn there, the project's own first, and is on the canvas
+ * within seconds as a size preview. `exact` then takes the project's own size on screen, with the status bar and a
+ * whole scrolling screen, to be run in the background: each exact still replaces its preview as the same screen of
+ * the same version, and the pass stops when something newer comes.
  */
-export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, tree: string, versionId: Id): Promise<Shot | undefined> {
+export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, tree: string, versionId: Id): Promise<(Shot & { exact?: () => Promise<void> }) | undefined> {
   if (!hot.usable(lane, map) || hot.running(lane.id) === undefined) return undefined;
+  // Exact stills still being taken for an older change stop: this one is newer.
+  hot.supersede(lane.id);
   const started = Date.now();
   const result = await sim.queue.run(() => hot.reload(lane, sim, tree));
   if (result.kind === 'waits') throw new Error(RELOAD_WAITS);
@@ -27,18 +34,54 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
   }
   // Did not compile: said with file and line, as a failed build is, and the last good stills stay.
   if (result.kind === 'failed') throw new Error(`The app did not build.\n${result.errors.join('\n')}`);
-  const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, { open: (preview) => hot.open(lane, sim, preview) });
-  if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) {
-    // It crashed drawing the new code: build and launch it again, as if it had never reloaded.
-    hot.forget(lane.id);
-    console.log(`${new Date().toISOString()} ${lane.title}: the preview host stopped after a reload; building it again`);
-    return undefined;
+  const reloaded = `reloaded ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms`;
+  const own = hot.drawsSizes(lane) ? ownSize(sim.screen) : undefined;
+  if (!own) {
+    // A host file from before off-screen drawing, or a simulator of a size Avec does not know: exact stills first.
+    const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, { open: (preview) => hot.open(lane, sim, preview) });
+    if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) return crashed(hot, lane);
+    const exact = Date.now();
+    const sized = hot.drawsSizes(lane) ? await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, otherSizes(sim.screen, mapSizes(map)))) : { frames: [], problems: [] };
+    console.log(`${new Date().toISOString()} ${lane.title}: ${reloaded}, ${shot.frames.length} stills in ${exact - started} ms, ${sized.frames.length} size previews in ${Date.now() - exact} ms`);
+    return { frames: [...shot.frames, ...sized.frames], problems: [...shot.problems, ...sized.problems.map((p) => `Other sizes: ${p}`)] };
   }
-  // Then every other iPhone size, off screen in the same host. A size that fails is said; the exact stills stay.
-  const exact = Date.now();
-  const sized = hot.drawsSizes(lane) ? await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, otherSizes(sim.screen, mapSizes(map)))) : { frames: [], problems: [] };
-  console.log(`${new Date().toISOString()} ${lane.title}: reloaded ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms, ${shot.frames.length} stills in ${exact - started} ms, ${sized.frames.length} size previews in ${Date.now() - exact} ms`);
-  return { frames: [...shot.frames, ...sized.frames], problems: [...shot.problems, ...sized.problems.map((p) => `Other sizes: ${p}`)] };
+  const drawing = Date.now();
+  const drawn = await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, [own, ...otherSizes(own, mapSizes(map))], own));
+  if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) return crashed(hot, lane);
+  const kinds = (kind: TallKind) => [...drawn.tall].filter(([, k]) => k === kind).map(([state]) => state);
+  const tall = [kinds('whole').length ? `whole: ${kinds('whole').join(', ')}` : '', kinds('first').length ? `first screen only: ${kinds('first').join(', ')}` : ''].filter(Boolean).join('; ');
+  console.log(`${new Date().toISOString()} ${lane.title}: ${reloaded}, previews at its own size in ${drawing - started + (drawn.ownMs ?? 0)} ms, ${drawn.frames.length} previews in ${Date.now() - started} ms${tall ? ` (scrolling screens ${tall})` : ''}`);
+  return {
+    frames: drawn.frames, problems: drawn.problems.map((p) => `Previews: ${p}`),
+    // The count is read when the pass starts, after the capture has put back what someone looked at live.
+    exact: () => exactStills(hot, store, lane, map, sim, versionId, hot.generation(lane.id)),
+  };
+}
+
+/**
+ * The project's own size, on screen: the exact stills that replace its previews. Taken at the back of the simulator's
+ * queue, and dropped between two states as soon as something newer wants the simulator or the version is not the
+ * project's newest any more. Never throws: what it could not take stays a preview.
+ */
+export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, versionId: Id, generation: number): Promise<void> {
+  const stale = () => hot.generation(lane.id) !== generation || store.state.laneVersions[lane.id]?.at(-1) !== versionId || !hot.mayRun(lane) || hot.running(lane.id) === undefined;
+  if (stale()) return;
+  const started = Date.now();
+  try {
+    const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, { open: (preview) => hot.open(lane, sim, preview), stale });
+    const alive = await sim.queue.run(() => hot.alive(lane.id, sim));
+    if (!alive) hot.forget(lane.id);
+    console.log(`${new Date().toISOString()} ${lane.title}: ${shot.frames.length} exact still${shot.frames.length === 1 ? '' : 's'} in ${Date.now() - started} ms${shot.dropped ? ', then stopped: something newer came' : ''}${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}${alive ? '' : '; the preview host stopped'}`);
+  } catch (error) {
+    console.error(`${new Date().toISOString()} ${lane.title}: the exact stills were not taken: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+/** It crashed drawing the new code: build and launch it again, as if it had never reloaded. */
+function crashed(hot: HotHosts, lane: Lane): undefined {
+  hot.forget(lane.id);
+  console.log(`${new Date().toISOString()} ${lane.title}: the preview host stopped after a reload; building it again`);
+  return undefined;
 }
 
 /**
@@ -47,6 +90,8 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
  */
 export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage: { records: Records }, versionId: Id | undefined, assertTree: () => void): Promise<Shot & { ready: boolean; app?: string }> {
   const host = map.app.previewHost!;
+  // Exact stills still being taken for an older change stop: this capture takes them anew.
+  hot.supersede(lane.id);
   const hotBuilt = hot.usable(lane, map) ? await sim.queue.run(() => hot.build(lane, map, sim)) : undefined;
   const built = hotBuilt ?? await sim.queue.run(() => buildAndInstall(store.dir, lane, map, sim, host));
   assertTree();

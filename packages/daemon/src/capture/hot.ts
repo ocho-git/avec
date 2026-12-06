@@ -50,7 +50,15 @@ export const duoKey = (laneId: string) => `${laneId}~duo`;
 export const SIZES_HOOK = 'AvecSizes';
 
 /** One picture the host draws off screen: a preview, at a device's size, safe areas and scale, light or dark. */
-export interface SizeAsk { file: string; name: string; width: number; height: number; scale: number; top: number; bottom: number; dark: boolean }
+/**
+ * What the host says of a picture it drew. `whole`: the screen scrolls, and the picture holds all of its content, with
+ * the bands that stay put at the top and bottom (points) and the device's own height. `first`: it scrolls, but its
+ * scroll view could not be made taller (a sheet, a fixed frame), so the picture is the first screen only.
+ */
+export interface DrawnLine { tall?: { top: number; bottom: number; height: number }; first?: true }
+
+/** `whole`: when the screen scrolls, draw all of its content, not just the first screen (the project's own size). */
+export interface SizeAsk { file: string; name: string; width: number; height: number; scale: number; top: number; bottom: number; dark: boolean; whole?: boolean }
 
 export interface ReloadEvent { t: number; event: string; request?: string; file?: string; detail?: string }
 
@@ -97,6 +105,8 @@ export class HotHosts {
   #inView = new Map<string, Set<string>>();
   /** Hosts known to be in front since their last reload or launch: no need to bring them forward again. */
   #front = new Set<string>();
+  /** Counts what makes a lane's pictures in the background out of date: a newer change, someone opening a state live. */
+  #generation = new Map<string, number>();
 
   constructor(options: HotOptions) {
     this.#options = options;
@@ -280,6 +290,21 @@ export class HotHosts {
     return this.#inView.get(laneId) ?? new Set();
   }
 
+  /** The lane's count, as `supersede` moves it. Work started under an older count stops. */
+  generation(laneId: string): number {
+    return this.#generation.get(laneId) ?? 0;
+  }
+
+  /** Something newer wants the lane's simulator: pictures still being taken in the background for it stop. */
+  supersede(laneId: string): void {
+    this.#generation.set(laneId, this.generation(laneId) + 1);
+  }
+
+  /** Both gates, as every launch, reload and draw checks them. */
+  mayRun(lane: Lane): boolean {
+    return this.#options.mayRun(lane);
+  }
+
   /** Whether the project's host file can draw previews at other sizes off screen (`AvecSizes` in the host asset). */
   drawsSizes(lane: Lane): boolean {
     try {
@@ -293,7 +318,7 @@ export class HotHosts {
    * Asks the running host to draw previews off screen, one picture each, in order. `each` gets every picture as it is
    * written, so the first one is on the canvas while the rest are drawn. Returns what went wrong, if anything.
    */
-  async draw(lane: Lane, sim: Sim, pictures: SizeAsk[], each: (n: number, png: Buffer, tree: unknown) => void): Promise<string[]> {
+  async draw(lane: Lane, sim: Sim, pictures: SizeAsk[], each: (n: number, png: Buffer, tree: unknown, said: DrawnLine) => void): Promise<string[]> {
     const host = this.#hosts.get(lane.id);
     if (!host || !pictures.length) return [];
     if (!this.#options.mayRun(lane)) return [];
@@ -312,10 +337,10 @@ export class HotHosts {
         const end = text.lastIndexOf('\n') + 1;
         for (const line of text.slice(read, end).split('\n')) {
           if (!line.trim()) continue;
-          const said = JSON.parse(line) as { n?: number; problem?: string; done?: boolean };
+          const said = JSON.parse(line) as DrawnLine & { n?: number; problem?: string; done?: boolean };
           if (said.done) done = true;
           else if (said.problem) problems.push(said.problem);
-          else if (said.n !== undefined) each(said.n, readFileSync(join(out, `${said.n}.png`)), JSON.parse(readFileSync(join(out, `${said.n}.json`), 'utf8')));
+          else if (said.n !== undefined) each(said.n, readFileSync(join(out, `${said.n}.png`)), JSON.parse(readFileSync(join(out, `${said.n}.json`), 'utf8')), said);
         }
         if (end > read) heard = Date.now();
         read = end;
@@ -330,7 +355,7 @@ export class HotHosts {
       rmSync(out, { recursive: true, force: true });
     }
     if (!done) {
-      problems.push(dead ? 'the preview host stopped while drawing the other sizes' : 'the preview host did not finish drawing the other sizes');
+      problems.push(dead ? 'the preview host stopped while drawing previews' : 'the preview host did not finish drawing previews');
       if (dead || !(await this.alive(lane.id, sim))) this.forget(lane.id);
     }
     return problems;
