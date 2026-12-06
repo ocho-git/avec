@@ -10,6 +10,7 @@ import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
 import { HOT_SETTINGS, HotHosts, theGate } from '../src/capture/hot.ts';
 import { buildPreviews, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
+import { retake } from '../src/capture/previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
 import { Queue } from '../src/capture/simulator.ts';
@@ -20,6 +21,9 @@ import { Lanes } from '../src/lanes.ts';
 import { Runs } from '../src/runs.ts';
 import { startDaemon } from '../src/server.ts';
 import { Store } from '../src/store.ts';
+
+// A picture that differs from its preview is looked at again at once here.
+retake.afterMs = 0;
 
 const dirs: string[] = [];
 const temp = (n: string) => { const d = realpathSync(mkdtempSync(join(tmpdir(), `avec-hot-${n}-`))); dirs.push(d); return d; };
@@ -794,6 +798,22 @@ test('a screen that does not show what its preview shows leaves the preview, mar
   const shown = s.store.state.frames[s.store.state.current[s.lane.id]![subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' })]!]!;
   assert.equal(shown.sizePreview, true, 'the preview stays');
   assert.match(said.join('\n'), /Home\/list: the screen differed from its preview in \d+\.\d% of it; the preview stays\./);
+});
+
+test('a screen still loading something its preview has is looked at again before the preview is kept', async () => {
+  const s = setup();
+  await running(s);
+  const own = ownSize({ width: 402, height: 874 })!;
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, versionId, [own], own);
+  let shots = 0;
+  const sim = onScreen(s.sim, () => { shots++; });
+  const real = (sim as unknown as { capture: () => Promise<unknown> }).capture;
+  // The first picture of each appearance is taken before a late picture has come in.
+  (sim as unknown as { capture: () => Promise<unknown> }).capture = async () => (shots % 2 === 0 ? (shots++, { png: picture(402, 874, true), screen: { width: 402, height: 874 }, regions: [], elements: [] }) : real());
+  await exactStills(s.hot, s.store, s.lane, oneState, sim, versionId, s.hot.generation(s.lane.id));
+  const shown = s.store.state.frames[s.store.state.current[s.lane.id]![subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' })]!]!;
+  assert.equal(shown.sizePreview, undefined, 'the second look matched: the exact still');
 });
 
 test('hot-reload builds erase `some View` to AnyView, so a new modifier or subview reloads', () => {
