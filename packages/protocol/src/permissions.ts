@@ -15,10 +15,13 @@ export interface Here {
 /** Who a change from the canvas beside a Claude chat is judged as, on every Mac: nobody with a grant. */
 export const PANE_PERSON = 'p_claudepane';
 
-/** The id a person's words and changes are judged by: the pane's for anything marked as written there. */
+/**
+ * The id a person's words and changes are judged by. For anything marked as written in Claude's pane: that owner's
+ * pane, a person of its own with no grant, and never another owner's pane (`p_claudepane:p_jip`).
+ */
 export function judgedAs(author: { kind: string; id?: Id; pane?: boolean }): Id | undefined {
   if (author.kind !== 'person') return undefined;
-  return author.pane === true ? PANE_PERSON : author.id;
+  return author.pane === true ? `${PANE_PERSON}:${author.id ?? ''}` : author.id;
 }
 
 export const hostOf = (lane: Lane | undefined, here: Here = {}): Id | undefined => lane?.host ?? here.host;

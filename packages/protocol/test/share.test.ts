@@ -440,3 +440,17 @@ test('a Mac sets the pane mark only on its own owner, the pane answers nothing, 
   assert.ok(typeof admitted === 'object' && admitted.type === 'comment.added');
   assert.deepEqual(admitted.comment.author, anna);
 });
+
+test('each owner’s pane is its own: one owner’s pane cannot resolve a thread or remove a drawing another owner’s pane made', () => {
+  const { room, take, opened } = twoMacs();
+  const pane: Actor = { kind: 'person', id: 'p_claudepane', name: 'Claude’s pane', pane: true };
+  take({ at: 3, actor: pane, op: opened('th_jpane001', 'c_jpane001', 'th_jpane001', 'lane_zwaailicht', pane) }, 'host_jip', jip);
+  take({ at: 3, actor: pane, op: { type: 'stroke.added', stroke: { id: 'st_jpane001', anchor: { laneId: 'lane_zwaailicht' }, points: [[0, 0, 1], [1, 1, 1]], color: '#000000', width: 2, author: pane, createdAt: 3 } } as Op }, 'host_jip', jip);
+  // Anna's pane, on her Mac.
+  assert.match(String(take({ at: 4, actor: pane, op: { type: 'stroke.removed', strokeId: 'st_jpane001' } }, 'host_anna', anna)), /Only whoever drew it/);
+  assert.match(String(take({ at: 4, actor: pane, op: { type: 'thread.resolved', threadId: 'th_jpane001' } }, 'host_anna', anna)), /Only whoever started this thread/);
+  // Jip's own pane may.
+  assert.equal(typeof take({ at: 5, actor: pane, op: { type: 'thread.resolved', threadId: 'th_jpane001' } }, 'host_jip', jip), 'object');
+  assert.equal(typeof take({ at: 5, actor: pane, op: { type: 'stroke.removed', strokeId: 'st_jpane001' } }, 'host_jip', jip), 'object');
+  assert.equal(room.state.strokes['st_jpane001'], undefined);
+});
