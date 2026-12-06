@@ -11,12 +11,19 @@
 //
 // Hot reload: when Avec has loaded new code into the running host, the preview is built again with it (a SwiftUI
 // view is not drawn again just because its code changed). Without Avec's library this does nothing.
+//
+// Sizes: after a reload Avec asks for previews at other iPhone sizes. Each is drawn off screen in this process, in a
+// window with that device's size, safe areas and traits, with its element regions read here. Avec writes the ask
+// as a `.sizes` file in the folder `AVEC_RELOAD_REQUESTS` names; without that folder this does nothing.
 import SnapshotPreviewsCore
 import SwiftUI
+import UIKit
 
 @main
 struct AvecPreviewHostApp: App {
     @State private var request = PreviewRequest.fromLaunchArguments()
+
+    init() { AvecSizes.start() }
 
     var body: some Scene {
         WindowGroup {
@@ -91,3 +98,159 @@ struct HostView: View {
 }
 
 struct AvecReload: Hashable { let request: PreviewRequest; let count: Int }
+
+/// Draws previews off screen at other device sizes when Avec asks (spikes 19 and 20).
+@MainActor
+enum AvecSizes {
+    struct Ask: Decodable { let out: String; let pictures: [Picture] }
+    struct Picture: Decodable {
+        let file: String, name: String
+        let width: CGFloat, height: CGFloat, scale: CGFloat, top: CGFloat, bottom: CGFloat
+        let dark: Bool
+    }
+
+    private static var busy = false
+
+    static func start() {
+        guard let folder = ProcessInfo.processInfo.environment["AVEC_RELOAD_REQUESTS"] else { return }
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                guard !busy, let name = (try? FileManager.default.contentsOfDirectory(atPath: folder))?.filter({ $0.hasSuffix(".sizes") }).sorted().first else { return }
+                let path = folder + "/" + name
+                let data = FileManager.default.contents(atPath: path)
+                try? FileManager.default.removeItem(atPath: path)
+                guard let data, let ask = try? JSONDecoder().decode(Ask.self, from: data) else { return }
+                busy = true
+                Task { @MainActor in await draw(ask); busy = false }
+            }
+        }
+    }
+
+    /// One picture after another, each written as `<n>.png` and `<n>.json`, then a line in `pictures.jsonl`.
+    /// PNG encoding and writing run off the main thread, so the next picture is drawn meanwhile.
+    static func draw(_ ask: Ask) async {
+        try? FileManager.default.createDirectory(atPath: ask.out, withIntermediateDirectories: true)
+        let log = ask.out + "/pictures.jsonl"
+        FileManager.default.createFile(atPath: log, contents: nil)
+        let writes = DispatchGroup()
+        let queue = DispatchQueue(label: "avec.sizes.write")
+        let all = FindPreviews.findPreviews()
+        for (n, picture) in ask.pictures.enumerated() {
+            guard let preview = all.first(where: { $0.fileID == picture.file && $0.previews.first?.displayName == picture.name })?.previews.first,
+                  let (image, info) = await render(preview, picture) else {
+                queue.async(group: writes) { append(log, ["n": n, "problem": "no preview \(picture.name) in \(picture.file)"]) }
+                continue
+            }
+            queue.async(group: writes) {
+                guard let png = image.pngData() else { append(log, ["n": n, "problem": "no picture"]); return }
+                try? png.write(to: URL(fileURLWithPath: "\(ask.out)/\(n).png"))
+                try? info.write(to: URL(fileURLWithPath: "\(ask.out)/\(n).json"))
+                append(log, ["n": n])
+            }
+        }
+        await withCheckedContinuation { done in writes.notify(queue: queue) { append(log, ["done": true]); done.resume() } }
+    }
+
+    nonisolated static func append(_ path: String, _ line: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: line), let handle = FileHandle(forWritingAtPath: path) else { return }
+        handle.seekToEndOfFile()
+        handle.write(data + Data("\n".utf8))
+        try? handle.close()
+    }
+
+    /// A window the size of the device, behind the host's own, that reports the device's safe areas.
+    static func render(_ preview: SnapshotPreviewsCore.Preview, _ p: Picture) async -> (UIImage, Data)? {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return nil }
+        let window = AvecSizeWindow(windowScene: scene)
+        window.fixed = UIEdgeInsets(top: p.top, left: 0, bottom: p.bottom, right: 0)
+        window.frame = CGRect(x: 0, y: 0, width: p.width, height: p.height)
+        window.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue - 1)
+        window.overrideUserInterfaceStyle = p.dark ? .dark : .light
+        let container = AvecNoStatusBar()
+        let host = UIHostingController(rootView: AnyView(preview.view()))
+        container.addChild(host)
+        container.view.addSubview(host.view)
+        host.view.frame = container.view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.didMove(toParent: container)
+        container.setOverrideTraitCollection(UITraitCollection { t in
+            t.userInterfaceIdiom = .phone
+            t.horizontalSizeClass = .compact
+            t.verticalSizeClass = .regular
+            t.displayScale = p.scale
+        }, forChild: host)
+        window.rootViewController = container
+        window.isHidden = false
+        window.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(150))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = p.scale
+        format.opaque = true
+        format.preferredRange = .standard // 8-bit sRGB, as a simulator's screenshot is
+        let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+            _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        AvecRegions.switchOn()
+        let tree: [String: Any] = ["type": "Application", "frame": ["x": 0, "y": 0, "width": p.width, "height": p.height],
+                                   "children": AvecRegions.read(host.view, in: window)]
+        window.isHidden = true
+        window.rootViewController = nil
+        return (image, (try? JSONSerialization.data(withJSONObject: [tree])) ?? Data())
+    }
+}
+
+/// Element regions read inside the app (spike 20), in the shape the simulator's own accessibility tree has.
+@MainActor
+enum AvecRegions {
+    private static var on = false
+
+    /// SwiftUI builds its accessibility elements only when something asks for them. Ask, for this process.
+    static func switchOn() {
+        guard !on, let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW) else { return }
+        on = true
+        typealias SetBool = @convention(c) (Int32) -> Void
+        for name in ["_AXSSetAutomationEnabled", "_AXSApplicationAccessibilitySetEnabled"] {
+            if let f = dlsym(lib, name) { unsafeBitCast(f, to: SetBool.self)(1) }
+        }
+    }
+
+    static func read(_ root: UIView, in window: UIWindow) -> [[String: Any]] {
+        var seen = 0
+        let idSelector = NSSelectorFromString("accessibilityIdentifier")
+        func visit(_ element: Any, depth: Int) -> [[String: Any]] {
+            guard depth < 40, seen < 3000 else { return [] }
+            seen += 1
+            let object = element as? NSObject
+            var children: [Any] = []
+            if let view = element as? UIView {
+                children = view.accessibilityElements ?? view.subviews
+            } else if let elements = object?.accessibilityElements {
+                children = elements
+            } else if let object {
+                let n = object.accessibilityElementCount()
+                if n != NSNotFound && n > 0 { children = (0..<n).compactMap { object.accessibilityElement(at: $0) } }
+            }
+            let below = children.flatMap { visit($0, depth: depth + 1) }
+            let id = object?.responds(to: idSelector) == true ? (object?.value(forKey: "accessibilityIdentifier") as? String ?? "") : ""
+            guard let object, object.isAccessibilityElement || (!id.isEmpty && !(element is UIWindow)) else { return below }
+            let f = window.convert(object.accessibilityFrame, from: window.screen.coordinateSpace)
+            let traits = object.accessibilityTraits
+            var node: [String: Any] = ["frame": ["x": f.origin.x, "y": f.origin.y, "width": f.width, "height": f.height], "children": below,
+                                       "type": traits.contains(.button) ? "Button" : traits.contains(.image) ? "Image" : traits.contains(.staticText) ? "StaticText" : "Element"]
+            if let label = object.accessibilityLabel, !label.isEmpty { node["AXLabel"] = label }
+            if !id.isEmpty { node["AXUniqueId"] = id }
+            if let value = object.accessibilityValue, !value.isEmpty { node["AXValue"] = value }
+            return [node]
+        }
+        return visit(root, depth: 0)
+    }
+}
+
+final class AvecSizeWindow: UIWindow {
+    var fixed: UIEdgeInsets = .zero
+    override var safeAreaInsets: UIEdgeInsets { fixed }
+}
+
+final class AvecNoStatusBar: UIViewController {
+    override var prefersStatusBarHidden: Bool { true }
+}

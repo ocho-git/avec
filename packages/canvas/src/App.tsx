@@ -252,7 +252,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const reference = selection?.kind === 'thread' ? state.frames[state.threads[selection.threadId]?.anchor.web?.referenceFrameId ?? ''] : undefined;
     if (reference && reference.laneId === laneId) stills = stills.map(f => f.subject.screenId === reference.subject.screenId && f.subject.stateId === reference.subject.stateId && (f.subject.appearance ?? 'light') === (reference.subject.appearance ?? 'light') && !f.subject.flowId ? reference : f);
     const all = liveWeb ? withWebFrames(stills, map, lane, versions[0]?.id ?? '') : stills;
-    return all.filter(f => appearance === 'both' || (f.subject.appearance ?? 'light') === appearance).filter(f=>f.subject.flowId || !map?.screens.some(s=>s.id===f.subject.screenId && s.webTemplate) || shownScreens.has(f.subject.screenId)).map(f => f.web && webSizes[f.id] ? { ...f, viewport: webSizes[f.id]! } : f);
+    return all.filter(f => !f.subject.size).filter(f => appearance === 'both' || (f.subject.appearance ?? 'light') === appearance).filter(f=>f.subject.flowId || !map?.screens.some(s=>s.id===f.subject.screenId && s.webTemplate) || shownScreens.has(f.subject.screenId)).map(f => f.web && webSizes[f.id] ? { ...f, viewport: webSizes[f.id]! } : f);
   }, [state, revs.frames, revs.threads, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance]);
   const threads = useMemo(() => (laneId ? threadsOf(state, laneId) : []), [state, revs.threads, laneId]);
   // Since this viewer's last visit. Looking at a frame now clears its dot, not its place in this list.

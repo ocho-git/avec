@@ -7,9 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
-import type { Actor, Lane, ScreenMap } from '@avec/protocol';
+import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
 import { bothGates, HotHosts } from '../src/capture/hot.ts';
 import { launchHot } from '../src/capture/hot-previews.ts';
+import { drawSizes, IPHONE_SIZES, otherSizes } from '../src/capture/sizes.ts';
+import sharp from 'sharp';
 import { Lanes } from '../src/lanes.ts';
 import { Runs } from '../src/runs.ts';
 import { startDaemon } from '../src/server.ts';
@@ -48,6 +50,20 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
   const timer = setInterval(() => {
     const requests = env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS, log = env.SIMCTL_CHILD_AVEC_RELOAD_LOG;
     if (!alive || !requests || !existsSync(requests)) return;
+    // What the host file's AvecSizes does: each asked picture as <n>.png and <n>.json, a line each, then done.
+    for (const name of readdirSync(requests).filter((n) => n.endsWith('.sizes'))) {
+      const ask = JSON.parse(readFileSync(join(requests, name), 'utf8')) as { out: string; pictures: { file: string; name: string; width: number; height: number; dark: boolean }[] };
+      rmSync(join(requests, name));
+      mkdirSync(ask.out, { recursive: true });
+      const log = join(ask.out, 'pictures.jsonl');
+      ask.pictures.forEach((p, n) => {
+        if (p.name === 'Missing') { appendFileSync(log, JSON.stringify({ n, problem: `no preview ${p.name} in ${p.file}` }) + '\n'); return; }
+        writeFileSync(join(ask.out, `${n}.png`), picture(p.width, p.height, p.dark));
+        writeFileSync(join(ask.out, `${n}.json`), JSON.stringify([{ type: 'Application', frame: { x: 0, y: 0, width: p.width, height: p.height }, children: [{ type: 'Button', AXUniqueId: 'Home.menuButton', AXLabel: 'Menu', frame: { x: 16, y: 70, width: 44, height: 44 }, children: [] }] }]));
+        appendFileSync(log, JSON.stringify({ n }) + '\n');
+      });
+      appendFileSync(log, JSON.stringify({ done: true }) + '\n');
+    }
     for (const name of readdirSync(requests).filter((n) => n.endsWith('.request')).sort()) {
       const file = readFileSync(join(requests, name), 'utf8');
       rmSync(join(requests, name));
@@ -84,6 +100,13 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
     get env() { return env; },
   };
   return sim;
+}
+
+/** A real PNG, one colour, at a size in points and scale 1: dark ones are dark. */
+const picture = (width: number, height: number, dark: boolean) => pictures.get(`${width}x${height}:${dark}`) ?? Buffer.alloc(0);
+const pictures = new Map<string, Buffer>();
+for (const size of IPHONE_SIZES) for (const dark of [false, true]) {
+  pictures.set(`${size.width}x${size.height}:${dark}`, await sharp({ create: { width: size.width, height: size.height, channels: 3, background: dark ? '#111' : '#eee' } }).png().toBuffer());
 }
 
 /** A build that writes a log with each Swift file's compile command, as Xcode does with the hot settings. */
@@ -236,6 +259,58 @@ test('after a capture the host starts with hot reload; one that does not start l
   const failing = Object.assign(s.sim, { simctlWith: async () => { throw new Error('Unable to launch'); } });
   await launchHot(s.hot, s.lane, map, failing as never, treeOf(s.root));
   assert.equal(s.hot.running(s.lane.id), undefined, 'no host, so the next change takes today’s build');
+});
+
+const withPreviews = { ...map, app: { ...map.app, appearances: ['light', 'dark'] }, screens: [
+  { id: 'Home', title: 'Home', source: 'Home.swift', states: [{ id: 'list', title: 'List', preview: { file: 'App/Home.swift', name: 'List' } }, { id: 'gone', title: 'Gone', preview: { file: 'App/Home.swift', name: 'Missing' } }, { id: 'live', title: 'Live' }] },
+] } as unknown as ScreenMap;
+
+test('after a reload every other iPhone size is drawn off screen, light and dark, as size previews with their regions', async () => {
+  const s = setup();
+  await running(s);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const own = { width: 402, height: 874 };
+  const sizes = otherSizes(own);
+  assert.deepEqual(sizes.map((z) => z.name), ['iPhone SE 3', 'iPhone 17e', 'iPhone Air', 'iPhone 18 Pro Max'], 'the project’s own size stays the exact one');
+  const shot = await drawSizes(s.hot, s.store, s.lane, withPreviews, s.sim, versionId, sizes);
+  const frames = shot.frames.map((id) => s.store.state.frames[id]!);
+  assert.equal(frames.length, 8, 'one state with a preview × 4 sizes × light and dark');
+  assert.ok(frames.every((f) => f.sizePreview === true && f.subject.screenId === 'Home' && f.subject.stateId === 'list'));
+  assert.deepEqual([...new Set(frames.map((f) => `${f.subject.size}:${f.subject.appearance}`))].length, 8, 'each size and appearance is its own subject');
+  const se = frames.find((f) => f.subject.size === 'iPhone SE 3' && f.subject.appearance === 'dark')!;
+  assert.deepEqual([se.image.width, se.image.height], [375, 667]);
+  assert.equal(se.regions[0]?.identifier, 'Home.menuButton', 'regions read inside the app, so comments pin to the element');
+  assert.equal(shot.problems.length, 8, 'a missing preview is said, at every size');
+  assert.match(shot.problems[0]!, /no preview Missing/);
+});
+
+test('size previews line up with the same size in the next version, and never with the exact still', async () => {
+  const s = setup();
+  await running(s);
+  const first = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const one = [IPHONE_SIZES[0]!];
+  await drawSizes(s.hot, s.store, s.lane, withPreviews, s.sim, first, one);
+  const second = 'v_two';
+  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: second, laneId: s.lane.id, n: 2, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
+  const shot = await drawSizes(s.hot, s.store, s.lane, withPreviews, s.sim, second, one);
+  const light = shot.frames.map((id) => s.store.state.frames[id]!).find((f) => f.subject.appearance === 'light')!;
+  assert.equal(light.change, undefined, 'the same picture as the same size before: nothing changed');
+  // A still of the project's own size, with no size, is another subject.
+  assert.notEqual(subjectKey(light.subject), subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' }));
+});
+
+test('a held change draws no sizes, and a host that is not running draws none', async () => {
+  const s = setup();
+  await running(s);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  s.store.setMeta(`run-hold:${s.lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, since: Date.now() }));
+  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_b', laneId: s.lane.id, n: 2, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
+  const held = await drawSizes(s.hot, s.store, s.lane, withPreviews, s.sim, versionId, IPHONE_SIZES);
+  assert.equal(held.frames.length, 0);
+  assert.ok(!readdirSync(s.sim.env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS!).length, 'nothing was asked of the host');
+  const t = setup();
+  t.allow();
+  assert.equal((await drawSizes(t.hot, t.store, t.lane, withPreviews, t.sim, t.store.state.laneVersions[t.lane.id]!.at(-1)!, IPHONE_SIZES)).frames.length, 0);
 });
 
 test('in the daemon, the hold on a project stops its host with hot reload', async () => {

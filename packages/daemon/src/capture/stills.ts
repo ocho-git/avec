@@ -20,6 +20,8 @@ export interface Capture {
   sourceFile?: string;
   /** Set when the picture is a stitched still of a whole scrolling screen. */
   pinned?: { top: number; bottom: number };
+  /** Drawn off screen at another device's size (sizes.ts). */
+  sizePreview?: boolean;
 }
 
 export class Stills {
@@ -59,6 +61,7 @@ export class Stills {
         if (capture.web) frame.web = capture.web;
         if (capture.webCapture) frame.webCapture = capture.webCapture;
         if (capture.sourceFile) frame.sourceFile = capture.sourceFile;
+        if (capture.sizePreview) frame.sizePreview = true;
         if (capture.pinned) {
           frame.viewport = capture.screen;
           frame.pinned = capture.pinned;

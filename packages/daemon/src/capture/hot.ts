@@ -43,6 +43,12 @@ export type ReloadResult =
   | { kind: 'rebuild'; reason: string }
   | { kind: 'waits' };
 
+/** In the host asset: the code that draws previews at other sizes off screen. */
+export const SIZES_HOOK = 'AvecSizes';
+
+/** One picture the host draws off screen: a preview, at a device's size, safe areas and scale, light or dark. */
+export interface SizeAsk { file: string; name: string; width: number; height: number; scale: number; top: number; bottom: number; dark: boolean }
+
 export interface ReloadEvent { t: number; event: string; request?: string; file?: string; detail?: string }
 
 interface Host {
@@ -64,6 +70,8 @@ export interface HotOptions {
   build?: typeof buildAndInstall;
   /** How long one file's reload may take. */
   reloadMs?: number;
+  /** How long drawing a set of sizes may take. */
+  drawMs?: number;
 }
 
 /**
@@ -208,7 +216,7 @@ export class HotHosts {
       this.forget(lane.id);
       return { kind: 'rebuild', reason: 'the preview host stopped during the reload' };
     }
-    if (errors.length) return { kind: 'failed', errors };
+    if (errors.length) return { kind: 'failed', errors: [...new Set(errors)] };
     host.tree = tree;
     return { kind: 'reloaded', ms: Date.now() - started, files: checked.files.map((f) => relative(lane, f)) };
   }
@@ -235,6 +243,56 @@ export class HotHosts {
       files.push(absolute);
     }
     return { files };
+  }
+
+  /** Whether the project's host file can draw previews at other sizes off screen (`AvecSizes` in the host asset). */
+  drawsSizes(lane: Lane): boolean {
+    try {
+      return readFileSync(join(lane.repoRoot, '.avec', 'host', 'PreviewHostApp.swift'), 'utf8').includes(SIZES_HOOK);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Asks the running host to draw previews off screen, one picture each, in order. `each` gets every picture as it is
+   * written, so the first one is on the canvas while the rest are drawn. Returns what went wrong, if anything.
+   */
+  async draw(lane: Lane, sim: Sim, pictures: SizeAsk[], each: (n: number, png: Buffer, tree: unknown) => void): Promise<string[]> {
+    const host = this.#hosts.get(lane.id);
+    if (!host || !pictures.length) return [];
+    if (!this.#options.mayRun(lane)) return [];
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const out = join(this.#options.home, 'hot', lane.id, 'sizes', id);
+    const ask = join(host.requests, `${id}.sizes`);
+    writeFileSync(`${ask}.part`, JSON.stringify({ out, pictures }));
+    renameSync(`${ask}.part`, ask);
+    const problems: string[] = [];
+    const deadline = Date.now() + (this.#options.drawMs ?? 5000 + 1500 * pictures.length);
+    const log = join(out, 'pictures.jsonl');
+    let read = 0, done = false;
+    try {
+      while (!done && Date.now() < deadline) {
+        const text = existsSync(log) ? readFileSync(log, 'utf8') : '';
+        const end = text.lastIndexOf('\n') + 1;
+        for (const line of text.slice(read, end).split('\n')) {
+          if (!line.trim()) continue;
+          const said = JSON.parse(line) as { n?: number; problem?: string; done?: boolean };
+          if (said.done) done = true;
+          else if (said.problem) problems.push(said.problem);
+          else if (said.n !== undefined) each(said.n, readFileSync(join(out, `${said.n}.png`)), JSON.parse(readFileSync(join(out, `${said.n}.json`), 'utf8')));
+        }
+        read = end;
+        if (!done) await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+    if (!done) {
+      problems.push('the preview host did not finish drawing the other sizes');
+      if (!(await this.alive(lane.id, sim))) this.forget(lane.id);
+    }
+    return problems;
   }
 
   /** Stops the lane's host, if it runs. */

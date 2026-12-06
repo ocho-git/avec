@@ -6,6 +6,7 @@ import type { Records } from './coverage.ts';
 import type { HotHosts } from './hot.ts';
 import { capturePreviews } from './previews.ts';
 import type { Simulator } from './simulator.ts';
+import { drawSizes, otherSizes } from './sizes.ts';
 
 export const RELOAD_WAITS = 'This change waits for its owner’s yes on the canvas before it runs.';
 
@@ -33,8 +34,11 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
     console.log(`${new Date().toISOString()} ${lane.title}: the preview host stopped after a reload; building it again`);
     return undefined;
   }
-  console.log(`${new Date().toISOString()} ${lane.title}: reloaded ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms, ${shot.frames.length} stills in ${Date.now() - started} ms`);
-  return shot;
+  // Then every other iPhone size, off screen in the same host. A size that fails is said; the exact stills stay.
+  const exact = Date.now();
+  const sized = hot.drawsSizes(lane) ? await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, otherSizes(sim.screen))) : { frames: [], problems: [] };
+  console.log(`${new Date().toISOString()} ${lane.title}: reloaded ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms, ${shot.frames.length} stills in ${exact - started} ms, ${sized.frames.length} size previews in ${Date.now() - exact} ms`);
+  return { frames: [...shot.frames, ...sized.frames], problems: [...shot.problems, ...sized.problems.map((p) => `Other sizes: ${p}`)] };
 }
 
 /**

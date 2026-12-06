@@ -62,13 +62,13 @@ const version = obj({
 });
 const frame = obj({
   id: id, laneId: id, versionId: id, source: str, title: str, image: stillImage, capturedAt: num,
-  subject: obj({ screenId: str, 'appearance?': str, 'stateId?': str, 'flowId?': str, 'stepIndex?': num }),
+  subject: obj({ screenId: str, 'appearance?': str, 'stateId?': str, 'flowId?': str, 'stepIndex?': num, 'size?': str }),
   regions: arr(obj({ kind: str, frame: rect, 'identifier?': str, 'label?': str, 'value?': str, 'parent?': str, 'component?': str, 'source?': str, 'classes?': str })),
   'web?': obj({ path: str, viewport: size, 'ready?': str, 'timeoutMs?': num, 'steps?': arr(obj({ selector: str })) }),
   'webCapture?': obj({ truncated: bool }),
   'referenceFrameId?': id, 'sourceFile?': str, 'sourceLine?': num,
   'viewport?': size, 'pinned?': obj({ top: num, bottom: num }),
-  'change?': obj({ fromFrameId: id, boxes: arr(rect), ratio: num }),
+  'change?': obj({ fromFrameId: id, boxes: arr(rect), ratio: num }), 'sizePreview?': bool,
 });
 // As `validateMap` checks it on the Mac before a map is logged: the canvas reads `app.web` and every list.
 const map = obj({

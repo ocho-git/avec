@@ -111,6 +111,8 @@ export interface FrameSubject {
   stateId?: string;
   flowId?: string;
   stepIndex?: number;
+  /** The device size the picture was drawn at, by name (`iPhone SE 3`). Absent: the project's own simulator. */
+  size?: string;
 }
 
 export interface FrameChange {
@@ -149,6 +151,8 @@ export interface Frame {
   pinned?: { top: number; bottom: number };
   /** Set when the frame differs from the same subject in the previous version. */
   change?: FrameChange;
+  /** Drawn off screen at another size, not on a simulator of that size (docs/FAST-CAPTURE.md). Absent: exact. */
+  sizePreview?: true;
   capturedAt: Time;
 }
 
@@ -342,5 +346,5 @@ export interface Iteration {
 export function subjectKey(s: FrameSubject): string {
   const theme = s.appearance === 'dark' ? 'dark:' : '';
   if (s.flowId !== undefined) return `${theme}flow:${s.flowId}#${s.stepIndex ?? 0}`;
-  return `${theme}screen:${s.screenId}${s.stateId ? `/${s.stateId}` : ''}`;
+  return `${theme}screen:${s.screenId}${s.stateId ? `/${s.stateId}` : ''}${s.size ? `@${s.size}` : ''}`;
 }
