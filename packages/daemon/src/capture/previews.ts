@@ -19,7 +19,7 @@ export const defaultClock = '2026-01-15T09:41:00+01:00';
  * `hot`: the host already runs the new code (hot.ts). Each state is opened in it rather than launched, so the reloaded
  * code stays loaded, and the host is left running. Coverage records stay those of the last build.
  */
-export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id, hot?: { open(preview: { file: string; name: string }): Promise<void>; stale?: () => boolean; only?: Set<string> }): Promise<{ frames: Id[]; problems: string[]; dropped?: true }> {
+export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id, hot?: { open(preview: { file: string; name: string }): Promise<void>; stale?: () => boolean; only?: Set<string>; accept?: (key: string, shot: { pinned?: unknown }) => boolean }): Promise<{ frames: Id[]; problems: string[]; dropped?: true }> {
   const host = map.app.previewHost;
   if (!host) return { frames: [], problems: [] };
   const versionId = capturedVersion ?? store.state.laneVersions[lane.id]?.at(-1);
@@ -82,6 +82,10 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
           if (shot.regions.some((r) => r.identifier === 'AvecPreviewHost.notFound')) {
             coverage?.records.drop(key);
             problems.push(`${screen.id}/${state.id}: there is no preview named "${state.preview.name}" in ${state.preview.file}.`);
+            continue;
+          }
+          if (hot?.accept && !hot.accept(key, shot)) {
+            problems.push(`${screen.id}/${state.id}: the exact still showed less than its preview, which stays.`);
             continue;
           }
           stills.add({

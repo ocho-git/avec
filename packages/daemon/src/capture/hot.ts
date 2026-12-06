@@ -32,6 +32,9 @@ export const HOT_SETTINGS = [
   // while the engine says they took (spike 21).
   'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -enable-private-imports',
   'COMPILATION_CACHE_ENABLE_CACHING=NO',
+  // `some View` is compiled as AnyView, as Xcode's previews do: adding a modifier or a subview changes a body's concrete
+  // type, and a reloaded body whose type differs from the one its callers were built with hangs or stops the host.
+  'SWIFT_ENABLE_OPAQUE_TYPE_ERASURE=YES',
 ];
 
 /** The host file has the redraw on reload: SwiftUI does not draw a view again because its code changed. */

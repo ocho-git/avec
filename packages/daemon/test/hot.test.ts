@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
-import { bothGates, HotHosts } from '../src/capture/hot.ts';
+import { bothGates, HOT_SETTINGS, HotHosts } from '../src/capture/hot.ts';
 import { buildPreviews, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
@@ -724,4 +724,21 @@ test('what is in view counts only from the owner’s page, for a project here, a
     assert.equal(own.hot.inView(lane.id).size, 499, 'bounded: a key too long is left out');
     ws.close();
   } finally { await own.close(); }
+});
+
+test('a whole preview is not replaced by an exact still of one screen', async () => {
+  const s = setup();
+  await running(s);
+  const own = ownSize({ width: 402, height: 874 })!;
+  const tall = { ...oneState, screens: [{ ...oneState.screens[0]!, states: [{ id: 'tall', title: 'Tall', preview: { file: 'App/Home.swift', name: 'Tall' } }] }] } as unknown as ScreenMap;
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  await drawSizes(s.hot, s.store, s.lane, tall, s.sim, versionId, [own], own);
+  await exactStills(s.hot, s.store, s.lane, tall, onScreen(s.sim), versionId, s.hot.generation(s.lane.id));
+  const shown = s.store.state.frames[s.store.state.current[s.lane.id]![subjectKey({ screenId: 'Home', stateId: 'tall', appearance: 'light' })]!]!;
+  assert.equal(shown.sizePreview, true, 'the whole preview stays');
+  assert.ok(shown.pinned);
+});
+
+test('hot-reload builds erase `some View` to AnyView, so a new modifier or subview reloads', () => {
+  assert.ok(HOT_SETTINGS.includes('SWIFT_ENABLE_OPAQUE_TYPE_ERASURE=YES'));
 });

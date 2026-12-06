@@ -90,25 +90,69 @@ iPad and Mac groups are not built now.
 
 ## Built
 
-Measured through a throwaway daemon on the throwaway zwaailicht clone, one body-only edit to `IncidentDetail.swift`, 5 runs:
+Branch `jip/fast-capture-5f70de`, not pushed. Everything below was measured through a throwaway daemon on the throwaway zwaailicht clone, on an iPhone 18 Pro simulator, with one edit to `IncidentDetail.swift` that coverage traces to 6 states (12 pictures in light and dark).
 
-- **The reload: 1.5 to 1.8 s** from the save.
-- **The 12 exact stills (6 states, light and dark) take 34 to 36 s after it.** They are still taken on screen, one at a time, scrolled and stitched when tall: about 2.9 s each. This is now the wait.
-- **The 48 size previews (4 other sizes) take 11.3 to 11.5 s after that.** About 0.24 s a picture, with regions, through the daemon's stills.
-- **Save to the last of 60 pictures: 46.7 s median, 47.8 s worst.** Today's path took 28.8 s for the 6 exact stills alone.
+### What happens after a save
 
-Then, as decided for Jip: the project's own size is drawn off screen too, first, and the exact stills follow in the background. Same edit, 3 runs:
+1. The daemon checks the change: a stored property added, removed or retyped, a new file, or a file with no kept compile command goes to today's build. The disk must equal the version's tree before the reload and after it, or nothing is drawn.
+2. The running preview host takes the change by hot reload. A reload is all or nothing: if one file of several does not compile, the host is stopped and started again on the code it was built with.
+3. Every changed state is drawn off screen in the host: the project's own size first, then the other iPhone sizes, light and dark, with element regions read in the app. These are size previews; the canvas marks them "Preview".
+4. Then, in the background, the project's own size is taken on screen, with the status bar: the exact still. Each replaces its preview as the same screen of the same version, without moving anything on the canvas. It stops when a newer change or a live view comes. A picture whose preview did not change keeps the exact still of the version before.
+5. The iPhone Duo, if someone has it on screen: closed and open of every state, in Avec's own Duo simulator, which starts on the code its app was built from and reloads the newer version into it.
 
-- **Save to the previews of the project's own size on the canvas: 6.1 to 6.4 s**, the first change after the host starts included. It was 16 s only on a simulator made minutes before, still busy with its first boot: everything on it was 2.4 times as slow, the exact stills too. Warming the host with one picture after it starts changed nothing, so it is not done.
-- **Save to all 60 previews: 17.4 to 17.7 s.**
-- **Save to the exact stills, each replacing its preview: 53.3 to 53.7 s.** They come after the other sizes, at the back of the simulator's queue, and stop when a newer change or a live view comes. The cost is per picture, not the queue: about 3 s each on screen (35 to 39 s for 12), after 17 s of previews. A state whose previews did not change keeps its exact stills from the version before; with nothing changed on screen, they are there 17.7 s after the save, with the last preview.
+### Measured
 
-What building it found:
+| From the save to | Seconds |
+| --- | --- |
+| The reload done | 1.5 to 1.8 |
+| The project's own size on the canvas, as previews | 6.1 to 6.5 |
+| All 60 previews (5 sizes × 6 states × light and dark) | 17.2 to 17.8 |
+| The exact stills, when the previews changed | 53 to 55 on a quiet Mac; 84 to 100 in the last runs (see below) |
+| The exact stills, when no preview changed (carried over) | 17.7 |
 
+- A save that changes nothing a picture shows logs nothing for the other sizes: a picture equal to the one already shown is not logged again.
+- **About 16 s** to the first previews only on a simulator made minutes before, still busy with its first boot, or while other work loads the Mac. Warming the host after it starts made no difference, so it is not done.
+- The exact stills cost about 3 s each on screen. In the last runs the four tall IncidentDetail states took 6.4 to 7.2 s each, because the scrolling on screen failed (below).
+
+### Everyday edits
+
+| Edit | Before opaque type erasure | With it |
+| --- | --- | --- |
+| Change a string | reloaded | reloaded, 6.4 s to previews |
+| Change a colour | reloaded | reloaded, 6.3 s |
+| Change a padding value | reloaded | reloaded, 12.7 s (the Mac was busy) |
+| Add a modifier | the host hung, then a build | reloaded, 6.5 s |
+| Add a subview | the host stopped, then a build | reloaded, 12.3 s (the Mac was busy) |
+| Change a private helper function | reloaded | reloaded, 6.3 s |
+| Remove a modifier | not tried | reloaded, 6.2 s |
+
+Adding a modifier or a subview changes the concrete type behind `some View`. The reloaded body then returned a type its callers were not built for: the engine said "reloaded" and never finished, or the host stopped. Hot-reload builds now set `SWIFT_ENABLE_OPAQUE_TYPE_ERASURE`, Xcode's own setting for previews, which compiles `some View` as `AnyView`.
+
+### What still goes to a build
+
+- A stored property added, removed or retyped (the host would crash).
+- A new file, a file that is not Swift, a file with no kept compile command.
+- A reload the engine itself doubts ("needs a rebuild"), or one that does not finish in 60 s; the log now says the last thing the engine said.
+- Anything while a gate waits: the first build's yes, or the hold.
+
+### What building it found
+
+- **Touch input does not reach the simulator** in these runs: no swipe moves anything. So tall screens are not stitched on screen (their exact still is one screen), and flow steps that tap fail, on today's path too. Until that is fixed, a whole preview is not replaced by a one-screen exact still: it stays, marked "Preview".
+- **A scrolling screen is drawn whole off screen where its scroll view grows with the window.** In zwaailicht, 10 of 30 states draw whole: NearbySheet list and withAlert, IncidentDetail live, ambulanceOnly, large and cleared, Menu default and policeHidden, Neighbourhood figures, VehicleTiles all. The other 20 fit on one screen.
 - **A size preview has no status bar.** The exact still brings it.
-- **A scrolling screen is drawn whole off screen where its scroll view grows with the window.** In zwaailicht, 10 of 30 states draw whole: NearbySheet list and withAlert, IncidentDetail live, ambulanceOnly, large and cleared, Menu default and policeHidden, Neighbourhood figures, VehicleTiles all. The other 20 fit on one screen. None fell back to the first screen only.
+- **A map is capped at 1,500 pictures per change** (states with a preview × sizes × appearances).
 - **Network images get no second pass yet.**
-- **The in-view order works on this Mac's own canvas.** A shared canvas does not pass it on yet.
+- **What is in view is drawn first on this Mac's own canvas.** A shared canvas does not pass it on yet.
+
+### Deploying
+
+- A size is part of a picture's subject (`@size` in `subjectKey`). A Worker or canvas from before this treats every size as the same picture, and the canvas would show a random size of a screen. **The Worker and the canvas deploy before any Mac sends sizes.**
+
+### Nobody has seen yet
+
+- The canvas in a browser: the size control, the "Preview" mark, a preview being replaced by its exact still without a flash, comments on a preview staying pinned.
+- The Duo on the canvas, and a Duo reload after a turn.
+- Any of this on Jip's own Mac or daemon.
 
 ## Open for Jip
 

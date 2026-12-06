@@ -86,7 +86,11 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
   try {
     const { take, carried } = carryExact(store, lane, map, versionId);
     if (!take.size) return void console.log(`${new Date().toISOString()} ${lane.title}: no preview changed; ${carried} exact still${carried === 1 ? '' : 's'} carried over`);
-    const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, { open: (preview) => hot.open(lane, sim, preview), stale, only: take });
+    const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, {
+      open: (preview) => hot.open(lane, sim, preview), stale, only: take,
+      // A whole scrolling screen is not replaced by one screen of it, when the scrolling on screen could not be followed.
+      accept: (key, shot) => { const shown = store.state.frames[store.state.current[lane.id]?.[key] ?? '']; return !(shown?.sizePreview && shown.pinned && !shot.pinned); },
+    });
     const alive = await sim.queue.run(() => hot.alive(lane.id, sim));
     if (!alive) hot.forget(lane.id);
     console.log(`${new Date().toISOString()} ${lane.title}: ${shot.frames.length} exact still${shot.frames.length === 1 ? '' : 's'} in ${Date.now() - started} ms${carried ? `, ${carried} carried over unchanged` : ''}${shot.dropped ? ', then stopped: something newer came' : ''}${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}${alive ? '' : '; the preview host stopped'}`);
