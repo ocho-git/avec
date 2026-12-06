@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { comparable, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
-import { Room, type Person, type RoomStorage } from '../src/core.ts';
+import { comparable, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
+import { REDUCER_VERSION, Room, SNAPSHOT_EVERY, closes, splitParts, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
 
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
 const anna: Person = { kind: 'person', id: 'p_anna', name: 'Anna' };
@@ -9,11 +9,11 @@ const anna: Person = { kind: 'person', id: 'p_anna', name: 'Anna' };
 /** The room's storage, as plain memory. `kept` outlives a room, the way SQLite outlives a sleeping Durable Object. */
 const storage = (kept: LogEntry[] = []): RoomStorage & { kept: LogEntry[] } => ({ kept, load: () => kept, append: (entry) => void kept.push(entry), logId: () => 'log-1' });
 
-const lane: Lane = { id: 'lane_zw', title: 'zwaailicht', platform: 'ios', repoRoot: 'zwaailicht', branch: 'main', owner: 'p_local', createdAt: 0 };
+const lane: Lane = { id: 'lane_zwaailicht', title: 'zwaailicht', platform: 'ios', repoRoot: 'zwaailicht', branch: 'main', owner: 'p_local', createdAt: 0 };
 let seq = 0;
 const own = (op: Op, at = 100): LogEntry => ({ seq: ++seq, at, actor: { kind: 'system' }, op });
 const comment = (id: string, text: string): Op => ({
-  type: 'thread.opened', thread: { id: `th_${id}`, anchor: { laneId: 'lane_zw', screenId: 'Menu' }, status: 'open', createdAt: 0 },
+  type: 'thread.opened', thread: { id: `th_${id}`, anchor: { laneId: 'lane_zwaailicht', screenId: 'Menu' }, status: 'open', createdAt: 0 },
   comment: { id: `c_${id}`, threadId: `th_${id}`, author: { kind: 'system' }, text, mentions: [], createdAt: 0 },
 });
 
@@ -23,7 +23,7 @@ test('a host forwards its lane, a person comments, and each is sent what the oth
   assert.deepEqual(room.hostHello('host_mac', 0), [{ t: 'welcome', workStatus: true, canvasId: 'c1', head: 0, logId: 'log-1', yours: 0 }]);
   assert.deepEqual(room.hostHello('host_mac', 0, jip)[0], { t: 'welcome', workStatus: true, canvasId: 'c1', head: 0, logId: 'log-1', yours: 0, you: { host: 'host_mac', owner: { id: 'p_jip', name: 'Jip' } } }, 'a Mac is told who the room takes it for');
 
-  const first = [own({ type: 'lane.registered', lane }), own({ type: 'version.created', version: { id: 'v_1', laneId: 'lane_zw', n: 1, kind: 'commit', tree: 't', files: [], summary: 'First', createdAt: 0 } })];
+  const first = [own({ type: 'lane.registered', lane }), own({ type: 'version.created', version: { id: 'v_first1', laneId: 'lane_zwaailicht', n: 1, kind: 'commit', tree: 't', files: [], summary: 'First', createdAt: 0 } })];
   const forwarded = room.forward('host_mac', jip, first);
   assert.deepEqual(forwarded.reply, { t: 'forwarded', upTo: 2 });
   assert.equal(forwarded.appended.length, 2);
@@ -47,7 +47,7 @@ test('sending twice is harmless, and a reconnect picks up where it left off', ()
   seq = 0;
   const kept = storage();
   const room = new Room('c1', kept);
-  const entries = [own({ type: 'lane.registered', lane }), own({ type: 'turn.started', turnId: 'turn_1', laneId: 'lane_zw', sessionId: 's1' })];
+  const entries = [own({ type: 'lane.registered', lane }), own({ type: 'turn.started', turnId: 'turn_first1', laneId: 'lane_zwaailicht', sessionId: 's1' })];
   room.forward('host_mac', jip, entries);
   assert.equal(room.forward('host_mac', jip, entries).appended.length, 0, 'the same entries again add nothing');
   assert.equal(room.head, 2);
@@ -73,14 +73,14 @@ test('a host cannot write to another Mac\'s lane; the refusal does not block its
   let other = 0;
   const theirs = (op: Op): LogEntry => ({ seq: ++other, at: 200, actor: { kind: 'system' }, op });
   const result = room.forward('host_anna', anna, [
-    theirs({ type: 'turn.started', turnId: 'turn_x', laneId: 'lane_zw', sessionId: 'sx' }),
-    theirs({ type: 'lane.registered', lane: { ...lane, id: 'lane_an', title: 'her lane' } }),
+    theirs({ type: 'turn.started', turnId: 'turn_xxxxxx', laneId: 'lane_zwaailicht', sessionId: 'sx' }),
+    theirs({ type: 'lane.registered', lane: { ...lane, id: 'lane_annaapp', title: 'her lane' } }),
   ]);
   assert.deepEqual(result.refused.map((r) => r.seq), [1]);
   assert.deepEqual(result.appended.map((e) => e.op.type), ['lane.registered']);
-  assert.deepEqual(result.reply, { t: 'forwarded', upTo: 2 });
-  assert.equal(room.state.lanes['lane_an']!.host, 'host_anna');
-  assert.equal(room.state.lanes['lane_an']!.owner, 'p_anna');
+  assert.deepEqual(result.reply, { t: 'forwarded', upTo: 2, refused: [{ seq: 1, reason: 'Not a lane of this Mac.' }] }, 'and the Mac is told');
+  assert.equal(room.state.lanes['lane_annaapp']!.host, 'host_anna');
+  assert.equal(room.state.lanes['lane_annaapp']!.owner, 'p_anna');
   assert.equal(room.hostHello('host_anna', 0)[0]!.t === 'welcome' && (room.hostHello('host_anna', 0)[0] as { yours?: number }).yours, 2, 'the refused entry is not asked for again');
 });
 
@@ -88,9 +88,9 @@ test('listening is per host, only for its own lanes, and gone when the host goes
   seq = 0;
   const room = new Room('c1', storage());
   room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
-  assert.equal(room.setListening('host_mac', ['lane_zw', 'lane_not_mine']), true);
-  assert.deepEqual(room.listening(), ['lane_zw']);
-  assert.equal(room.setListening('host_mac', ['lane_zw']), false, 'no change, nothing to tell');
+  assert.equal(room.setListening('host_mac', ['lane_zwaailicht', 'lane_not_mine']), true);
+  assert.deepEqual(room.listening(), ['lane_zwaailicht']);
+  assert.equal(room.setListening('host_mac', ['lane_zwaailicht']), false, 'no change, nothing to tell');
   assert.equal(room.setListening('host_mac', undefined), true);
   assert.deepEqual(room.listening(), []);
   assert.deepEqual(room.hello(0).at(-1), { t: 'listening', lanes: [] });
@@ -127,7 +127,7 @@ test('taking someone off the canvas is said in the log by the room, and only the
 test('allowing what an agent does needs a sign-in within the last day', () => {
   seq = 0;
   const room = new Room('c1', storage());
-  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane }), own({ type: 'approval.needed', laneId: 'lane_zw', sessionId: 's1', requestId: 'ap_000001', tool: 'Bash', summary: 'ls' })]);
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane }), own({ type: 'approval.needed', laneId: 'lane_zwaailicht', sessionId: 's1', requestId: 'ap_000001', tool: 'Bash', summary: 'ls' })]);
   const now = 10 * 86_400_000;
   // Jip's browser, offered on the canvas and trusted on his Mac: only then does his answer stick.
   const device = `dv_${'a'.repeat(24)}`;
@@ -148,4 +148,151 @@ test('a Mac whose clock runs ahead cannot win "last one wins" by it', () => {
   room.forward('host_mac', jip, [own({ type: 'thread.resolved', threadId: 'th_anna001' }, 9_999_999)], 3000);
   room.propose(anna, 'p2', { type: 'thread.reopened', threadId: 'th_anna001' }, () => false, 4000);
   assert.equal(room.state.threads['th_anna001']!.status, 'open', 'the reopen after it in the room’s time stands');
+});
+
+test('a room with an entry it cannot apply still wakes, and skips only that entry', () => {
+  seq = 0;
+  const bad = { seq: 2, at: 100, actor: { kind: 'system' }, op: { type: 'frame.captured', frame: { id: 'f_bad', laneId: 'lane_zwaailicht' } } } as unknown as LogEntry;
+  const kept = [own({ type: 'lane.registered', lane }), bad, { ...own(comment('a1xxxx', 'After the bad one')), seq: 3 }];
+  const room = new Room('c1', storage(kept));
+  assert.equal(room.head, 3, 'every entry keeps its number');
+  assert.ok(room.state.lanes['lane_zwaailicht'], 'what came before is there');
+  assert.ok(room.state.threads['th_a1xxxx'], 'what came after is there');
+  const sent = room.hello(0).flatMap((m) => (m.t === 'entries' ? m.entries : []));
+  assert.equal(sent[1]!.op.type as string, 'entry.skipped', 'readers are sent an entry they skip, not one that throws');
+  assert.doesNotThrow(() => replay(sent), 'a page or a Mac can apply what it is sent');
+});
+
+test('an entry the room cannot keep is neither stored nor applied', () => {
+  seq = 0;
+  const kept: LogEntry[] = [];
+  let failing = false;
+  const room = new Room('c1', { load: () => kept, append: (entry) => { if (failing) throw new Error('disk full'); kept.push(entry); }, logId: () => 'log-1' });
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  failing = true;
+  const byJip = (id: string, text: string): LogEntry => { const e = own(comment(id, text)); const op = e.op as Extract<Op, { type: 'thread.opened' }>; return { ...e, actor: jip, op: { ...op, comment: { ...op.comment, author: jip } } }; };
+  const answer = room.forward('host_mac', jip, [byJip('b1xxxx', 'Lost')]);
+  assert.equal(answer.appended.length, 0);
+  assert.equal(answer.refused.length, 0, 'not refused: storing failed, the entry is fine');
+  assert.equal(answer.retry, true, 'the Mac is to send it again');
+  assert.equal((room.hostHello('host_mac', 0)[0] as { yours?: number }).yours, 1, 'its place in the Mac’s log did not move');
+  assert.equal(room.state.threads['th_b1xxxx'], undefined, 'not in the state either');
+  assert.equal(room.head, 1);
+  failing = false;
+  const lost = byJip('b1xxxx', 'Lost');
+  const next = room.forward('host_mac', jip, [{ ...lost, seq: 2 }, byJip('b2xxxx', 'Kept')]);
+  assert.deepEqual(next.appended.map((e) => e.seq), [2, 3], 'sent again, it is kept, with no gap');
+  assert.deepEqual(replay(kept).threads['th_b2xxxx']?.id, 'th_b2xxxx');
+});
+
+test('which connections close: a person signed out, a Mac unlinked, someone taken off', () => {
+  const page = { kind: 'person', person: jip } as const, mac = { kind: 'host', host: 'host_mac', owner: jip } as const, other = { kind: 'host', host: 'host_two', owner: anna } as const;
+  assert.deepEqual([page, mac, other].map((who) => closes(who, { person: 'p_jip' })), [true, false, false], 'signing out closes pages, not Macs');
+  assert.deepEqual([page, mac, other].map((who) => closes(who, { host: 'host_mac' })), [false, true, false]);
+  assert.deepEqual([page, mac, other].map((who) => closes(who, { removed: 'p_jip' })), [true, true, false], 'taken off: pages and Macs');
+});
+
+test('an entry refused at the end of a Mac’s log is not asked for again after the room sleeps', () => {
+  seq = 0;
+  const kept: LogEntry[] = [];
+  const marks = new Map<string, number>();
+  const store = (): RoomStorage => ({ load: () => kept, append: (e) => void kept.push(e), logId: () => 'log-1', marks: () => marks.entries(), setMark: (h, s) => void marks.set(h, s) });
+  const room = new Room('c1', store());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  room.forward('host_mac', jip, [own({ type: 'turn.started', turnId: 'turn bad', laneId: 'lane_zwaailicht', sessionId: 's' })]);
+  const woken = new Room('c1', store());
+  assert.equal((woken.hostHello('host_mac', 0)[0] as { yours?: number }).yours, 2, 'its place is past the refused entry');
+});
+
+test('a room saves its state now and then, and wakes from it and the entries after it, telling the same story', () => {
+  seq = 0;
+  const kept: LogEntry[] = [];
+  let saved: Snapshot | undefined;
+  let loadedAfter: number | undefined;
+  const store = (): RoomStorage => ({
+    load: (after = 0) => { loadedAfter = after; return kept.filter((e) => e.seq > after); },
+    since: (after) => kept.filter((e) => e.seq > after),
+    append: (e) => void kept.push(e), logId: () => 'log-1',
+    snapshot: () => saved, saveSnapshot: (s) => void (saved = s),
+  });
+  const room = new Room('c1', store());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  const say = (i: number): LogEntry => { const e = own(comment(`s${String(i).padStart(6, '0')}`, `comment ${i}`)); const op = e.op as Extract<Op, { type: 'thread.opened' }>; return { ...e, actor: jip, op: { ...op, comment: { ...op.comment, author: jip } } }; };
+  for (let i = 0; i < SNAPSHOT_EVERY + 20; i++) room.forward('host_mac', jip, [say(i)]);
+  assert.ok(saved, 'a snapshot was saved');
+  assert.equal(saved.seq, SNAPSHOT_EVERY);
+
+  const woken = new Room('c1', store());
+  assert.equal(loadedAfter, SNAPSHOT_EVERY, 'only the entries after the snapshot were read');
+  assert.deepEqual(comparable(woken.state), comparable(replay(kept)), 'the same state as the whole log gives');
+  assert.equal((woken.hostHello('host_mac', 0)[0] as { yours?: number }).yours, SNAPSHOT_EVERY + 21, 'the Mac’s place too');
+  const all = woken.hello(0).flatMap((m) => (m.t === 'entries' ? m.entries : []));
+  assert.equal(all.length, kept.length, 'a page from scratch still gets every entry');
+  const tail = woken.hello(kept.length - 3).flatMap((m) => (m.t === 'entries' ? m.entries : []));
+  assert.deepEqual(tail.map((e) => e.seq), [kept.length - 2, kept.length - 1, kept.length]);
+});
+
+test('a snapshot from other rules, or one that cannot be read, is not used: the room wakes from its whole log', () => {
+  seq = 0;
+  const kept: LogEntry[] = [own({ type: 'lane.registered', lane }), own(comment('v1xxxx', 'one'))];
+  const wrong = new Room('c1', { load: (after = 0) => kept.filter((e) => e.seq > after), append: () => {}, logId: () => 'l', snapshot: () => ({ version: 'other-rules', seq: 2, state: JSON.stringify(emptyState()), marks: [] }) });
+  assert.ok(wrong.state.threads['th_v1xxxx'], 'from the whole log');
+  const broken = new Room('c1', { load: (after = 0) => kept.filter((e) => e.seq > after), append: () => {}, logId: () => 'l', snapshot: () => { throw new Error('a corrupt pointer'); } });
+  assert.ok(broken.state.threads['th_v1xxxx'], 'it wakes all the same');
+  const right = new Room('c1', { load: (after = 0) => kept.filter((e) => e.seq > after), append: () => {}, logId: () => 'l', snapshot: () => ({ version: REDUCER_VERSION, seq: 2, state: JSON.stringify(replay(kept)), marks: [] }) });
+  assert.equal(right.head, 2);
+});
+
+test('a stored row that cannot be applied is stored as skipped, so a page reading it from storage gets the same', () => {
+  seq = 0;
+  const kept: LogEntry[] = [own({ type: 'lane.registered', lane }), { seq: 2, at: 1, actor: { kind: 'system' }, op: { type: 'frame.captured', frame: { id: 'f_bad' } } } as unknown as LogEntry];
+  new Room('c1', { load: () => kept, append: () => {}, logId: () => 'l', replace: (e) => { kept[e.seq - 1] = e; } });
+  assert.equal(kept[1]!.op.type as string, 'entry.skipped');
+});
+
+test('snapshot parts are never cut inside a character', () => {
+  const text = `a${'😀'.repeat(5)}b`;
+  for (let size = 1; size <= 6; size++) {
+    const parts = splitParts(text, Math.max(2, size));
+    assert.equal(parts.join(''), text);
+    assert.ok(parts.every((p) => !/[\uD800-\uDBFF]$/.test(p) && !/^[\uDC00-\uDFFF]/.test(p)), `whole characters at ${size}`);
+  }
+});
+
+test('a snapshot that cannot be saved is not tried again on every entry', () => {
+  seq = 0;
+  let tries = 0;
+  const room = new Room('c1', { load: () => [], append: () => {}, logId: () => 'l', saveSnapshot: () => { tries++; throw new Error('too big'); } });
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  for (let i = 0; i < SNAPSHOT_EVERY + 300; i++) room.forward('host_mac', jip, [own({ type: 'agent.message', laneId: 'lane_zwaailicht', sessionId: 's', text: `${i}` })]);
+  assert.equal(tries, 1, 'tried once, then again only after as many entries more');
+});
+
+test('a room woken from a snapshot knows how far each Mac got, refused entries included', () => {
+  seq = 0;
+  const kept: LogEntry[] = [];
+  let saved: Snapshot | undefined;
+  const marks = new Map<string, number>();
+  const store = (): RoomStorage => ({ load: (after = 0) => kept.filter((e) => e.seq > after), append: (e) => void kept.push(e), logId: () => 'l', snapshot: () => saved, saveSnapshot: (s) => void (saved = s), marks: () => marks.entries(), setMark: (h, s) => void marks.set(h, s) });
+  const room = new Room('c1', store());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  room.forward('host_anna', anna, [{ ...own({ type: 'lane.registered', lane: { ...lane, id: 'lane_annaapp' } }) }]);
+  for (let i = 0; i < SNAPSHOT_EVERY; i++) room.forward('host_mac', jip, [own({ type: 'agent.message', laneId: 'lane_zwaailicht', sessionId: 's', text: `${i}` })]);
+  const refused = own({ type: 'turn.started', turnId: 'turn bad', laneId: 'lane_annaapp', sessionId: 'x' });
+  room.forward('host_anna', anna, [refused]);
+  assert.ok(saved, 'a snapshot was saved');
+  const woken = new Room('c1', store());
+  const yours = (host: string) => (woken.hostHello(host, 0)[0] as { yours?: number }).yours;
+  assert.equal(yours('host_mac'), (room.hostHello('host_mac', 0)[0] as { yours?: number }).yours);
+  assert.equal(yours('host_anna'), refused.seq, 'past its refused entry');
+});
+
+test('mixed versions: a v0.4.1 Mac still forwards progress as entries, and the new room takes them', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  const answer = room.forward('host_mac', jip, [own({ type: 'capture.updated', laneId: 'lane_zwaailicht', versionId: 'v_oldversion', phase: 'updating' }), own({ type: 'work.updated', laneId: 'lane_zwaailicht', agent: 'claude', commentIds: [], phase: 'queued' })]);
+  assert.equal(answer.refused.length, 0);
+  assert.equal(room.state.captures?.['lane_zwaailicht']?.phase, 'updating', 'pages read it from the log as before');
+  assert.equal((room.hostHello('host_mac', 0)[0] as { workStatus?: boolean }).workStatus, true, 'the room still says it takes them');
 });

@@ -1,4 +1,5 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { resendId, type Pending } from '../model/resend.ts';
 import type { Anchor, CanvasState, Iteration, Lane, Op, Thread, ViewMode } from '@avec/protocol';
 import type { FrameLines } from '../chrome.ts';
 import type { PlacedFrame } from '../layout/index.ts';
@@ -77,11 +78,16 @@ export function Inspector(props: InspectorProps) {
       ...(reference ? {referenceFrameId: reference.id} : {}), versionId: reference?.versionId ?? placed.frame.versionId,
       viewport: {...viewport}, scroll: {x:0,y:0}, rect: {x:0,y:0,...viewport} } };
   }, [placed.frame.id, region]);
+  const pending = useRef<{ thread: Pending; comment: Pending } | null>(null);
   const send = async (text: string): Promise<string | null> => {
-    const thread = { id: newId('th'), anchor, status: 'open' as const, createdAt: 0 };
-    const comment = { id: newId('cm'), threadId: thread.id, author: { kind: 'system' as const }, text, mentions: [], createdAt: 0 };
+    // The same text sent again after a failure keeps its ids: if the first try got there, it is not opened twice.
+    const key = `${placed.frame.id}\n${region?.identifier ?? ''}\n${text}`;
+    const ids = (pending.current = { thread: resendId(pending.current?.thread ?? null, key, () => newId('th')), comment: resendId(pending.current?.comment ?? null, key, () => newId('cm')) });
+    const thread = { id: ids.thread.id, anchor, status: 'open' as const, createdAt: 0 };
+    const comment = { id: ids.comment.id, threadId: thread.id, author: { kind: 'system' as const }, text, mentions: [], createdAt: 0 };
     const result = await propose({ type: 'thread.opened', thread, comment });
-    if (!result.ok) return result.reason;
+    if (!result.ok && !/reused id/i.test(result.reason)) return result.reason;
+    pending.current = null;
     onOpenThread(thread.id);
     return null;
   };
@@ -212,11 +218,15 @@ export function PlaceComposer({ lane, at, view, propose, onOpenThread, onClose }
   onOpenThread(threadId: string): void;
   onClose(): void;
 }) {
+  const pending = useRef<{ thread: Pending; comment: Pending } | null>(null);
   const send = async (text: string): Promise<string | null> => {
-    const thread = { id: newId('th'), anchor: { laneId: lane.id, place: { view, x: Math.round(at.x), y: Math.round(at.y) } }, status: 'open' as const, createdAt: 0 };
-    const comment = { id: newId('cm'), threadId: thread.id, author: { kind: 'system' as const }, text, mentions: [], createdAt: 0 };
+    const key = `${lane.id}\n${Math.round(at.x)},${Math.round(at.y)}\n${text}`;
+    const ids = (pending.current = { thread: resendId(pending.current?.thread ?? null, key, () => newId('th')), comment: resendId(pending.current?.comment ?? null, key, () => newId('cm')) });
+    const thread = { id: ids.thread.id, anchor: { laneId: lane.id, place: { view, x: Math.round(at.x), y: Math.round(at.y) } }, status: 'open' as const, createdAt: 0 };
+    const comment = { id: ids.comment.id, threadId: thread.id, author: { kind: 'system' as const }, text, mentions: [], createdAt: 0 };
     const result = await propose({ type: 'thread.opened', thread, comment });
-    if (!result.ok) return result.reason;
+    if (!result.ok && !/reused id/i.test(result.reason)) return result.reason;
+    pending.current = null;
     onOpenThread(thread.id);
     return null;
   };

@@ -12,7 +12,11 @@ const headers = () => agentHeaders({ 'content-type': 'application/json', ...(pro
 // That server runs from the plugin folder, so external chats may need to name their project for builds.
 const externalCodex = process.env.AVEC_AGENT === 'codex' && process.env.AVEC_MANAGED !== '1';
 
+/** This plugin's version, said to the host: the same as its manifest's. */
+const VERSION = '0.5.0';
 const receipts = new Map();
+/** Receipts already answered, with the reply they carried: one reply per read. */
+const replied = new Map();
 // Which session this is: a woken turn's, the Codex thread's, or the Claude Code session that started this server.
 const session = process.env.AVEC_SESSION
   ?? (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : undefined)
@@ -27,7 +31,7 @@ const tools = [
   {
     name: 'reply_to_comment',
     description:
-      'Answer a comment thread on the Avec canvas. One line only: it is cut to 140 characters. Say what changed, or the one reason it did not. The before and after pictures are attached for you. Call it once per thread, after the work.',
+      'Answer a comment thread on the Avec canvas. One line only: it is cut to 140 characters. Say what changed, or the one reason it did not. The before and after pictures are attached for you. One reply per read: to reply again, read the thread again first. Call it once per thread, after the work.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -103,7 +107,7 @@ async function approve(args) {
  */
 async function checkout(given) {
   if (typeof given === 'string' && given.startsWith('/')) return given;
-  const query = new URLSearchParams({ ...(process.env.PWD?.startsWith('/') ? { cwd: process.env.PWD } : {}), ...(session ? { session } : {}), fallback: process.cwd() });
+  const query = new URLSearchParams({ ...(process.env.PWD?.startsWith('/') ? { cwd: process.env.PWD } : {}), ...(session ? { session } : externalCodex ? { codex: '1' } : {}), fallback: process.cwd() });
   const response = await fetch(`${base}/tools/lane?${query}`, { headers: headers() });
   const body = await response.json();
   if (!response.ok) throw new Error(externalCodex ? 'Pass the absolute app checkout directory as cwd.' : body.error ?? 'Not a lane on this Mac.');
@@ -125,30 +129,54 @@ function longPost(path, body) {
   });
 }
 
+/**
+ * Which chat asks: its session, or for a Codex chat outside Avec's panel (which Codex starts with no thread id), a
+ * flag that has Avec take the one Codex chat whose turn is running.
+ */
+const asker = () => (session ? { session } : externalCodex ? { codex: true } : {});
+
 async function call(name, args) {
   if (name === 'approve' && process.env.AVEC_AGENT === 'codex') throw new Error('Codex approvals are handled by its app server.');
   if (name === 'approve') return JSON.stringify(await approve(args));
   if (name === 'build_app') {
     const cwd = await checkout(args?.cwd);
-    const { ok, status, body } = await longPost('/tools/build', { cwd, ...(args?.runtime ? { runtime: args.runtime } : {}) });
-    if (!ok) throw new Error(body.error ?? `The daemon answered ${status}.`);
+    const { ok, status, body } = await longPost('/tools/build', { cwd, ...asker(), ...(args?.runtime ? { runtime: args.runtime } : {}) });
+    if (!ok) throw new Error(body.error ?? `Avec answered ${status}.`);
+    if (body.ok === false && body.waits) return String(body.errors);
     return body.ok ? `Built in ${body.seconds ?? '?'} s.` : `The build failed:\n${body.errors}`;
   }
   if (name === 'capture_screens') {
     const cwd = await checkout(args?.cwd);
-    const { ok, status, body } = await longPost('/tools/capture', { cwd, ...(args?.runtime ? { runtime: args.runtime } : {}) });
-    if (!ok) throw new Error(body.error ?? `The daemon answered ${status}.`);
-    return `${body.frames} stills captured in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
+    const { ok, status, body } = await longPost('/tools/capture', { cwd, ...asker(), ...(args?.runtime ? { runtime: args.runtime } : {}) });
+    if (!ok) throw new Error(body.error ?? `Avec answered ${status}.`);
+    if (body.ok === false) return String(body.errors ?? 'The capture did not finish.');
+    return `${body.frames} screens taken in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
   }
+  // One reply per read, as the daemon rules it: the same reply again (a retry) goes through; any other is refused, in
+  // the daemon's words, until the thread is read again.
+  const receipt = name === 'reply_to_comment' ? args?.receipt ?? receipts.get(args?.thread) : undefined;
+  const said = `${args?.status}\n${args?.text}`;
+  if (name === 'reply_to_comment' && !receipt) throw new Error('Read the thread first with read_comment_context: a reply answers a read.');
+  const before = receipt ? replied.get(receipt) : undefined;
+  if (before !== undefined && before !== said) throw new Error('This read was answered already. Read the thread again to reply again.');
+  // Taken before the reply is sent, since calls run side by side; given back if the reply does not go through.
+  if (receipt && before === undefined) replied.set(receipt, said);
+  try { return await answer(name, args, receipt); } catch (error) { if (receipt && before === undefined) replied.delete(receipt); throw error; }
+}
+
+async function answer(name, args, receipt) {
   let response;
   if (name === 'read_comment_context') response = await fetch(`${base}/tools/context?thread=${encodeURIComponent(args?.thread ?? '')}&agent=${process.env.AVEC_AGENT ?? 'claude'}${session ? `&session=${encodeURIComponent(session)}` : ''}`, { headers: headers() });
   else if (name === 'reply_to_comment') response = await fetch(`${base}/tools/reply`, { method: 'POST', headers: headers(), body: JSON.stringify({ ...args, receipt: args?.receipt ?? receipts.get(args?.thread), agent: process.env.AVEC_AGENT ?? 'claude', session }) });
   else throw new Error(`Unknown tool ${name}.`);
-  const body = await response.json();
+  // The daemon's text goes to the model as it came: parsing and writing it again would turn its escaped line
+  // separators (U+2028, U+2029, U+0085) back into raw ones.
+  const raw = await response.text();
+  const body = JSON.parse(raw);
   if (!response.ok) throw new Error(body.error ?? `The daemon answered ${response.status}.`);
   if (name === 'read_comment_context') receipts.set(args.thread, body.receipt);
   if (name === 'reply_to_comment') return `Posted (${body.status}): ${body.text}`;
-  return JSON.stringify(body, null, 2);
+  return raw;
 }
 
 const send = (message) => process.stdout.write(JSON.stringify(message) + '\n');
@@ -163,7 +191,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = message;
   if (id === undefined) continue; // A notification: nothing to answer.
   if (method === 'initialize') {
-    send({ jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'avec', version: '0.1.0' } } });
+    send({ jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'avec', version: VERSION } } });
   } else if (method === 'ping') {
     send({ jsonrpc: '2.0', id, result: {} });
   } else if (method === 'tools/list') {

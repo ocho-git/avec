@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { WebSocket } from 'ws';
-import { forShare, maySeeChat, parseServerMessage, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
+import { forShare, maySeeChat, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
 import type { Lanes } from './lanes.ts';
 import type { Chats } from './chat.ts';
@@ -57,6 +57,8 @@ export interface ShareStatus {
   pictures: number;
   syncing: boolean;
   problem?: string;
+  /** The last entry of this Mac's log the room turned down, and why. */
+  refused?: { seq: number; reason: string; at: number };
 }
 
 export class Share {
@@ -74,13 +76,21 @@ export class Share {
   #uploaded = new Set<string>();
   #pictures = 0;
   #problem: string | undefined;
+  #refused: { seq: number; reason: string; at: number } | undefined;
   #unsubscribe: (() => void)[] = [];
   /** How many of this log's entries go up in one message. */
   batch = 50;
 
   #localOwner: string;
   #removed = new Map<string, string>();
-  includes(laneId: string): boolean { return !this.config.laneId || this.config.laneId === laneId; }
+  /**
+   * Whether a lane is shared. The one the owner shared, or with an older share that names none, every lane except
+   * worktree lanes: a Claude session's worktree is never shared by itself, only when the owner shares it.
+   */
+  includes(laneId: string): boolean {
+    if (this.config.laneId) return this.config.laneId === laneId;
+    return !this.#store.state.lanes[laneId]?.project;
+  }
   #remember(entry: LogEntry): void {
     if (entry.op.type === 'stroke.added') this.#removed.set(entry.op.stroke.id, entry.op.stroke.anchor.laneId);
     if (entry.op.type === 'media.added') this.#removed.set(entry.op.media.id, entry.op.media.laneId);
@@ -102,13 +112,19 @@ export class Share {
   }
 
   get status(): ShareStatus {
-    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHead, pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}) };
+    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHead, pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
   }
 
   start(): void {
     for (const entry of this.#store.since(0)) this.#remember(entry);
     this.#unsubscribe.push(this.#store.subscribe(entry => { this.#remember(entry); void this.#pump(); }));
     this.#unsubscribe.push(this.#lanes.onListening((lanes) => this.#say({ t: 'listening', lanes: lanes.filter(id => this.includes(id)) })));
+    this.#unsubscribe.push(this.#store.onProgress(() => this.#sayProgress()));
+    // Pictures that stepped aside before a restart are tried again.
+    try {
+      for (const hash of JSON.parse(this.#store.meta(`share-aside:${this.config.canvasId}`) ?? '[]') as string[]) if (typeof hash === 'string') this.#stepAside.add(hash);
+    } catch { /* None kept. */ }
+    if (this.#stepAside.size) this.#later(this.pictureRetryMs, () => void this.#retryAside());
     this.#connect();
   }
 
@@ -158,7 +174,11 @@ export class Share {
       if (ws.readyState === WebSocket.OPEN) ws.send('ping');
     }, 30_000);
     beat.unref();
-    ws.on('open', () => ws.send(JSON.stringify({ t: 'host', canvasId, have: this.#store.roomHead } satisfies ClientMessage)));
+    // Between a hello and its welcome, entries are left alone: the catch-up after the welcome holds every one the
+    // room had when it answered, and copying one down early would move this Mac's place past the rest.
+    let hello = false;
+    const sayHello = (have: number) => { hello = true; ws.send(JSON.stringify({ t: 'host', canvasId, have } satisfies ClientMessage)); };
+    ws.on('open', () => sayHello(this.#store.roomHead));
     ws.on('message', (raw) => {
       alive = true;
       const text = String(raw);
@@ -167,7 +187,8 @@ export class Share {
       if (!message) return;
       if (message.t === 'welcome') {
         // A different room than last time: say hello again, having nothing of it yet.
-        if (message.logId && this.#store.enterRoom(message.logId)) return void ws.send(JSON.stringify({ t: 'host', canvasId, have: 0 } satisfies ClientMessage));
+        if (message.logId && this.#store.enterRoom(message.logId)) return void sayHello(0);
+        hello = false;
         // Which Mac the room takes this for, and who its owner is there. Remembered, so the owner's own
         // comments on the shared canvas are known as theirs even after a restart with no network.
         if (message.you) {
@@ -183,8 +204,16 @@ export class Share {
         this.#retry = 1000;
         this.#problem = undefined;
         this.#say({ t: 'listening', lanes: this.#lanes.listening().filter(id => this.includes(id)) });
+        this.#sayProgress();
         void this.#pump();
+      } else if (message.t === 'forwarded') {
+        // The room turned something of ours down: said in the log here, with why, and kept for the status.
+        for (const no of message.refused ?? []) {
+          console.error(`${new Date().toISOString()} the room refused entry ${no.seq} of this Mac's log: ${no.reason}`);
+          this.#refused = { seq: no.seq, reason: no.reason, at: Date.now() };
+        }
       } else if (message.t === 'entries') {
+        if (hello) return;
         // Someone else's comment, another Mac's lane. Copying it down is what wakes this Mac's agent.
         for (const entry of message.entries) this.#store.copyDown(entry);
       } else if (message.t === 'conversationWatch') {
@@ -271,6 +300,20 @@ export class Share {
     return { app: join(dir, app), bundleId: build.bundleId, dir };
   }
 
+  #worktreeOp(op: LogEntry['op']): boolean {
+    const state = this.#store.state;
+    if (op.type === 'lane.registered') return !!op.lane.project;
+    // An op that is not about any one lane (a grant, a trusted browser) belongs to no worktree.
+    if (projectOp(op, ' none ', state, this.#removed, this.config.host)) return false;
+    return Object.values(state.lanes).some((lane) => lane.project && projectOp(op, lane.id, state, this.#removed, this.config.host));
+  }
+
+  /** Where delivery and captures stand on this Mac's shared lanes, sent to the room whole: it keeps only the latest. */
+  #sayProgress(): void {
+    if (!this.#welcomed) return;
+    this.#say({ t: 'progress', progress: progressOf(this.#store.progress, (laneId) => this.includes(laneId) && this.#lanes.isLocal(this.#store.state.lanes[laneId])) });
+  }
+
   /** Sends up what the room does not have yet, oldest first, a batch at a time. One run at a time. */
   async #pump(): Promise<void> {
     if (this.#pumping) return void (this.#again = true);
@@ -284,8 +327,11 @@ export class Share {
           const next = this.#store.since(this.#sent, this.batch);
           if (!next.length) break;
           for (const entry of next) {
-            if (!this.#workStatus && (entry.op.type === 'work.updated' || entry.op.type === 'capture.updated')) continue;
+            // Progress from before it left the log: it goes up as live state now (`#sayProgress`), never as an entry.
+            if (entry.op.type === 'work.updated' || entry.op.type === 'capture.updated') continue;
             if (this.config.laneId && !projectOp(entry.op, this.config.laneId, this.#store.state, this.#removed, this.config.host)) continue;
+            // An older share that names no lane: everything but worktree lanes, which the owner shares one by one.
+            if (!this.config.laneId && this.#worktreeOp(entry.op)) continue;
             const shared = forShare(entry);
             if (!shared) continue;
             await this.#pictures_of(shared);
@@ -300,17 +346,64 @@ export class Share {
       } while (this.#again);
     } catch (error) {
       this.#problem = error instanceof Error ? error.message : String(error);
-      this.#later(5000, () => void this.#pump());
+      this.#later(this.pumpRetryMs, () => void this.#pump());
     } finally {
       this.#pumping = false;
     }
   }
 
-  /** Before an entry that names a picture goes up, the picture does: nobody is told about a still they cannot load. */
+  /**
+   * Before an entry that names a picture goes up, the picture does: nobody is told about a still they cannot load.
+   * A picture that keeps failing steps aside after a few tries: the entry goes up without it (shown as a missing
+   * picture), the queue behind it moves on, and the picture is tried again in the background until it is there.
+   */
   async #pictures_of(entry: LogEntry): Promise<void> {
     const { op } = entry;
-    if (op.type === 'frame.captured') await this.#upload(op.frame.image.hash);
-    else if (op.type === 'media.added') await this.#upload(op.media.image.hash);
+    const hash = op.type === 'frame.captured' ? op.frame.image.hash : op.type === 'media.added' ? op.media.image.hash : undefined;
+    if (!hash || this.#stepAside.has(hash)) return;
+    try {
+      await this.#upload(hash);
+      this.#failures.delete(hash);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // The room not taking this Mac at all is not one picture's problem: everything waits for that.
+      if (/did not accept this Mac/.test(message)) throw error;
+      const tries = (this.#failures.get(hash) ?? 0) + 1;
+      this.#failures.set(hash, tries);
+      if (tries < this.pictureTries) throw error;
+      console.error(`${new Date().toISOString()} a picture could not be sent after ${tries} tries; its entry goes up without it and the picture is tried again later: ${message}`);
+      this.#stepAside.add(hash);
+      this.#saveAside();
+      this.#later(this.pictureRetryMs, () => void this.#retryAside());
+    }
+  }
+
+  /** How long the queue waits before trying again after a failure. */
+  pumpRetryMs = 5000;
+  /** How often a picture is tried before its entry goes up without it. */
+  pictureTries = 3;
+  /** How long until pictures that stepped aside are tried again. */
+  pictureRetryMs = 60_000;
+  #failures = new Map<string, number>();
+  #stepAside = new Set<string>();
+  /** Kept on disk: after a restart the pictures that stepped aside are still sent, not forgotten. */
+  #saveAside(): void {
+    this.#store.setMeta(`share-aside:${this.config.canvasId}`, JSON.stringify([...this.#stepAside]));
+  }
+
+  async #retryAside(): Promise<void> {
+    for (const hash of [...this.#stepAside]) {
+      if (this.#stopped) return;
+      try {
+        await this.#upload(hash);
+        this.#stepAside.delete(hash);
+        this.#failures.delete(hash);
+        this.#saveAside();
+      } catch {
+        // Still not: tried again on the next round.
+      }
+    }
+    if (this.#stepAside.size && !this.#stopped) this.#later(this.pictureRetryMs, () => void this.#retryAside());
   }
 
   /**

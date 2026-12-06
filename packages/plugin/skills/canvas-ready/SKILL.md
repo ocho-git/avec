@@ -94,7 +94,7 @@ The canvas takes a still of each state by opening its preview in a second app ta
 ## Checking your work
 
 - Build the app scheme and the host scheme for a simulator. Both must build.
-- `avec capture <simulator UDID>` in the repo takes every still and reports each state without a preview and each flow step that could not be reached, with the identifier that matched nothing.
+- `avec capture <simulator UDID>` in the repo takes every still and reports each state without a preview and each flow step that could not be reached, with the identifier that matched nothing. If it says the project's first build, or a change someone else asked for, waits for the owner's yes, stop: tell the person to answer the card on the canvas, in their own browser. Nothing you run can answer it.
 - If you run the snapshot tests with `xcodebuild test`, pass `-collect-test-diagnostics never`. Without it the run can sit for ten minutes after the tests have passed.
 
 ## Avec tools

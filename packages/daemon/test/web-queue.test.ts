@@ -42,7 +42,7 @@ test('daemon fills more than one batch automatically, skips failures, retries ex
  writeFileSync(join(root,'.avec/map.json'),JSON.stringify(map));writeFileSync(join(root,'index.html'),'test');
  let daemon=await startDaemon({port:0,home,tidyStills:false});
  const fetch=(url:string,init:RequestInit={})=>globalThis.fetch(url,{...init,headers:{...(init.headers as Record<string,string>|undefined),'x-avec-owner':daemon.ownerKey}});
- const lane=daemon.lanes.register(root,'p_local');
+ const lane=daemon.lanes.register(root,'p_local'); daemon.lanes.checkoutAllowed(lane.id); // The owner's yes on the canvas.
  const post=async(action:string,body:object={})=>(await fetch(`http://127.0.0.1:${daemon.port}/projects/${lane.id}/web/${action}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}));
  const status=async()=>await(await fetch(`http://127.0.0.1:${daemon.port}/projects/${lane.id}/web`)).json() as any;
  const wait=async(predicate:(s:any)=>boolean)=>{const end=Date.now()+60_000;while(Date.now()<end){const s=await status();if(predicate(s))return s;await new Promise(r=>setTimeout(r,100));}throw Error('Queue did not finish');};

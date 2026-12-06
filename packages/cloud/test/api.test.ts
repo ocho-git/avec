@@ -219,3 +219,54 @@ test('sharing: an invite goes out by email, a join link can be shared and replac
   assert.deepEqual((await jip('GET', `/api/c/${canvas.id}/members`)).body.removed, []);
   assert.equal((await jip('DELETE', `/api/c/${canvas.id}/members/${(await jip('GET', '/api/me')).body.person.id}`)).status, 403, 'not yourself');
 });
+
+test('signing out everywhere and unlinking a Mac close what is open on each canvas; a failed close is said, and taking someone off can be asked again', async () => {
+  const w = await world();
+  const closed: string[] = [];
+  let failing = 0;
+  w.deps.disconnect = async (canvasId, target) => {
+    if (failing > 0) { failing--; throw new Error('room unreachable'); }
+    closed.push(`${canvasId}:${'person' in target ? target.person : target.host}`);
+  };
+  const jip = w.browser(), mac = w.browser(), bo = w.browser();
+  await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  const one = (await jip('POST', '/api/canvases', { name: 'one' })).body, two = (await jip('POST', '/api/canvases', { name: 'two' })).body;
+  const me = (await jip('GET', '/api/me')).body.person.id;
+
+  // Unlinking a Mac closes its connection to its canvas.
+  const link = (await mac('POST', '/api/link/start', { name: 'Mac' })).body;
+  await jip('POST', '/api/link/approve', { user: link.user, canvas: one.id });
+  const linked = (await mac('POST', '/api/link/collect', { device: link.device })).body;
+  failing = 3;
+  assert.equal((await jip('DELETE', `/api/hosts/${linked.host}`)).status, 502, 'the close failed three times: said');
+  assert.equal(await w.deps.dir.hostByToken(linked.token), undefined, 'unlinked all the same');
+  assert.equal((await jip('DELETE', `/api/hosts/${linked.host}`)).status, 200, 'asked again');
+  assert.deepEqual(closed, [`${one.id}:${linked.host}`], 'and this time it closes');
+
+  // Signing out everywhere closes this person's pages on every canvas they are on. A room that fails once is tried again.
+  closed.length = 0;
+  failing = 1;
+  assert.equal((await jip('POST', '/api/signout/everywhere')).status, 200);
+  assert.deepEqual(closed.sort(), [`${one.id}:${me}`, `${two.id}:${me}`].sort());
+
+  // A room that keeps failing: said, not swallowed.
+  await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  failing = 99;
+  const out = await jip('POST', '/api/signout/everywhere');
+  assert.equal(out.status, 502);
+  assert.match(out.set ?? '', /Max-Age=0/, 'signed out all the same');
+
+  // Taking someone off: a failed kick is said, and the owner can ask again.
+  failing = 0;
+  await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  await bo('POST', '/api/session', { idToken: await w.token('uid-bo', 'bo@example.com') });
+  const code = (await jip('GET', `/api/c/${one.id}/members`)).body.joinLink.split('/').at(-1);
+  await bo('POST', '/api/invites/accept', { code, idToken: await w.token('uid-bo', 'bo@example.com') });
+  const bob = (await jip('GET', `/api/c/${one.id}/members`)).body.members.find((m: { name: string }) => m.name === 'bo').id;
+  let kicks = 0;
+  w.deps.kick = async () => { kicks++; if (kicks <= 3) throw new Error('room unreachable'); };
+  assert.equal((await jip('DELETE', `/api/c/${one.id}/members/${bob}`)).status, 502);
+  assert.equal(kicks, 3, 'tried three times');
+  assert.equal((await jip('DELETE', `/api/c/${one.id}/members/${bob}`)).status, 200, 'asked again, it goes through');
+  assert.equal((await bo('DELETE', `/api/c/${one.id}/members/${bob}`)).status, 403, 'only the owner asks');
+});

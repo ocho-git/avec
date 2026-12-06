@@ -36,7 +36,7 @@ for (const agent of ['claude', 'codex'] as const) test(`${agent}: reply acknowle
   assert.equal(store.state.seq, seq);
   assert.throws(() => lanes.reply('thread', 'Wrong provider', 'done', { agent: agent === 'codex' ? 'claude' : 'codex' }, read.receipt), /receipt/);
 });
-test('shared queue survives recovery, serializes providers and respects Stop', (t) => {
+test('shared queue survives recovery, serializes providers and respects Stop', async (t) => {
   const { lanes, lane, add, store } = setup(t);
   add('a', '@claude @codex Check title', true);
   const a = lanes.work.reserve(lane.id, 'claude', 'session', lanes.waitingFor(lane.id, 'claude'))!;
@@ -48,7 +48,7 @@ test('shared queue survives recovery, serializes providers and respects Stop', (
   assert.equal(lanes.work.get(lane.id, 'claude')?.phase, 'paused');
   lanes.work.resume(lane.id, 'claude');
   lanes.handOver(lane.id, 'session', 'claude');
-  lanes.reply('thread', 'Checked', 'done', { agent: 'claude' });
+  lanes.reply('thread', 'Checked', 'done', { agent: 'claude' }, ((await lanes.context('thread', { agent: 'claude' })) as { receipt: string }).receipt);
   assert.ok(lanes.work.reserve(lane.id, 'codex', 'codex:session', lanes.waitingFor(lane.id, 'codex')));
 });
 test('Claude native adapter binds one chat, batches comments, requires ack and never replays an uncertain poll', async (t) => {

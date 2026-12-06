@@ -383,6 +383,11 @@ export class Directory {
   }
 
   /** Unlinks a Mac. Only its owner can. */
+  /** One of this person's Macs, unlinked or not: closing its connection may be asked for again after unlinking. */
+  hostOwnedBy(hostId: string, personId: string): Promise<{ id: string; canvas: string } | undefined> {
+    return this.#sql.first('select id, canvas from hosts where id = ? and person = ?', hostId, personId);
+  }
+
   async revokeHost(hostId: string, personId: string): Promise<void> {
     await this.#sql.run('update hosts set revoked_at = ? where id = ? and person = ? and revoked_at is null', this.#now(), hostId, personId);
   }

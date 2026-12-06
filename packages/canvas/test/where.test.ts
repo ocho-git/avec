@@ -50,7 +50,8 @@ test('in a room the hello names the canvas, a ping goes out on the beat, and a p
   assert.deepEqual(JSON.parse(fake.sent[0]!), { t: 'hello', canvasId: 'abc', since: 0 });
   fake.receive({ t: 'welcome', canvasId: 'abc', head: 0 });
   const pings = () => fake.sent.filter((d) => d === 'ping').length;
-  assert.ok(await until(() => pings() >= 2), `pings: ${pings()}`);
+  // The room answers each ping; a line that answers nothing is dropped (store.test.ts).
+  assert.ok(await until(() => (fake.receive('pong'), pings() >= 2)), `pings: ${pings()}`);
   fake.receive('pong');
   stop();
   const after = fake.sent.length;

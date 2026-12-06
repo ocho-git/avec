@@ -1,15 +1,21 @@
 // The canvas's copy of the log, replayed into a state. One interface whatever the source.
-import { apply, emptyState, LogGapError, type CanvasState, type LogEntry, type Op, type Presence } from '@avec/protocol';
+import { apply, emptyProgress, emptyState, LogGapError, overlayProgress, SLICES, touches, type CanvasState, type LogEntry, type Op, type Presence, type Progress, type Slice } from '@avec/protocol';
 import { ChatHub } from './chat.ts';
 import { ConversationHub } from './conversations.ts';
 import type { ChatTarget, ConversationCommand, ConversationResult } from '@avec/protocol';
 import { PresenceHub } from './presence.ts';
+import { indexedCache, type LogCache } from './logcache.ts';
 import type { LogSource, ProposeResult, SourceHandle, SourceName, SourceSink, SourceStatus, UploadResult, You } from './source.ts';
 
 export interface Snapshot {
   state: CanvasState;
   /** Goes up whenever the state changed. The state object itself is changed in place. */
   rev: number;
+  /**
+   * Per part of the state (`touches` in the protocol), goes up when an op changed that part. A view that depends
+   * on threads only is redrawn when `revs.threads` moves, not on every still or cursor-free op that arrives.
+   */
+  revs: Readonly<Record<Slice, number>>;
   source: SourceName | null;
   status: SourceStatus;
   imageBase: string;
@@ -24,9 +30,34 @@ export interface Snapshot {
   you: You | null;
 }
 
+const allRevs = (n: number): Record<Slice, number> => Object.fromEntries(SLICES.map((s) => [s, n])) as Record<Slice, number>;
+const bump = (revs: Readonly<Record<Slice, number>>, slices: Iterable<Slice>): Record<Slice, number> => {
+  const next = { ...revs };
+  for (const slice of slices) next[slice]++;
+  return next;
+};
+
 export class CanvasStore {
+  /** Where the log is kept in the browser between visits; undefined where it cannot be. */
+  private readonly cache: LogCache | undefined;
+  constructor(options: { cache?: LogCache | null } = {}) {
+    this.cache = options.cache === undefined ? indexedCache() : (options.cache ?? undefined);
+  }
   private state = emptyState();
-  private snapshot: Snapshot = { state: this.state, rev: 0, source: null, status: 'connecting', imageBase: '', listening: null, online: null, you: null };
+  /** The kept log this page reads and adds to, and the name of the log it came from. */
+  private kept: {
+    key: string;
+    logId?: string;
+    /** Who it is kept for, as the welcome named them. */
+    person?: string;
+    /** Read from the browser and not shown yet: drawn only once the welcome names the same person and log. */
+    pending?: LogEntry[];
+    /** A room that names nobody (an older one): nothing is kept for it. */
+    room: boolean;
+  } | undefined;
+  /** Where delivery and captures stand, as last said beside the log. Laid over the state as `work` and `captures`. */
+  private progress: Progress = emptyProgress();
+  private snapshot: Snapshot = { state: this.state, rev: 0, revs: allRevs(0), source: null, status: 'connecting', imageBase: '', listening: null, online: null, you: null };
   private readonly listeners = new Set<() => void>();
   private handle: SourceHandle | null = null;
   private stopCurrent: (() => void) | null = null;
@@ -55,18 +86,27 @@ export class CanvasStore {
   private take(entries: readonly LogEntry[]): boolean {
     let changed = false;
     let fits = true;
+    const touched = new Set<Slice>();
+    const applied: LogEntry[] = [];
     for (const entry of entries) {
       if (entry.seq <= this.state.seq) continue;
       try {
         apply(this.state, entry);
         changed = true;
+        for (const slice of touches(entry.op)) touched.add(slice);
+        applied.push(entry);
       } catch (error) {
         if (!(error instanceof LogGapError)) throw error;
         fits = false;
         break;
       }
     }
-    if (changed) this.set({ rev: this.snapshot.rev + 1 });
+    if (changed) {
+      // An old log's progress entries never win over newer live progress.
+      overlayProgress(this.state, this.progress);
+      this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, touched) });
+      if (this.kept && this.cache && !this.reading && (!this.kept.room || this.kept.person)) this.cache.append(this.kept.key, this.kept.logId, applied, this.kept.person);
+    }
     return fits;
   }
 
@@ -75,19 +115,52 @@ export class CanvasStore {
     this.stopCurrent?.();
     this.presence.reset();
     this.state = emptyState();
-    this.set({ state: this.state, rev: this.snapshot.rev + 1, source: source.name, status: 'connecting', imageBase: source.imageBase, listening: source.name === 'fixture' ? 'all' : null, online: null, you: null });
+    this.progress = emptyProgress();
+    this.set({ state: this.state, rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, SLICES), source: source.name, status: 'connecting', imageBase: source.imageBase, listening: source.name === 'fixture' ? 'all' : null, online: null, you: null });
     let live = true;
     const sink: SourceSink = {
-      seq: () => this.state.seq,
+      // Hello asks from the end of what is kept, though it is not shown until the welcome says whose it is.
+      seq: () => this.state.seq || (this.kept?.pending?.at(-1)?.seq ?? 0),
+      knownLogId: () => this.kept?.logId,
+      welcomed: ({ person, logId }) => {
+        const kept = this.kept;
+        if (!live || !kept) return 'none';
+        const pending = kept.pending;
+        delete kept.pending;
+        // A room must name the person: one that does not (an older room) gets nothing kept for it.
+        const sameLog = kept.logId === undefined || kept.logId === logId;
+        const ok = sameLog && kept.person === person && (!kept.room || person !== undefined);
+        if (!ok && pending) this.cache?.clear(kept.key);
+        kept.person = person;
+        if (logId !== undefined) kept.logId = logId;
+        if (!pending) return 'none';
+        if (!ok) return 'dropped';
+        this.reading = true;
+        try {
+          if (!this.take(pending)) { this.state = emptyState(); this.cache?.clear(kept.key); this.set({ state: this.state, rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, SLICES) }); return 'dropped'; }
+        } finally {
+          this.reading = false;
+        }
+        return 'kept';
+      },
+      logIdIs: (logId) => {
+        if (!live || !this.kept || this.kept.logId === logId) return;
+        // What is kept came from no named log (an older page) or another one: start the kept copy afresh.
+        if (this.kept.logId !== undefined) this.cache?.clear(this.kept.key);
+        this.kept.logId = logId;
+      },
       entries: (entries) => (live ? this.take(entries) : true),
       reset: () => {
         if (!live) return;
+        if (this.kept) { this.cache?.clear(this.kept.key); delete this.kept.logId; }
         this.conversations.reset();
         this.state = emptyState();
-        this.set({ state: this.state, rev: this.snapshot.rev + 1 });
+        this.set({ state: this.state, rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, SLICES) });
       },
       status: (status) => {
         if (!live) return;
+        // Refused, or never reached: what this browser kept of the canvas goes, whoever it was kept for.
+        if (status === 'failed' && this.kept) { this.cache?.clear(this.kept.key); delete this.kept.pending; }
         // Connected again: ask again for the conversation that was open.
         if (status === 'ready' && this.snapshot.status !== 'ready' && this.chat.want) this.handle?.sendChat?.(this.chat.want);
         if (status === 'ready' && this.snapshot.status !== 'ready') this.handle?.sendConversations?.(this.conversations.targets);
@@ -99,6 +172,16 @@ export class CanvasStore {
         const now = this.snapshot.listening;
         const same = lanes === null ? now === null : Array.isArray(now) && now.length === lanes.length && lanes.every((l) => now.includes(l));
         if (!same) this.set({ listening: lanes ? [...lanes] : null });
+      },
+      progress: (progress) => {
+        if (!live) return;
+        // Laid over what the log says: a Mac from before this still writes progress into the log, and the newer wins.
+        // What was said before and is not said now (a Mac that left, a capture that is over) goes.
+        for (const key of Object.keys(this.progress.work)) if (!(key in progress.work) && this.state.work?.[key] === this.progress.work[key]) delete this.state.work![key];
+        for (const key of Object.keys(this.progress.captures)) if (!(key in progress.captures) && this.state.captures?.[key] === this.progress.captures[key]) delete this.state.captures![key];
+        this.progress = progress;
+        overlayProgress(this.state, progress);
+        this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, ['progress']) });
       },
       hosts: (online) => {
         if (!live) return;
@@ -122,13 +205,39 @@ export class CanvasStore {
         if (JSON.stringify(you) !== JSON.stringify(this.snapshot.you)) this.set({ you });
       },
     };
-    const handle = source.start(sink);
-    this.handle = handle;
+    let handle: SourceHandle | null = null;
+    const begin = () => {
+      if (!live) return;
+      handle = source.start(sink);
+      this.handle = handle;
+    };
     this.stopCurrent = () => {
       live = false;
-      if (this.handle === handle) this.handle = null;
-      handle.stop();
+      if (handle && this.handle === handle) this.handle = null;
+      handle?.stop();
     };
+    // The log kept in this browser from an earlier visit, first: then the other side is asked only for what is new.
+    // Nothing of it is shown before the welcome names the same person and log (`welcomed`).
+    this.kept = this.cache && source.cacheKey ? { key: source.cacheKey, room: source.name === 'room' } : undefined;
+    if (!this.kept || !this.cache) return begin();
+    const kept = this.kept;
+    // A short wait at most: a browser slow to read its own copy must not hold up the connection.
+    const slow = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1500));
+    void Promise.race([this.cache.load(kept.key), slow]).then((log) => {
+      if (!live || !log?.entries.length) return;
+      kept.pending = log.entries;
+      if (log.logId) kept.logId = log.logId;
+      if (log.person) kept.person = log.person;
+    }).catch(() => undefined).finally(begin);
+  }
+
+  /** True while the kept log is being read back: what is read is not written again. */
+  private reading = false;
+
+  /** Stops reading from the current source. */
+  stop(): void {
+    this.stopCurrent?.();
+    this.stopCurrent = null;
   }
 
   /** Tries each source in turn and stays with the first that works. */

@@ -2,6 +2,7 @@
 // docs/build/M0-protocol.md: say hello with the last sequence number we have, get `welcome`,
 // then entries in order, first to catch up and then as they happen. Proposals go the same way.
 import { isSignable, parseServerMessage, type ClientMessage, type ConversationResult, type Op, type Presence } from '@avec/protocol';
+import { retry, watchLine, type Liveness, type PageEvents } from './connection.ts';
 import { signOp } from './device-key.ts';
 import type { LogSource, ProposeResult, SourceHandle, SourceSink, UploadResult } from './source.ts';
 
@@ -36,6 +37,10 @@ export interface DaemonOptions {
   /** How long a proposal may wait for its answer. */
   proposeTimeoutMs?: number;
   open?: (url: string) => Socket;
+  /** Where the page says it is back (online, shown again). The window's, unless a test passes its own. */
+  page?: PageEvents;
+  /** How long a ping may go unanswered before the line counts as dead. */
+  answerMs?: number;
 }
 
 let proposals = 0;
@@ -59,16 +64,19 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
   return {
     name: options.name ?? 'daemon',
     imageBase,
+    cacheKey: `${options.name ?? 'daemon'}|${url}|${canvasId}`,
     start(sink: SourceSink): SourceHandle {
       let stopped = false;
       let everWelcomed = false;
-      let tries = 0;
       let socket: Socket | null = null;
+      /** The open line's watch: a ping on the beat, and a check when the page comes back. */
+      let line: Liveness | undefined;
+      /** The server said it answers `ping` with `pong`. */
+      let pongs = false;
       let live = false;
-      /** The log our entries came from, as named in its first welcome. */
-      let logId: string | undefined;
+      /** The log our entries came from, as named in its first welcome, or as kept in the browser from before. */
+      let logId: string | undefined = sink.knownLogId?.();
       let timer: ReturnType<typeof setTimeout> | undefined;
-      let beat: ReturnType<typeof setInterval> | undefined;
       const pending = new Map<string, { resolve: (r: ProposeResult) => void; timer: ReturnType<typeof setTimeout> }>();
       const commands = new Map<string, { resolve: (r: ConversationResult) => void; timer: ReturnType<typeof setTimeout> }>();
       const commandDone = (result: ConversationResult) => {
@@ -91,6 +99,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
       const connect = () => {
         if (stopped) return;
         let welcomed = false;
+        /** A second hello is out: what comes before its welcome is for the first. */
+        let rehello = false;
         let catchupHead = 0;
         let closed = false;
         let ws: Socket;
@@ -108,7 +118,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           closed = true;
           live = false;
           clearTimeout(timer);
-          clearInterval(beat);
+          line?.stop();
           if (socket === ws) socket = null;
           try {
             ws.close();
@@ -124,12 +134,13 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           if (stopped) return;
           if (!everWelcomed) {
             sink.status('failed');
+            // A room is tried again, so a page that could not connect at first connects once it can (the sign-in
+            // gate shows meanwhile). The daemon on this Mac is not: the page falls back to something else.
+            if (options.name === 'room') again.later();
             return;
           }
           sink.status('reconnecting');
-          const delay = retryMs[Math.min(tries, retryMs.length - 1)] ?? 5000;
-          tries++;
-          timer = setTimeout(connect, delay);
+          again.later();
         };
 
         timer = setTimeout(() => {
@@ -138,29 +149,31 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
 
         ws.onopen = () => {
           send({ t: 'hello', canvasId, since: sink.seq() });
-          if (heartbeatMs > 0) {
-            clearInterval(beat);
-            beat = setInterval(() => {
-              try {
-                ws.send('ping');
-              } catch {
-                // Closing: the drop is handled where it is noticed.
-              }
-            }, heartbeatMs);
-            // A beat never keeps a process alive on its own (a test, a script); in a page this does nothing.
-            (beat as { unref?: () => void }).unref?.();
-          }
+          // A line that stops answering is dead even if no close event ever comes (a laptop asleep, a network
+          // change): pinged on the beat, checked when the page comes back, and tried again when nothing answers.
+          line?.stop();
+          // Only a server that answers pings is judged by them: every room does, a daemon says so in its welcome.
+          line = watchLine({ ping: () => ws.send('ping'), dead: end, beatMs: heartbeatMs, answers: () => options.name === 'room' || pongs, ...(options.answerMs ? { answerMs: options.answerMs } : {}), ...(options.page ? { page: options.page } : {}) });
         };
         ws.onmessage = (event) => {
           if (closed || stopped) return;
+          line?.heard();
           if (event.data === 'pong') return;
           const message = typeof event.data === 'string' ? parseServerMessage(event.data) : null;
           if (!message) return;
           if (message.t === 'welcome') {
+            rehello = false;
+            // What this browser kept is shown only now, and only if it was kept for this person and this log.
+            if (sink.welcomed?.({ ...(message.person ? { person: message.person } : {}), ...(message.logId ? { logId: message.logId } : {}) }) === 'dropped') {
+              rehello = true;
+              send({ t: 'hello', canvasId, since: 0 });
+              return;
+            }
             welcomed = true;
             everWelcomed = true;
             live = true;
-            tries = 0;
+            pongs = message.pong === true;
+            again.worked();
             clearTimeout(timer);
             catchupHead = message.head;
             // Welcome is not the data. A stalled initial replay must reconnect too.
@@ -169,26 +182,33 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             // (another name, or shorter than what we have). Everything here describes a canvas that is gone,
             // lanes included, so drop it and read the new log from the start.
             const replaced = (logId !== undefined && message.logId !== undefined && message.logId !== logId) || message.head < sink.seq();
-            if (message.logId !== undefined) logId = message.logId;
+            if (message.logId !== undefined) { logId = message.logId; sink.logIdIs?.(message.logId); }
             sink.you?.(message.you ?? null);
             if (replaced) {
               clearTimeout(timer);
               timer = setTimeout(end, welcomeTimeoutMs);
               sink.reset();
+              rehello = true;
               send({ t: 'hello', canvasId, since: 0 });
               return;
             }
             // Nothing to catch up on: we are ready now. Otherwise wait for the entries.
             if (message.head <= sink.seq()) sink.status('ready');
           } else if (message.t === 'entries') {
+            // Entries from before a second hello are for what was dropped: the next welcome starts again.
+            if (rehello) return;
             const fits = sink.entries(message.entries);
             // A gap means we missed something. Start again from what we have.
             if (!fits) end();
             else {
               clearTimeout(timer);
+              // Ready means caught up to the head the welcome named, not the first batch of it: what is worked out
+              // from the whole log (who has seen what, what to tell) must not start from part of it.
               if (sink.seq() < catchupHead) timer = setTimeout(end, welcomeTimeoutMs);
-              sink.status('ready');
+              else sink.status('ready');
             }
+          } else if (message.t === 'progress') {
+            sink.progress?.(message.progress);
           } else if (message.t === 'listening') {
             sink.listening?.(message.lanes);
           } else if (message.t === 'hosts') {
@@ -211,6 +231,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
         ws.onclose = () => end();
       };
 
+      const again = retry(connect, { delays: retryMs, ...(options.page ? { page: options.page } : {}) });
       sink.status('connecting');
       connect();
       return {
@@ -231,7 +252,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
         stop() {
           stopped = true;
           clearTimeout(timer);
-          clearInterval(beat);
+          line?.stop();
+          again.stop();
           failAll('Stopped.');
           try {
             socket?.close();

@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import type { CodexConnect } from '../src/conversations.ts';
 import type { Rpc } from '../src/codex/rpc.ts';
-export function fakeCodex(options: { delay?: number; onCall?: (method: string, params: any) => void } = {}): CodexConnect {
+export function fakeCodex(options: { delay?: number; onCall?: (method: string, params: any) => void; failStarts?: number } = {}): CodexConnect {
   return async (_cwd, handlers) => {
     let threadId = '', turnId = '', pending = '', text = '', closed = false;
     const timers = new Set<NodeJS.Timeout>();
@@ -23,6 +23,7 @@ export function fakeCodex(options: { delay?: number; onCall?: (method: string, p
           case 'model/list': return { data: [{ model: 'test-codex', displayName: 'Test Codex', hidden: false }] } as any;
           case 'thread/start': case 'thread/resume': threadId = params.threadId ?? randomUUID(); return { thread: { id: threadId }, model: 'test-codex' } as any;
           case 'turn/start':
+            if (options.failStarts && options.failStarts-- > 0) throw new Error('Codex refused the turn.');
             turnId = randomUUID(); text = params.input[0].text;
             event('turn/started', { turn: { id: turnId } });
             later(() => {

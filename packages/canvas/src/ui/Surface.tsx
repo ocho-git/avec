@@ -2,7 +2,7 @@ import { WebFrame, type WebControls } from './WebFrame.tsx';
 import { WebRowHead } from './WebRow.tsx';
 import { PlayIcon } from './icons.tsx';
 import { activateWebFrame } from '../model/web.ts';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties } from 'react';
 import type { CanvasState, Frame, Id, Lane, Media } from '@avec/protocol';
 import { CHROME_HEIGHT, detailFor, frameLines, type Detail } from '../chrome.ts';
 import { imageUrl, pickDensity, pickWidth, pictureBudget, withinBudget } from '../images.ts';
@@ -71,8 +71,11 @@ interface SurfaceProps {
   onCursor?: ((at: Point | null) => void) | undefined;
   /** What other people have selected, outlined in their colour. */
   peerMarks?: readonly PeerMark[] | undefined;
-  /** Person ids speaking in the huddle now: a ring on their cursor. */
-  speaking?: ReadonlySet<string> | undefined;
+  /**
+   * Person ids speaking in the huddle now: a ring on their cursor. A source, not a value: it changes many times a
+   * second, and only the cursors are redrawn for it.
+   */
+  speaking?: { subscribe(listener: () => void): () => void; get(): ReadonlySet<string> | undefined } | undefined;
   /** Faces to show on cursors, by person id, when someone chose that. */
   cursorFaces?: ReadonlyMap<string, MediaStreamTrack> | undefined;
 }
@@ -755,10 +758,14 @@ export function Surface(props: SurfaceProps) {
   shownRef.current = shownPins;
   const outlined = shownPins.filter((p) => p.box && (p.key === hoverPin || p.threadId === openThread));
 
-  // Opening a thread brings its element into view on a tall still.
+  // Opening a thread brings its element into view on a tall still: once per opening, not again with every op that
+  // arrives while it is open, so scrolling away while an agent works stays where it was put.
   const threadKey = selection?.kind === 'thread' ? selection.key ?? selection.beside ?? '' : '';
+  const broughtIntoView = useRef('');
   useEffect(() => {
-    if (!openThread) return;
+    if (!openThread) { broughtIntoView.current = ''; return; }
+    const opening = `${openThread}|${threadKey}`;
+    if (broughtIntoView.current === opening) return;
     const mine = latest.current.pins.filter((p) => p.threadId === openThread);
     const pin = mine.find((p) => p.key === threadKey || placedKeyOf(p.key) === threadKey) ?? mine[0];
     const pk = pin && placedKeyOf(pin.key);
@@ -771,6 +778,7 @@ export function Surface(props: SurfaceProps) {
     const s = scrolls.current.get(placed.key) ?? 0;
     const web = state.threads[openThread]?.anchor.web;
     const to = web ? clampScroll(t, web.scroll.y) : scrollToShow(t, r, s);
+    broughtIntoView.current = opening;
     if (Math.abs(to - s) > 0.5) easeScroll(placed.key, to);
   }, [openThread, threadKey, byKey, easeScroll]);
 
@@ -1056,8 +1064,16 @@ export function Surface(props: SurfaceProps) {
         ))}
         {selection?.kind === 'place' && <div className="pin" data-look="draft" style={{ left: selection.x, top: selection.y, '--stack': 0 } as CSSProperties} />}
         <AgentCursors state={state} laneId={lane?.id} layout={layout} pins={pins} />
-        {props.presence && <Cursors hub={props.presence} view={layout.view} speaking={props.speaking} faces={props.cursorFaces} />}
+        {props.presence && <SpeakingCursors hub={props.presence} view={layout.view} speaking={props.speaking} faces={props.cursorFaces} />}
       </div>
     </div>
   );
 }
+
+/** The cursors, redrawn when who is speaking changes, without the canvas around them. */
+function SpeakingCursors({ speaking, ...props }: Omit<ComponentProps<typeof Cursors>, 'speaking'> & { speaking: SurfaceProps['speaking'] }) {
+  const now = useSyncExternalStore(speaking?.subscribe ?? noSubscribe, speaking?.get ?? noSpeaking);
+  return <Cursors {...props} speaking={now} />;
+}
+const noSubscribe = () => () => {};
+const noSpeaking = () => undefined;

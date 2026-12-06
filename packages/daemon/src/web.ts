@@ -20,6 +20,8 @@ export class WebProjects {
   readonly parents: () => string[];
   readonly onDiscovered: (lane:Lane)=>void;
   constructor(home: string, parents: () => string[], onDiscovered: (lane:Lane)=>void = ()=>{}) { this.home = home; this.parents = parents; this.onDiscovered=onDiscovered; }
+  /** The lanes whose preview runs now: an update starts them again after the switch. */
+  runningLanes(): string[] { return [...this.#running.keys()]; }
   status(lane: Lane) {
     const running = this.#running.get(lane.id), config = readMap(lane.repoRoot);
     return { configured: !!(config && !('problems' in config) && config.map.app.web), running: !!running, origin: running?.origin, target: running?.target, note: running?.note, discovery: running?.discovery, scanning: running?.scanning ?? false };

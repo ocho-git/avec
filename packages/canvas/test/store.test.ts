@@ -1,3 +1,4 @@
+import { memoryCache } from '../src/store/logcache.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { LogEntry, ServerMessage } from '@avec/protocol';
@@ -91,7 +92,7 @@ function fakeSocket() {
     onmessage: null,
     onclose: null,
     onerror: null,
-    send: (data) => void sent.push(JSON.parse(data)),
+    send: (data) => void sent.push(data === 'ping' ? data : JSON.parse(data)),
     close: () => {
       if (closed) return;
       closed = true;
@@ -357,10 +358,180 @@ test('partial replay stays visible when the remainder stalls', async () => {
     fake.socket.onopen?.({});
     fake.receive({ t: 'welcome', canvasId: 'local', head: 5 });
     fake.receive({ t: 'entries', entries: entries.slice(0, 3) });
-    assert.equal(r.statuses.at(-1), 'ready');
+    assert.deepEqual(r.got.map(e => e.seq), [1, 2, 3], 'drawn as it comes');
+    assert.notEqual(r.statuses.at(-1), 'ready', 'but not caught up yet');
     await new Promise(resolve => setTimeout(resolve, 25));
     assert.equal(r.statuses.at(-1), 'reconnecting');
     assert.deepEqual(r.got.map(e => e.seq), [1, 2, 3]);
     assert.equal(r.resets.count, 0);
   } finally { stop(); }
+});
+
+test('a line that stops answering is dropped and tried again; a page coming back checks at once and retries without waiting', async () => {
+  const sockets = [fakeSocket(), fakeSocket(), fakeSocket()];
+  let opened = 0;
+  const handlers = new Set<() => void>();
+  const page = { on: (h: () => void) => (handlers.add(h), () => void handlers.delete(h)) };
+  const r = recorder();
+  const { stop } = daemonSource({ open: () => sockets[opened++]!.socket, heartbeatMs: 20, answerMs: 30, retryMs: [60_000], page }).start(r.sink);
+  sockets[0]!.socket.onopen?.({});
+  sockets[0]!.receive({ t: 'welcome', canvasId: 'local', head: 0, pong: true });
+  assert.equal(r.statuses.at(-1), 'ready');
+  // Nothing more comes back: no close event either, as when a laptop sleeps.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.ok(sockets[0]!.sent.includes('ping'), 'it pinged');
+  assert.equal(r.statuses.at(-1), 'reconnecting', 'and gave up on the silent line');
+  assert.equal(opened, 1, 'the next try waits its pause');
+  for (const h of handlers) h(); // The page is back online.
+  assert.equal(opened, 2, 'tried again at once');
+  stop();
+});
+
+test('progress said beside the log shows in the state, over what an older log said', () => {
+  const store = new CanvasStore();
+  const m = manual('daemon');
+  store.use(m.source);
+  m.sink().entries([{ seq: 1, at: 100, actor: { kind: 'system' }, op: { type: 'capture.updated', laneId: 'lane_a', versionId: 'v_1', phase: 'updating' } }]);
+  m.sink().progress?.({ work: {}, captures: { lane_a: { versionId: 'v_1', phase: 'ready', at: 200 } } });
+  assert.equal(store.getSnapshot().state.captures?.['lane_a']?.phase, 'ready');
+});
+
+test('the store says which part of the state an op touched: a comment moves threads, not stills', () => {
+  const store = new CanvasStore();
+  const m = manual('daemon');
+  store.use(m.source);
+  m.sink().entries(entries);
+  const before = store.getSnapshot().revs;
+  const n = store.getSnapshot().state.seq;
+  m.sink().entries([{ seq: n + 1, at: 1, actor: { kind: 'system' }, op: { type: 'thread.opened', thread: { id: 'th_revs0001', anchor: { laneId: 'lane_zw' }, status: 'open', createdAt: 1 }, comment: { id: 'c_revs0001', threadId: 'th_revs0001', author: { kind: 'system' }, text: 'hi', mentions: [], createdAt: 1 } } }]);
+  const after = store.getSnapshot().revs;
+  assert.equal(after.threads, before.threads + 1);
+  assert.equal(after.frames, before.frames, 'the layout of stills need not be worked out again');
+  assert.equal(after.versions, before.versions);
+});
+
+test('a page that opens again reads the log kept in the browser and asks only for what is new; a replaced log starts over', async (t) => {
+  const cache = memoryCache();
+  const first = new CanvasStore({ cache });
+  t.after(() => first.stop());
+  const fake = fakeSocket();
+  first.use(daemonSource({ open: () => fake.socket }));
+  await new Promise((r) => setTimeout(r, 0));
+  fake.socket.onopen?.({});
+  fake.receive({ t: 'welcome', canvasId: 'local', head: 5, logId: 'log-a' });
+  fake.receive({ t: 'entries', entries });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal([...cache.held.values()][0]?.entries.length, 5, 'kept in the browser');
+
+  // Opened again: the kept log first, then hello from there.
+  const again = new CanvasStore({ cache });
+  t.after(() => again.stop());
+  const fake2 = fakeSocket();
+  again.use(daemonSource({ open: () => fake2.socket }));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(again.getSnapshot().state.seq, 0, 'nothing kept is shown before the welcome says whose it is');
+  fake2.socket.onopen?.({});
+  assert.deepEqual(fake2.sent[0], { t: 'hello', canvasId: 'local', since: 5 }, 'only what is new is asked for');
+  fake2.receive({ t: 'welcome', canvasId: 'local', head: 5, logId: 'log-a' });
+  assert.equal(again.getSnapshot().state.seq, 5, 'the same log: drawn from the browser');
+
+  // Opened again, and the log on the other side was replaced: what was kept goes, and it asks from the start.
+  const third = new CanvasStore({ cache });
+  t.after(() => third.stop());
+  const fake3 = fakeSocket();
+  third.use(daemonSource({ open: () => fake3.socket }));
+  await new Promise((r) => setTimeout(r, 0));
+  fake3.socket.onopen?.({});
+  fake3.receive({ t: 'welcome', canvasId: 'local', head: 2, logId: 'log-b' });
+  assert.equal(third.getSnapshot().state.seq, 0);
+  assert.equal(cache.held.size, 0);
+  assert.deepEqual(fake3.sent.at(-1), { t: 'hello', canvasId: 'local', since: 0 });
+});
+
+test('a daemon that never said it answers pings is not judged by them; a hidden tab’s slow beat with answers stays alive', async () => {
+  const fake = fakeSocket();
+  const handlers = new Set<() => void>();
+  const page = { on: (h: () => void) => (handlers.add(h), () => void handlers.delete(h)) };
+  const r = recorder();
+  const { stop } = daemonSource({ open: () => fake.socket, heartbeatMs: 10, answerMs: 15, page }).start(r.sink);
+  fake.socket.onopen?.({});
+  fake.receive({ t: 'welcome', canvasId: 'local', head: 0 }); // An older daemon: no `pong: true`.
+  for (const h of handlers) h(); // Back to the tab.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(r.statuses.at(-1), 'ready', 'never dropped for silence it was not asked to break');
+  assert.ok(!fake.sent.includes('ping'), 'and never pinged');
+  stop();
+});
+
+test('a room canvas kept in the browser is shown only to the person it was kept for; a refused connection clears it and shows the gate', async (t) => {
+  const cache = memoryCache();
+  const room = (open: () => Socket) => daemonSource({ name: 'room', canvasId: 'c1', url: 'wss://avec.dev/c/c1/sync', open, retryMs: [60_000] });
+  const first = new CanvasStore({ cache });
+  t.after(() => first.stop());
+  const a = fakeSocket();
+  first.use(room(() => a.socket));
+  await new Promise((r) => setTimeout(r, 0));
+  a.socket.onopen?.({});
+  a.receive({ t: 'welcome', canvasId: 'c1', head: 5, logId: 'L', person: 'p_anna' });
+  a.receive({ t: 'entries', entries });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal([...cache.held.values()][0]?.person, 'p_anna');
+  const key = [...cache.held.keys()][0]!;
+
+  // Someone else in the same browser.
+  const second = new CanvasStore({ cache });
+  t.after(() => second.stop());
+  const b = fakeSocket();
+  second.use(room(() => b.socket));
+  await new Promise((r) => setTimeout(r, 0));
+  b.socket.onopen?.({});
+  b.receive({ t: 'welcome', canvasId: 'c1', head: 5, logId: 'L', person: 'p_bo' });
+  assert.equal(second.getSnapshot().state.seq, 0, 'Bo never sees what was kept for Anna');
+  assert.deepEqual(b.sent.at(-1), { t: 'hello', canvasId: 'c1', since: 0 });
+
+  // Anna again, but the room refuses her now (taken off, signed out): nothing is shown, and it is gone.
+  cache.append(key, 'L', entries, 'p_anna');
+  const third = new CanvasStore({ cache });
+  t.after(() => third.stop());
+  const c = fakeSocket();
+  third.use(room(() => c.socket));
+  await new Promise((r) => setTimeout(r, 0));
+  c.socket.close();
+  assert.equal(third.getSnapshot().state.seq, 0);
+  assert.equal(third.getSnapshot().status, 'failed', 'the page shows its gate');
+  assert.equal(cache.held.size, 0, 'what was kept is gone');
+});
+
+test('progress no longer said is gone from the page', () => {
+  const store = new CanvasStore();
+  const m = manual('daemon');
+  store.use(m.source);
+  m.sink().progress?.({ work: {}, captures: { lane_a: { versionId: 'v_1', phase: 'updating', at: 2 } } });
+  assert.equal(store.getSnapshot().state.captures?.['lane_a']?.phase, 'updating');
+  m.sink().progress?.({ work: {}, captures: {} }); // Its Mac left.
+  assert.equal(store.getSnapshot().state.captures?.['lane_a'], undefined);
+});
+
+test('ready means caught up to the head the welcome named', () => {
+  const fake = fakeSocket();
+  const r = recorder();
+  const { stop } = daemonSource({ open: () => fake.socket }).start(r.sink);
+  fake.socket.onopen?.({});
+  fake.receive({ t: 'welcome', canvasId: 'local', head: 5 });
+  fake.receive({ t: 'entries', entries: entries.slice(0, 2) });
+  assert.notEqual(r.statuses.at(-1), 'ready', 'two of five is not caught up');
+  fake.receive({ t: 'entries', entries: entries.slice(2) });
+  assert.equal(r.statuses.at(-1), 'ready');
+  stop();
+});
+
+test('a browser slow to read its kept copy does not hold up the connection for long', async (t) => {
+  const stuck = { load: () => new Promise<undefined>(() => {}), append: () => {}, clear: () => {} };
+  const store = new CanvasStore({ cache: stuck });
+  t.after(() => store.stop());
+  let opened = false;
+  const fake = fakeSocket();
+  store.use(daemonSource({ open: () => ((opened = true), fake.socket) }));
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.ok(opened, 'it connected anyway');
 });

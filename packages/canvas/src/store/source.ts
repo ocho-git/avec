@@ -1,5 +1,6 @@
 // Where log entries come from. The store does not care which: a fixture file in development,
 // the daemon's WebSocket in private mode, the shared room later.
+import type { Progress } from '@avec/protocol';
 import type { ChatItem, LogEntry, Op, Presence } from '@avec/protocol';
 import type { ChatTarget, ConversationCommand, ConversationResult, ConversationUpdate } from '@avec/protocol';
 
@@ -27,12 +28,23 @@ export interface SourceSink {
   entries(entries: LogEntry[]): boolean;
   /** Drops everything held. Called when the log on the other side is not the one these entries came from. */
   reset(): void;
+  /** The name of the log what is held came from, when it was kept in the browser. */
+  knownLogId?(): string | undefined;
+  /** The other side named its log. */
+  logIdIs?(logId: string): void;
+  /**
+   * The welcome came: the store shows what this browser kept only if it was kept for this person and this log.
+   * `dropped`: it was not, so the source asks again from the start.
+   */
+  welcomed?(info: { person?: string; logId?: string }): 'kept' | 'dropped' | 'none';
   status(status: SourceStatus): void;
   /**
    * The lanes where an agent session is idle and waiting for comments, as the daemon last said. Null when it is
    * not known (not said yet, or the connection dropped). Not part of the log.
    */
   listening?(lanes: string[] | null): void;
+  /** Where delivery and captures stand now, as the daemon or the room last said. Not part of the log. */
+  progress?(progress: Progress): void;
   /** The Macs connected right now, as the room last said; null when not known. Not part of the log. */
   hosts?(online: string[] | null): void;
   /** On a Mac's own page, while it shares: which Mac this is in the room, and who owns it there. */
@@ -80,5 +92,7 @@ export interface LogSource {
   readonly name: SourceName;
   /** Prefix of image addresses: `${imageBase}/images/<hash>`. Empty for this page's own server. */
   readonly imageBase: string;
+  /** Names this canvas's log for keeping it in the browser. Absent: nothing is kept. */
+  readonly cacheKey?: string;
   start(sink: SourceSink): SourceHandle;
 }

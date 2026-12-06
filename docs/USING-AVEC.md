@@ -4,15 +4,24 @@ Avec turns your app’s Git checkout into a canvas of real captured screens. Pin
 
 ## First setup
 
-Install Avec and connect your app as in [SETUP.md](SETUP.md). In short: install the release archive, run `avec setup claude` or `avec setup codex` in your app's checkout, open a new chat, and run `avec open`.
+Install Avec as in [SETUP.md](SETUP.md): one line in a terminal, then `/avec` in a Claude chat in your app's project. `/avec` starts Avec if needed, adds the project and opens its canvas, beside the chat in the desktop app's Browser pane or in your browser.
 
-- `avec setup` installs a LaunchAgent, so Avec keeps running after a restart. Skip it with `--no-launch-agent`; then `avec start` and `avec stop` start and stop Avec yourself.
-- `avec open` opens the canvas with a one-time link that signs that browser in as the owner. The local canvas page needs it.
-- Claude: open a new chat after setup, since the plugin's tools only load in a new chat. Then type `/avec-connect`.
-- Codex: when setup runs inside your chat, it links that chat; otherwise run `avec connect codex <chat-id>`. Trust Avec's hooks when Codex asks, then start a new chat or restart the app. In the Codex desktop app, automatic before and after pictures of a turn are not proven yet; comments and replies are.
-- Both: `avec context <thread> --agent codex` (or `claude`) and `avec reply <thread> --agent codex --receipt <receipt> --status done --text "…"` work without waiting for the plugin's tools. Use the receipt from the read you acted on.
+- **The first build waits for your yes.** A project Avec has not built before runs none of its own build commands until you say yes on the card on the canvas, in your own browser. `/avec`, `avec open`, `avec capture` and the agent's tools say so and wait. A worktree of a project you already allowed needs no card while its build inputs are as they were where it began; change one and the card is back.
+  - **What the worktree card covers:** the screen map, the Xcode project and its build-phase scripts, `project.yml`, Swift, CocoaPods, Ruby, fastlane and npm files and lockfiles, tool configs (`*.config.*`), shell scripts, `scripts/`, `.env` files, the files the map's commands name, and anything git was told to hide there (assume-unchanged, skip-worktree, the exclude list, a link in place of a folder, a submodule that differs).
+  - **What it does not cover:** installed packages git does not track (`node_modules`, `Pods`, `.build`), and anything outside the worktree that the build reads, such as your shell profile or global tools.
 
-Ask the agent to prepare stable accessibility identifiers, deterministic previews and `.avec/map.json`, following the canvas-ready skill. Then `avec capture <simulator-id>` builds and captures the first screens. `avec doctor` reports what works and what to do next. Click **Share → Share on avec.dev** in the project canvas when you want others to see it.
+  A change someone else asked for is held the same way: only your answer on the card releases it, never a command.
+- **Two ways in.** `avec open` opens the canvas in your browser as its owner, with a link that works once, for a minute. The canvas beside a Claude chat is a viewer: it shows the canvas and takes comments, but answers nothing for you. Approvals, run requests, the first-build card, trusting a browser and sharing say "Answer this in your own browser."
+- **The chat links by itself.** A Claude chat in an Avec project links by itself, and the chat you last typed in is the one that gets comments (a delivery already on its way finishes where it is). `/avec-connect` switches at once. A recent Claude Code brings Avec's tools from the plugin itself; an older one loads them from the plugin's tool server, which needs a new chat.
+- **What runs without asking.** Reading a comment thread and replying on the canvas run without Claude's permission prompt: they only read from and write to Avec, a reply is one line on a thread you can see, and one read allows one reply. Building and capturing always ask, since they run the project's own commands, and Avec still asks you before a build someone else requested. To have every Avec tool ask, turn off the plugin setting `quietTools`.
+- **The status line** under the prompt always says where Avec stands in an Avec project, such as `Avec · main · linked · 2 comments waiting · screens updating`, or the one reason it is not working and what fixes it, such as `Avec · stopped · run avec start`, `Avec · in use by another chat · type /avec-connect` or `Avec · updated · open a new chat`. Outside Avec's projects it says nothing.
+- **Codex:** `avec setup codex` in the project; inside a Codex chat it links that chat, otherwise run `avec connect codex <chat-id>`. Trust Avec's hooks when Codex asks, then start a new chat or restart the app. In the Codex desktop app, automatic before and after pictures of a turn are not proven yet; comments and replies are.
+- **Both:** `avec context <thread> --agent codex` (or `claude`) and `avec reply <thread> --agent codex --receipt <receipt> --status done --text "…"` work without waiting for the plugin's tools. Use the receipt from the read you acted on.
+- `avec setup` and the one-line install start Avec at login. Skip that with `--no-launch-agent`; then `avec start` and `avec stop` start and stop Avec yourself. A stop lasts until `avec start`.
+
+Ask the agent to prepare stable accessibility identifiers, deterministic previews and `.avec/map.json`, following the canvas-ready skill. Then `avec capture` takes the first screens, in the simulator the project used last or the one that is booted (`avec capture <simulator-id>` picks another). `avec doctor` says what works and what to do next, and ends by checking the linked Claude chat answers.
+
+**Sharing.** Click **Share → Share on avec.dev** in the project canvas when you want others to see it. Sharing sends the project's name and this Mac's name to avec.dev, where you sign in if needed and approve this Mac once. A link you just started from this Mac's canvas needs one click: with no shared project yet, one is made with your project's name, and one named after it is picked by itself. Any other link shows the full page, with the choice. Then **Copy invite link** gives you a link anyone you send it to can use to comment. The local canvas's Share pane links to the shared project; the shared canvas linking back to this Mac comes later.
 
 ## People and permissions
 
@@ -26,19 +35,20 @@ Each person has a level on each Mac: 1 comment, 2 prompt agents, 3 start process
 ## Working together
 
 1. Use canvas comments for precise visual feedback. Pin to an element and describe the intended result. Tag `@claude` or `@codex` once; subsequent replies go to that provider until you release the discussion.
-2. Leave several comments if useful. Native delivery collects short bursts and keeps one canvas batch active per checkout. Comments arriving during the work remain pending. A reply acknowledges only the comments the agent read.
+2. Leave several comments if useful. Native delivery collects short bursts and keeps one canvas batch active per project. Comments arriving during the work remain pending. A reply acknowledges only the comments the agent read.
 3. Keep chatting normally. Use the native chat for planning, code questions, private information and tool approvals. Canvas messages identify the author and screen and link back to the discussion. If requests conflict, the agent should ask rather than guess.
 4. Review both the answer and the pictures. “Queued” means the chat has an inbox item; “Received” means it read context. Neither means the change is complete. Screen refresh has its own status, including failure. An unchanged view may reuse an earlier still when coverage shows its code did not change.
 5. Stop the agent in its chat if needed. `avec pause codex` or `avec pause claude` pauses further canvas delivery; it cannot remove a message already submitted to the app. Claude’s native adapter also pauses on an observed interruption. Use `avec resume <agent>` after reviewing unfinished work. If the native app cannot report Stop, Avec does not pretend it observed it; the unfinished batch remains in the original chat.
 6. Keep the Mac, daemon and linked chat available. Pending work survives daemon restarts. If delivery was interrupted at an uncertain point, inspect the chat before retrying. Do not resend the same request merely because a screenshot is still updating.
 
-Linking both providers is supported, but their canvas batches run one at a time in a checkout. Avec cannot prevent direct chat commands or another terminal from editing that folder. Use separate Git worktrees for genuinely parallel edits.
+Linking both providers is supported, but their canvas batches run one at a time in a project. Avec cannot prevent direct chat commands or another terminal from editing that folder. Use separate Git worktrees for genuinely parallel edits.
 
 ## What Avec does not do
 
 - A screenshot is a captured version, not proof that every screen or live device currently behaves that way. Review diffs, build and test as usual.
 - Avec does not infer all app states. Maintain the screen map and deterministic preview fixtures as the app changes.
 - Canvas comments cannot approve tools. Permissions remain with the Mac’s owner and the agent app.
+- If you switch a Claude chat to auto while it is idle, Avec only learns of it at your next message, so leave a chat you want comments held from in its asking mode, or pause Avec for it.
 - Native chat history and private planning are not copied into public canvas comments. Share deliberately.
 - Git fallback detects quiet changes even without hooks and does not attribute them to an agent. A source change during a build prevents attaching its pictures to the wrong version.
 - Native iOS and local web previews use different runtimes. See the native/web section below for web behavior and its shared-preview boundary. Real-phone capture remains separate work.
@@ -46,17 +56,17 @@ Linking both providers is supported, but their canvas batches run one at a time 
 
 ## Several projects on one Mac
 
-Run `avec open` from each project's checkout. One daemon serves them all on port 4747; each command opens a URL with that project's stable `project` ID. Use `avec open --no-browser` to print the link without opening a tab. The local root page (`http://127.0.0.1:4747/?local`) lists your projects with an **Open in new tab** link. The back arrow beside the project name returns to that list.
+Run `/avec` (or `avec open`) in each project. One Avec serves them all on port 4747; each command opens a URL with that project's stable `project` ID. Use `avec open --no-browser` to print the link without opening a tab. The local root page (`http://127.0.0.1:4747/?local`) lists your projects with an **Open in new tab** link. The back arrow beside the project name returns to that list.
 
 The **Projects** homepage uses the same cards as the signed-in website, with screen previews and local branch names. It also includes the shared project linked to this Mac. **All shared projects** opens the website, where your signed-in account lists the other shared projects you can access. Localhost cannot read the website's sign-in cookie, so those other memberships are not automatically listed locally. **New project** on localhost takes you to the setup prompt for another checkout.
 
-Keep as many project tabs open as you need. Each keeps its own project, versions, comments, agent subscriptions, viewport and panel settings. The tab title identifies the project and the canvas header shows its branch. Existing discussion links select the project they belong to. Closing a browser tab does not stop agents or queued work; `avec stop` stops the shared daemon for every local project.
+Keep as many project tabs open as you need. Each keeps its own project, versions, comments, agent subscriptions, viewport and panel settings. The tab title identifies the project and the canvas header shows its branch. Existing discussion links select the project they belong to. Closing a browser tab does not stop agents or queued work; `avec stop` stops Avec for every local project, until `avec start`.
 
-Each Git checkout is a project/lane; use separate worktrees for independent branches. Claude and Codex bindings and pause/resume apply to that checkout. Canvas work in one project does not block another project's agent queue.
+Each project is its own git repository. A Claude chat in a git worktree of a project (as the desktop app makes for a session) shows on that project's canvas as a lane of its own, named by its branch, and under the project's card on the Projects page, never as a project of its own; its first build needs your yes only if it changed what the build runs. Claude and Codex links and pause/resume apply per project. Canvas work in one project does not block another project's agent queue.
 
 For simultaneous live apps, assign a different simulator to each project with `avec capture <simulator-id>`. All live viewing and input addresses name the project. Projects can share a device for serialized captures, but live controls are unavailable while the device is assigned to multiple projects: use separate devices to avoid controlling another app. Builds and captures targeting one device queue together. Three canvas tabs alone do not require three booted simulators.
 
-Sharing is scoped to the project open in the canvas. Click **Share → Share on avec.dev**, sign in and choose the shared destination. The daemon connects and syncs in the background without a restart. Other projects’ screenshots, comments and agent activity stay local. **Stop sharing** pauses uploads; already shared content remains on avec.dev. **Resume sharing** reuses the connection. Currently one project per local daemon can sync to a shared canvas at a time; other local tabs keep working. Older unscoped configurations require relinking explicitly. `avec share` in a checkout also scopes its link to that checkout.
+Sharing is scoped to the project open in the canvas. Click **Share → Share on avec.dev** and approve this Mac on avec.dev (see Sharing above). Avec links and syncs in the background without a restart. Other projects’ screenshots, comments and agent activity stay local. **Stop sharing** pauses uploads; already shared content remains on avec.dev. **Resume sharing** reuses the connection. Currently one project per local daemon can sync to a shared canvas at a time; other local tabs keep working. Older unscoped configurations require relinking explicitly. `avec share` in a checkout also scopes its link to that checkout.
 
 ## Native and web projects
 

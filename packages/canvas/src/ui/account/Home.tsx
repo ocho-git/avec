@@ -134,6 +134,9 @@ function Card({ canvas, now, me }: { canvas: ProjectCard; now: number; me: strin
                 </Fragment>
               ))}
             </span>
+            {canvas.branches && canvas.branches.length > 0 && (
+              <span className="card-branches">Also on {canvas.branches.length === 1 ? 'branch' : 'branches'} {canvas.branches.join(', ')}</span>
+            )}
             {(canvas.listening ?? 0) > 0 && (
               <span className="card-agent">
                 <span className="card-dot" aria-hidden="true" />

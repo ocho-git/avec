@@ -1,4 +1,5 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
+import { resendId, type Pending } from '../model/resend.ts';
 import { Avatar, useDirectory } from './People.tsx';
 import { actorName } from '../model/people.ts';
 import { authorName, describeAnchor } from '../model/inbox.ts';
@@ -99,10 +100,17 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
   const answering = answersReplies(state, thread.id);
   const release = () => propose({ type: 'thread.released', threadId: thread.id, released: answering !== undefined });
 
+  const pending = useRef<Pending | null>(null);
   const send = async (text: string): Promise<string | null> => {
-    const comment = { id: newId('cm'), threadId: thread.id, author: { kind: 'system' } as Actor, text, mentions: [], createdAt: 0 };
-    const added = await propose({ type: 'comment.added', comment });
-    if (!added.ok) return added.reason;
+    // The same text sent again after a failure keeps its id: if the first try reached the Mac, it is not added twice.
+    const attempt = (pending.current = resendId(pending.current, `${thread.id}\n${text}`, () => newId('cm')));
+    if (!state.comments[attempt.id]) {
+      const comment = { id: attempt.id, threadId: thread.id, author: { kind: 'system' } as Actor, text, mentions: [], createdAt: 0 };
+      const added = await propose({ type: 'comment.added', comment });
+      // Refused as a reused id: the earlier try got there after all.
+      if (!added.ok && !/reused id/i.test(added.reason)) return added.reason;
+    }
+    pending.current = null;
     if (resolved && mayChange) {
       const reopened = await propose({ type: 'thread.reopened', threadId: thread.id });
       if (!reopened.ok) return reopened.reason;

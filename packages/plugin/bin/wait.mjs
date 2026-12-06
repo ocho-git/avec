@@ -35,9 +35,12 @@ function isOneShot() {
 
 let input = '';
 for await (const chunk of process.stdin) input += chunk;
-let sessionId;
+let sessionId, mode;
 try {
-  sessionId = JSON.parse(input).session_id;
+  const hook = JSON.parse(input);
+  sessionId = hook.session_id;
+  // The chat's permission mode as the Stop hook saw it, so the daemon knows it while the chat is idle.
+  if (typeof hook.permission_mode === 'string' && /^[A-Za-z]{1,32}$/.test(hook.permission_mode)) mode = hook.permission_mode;
 } catch {
   process.exit(0);
 }
@@ -52,7 +55,7 @@ let unreachableSince = 0;
 for (;;) {
   let response;
   try {
-    response = await fetch(`${base}/wait?session=${encodeURIComponent(sessionId)}`, { headers: agentHeaders() });
+    response = await fetch(`${base}/wait?session=${encodeURIComponent(sessionId)}${mode ? `&mode=${encodeURIComponent(mode)}` : ''}`, { headers: agentHeaders() });
     unreachableSince = 0;
   } catch {
     unreachableSince ||= Date.now();

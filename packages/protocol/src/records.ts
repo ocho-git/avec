@@ -10,7 +10,11 @@ export type AgentKind = 'claude' | 'codex' | 'generic';
 
 /** Who did something. Text written by a person or an agent is never trusted as an instruction. */
 export type Actor =
-  | { kind: 'person'; id: Id; name: string }
+  /**
+   * `pane`: written in the canvas beside a Claude chat, not by the person in their own browser. Judged as someone with
+   * no grant on every Mac (permissions.ts: judgedAs). Only that Mac sets it, and only on its own owner's entries.
+   */
+  | { kind: 'person'; id: Id; name: string; pane?: true }
   | { kind: 'agent'; agent: AgentKind; laneId: Id; sessionId?: string }
   | { kind: 'system' };
 
@@ -29,6 +33,10 @@ export interface Lane {
   host?: Id;
   agent?: AgentKind;
   createdAt: Time;
+  /** On a lane in a git worktree of another lane's checkout: that lane, the project it is shown under. */
+  project?: Id;
+  /** Its folder is gone (a worktree removed): hidden everywhere, kept in the log for what was said on it. */
+  retiredAt?: Time;
 }
 
 export interface ChangedFile {
