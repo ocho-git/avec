@@ -97,15 +97,20 @@ Measured through a throwaway daemon on the throwaway zwaailicht clone, one body-
 - **The 48 size previews (4 other sizes) take 11.3 to 11.5 s after that.** About 0.24 s a picture, with regions, through the daemon's stills.
 - **Save to the last of 60 pictures: 46.7 s median, 47.8 s worst.** Today's path took 28.8 s for the 6 exact stills alone.
 
+Then, as decided for Jip: the project's own size is drawn off screen too, first, and the exact stills follow in the background. Same edit, 3 runs:
+
+- **Save to the previews of the project's own size on the canvas: 6.1 to 6.3 s** (16.4 s on the first change after the host starts).
+- **Save to all 60 previews: 17.4 to 17.7 s.**
+- **Save to the exact stills, each replacing its preview: 53.3 to 53.7 s.** They come after the other sizes, at the back of the simulator's queue, and stop when a newer change or a live view comes.
+
 What building it found:
 
-- **The exact stills are the slow part now.** Drawing the project's own size off screen as well would bring a change to about 13 s for every picture, at the cost of the status bar and of tall stitching on that size.
-- **A size preview has no status bar, and is as tall as the device.** Tall screens are stitched only on the exact one.
+- **A size preview has no status bar.** The exact still brings it.
+- **A scrolling screen is drawn whole off screen where its scroll view grows with the window.** In zwaailicht, 10 of 30 states draw whole: NearbySheet list and withAlert, IncidentDetail live, ambulanceOnly, large and cleared, Menu default and policeHidden, Neighbourhood figures, VehicleTiles all. The other 20 fit on one screen. None fell back to the first screen only.
 - **Network images get no second pass yet.**
 - **The in-view order works on this Mac's own canvas.** A shared canvas does not pass it on yet.
 
 ## Open for Jip
 
-1. **The exact stills:** keep them on screen (exact, 34 s for 12), or draw the project's own size off screen too (about 13 s for all 60, no status bar, no tall stitching), with the exact ones on the next full build?
-2. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.
-3. Is there an app that builds for iPad or Mac to test those groups with?
+1. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.
+2. Is there an app that builds for iPad or Mac to test those groups with?

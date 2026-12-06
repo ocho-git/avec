@@ -1,7 +1,8 @@
 // Spike 24: the daemon's hot reload end to end on the throwaway zwaailicht clone, through a throwaway daemon
 // (its own AVEC_HOME and port, never Jip's).
 //   node drive.mjs setup                       register the clone, say yes to its first build, first capture
-//   node drive.mjs turn <file> <regex> <repl>  one turn: prompt, save, stop; time from the stop to the last still
+//   node drive.mjs turn <file> <regex> <repl>  one turn: prompt, save, stop; seconds from the save to the previews of
+//                                              the project's own size, to all previews, and to the exact stills
 // {n} in the replacement becomes a new number each run.
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -75,9 +76,15 @@ if (mode === 'setup') {
     if (end) break;
     await sleep(20);
   }
-  const frames = entries.slice(before).filter((e) => e.op.type === 'frame.captured' && e.op.frame.versionId === version?.id);
-  const last = Math.max(...frames.map((f) => f.seen));
-  const row = { file, pattern, saved, stopToLastStillS: frames.length ? +((last - stopped) / 1000).toFixed(2) : null, saveToLastStillS: frames.length ? +((last - saved) / 1000).toFixed(2) : null, stills: frames.length, phase: end?.op.phase, note: end?.op.note };
+  // The exact stills of the project's own size follow in the background: wait until each own-size preview has one.
+  const mine = () => entries.slice(before).filter((e) => e.op.type === 'frame.captured' && e.op.frame.versionId === version?.id);
+  const own = (f) => !f.op.frame.subject.size;
+  const previews = () => mine().filter((f) => own(f) && f.op.frame.sizePreview);
+  const exacts = () => mine().filter((f) => own(f) && !f.op.frame.sizePreview);
+  while (Date.now() - stopped < 180_000 && (!previews().length || exacts().length < previews().length)) await sleep(50);
+  const frames = mine();
+  const s = (list) => list.length ? +((Math.max(...list.map((f) => f.seen)) - saved) / 1000).toFixed(2) : null;
+  const row = { file, pattern, saved, saveToOwnPreviewsS: s(previews()), saveToExactS: s(exacts()), saveToAllPreviewsS: s(frames.filter((f) => f.op.frame.sizePreview)), ownPreviews: previews().length, exact: exacts().length, stills: frames.length, phase: end?.op.phase, note: end?.op.note };
   appendFileSync(join(here, 'out/turns.jsonl'), JSON.stringify(row) + '\n');
   console.log(JSON.stringify(row));
 }
