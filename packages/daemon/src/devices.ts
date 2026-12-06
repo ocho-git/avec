@@ -8,7 +8,7 @@
 // agent off.
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import {
-  deviceCode, deviceIdFromHash, deviceKeyText, laneOfTake, levelOn, mayChangeThread, ownsLane, signedText, SIGNATURE_MAX_AGE_MS,
+  deviceCode, deviceIdFromHash, deviceKeyText, judgedAs, laneOfTake, levelOn, mayChangeThread, ownsLane, signedText, SIGNATURE_MAX_AGE_MS,
   type DeviceKey, type Id, type Lane, type LogEntry, type SignedOp,
 } from '@avec/protocol';
 import type { Lanes } from './lanes.ts';
@@ -119,7 +119,8 @@ export class Devices {
     const { op, actor } = entry;
     const state = this.store.state;
     const here = this.lanes.here;
-    const person = actor.kind === 'person' ? actor.id : undefined;
+    // Written in the canvas beside a Claude chat on another Mac: judged as the pane's, never as that Mac's owner.
+    const person = judgedAs(actor);
     switch (op.type) {
       case 'approval.answered': {
         const lane = this.#local(state.approvals[op.requestId]?.laneId);

@@ -5,6 +5,7 @@
 // - viewer: the canvas in a pane Claude can drive (`/avec`). It shows the canvas and takes comments, and can answer
 //   nothing on the owner's behalf: tool approvals are the owner's alone, and an agent must never be able to give one.
 import { createHmac, randomBytes } from 'node:crypto';
+import { PANE_PERSON } from '@avec/protocol';
 
 /** How long a code stays good: long enough to click, short enough that a copy found later is useless. */
 export const OPEN_CODE_MS = 60_000;
@@ -61,7 +62,7 @@ export function viewerMay(method: string | undefined, path: string): boolean {
  * follows text it sees there must not prompt an agent as the owner. With no grant of its own, its tags wait for the
  * owner's yes on the canvas, it is held from chats that act without asking, and it changes only threads it started.
  */
-export const PANE_ACTOR = { kind: 'person' as const, id: 'p_claudepane', name: 'Claude’s pane' };
+export const PANE_ACTOR = { kind: 'person' as const, id: PANE_PERSON, name: 'Claude’s pane', pane: true as const };
 
 /** Changes a viewer may propose: comments, marks on the canvas, and what they have seen. Nothing that answers or grants. */
 export const VIEWER_OPS = new Set(['thread.opened', 'comment.added', 'thread.seen', 'thread.resolved', 'thread.reopened', 'stroke.added', 'stroke.removed', 'media.added', 'media.removed']);

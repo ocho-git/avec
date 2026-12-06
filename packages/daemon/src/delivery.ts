@@ -1,7 +1,7 @@
 // What an agent is shown when comments reach it. One renderer for every path: a hook's answer, a woken turn,
 // a linked Claude chat and a linked Codex chat all get the same fence, the same author roles and the same hold.
 import { randomBytes } from 'node:crypto';
-import { ID_PATTERN, levelOn, mayReachAgent, ownsLane, type AgentKind, type CanvasState, type Comment, type Frame, type Here, type Id, type Lane, type Thread } from '@avec/protocol';
+import { ID_PATTERN, judgedAs, levelOn, mayReachAgent, ownsLane, type AgentKind, type CanvasState, type Comment, type Frame, type Here, type Id, type Lane, type Thread } from '@avec/protocol';
 
 /**
  * Permission modes in which the agent asks before it acts. Only a chat in one of these is handed other people's
@@ -47,7 +47,7 @@ export interface DeliveryOptions {
  */
 export function heldFor(state: CanvasState, here: Here, comments: readonly Comment[], mode: string | undefined): Comment[] {
   if (mode && ASKING_MODES.has(mode)) return [];
-  return comments.filter((c) => c.author.kind === 'person' && !ownsLane(state.lanes[state.threads[c.threadId]?.anchor.laneId ?? ''], c.author.id, here));
+  return comments.filter((c) => c.author.kind === 'person' && !ownsLane(state.lanes[state.threads[c.threadId]?.anchor.laneId ?? ''], judgedAs(c.author)!, here));
 }
 
 /**
@@ -89,7 +89,7 @@ export function renderDelivery(state: CanvasState, here: Here, waiting: readonly
     const thread = state.threads[comment.threadId];
     const where = thread ? `${anchorWords(thread, quoted)}${thread.strokes?.length ? ', about something they drew on it' : ''}` : 'the canvas';
     const lane = state.lanes[thread?.anchor.laneId ?? ''];
-    const who = comment.author.kind === 'person' ? `${quoted(comment.author.name)} (${roleOn(state, lane, comment.author.id, here)})` : 'someone';
+    const who = comment.author.kind === 'person' ? `${quoted(comment.author.name)} (${roleOn(state, lane, judgedAs(comment.author)!, here)})` : 'someone';
     const first = state.threadComments[comment.threadId]?.[0];
     const followUp = first && first !== comment.id ? (originals.has(comment.threadId) ? ` A follow-up to comment ${idOf(first)}, given below for context.` : ' A follow-up: read the thread for what came before.') : '';
     const link = options.baseUrl && thread ? ` Open it: ${threadLink(options.baseUrl, thread.anchor.laneId, thread.id)}` : '';

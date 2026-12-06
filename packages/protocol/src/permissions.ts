@@ -12,6 +12,15 @@ export interface Here {
   owners?: ReadonlySet<Id>;
 }
 
+/** Who a change from the canvas beside a Claude chat is judged as, on every Mac: nobody with a grant. */
+export const PANE_PERSON = 'p_claudepane';
+
+/** The id a person's words and changes are judged by: the pane's for anything marked as written there. */
+export function judgedAs(author: { kind: string; id?: Id; pane?: boolean }): Id | undefined {
+  if (author.kind !== 'person') return undefined;
+  return author.pane === true ? PANE_PERSON : author.id;
+}
+
 export const hostOf = (lane: Lane | undefined, here: Here = {}): Id | undefined => lane?.host ?? here.host;
 
 /** Whether `person` owns the Mac that hosts `lane`. */
@@ -31,14 +40,16 @@ export function mayChangeThread(state: CanvasState, threadId: Id, person: Id, he
   if (canvasOwner) return true;
   const author = commentsOf(state, threadId)[0]?.author;
   const self = (id: Id) => id === person || (here.owners?.has(person) === true && here.owners.has(id));
-  return (author?.kind === 'person' && self(author.id)) || ownsLane(state.lanes[thread.anchor.laneId], person, here);
+  const by = author ? judgedAs(author) : undefined;
+  return (by !== undefined && self(by)) || ownsLane(state.lanes[thread.anchor.laneId], person, here);
 }
 
 /** Who may remove a drawing or a picture: whoever made it, and the canvas's owner. */
-export function mayRemoveMark(author: { kind: string; id?: Id } | undefined, person: Id, here: Here = {}, canvasOwner = false): boolean {
+export function mayRemoveMark(author: { kind: string; id?: Id; pane?: boolean } | undefined, person: Id, here: Here = {}, canvasOwner = false): boolean {
   if (canvasOwner) return true;
-  if (author?.kind !== 'person' || !author.id) return false;
-  return author.id === person || (here.owners?.has(person) === true && here.owners.has(author.id));
+  const by = author ? judgedAs(author) : undefined;
+  if (!by) return false;
+  return by === person || (here.owners?.has(person) === true && here.owners.has(by));
 }
 
 /** Whether `person` was taken off the canvas and no Mac's owner has let them back in since. */
@@ -72,8 +83,9 @@ export function mayReachAgent(state: CanvasState, comment: Comment, here: Here =
   const lane = state.lanes[state.threads[comment.threadId]?.anchor.laneId ?? ''];
   // Written before its author was taken off the canvas, or while they are off it: it stays with people.
   const removedAt = state.removed?.[comment.author.id];
-  if (!ownsLane(lane, comment.author.id, here) && removedAt !== undefined && comment.createdAt <= removedAt) return 'rejected';
-  const level = levelOn(state, lane, comment.author.id, here);
+  const author = judgedAs(comment.author)!;
+  if (!ownsLane(lane, author, here) && removedAt !== undefined && comment.createdAt <= removedAt) return 'rejected';
+  const level = levelOn(state, lane, author, here);
   if (level === 0) return 'rejected';
   if (level >= 2) return 'yes';
   const answer = state.answers[comment.id];

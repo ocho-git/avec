@@ -7,7 +7,7 @@
 // its web preview is stopped and nothing builds it: not the build and stills after a turn, not a take's build, not
 // the agent's own `build_app`. The log says the build waits (`run.waiting`); the Mac's owner, or someone at level 3
 // here, says yes (`run.allowed`), checked on this Mac, and it builds, takes its stills and restarts the preview as usual.
-import { laneOfTake, levelOn, ownsLane, type Comment, type Id, type Lane, type LogEntry, type Take, type Version } from '@avec/protocol';
+import { judgedAs, laneOfTake, levelOn, ownsLane, type Comment, type Id, type Lane, type LogEntry, type Take, type Version } from '@avec/protocol';
 import { git, snapshot } from './git.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
@@ -70,8 +70,8 @@ export class Runs {
 
   /** The first author among these comments who may not start processes there. */
   restrictedAuthor(lane: Lane, comments: readonly Comment[]): Who | undefined {
-    const c = comments.find((c) => c.author.kind === 'person' && this.restricted(lane, c.author.id));
-    return c?.author.kind === 'person' ? { id: c.author.id, name: c.author.name } : undefined;
+    const c = comments.find((c) => c.author.kind === 'person' && this.restricted(lane, judgedAs(c.author)!));
+    return c?.author.kind === 'person' ? { id: judgedAs(c.author)!, name: c.author.name } : undefined;
   }
 
   #hold(laneId: Id): Hold | undefined {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  ID_PATTERN, admit, apply, comparable, emptyProgress, emptyState, forShare, fromHost, overlayProgress, parseClientMessage, parseServerMessage, progressOf, replay, takeProgress,
+  ID_PATTERN, admit, apply, comparable, emptyProgress, emptyState, forShare, fromHost, mayReachAgent, overlayProgress, parseClientMessage, parseServerMessage, progressOf, replay, takeProgress,
   type Actor, type CanvasState, type Comment, type Frame, type Lane, type LogEntry, type Op,
 } from '../src/index.ts';
 
@@ -391,4 +391,52 @@ test('a still with one very long label is kept, the label cut, not refused', () 
   const op: Op = { type: 'frame.captured', frame: { id: 'f_longlabel1', laneId: 'lane_annaapp', versionId: 'v_1longlab', subject: { screenId: 'Home' }, source: 'preview', title: 'Home', image: { hash: 'a'.repeat(32), width: 1, height: 1, scale: 1 }, regions: [{ kind: 'TextView', label: long, value: long, frame: { x: 0, y: 0, width: 1, height: 1 } }], capturedAt: 1 } };
   assert.equal(typeof take({ at: 3, actor: { kind: 'system' }, op }, 'host_anna', anna), 'object');
   assert.equal(room.state.frames['f_longlabel1']!.regions[0]!.label!.length, 2000);
+});
+
+test('a comment from Claude’s pane keeps its mark through the room, so the owner’s other Mac judges it as the pane’s', () => {
+  const { room, take, opened } = twoMacs();
+  const base: Lane = { id: 'lane_second', title: 'second', platform: 'ios', repoRoot: 'second', branch: 'main', owner: 'p_jip', createdAt: 0 };
+  take({ at: 2, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: base } }, 'host_jip2', jip);
+  const pane: Actor = { kind: 'person', id: 'p_claudepane', name: 'Claude’s pane', pane: true };
+  // On Jip's first Mac, the pane tags @claude on a lane of his second Mac.
+  const sent = take({ at: 3, actor: pane, op: opened('th_pane0001', 'c_pane0001', 'th_pane0001', 'lane_second', pane) }, 'host_jip', jip);
+  assert.equal(typeof sent, 'object', String(sent));
+  const comment = room.state.comments['c_pane0001']!;
+  assert.deepEqual(comment.author, { kind: 'person', id: 'p_jip', name: 'Jip', pane: true }, 'still Jip, marked as written in the pane');
+  assert.deepEqual((sent as LogEntry).actor, { kind: 'person', id: 'p_jip', name: 'Jip', pane: true });
+  const second = { host: 'host_jip2', owners: new Set(['p_jip']) };
+  assert.equal(mayReachAgent(room.state, comment, second), 'waiting', 'his second Mac holds it for his yes, as the first does');
+  // His own comment, in his own browser, reaches it.
+  take({ at: 4, actor: jip, op: opened('th_jip00001', 'c_jip00001', 'th_jip00001', 'lane_second', jip) }, 'host_jip', jip);
+  assert.equal(mayReachAgent(room.state, room.state.comments['c_jip00001']!, second), 'yes');
+  // A Mac from before the mark sends the pane's own name: the room marks it all the same.
+  take({ at: 5, actor: { kind: 'person', id: 'p_claudepane', name: 'Claude’s pane' }, op: opened('th_pane0002', 'c_pane0002', 'th_pane0002', 'lane_second', { kind: 'person', id: 'p_claudepane', name: 'Claude’s pane' }) }, 'host_jip', jip);
+  assert.equal((room.state.comments['c_pane0002']!.author as { pane?: true }).pane, true);
+});
+
+test('a Mac sets the pane mark only on its own owner, the pane answers nothing, and no browser can carry the mark', () => {
+  const { room, take, opened } = twoMacs();
+  const pane: Actor = { kind: 'person', id: 'p_jip', name: 'Jip', pane: true };
+  // Anna's Mac claims Jip's pane: it is Anna's own, marked; never Jip's.
+  take({ at: 3, actor: pane, op: opened('th_anpane01', 'c_anpane01', 'th_anpane01', 'lane_annaapp', pane) }, 'host_anna', anna);
+  assert.deepEqual(room.state.comments['c_anpane01']!.author, { kind: 'person', id: 'p_anna', name: 'Anna', pane: true });
+  // Entries marked as the pane's that answer, grant or allow are refused.
+  for (const op of [
+    { type: 'grant.changed', host: 'host_jip', person: 'p_anna', level: 3 },
+    { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_x' },
+    { type: 'comment.answered', commentId: 'c_anpane01', answer: 'approved' },
+  ] as Op[]) assert.match(String(take({ at: 4, actor: pane, op }, 'host_jip', jip)), /pane answers nothing/);
+  // A pane entry's comment is the pane's, whatever author it names inside.
+  take({ at: 5, actor: pane, op: opened('th_pane0003', 'c_pane0003', 'th_pane0003', 'lane_zwaailicht', jip) }, 'host_jip', jip);
+  assert.equal((room.state.comments['c_pane0003']!.author as { pane?: true }).pane, true);
+  // Marks: the pane removes only its own drawings, not its owner's.
+  take({ at: 6, actor: jip, op: { type: 'stroke.added', stroke: { id: 'st_jip00001', anchor: { laneId: 'lane_zwaailicht' }, points: [[0, 0, 1], [1, 1, 1]], color: '#000000', width: 2, author: jip, createdAt: 6 } } as Op }, 'host_jip', jip);
+  take({ at: 6, actor: pane, op: { type: 'stroke.added', stroke: { id: 'st_pane0001', anchor: { laneId: 'lane_zwaailicht' }, points: [[0, 0, 1], [1, 1, 1]], color: '#000000', width: 2, author: jip, createdAt: 6 } } as Op }, 'host_jip', jip);
+  assert.equal(room.state.strokes['st_pane0001']!.author.kind === 'person' && (room.state.strokes['st_pane0001']!.author as { pane?: true }).pane, true);
+  assert.match(String(take({ at: 7, actor: pane, op: { type: 'stroke.removed', strokeId: 'st_jip00001' } }, 'host_jip', jip)), /Only whoever drew it/);
+  assert.equal(typeof take({ at: 7, actor: pane, op: { type: 'stroke.removed', strokeId: 'st_pane0001' } }, 'host_jip', jip), 'object');
+  // A browser on the shared canvas cannot mark its comment as the pane's, nor someone else's: the room writes the author.
+  const admitted = admit({ type: 'comment.added', comment: { id: 'c_brow0001', threadId: 'th_pane0003', text: 'hi', author: { kind: 'person', id: 'p_jip', name: 'Jip', pane: true } } } as unknown as Op, room.state, anna, () => true, 8);
+  assert.ok(typeof admitted === 'object' && admitted.type === 'comment.added');
+  assert.deepEqual(admitted.comment.author, anna);
 });
