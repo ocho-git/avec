@@ -867,7 +867,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (run.allowedAt !== undefined || !lane || !viewer.me || levelOn(state, lane, viewer.me, viewer.here) < 3) return [];
     const mine = ownsLane(lane, viewer.me, viewer.here);
     // A new checkout's first build is its owner's to allow, nobody else's.
-    if (run.by.id === 'new-checkout' && !mine) return [];
+    if ((run.by.id === 'new-checkout' || run.firstBuild) && !mine) return [];
     return [{ run, lane, mine }];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [state, rev, viewer]);
@@ -1761,7 +1761,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                 <span className="mac-notice-text">
                   {untrusted ?? (run.by.id === 'new-checkout'
                     ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
-                    : `${personName(state, run.by.id, viewer.names, run.by.name)}’s ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
+                    : run.firstBuild
+                      ? `${personName(state, run.by.id, viewer.names, run.by.name)}’s change is ready in ${lane.title}, whose build commands have not run on ${mac} yet. Build and run both?`
+                      : `${personName(state, run.by.id, viewer.names, run.by.name)}’s ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
                 </span>
                 {!untrusted && (
                   <button type="button" className="text-button" data-strong onClick={() => void allowRun(run)}>

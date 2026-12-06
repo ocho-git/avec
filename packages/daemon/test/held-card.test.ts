@@ -96,3 +96,44 @@ test('a hold met by a capture with no card open writes the card, so the owner is
     await until(() => own.store.meta(`run-hold:${lane.id}`) === 'null', 'the yes releases it');
   } finally { await own.close(); }
 });
+
+test('a first-build card never hides a hold: the card says both, and a yes to a card that did not name the hold leaves it held', async () => {
+  const repo = temp('repo4'), home = temp('home4');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const own = await startDaemon({ port: 0, home, tidyStills: false });
+  const owner = { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey };
+  try {
+    const lane = (await (await fetch(`http://127.0.0.1:${own.port}/lanes`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: repo }) })).json()) as Lane;
+    const firstOnly = own.store.state.runs![lane.id]!;
+    assert.equal(firstOnly.by.id, 'new-checkout', 'the first-build card, before anyone else’s words');
+    // Anna's words arrive before the owner answers. A yes to that card does not let go of her hold.
+    own.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, since: Date.now() }));
+    own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: firstOnly.versionId });
+    await until(() => own.store.state.runs![lane.id]!.by.id === 'p_anna', 'a new card names Anna');
+    assert.ok(own.store.meta(`run-hold:${lane.id}`)?.includes('Anna'), 'still held');
+    assert.equal(own.lanes.newCheckout(lane.id), undefined, 'the first build it showed is allowed');
+    own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: own.store.state.runs![lane.id]!.versionId });
+    await until(() => own.store.meta(`run-hold:${lane.id}`) === 'null', 'her card’s yes releases her hold');
+  } finally { await own.close(); }
+});
+
+test('a new project already holding a change shows one card that says both', async () => {
+  const repo = temp('repo5'), home = temp('home5');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const own = await startDaemon({ port: 0, home, tidyStills: false });
+  const owner = { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey };
+  try {
+    const lane = (await (await fetch(`http://127.0.0.1:${own.port}/lanes`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: repo }) })).json()) as Lane;
+    own.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, since: Date.now() }));
+    await fetch(`http://127.0.0.1:${own.port}/capture`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: repo }) });
+    const card = own.store.state.runs![lane.id]!;
+    assert.equal(card.by.id, 'p_anna');
+    assert.equal(card.firstBuild, true);
+    own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: card.versionId });
+    await until(() => own.store.meta(`run-hold:${lane.id}`) === 'null' && own.lanes.newCheckout(lane.id) === undefined, 'one yes covers both, as the card said');
+  } finally { await own.close(); }
+});

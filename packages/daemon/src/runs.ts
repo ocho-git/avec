@@ -112,8 +112,10 @@ export class Runs {
     const versionId = this.store.state.laneVersions[lane.id]?.at(-1);
     if (!hold || !versionId) return;
     const waiting = this.store.state.runs?.[lane.id];
-    if (waiting && waiting.allowedAt === undefined) return;
-    this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, by: hold.by });
+    const first = this.lanes.newCheckout(lane.id) !== undefined;
+    // An open card that already shows all of it is enough; a first-build card that does not name the hold is not.
+    if (waiting && waiting.allowedAt === undefined && waiting.by.id !== NEW_CHECKOUT_BY && (!first || waiting.firstBuild)) return;
+    this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, by: hold.by, ...(first ? { firstBuild: true as const } : {}) });
   }
 
   /**
@@ -161,7 +163,8 @@ export class Runs {
     const by = this.held(lane.id)?.by ?? this.#madeFor(lane, version);
     if (!by) return false;
     this.hold(lane.id, by);
-    this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: version.id, by: this.#hold(lane.id)!.by });
+    const first = this.lanes.newCheckout(lane.id) !== undefined;
+    this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: version.id, by: this.#hold(lane.id)!.by, ...(first ? { firstBuild: true as const } : {}) });
     return true;
   }
 
@@ -206,6 +209,8 @@ export class Runs {
   askCheckout(lane: Lane): void {
     const versionId = this.store.state.laneVersions[lane.id]?.at(-1);
     if (!versionId) return;
+    // A held change in it too: one card that says both, so a yes never lets go of a hold it did not show.
+    if (this.held(lane.id)) return this.askHeld(lane);
     const waiting = this.store.state.runs?.[lane.id];
     if (waiting && waiting.versionId === versionId && waiting.allowedAt === undefined) return;
     this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, by: { id: NEW_CHECKOUT_BY, name: lane.title } });
@@ -263,19 +268,24 @@ export class Runs {
       else console.log(`${new Date().toISOString()} a take’s build was allowed, but this Mac restarted since: its stills stay as they are`);
       return;
     }
-    // The yes releases the hold it names: the lane's own, or that of the lane whose folder holds it.
-    const holder = this.#holderOf(lane.id);
+    // The yes covers what its card showed, and nothing more: a hold it did not name stays, and so does a first build.
+    const showedHold = waiting.by.id !== NEW_CHECKOUT_BY;
+    const showedFirst = waiting.firstBuild === true || waiting.by.id === NEW_CHECKOUT_BY;
+    const holder = showedHold ? this.#holderOf(lane.id) : undefined;
     const hold = holder ? this.#hold(holder) : undefined;
     if (holder) this.store.setMeta(`run-hold:${holder}`, 'null');
-    // What was said yes to: the same state is never asked about again.
-    const tree = treeOf(lane.repoRoot);
-    if (tree) this.store.setMeta(`run-ok:${lane.id}`, tree);
-    // The yes to a new checkout's first build too, from its owner only: someone at level 3 may run a change, not
-    // say yes to a checkout's own build commands.
-    if (this.lanes.newCheckout(lane.id) && waiting.by.id === NEW_CHECKOUT_BY) {
+    // The yes to a new checkout's first build, from its owner only: someone at level 3 may run a change, not say yes
+    // to a checkout's own build commands.
+    if (this.lanes.newCheckout(lane.id) && showedFirst) {
       if (!ownsLane(lane, entry.actor.id, this.lanes.here)) return;
       this.lanes.checkoutAllowed(lane.id);
     }
+    // Anything still waiting gets its own card, and nothing builds until it is answered.
+    if (this.lanes.newCheckout(lane.id)) return this.askCheckout(lane);
+    if (this.held(lane.id)) return this.askHeld(lane);
+    // What was said yes to: the same state is never asked about again.
+    const tree = treeOf(lane.repoRoot);
+    if (tree) this.store.setMeta(`run-ok:${lane.id}`, tree);
     this.#options.run(lane, hold?.preview ?? false);
   }
 

@@ -122,7 +122,7 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'lane.chatShared': { laneId: id, shared: bool },
   'device.offered': { personId: str, deviceId: id, publicKey: isObject, name: str },
   'device.trusted': { deviceId: id, trusted: bool },
-  'run.waiting': { laneId: id, versionId: id, by: obj({ id: str, name: str }) },
+  'run.waiting': { laneId: id, versionId: id, by: obj({ id: str, name: str }), 'firstBuild?': (v) => v === true },
   'run.allowed': { laneId: id, versionId: id, 'signed?': signed },
 };
 
