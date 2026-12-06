@@ -122,8 +122,11 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'lane.chatShared': { laneId: id, shared: bool },
   'device.offered': { personId: str, deviceId: id, publicKey: isObject, name: str },
   'device.trusted': { deviceId: id, trusted: bool },
-  'run.waiting': { laneId: id, versionId: id, by: obj({ id: str, name: str }) },
-  'run.allowed': { laneId: id, versionId: id, 'signed?': signed },
+  'run.queued': { laneId: id, versionId: id, turnId: id },
+  'run.waiting': { laneId: id, versionId: id, by: obj({ id: str, name: str }), 'others?': arr(obj({ id: str, name: str })), 'firstBuild?': (v) => v === true, 'mine?': (v) => v === true, 'declined?': id, 'since?': (v) => typeof v === 'number' && Number.isFinite(v), 'also?': arr(obj({ laneId: id, versionId: id })), 'unread?': str },
+  'run.allowed': { laneId: id, versionId: id, 'firstBuild?': (v) => v === true, 'back?': (v) => v === true, 'card?': (v) => typeof v === 'number' && Number.isFinite(v), 'after?': (v) => typeof v === 'number' && Number.isFinite(v), 'signed?': signed },
+  'run.declined': { laneId: id, versionId: id, 'card?': (v) => typeof v === 'number' && Number.isFinite(v), 'signed?': signed },
+  'run.closed': { laneId: id },
 };
 
 /** Why an op is not the shape its type says, or undefined when it is. */

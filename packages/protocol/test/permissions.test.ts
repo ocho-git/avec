@@ -289,19 +289,69 @@ test('a drawing or picture is removed only by whoever made it, or the canvas’s
   assert.equal(propose(anna, { type: 'media.removed', mediaId: 'md_000001' }), undefined);
 });
 
-test('running a held change needs level 3 there; a browser offers only its own key', () => {
+test('only the Mac’s owner answers whether a held change runs; a browser offers only its own key', () => {
   const { state, propose } = room();
   apply(state, { seq: state.seq + 1, at: 5000, actor: { kind: 'system' }, op: { type: 'run.waiting', laneId: 'lane_zwaailicht', versionId: 'v_000001', by: { id: 'p_anna', name: 'Anna' } }, origin: { host: 'host_mac', seq: 7 } });
   propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 });
-  assert.match(propose(anna, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001' }) ?? '', /start processes/);
+  assert.match(propose(anna, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001' }) ?? '', /Only the owner/);
+  propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_bo', level: 3 });
+  assert.match(propose(bo, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001' }) ?? '', /Only the owner/, 'not someone at level 3 either');
   assert.match(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_old' }) ?? '', /not the one waiting/);
   assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001' }), undefined);
   assert.equal(state.runs?.lane_zwaailicht?.allowedAt, undefined, 'unsigned through the room: still asked');
   trustJipsBrowser(state);
-  assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001', signed }), undefined);
+  assert.match(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001', signed }) ?? '', /Reload/, 'a signed answer says which card it is for');
+  assert.match(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001', card: 4000, signed }) ?? '', /changed since/, 'not for a card asked before this one');
+  assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001', card: 5000, signed }), undefined);
   assert.equal(state.runs?.lane_zwaailicht?.allowedBy, 'p_jip');
   const key = { kty: 'EC', crv: 'P-256', x: 'q'.repeat(43), y: 'r'.repeat(43) } as const;
   const offered = admit({ type: 'device.offered', personId: 'p_jip', deviceId: `dv_${'b'.repeat(24)}`, publicKey: key, name: 'Chrome' }, state, anna);
   assert.equal(typeof offered === 'object' && offered.type === 'device.offered' && offered.personId, 'p_anna', 'always for whoever is signed in');
   assert.match(String(admit({ type: 'device.offered', personId: 'p_anna', deviceId: 'dv_nope', publicKey: key, name: 'x' }, state, anna)), /not a browser key/);
+});
+
+test('after a no, only the Mac’s owner may build the change after all', () => {
+  const { state, propose } = room();
+  trustJipsBrowser(state);
+  apply(state, { seq: state.seq + 1, at: 5000, actor: { kind: 'system' }, op: { type: 'run.waiting', laneId: 'lane_zwaailicht', versionId: 'v_000002', by: { id: 'p_anna', name: 'Anna' } }, origin: { host: 'host_mac', seq: 8 } });
+  propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_bo', level: 3 });
+  assert.equal(propose(jip, { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_000002', card: 5000, signed }), undefined);
+  const declinedAt = state.runs?.lane_zwaailicht?.declinedAt;
+  assert.ok(declinedAt, 'said no to');
+  assert.match(propose(jip, { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_000002', card: 5000, signed }) ?? '', /not the one waiting/, 'a no is not said twice');
+  assert.match(propose(bo, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000002' }) ?? '', /Only the owner/);
+  assert.match(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000002', card: 5000, signed }) ?? '', /changed since/, 'a yes given before the no is not Build it after all');
+  apply(state, { seq: state.seq + 1, at: 5100, actor: jip, op: { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000002', card: 5000 }, origin: { host: 'host_mac', seq: 9 } });
+  assert.equal(state.runs?.lane_zwaailicht?.allowedAt, undefined, 'nor when it reaches the state that way');
+  assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000002', card: 5000, after: declinedAt, signed }), undefined);
+  assert.equal(state.runs?.lane_zwaailicht?.allowedBy, 'p_jip', 'built after all');
+});
+
+test('only the Mac says a yes waits for a running turn: a person cannot, and it sticks only to a card said yes to', () => {
+  const { state, propose } = room();
+  apply(state, { seq: state.seq + 1, at: 6000, actor: { kind: 'system' }, op: { type: 'run.waiting', laneId: 'lane_zwaailicht', versionId: 'v_000003', by: { id: 'p_anna', name: 'Anna' } }, origin: { host: 'host_mac', seq: 9 } });
+  assert.match(propose(jip, { type: 'run.queued', laneId: 'lane_zwaailicht', versionId: 'v_000003', turnId: 'turn_1' }) ?? '', /cannot send/);
+  apply(state, { seq: state.seq + 1, at: 6001, actor: { kind: 'system' }, op: { type: 'run.queued', laneId: 'lane_zwaailicht', versionId: 'v_000003', turnId: 'turn_1' }, origin: { host: 'host_mac', seq: 10 } });
+  assert.equal(state.runs?.lane_zwaailicht?.queuedTurn, undefined, 'not before a yes');
+  trustJipsBrowser(state);
+  assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000003', card: 6000, signed }), undefined);
+  apply(state, { seq: state.seq + 1, at: 6003, actor: { kind: 'system' }, op: { type: 'run.queued', laneId: 'lane_zwaailicht', versionId: 'v_000003', turnId: 'turn_1' }, origin: { host: 'host_mac', seq: 11 } });
+  assert.equal(state.runs?.lane_zwaailicht?.queuedTurn, 'turn_1');
+});
+
+test('Back to normal answers only a card said no to, by the Mac’s owner, and says so in what is signed', async () => {
+  const { state, propose } = room();
+  trustJipsBrowser(state);
+  apply(state, { seq: state.seq + 1, at: 7000, actor: { kind: 'system' }, op: { type: 'run.waiting', laneId: 'lane_zwaailicht', versionId: 'v_000004', by: { id: 'p_anna', name: 'Anna' } }, origin: { host: 'host_mac', seq: 12 } });
+  assert.match(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000004', back: true, card: 7000, signed }) ?? '', /not the one waiting/, 'not on an open card');
+  assert.equal(propose(jip, { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_000004', card: 7000, signed }), undefined);
+  const declinedAt = state.runs?.lane_zwaailicht?.declinedAt;
+  propose(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_bo', level: 3 });
+  assert.match(propose(bo, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000004', back: true }) ?? '', /Only the owner/);
+  assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000004', back: true, card: 7000, after: declinedAt, signed }), undefined);
+  assert.equal(state.runs?.lane_zwaailicht?.back, true);
+  const { signedText } = await import('../src/index.ts');
+  assert.notEqual(signedText({ type: 'run.allowed', laneId: 'l', versionId: 'v', back: true }, 'c', 1), signedText({ type: 'run.allowed', laneId: 'l', versionId: 'v' }, 'c', 1));
+  assert.notEqual(signedText({ type: 'run.allowed', laneId: 'l', versionId: 'v', card: 1 }, 'c', 1), signedText({ type: 'run.allowed', laneId: 'l', versionId: 'v', card: 2 }, 'c', 1), 'the card is in what is signed');
+  assert.notEqual(signedText({ type: 'run.allowed', laneId: 'l', versionId: 'v', card: 1, after: 3 }, 'c', 1), signedText({ type: 'run.allowed', laneId: 'l', versionId: 'v', card: 1 }, 'c', 1), 'and its no');
 });

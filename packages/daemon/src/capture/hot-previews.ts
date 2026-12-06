@@ -146,10 +146,15 @@ export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map
   const host = map.app.previewHost!;
   // Exact stills still being taken for an older change stop: this capture takes them anew.
   hot.supersede(lane.id);
-  const hotBuilt = hot.usable(lane, map) ? await sim.queue.run(() => hot.build(lane, map, sim)) : undefined;
+  // Each build asks the gate again as it starts (in `hot.build`, or here): it may have waited its turn in the queue.
+  const hotBuilt = hot.usable(lane, map) ? await sim.queue.run(() => { assertTree(); return hot.build(lane, map, sim); }) : undefined;
   // The hot build is turned away only by a gate: then nothing is built at all.
   if (hot.usable(lane, map) && !hotBuilt) throw new Error(RELOAD_WAITS);
-  const built = hotBuilt ?? await sim.queue.run(() => buildAndInstall(store.dir, lane, map, sim, host));
+  const built = hotBuilt ?? await sim.queue.run(() => {
+    if (!hot.mayRun(lane)) throw new Error(RELOAD_WAITS);
+    assertTree();
+    return buildAndInstall(store.dir, lane, map, sim, host);
+  });
   assertTree();
   const shot = await capturePreviews(store, lane, map, sim, built && { records: coverage.records, app: built.app }, undefined, versionId);
   return { ...shot, ready: !!hotBuilt, ...(hotBuilt ? { app: hotBuilt.app } : {}) };

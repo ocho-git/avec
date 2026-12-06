@@ -34,6 +34,10 @@ export class Conversations {
   #live = new Map<string, Live>();
   #listeners = new Set<(u: ConversationUpdate) => void>();
   #jobs = new Set<Promise<unknown>>();
+  /** Someone's own words go into a Codex chat of this Mac, by session (runs.ts holds what they ask for). */
+  onWords: ((laneId: string, person: { id: string; name: string }, sessionId: string) => void) | undefined;
+  /** A Codex chat of this Mac's panel starts a tool (a command, a file change, another server's tool), by session. */
+  onTool: ((sessionId: string, tool: string) => void) | undefined;
   #commands = new Map<string, { fingerprint: string; result: Promise<ConversationResult> }>();
   #stopped = false;
   #unsubscribe: () => void;
@@ -319,6 +323,7 @@ export class Conversations {
         this.#emit(l, [], true);
       } else if (c.action === 'steer') {
         if (!l.rpc || !l.turnId) return no('There is no running turn to steer.');
+        this.onWords?.(lane.id, person, this.#session(l));
         await l.rpc.request('turn/steer', { threadId: l.saved.threadId, expectedTurnId: l.turnId, input: [{ type: 'text', text: this.#prompt(c.text!, person), text_elements: [] }] });
         this.#put(l, { id: c.id, at: Date.now(), kind: 'owner', who: person.name, text: c.text!, status: 'complete' });
       } else {
@@ -362,6 +367,8 @@ export class Conversations {
       await this.#ensure(l, person.id);
       if (this.#stopped || generation !== l.generation) { await this.#disconnect(l); throw new Error('Request cancelled.'); }
       if (c.action === 'wake') return;
+      // A person's own words reach the chat: the hold (runs.ts) judges them by who they are now.
+      if (c.text && !background) this.onWords?.(lane.id, person, this.#session(l));
       // Offered, not yet delivered: the comments count as handed over only once Codex has started the turn.
       const hooked = this.#lanes.hook({ agent: 'codex', hook_event_name: 'UserPromptSubmit', session_id: this.#session(l), cwd: lane.repoRoot });
       const context = (hooked.answer as { hookSpecificOutput?: { additionalContext?: string } } | undefined)?.hookSpecificOutput?.additionalContext;
@@ -456,6 +463,8 @@ export class Conversations {
       const old = l.saved.items.find((i) => i.id === p.itemId);
       this.#put(l, { id: p.itemId, at: old?.at ?? Date.now(), kind: 'agent', text: (old?.text ?? '') + p.delta, status: 'streaming' });
     }
+    // Anything it does but think and talk is a tool that may change files (runs.ts), the kind unknown to us too.
+    if (e.method === 'item/started' && typeof p.item?.type === 'string' && !['agentMessage', 'reasoning', 'userMessage', 'plan'].includes(p.item.type)) this.onTool?.(this.#session(l), String(p.item.type));
     if ((e.method === 'item/started' || e.method === 'item/completed') && p.item) {
       const item = safeCodexItem(p.item, e.method === 'item/completed');
       if (item) this.#put(l, item);

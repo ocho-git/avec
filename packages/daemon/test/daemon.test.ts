@@ -1,7 +1,7 @@
 // End to end over the real HTTP and WebSocket server, against a real git repository in a temp folder.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -788,7 +788,11 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
 });
 
 test('in a turn whose change waits for the owner, the agent’s build answers that it waits', async () => {
-  daemon.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false }));
+  // Anna's words reached a chat here, and the project changed since.
+  const before = readFileSync(join(repo, 'App.swift'), 'utf8');
+  daemon.runs.hold(lane.id, { id: 'p_anna', name: 'Anna' }, 's_anna_held');
+  writeFileSync(join(repo, 'App.swift'), `${before}// pink\n`);
+  daemon.lanes.syncVersion(daemon.store.state.lanes[lane.id]!);
   try {
     for (const path of ['/tools/build', '/tools/capture']) {
       const answer = (await (await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...agent() }, body: JSON.stringify({ cwd: repo, session: 's1' }) })).json()) as { ok: boolean; errors?: string };
@@ -796,7 +800,11 @@ test('in a turn whose change waits for the owner, the agent’s build answers th
       assert.match(answer.errors ?? '', /Anna.*waits? for its owner/, path);
     }
   } finally {
-    daemon.store.setMeta(`run-hold:${lane.id}`, 'null');
+    // Put back, and the owner's yes on what is there now, so the tests after this one start unheld.
+    writeFileSync(join(repo, 'App.swift'), before);
+    daemon.lanes.syncVersion(daemon.store.state.lanes[lane.id]!);
+    daemon.runs.ask(daemon.store.state.lanes[lane.id]!);
+    daemon.store.append(daemon.me, { type: 'run.allowed', laneId: lane.id, versionId: daemon.store.state.runs![lane.id]!.versionId });
   }
 });
 

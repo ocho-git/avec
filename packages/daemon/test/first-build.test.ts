@@ -96,6 +96,13 @@ test('a comment from the pane is the pane’s, not the owner’s: its tag waits 
     // The owner's own thread: the pane can neither resolve nor reopen it.
     own.store.append(own.me, { type: 'thread.opened', thread: { id: 'th_ownerq01', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: 'c_ownerq01', threadId: 'th_ownerq01', author: own.me, text: 'hi', mentions: [], createdAt: Date.now() } });
     assert.equal((await pane.propose('r1', { type: 'thread.resolved', threadId: 'th_ownerq01' }))?.t, 'reject');
+    // Its own thread and its own drawing, through this same socket: the pane may resolve and remove them.
+    assert.equal((await pane.propose('r2', { type: 'thread.resolved', threadId: 'th_paneask01' }))?.t, 'ack', 'its own thread');
+    assert.equal((await pane.propose('s1', { type: 'stroke.added', stroke: { id: 'st_paneown01', anchor: { laneId: lane.id }, points: [[0, 0, 1], [4, 4, 1]], color: '#000000', width: 2 } }))?.t, 'ack');
+    assert.equal((await pane.propose('s2', { type: 'stroke.removed', strokeId: 'st_paneown01' }))?.t, 'ack', 'its own drawing');
+    // The owner's drawing is not the pane's to remove.
+    own.store.append(own.me, { type: 'stroke.added', stroke: { id: 'st_owner001', anchor: { laneId: lane.id }, points: [[0, 0, 1], [4, 4, 1]], color: '#000000', width: 2, author: own.me, createdAt: Date.now() } });
+    assert.equal((await pane.propose('s3', { type: 'stroke.removed', strokeId: 'st_owner001' }))?.t, 'reject');
     pane.ws.close();
   } finally { await own.close(); }
 });
@@ -114,11 +121,12 @@ test('a change someone else asked for is released only by the owner’s answer o
     // The first build allowed, as the owner did on the card; then a change Anna asked for is held.
     own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: own.store.state.runs![lane.id]!.versionId });
     for (let i = 0; i < 50 && own.lanes.newCheckout(lane.id) !== undefined; i++) await new Promise((r) => setTimeout(r, 20));
-    own.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, since: Date.now() }));
+    own.runs.hold(lane.id, { id: 'p_anna', name: 'Anna' }, 's_anna');
+    writeFileSync(join(repo, 'A.swift'), 'let a = 2 // for Anna\n');
     const capture = await fetch(`${at}/capture`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: root }) });
-    assert.match(((await capture.json()) as { error: string }).error, /asked for by Anna, and waits for your yes on the canvas, in your own browser/);
+    assert.match(((await capture.json()) as { error: string }).error, /Anna asked for a change here, which waits for your yes on the canvas, in your own browser/);
     const web = await fetch(`${at}/projects/${lane.id}/web/start`, { method: 'POST', headers: owner, body: '{}' });
     assert.equal(web.status, 409);
-    assert.ok(own.store.meta(`run-hold:${lane.id}`)?.includes('Anna'), 'still held after both');
+    assert.equal(own.runs.mayRun(own.store.state.lanes[lane.id]!)?.kind, 'held', 'still held after both');
   } finally { await own.close(); }
 });

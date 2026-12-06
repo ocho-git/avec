@@ -1,9 +1,9 @@
 // Git is the source of truth for what changed. A snapshot is the whole working copy as a git tree,
 // taken through a private index so the person's own index, stash and branches are never touched.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import type { ChangedFile } from '@avec/protocol';
 
 export function git(cwd: string, args: string[], env: Record<string, string> = {}): string {
@@ -41,11 +41,27 @@ export function snapshot(root: string): string {
     } catch {
       // A repository with no commits yet: start from an empty index.
     }
-    git(root, ['add', '-A'], env);
+    // A worktree of the same repository cut inside this folder is a checkout of its own, with its own versions: it is
+    // never part of this one's tree (else cutting one would change the project's).
+    git(root, ['add', '-A', '--', '.', ...nestedWorktrees(root).map((rel) => `:(exclude,literal)${rel}`)], env);
     return git(root, ['write-tree'], env);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** The other worktrees of this checkout's repository that lie inside its folder, as paths relative to it. */
+function nestedWorktrees(root: string): string[] {
+  let list: string;
+  try {
+    list = git(root, ['worktree', 'list', '--porcelain']);
+  } catch {
+    return [];
+  }
+  const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+  const base = real(root);
+  return list.split('\n').filter((line) => line.startsWith('worktree ')).map((line) => relative(base, real(line.slice('worktree '.length))))
+    .filter((rel) => rel && !rel.startsWith('..') && !isAbsolute(rel));
 }
 
 /** Files that differ between two trees. */

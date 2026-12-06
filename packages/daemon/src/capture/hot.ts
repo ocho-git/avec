@@ -92,15 +92,12 @@ export interface HotOptions {
 }
 
 /**
- * Both gates, as every hot-reload launch and reload checks them: a project's first build waits for its owner's yes,
- * and a held change waits for the owner's yes on its card. Either one raises its card when it waits.
+ * The hold's one gate (runs.ts `mayRun`), as every hot-reload build, launch, reload, draw and Duo capture asks it, and
+ * asks again just before its process starts or its code is injected. A reload runs project code, so it waits exactly
+ * as a build does. The gate raises the card and stops what runs when it says no.
  */
-export function bothGates(lanes: Pick<Lanes, 'newCheckout'>, runs: Pick<Runs, 'held' | 'askHeld' | 'askCheckout'>): (lane: Lane) => boolean {
-  return (lane) => {
-    if (lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); return false; }
-    if (runs.held(lane.id)) { runs.askHeld(lane); return false; }
-    return true;
-  };
+export function theGate(runs: Pick<Runs, 'mayRun'>): (lane: Lane) => boolean {
+  return (lane) => runs.mayRun(lane) === undefined;
 }
 
 type Sim = Pick<Simulator, 'udid' | 'simctl' | 'simctlWith' | 'install'>;
@@ -242,6 +239,8 @@ export class HotHosts {
       return result.kind === 'failed' ? { ...result, relaunch: launched } : result;
     };
     for (const file of checked.files) {
+      // Asked again just before each file's code goes in: a reload runs project code, as a build does.
+      if (!this.#options.mayRun(lane)) return mixed({ kind: 'waits' });
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const request = join(host.requests, `${id}.request`);
       writeFileSync(`${request}.part`, file);
