@@ -64,7 +64,7 @@ test('install.sh cut short anywhere runs nothing', async () => {
   const text = readFileSync(script, 'utf8');
   // The rule itself: all the work is in one function, and the call to it is the last line.
   assert.equal(text.trimEnd().split('\n').at(-1), 'avec_install "$@"');
-  assert.equal(text.split('\n').filter((l) => /^\S/.test(l) && !/^(#|set -eu|avec_install\(\) \{|\}|avec_install "\$@")/.test(l)).length, 0, 'nothing runs outside it');
+  assert.equal(text.split('\n').filter((l) => /^\S/.test(l) && !/^(#|set -eu|RELEASE_KEY='[A-Za-z0-9+/=]*'$|avec_signed\(\) \{|avec_install\(\) \{|\}|avec_install "\$@")/.test(l)).length, 0, 'nothing runs outside it');
   const dir = mkdtempSync(join(tmpdir(), 'avec-cut-'));
   try {
     for (let i = 1; i <= 120; i++) {
@@ -77,4 +77,48 @@ test('install.sh cut short anywhere runs nothing', async () => {
       assert.deepEqual(readdirSync(home), [], `cut at ${cut} changed the home`);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('with a release key written in, install.sh checks the signature: a good one installs, a bad or missing one installs nothing', async (t) => {
+  const { generateKeyPairSync, sign } = await import('node:crypto');
+  // @ts-expect-error plain JavaScript, used by the release script as is
+  const { withReleaseKey } = await import('../../../scripts/release-key-line.mjs') as { withReleaseKey(script: string, pem: string): string };
+  const dir = mkdtempSync(join(tmpdir(), 'avec-signed-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const name = `avec-3.0.0-darwin-${arch}.tar.gz`;
+  mkdirSync(join(dir, 'stage', 'avec', 'bin'), { recursive: true });
+  mkdirSync(join(dir, 'stage', 'avec', 'scripts'), { recursive: true });
+  writeFileSync(join(dir, 'stage', 'avec', 'bin', 'node'), '#!/bin/sh\necho v26\n');
+  chmodSync(join(dir, 'stage', 'avec', 'bin', 'node'), 0o755);
+  copyFileSync(installer, join(dir, 'stage', 'avec', 'scripts', 'install-release.sh'));
+  execFileSync('tar', ['-czf', join(dir, name), '-C', join(dir, 'stage'), 'avec']);
+  const sums = execFileSync('shasum', ['-a', '256', name], { cwd: dir, encoding: 'utf8' });
+  const ours = generateKeyPairSync('ed25519'), theirs = generateKeyPairSync('ed25519');
+  const signed = withReleaseKey(readFileSync(script, 'utf8'), ours.publicKey.export({ type: 'spki', format: 'pem' }).toString());
+  writeFileSync(join(dir, 'install.sh'), signed);
+  let sig: string | undefined = sign(null, Buffer.from(sums), ours.privateKey).toString('base64');
+  const server = createServer((req, res) => {
+    if (req.url === '/repos/ocho-git/avec/releases/latest') return void res.end(JSON.stringify({ tag_name: 'v3.0.0' }));
+    if (req.url?.endsWith('.sha256.sig')) return void (sig ? res.end(sig) : res.writeHead(404).end());
+    if (req.url?.endsWith('.sha256')) return void res.end(sums);
+    if (req.url?.endsWith('.tar.gz')) return void res.end(readFileSync(join(dir, name)));
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const at = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const run = (home: string) => { mkdirSync(home, { recursive: true }); return promisify(execFile)('/bin/sh', [join(dir, 'install.sh')], { env: { ...process.env, HOME: home, AVEC_INSTALL_BASE: at, AVEC_INSTALL_API: at, AVEC_INSTALL_SKIP_SETUP: '1' } }); };
+  const good = await run(join(dir, 'home-good'));
+  assert.doesNotMatch(good.stdout, /checksum alone/);
+  assert.ok(existsSync(join(dir, 'home-good', '.local/share/avec/current')));
+  sig = sign(null, Buffer.from(sums), theirs.privateKey).toString('base64');
+  await assert.rejects(run(join(dir, 'home-bad')), /not signed by Avec\. Nothing was installed\./);
+  assert.equal(existsSync(join(dir, 'home-bad', '.local')), false);
+  sig = undefined;
+  await assert.rejects(run(join(dir, 'home-none')), /This version is not signed\. Nothing was installed\./);
+  assert.equal(existsSync(join(dir, 'home-none', '.local')), false);
+});
+
+test('without a release key, install.sh says it installs on the checksum alone', () => {
+  assert.match(readFileSync(script, 'utf8'), /^RELEASE_KEY=''$/m);
 });

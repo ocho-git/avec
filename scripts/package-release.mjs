@@ -7,6 +7,7 @@ import { resolve, join } from 'node:path';
 import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { pinPluginNode } from '../packages/cli/src/plugin-node.ts';
 import { RELEASE_PUBLIC_KEY } from '../packages/daemon/src/release-key.ts';
+import { withReleaseKey } from './release-key-line.mjs';
 if (process.platform !== 'darwin') throw new Error('Build releases on macOS for their target architecture.');
 const root = resolve(import.meta.dirname, '..');
 // One version, written in several places: the plugin for Claude and for Codex, the marketplace, the tool server.
@@ -70,6 +71,7 @@ try {
   writeFileSync(`${archive}.sha256`, sums);
   writeFileSync(`${archive}.sha256.sig`, sign(null, Buffer.from(sums), privateKey).toString('base64') + '\n');
   // The one-line install is a download of the release, so the line fetches what that version shipped, not main.
-  cpSync(join(root, 'scripts/install.sh'), join(output, 'install.sh'));
+  // With the release key's public half written in, so the one-line install checks the signature too.
+  writeFileSync(join(output, 'install.sh'), withReleaseKey(readFileSync(join(root, 'scripts/install.sh'), 'utf8'), RELEASE_PUBLIC_KEY));
   console.log(`Built and signed ${archive}. Upload it with its .sha256, .sha256.sig and install.sh. No release was published.`);
 } finally { rmSync(temp, { recursive: true, force: true }); }

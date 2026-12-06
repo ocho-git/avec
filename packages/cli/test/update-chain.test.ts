@@ -95,6 +95,7 @@ test('install, start, update, roll back, and go back by itself from a version th
   const updated = await avec('update');
   assert.equal(updated.status, 0, updated.stderr);
   assert.match(updated.stdout, /Updated Avec 1\.0\.0 to 2\.0\.0\./);
+  assert.match(updated.stdout, /Installing on the checksum alone: Avec has no release key yet/, 'said plainly while there is no key');
   assert.match(current(), /avec-2\.0\.0-/);
   assert.match(readlinkSync(join(prefix, 'previous')), /avec-1\.0\.0-/);
   assert.equal(await health(), true, 'the new version runs');

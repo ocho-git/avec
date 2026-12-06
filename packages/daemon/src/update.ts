@@ -274,8 +274,11 @@ export async function downloadRelease(release: Release, dir: string, fetcher: Fe
   const sumsText = await (await fetchAllowed(release.checksum.url, fetcher, repo)).text();
   // The checksum proves the download is whole; the signature on it proves Avec made it. Checked before anything is
   // unpacked, whenever there is a key to check with.
+  // Once Avec has a release key, every install needs a valid signature, by hand as well as by itself. Without a key
+  // yet, only the self-update refuses; by hand, the CLI says it installed on the checksum alone.
   const publicKey = 'publicKey' in signing ? signing.publicKey : RELEASE_PUBLIC_KEY;
-  if (publicKey && release.signature) {
+  if (publicKey) {
+    if (!release.signature) throw new Error('This version is not signed. Nothing was installed.');
     const signature = await (await fetchAllowed(release.signature.url, fetcher, repo)).text();
     if (!signedBy(sumsText, signature, publicKey)) throw new Error('This download is not signed by Avec. Nothing was installed.');
   } else if (signing.required) {

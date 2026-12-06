@@ -51,6 +51,7 @@ test('a download is checked against the signature before anything is kept; an au
   assert.ok(await downloadRelease(release(good), temp('dl'), github(good), undefined, { publicKey }));
   await assert.rejects(downloadRelease(release(bad), temp('dl'), github(bad), undefined, { publicKey }), /not signed by Avec/);
   await assert.rejects(downloadRelease(release(), temp('dl'), github(), undefined, { publicKey, required: true }), /not signed/);
+  await assert.rejects(downloadRelease(release(), temp('dl'), github(), undefined, { publicKey }), /This version is not signed/, 'once there is a key, by hand too');
   assert.ok(await downloadRelease(release(), temp('dl'), github(), undefined, { publicKey: undefined }), 'by hand, unsigned, as before');
 });
 

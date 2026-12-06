@@ -13,6 +13,7 @@ import { codexCLI, CODEX_VERSION } from '../../daemon/src/codex/rpc.ts';
 import { claudePluginInstalled, claudePluginVersion, codexPluginInstalled, installedPluginCopies, pinPluginNode, stableNode } from './plugin-node.ts';
 import { hold, held, lockDaemon, release as releaseHold } from './hold.ts';
 import { setAutoUpdate } from '../../daemon/src/update.ts';
+import { RELEASE_PUBLIC_KEY } from '../../daemon/src/release-key.ts';
 import { swapReleases } from './release-links.ts';
 import { installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, removeLaunchAgent, unloadLaunchAgent } from './launch-agent.ts';
 
@@ -554,6 +555,8 @@ async function update(checkOnly: boolean): Promise<void> {
   try {
     say(`Downloading Avec ${release.version}…`);
     const archive = await downloadRelease(release, temp, undefined, undefined, { required: auto });
+    // Said plainly: with no release key yet, the download was checked against its checksum, not its signature.
+    if (!RELEASE_PUBLIC_KEY) say('Installing on the checksum alone: Avec has no release key yet, so who made this version is not checked.');
     // Checked against its checksum (and signature) above; install-release.sh checks the checksum again.
     const running = !!(await health());
     if (running) {
