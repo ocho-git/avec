@@ -881,6 +881,11 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, firstBuild: true });
     if (!result.ok) say(result.reason, 'error');
   }, [propose, say]);
+  // After a no, Back to normal: the owner fixed or reverted it by hand, and what is there now is theirs.
+  const backToNormal = useCallback(async (run: RunWait) => {
+    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, back: true });
+    if (!result.ok) say(result.reason, 'error');
+  }, [propose, say]);
   // No: the change stays unbuilt, and whoever asked is told in their thread.
   const declineRun = useCallback(async (run: RunWait) => {
     const result = await propose({ type: 'run.declined', laneId: run.laneId, versionId: run.versionId });
@@ -1771,7 +1776,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             const names = [run.by, ...(run.others ?? [])].map((p) => personName(state, p.id, viewer.names, p.name));
             const whose = `${names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`}’s`;
             // The owner's own edits since are in the same version, and a yes builds them together.
-            const withMine = run.mine ? ', with your own edits in it,' : '';
+            const withMine = run.mine ? ', with your own edits since then in it,' : '';
+            const asked = run.since !== undefined ? ` Asked ${new Date(run.since).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}.` : '';
             const firstBuild = !untrusted && run.firstBuild && run.by.id !== 'new-checkout' && (
               <button type="button" className="text-button" onClick={() => void allowFirstBuild(run)}>
                 Allow its first build
@@ -1782,9 +1788,14 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               return (
                 <div key={run.laneId} className="mac-notice" data-quiet>
                   <span className="mac-notice-text">
-                    {who} said no to {whose} change in {lane.title}{withMine.replace(/,$/, '')}.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}
+                    {who} said no to {whose} change in {lane.title}{withMine.replace(/,$/, '')}. Nothing in it builds until you build it after all, or go back to normal once you have fixed it by hand.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}
                   </span>
                   {firstBuild}
+                  {!untrusted && (
+                    <button type="button" className="text-button" onClick={() => void backToNormal(run)}>
+                      Back to normal
+                    </button>
+                  )}
                   {!untrusted && (
                     <button type="button" className="text-button" onClick={() => void allowRun(run)}>
                       Build it after all
@@ -1807,8 +1818,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                   {untrusted ?? (run.by.id === 'new-checkout'
                     ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
                     : run.firstBuild
-                      ? `${whose} change${withMine} is ready in ${lane.title}, whose build commands have not run on ${mac} yet. Allow its first build on its own, or build and run both.`
-                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready. Build and run it on ${mac}?`)}
+                      ? `${whose} change${withMine} is ready in ${lane.title}, whose build commands have not run on ${mac} yet.${asked} Allow its first build on its own, or build and run both.`
+                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready in ${lane.title}.${asked} Build and run it on ${mac}?`)}
                 </span>
                 {firstBuild}
                 {/* A take nobody wants is left unpicked; a no is for a lane's change. */}

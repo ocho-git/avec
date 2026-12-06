@@ -48,4 +48,7 @@ test('OPEN.md says the other accepted limits plainly', () => {
   assert.match(open, /first `avec update` by hand from 0\.4\.1 does not start the previews again/);
   assert.match(open, /A Mac still on 0\.4\.1 ignores a no/);
   assert.match(open, /A no pressed while the room still ran the older rules never reached the room/);
+  assert.match(open, /A held turn that shows no sign of life for three minutes counts as ended/);
+  assert.match(open, /Back to normal pressed while a held turn still runs clears the repository anyway/);
+  assert.match(open, /someone at level 3 answered under the older rules reads open again on the shared canvas/);
 });

@@ -176,10 +176,11 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (proposed.type === 'run.declined' && !state.lanes[laneId]) return 'A take is not said no to: leave it unpicked.';
       if (me.kind !== 'person' || !ownsLane(lane, judged, here)) return 'Only the owner of that Mac answers whether a change runs on it.';
       const firstOnly = proposed.type === 'run.allowed' && proposed.firstBuild === true;
-      const open = firstOnly ? run.firstBuild === true && run.allowedAt === undefined : proposed.type === 'run.allowed' ? runOpen(run) || runDeclined(run) : runOpen(run);
+      const back = proposed.type === 'run.allowed' && !firstOnly && proposed.back === true;
+      const open = firstOnly ? run.firstBuild === true && run.allowedAt === undefined : back ? runDeclined(run) : proposed.type === 'run.allowed' ? runOpen(run) || runDeclined(run) : runOpen(run);
       if (!open) return 'That change is not the one waiting any more.';
       const signed = deviceSigOf(proposed.signed);
-      return { type: proposed.type, laneId, versionId: run.versionId, ...(firstOnly ? { firstBuild: true as const } : {}), ...(signed ? { signed } : {}) };
+      return { type: proposed.type, laneId, versionId: run.versionId, ...(firstOnly ? { firstBuild: true as const } : {}), ...(back ? { back: true as const } : {}), ...(signed ? { signed } : {}) };
     }
     case 'lane.chatShared': {
       const lane = state.lanes[typeof proposed.laneId === 'string' ? proposed.laneId : ''];

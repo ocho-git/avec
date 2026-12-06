@@ -124,7 +124,7 @@ test('a change someone else asked for is released only by the owner’s answer o
     own.runs.hold(lane.id, { id: 'p_anna', name: 'Anna' }, 's_anna');
     writeFileSync(join(repo, 'A.swift'), 'let a = 2 // for Anna\n');
     const capture = await fetch(`${at}/capture`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: root }) });
-    assert.match(((await capture.json()) as { error: string }).error, /asked for by Anna, and waits for your yes on the canvas, in your own browser/);
+    assert.match(((await capture.json()) as { error: string }).error, /Anna asked for a change here, which waits for your yes on the canvas, in your own browser/);
     const web = await fetch(`${at}/projects/${lane.id}/web/start`, { method: 'POST', headers: owner, body: '{}' });
     assert.equal(web.status, 409);
     assert.equal(own.runs.mayRun(own.store.state.lanes[lane.id]!)?.kind, 'held', 'still held after both');

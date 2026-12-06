@@ -161,3 +161,19 @@ test('a change’s card is answered from the room by this Mac’s owner alone, a
   const first = { ...yes, firstBuild: true as const };
   assert.notEqual(signedText(first, CANVAS, 1), signedText(yes, CANVAS, 1), 'a yes to the first build alone is signed as such');
 });
+
+test('a signed yes the room plays back after a restart answers nothing, and one signed before its card cannot answer it', () => {
+  const t = setup();
+  const fromJip = offerAndTrust(t);
+  t.store.append({ kind: 'system' }, { type: 'run.waiting', laneId: t.lane.id, versionId: 'v_000001', by: { id: 'p_anna', name: 'Anna' } });
+  const yes = { type: 'run.allowed', laneId: t.lane.id, versionId: 'v_000001' } as const;
+  const signed = signOp(yes, fromJip);
+  assert.ok(t.fromRoom(jip, { ...yes, signed }));
+  // Avec restarts; a fresh card asks for the same version, and the room sends the same yes again.
+  const again = new Devices(t.store, t.lanes, () => CANVAS);
+  t.store.roomGate = again.gate;
+  t.store.append({ kind: 'system' }, { type: 'run.waiting', laneId: t.lane.id, versionId: 'v_000001', by: { id: 'p_anna', name: 'Anna' } });
+  assert.equal(t.fromRoom(jip, { ...yes, signed }), undefined, 'the same signature, kept as used');
+  assert.equal(t.fromRoom(jip, { ...yes, signed: signOp(yes, fromJip, Date.now() - 3 * 60_000) }), undefined, 'signed before this card was asked');
+  assert.ok(t.fromRoom(jip, { ...yes, signed: signOp(yes, fromJip) }), 'a yes given on this card');
+});

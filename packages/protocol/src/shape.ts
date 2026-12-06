@@ -123,8 +123,8 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'device.offered': { personId: str, deviceId: id, publicKey: isObject, name: str },
   'device.trusted': { deviceId: id, trusted: bool },
   'run.queued': { laneId: id, versionId: id, turnId: id },
-  'run.waiting': { laneId: id, versionId: id, by: obj({ id: str, name: str }), 'others?': arr(obj({ id: str, name: str })), 'firstBuild?': (v) => v === true, 'mine?': (v) => v === true, 'declined?': id },
-  'run.allowed': { laneId: id, versionId: id, 'firstBuild?': (v) => v === true, 'signed?': signed },
+  'run.waiting': { laneId: id, versionId: id, by: obj({ id: str, name: str }), 'others?': arr(obj({ id: str, name: str })), 'firstBuild?': (v) => v === true, 'mine?': (v) => v === true, 'declined?': id, 'since?': (v) => typeof v === 'number' && Number.isFinite(v) },
+  'run.allowed': { laneId: id, versionId: id, 'firstBuild?': (v) => v === true, 'back?': (v) => v === true, 'signed?': signed },
   'run.declined': { laneId: id, versionId: id, 'signed?': signed },
 };
 

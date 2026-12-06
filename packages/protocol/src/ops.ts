@@ -112,12 +112,14 @@ export type Op =
   /** `firstBuild`: it is also the checkout's first build here, asked as a question of its own on the same card. */
   /** `others`: everyone else whose request is in the change, after `by`. `mine`: the owner's own edits are in it too. */
   /** `declined`: the owner said no to an earlier version of it, and the no stands on this one: who said it. */
-  | { type: 'run.waiting'; laneId: Id; versionId: Id; by: { id: Id; name: string }; others?: { id: Id; name: string }[]; firstBuild?: true; mine?: true; declined?: Id }
+  /** `since`: when the first request in it was delivered. */
+  | { type: 'run.waiting'; laneId: Id; versionId: Id; by: { id: Id; name: string }; others?: { id: Id; name: string }[]; firstBuild?: true; mine?: true; declined?: Id; since?: Time }
   /**
    * The Mac's owner says yes: build and run it, and its first build too if the card asks that. `firstBuild`: a yes to
-   * the first build alone, while the change itself stays waiting or said no to. Signed when from the shared canvas.
+   * the first build alone, while the change itself stays waiting or said no to. `back`: after a no, Back to normal:
+   * the owner fixed or reverted it by hand, and what is there now is theirs. Signed when from the shared canvas.
    */
-  | { type: 'run.allowed'; laneId: Id; versionId: Id; firstBuild?: true; signed?: DeviceSig }
+  | { type: 'run.allowed'; laneId: Id; versionId: Id; firstBuild?: true; back?: true; signed?: DeviceSig }
   /** The Mac's owner says no: the change stays unbuilt, and whoever asked is told. */
   | { type: 'run.declined'; laneId: Id; versionId: Id; signed?: DeviceSig }
   /** The Mac took a yes that waits for this running turn to end before it builds. The Mac's own word only. */

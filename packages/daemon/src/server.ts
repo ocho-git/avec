@@ -65,6 +65,10 @@ export interface Daemon {
   ownerKey: string;
   /** What the plugin's hooks and tools send on agent routes. Kept in `agent-key` in the daemon's folder. */
   agentKey: string;
+  /** The viewer's cookie: the canvas beside a chat, which answers nothing for the owner. */
+  viewKey: string;
+  /** The projects' web previews. */
+  web: WebProjects;
   close(): Promise<void>;
 }
 
@@ -757,7 +761,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           return json(res, 200, { ...web.status(lane), ...(map?.app.web ? { routes: routeInventory(lane.repoRoot, map) } : {}), capture: store.state.captures?.[lane.id], snapshots: {queued:webQueue(lane).pending.size > 0, current: subjects.filter(k => current.has(k)).length,total:subjects.length,failures:Object.values(webSnapshotFailures(store,lane.id,version))} });
         }
         // Neither a new project's first build nor a held change runs here: only the owner's answer on the card does.
-        if (req.method === 'POST' && webRoute[2] === 'start') { const wait = runs.mayRun(lane); if (wait) return json(res, 409, { error: wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait) });
+        if (req.method === 'POST' && webRoute[2] === 'start') { const wait = runs.mayRun(lane, true); if (wait) return json(res, 409, { error: wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait) });
           lanes.syncMap(lane); const status = await web.start(lane);
           // First stills are asynchronous: pages are usable while browser setup/capture finishes.
           requestCapture(lane);
@@ -1238,7 +1242,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (typeof saved.at === 'number' && Date.now() - saved.at < 15 * 60_000 && Array.isArray(saved.lanes)) {
       for (const id of saved.lanes) {
         const lane = typeof id === 'string' ? store.state.lanes[id] : undefined;
-        if (lane && lanes.isLocal(lane) && !runs.mayRun(lane)) void web.start(lane).then(() => requestCapture(lane), () => undefined);
+        if (lane && lanes.isLocal(lane) && !runs.mayRun(lane, true)) void web.start(lane).then(() => requestCapture(lane), () => undefined);
       }
     }
   } catch { /* Nothing to start again. */ }
@@ -1286,6 +1290,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     await Promise.allSettled(captureJobs);
     return new Promise<void>((resolve) => {
       wakes.stop();
+      runs.close();
       chats.stop();
       approvals.stop();
       share?.stop();
@@ -1301,7 +1306,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     });
   };
 
-  return { port, store, lanes, runs, iterations, me, ownerKey: key, agentKey: agentSecret, get share() { return share; }, close };
+  return { port, store, lanes, runs, iterations, web, me, ownerKey: key, viewKey: viewSecret, agentKey: agentSecret, get share() { return share; }, close };
 }
 
 /** Owner routes are everything but these and `/health`. Hooks and the plugin's tools call these with the agent key. */

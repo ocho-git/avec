@@ -86,6 +86,10 @@ export interface RunWait {
   firstAllowedAt?: Time;
   /** The owner's own edits are in the change too. */
   mine?: true;
+  /** When the first request in it was delivered. */
+  since?: Time;
+  /** The yes was Back to normal: the owner fixed it by hand. */
+  back?: true;
   at: Time;
   allowedAt?: Time;
   allowedBy?: Id;
@@ -446,7 +450,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     case 'run.waiting': {
       if (entry.actor.kind === 'person') break;
       (state.runs ??= {})[op.laneId] = {
-        laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.others?.length ? { others: op.others.slice(0, 20) } : {}), ...(op.firstBuild ? { firstBuild: true as const } : {}), ...(op.mine ? { mine: true as const } : {}), at: entry.at,
+        laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.others?.length ? { others: op.others.slice(0, 20) } : {}), ...(op.firstBuild ? { firstBuild: true as const } : {}), ...(op.mine ? { mine: true as const } : {}), ...(op.since !== undefined ? { since: op.since } : {}), at: entry.at,
         ...(op.declined ? { declinedAt: entry.at, declinedBy: op.declined } : {}),
       };
       break;
@@ -465,8 +469,9 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
         run.firstAllowedAt = entry.at;
         break;
       }
-      // An open card; or one said no to, which the owner may still build after all.
-      if (!runOpen(run) && !runDeclined(run)) break;
+      // An open card; or one said no to, which the owner may still build after all or take back to normal.
+      if (op.back ? !runDeclined(run) : !runOpen(run) && !runDeclined(run)) break;
+      if (op.back) run.back = true;
       run.allowedAt = entry.at;
       run.allowedBy = entry.actor.id;
       break;

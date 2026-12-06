@@ -156,6 +156,10 @@ export class Store {
     return (this.#db.prepare('select value from meta where key = ?').get(key) as { value: string } | undefined)?.value;
   }
 
+  deleteMeta(key: string): void {
+    this.#db.prepare('delete from meta where key = ?').run(key);
+  }
+
   setMeta(key: string, value: string): void {
     this.#db.prepare('insert into meta (key, value) values (?, ?) on conflict (key) do update set value = excluded.value').run(key, value);
   }

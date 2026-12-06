@@ -49,14 +49,15 @@ export class Devices {
   /** The shared canvas's id, which every signature covers. Undefined while this Mac shares nothing. */
   #canvasId: () => string | undefined;
   #now: () => number;
-  /** Signatures already taken, so the room cannot play one back. */
-  #seen = new Set<string>();
 
   constructor(store: Store, lanes: Lanes, canvasId: () => string | undefined, now: () => number = Date.now) {
     this.store = store;
     this.lanes = lanes;
     this.#canvasId = canvasId;
     this.#now = now;
+    // Signatures already taken are kept (`signature-used:`), so the room cannot play one back, even after a restart.
+    // Past their age they are refused anyway, and forgotten.
+    for (const [key, at] of store.metaPrefixed('signature-used:')) if (now() - Number(at) > 2 * SIGNATURE_MAX_AGE_MS) store.deleteMeta(key);
   }
 
   /** Browsers offered on the canvas and the ones trusted here, the owner's first. */
@@ -107,10 +108,9 @@ export class Devices {
     if (age > SIGNATURE_MAX_AGE_MS || age < -60_000) return 'The signature is too old.';
     const canvasId = this.#canvasId();
     if (!canvasId) return 'This Mac shares no canvas.';
-    if (this.#seen.has(signed.sig)) return 'That signature was used already.';
+    if (this.store.meta(`signature-used:${signed.sig}`) !== undefined) return 'That signature was used already.';
     if (!verifySigned(op, canvasId, signed.at, signed.sig, device.publicKey)) return 'The signature does not match.';
-    this.#seen.add(signed.sig);
-    if (this.#seen.size > 1000) this.#seen.delete(this.#seen.values().next().value!);
+    this.store.setMeta(`signature-used:${signed.sig}`, String(signed.at));
     return undefined;
   }
 
@@ -144,6 +144,9 @@ export class Devices {
         const lane = this.#local(op.laneId);
         if (!lane) return entry;
         if (!person || !ownsLane(lane, person, here)) return 'Only the owner of this Mac answers whether a change runs on it.';
+        // An answer is for the card it was given on: one signed before this card was asked cannot answer it.
+        const card = state.runs?.[op.laneId];
+        if (op.signed && card && op.signed.at < card.at - 60_000) return 'That answer was for an earlier card.';
         return this.#unsigned(op, person) ?? entry;
       }
       case 'thread.resolved':

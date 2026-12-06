@@ -208,19 +208,25 @@ export class Lanes {
    * Ends turns that never reported their end: the session was closed mid-turn, or the Mac slept through it.
    * Left alone, such a turn reads as "the agent is working" for ever. Returns how many were ended.
    */
-  endStaleTurns(olderThanMs = 60 * 60_000, now = Date.now()): number {
+  endStaleTurns(olderThanMs = 60 * 60_000, now = Date.now(), only?: (sessionId: string) => boolean): number {
     const state = this.store.state;
     let ended = 0;
     for (const [sessionId, turnId] of Object.entries(state.running)) {
+      if (only && !only(sessionId)) continue;
       const turn = state.turns[turnId];
       // Only this Mac's own turns: another Mac ends its own. Quiet for that long counts from the last sign of life.
       if (!turn || !this.isLocal(state.lanes[turn.laneId])) continue;
-      const lastSign = Math.max(turn.startedAt, turn.edits?.at(-1)?.at ?? 0, this.#sessions.get(sessionId)?.lastSeen ?? 0, this.#touched.get(sessionId) ?? 0, Number(this.store.meta(`last-seen:${sessionId}`) ?? 0));
-      if (now - lastSign < olderThanMs) continue;
+      if (now - this.lastSign(sessionId) < olderThanMs) continue;
       this.store.append(system, { type: 'turn.ended', laneId: turn.laneId, sessionId, summary: '' });
       ended++;
     }
     return ended;
+  }
+
+  /** When a session running a turn here last showed it was alive: the turn's start, its edits, hooks, tool calls. */
+  lastSign(sessionId: string): number {
+    const turn = this.store.state.turns[this.store.state.running[sessionId] ?? ''];
+    return Math.max(turn?.startedAt ?? 0, turn?.edits?.at(-1)?.at ?? 0, this.#sessions.get(sessionId)?.lastSeen ?? 0, this.#touched.get(sessionId) ?? 0, Number(this.store.meta(`last-seen:${sessionId}`) ?? 0));
   }
 
   /**
@@ -282,6 +288,10 @@ export class Lanes {
   notLanes: string[] = [join(homedir(), '.avec', 'takes')];
   /** Each checkout's shared git folder, as git said: worktrees of one repository share it. */
   #commonDirs = new Map<string, string | undefined>();
+  /** The repository a lane belongs to: its shared git folder, which every worktree of it has, inside or outside its folder. */
+  repoOf(lane: Lane): string {
+    return this.#commonDir(lane.repoRoot) ?? lane.repoRoot;
+  }
   #commonDir(root: string): string | undefined {
     if (!this.#commonDirs.has(root)) {
       let dir: string | undefined;
