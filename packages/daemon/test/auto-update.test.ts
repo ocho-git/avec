@@ -14,11 +14,11 @@ after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 const arch = 'arm64';
 const name = `avec-9.0.0-darwin-${arch}.tar.gz`;
-const ours = generateKeyPairSync('ed25519'), theirs = generateKeyPairSync('ed25519');
+const ours = generateKeyPairSync('ec', { namedCurve: 'P-256' }), theirs = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const publicKey = ours.publicKey.export({ type: 'spki', format: 'pem' }).toString();
 const archive = Buffer.from('a stand-in archive');
 const sums = `${createHash('sha256').update(archive).digest('hex')}  ${name}\n`;
-const signedWith = (key: typeof ours.privateKey) => sign(null, Buffer.from(sums), key).toString('base64');
+const signedWith = (key: typeof ours.privateKey) => sign('sha256', Buffer.from(sums), key).toString('base64');
 
 const github = (signature?: string): Fetch => async (input) => {
   const url = String(input);

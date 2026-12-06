@@ -25,8 +25,9 @@ for (const [where, said] of Object.entries(written)) if (said !== version) throw
 const keyPath = process.env.AVEC_RELEASE_KEY ? resolve(process.env.AVEC_RELEASE_KEY) : undefined;
 if (!keyPath) throw new Error('Set AVEC_RELEASE_KEY to the path of the release signing key. See docs/RELEASING.md. No release was made.');
 if (keyPath === root || keyPath.startsWith(root + '/')) throw new Error('The release signing key must live outside the repository. No release was made.');
-if (!RELEASE_PUBLIC_KEY) throw new Error('Put the public half of the release key in packages/daemon/src/release-key.ts first. See docs/RELEASING.md. No release was made.');
 const privateKey = createPrivateKey(readFileSync(keyPath, 'utf8'));
+if (privateKey.asymmetricKeyType !== 'ec' || privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw new Error('The release key must be ECDSA P-256, which macOS’s own openssl checks. See docs/RELEASING.md. No release was made.');
+if (!RELEASE_PUBLIC_KEY) throw new Error('Put the public half of the release key in packages/daemon/src/release-key.ts first. See docs/RELEASING.md. No release was made.');
 if (createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString().trim() !== RELEASE_PUBLIC_KEY.trim()) throw new Error('That key does not match the public key in release-key.ts. No release was made.');
 execFileSync('npm', ['run', 'build', '-w', '@avec/canvas'], { cwd: root, stdio: 'inherit' });
 const temp = mkdtempSync(join(tmpdir(), 'avec-release-')), stage = join(temp, 'avec');
@@ -69,7 +70,7 @@ try {
   execFileSync('tar', ['-czf', archive, '-C', temp, 'avec']);
   const sums = `${createHash('sha256').update(readFileSync(archive)).digest('hex')}  ${name}\n`;
   writeFileSync(`${archive}.sha256`, sums);
-  writeFileSync(`${archive}.sha256.sig`, sign(null, Buffer.from(sums), privateKey).toString('base64') + '\n');
+  writeFileSync(`${archive}.sha256.sig`, sign('sha256', Buffer.from(sums), privateKey).toString('base64') + '\n');
   // The one-line install is a download of the release, so the line fetches what that version shipped, not main.
   // With the release key's public half written in, so the one-line install checks the signature too.
   writeFileSync(join(output, 'install.sh'), withReleaseKey(readFileSync(join(root, 'scripts/install.sh'), 'utf8'), RELEASE_PUBLIC_KEY));

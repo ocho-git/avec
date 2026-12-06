@@ -79,6 +79,15 @@ test('a release is never made unsigned, or with a key kept in the repository', a
   const inside = spawnSync(process.execPath, [script], { env: { ...env, AVEC_RELEASE_KEY: join(root, 'signing-key.pem') }, encoding: 'utf8', timeout: 30_000 });
   assert.notEqual(inside.status, 0);
   assert.match(inside.stderr, /outside the repository/);
+  // A key of a kind macOS's own openssl cannot check is refused (a throwaway key, made for this test only).
+  const { generateKeyPairSync } = await import('node:crypto');
+  const away = mkdtempSync(join(tmpdir(), 'avec-key-'));
+  try {
+    writeFileSync(join(away, 'k.pem'), generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+    const wrong = spawnSync(process.execPath, [script], { env: { ...env, AVEC_RELEASE_KEY: join(away, 'k.pem') }, encoding: 'utf8', timeout: 30_000 });
+    assert.notEqual(wrong.status, 0);
+    assert.match(wrong.stderr, /must be ECDSA P-256/);
+  } finally { rmSync(away, { recursive: true, force: true }); }
 });
 
 test('every place that writes the version says the same one', () => {

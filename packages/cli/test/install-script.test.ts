@@ -93,10 +93,10 @@ test('with a release key written in, install.sh checks the signature: a good one
   copyFileSync(installer, join(dir, 'stage', 'avec', 'scripts', 'install-release.sh'));
   execFileSync('tar', ['-czf', join(dir, name), '-C', join(dir, 'stage'), 'avec']);
   const sums = execFileSync('shasum', ['-a', '256', name], { cwd: dir, encoding: 'utf8' });
-  const ours = generateKeyPairSync('ed25519'), theirs = generateKeyPairSync('ed25519');
+  const ours = generateKeyPairSync('ec', { namedCurve: 'P-256' }), theirs = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const signed = withReleaseKey(readFileSync(script, 'utf8'), ours.publicKey.export({ type: 'spki', format: 'pem' }).toString());
   writeFileSync(join(dir, 'install.sh'), signed);
-  let sig: string | undefined = sign(null, Buffer.from(sums), ours.privateKey).toString('base64');
+  let sig: string | undefined = sign('sha256', Buffer.from(sums), ours.privateKey).toString('base64');
   const server = createServer((req, res) => {
     if (req.url === '/repos/ocho-git/avec/releases/latest') return void res.end(JSON.stringify({ tag_name: 'v3.0.0' }));
     if (req.url?.endsWith('.sha256.sig')) return void (sig ? res.end(sig) : res.writeHead(404).end());
@@ -107,13 +107,20 @@ test('with a release key written in, install.sh checks the signature: a good one
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
   const at = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  const run = (home: string) => { mkdirSync(home, { recursive: true }); return promisify(execFile)('/bin/sh', [join(dir, 'install.sh')], { env: { ...process.env, HOME: home, AVEC_INSTALL_BASE: at, AVEC_INSTALL_API: at, AVEC_INSTALL_SKIP_SETUP: '1' } }); };
+  // No Node on the PATH: the check needs nothing but the Mac's own tools.
+  const run = (home: string) => { mkdirSync(home, { recursive: true }); return promisify(execFile)('/bin/sh', [join(dir, 'install.sh')], { env: { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', AVEC_INSTALL_BASE: at, AVEC_INSTALL_API: at, AVEC_INSTALL_SKIP_SETUP: '1' } }); };
   const good = await run(join(dir, 'home-good'));
   assert.doesNotMatch(good.stdout, /checksum alone/);
   assert.ok(existsSync(join(dir, 'home-good', '.local/share/avec/current')));
-  sig = sign(null, Buffer.from(sums), theirs.privateKey).toString('base64');
+  sig = sign('sha256', Buffer.from(sums), theirs.privateKey).toString('base64');
   await assert.rejects(run(join(dir, 'home-bad')), /not signed by Avec\. Nothing was installed\./);
   assert.equal(existsSync(join(dir, 'home-bad', '.local')), false);
+  // The signature is checked before anything is unpacked: a forged archive with no valid signature is never opened.
+  const text = readFileSync(script, 'utf8');
+  assert.ok(text.indexOf('avec_signed "$work"') < text.indexOf('tar -xzf'), 'signature before unpacking');
+  assert.ok(text.indexOf('shasum -a 256 -c') < text.indexOf('tar -xzf'), 'checksum before unpacking');
+  const checker = text.slice(text.indexOf('avec_signed() {'), text.indexOf('avec_install() {'));
+  assert.deepEqual([...checker.matchAll(/(?:^|[|;&]\s*|\n\s*)(\/?[a-z][\w/.-]*)/g)].map((m) => m[1]).filter((c) => !['printf', 'return', 'avec_signed', '}'].includes(c!) && !c!.startsWith('#')).filter((c) => !c!.startsWith('/usr/bin/')), [], 'only /usr/bin tools check it');
   sig = undefined;
   await assert.rejects(run(join(dir, 'home-none')), /This version is not signed\. Nothing was installed\./);
   assert.equal(existsSync(join(dir, 'home-none', '.local')), false);

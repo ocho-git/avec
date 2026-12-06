@@ -58,14 +58,15 @@ export interface Release {
   /** This Mac's archive and its checksum, when the release has them. */
   archive?: { name: string; url: string };
   checksum?: { name: string; url: string };
-  /** The checksum file's Ed25519 signature, base64, made with the release key. */
+  /** The checksum file's signature (ECDSA P-256 over SHA-256, DER), base64, made with the release key. */
   signature?: { name: string; url: string };
 }
 
 /** Whether `signature` (base64) is the release key's signature of `text`. Never throws. */
 export function signedBy(text: string, signature: string, publicKey: string | undefined = RELEASE_PUBLIC_KEY): boolean {
   if (!publicKey) return false;
-  try { return verify(null, Buffer.from(text, 'utf8'), createPublicKey(publicKey), Buffer.from(signature.trim(), 'base64')); } catch { return false; }
+  // ECDSA P-256 over SHA-256: the kind macOS's own openssl checks too, so install.sh needs nothing from the download.
+  try { return verify('sha256', Buffer.from(text, 'utf8'), createPublicKey(publicKey), Buffer.from(signature.trim(), 'base64')); } catch { return false; }
 }
 
 /** `v1.2.3` to `1.2.3`; anything else, a pre-release tag included, to undefined. */
