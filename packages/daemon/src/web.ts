@@ -47,6 +47,8 @@ export class WebProjects {
   /** Builds of the lane running now, stopped by a hold (runs.ts). */
   #builds = new Map<string, Set<ChildProcess>>();
   stopBuilds(laneId: string): void { for (const child of this.#builds.get(laneId) ?? []) this.#kill(child); }
+  /** Asked just before a preview's server is spawned; throws to stop it (the hold, runs.ts). */
+  beforeSpawn: ((lane: Lane) => void) | undefined;
   start(lane: Lane): Promise<object> {
     const pending = this.#starting.get(lane.id);
     if (pending) return pending;
@@ -75,6 +77,7 @@ export class WebProjects {
       if (!config.command) throw Error(`Start the project server at ${target.origin}, or add app.web.command to its map.`);
       mkdirSync(join(this.home, 'web'), { recursive: true });
       const log = openSync(join(this.home, 'web', `${lane.id}.log`), 'a');
+      try { this.beforeSpawn?.(lane); } catch (error) { closeSync(log); throw error; }
       child = spawn(config.command[0]!, config.command.slice(1), { cwd, stdio: ['ignore', log, log], detached: true, env: { ...process.env, HOST: '127.0.0.1' } });
       closeSync(log);
       let failed: Error | undefined; child.once('error', e => { failed = e; });

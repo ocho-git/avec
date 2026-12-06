@@ -153,10 +153,12 @@ test('a change’s card is answered from the room by this Mac’s owner alone, a
   t.store.append(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_cy', level: 3 });
   t.store.append({ kind: 'system' }, { type: 'run.waiting', laneId: t.lane.id, versionId: 'v_000001', by: { id: 'p_anna', name: 'Anna' } });
   const fromCy = offerAndTrust(t, cy);
-  const yes = { type: 'run.allowed', laneId: t.lane.id, versionId: 'v_000001' } as const;
+  const yes = { type: 'run.allowed', laneId: t.lane.id, versionId: 'v_000001', card: t.store.state.runs![t.lane.id]!.at } as const;
   assert.equal(t.fromRoom(cy, { ...yes, signed: signOp(yes, fromCy) }), undefined, 'Cy may start processes here, signed by a trusted browser, and still does not answer');
   assert.equal(t.fromRoom({ kind: 'system' }, { type: 'run.queued', laneId: t.lane.id, versionId: 'v_000001', turnId: 'turn_1' }), undefined, 'only this Mac says a yes waits for its own turn');
   const fromJip = offerAndTrust(t);
+  const bare = { type: 'run.allowed', laneId: t.lane.id, versionId: 'v_000001' } as const;
+  assert.equal(t.fromRoom(jip, { ...bare, signed: signOp(bare, fromJip) }), undefined, 'a signed answer that does not say which card it is for, from an older page');
   assert.ok(t.fromRoom(jip, { ...yes, signed: signOp(yes, fromJip) }), 'the owner does');
   const first = { ...yes, firstBuild: true as const };
   assert.notEqual(signedText(first, CANVAS, 1), signedText(yes, CANVAS, 1), 'a yes to the first build alone is signed as such');
@@ -166,7 +168,7 @@ test('a signed yes the room plays back after a restart answers nothing, and one 
   const t = setup();
   const fromJip = offerAndTrust(t);
   t.store.append({ kind: 'system' }, { type: 'run.waiting', laneId: t.lane.id, versionId: 'v_000001', by: { id: 'p_anna', name: 'Anna' } });
-  const yes = { type: 'run.allowed', laneId: t.lane.id, versionId: 'v_000001' } as const;
+  const yes = { type: 'run.allowed', laneId: t.lane.id, versionId: 'v_000001', card: t.store.state.runs![t.lane.id]!.at } as const;
   const signed = signOp(yes, fromJip);
   assert.ok(t.fromRoom(jip, { ...yes, signed }));
   // Avec restarts; a fresh card asks for the same version, and the room sends the same yes again.
@@ -174,6 +176,23 @@ test('a signed yes the room plays back after a restart answers nothing, and one 
   t.store.roomGate = again.gate;
   t.store.append({ kind: 'system' }, { type: 'run.waiting', laneId: t.lane.id, versionId: 'v_000001', by: { id: 'p_anna', name: 'Anna' } });
   assert.equal(t.fromRoom(jip, { ...yes, signed }), undefined, 'the same signature, kept as used');
-  assert.equal(t.fromRoom(jip, { ...yes, signed: signOp(yes, fromJip, Date.now() - 3 * 60_000) }), undefined, 'signed before this card was asked');
-  assert.ok(t.fromRoom(jip, { ...yes, signed: signOp(yes, fromJip) }), 'a yes given on this card');
+  const now = { ...yes, card: t.store.state.runs![t.lane.id]!.at };
+  assert.equal(t.fromRoom(jip, { ...now, signed: signOp(now, fromJip, Date.now() - 3 * 60_000) }), undefined, 'signed before this card was asked');
+  assert.ok(t.fromRoom(jip, { ...now, signed: signOp(now, fromJip) }), 'a yes given on this card');
+});
+
+test('a signed yes held back past the owner’s no is not taken as Build it after all', () => {
+  const t = setup();
+  const fromJip = offerAndTrust(t);
+  t.store.append({ kind: 'system' }, { type: 'run.waiting', laneId: t.lane.id, versionId: 'v_000001', by: { id: 'p_anna', name: 'Anna' } });
+  const card = t.store.state.runs![t.lane.id]!.at;
+  const yes = { type: 'run.allowed', laneId: t.lane.id, versionId: 'v_000001', card } as const;
+  const kept = signOp(yes, fromJip);
+  const no = { type: 'run.declined', laneId: t.lane.id, versionId: 'v_000001', card } as const;
+  assert.ok(t.fromRoom(jip, { ...no, signed: signOp(no, fromJip) }), 'the owner says no');
+  const declinedAt = t.store.state.runs![t.lane.id]!.declinedAt;
+  assert.equal(t.fromRoom(jip, { ...yes, signed: kept }), undefined, 'the yes signed while the card was open arrives after the no');
+  assert.equal(t.store.state.runs![t.lane.id]!.allowedAt, undefined);
+  const after = { ...yes, after: declinedAt };
+  assert.ok(t.fromRoom(jip, { ...after, signed: signOp(after, fromJip) }), 'Build it after all, given on the card said no to');
 });

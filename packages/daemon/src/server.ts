@@ -233,6 +233,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   }
 
 
+  /**
+   * The one gate asked again just before a process starts (runs.ts): a build that waited its turn in a queue may be
+   * held by now. Throws the owner's line when it is.
+   */
+  function gateNow(lane: Lane, serve = false): void {
+    const wait = runs.mayRun(lane, serve);
+    if (wait) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
+  }
+
   /** Builds the lane's app, walks the map's flows in the simulator, and logs one still per step. */
   function capture(lane: Lane, udid: string | undefined, files?: ChangedFile[], subjects?: ReadonlySet<string>): Promise<{ frames: number; problems: string[]; buildSeconds?: number; seconds: number }> {
     return lanes.serial(lane.id, async () => {
@@ -289,20 +298,21 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     simulators.set(udid, sim);
     const started = Date.now();
     await sim.queue.run(() => sim.ready()); // Boot it first: installing into a simulator that is shut down fails.
+    gateNow(lane);
     const host = read.map.app.previewHost;
     const was = showing.get(udid);
     // Previews first: they are the steady stills. Then the app itself, for the flows. Each is built only when
     // it has stills to take, or when someone is looking at it live.
     let previews: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
     if (host && (read.map.screens.length || (was && !('app' in was)))) {
-      const built = await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim, host));
+      const built = await sim.queue.run(() => { gateNow(lane); assertCaptureTree(lane.repoRoot, capturedTree); return buildAndInstall(store.dir, lane, read.map, sim, host); });
       assertCaptureTree(lane.repoRoot, capturedTree);
       previews = await capturePreviews(store, lane, read.map, sim, built && { records, app: built.app }, undefined, capturedVersion);
     }
     let built: { seconds: number; app: string } | undefined;
     let flows: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
     if (read.map.flows.length || (was && 'app' in was)) {
-      built = await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim));
+      built = await sim.queue.run(() => { gateNow(lane); assertCaptureTree(lane.repoRoot, capturedTree); return buildAndInstall(store.dir, lane, read.map, sim); });
       assertCaptureTree(lane.repoRoot, capturedTree);
       flows = await captureFlows(store, lane, read.map, sim, built && { records, app: built.app }, capturedVersion);
       // Others on a shared canvas can pull this build and run it in their own simulator.
@@ -330,7 +340,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const map = read.map;
     if ('app' in what) {
       if (!map.app.bundleId) throw new Error('The map does not name the app.');
-      await sim.queue.run(() => sim.launch(map.app.bundleId!, map.app.launch ?? {}));
+      await sim.queue.run(() => { gateNow(lane); return sim.launch(map.app.bundleId!, map.app.launch ?? {}); });
       showing.set(sim.udid, { app: true });
       return 'app';
     }
@@ -339,6 +349,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const { preview } = state, host = map.app.previewHost;
     await sim.queue.run(async () => {
       await sim.ready();
+      gateNow(lane);
       await sim.simctl('ui', sim.udid, 'appearance', what.appearance ?? 'light');
       await sim.simctl('launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', preview.file, '-previewName', preview.name, '-avecNow', map.app.clock ?? defaultClock);
     });
@@ -382,7 +393,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       simulators.set(udid, sim);
       const takeLane: Lane = { ...lane, id: take.id, repoRoot: root };
       await sim.queue.run(() => sim.ready());
-      await sim.queue.run(() => buildAndInstall(store.dir, takeLane, map, sim, host));
+      await sim.queue.run(() => {
+        // Asked again as it starts: its project's first build, or a held turn there, may have come up while it waited.
+        const wait = runs.mayRun(lane);
+        if (wait?.kind === 'first' || wait?.kind === 'working') throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
+        return buildAndInstall(store.dir, takeLane, map, sim, host);
+      });
       const shot = await capturePreviews(store, takeLane, map, sim, undefined, lane.id);
       return { frames: shot.frames.length, problems: shot.problems };
     });
@@ -390,6 +406,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     return shoot();
   }
   // Changes made for someone below level 3 here: nothing builds or serves them until a yes (runs.ts).
+  // A preview's server starts only if the gate still says so as it spawns: the start may have waited on its port.
+  web.beforeSpawn = (lane) => gateNow(lane, true);
   const runs = new Runs(store, lanes, {
     stopPreview: (lane) => {
       // A build of it already running stops too, and so does a capture of its web preview.
@@ -431,6 +449,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const chats = new Chats(store);
   const conversations = new Conversations(store, lanes, () => `http://127.0.0.1:${port}`, options.codexConnect);
   // Words typed into an awake Codex chat by someone below level 3 here hold what it makes, as a comment's would.
+  conversations.onTool = (sessionId, tool) => runs.tool(sessionId, tool);
   conversations.onWords = (laneId, person, sessionId) => {
     const lane = store.state.lanes[laneId];
     if (lane && runs.restricted(lane, person.id)) runs.hold(laneId, { id: person.id, name: person.name }, sessionId);
@@ -586,6 +605,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (wait?.kind === 'first') return { ok: false, waits: true, errors: NEW_CHECKOUT };
     if (wait) return { ok: false, errors: agentWaitLine(wait) };
     if ((runtime ?? lane.platform) === 'web') return web.build(lane);
+    // The version the gate let through: the build is of that, or of nothing.
+    const pinned = store.state.laneVersions[lane.id]?.at(-1);
     const udid = settings.devices[lane.id];
     const read = readMap(lane.repoRoot);
     if (!udid) return { ok: false, errors: 'This lane has no simulator yet. Its owner sets one with avec capture.' };
@@ -595,7 +616,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     try {
       const built = await deviceQueue(udid).run(async () => {
         await sim.queue.run(() => sim.ready());
-        return sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim));
+        return sim.queue.run(() => {
+          // Asked again as it starts, behind whatever held the simulator: it may be held by now, or changed.
+          const again = runs.mayRun(lane);
+          if (again) throw new Error(again.kind === 'first' ? NEW_CHECKOUT : agentWaitLine(again));
+          if (store.state.laneVersions[lane.id]?.at(-1) !== pinned) throw new Error('The project changed while its build waited its turn. Build again.');
+          return buildAndInstall(store.dir, lane, read.map, sim);
+        });
       });
       return built ? { ok: true, seconds: built.seconds } : { ok: false, errors: 'The screen map names no project and scheme to build.' };
     } catch (error) {
@@ -950,10 +977,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         runs.carry(askerSession(req, body), lane);
         if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A capture acts only on the project of the chat that asks.' });
         // A new project's first build, or a change made for someone below level 3 here, runs only after a yes (runs.ts).
-        const wait = runs.mayRun(lane);
+        // A web capture starts the preview, which reloads every later edit: the gate asks as a preview start does.
+        const serve = lane.platform === 'web' || body.runtime === 'web';
+        const wait = runs.mayRun(lane, serve);
         if (wait?.kind === 'first') return json(res, 200, { ok: false, waits: true, errors: NEW_CHECKOUT });
         if (wait) return json(res, 200, { ok: false, errors: agentWaitLine(wait) });
-        if (lane.platform === 'web' || body.runtime === 'web') { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
+        if (serve) { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
         const udid = settings.devices[lane.id];
         if (!udid) return json(res, 409, { error: 'This lane has no simulator yet. Its owner sets one with avec capture.' });
         lanes.syncVersion(lane);
@@ -976,9 +1005,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         // A new worktree's first build is answered on the canvas, like any run request: not by whoever holds the key.
         // A held change runs only on the owner's answer on the card, in their own browser: the owner key on the command
         // line is not that answer, since an agent allowed to run commands could use it.
-        const wait = runs.mayRun(lane);
+        const serve = lane.platform === 'web' || body.runtime === 'web';
+        const wait = runs.mayRun(lane, serve);
         if (wait) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
-        if (lane.platform === 'web' || body.runtime === 'web') { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
+        if (serve) { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
         const udid = String(body.device ?? '');
         if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to use as "device": its UDID.');
         settings.devices[lane.id] = udid;

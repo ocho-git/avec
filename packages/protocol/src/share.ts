@@ -223,6 +223,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       return accept(op);
     case 'run.waiting':
     case 'run.queued':
+    case 'run.closed':
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'run.allowed':
     case 'run.declined':

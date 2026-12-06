@@ -27,6 +27,7 @@ test('a preview that ran before an update runs again after it', { timeout: 60_00
   sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
   const root = sh('git', 'rev-parse', '--show-toplevel');
   const first = await startDaemon({ port: 0, home, tidyStills: false });
+  t.after(() => first.close());
   const owner = (key: string) => ({ 'content-type': 'application/json', 'x-avec-owner': key });
   const lane = (await (await fetch(`http://127.0.0.1:${first.port}/lanes`, { method: 'POST', headers: owner(first.ownerKey), body: JSON.stringify({ cwd: root }) })).json()) as Lane;
   first.store.append(first.me, { type: 'run.allowed', laneId: lane.id, versionId: first.store.state.runs![lane.id]!.versionId });
@@ -43,6 +44,7 @@ test('a preview that ran before an update runs again after it', { timeout: 60_00
   await first.close();
   assert.ok(existsSync(join(home, 'resume-previews.json')), 'what ran is written down');
   const second = await startDaemon({ port: 0, home, tidyStills: false });
+  t.after(() => second.close());
   try {
     let running = false;
     for (let i = 0; i < 100 && !running; i++) {

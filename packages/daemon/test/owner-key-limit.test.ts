@@ -51,4 +51,7 @@ test('OPEN.md says the other accepted limits plainly', () => {
   assert.match(open, /A held turn that shows no sign of life for three minutes counts as ended/);
   assert.match(open, /Back to normal pressed while a held turn still runs clears the repository anyway/);
   assert.match(open, /someone at level 3 answered under the older rules reads open again on the shared canvas/);
+  assert.match(open, /pauses its repository on any tool but a short list that only reads/);
+  assert.match(open, /marks a project only when Avec hands it to an agent/);
+  assert.match(open, /answers now say which card they were given on/);
 });

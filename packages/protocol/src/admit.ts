@@ -180,7 +180,17 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       const open = firstOnly ? run.firstBuild === true && run.allowedAt === undefined : back ? runDeclined(run) : proposed.type === 'run.allowed' ? runOpen(run) || runDeclined(run) : runOpen(run);
       if (!open) return 'That change is not the one waiting any more.';
       const signed = deviceSigOf(proposed.signed);
-      return { type: proposed.type, laneId, versionId: run.versionId, ...(firstOnly ? { firstBuild: true as const } : {}), ...(back ? { back: true as const } : {}), ...(signed ? { signed } : {}) };
+      // Bound to the card it was given on, as it was then. A signed answer says so itself (the signature covers it);
+      // one from the Mac's own page, taken at once, is for the card as it is now.
+      const time = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+      const card = signed ? time(proposed.card) : time(proposed.card) ?? run.at;
+      const after = signed || proposed.card !== undefined ? time((proposed as { after?: unknown }).after) : run.declinedAt;
+      if (signed && card === undefined) return 'This page is older than its Mac. Reload it, then answer again.';
+      if (card !== run.at || (proposed.type === 'run.allowed' && after !== run.declinedAt)) return 'That card changed since. Look at it again, then answer.';
+      return {
+        type: proposed.type, laneId, versionId: run.versionId, ...(firstOnly ? { firstBuild: true as const } : {}), ...(back ? { back: true as const } : {}),
+        card, ...(proposed.type === 'run.allowed' && after !== undefined ? { after } : {}), ...(signed ? { signed } : {}),
+      } as Op;
     }
     case 'lane.chatShared': {
       const lane = state.lanes[typeof proposed.laneId === 'string' ? proposed.laneId : ''];

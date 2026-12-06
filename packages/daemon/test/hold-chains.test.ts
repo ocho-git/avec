@@ -6,7 +6,7 @@
 // step, which must change nothing.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -16,6 +16,7 @@ import { startDaemon } from '../src/server.ts';
 import { Lanes } from '../src/lanes.ts';
 import { Runs } from '../src/runs.ts';
 import { Store } from '../src/store.ts';
+import { Simulator } from '../src/capture/simulator.ts';
 import { VIEW_COOKIE } from '../src/open-codes.ts';
 import { Runs as RunsBefore } from './fixtures/runs-6c32fcb.ts';
 
@@ -29,16 +30,24 @@ const fakeSim = (n: number) => `00000000-0000-0000-0000-${String(n + 1).padStart
 const anna = { kind: 'person', id: 'p_anna', name: 'Anna' } as const;
 const cy = { kind: 'person', id: 'p_cy', name: 'Cy' } as const;
 
-function repo(name: string): string {
+function repo(name: string, map = false): string {
   const r = temp(name);
   sh(r, 'git', 'init', '-q', '-b', 'main'); sh(r, 'git', 'config', 'user.email', 't@l'); sh(r, 'git', 'config', 'user.name', 'T');
   writeFileSync(join(r, 'A.swift'), 'let a = 1\n');
+  // A screen map with nothing to photograph: what lets a build for the agent reach the simulator.
+  if (map) { mkdirSync(join(r, '.avec'), { recursive: true }); writeFileSync(join(r, '.avec', 'map.json'), JSON.stringify({ version: 1, app: { appearances: ['light'], name: 'P' }, screens: [], transitions: [], flows: [] })); }
   writeFileSync(join(r, '.gitignore'), 'Generated/\n');
   sh(r, 'git', 'add', '-A'); sh(r, 'git', 'commit', '-q', '-m', 'First');
   return r;
 }
 
 type Daemon = Awaited<ReturnType<typeof startDaemon>>;
+/** A simulator that never boots a real one: ready at once, or once the world's simulators are free again. */
+class BusySim extends Simulator {
+  #w: World;
+  constructor(udid: string, w: World) { super(udid); this.#w = w; }
+  override async ready() { await this.#w.simGate; }
+}
 /** One chain's world: a home, projects by name, and the daemon running on them. */
 interface World {
   home: string;
@@ -50,12 +59,19 @@ interface World {
   quiet?: number;
   /** Whether the step tried to run a project, and if so whether the hold refused it. */
   refused?: boolean;
+  /** While set, every simulator is busy: whatever waits for one waits for this. */
+  simGate?: Promise<void>;
+  openSim?: () => void;
+  /** A request still on its way. */
+  pending?: Promise<{ errors?: string }>;
+  /** An answer kept back. */
+  kept?: Op;
   restart(): Promise<void>;
 }
 
 const REFUSED = /asked for|waits for your yes|said no|still working|first build waits|new to Avec/;
 
-type Project = { name: string; device?: boolean; inside?: string; outside?: string; differs?: boolean };
+type Project = { name: string; device?: boolean; inside?: string; outside?: string; differs?: boolean; map?: boolean };
 
 async function addProject(w: World, p: Project, n: number): Promise<void> {
   const owner = { 'content-type': 'application/json', 'x-avec-owner': w.own.ownerKey };
@@ -65,7 +81,7 @@ async function addProject(w: World, p: Project, n: number): Promise<void> {
     cwd = p.inside ? join(base, '.claude', 'worktrees', p.name) : join(temp('wt'), p.name);
     sh(base, 'git', 'worktree', 'add', '-q', '-b', p.name, cwd);
     if (p.differs) writeFileSync(join(cwd, 'package.json'), '{"scripts":{"build":"make"}}\n');
-  } else cwd = repo(p.name);
+  } else cwd = repo(p.name, p.map);
   const lane = (await (await fetch(`${w.at}/lanes`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd }) })).json()) as Lane;
   w.lanes[p.name] = lane;
   // A worktree that builds the same way as its project needs no first-build answer; one that differs keeps its card.
@@ -75,11 +91,12 @@ async function addProject(w: World, p: Project, n: number): Promise<void> {
   if (p.device !== false && !p.differs) await fetch(`${w.at}/capture`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd, device: fakeSim(n) }) });
 }
 
-async function world(projects: Project[]): Promise<World> {
+async function world(projects: Project[], started?: (w: World) => void): Promise<World> {
   const home = temp('home');
   const w = { home, lanes: {} as Record<string, Lane>, built: 0 } as World;
+  started?.(w);
   const boot = async () => {
-    w.own = await startDaemon({ port: 0, home, tidyStills: false });
+    w.own = await startDaemon({ port: 0, home, tidyStills: false, simulator: (udid) => new BusySim(udid, w) });
     w.at = `http://127.0.0.1:${w.own.port}`;
     if (w.quiet) w.own.runs.quietMs = w.quiet;
     // Project code running, as this test sees it: a capture starting, a preview starting, a version reaching a running
@@ -225,13 +242,14 @@ const takeReady = (project: string): Step => (w) => {
 };
 const yesTake: Step = (w) => { w.own.store.append(w.own.me, { type: 'run.allowed', laneId: 'tk_000001', versionId: 'v_take01' }); };
 
-/** The card on the canvas for a project, as words. */
+/** The card on the canvas for a project, as words: with the other worktrees it names, by project name. */
 function card(w: World, project: string): string {
   const state = w.own.store.state;
   const run = state.runs?.[w.lanes[project]!.id];
   if (!run) return '-';
   const names = [run.by, ...(run.others ?? [])].map((p) => p.name).join(', ');
-  const more = `${run.mine ? ' + mine' : ''}${run.firstBuild ? ' + first build' : ''}`;
+  const also = (run.also ?? []).map((a) => Object.keys(w.lanes).find((n) => w.lanes[n]!.id === a.laneId) ?? '?').sort();
+  const more = `${run.mine ? ' + mine' : ''}${run.firstBuild ? ' + first build' : ''}${also.length ? ` (+${also.join(', ')})` : ''}${run.unread ? ' (unread)' : ''}`;
   if (runDeclined(run)) return `no: ${names}${more}`;
   if (run.allowedAt !== undefined) {
     const turn = state.turns[run.queuedTurn ?? ''];
@@ -241,26 +259,83 @@ function card(w: World, project: string): string {
   return `${names}${more}`;
 }
 
-/** The mark as stored for a project, as words: whose requests wait for it, its no, a yes that waits. */
+/** The mark as stored for a project's repository, as words: whose requests wait, its no, a yes that waits, a write. */
 function stored(w: World, project: string): string {
   const lane = w.own.store.state.lanes[w.lanes[project]!.id]!;
-  const mark = JSON.parse(w.own.store.meta(`mark:${w.own.lanes.repoOf(lane)}`) ?? 'null') as { asks: { at: number; who: { name: string } }[]; lanes: Record<string, { cleared?: number; no?: object; yes?: object }> } | null;
-  const hold = mark?.lanes[lane.id] ?? {};
-  const asks = (mark?.asks ?? []).filter((a) => a.at > (hold.cleared ?? -1));
+  const mark = JSON.parse(w.own.store.meta(`mark:${w.own.lanes.repoOf(lane)}`) ?? 'null') as { asks: { at: number; who: { name: string } }[]; cleared?: number; no?: object; yes?: object; wrote?: object } | null;
+  const asks = (mark?.asks ?? []).filter((a) => a.at > (mark?.cleared ?? -1));
   if (!asks.length) return '-';
-  return `${hold.no ? 'no: ' : ''}${[...new Set(asks.map((a) => a.who.name))].join(', ')}${hold.yes ? ' (yes waits)' : ''}`;
+  return `${mark?.no ? 'no: ' : ''}${[...new Set(asks.map((a) => a.who.name))].join(', ')}${mark?.wrote ? ' (wrote)' : ''}${mark?.yes ? ' (yes waits)' : ''}`;
 }
 
 type Expect = { card?: Record<string, string>; mark?: Record<string, string>; built?: number; builtAfterRestart?: number; refused?: boolean };
-type Row = { name: string; projects: Project[]; steps: [string, Step, Expect][] };
+type Row = { name: string; projects: Project[]; steps: [string, Step, Expect][]; noRestart?: string };
 const P = 'p', Q = 'q', W = 'w';
 
-/** Words reach chat `sid` in `project`, and its turn there edits. */
-const asks = (project: string, sid = 's1', who: { kind: 'person'; id: string; name: string } = anna, mark = who.name): [string, Step, Expect][] => [
+/** Words reach chat `sid` in `project`, and its turn there edits: the whole repository is held from that edit. */
+const asks = (project: string, sid = 's1', who: { kind: 'person'; id: string; name: string } = anna, card = who.name, mark = who.name): [string, Step, Expect][] => [
   [`${who.name}’s words reach ${sid}: the project is marked`, say(project, sid, who), { mark: { [project]: mark } }],
   [`${sid}’s turn`, prompt(project, sid), {}],
-  [`${sid} edits`, edit(project, project, sid), {}],
+  [`${sid} edits: a tool that changes files, so the card shows`, edit(project, project, sid), { card: { [project]: card }, mark: { [project]: `${mark} (wrote)` } }],
 ];
+/** The chat runs a tool, by name, in `project`. */
+const tool = (project: string, sid: string, name: string): Step => async (w) => { await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: w.lanes[project]!.repoRoot, tool_name: name, tool_input: {} }); };
+/** The chat writes into a repository nested in the project, by shell: git shows the project nothing. */
+const nestedWrite = (project: string, sid: string): Step => async (w) => {
+  const dir = join(w.lanes[project]!.repoRoot, 'vendor', 'lib');
+  mkdirSync(dir, { recursive: true });
+  sh(dir, 'git', 'init', '-q');
+  writeFileSync(join(dir, 'Lib.swift'), 'let lib = 0\n');
+  sh(dir, 'git', 'add', '-A');
+  sh(dir, 'git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'lib');
+  writeFileSync(join(dir, 'Lib.swift'), `let lib = ${++ids}\n`);
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: w.lanes[project]!.repoRoot, tool_name: 'Bash', tool_input: { command: 'echo > vendor/lib/Lib.swift' } });
+};
+/** A file in the project git cannot read, or can again. */
+const lock = (project: string): Step => (w) => { const f = join(w.lanes[project]!.repoRoot, 'Secret.swift'); writeFileSync(f, 'let s = 1\n'); chmodSync(f, 0o000); };
+const unlock = (project: string): Step => (w) => { chmodSync(join(w.lanes[project]!.repoRoot, 'Secret.swift'), 0o644); };
+/** A capture that would start the project's web preview, from the owner or from the chat. */
+const ownerWebCapture = (project: string): Step => async (w) => {
+  const r = (await (await fetch(`${w.at}/capture`, { method: 'POST', headers: ownerHeaders(w), body: JSON.stringify({ cwd: w.lanes[project]!.repoRoot, runtime: 'web' }) })).json()) as { error?: string };
+  w.refused = REFUSED.test(r.error ?? '');
+};
+const agentWebCapture = (project: string, sid: string): Step => async (w) => {
+  const res = await fetch(`${w.at}/tools/capture`, { method: 'POST', headers: agentHeaders(w), body: JSON.stringify({ cwd: w.lanes[project]!.repoRoot, session: sid, runtime: 'web' }) });
+  const r = (await res.json()) as { errors?: string; error?: string };
+  w.refused = res.status === 403 || REFUSED.test(r.errors ?? r.error ?? '');
+};
+/** Anna leaves a note nobody tagged an agent in; the owner lets it reach agents; the owner tags Claude in the thread. */
+const note = (project: string): Step => (w) => {
+  const lane = w.lanes[project]!;
+  w.own.store.append(anna, { type: 'thread.opened', thread: { id: 'th_note01', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: 'c_note01', threadId: 'th_note01', author: anna, text: 'make it pink', mentions: [], createdAt: Date.now() } });
+  w.own.store.append(w.own.me, { type: 'comment.answered', commentId: 'c_note01', answer: 'approved' });
+};
+const ownerTags = (project: string, sid: string): Step => (w) => {
+  const lane = w.lanes[project]!;
+  w.own.store.append(w.own.me, { type: 'comment.added', comment: { id: 'c_note02', threadId: 'th_note01', author: w.own.me as { kind: 'person'; id: string; name: string }, text: '@claude please do this', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } });
+  w.own.store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: sid }, { type: 'comment.delivered', commentId: 'c_note02', sessionId: sid });
+};
+/** The chat reads the thread with Avec's tool: Anna's note is in what it is handed. */
+const readThread = (sid: string): Step => async (w) => {
+  const res = await fetch(`${w.at}/tools/context?thread=th_note01&session=${sid}`, { headers: agentHeaders(w) });
+  const body = (await res.json()) as { comments?: { from: string }[] };
+  assert.ok(body.comments?.some((c) => c.from === 'Anna'), 'the thread as read has Anna’s note in it');
+};
+/** The project's simulator is busy: whatever waits for it waits until `freeSim`. */
+const holdSim: Step = (w) => { let open!: () => void; w.simGate = new Promise<void>((r) => { open = r; }); w.openSim = open; };
+/** The owner's chat asks for a build, which queues behind the busy simulator. */
+const queuedBuild = (project: string, sid: string): Step => (w) => {
+  w.pending = fetch(`${w.at}/tools/build`, { method: 'POST', headers: agentHeaders(w), body: JSON.stringify({ cwd: w.lanes[project]!.repoRoot, session: sid }) }).then((r) => r.json() as Promise<{ errors?: string }>);
+};
+const freeSim: Step = async (w) => {
+  w.openSim?.(); w.simGate = undefined;
+  const r = await w.pending!;
+  w.refused = REFUSED.test(r.errors ?? '');
+};
+/** An answer given on the card as it is now, kept back, and delivered later. */
+const keepYes = (project: string): Step => (w) => { const run = w.own.store.state.runs![w.lanes[project]!.id]!; w.kept = { type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, card: run.at } as Op; };
+const sendKept: Step = (w) => { w.own.store.append(w.own.me, w.kept!); };
+const afterAll = (project: string): Step => (w) => { const run = w.own.store.state.runs![w.lanes[project]!.id]!; w.own.store.append(w.own.me, { type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, card: run.at, after: run.declinedAt } as Op); };
 
 const rows: Row[] = [
   {
@@ -268,7 +343,7 @@ const rows: Row[] = [
     projects: [{ name: P, device: false }],
     steps: [
       ...asks(P),
-      ['it stops: its version is held', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['it stops', stop(P, 's1'), {}],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
       ['yes: nothing runs it here, no preview and no simulator', yes(P), { card: { p: '-' }, mark: { p: '-' } }],
       ['the owner’s capture is let through (and finds nothing to run it in)', ownerCapture(P), { refused: false }],
@@ -280,21 +355,21 @@ const rows: Row[] = [
     steps: [
       ['Anna and Cy ask', say(P, 's1', anna, cy), { mark: { p: 'Anna, Cy' } }],
       ['the turn', prompt(P, 's1'), {}],
-      ['an edit', edit(P, P, 's1'), {}],
-      ['the version', stop(P, 's1'), { card: { p: 'Anna, Cy' } }],
+      ['an edit', edit(P, P, 's1'), { card: { p: 'Anna, Cy' }, mark: { p: 'Anna, Cy (wrote)' } }],
+      ['the version', stop(P, 's1'), {}],
       ['yes', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
   },
   {
-    name: 'two people in two chats: the second chat’s version holds both, and its card names both',
+    name: 'two people in two chats: one card names both, one yes builds',
     projects: [{ name: P }],
     steps: [
       ...asks(P, 's1'),
-      ['Anna’s version', stop(P, 's1'), { card: { p: 'Anna' } }],
-      ['Cy’s words reach s2: the card names both', say(P, 's2', cy), { mark: { p: 'Anna, Cy' }, card: { p: 'Anna, Cy' } }],
+      ['Anna’s version', stop(P, 's1'), {}],
+      ['Cy’s words reach s2: the card names both', say(P, 's2', cy), { mark: { p: 'Anna, Cy (wrote)' }, card: { p: 'Anna, Cy' } }],
       ['s2’s turn', prompt(P, 's2'), {}],
       ['s2 edits', edit(P, P, 's2'), {}],
-      ['Cy’s version: Anna’s change is in it too', stop(P, 's2'), { card: { p: 'Anna, Cy' } }],
+      ['Cy’s version', stop(P, 's2'), {}],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
       ['one yes builds both', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
@@ -309,24 +384,22 @@ const rows: Row[] = [
       ['the owner’s own chat ends a turn: its version holds the write, with the owner’s edits named', own(P), { card: { p: 'Anna + mine' } }],
       ['the owner’s capture waits for s1', ownerCapture(P), { refused: true }],
       ['the owner’s chat’s build waits', agentBuild(P, 's_own'), { refused: true }],
-      ['s1 never says it stopped: swept', sweep, {}],
+      ['s1 never says it stopped: swept, and what it ran counts as a write', sweep, { mark: { p: 'Anna (wrote)' } }],
       ['still waits', ownerCapture(P), { refused: true }],
       ['yes builds it all', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
   },
   {
-    name: 'B2: the held chat commits its change, then a worktree is cut inside the project: held there too',
+    name: 'B2: the held chat commits its change, then a worktree is cut inside the project: one card names both',
     projects: [{ name: P }],
     steps: [
       ...asks(P),
       ['it commits', git(P, 'commit', '-q', '-am', 'Pink'), {}],
-      ['it stops: held', stop(P, 's1'), { card: { p: 'Anna' } }],
-      ['a worktree is cut inside the project from it: held', cut(W, P), { mark: { w: 'Anna' }, card: { w: 'Anna' } }],
+      ['it stops', stop(P, 's1'), {}],
+      ['a worktree is cut inside the project: the project’s card names it, and the project’s own version stays', cut(W, P), { card: { p: 'Anna (+w)' }, mark: { w: 'Anna (wrote)' } }],
       ['the owner’s capture of the worktree waits', ownerCapture(W), { refused: true }],
       ['its preview start waits', ownerPreview(W), { refused: true }],
-      ['yes on the worktree (no simulator chosen for it yet: nothing runs it by itself)', yes(W), { card: { w: '-' }, mark: { w: '-' } }],
-      ['the project still waits for its own yes', ownerCapture(P), { refused: true }],
-      ['yes on the project builds it: the mark is gone', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+      ['one yes on the project’s card builds both (the worktree has no simulator yet): the mark is gone', yes(P), { card: { p: '-' }, mark: { p: '-', w: '-' }, built: 1 }],
     ],
   },
   {
@@ -344,7 +417,7 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ...asks(P),
-      ['the version', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['the version', stop(P, 's1'), {}],
       ['yes', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
       ['the same chat works again for the owner', own(P, 's1'), { built: 2 }],
       ['a shell write', write(P), {}],
@@ -359,8 +432,8 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ...asks(P),
-      ['the version', stop(P, 's1'), { card: { p: 'Anna' } }],
-      ['no', no(P), { card: { p: 'no: Anna' }, mark: { p: 'no: Anna' } }],
+      ['the version', stop(P, 's1'), {}],
+      ['no', no(P), { card: { p: 'no: Anna' }, mark: { p: 'no: Anna (wrote)' } }],
       ['the owner reverts it by hand', git(P, 'checkout', '--', 'A.swift'), {}],
       ['the revert is a version, still a no until the owner says otherwise', ownerCapture(P), { refused: true }],
       ['Back to normal', back(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
@@ -368,13 +441,13 @@ const rows: Row[] = [
     ],
   },
   {
-    name: 'a dead held turn: after a short quiet time it counts as ended and the card shows',
+    name: 'a dead held turn: after a short quiet time it counts as ended',
     projects: [{ name: P }],
     steps: [
       ['held turns go quiet after a second', quiet(1_000), {}],
       ...asks(P),
       ['the owner’s capture waits while it works', ownerCapture(P), { refused: true }],
-      ['it goes quiet and never says it stopped', later(1_500), { card: { p: 'Anna' } }],
+      ['it goes quiet and never says it stopped', later(1_500), {}],
       ['the owner’s capture still waits, for the card now', ownerCapture(P), { refused: true }],
       ['yes builds', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
@@ -385,7 +458,7 @@ const rows: Row[] = [
     steps: [
       ...asks(P),
       ['the older Avec holds it for Anna', before(P, 'Anna'), {}],
-      ['the version', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['the version', stop(P, 's1'), {}],
       ['still, after the version', before(P, 'Anna'), {}],
       ['yes', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
       ['the older Avec holds nothing', before(P, undefined), {}],
@@ -396,7 +469,7 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ...asks(P),
-      ['the version', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['the version', stop(P, 's1'), {}],
       ['the viewer says yes: refused', socketAnswer(P, 'viewer'), {}],
       ['the owner’s page says yes', socketAnswer(P, 'owner'), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
@@ -415,7 +488,7 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ...asks(P),
-      ['Anna’s version', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['Anna’s version', stop(P, 's1'), {}],
       ['the owner’s own chat makes the next version', own(P), { card: { p: 'Anna + mine' } }],
       ['a yes naming Anna’s version is out of date', answer(P, 'run.allowed', {}, (w) => w.own.store.state.laneVersions[w.lanes[P]!.id]!.at(-2)!), {}],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
@@ -427,8 +500,8 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ...asks(P),
-      ['Anna’s version', stop(P, 's1'), { card: { p: 'Anna' } }],
-      ['no', no(P), { card: { p: 'no: Anna' }, mark: { p: 'no: Anna' } }],
+      ['Anna’s version', stop(P, 's1'), {}],
+      ['no', no(P), { card: { p: 'no: Anna' }, mark: { p: 'no: Anna (wrote)' } }],
       ['the owner’s own chat makes the next version', own(P), { card: { p: 'no: Anna + mine' } }],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
       ['the owner’s preview start waits', ownerPreview(P), { refused: true }],
@@ -436,13 +509,13 @@ const rows: Row[] = [
     ],
   },
   {
-    name: 'a worktree inside the project shares its mark: a write there, versioned by the refresh, is held',
+    name: 'a worktree inside the project shares its mark: a write there, versioned by the refresh, is on the project’s card',
     projects: [{ name: P }, { name: W, inside: P }],
     steps: [
       ['Anna asks in the project', say(P, 's1', anna), { mark: { p: 'Anna', w: 'Anna' } }],
       ['the turn', prompt(P, 's1'), {}],
       ['a write in the worktree no hook reports', write(W), {}],
-      ['the refresh makes it a version: held', refresh(W), { card: { w: 'Anna' } }],
+      ['the refresh makes it a version: held', refresh(W), { card: { p: 'Anna (+w)' } }],
       ['the owner’s capture of the worktree waits', ownerCapture(W), { refused: true }],
       ['the live simulator of the worktree waits', liveOpen(W), { refused: true }],
     ],
@@ -453,7 +526,136 @@ const rows: Row[] = [
     steps: [
       ['Anna asks in the project', say(P, 's1', anna), { mark: { p: 'Anna', w: 'Anna' } }],
       ['a shell write in the outside worktree', write(W), {}],
-      ['its build waits: the write is a version, held', ownerCapture(W), { refused: true, card: { w: 'Anna' } }],
+      ['its build waits: the write is a version, held', ownerCapture(W), { refused: true, card: { p: 'Anna (+w)' } }],
+    ],
+  },
+  {
+    name: '1: a yes on the project’s card does not let a sibling worktree’s unseen write through: the card names it, and the yes builds both',
+    projects: [{ name: P }, { name: W, inside: P }],
+    steps: [
+      ['Anna’s words reach s1 in the project', say(P, 's1', anna), { mark: { p: 'Anna', w: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['s1 edits the project: one card for both', edit(P, P, 's1'), { card: { p: 'Anna (+w)' }, mark: { p: 'Anna (wrote)', w: 'Anna (wrote)' } }],
+      ['s1 writes into the worktree by shell', shell(P, W, 's1'), {}],
+      ['it stops', stop(P, 's1'), {}],
+      ['the owner’s capture of the worktree waits', ownerCapture(W), { refused: true }],
+      ['yes on the project’s card builds the project and the worktree', yes(P), { card: { p: '-' }, mark: { p: '-', w: '-' }, built: 2 }],
+      ['the owner’s capture of the worktree is let through (it then asks for a simulator)', ownerCapture(W), { refused: false, built: 2 }],
+    ],
+  },
+  {
+    name: '1: a worktree that changes after the card was asked makes the yes ask again, and nothing builds',
+    projects: [{ name: P }, { name: W, inside: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna', w: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['s1 edits', edit(P, P, 's1'), { card: { p: 'Anna (+w)' }, mark: { p: 'Anna (wrote)', w: 'Anna (wrote)' } }],
+      ['it stops', stop(P, 's1'), {}],
+      ['a write in the worktree after the card', write(W), {}],
+      ['yes: the worktree changed since, so a new card asks', yes(P), {}],
+      ['yes on the new card builds both', yes(P), { card: { p: '-' }, mark: { p: '-', w: '-' }, built: 2 }],
+    ],
+  },
+  {
+    name: '2: a chat that only reads and replies leaves the project buildable; any other tool holds it',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['it reads a file', tool(P, 's1', 'Read'), {}],
+      ['it reads the thread', tool(P, 's1', 'mcp__plugin_avec_avec__read_comment_context'), {}],
+      ['it replies', tool(P, 's1', 'mcp__plugin_avec_avec__reply_to_comment'), {}],
+      ['it stops', stop(P, 's1'), {}],
+      ['the owner’s capture is let through (it then asks for a simulator, which this test has none of)', ownerCapture(P), { refused: false, card: { p: '-' } }],
+      ['s1’s next turn', prompt(P, 's1'), {}],
+      ['a tool from another server, unknown here: held', tool(P, 's1', 'mcp__other__do_it'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['it stops', stop(P, 's1'), {}],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: '2: a shell write into a repository nested in the project, which git shows nothing of: held',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['it writes into vendor/lib, a repository of its own', nestedWrite(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['it stops', stop(P, 's1'), {}],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+      ['yes', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: '3: a working copy git cannot read while marked is held, and the card says why',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['a file git cannot read appears', lock(P), {}],
+      ['the owner’s capture waits: the card says Avec could not read it', ownerCapture(P), { refused: true, card: { p: 'Anna (unread)' } }],
+      ['a yes while it still cannot be read asks again, and builds nothing', yes(P), {}],
+      ['the file is readable again', unlock(P), {}],
+      ['a yes on the card from before asks again: what is there now was never on a card', yes(P), { card: { p: 'Anna' }, built: 0 }],
+      ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: '3: a held turn whose end git cannot read: swept, and the chat’s build waits',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['a file git cannot read appears', lock(P), {}],
+      ['its Stop fails to read the working copy', stop(P, 's1'), {}],
+      ['the sweeper ends the turn', sweep, { card: { p: 'Anna (unread)' }, mark: { p: 'Anna (wrote)' } }],
+      ['the chat’s build waits', agentBuild(P, 's1'), { refused: true }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: '4: a capture that would start the web preview of a marked project waits, and its card shows',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['the owner’s web capture waits, and starts nothing', ownerWebCapture(P), { refused: true, card: { p: 'Anna' } }],
+      ['the chat’s web capture waits', agentWebCapture(P, 's1'), { refused: true }],
+    ],
+  },
+  {
+    name: '5: Anna’s note handed to the chat as the thread’s context marks the project',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna leaves a note nobody tagged an agent in', note(P), {}],
+      ['the owner tags Claude in that thread: the owner’s own words mark nothing', ownerTags(P, 's1'), {}],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['the chat reads the thread, with Anna’s note in it: marked for Anna', readThread('s1'), { mark: { p: 'Anna' } }],
+      ['it edits', edit(P, P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: '6: a build that waited for the simulator asks the gate again as it starts',
+    projects: [{ name: P, map: true }],
+    noRestart: 'a build waiting in a queue does not outlive a restart',
+    steps: [
+      ['the owner’s chat works in the project', async (w) => { await prompt(P, 's_own')(w); await stop(P, 's_own')(w); }, {}],
+      ['the simulator is busy', holdSim, {}],
+      ['the owner’s chat asks for a build: it waits for the simulator', queuedBuild(P, 's_own'), {}],
+      ...asks(P),
+      ['the simulator is free: the build asks again and is refused', freeSim, { refused: true, built: 0 }],
+    ],
+  },
+  {
+    name: 'a yes kept back past the owner’s no is not Build it after all',
+    projects: [{ name: P }],
+    steps: [
+      ...asks(P),
+      ['it stops', stop(P, 's1'), {}],
+      ['a yes is given on the card, and held back on its way', keepYes(P), {}],
+      ['no', no(P), { card: { p: 'no: Anna' }, mark: { p: 'no: Anna (wrote)' } }],
+      ['the held-back yes arrives: refused, the no stands', sendKept, {}],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+      ['build it after all, on the card as it is', afterAll(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
   },
   {
@@ -462,11 +664,11 @@ const rows: Row[] = [
     steps: [
       ['Anna asks in P', say(P, 's1', anna), { mark: { p: 'Anna' } }],
       ['the turn in P', prompt(P, 's1'), {}],
-      ['it edits Q with its edit tool: Q is marked', edit(P, Q, 's1'), { mark: { q: 'Anna' } }],
-      ['the turn ends; P is unchanged and asks', stop(P, 's1'), { card: { p: 'Anna' } }],
-      ['the refresh versions Q: held', refresh(Q), { card: { q: 'Anna' } }],
+      ['it edits Q with its edit tool: both are held', edit(P, Q, 's1'), { card: { p: 'Anna', q: 'Anna' }, mark: { p: 'Anna (wrote)', q: 'Anna (wrote)' } }],
+      ['the turn ends', stop(P, 's1'), {}],
+      ['the refresh versions Q', refresh(Q), {}],
       ['the owner’s capture of Q waits', ownerCapture(Q), { refused: true }],
-      ['yes on Q', yes(Q), { card: { q: '-' }, mark: { q: '-' }, built: 1 }],
+      ['yes on Q builds Q; P still waits for its own', yes(Q), { card: { q: '-' }, mark: { q: '-' }, built: 1 }],
     ],
   },
   {
@@ -475,8 +677,8 @@ const rows: Row[] = [
     steps: [
       ['Anna asks in P', say(P, 's1', anna), { mark: { p: 'Anna' } }],
       ['the turn in P', prompt(P, 's1'), {}],
-      ['a shell command writes into Q', shell(P, Q, 's1'), { mark: { q: 'Anna' } }],
-      ['the refresh versions Q: held', refresh(Q), { card: { q: 'Anna' } }],
+      ['a shell command writes into Q: both are held', shell(P, Q, 's1'), { card: { p: 'Anna', q: 'Anna' }, mark: { p: 'Anna (wrote)', q: 'Anna (wrote)' } }],
+      ['the refresh versions Q', refresh(Q), {}],
       ['the owner’s capture of Q waits', ownerCapture(Q), { refused: true }],
     ],
   },
@@ -486,9 +688,9 @@ const rows: Row[] = [
     steps: [
       ['Anna asks in P', say(P, 's1', anna), { mark: { p: 'Anna' } }],
       ['the turn in P', prompt(P, 's1'), {}],
-      ['a hook from Q’s folder', hookIn(Q, 's1'), { mark: { q: 'Anna' } }],
+      ['a shell command from Q’s folder: both are held', hookIn(Q, 's1'), { card: { p: 'Anna', q: 'Anna' }, mark: { p: 'Anna (wrote)', q: 'Anna (wrote)' } }],
       ['a write in Q no hook reports', write(Q), {}],
-      ['the live simulator of Q waits: the write is a version, held', liveOpen(Q), { refused: true, card: { q: 'Anna' } }],
+      ['the live simulator of Q waits', liveOpen(Q), { refused: true }],
     ],
   },
   {
@@ -498,13 +700,13 @@ const rows: Row[] = [
       ['the worktree’s first build asks', ownerCapture(W), { card: { w: 'first build' }, refused: true }],
       ['Anna asks in it', say(W, 's1', anna), { mark: { w: 'Anna', p: 'Anna' } }],
       ['the turn', prompt(W, 's1'), {}],
-      ['an edit', edit(W, W, 's1'), {}],
-      ['the version: one card, two questions', stop(W, 's1'), { card: { w: 'Anna + first build' } }],
-      ['no to the change', no(W), { card: { w: 'no: Anna + first build' }, mark: { w: 'no: Anna' } }],
+      ['an edit: one card, two questions, naming the project too', edit(W, W, 's1'), { card: { w: 'Anna + first build (+p)' }, mark: { w: 'Anna (wrote)', p: 'Anna (wrote)' } }],
+      ['the version', stop(W, 's1'), {}],
+      ['no to the change', no(W), { card: { w: 'no: Anna + first build (+p)' }, mark: { w: 'no: Anna (wrote)', p: 'no: Anna (wrote)' } }],
       ['the first build still waits', ownerCapture(W), { refused: true }],
-      ['yes to the first build alone', firstOnly(W), { card: { w: 'no: Anna' } }],
+      ['yes to the first build alone', firstOnly(W), { card: { w: 'no: Anna (+p)' } }],
       ['nothing builds: the change is still said no to', ownerCapture(W), { refused: true }],
-      ['build it after all (nothing runs it by itself: no simulator, no preview)', yes(W), { card: { w: '-' }, mark: { w: '-', p: '-' } }],
+      ['build it after all: the project builds (the worktree has no simulator)', yes(W), { card: { w: '-' }, mark: { w: '-', p: '-' }, built: 1 }],
     ],
   },
   {
@@ -512,7 +714,7 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ...asks(P),
-      ['version one', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['version one', stop(P, 's1'), {}],
       ['turn two', prompt(P, 's1'), {}],
       ['another edit', edit(P, P, 's1'), {}],
       ['version two', stop(P, 's1'), {}],
@@ -524,8 +726,8 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ...asks(P),
-      ['the version', stop(P, 's1'), { card: { p: 'Anna' } }],
-      ['no', no(P), { card: { p: 'no: Anna' }, mark: { p: 'no: Anna' } }],
+      ['the version', stop(P, 's1'), {}],
+      ['no', no(P), { card: { p: 'no: Anna' }, mark: { p: 'no: Anna (wrote)' } }],
       ['the chat works again', prompt(P, 's1'), {}],
       ['an edit', edit(P, P, 's1'), {}],
       ['the new version: still no', stop(P, 's1'), {}],
@@ -541,11 +743,11 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ...asks(P),
-      ['version one', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['version one', stop(P, 's1'), {}],
       ['turn two starts', prompt(P, 's1'), {}],
-      ['yes to version one', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (yes waits)' } }],
+      ['yes to version one', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (wrote) (yes waits)' } }],
       ['turn two edits', edit(P, P, 's1'), {}],
-      ['turn two ends: its version asks', stop(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna' } }],
+      ['turn two ends: its version asks', stop(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
     ],
   },
   {
@@ -553,9 +755,9 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ...asks(P),
-      ['version one', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['version one', stop(P, 's1'), {}],
       ['turn two starts', prompt(P, 's1'), {}],
-      ['yes', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (yes waits)' } }],
+      ['yes', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (wrote) (yes waits)' } }],
       ['turn two ends with no change', stop(P, 's1'), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
   },
@@ -564,11 +766,11 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ...asks(P),
-      ['version one', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['version one', stop(P, 's1'), {}],
       ['turn two starts', prompt(P, 's1'), {}],
-      ['yes', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (yes waits)' } }],
+      ['yes', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (wrote) (yes waits)' } }],
       ['turn two edits', edit(P, P, 's1'), {}],
-      ['the sweeper ends it', sweep, { card: { p: 'Anna' }, mark: { p: 'Anna' } }],
+      ['the sweeper ends it', sweep, { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['the agent keeps going: a write after the version', write(P), {}],
       ['yes to that card: the newer working copy asks first', yes(P), {}],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
@@ -580,9 +782,9 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ...asks(P),
-      ['version one', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['version one', stop(P, 's1'), {}],
       ['turn two starts', prompt(P, 's1'), {}],
-      ['yes', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (yes waits)' } }],
+      ['yes', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (wrote) (yes waits)' } }],
       ['another Mac says it ended', forwardedEnd(P, 's1'), {}],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
     ],
@@ -593,8 +795,8 @@ const rows: Row[] = [
     steps: [
       ['Anna asks', say(P, 's1', anna), { mark: { p: 'Anna' } }],
       ['the turn', prompt(P, 's1'), {}],
-      ['it edits an ignored file', edit(P, P, 's1', 'Generated/x.js'), {}],
-      ['it stops: no version, the newest is held all the same', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['it edits an ignored file', edit(P, P, 's1', 'Generated/x.js'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['it stops: no version', stop(P, 's1'), {}],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
       ['yes', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
@@ -605,18 +807,19 @@ const rows: Row[] = [
     steps: [
       ...asks(P),
       ['it stashes it', git(P, 'stash', '-q'), {}],
-      ['it stops', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['it stops', stop(P, 's1'), {}],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
     ],
   },
 ];
 
 for (const row of rows) {
-  for (const restarts of [false, true]) {
+  for (const restarts of row.noRestart ? [false] : [false, true]) {
     test(`${row.name}${restarts ? ' (restarted after every step)' : ''}`, async () => {
-      const w = await world(row.projects);
+      let made: World | undefined;
       const now = { card: {} as Record<string, string>, mark: {} as Record<string, string>, built: 0 };
       try {
+        const w: World = await world(row.projects, (m) => { made = m; });
         for (const [what, step, expect] of row.steps) {
           w.refused = undefined;
           await step(w);
@@ -627,6 +830,7 @@ for (const row of rows) {
           if (expect.built !== undefined) now.built = restarts ? expect.builtAfterRestart ?? expect.built : expect.built;
           const projects = Object.keys(w.lanes);
           if (process.env.CHAIN_TRACE) console.log(`${what} | card ${projects.map((p) => card(w, p)).join(' / ')} | mark ${projects.map((p) => stored(w, p)).join(' / ')} | built ${w.built} | refused ${w.refused}`);
+          if (process.env.CHAIN_LOOSE) continue;
           for (const name of projects) {
             assert.equal(card(w, name), now.card[name] ?? '-', `${what}: the card on ${name}`);
             if (!process.env.CHAIN_NO_MARK) assert.equal(stored(w, name), now.mark[name] ?? '-', `${what}: the mark kept for ${name}`);
@@ -634,7 +838,7 @@ for (const row of rows) {
           assert.equal(w.built, now.built, `${what}: project code ran so far`);
           if (w.refused !== undefined || expect.refused !== undefined) assert.equal(w.refused, expect.refused, `${what}: refused`);
         }
-      } finally { await w.own.close(); }
+      } finally { await made?.own?.close(); }
     });
   }
 }
@@ -649,6 +853,7 @@ test('a take: its card names everyone whose words are in it, and waits for a yes
   const lane = lanes.register(root, 'p_me');
   store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId });
   const runs = new Runs(store, lanes, { stopPreview: () => false, run: () => undefined });
+  try {
   // Cy's words marked the project and made its newest version; Anna asked for the takes.
   runs.hold(lane.id, { id: 'p_cy', name: 'Cy' }, 's_cy');
   writeFileSync(join(root, 'A.swift'), 'let a = 7\n');
@@ -665,6 +870,5 @@ test('a take: its card names everyone whose words are in it, and waits for a yes
   store.append(me, { type: 'run.allowed', laneId: 'tk_000001', versionId: 'v_take01' });
   await sleep(5);
   assert.equal(built, 1);
-  runs.close();
-  store.close?.();
+  } finally { runs.close(); store.close?.(); }
 });

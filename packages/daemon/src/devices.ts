@@ -147,6 +147,9 @@ export class Devices {
         // An answer is for the card it was given on: one signed before this card was asked cannot answer it.
         const card = state.runs?.[op.laneId];
         if (op.signed && card && op.signed.at < card.at - 60_000) return 'That answer was for an earlier card.';
+        // Bound to the card it was given on, as it was then: a yes held back past a no is not Build it after all.
+        if (op.signed && op.card === undefined) return 'This page is older than its Mac. Reload it, then answer again.';
+        if (op.signed && card && (op.card !== card.at || (op.type === 'run.allowed' && op.after !== card.declinedAt))) return 'That card changed since. Look at it again, then answer.';
         return this.#unsigned(op, person) ?? entry;
       }
       case 'thread.resolved':

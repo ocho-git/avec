@@ -88,6 +88,10 @@ export interface RunWait {
   mine?: true;
   /** When the first request in it was delivered. */
   since?: Time;
+  /** The other worktrees of the same repository changed since, each at the version a yes builds: one card for all. */
+  also?: { laneId: Id; versionId: Id }[];
+  /** Avec could not read a worktree's change while requests waited, and why. */
+  unread?: string;
   /** The yes was Back to normal: the owner fixed it by hand. */
   back?: true;
   at: Time;
@@ -450,7 +454,8 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     case 'run.waiting': {
       if (entry.actor.kind === 'person') break;
       (state.runs ??= {})[op.laneId] = {
-        laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.others?.length ? { others: op.others.slice(0, 20) } : {}), ...(op.firstBuild ? { firstBuild: true as const } : {}), ...(op.mine ? { mine: true as const } : {}), ...(op.since !== undefined ? { since: op.since } : {}), at: entry.at,
+        laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.others?.length ? { others: op.others.slice(0, 20) } : {}), ...(op.firstBuild ? { firstBuild: true as const } : {}), ...(op.mine ? { mine: true as const } : {}), ...(op.since !== undefined ? { since: op.since } : {}),
+        ...(op.also?.length ? { also: op.also.slice(0, 50) } : {}), ...(op.unread ? { unread: op.unread.slice(0, 300) } : {}), at: entry.at,
         ...(op.declined ? { declinedAt: entry.at, declinedBy: op.declined } : {}),
       };
       break;
@@ -462,6 +467,8 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       // From the Mac's owner alone; through the room, signed by a browser that Mac trusts. What a Mac copies down it
       // checked itself, with what it knows of who owns it.
       if ((entry.room === undefined && !ownsLane(lane, entry.actor.id)) || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
+      // For the card it was given on, as it was then: not one asked since, nor one said no to since it was given.
+      if (op.card !== undefined && (op.card !== run.at || op.after !== run.declinedAt)) break;
       // The first build alone: the change's own question stays as it was.
       if (op.firstBuild && run.firstBuild && run.by.id !== 'new-checkout') {
         if (run.allowedAt !== undefined) break;
@@ -489,8 +496,15 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       const lane = state.lanes[op.laneId];
       if (!runOpen(run) || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
       if ((entry.room === undefined && !ownsLane(lane, entry.actor.id)) || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
+      if (op.card !== undefined && op.card !== run.at) break;
       run.declinedAt = entry.at;
       run.declinedBy = entry.actor.id;
+      break;
+    }
+    case 'run.closed': {
+      // The Mac's own word: never a person's.
+      if (entry.actor.kind !== 'system' || !state.runs?.[op.laneId]) break;
+      delete state.runs[op.laneId];
       break;
     }
     default:

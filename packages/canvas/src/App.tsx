@@ -873,22 +873,22 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     // Cards that wait for an answer first; the quiet ones after.
   }).sort((a, b) => Number(runDeclined(a.run)) - Number(runDeclined(b.run))), [state, rev, viewer]); // eslint-disable-line react-hooks/exhaustive-deps
   const allowRun = useCallback(async (run: RunWait) => {
-    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId });
+    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, card: run.at, ...(run.declinedAt !== undefined ? { after: run.declinedAt } : {}) });
     if (!result.ok) say(result.reason, 'error');
   }, [propose, say]);
   // The worktree's first build alone, asked on the same card as someone's change: the change's own question stays.
   const allowFirstBuild = useCallback(async (run: RunWait) => {
-    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, firstBuild: true });
+    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, firstBuild: true, card: run.at, ...(run.declinedAt !== undefined ? { after: run.declinedAt } : {}) });
     if (!result.ok) say(result.reason, 'error');
   }, [propose, say]);
   // After a no, Back to normal: the owner fixed or reverted it by hand, and what is there now is theirs.
   const backToNormal = useCallback(async (run: RunWait) => {
-    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, back: true });
+    const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, back: true, card: run.at, ...(run.declinedAt !== undefined ? { after: run.declinedAt } : {}) });
     if (!result.ok) say(result.reason, 'error');
   }, [propose, say]);
   // No: the change stays unbuilt, and whoever asked is told in their thread.
   const declineRun = useCallback(async (run: RunWait) => {
-    const result = await propose({ type: 'run.declined', laneId: run.laneId, versionId: run.versionId });
+    const result = await propose({ type: 'run.declined', laneId: run.laneId, versionId: run.versionId, card: run.at });
     if (!result.ok) say(result.reason, 'error');
   }, [propose, say]);
   // On this Mac's own page: browsers offered on the shared canvas that this Mac does not trust yet.
@@ -1777,6 +1777,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             const whose = `${names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`}’s`;
             // The owner's own edits since are in the same version, and a yes builds them together.
             const withMine = run.mine ? ', with your own edits since then in it,' : '';
+            // One card for the repository: every worktree changed since, built together on a yes.
+            const where = [lane.title, ...(run.also ?? []).map((a) => state.lanes[a.laneId]?.title ?? 'another worktree')];
+            const inWhere = where.length < 2 ? where.join('') : `${where.slice(0, -1).join(', ')} and ${where.at(-1)}`;
+            const unread = run.unread ? ` Avec could not read the change, so nothing builds until it can: ${run.unread}` : '';
             const asked = run.since !== undefined ? ` Asked ${new Date(run.since).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}.` : '';
             const firstBuild = !untrusted && run.firstBuild && run.by.id !== 'new-checkout' && (
               <button type="button" className="text-button" onClick={() => void allowFirstBuild(run)}>
@@ -1788,7 +1792,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               return (
                 <div key={run.laneId} className="mac-notice" data-quiet>
                   <span className="mac-notice-text">
-                    {who} said no to {whose} change in {lane.title}{withMine.replace(/,$/, '')}. Nothing in it builds until you build it after all, or go back to normal once you have fixed it by hand.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}
+                    {who} said no to {whose} change in {inWhere}{withMine.replace(/,$/, '')}. Nothing in it builds until you build it after all, or go back to normal once you have fixed it by hand.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}{unread}
                   </span>
                   {firstBuild}
                   {!untrusted && (
@@ -1818,8 +1822,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                   {untrusted ?? (run.by.id === 'new-checkout'
                     ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
                     : run.firstBuild
-                      ? `${whose} change${withMine} is ready in ${lane.title}, whose build commands have not run on ${mac} yet.${asked} Allow its first build on its own, or build and run both.`
-                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready in ${lane.title}.${asked} Build and run it on ${mac}?`)}
+                      ? `${whose} change${withMine} is ready in ${inWhere}, whose build commands have not run on ${mac} yet.${asked}${unread} Allow its first build on its own, or build and run both.`
+                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready in ${inWhere}.${asked}${unread} Build and run it on ${mac}?`)}
                 </span>
                 {firstBuild}
                 {/* A take nobody wants is left unpicked; a no is for a lane's change. */}

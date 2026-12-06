@@ -74,9 +74,9 @@ export function signedPart(op: SignedOp): Record<string, unknown> {
     case 'grant.changed':
       return { type: op.type, host: op.host, person: op.person, level: op.level };
     case 'run.allowed':
-      return { type: op.type, laneId: op.laneId, versionId: op.versionId, ...(op.firstBuild ? { firstBuild: true } : {}), ...(op.back ? { back: true } : {}) };
+      return { type: op.type, laneId: op.laneId, versionId: op.versionId, ...(op.firstBuild ? { firstBuild: true } : {}), ...(op.back ? { back: true } : {}), ...(op.card !== undefined ? { card: op.card } : {}), ...(op.after !== undefined ? { after: op.after } : {}) };
     case 'run.declined':
-      return { type: op.type, laneId: op.laneId, versionId: op.versionId };
+      return { type: op.type, laneId: op.laneId, versionId: op.versionId, ...(op.card !== undefined ? { card: op.card } : {}) };
   }
 }
 

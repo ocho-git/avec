@@ -141,6 +141,10 @@ export class Lanes {
    * command naming its folder (runs.ts).
    */
   onSeen: ((sessionId: string, lane: Lane) => void) | undefined;
+  /** A session runs a tool (its hooks, or the Codex panel's events): its name, whatever it is (runs.ts). */
+  onTool: ((sessionId: string, tool: string) => void) | undefined;
+  /** People's text is handed to an agent: delivered, given as context, or read with a thread (runs.ts). */
+  onHanded: ((laneId: Id, sessionId: string | undefined, comments: readonly Comment[]) => void) | undefined;
 
   constructor(store: Store) {
     // Where delivery stood before a restart, as the queue kept it: a paused delivery still reads paused.
@@ -217,6 +221,8 @@ export class Lanes {
       // Only this Mac's own turns: another Mac ends its own. Quiet for that long counts from the last sign of life.
       if (!turn || !this.isLocal(state.lanes[turn.laneId])) continue;
       if (now - this.lastSign(sessionId) < olderThanMs) continue;
+      // What it ran since its last hook is not known: it counts as having run a tool that may change files (runs.ts).
+      this.onTool?.(sessionId, 'a turn that never said it stopped');
       this.store.append(system, { type: 'turn.ended', laneId: turn.laneId, sessionId, summary: '' });
       ended++;
     }
@@ -479,7 +485,12 @@ export class Lanes {
     if (!e.session_id || !e.cwd) return r(undefined);
     // Only a prompt someone typed makes a worktree a lane: other hooks only find lanes that are there.
     const lane = this.laneAt(e.cwd, e.hook_event_name === 'UserPromptSubmit');
-    if (!lane) return r(undefined); // Not one of our lanes: say nothing, change nothing.
+    const tool = (e.hook_event_name === 'PreToolUse' || e.hook_event_name === 'PostToolUse') ? e.tool_name || 'a tool with no name' : undefined;
+    if (!lane) {
+      // Not one of our lanes: say nothing, change nothing. A chat handed someone's words still says what it ran.
+      if (tool) this.onTool?.(e.session_id, tool);
+      return r(undefined);
+    }
     const session = this.#sessions.get(e.session_id) ?? this.#recall(e.session_id) ?? { laneId: lane.id, agent: e.agent ?? 'claude', lastSeen: 0 };
     // Where it works now is kept in the store too: after a restart, a build it asks for is judged by the same lane.
     if (session.laneId !== lane.id || this.store.meta(`session-lane:${e.session_id}`) === undefined) this.store.setMeta(`session-lane:${e.session_id}`, JSON.stringify({ laneId: lane.id, agent: e.agent ?? session.agent }));
@@ -497,6 +508,7 @@ export class Lanes {
       const command = e.tool_input.command;
       for (const other of Object.values(this.store.state.lanes)) if (other.id !== lane.id && this.isLocal(other) && !other.retiredAt && command.includes(other.repoRoot)) this.onSeen?.(e.session_id, other);
     }
+    if (tool) this.onTool?.(e.session_id, tool);
     const actor: Actor = { kind: 'agent', agent: session.agent, laneId: lane.id, sessionId: e.session_id };
     if (e.transcript_path && e.hook_event_name === 'UserPromptSubmit') this.store.setMeta(`transcript:${lane.id}:${session.agent}`, JSON.stringify({ sessionId: e.session_id, path: e.transcript_path }));
     if (e.transcript_path && (e.hook_event_name === 'Stop' || e.hook_event_name === 'UserPromptSubmit')) {
@@ -527,6 +539,8 @@ export class Lanes {
           const stills = this.#stillsFor(lane, rel);
           this.store.append(actor, { type: 'file.changed', laneId: lane.id, sessionId: e.session_id, path: rel, tool: e.tool_name ?? 'Edit', ...(stills.length ? { stills } : {}) });
         }
+        // An edit in another project carried the chat there just now: it wrote there too.
+        if (tool && paths.length) this.onTool?.(e.session_id, tool);
         return r(undefined);
       }
       // Sent instead of `Stop` when the turn ends on an error (out of usage, an API error). Without it the turn would
@@ -797,6 +811,7 @@ export class Lanes {
     const agent = actor.kind === 'agent' ? actor.agent : 'claude';
     const got = this.#gather(laneId, agent, sessionId);
     if (!got || (!got.comments.length && !got.notes.length)) return undefined;
+    this.onHanded?.(laneId, sessionId, got.delivery.handed);
     this.#deliver(actor, sessionId, got.comments);
     return got.delivery.text;
   }
@@ -814,6 +829,7 @@ export class Lanes {
   #offerText(laneId: Id, agent: AgentKind, sessionId: string, ms?: number): { text: string; comments: Comment[] } | undefined {
     const got = this.#gather(laneId, agent, sessionId);
     if (!got || (!got.comments.length && !got.notes.length)) return undefined;
+    this.onHanded?.(laneId, sessionId, got.delivery.handed);
     this.#reserve(laneId, agent, sessionId, got.comments, { key: got.key, notes: got.notes }, ms);
     return { text: got.delivery.text, comments: got.comments };
   }
@@ -978,6 +994,8 @@ export class Lanes {
     const held = heldFor(this.store.state, this.here, all, mode);
     const delivery = this.#render(all.filter((c) => !held.includes(c)).slice(0, 10), { mode, baseUrl, agent, context: true });
     this.#sayHeld(laneId, agent, held, mode);
+    // Handed to the linked chat as it takes it: whoever wrote any of it marks the project now.
+    if (delivery.handed.length) this.onHanded?.(laneId, session || undefined, delivery.handed);
     return { comments: delivery.comments, text: delivery.text, line: delivery.line, note: delivery.note };
   }
 
@@ -1101,6 +1119,8 @@ export class Lanes {
     // A chat that acts without asking reads nobody's words but the owner's, here as in what it is handed.
     const held = heldFor(state, this.here, reachable, identity?.sessionId ? this.#modeOf(identity.sessionId) : undefined);
     const comments = reachable.filter((c) => !held.includes(c));
+    // Every comment in the thread is handed over here, a note nobody tagged the agent in too.
+    this.onHanded?.(thread.anchor.laneId, identity?.sessionId, comments);
     const receipt = newId('read');
     this.store.setMeta(`read:${receipt}`, JSON.stringify({ threadId, agent: identity?.agent ?? 'claude', sessionId: identity?.sessionId, commentIds: comments.filter((c) => c.author.kind === 'person').map((c) => c.id) }));
     this.work.received(thread.anchor.laneId, identity?.agent ?? 'claude', identity?.sessionId, comments.map((c) => c.id));
