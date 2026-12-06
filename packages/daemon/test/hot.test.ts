@@ -11,6 +11,8 @@ import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protoco
 import { bothGates, HotHosts } from '../src/capture/hot.ts';
 import { launchHot } from '../src/capture/hot-previews.ts';
 import { drawSizes, IPHONE_SIZES, otherSizes } from '../src/capture/sizes.ts';
+import { DuoGroup, DUO_POSTURES, type DuoDevices } from '../src/capture/duo.ts';
+import { duoKey } from '../src/capture/hot.ts';
 import sharp from 'sharp';
 import { Lanes } from '../src/lanes.ts';
 import { Runs } from '../src/runs.ts';
@@ -338,6 +340,88 @@ test('a held change draws no sizes, and a host that is not running draws none', 
   const t = setup();
   t.allow();
   assert.equal((await drawSizes(t.hot, t.store, t.lane, withPreviews, t.sim, t.store.state.laneVersions[t.lane.id]!.at(-1)!, IPHONE_SIZES)).frames.length, 0);
+});
+
+/** A Duo simulator and the Mac's side of it: every call written down. */
+function fakeDuo() {
+  const sim = Object.assign(fakeSimulator(), { udid: 'DUO-1', display: undefined as number | undefined, queue: { run: <T>(job: () => Promise<T>) => job() } });
+  const said: string[] = [];
+  let booted = false;
+  const simctl = sim.simctl.bind(sim);
+  Object.assign(sim, {
+    async simctl(...args: string[]) { return args[0] === 'ui' ? { stdout: 'light', stderr: '' } : simctl(...args); },
+    async ready() { booted = true; said.push('ready'); },
+    async capture() { said.push(`shot:${sim.display}`); return { png: picture(375, 667, false), screen: { width: 375, height: 667 }, regions: [], elements: [] }; },
+  });
+  const devices: DuoDevices = {
+    async find() { said.push('find'); return 'DUO-1'; },
+    async booted() { return booted; },
+    async shutdown() { booted = false; said.push('shutdown'); },
+    async fold(_udid, degrees) { said.push(`fold:${degrees}`); },
+    simulator: () => sim as never,
+  };
+  return { sim, devices, said };
+}
+
+const duoMap = { ...withPreviews, app: { ...withPreviews.app, appearances: ['light'], devices: [{ family: 'iphone' }, { family: 'duo' }] } } as unknown as ScreenMap;
+
+test('the Duo: nothing boots until someone wants it; then closed and open of every state, from its own simulator', async () => {
+  const s = setup();
+  s.allow();
+  const d = fakeDuo();
+  let now = 0;
+  const duo = new DuoGroup({ hot: s.hot, mayRun: bothGates(s.lanes, s.runs), devices: d.devices, now: () => now, idleMs: 1000 });
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  duo.built(s.lane.id, '/tmp/App.app');
+  assert.deepEqual((await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), versionId)).frames, []);
+  assert.equal(d.said.length, 0, 'not wanted: not even found');
+  duo.want(s.lane.id);
+  const shot = await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), versionId);
+  assert.ok(d.said.includes('find') && d.said.includes('ready'));
+  assert.deepEqual(d.said.filter((x) => x.startsWith('fold') || x.startsWith('shot')), ['fold:0', 'shot:1', 'shot:1', 'fold:180', 'shot:3', 'shot:3'], 'closed on the outer display, open on the inner');
+  assert.ok(s.hot.running(duoKey(s.lane.id)) !== undefined, 'its own hot host, for the next change');
+  const frames = shot.frames.map((id) => s.store.state.frames[id]!);
+  assert.deepEqual(frames.map((f) => f.subject.size), [DUO_POSTURES[0].size, DUO_POSTURES[0].size, DUO_POSTURES[1].size, DUO_POSTURES[1].size], 'both states with a preview, closed and open');
+  assert.ok(frames.every((f) => !f.sizePreview), 'exact: a real simulator');
+  // Out of view for a while: shut down. Not before.
+  await duo.idle();
+  assert.ok(!d.said.includes('shutdown'));
+  now = 2000;
+  await duo.idle();
+  assert.ok(d.said.includes('shutdown'));
+  assert.equal(s.hot.running(duoKey(s.lane.id)), undefined);
+});
+
+test('the Duo meets both gates: a first build and a held change install and launch nothing on it', async () => {
+  const s = setup();
+  const d = fakeDuo();
+  const duo = new DuoGroup({ hot: s.hot, mayRun: bothGates(s.lanes, s.runs), devices: d.devices });
+  duo.built(s.lane.id, '/tmp/App.app');
+  duo.want(s.lane.id);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  assert.deepEqual((await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), versionId)).frames, []);
+  assert.equal(d.said.length, 0, 'first build waits: nothing booted');
+  assert.equal(s.store.state.runs?.[s.lane.id]?.by.id, 'new-checkout');
+  s.allow();
+  s.store.setMeta(`run-hold:${s.lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, since: Date.now() }));
+  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_h', laneId: s.lane.id, n: 2, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
+  assert.deepEqual((await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), 'v_h')).frames, []);
+  assert.equal(d.said.length, 0, 'held: nothing booted, installed or launched');
+  assert.ok(!d.sim.calls.some((c) => c[0] === 'install' || c[0] === 'launch'));
+});
+
+test('a hold stops the Duo’s host as well as the project’s own', async () => {
+  const s = setup();
+  s.allow();
+  const d = fakeDuo();
+  const duo = new DuoGroup({ hot: s.hot, mayRun: bothGates(s.lanes, s.runs), devices: d.devices });
+  duo.built(s.lane.id, '/tmp/App.app');
+  duo.want(s.lane.id);
+  await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), s.store.state.laneVersions[s.lane.id]!.at(-1)!);
+  assert.ok(s.hot.running(duoKey(s.lane.id)) !== undefined);
+  await s.hot.stop(s.lane.id, s.sim);
+  assert.equal(s.hot.running(duoKey(s.lane.id)), undefined);
+  assert.ok(s.sim.calls.some((c) => c[0] === 'terminate' && c[1] === 'DUO-1'), 'terminated on the Duo');
 });
 
 test('in the daemon, the hold on a project stops its host with hot reload', async () => {

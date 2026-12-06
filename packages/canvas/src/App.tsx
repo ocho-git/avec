@@ -1,4 +1,4 @@
-import { IPHONE_SIZES, representativeWebScreens, sizeOf, subjectKey, webTemplateGroups } from '@avec/protocol';
+import { DUO_SIZES, SIZE_ORDER, representativeWebScreens, sizeOf, subjectKey, webTemplateGroups } from '@avec/protocol';
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -251,10 +251,12 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   /** The sizes this project has pictures at, smallest first, once any size preview exists; and the exact one's. */
   const { sizes, ownSize } = useMemo(() => {
     const stills = laneId ? framesAsOf(state, laneId, picked ?? undefined) : [];
-    if (!stills.some(f => f.subject.size)) return { sizes: [] as string[], ownSize: undefined };
-    const names = new Set(stills.flatMap(f => { const n = sizeOf(f); return n ? [n] : []; }));
-    return { sizes: IPHONE_SIZES.map(s => s.name).filter(n => names.has(n)), ownSize: stills.map(f => f.subject.size ? undefined : sizeOf(f)).find(Boolean) };
-  }, [state, revs.frames, laneId, picked]);
+    // The Duo is offered as soon as the map has it: choosing it is what boots its simulator.
+    const duo = !!map?.app.devices?.some(g => g.family === 'duo');
+    if (!stills.some(f => f.subject.size) && !duo) return { sizes: [] as string[], ownSize: undefined };
+    const names = new Set([...stills.flatMap(f => { const n = sizeOf(f); return n ? [n] : []; }), ...(duo ? DUO_SIZES : [])]);
+    return { sizes: SIZE_ORDER.filter(n => names.has(n)), ownSize: stills.map(f => f.subject.size ? undefined : sizeOf(f)).find(Boolean) };
+  }, [state, revs.frames, laneId, picked, map]);
   const frames = useMemo(() => {
     if (!laneId || !lane) return [];
     let stills = framesAsOf(state, laneId, picked ?? undefined);
@@ -273,8 +275,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const sendInView = useCallback((shown: readonly Frame[]) => {
     clearTimeout(inViewTimer.current);
     if (!laneId) return;
-    inViewTimer.current = setTimeout(() => store.sendInView(laneId, [...new Set(shown.filter(f => f.laneId === laneId).map(f => subjectKey(f.subject)))]), 250);
-  }, [store, laneId]);
+    // The Duo chosen (or all sizes) asks for its pictures even before there are any.
+    const duoAsked = (deviceSize === 'all' || deviceSize.startsWith('iPhone Duo')) && sizes.some(n => n.startsWith('iPhone Duo'));
+    inViewTimer.current = setTimeout(() => store.sendInView(laneId, [...new Set([...shown.filter(f => f.laneId === laneId).map(f => subjectKey(f.subject)), ...(duoAsked ? [`screen:*@${deviceSize === 'all' ? DUO_SIZES[0] : deviceSize}`] : [])])]), 250);
+  }, [store, laneId, deviceSize, sizes]);
   /* eslint-enable react-hooks/exhaustive-deps */
 
   // While "changed" is on, what it showed stays, even as it is looked at. New changes join it.

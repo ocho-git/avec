@@ -57,6 +57,12 @@ export const IPHONE_SIZES: DeviceSize[] = [
   { name: 'iPhone 18 Pro Max', width: 440, height: 956, scale: 3, top: 62, bottom: 34 },
 ];
 
+/** The iPhone Duo's two postures, as sizes of every state, taken in its own simulator. */
+export const DUO_SIZES = ['iPhone Duo, closed', 'iPhone Duo, open'] as const;
+
+/** Every size by name, in the order they are shown: smallest iPhone first, the Duo last. */
+export const SIZE_ORDER: string[] = [...IPHONE_SIZES.map((s) => s.name), ...DUO_SIZES];
+
 /** The iPhone sizes the map asks for: every one when it names none. */
 export function mapSizes(map: ScreenMap): DeviceSize[] {
   if (!map.app.devices) return IPHONE_SIZES;

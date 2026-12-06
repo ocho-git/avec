@@ -1,7 +1,7 @@
 // Grid: every current frame, grouped by screen in the order of the map. Pure.
 // Within a screen: its states in map order, then the flow steps that land on it, in flow order.
 import type { Frame, ScreenMap } from '@avec/protocol';
-import { IPHONE_SIZES, sizeOf, subjectKey, screenSections } from '@avec/protocol';
+import { SIZE_ORDER, sizeOf, subjectKey, screenSections } from '@avec/protocol';
 import { frameSize, type Layout, type LayoutFn, type PlacedFrame, type PlacedGroup } from './types.ts';
 
 export const GRID = {
@@ -171,7 +171,7 @@ function screenCells(group: Group, map: ScreenMap): { frame:Frame; x:number; y:n
  * smallest, as a web page's viewports are. A size missing from a row leaves its column empty, so sizes line up.
  */
 function sizeCells(group: Group): { frame:Frame; x:number; y:number; width:number; height:number }[] {
-  const order=(f:Frame)=>{const name=sizeOf(f);const i=IPHONE_SIZES.findIndex(s=>s.name===name);return i<0?IPHONE_SIZES.length:i;};
+  const order=(f:Frame)=>{const name=sizeOf(f);const i=name?SIZE_ORDER.indexOf(name):-1;return i<0?SIZE_ORDER.length:i;};
   const columns=[...new Set(group.frames.map(order))].sort((a,b)=>a-b);
   const widths=columns.map(c=>Math.max(...group.frames.filter(f=>order(f)===c).map(f=>frameSize(f).width)));
   const rows=new Map<string,Frame[]>();

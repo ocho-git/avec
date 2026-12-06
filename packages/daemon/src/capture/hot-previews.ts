@@ -45,13 +45,13 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
  * Today's path for the preview stills: build, a launch and a still per state, with coverage. With hot reload the
  * build has its settings; `ready` says the host can be launched with the library once the capture is done (`launchHot`).
  */
-export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage: { records: Records }, versionId: Id | undefined, assertTree: () => void): Promise<Shot & { ready: boolean }> {
+export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage: { records: Records }, versionId: Id | undefined, assertTree: () => void): Promise<Shot & { ready: boolean; app?: string }> {
   const host = map.app.previewHost!;
   const hotBuilt = hot.usable(lane, map) ? await sim.queue.run(() => hot.build(lane, map, sim)) : undefined;
   const built = hotBuilt ?? await sim.queue.run(() => buildAndInstall(store.dir, lane, map, sim, host));
   assertTree();
   const shot = await capturePreviews(store, lane, map, sim, built && { records: coverage.records, app: built.app }, undefined, versionId);
-  return { ...shot, ready: !!hotBuilt };
+  return { ...shot, ready: !!hotBuilt, ...(hotBuilt ? { app: hotBuilt.app } : {}) };
 }
 
 /**

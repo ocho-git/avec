@@ -20,7 +20,8 @@ import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { bothGates, HotHosts } from './capture/hot.ts';
 import { buildPreviews, launchHot, reloadPreviews } from './capture/hot-previews.ts';
-import { Simulator, Queue } from './capture/simulator.ts';
+import { DuoGroup, hasDuo, macDuo } from './capture/duo.ts';
+import { serveSim, Simulator, Queue } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
 import { Runs } from './runs.ts';
 import { Devices } from './devices.ts';
@@ -293,12 +294,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // Previews first: they are the steady stills. Then the app itself, for the flows. Each is built only when
     // it has stills to take, or when someone is looking at it live.
     let previews: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
-    let hotReady = false;
+    let hotReady = false, hotApp: string | undefined;
     if (host && (read.map.screens.length || (was && !('app' in was)))) {
       // After a turn, the running host takes the change when it can (capture/hot.ts); otherwise today's build.
       const reloaded = files && capturedTree && capturedVersion && read.map.screens.length ? await reloadPreviews(hot, store, lane, read.map, sim, capturedTree, capturedVersion) : undefined;
       if (reloaded) previews = reloaded;
-      else ({ ready: hotReady, ...previews } = await buildPreviews(hot, store, lane, read.map, sim, { records }, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree)));
+      else ({ ready: hotReady, app: hotApp, ...previews } = await buildPreviews(hot, store, lane, read.map, sim, { records }, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree)));
     }
     let built: { seconds: number; app: string } | undefined;
     let flows: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
@@ -312,6 +313,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     }
     // The host just built, launched with hot reload for the next change.
     if (hotReady && capturedTree) await launchHot(hot, lane, read.map, sim, capturedTree);
+    // The iPhone Duo, in its own simulator, when someone has it on screen (capture/duo.ts).
+    if (hotApp) duo.built(lane.id, hotApp);
+    if (capturedTree && capturedVersion && hasDuo(read.map)) void duo.capture(store, lane, read.map, capturedTree, capturedVersion).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: iPhone Duo: ${error instanceof Error ? error.message : error}`));
     // The capture borrowed the screen. Put back what someone was looking at, now running the new build.
     if (was) await openLive(lane, sim, was).catch(() => showing.delete(udid));
     return {
@@ -414,6 +418,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     ...(options.hotLibrary ? { library: options.hotLibrary } : {}),
     mayRun: bothGates(lanes, runs),
   });
+  const duo = new DuoGroup({ hot, mayRun: bothGates(lanes, runs), devices: macDuo((udid) => { const sim = simulators.get(udid) ?? makeSimulator(udid); simulators.set(udid, sim); return sim; }, serveSim) });
+  const duoIdle = setInterval(() => void duo.idle().catch(() => undefined), 60_000);
+  duoIdle.unref();
+  // Someone chose the Duo group: it boots and takes the newest version. Only the owner: it starts a simulator.
+  const wantDuo = (laneId: string) => {
+    const lane = store.state.lanes[laneId], map = store.state.maps[laneId], version = store.state.versions[store.state.laneVersions[laneId]?.at(-1) ?? ''];
+    const fresh = !duo.wanted(laneId);
+    duo.want(laneId);
+    if (fresh && lane && map && version) void duo.capture(store, lane, map, version.tree, version.id).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: iPhone Duo: ${error instanceof Error ? error.message : error}`));
+  };
   // Browsers the owner trusts to answer from the shared canvas, and the check on what the room copies down.
   // A newer Avec, if GitHub has one. Off with AVEC_NO_UPDATE_CHECK=1.
   // Updates install themselves only when a restart cuts nothing short: no turn running, no capture, no screens updating.
@@ -1177,7 +1191,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return;
       }
       // This Mac's own page is its owner's: the conversation of any lane here.
-      if (message.t === 'inView') return void hot.inView(message.laneId, message.keys);
+      if (message.t === 'inView') {
+        hot.inView(message.laneId, message.keys);
+        if (!viewer && message.keys.some((k) => k.includes('@iPhone Duo'))) wantDuo(message.laneId);
+        return;
+      }
       if (message.t === 'chat') {
         unchat?.();
         unchat = undefined;
@@ -1284,6 +1302,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     closing = true; captureAgain.clear(); link.cancel();
     nativeStreams.close();
     clearInterval(refreshTimer);
+    clearInterval(duoIdle);
     clearInterval(staleTurns);
     update.stop();
     webCaptureAbort.abort();

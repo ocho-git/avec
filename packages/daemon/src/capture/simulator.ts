@@ -15,7 +15,7 @@ import { fingerprint, namedElements, regionsWithin, type AxNode } from './region
 const run = promisify(execFile);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // serve-sim exports its middleware but not its command, so the command is found beside the middleware.
-const serveSim = join(dirname(createRequire(import.meta.url).resolve('serve-sim/middleware')), 'serve-sim.js');
+export const serveSim = join(dirname(createRequire(import.meta.url).resolve('serve-sim/middleware')), 'serve-sim.js');
 
 export interface ScreenCapture {
   png: Buffer;
@@ -69,6 +69,8 @@ export class Simulator {
   #touches: Promise<void> = Promise.resolve();
   /** The screen's size in points, once it has been read. It does not change for a simulator. */
   screen: { width: number; height: number } | undefined;
+  /** Which display a screenshot is of, on a device with two (the iPhone Duo: 1 outer, 3 inner). */
+  display: number | undefined;
 
   /** How long a `simctl` call may take (`simctlTimeout`). */
   timeouts = { short: 60_000, long: 5 * 60_000 };
@@ -138,7 +140,7 @@ export class Simulator {
     const dir = mkdtempSync(join(tmpdir(), 'avec-shot-'));
     try {
       const file = join(dir, 'screen.png');
-      await this.simctl('io', this.udid, 'screenshot', '--type=png', file);
+      await this.simctl('io', this.udid, 'screenshot', '--type=png', ...(this.display ? [`--display=${this.display}`] : []), file);
       return readFileSync(file);
     } finally {
       rmSync(dir, { recursive: true, force: true });

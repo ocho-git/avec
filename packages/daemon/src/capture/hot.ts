@@ -20,7 +20,7 @@ import { CompileCommands } from './compile-commands.ts';
 import { hotLibrary } from './hot-library.ts';
 import { defaultClock } from './previews.ts';
 import { shapeChange } from './shape.ts';
-import type { Simulator } from './simulator.ts';
+import { Simulator } from './simulator.ts';
 
 /** Settings a hot-reload build adds on the command line. The project is not changed. */
 export const HOT_SETTINGS = [
@@ -42,6 +42,9 @@ export type ReloadResult =
   | { kind: 'failed'; errors: string[] }
   | { kind: 'rebuild'; reason: string }
   | { kind: 'waits' };
+
+/** The key of a project's second host, on the iPhone Duo's simulator. */
+export const duoKey = (laneId: string) => `${laneId}~duo`;
 
 /** In the host asset: the code that draws previews at other sizes off screen. */
 export const SIZES_HOOK = 'AvecSizes';
@@ -123,20 +126,24 @@ export class HotHosts {
   async build(lane: Lane, map: ScreenMap, sim: Sim): Promise<{ seconds: number; app: string; derived: string } | undefined> {
     if (!this.#options.mayRun(lane) || !map.app.previewHost) return undefined;
     this.forget(lane.id);
+    this.forget(duoKey(lane.id));
     const derived = join(this.#options.home, 'derived', `${lane.id}-hot`);
     const built = await (this.#options.build ?? buildAndInstall)(this.#options.home, lane, map, sim as Simulator, map.app.previewHost, { settings: HOT_SETTINGS, derived });
     if (built) this.commands(lane.id).harvest(join(derived, 'Logs', 'Build'));
     return built;
   }
 
-  /** Launches the host built by `build` with the library inserted, running the code of `tree`. */
-  async launch(lane: Lane, map: ScreenMap, sim: Sim, tree: string): Promise<boolean> {
+  /**
+   * Launches the host built by `build` with the library inserted, running the code of `tree`. `key`: which of the
+   * project's hosts, when it has more than one (the iPhone Duo's is `duoKey`).
+   */
+  async launch(lane: Lane, map: ScreenMap, sim: Sim, tree: string, key = lane.id): Promise<boolean> {
     const host = map.app.previewHost;
     if (!host || !this.#options.mayRun(lane)) return false;
     const library = await (this.#options.library ?? hotLibrary)(this.#options.home);
     // A hold may have begun while the library was built.
     if (!this.#options.mayRun(lane)) return false;
-    const dir = join(this.#options.home, 'hot', lane.id);
+    const dir = join(this.#options.home, 'hot', key);
     const requests = join(dir, 'requests');
     const log = join(dir, 'reload.jsonl');
     rmSync(requests, { recursive: true, force: true });
@@ -152,7 +159,7 @@ export class HotHosts {
     const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, log, requests, read: 0 };
     const started = await this.#until(entry, (events) => events.some((e) => e.event === 'started'), 15_000);
     if (!started) return false;
-    this.#hosts.set(lane.id, entry);
+    this.#hosts.set(key, entry);
     return true;
   }
 
@@ -177,12 +184,12 @@ export class HotHosts {
   /**
    * Loads the code of `tree` into the lane's running host. Every changed file is checked first; any doubt is a build.
    */
-  async reload(lane: Lane, sim: Sim, tree: string): Promise<ReloadResult> {
-    const host = this.#hosts.get(lane.id);
+  async reload(lane: Lane, sim: Sim, tree: string, key = lane.id): Promise<ReloadResult> {
+    const host = this.#hosts.get(key);
     if (!host) return { kind: 'rebuild', reason: 'no preview host was running with hot reload' };
     if (!this.#options.mayRun(lane)) return { kind: 'waits' };
-    if (!(await this.alive(lane.id, sim))) {
-      this.forget(lane.id);
+    if (!(await this.alive(key, sim))) {
+      this.forget(key);
       return { kind: 'rebuild', reason: 'the preview host had stopped' };
     }
     const checked = this.check(lane, host.tree, tree);
@@ -197,7 +204,7 @@ export class HotHosts {
       const events = await this.#until(host, (all) => all.some((e) => e.request === id && e.event === 'finished'), this.#options.reloadMs ?? 60_000);
       const mine = (events ?? []).filter((e) => e.request === id);
       if (!events) {
-        this.forget(lane.id);
+        this.forget(key);
         return { kind: 'rebuild', reason: `the reload of ${relative(lane, file)} did not finish` };
       }
       const failed = mine.filter((e) => e.event === 'error').map((e) => e.detail ?? '').filter(Boolean);
@@ -209,12 +216,12 @@ export class HotHosts {
       // on its own retry, so the host is not trusted after this.
       const doubt = mine.find((e) => e.event === 'needsRebuild' || e.event === 'problem');
       if (doubt || !mine.some((e) => e.event === 'reloaded')) {
-        this.forget(lane.id);
+        this.forget(key);
         return { kind: 'rebuild', reason: doubt?.detail?.slice(0, 200) ?? `the reload of ${relative(lane, file)} did not take` };
       }
     }
-    if (!(await this.alive(lane.id, sim))) {
-      this.forget(lane.id);
+    if (!(await this.alive(key, sim))) {
+      this.forget(key);
       return { kind: 'rebuild', reason: 'the preview host stopped during the reload' };
     }
     if (errors.length) return { kind: 'failed', errors: [...new Set(errors)] };
@@ -308,11 +315,13 @@ export class HotHosts {
     return problems;
   }
 
-  /** Stops the lane's host, if it runs. */
+  /** Stops the lane's hosts, on its own simulator and on the Duo's, if they run. */
   async stop(laneId: string, sim?: Sim): Promise<void> {
-    const host = this.#hosts.get(laneId);
-    this.forget(laneId);
-    if (host && sim && sim.udid === host.udid) await sim.simctl('terminate', sim.udid, host.bundleId).catch(() => undefined);
+    for (const key of [laneId, duoKey(laneId)]) {
+      const host = this.#hosts.get(key);
+      this.forget(key);
+      if (host) await (sim ?? new Simulator(host.udid)).simctl('terminate', host.udid, host.bundleId).catch(() => undefined);
+    }
   }
 
   /** Forgets the lane's host: the next change goes through today's build. */
