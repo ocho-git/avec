@@ -1,6 +1,6 @@
 # Avec: fast capture and device groups
 
-6 December 2026. The plan after six spikes (`docs/spikes/18` to `23`). It follows `docs/SEAMLESS.md` and replaces the plan's hot-reload step (InjectionNext with an annotation per view). Now being built.
+6 December 2026. The plan after six spikes (`docs/spikes/18` to `23`). It follows `docs/SEAMLESS.md` and replaces the plan's hot-reload step (InjectionNext with an annotation per view). Steps A to D are built; see Built, below.
 
 Labels: **measured** (by a spike on a throwaway copy of zwaailicht, M4 Max), **estimate**.
 
@@ -56,8 +56,8 @@ The preview host draws a preview off screen at any size: a window with the devic
 
 | Group | How it is captured | Status |
 | --- | --- | --- |
-| iPhone, every size | Off screen in the project's own simulator | Being built |
-| iPhone Duo | Its own simulator. Closed and open are two states of a screen | Being built |
+| iPhone, every size | Off screen in the project's own simulator | Built |
+| iPhone Duo | Its own simulator. Closed and open are two sizes of every state | Built |
 | iPad | Off screen in one iPad simulator | Waits for an app that builds for iPad |
 | Mac | The Mac build, run on the Mac | Waits for an app that builds for Mac |
 
@@ -88,7 +88,24 @@ What the spikes found:
 
 iPad and Mac groups are not built now.
 
+## Built
+
+Measured through a throwaway daemon on the throwaway zwaailicht clone, one body-only edit to `IncidentDetail.swift`, 5 runs:
+
+- **The reload: 1.5 to 1.8 s** from the save.
+- **The 12 exact stills (6 states, light and dark) take 34 to 36 s after it.** They are still taken on screen, one at a time, scrolled and stitched when tall: about 2.9 s each. This is now the wait.
+- **The 48 size previews (4 other sizes) take 11.3 to 11.5 s after that.** About 0.24 s a picture, with regions, through the daemon's stills.
+- **Save to the last of 60 pictures: 46.7 s median, 47.8 s worst.** Today's path took 28.8 s for the 6 exact stills alone.
+
+What building it found:
+
+- **The exact stills are the slow part now.** Drawing the project's own size off screen as well would bring a change to about 13 s for every picture, at the cost of the status bar and of tall stitching on that size.
+- **A size preview has no status bar, and is as tall as the device.** Tall screens are stitched only on the exact one.
+- **Network images get no second pass yet.**
+- **The in-view order works on this Mac's own canvas.** A shared canvas does not pass it on yet.
+
 ## Open for Jip
 
-1. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.
-2. Is there an app that builds for iPad or Mac to test those groups with?
+1. **The exact stills:** keep them on screen (exact, 34 s for 12), or draw the project's own size off screen too (about 13 s for all 60, no status bar, no tall stitching), with the exact ones on the next full build?
+2. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.
+3. Is there an app that builds for iPad or Mac to test those groups with?

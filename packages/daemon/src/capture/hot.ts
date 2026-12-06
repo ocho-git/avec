@@ -163,10 +163,24 @@ export class HotHosts {
     return true;
   }
 
-  /** Brings the running host to the front on one preview, without relaunching it. */
-  async open(lane: Lane, sim: Sim, preview: { file: string; name: string }): Promise<void> {
+  /** Brings the running host to the front on one preview, without relaunching it, and waits until it shows it. */
+  async open(lane: Lane, sim: Sim, preview: { file: string; name: string }, key = lane.id): Promise<void> {
     const url = `avecpreview://open?file=${encodeURIComponent(preview.file)}&name=${encodeURIComponent(preview.name)}`;
-    await sim.simctl('openurl', sim.udid, url);
+    const host = this.#hosts.get(key);
+    // A host file from before this asks through a link. iOS asks whether to open one when the host is not in front.
+    if (!host || !this.drawsSizes(lane)) return void (await sim.simctl('openurl', sim.udid, url));
+    // In front first: a `launch` of a running app brings it forward without starting it again.
+    await sim.simctl('launch', sim.udid, host.bundleId).catch(() => undefined);
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const ask = join(host.requests, `${id}.open`);
+    writeFileSync(`${ask}.part`, url);
+    renameSync(`${ask}.part`, ask);
+    const deadline = Date.now() + 5000;
+    while (!existsSync(join(host.requests, `${id}.opened`))) {
+      if (Date.now() > deadline) throw new Error('the preview host did not open this state');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    rmSync(join(host.requests, `${id}.opened`), { force: true });
   }
 
   /** Whether the lane's host still runs, as the simulator's launchd lists apps. */

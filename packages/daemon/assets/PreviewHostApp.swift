@@ -29,6 +29,10 @@ struct AvecPreviewHostApp: App {
         WindowGroup {
             HostView(request: request)
                 .onOpenURL { url in request = PreviewRequest(url: url) }
+                // From Avec, through its request folder: no URL, so iOS never asks whether to open it.
+                .onReceive(NotificationCenter.default.publisher(for: AvecSizes.open)) { note in
+                    if let url = note.object as? URL { request = PreviewRequest(url: url) }
+                }
         }
     }
 }
@@ -110,11 +114,24 @@ enum AvecSizes {
     }
 
     private static var busy = false
+    static let open = Notification.Name("AvecOpen")
 
     static func start() {
         guard let folder = ProcessInfo.processInfo.environment["AVEC_RELOAD_REQUESTS"] else { return }
         Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
             MainActor.assumeIsolated {
+                // `<id>.open` holds an avecpreview:// link: show that preview, then say so with `<id>.opened`.
+                for name in ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter({ $0.hasSuffix(".open") }).sorted() {
+                    let path = folder + "/" + name
+                    let link = (try? String(contentsOfFile: path, encoding: .utf8)).flatMap { URL(string: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                    try? FileManager.default.removeItem(atPath: path)
+                    guard let link else { continue }
+                    NotificationCenter.default.post(name: open, object: link)
+                    // Drawn by the next frames; a moment more for the accessibility tree to follow.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        FileManager.default.createFile(atPath: path.replacingOccurrences(of: ".open", with: ".opened"), contents: Data())
+                    }
+                }
                 guard !busy, let name = (try? FileManager.default.contentsOfDirectory(atPath: folder))?.filter({ $0.hasSuffix(".sizes") }).sorted().first else { return }
                 let path = folder + "/" + name
                 let data = FileManager.default.contents(atPath: path)

@@ -128,7 +128,7 @@ export class DuoGroup {
           for (const screen of map.screens) for (const state of screen.states) {
             if (!state.preview) continue;
             try {
-              await hot.open(lane, sim, state.preview);
+              await hot.open(lane, sim, state.preview, key);
               const shot = await sim.capture();
               stills.add({
                 subject: { screenId: screen.id, stateId: state.id, appearance, size: posture.size }, source: 'preview',

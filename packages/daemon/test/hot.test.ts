@@ -48,10 +48,16 @@ const treeOf = (root: string) => { const index = join(root, '.git', 'avec-test-i
  */
 function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsRebuild' | 'crash' = () => 'reloaded') {
   const calls: string[][] = [];
+  const opened: string[] = [];
   let alive = false, env: Record<string, string> = {};
   const timer = setInterval(() => {
     const requests = env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS, log = env.SIMCTL_CHILD_AVEC_RELOAD_LOG;
     if (!alive || !requests || !existsSync(requests)) return;
+    for (const name of readdirSync(requests).filter((n) => n.endsWith('.open'))) {
+      opened.push(readFileSync(join(requests, name), 'utf8'));
+      rmSync(join(requests, name));
+      writeFileSync(join(requests, name.replace('.open', '.opened')), '');
+    }
     // What the host file's AvecSizes does: each asked picture as <n>.png and <n>.json, a line each, then done.
     for (const name of readdirSync(requests).filter((n) => n.endsWith('.sizes'))) {
       const ask = JSON.parse(readFileSync(join(requests, name), 'utf8')) as { out: string; pictures: { file: string; name: string; width: number; height: number; dark: boolean }[] };
@@ -85,6 +91,7 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
   const sim = {
     udid: 'SIM-1',
     calls,
+    opened,
     get alive() { return alive; },
     kill() { alive = false; },
     async simctl(...args: string[]) {
@@ -326,6 +333,16 @@ test('what someone has on screen is drawn first: that picture, then other sizes 
   assert.equal(order[0], 'dark:other@iPhone Air', 'the picture on screen');
   assert.equal(order[1], 'dark:other@iPhone SE 3', 'then the same state at the other size');
   assert.equal(order.length, 8);
+});
+
+test('a state is opened through the host’s request folder, never a link iOS may ask about', async () => {
+  const s = setup();
+  writeFileSync(join(s.root, '.avec', 'host', 'PreviewHostApp.swift'), '// host\nINJECTION_BUNDLE_NOTIFICATION AvecSizes\n');
+  await running(s);
+  await s.hot.open(s.lane, s.sim, { file: 'App/Home.swift', name: 'List' });
+  assert.deepEqual(s.sim.opened, ['avecpreview://open?file=App%2FHome.swift&name=List']);
+  assert.ok(!s.sim.calls.some((c) => c[0] === 'openurl'));
+  assert.ok(s.sim.calls.some((c) => c[0] === 'launch' && c.length === 3), 'brought to the front without a relaunch');
 });
 
 test('a held change draws no sizes, and a host that is not running draws none', async () => {
