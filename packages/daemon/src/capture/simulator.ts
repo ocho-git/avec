@@ -56,6 +56,12 @@ export class Queue {
   }
 }
 
+/** The flag the Device Hub sets in a simulator when it has taken over its input. */
+export const INPUT_CUT = 'com.apple.coredevice.dtuhidd.active';
+
+/** Whether `notifyutil -g` says the Device Hub has cut the simulator's input. */
+export const inputCut = (said: string) => said.trim() === `${INPUT_CUT} 1`;
+
 export class Simulator {
   readonly udid: string;
   /**
@@ -64,7 +70,6 @@ export class Simulator {
    */
   port: number;
   readonly queue = new Queue();
-  #repaired = false;
   #input: WebSocket | undefined;
   #touches: Promise<void> = Promise.resolve();
   /** The screen's size in points, once it has been read. It does not change for a simulator. */
@@ -96,6 +101,8 @@ export class Simulator {
   /** Boots the simulator if needed and makes sure serve-sim is attached to it. */
   async ready(): Promise<void> {
     await this.simctl('bootstatus', this.udid, '-b');
+    // Before anything runs on it: the repair restarts the simulator's input services and closes its apps.
+    await this.repairInput();
     // A fixed clock and full bars, so the status bar is the same in every still and never shows up as a change.
     await this.simctl('status_bar', this.udid, 'override', '--time', '9:41', '--batteryState', 'charged', '--batteryLevel', '100', '--wifiBars', '3', '--cellularBars', '4').catch(() => undefined);
     // The same text size and appearance for every still, whatever someone last set on this simulator.
@@ -236,13 +243,24 @@ export class Simulator {
     await run(process.execPath, [serveSim, 'type', '--url', `http://127.0.0.1:${this.port}`, '-d', this.udid, text], { timeout: 30_000 });
   }
 
-  /** On Xcode 27 the first taps can be ignored until input is repaired once. It restarts SpringBoard and closes apps. */
+  /**
+   * On Xcode 27 the Device Hub cuts the simulator's own touch and keyboard input on every boot: taps and swipes
+   * reach nothing until the input services are restarted. Checked in 0.1 s; repaired only when cut, which restarts
+   * the input services, closes running apps and needs serve-sim attached again. Returns whether it repaired.
+   */
   async repairInput(): Promise<boolean> {
-    if (this.#repaired) return false;
-    this.#repaired = true;
-    await run(process.execPath, [serveSim, 'repair-input', '-d', this.udid], { timeout: 90_000 });
+    const spawn = (...args: string[]) => this.simctl('spawn', this.udid, ...args);
+    const cut = await spawn('notifyutil', '-g', INPUT_CUT).then(({ stdout }) => inputCut(stdout), () => false);
+    if (!cut) return false;
+    console.log(`${new Date().toISOString()} simulator ${this.udid}: the Device Hub had cut touch input; restoring it`);
+    await spawn('notifyutil', '-s', INPUT_CUT, '0');
+    await spawn('launchctl', 'kickstart', '-k', 'system/com.apple.backboardd');
+    // serve-sim's connection to the old input services is dead: it is started again.
+    this.#input?.close();
+    this.#input = undefined;
     await run(process.execPath, [serveSim, '-k', this.udid], { timeout: 30_000 }).catch(() => undefined);
-    await this.ready();
+    this.port = 0;
+    await this.simctl('bootstatus', this.udid, '-b');
     return true;
   }
 
