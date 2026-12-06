@@ -197,6 +197,8 @@ function anchorOf(input: unknown, state: CanvasState): Anchor | undefined {
   if (screenId) anchor.screenId = screenId;
   if (stateId) anchor.stateId = stateId;
   if (element) anchor.element = element;
+  const size = short(a.size);
+  if (size) anchor.size = size.slice(0, 40);
   const w = a.web as Anchor['web'];
   if (w) {
     const recipe = state.maps[a.laneId]?.screens.find(s => s.id === screenId)?.states.find(s => s.id === stateId)?.web;

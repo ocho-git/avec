@@ -270,6 +270,10 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             return false;
           }
         },
+        sendInView(laneId: string, keys: string[]): void {
+          if (!live || !socket) return;
+          try { socket.send(JSON.stringify({ t: 'inView', laneId, keys: keys.slice(0, 500) } satisfies ClientMessage)); } catch { /* Only an order hint. */ }
+        },
         sendPresence(presence: Presence): boolean {
           if (!live || !socket) return false;
           try {

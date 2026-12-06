@@ -313,6 +313,19 @@ test('a host that stops while drawing sizes is noticed in seconds and dropped, a
   assert.equal(s.hot.running(s.lane.id), undefined, 'dropped: the next change builds');
 });
 
+test('what someone has on screen is drawn first: that picture, then other sizes of it, then the rest', async () => {
+  const s = setup();
+  await running(s);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const two = { ...withPreviews, screens: [{ ...withPreviews.screens[0]!, states: [withPreviews.screens[0]!.states[0]!, { id: 'other', title: 'Other', preview: { file: 'App/Home.swift', name: 'Other' } }] }] } as unknown as ScreenMap;
+  s.hot.inView(s.lane.id, ['dark:screen:Home/other@iPhone Air']);
+  const shot = await drawSizes(s.hot, s.store, s.lane, two, s.sim, versionId, [IPHONE_SIZES[0]!, IPHONE_SIZES[3]!]);
+  const order = shot.frames.map((id) => { const f = s.store.state.frames[id]!; return `${f.subject.appearance}:${f.subject.stateId}@${f.subject.size}`; });
+  assert.equal(order[0], 'dark:other@iPhone Air', 'the picture on screen');
+  assert.equal(order[1], 'dark:other@iPhone SE 3', 'then the same state at the other size');
+  assert.equal(order.length, 8);
+});
+
 test('a held change draws no sizes, and a host that is not running draws none', async () => {
   const s = setup();
   await running(s);

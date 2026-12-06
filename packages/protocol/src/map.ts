@@ -30,12 +30,46 @@ export interface ScreenMap {
      * and the app's one clock answers with it, so a still does not change because the time of day did.
      */
     clock?: string;
+    /**
+     * The device groups the app is drawn at, as the agent keeps them. Omit for every iPhone size. `iphone`: the sizes
+     * by name (`IPHONE_SIZES`), all of them when `sizes` is left out. `duo`: the iPhone Duo, closed and open.
+     */
+    devices?: DeviceGroup[];
   };
   /** Stable navigation evidence learned during discovery. Explicit screen layout overrides it. */
   navigation?: { primary: string[]; secondary: string[]; parents?: Record<string, string> };
   screens: MapScreen[];
   transitions: MapTransition[];
   flows: MapFlow[];
+}
+
+export interface DeviceGroup { family: 'iphone' | 'duo'; sizes?: string[] }
+
+/** A device's screen in points, its scale, and its top and bottom safe areas in portrait. */
+export interface DeviceSize { name: string; width: number; height: number; scale: number; top: number; bottom: number }
+
+/** The iPhone sizes in use, smallest first (measured in their simulators, spike 19). */
+export const IPHONE_SIZES: DeviceSize[] = [
+  { name: 'iPhone SE 3', width: 375, height: 667, scale: 2, top: 20, bottom: 0 },
+  { name: 'iPhone 17e', width: 390, height: 844, scale: 3, top: 47, bottom: 34 },
+  { name: 'iPhone 18 Pro', width: 402, height: 874, scale: 3, top: 62, bottom: 34 },
+  { name: 'iPhone Air', width: 420, height: 912, scale: 3, top: 68, bottom: 34 },
+  { name: 'iPhone 18 Pro Max', width: 440, height: 956, scale: 3, top: 62, bottom: 34 },
+];
+
+/** The iPhone sizes the map asks for: every one when it names none. */
+export function mapSizes(map: ScreenMap): DeviceSize[] {
+  if (!map.app.devices) return IPHONE_SIZES;
+  const names = map.app.devices.find((g) => g.family === 'iphone');
+  if (!names) return [];
+  return names.sizes ? IPHONE_SIZES.filter((s) => names.sizes!.includes(s.name)) : IPHONE_SIZES;
+}
+
+/** The size a picture shows, by name: its own when drawn at another size, else the one its points match. */
+export function sizeOf(frame: { subject: { size?: string }; viewport?: { width: number; height: number }; image: { width: number; height: number; scale: number } }): string | undefined {
+  if (frame.subject.size) return frame.subject.size;
+  const width = frame.viewport?.width ?? frame.image.width / frame.image.scale, height = frame.viewport?.height ?? frame.image.height / frame.image.scale;
+  return IPHONE_SIZES.find((s) => Math.abs(s.width - width) < 1 && Math.abs(s.height - height) < 1)?.name;
 }
 
 export interface MapScreen {
@@ -104,6 +138,15 @@ export function validateMap(input: unknown): string[] {
 
   const map = input as unknown as ScreenMap;
   if (map.app.appearances !== undefined && (!Array.isArray(map.app.appearances) || !map.app.appearances.length || map.app.appearances.length > 2 || new Set(map.app.appearances).size !== map.app.appearances.length || map.app.appearances.some(a => a !== 'light' && a !== 'dark'))) problems.push('app.appearances must contain light, dark, or both.');
+  if (map.app.devices !== undefined) {
+    const groups = map.app.devices, names = new Set(IPHONE_SIZES.map((s) => s.name));
+    if (!Array.isArray(groups) || groups.some((g) => !isObject(g) || (g.family !== 'iphone' && g.family !== 'duo')) || new Set(groups.map((g) => g.family)).size !== groups.length) problems.push('app.devices lists device groups once each: "iphone", "duo".');
+    else for (const g of groups) {
+      if (g.sizes === undefined) continue;
+      if (g.family !== 'iphone') problems.push(`app.devices: the ${g.family} group has no sizes to choose.`);
+      else if (!Array.isArray(g.sizes) || !g.sizes.length || g.sizes.some((n) => typeof n !== 'string' || !names.has(n))) problems.push(`app.devices: iPhone sizes are named from ${[...names].join(', ')}.`);
+    }
+  }
   if (map.app.web !== undefined) {
     const web = map.app.web;
     if (!isObject(web)) return [...problems, '"app.web" must be an object.'];

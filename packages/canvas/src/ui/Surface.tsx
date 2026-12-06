@@ -47,6 +47,8 @@ interface SurfaceProps {
   insets: Insets;
   selection: Selection | null;
   onSelect(selection: Selection | null): void;
+  /** The frames on the page now (and a margin round it), each time that changes. */
+  onVisible?(frames: readonly Frame[]): void;
   pins: readonly PinView[];
   strokes: readonly PlacedStroke[];
   media: readonly Media[];
@@ -134,6 +136,8 @@ export function Surface(props: SurfaceProps) {
   const [liveWebKeys, setLiveWebKeys] = useState<string[]>([]);
   useEffect(() => { setLiveWebKeys([]); }, [lane?.id]);
   const [visible, setVisible] = useState<PlacedFrame[]>([]);
+  const onVisible = props.onVisible;
+  useEffect(() => { onVisible?.(visible.map((p) => p.frame)); }, [visible, onVisible]);
   const interestView = visibleRect(controller.viewport, controller.viewSize);
   const visibleWeb = visible.filter(p=>p.frame.web && intersects(interestView,p)).sort((a,b)=>Number(!!a.frame.image.hash)-Number(!!b.frame.image.hash)).slice(0,12).flatMap(p=>p.frame.subject.stateId ? [{screenId:p.frame.subject.screenId,stateId:p.frame.subject.stateId,appearance:p.frame.subject.appearance}] : []);
   const interestKey = JSON.stringify(visibleWeb);

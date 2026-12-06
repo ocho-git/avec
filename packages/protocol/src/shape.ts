@@ -48,7 +48,7 @@ const stillImage = obj({ hash: str, width: num, height: num, scale: either(num, 
 const place = obj({ view: str, x: num, y: num });
 const signed = isObject;
 // As `admit` holds a browser's anchor: a screen or state of at most 200 characters, an element of 500, a path of 2048.
-const anchor = obj({ laneId: id, 'appearance?': text(10), 'screenId?': text(200), 'stateId?': text(200), 'element?': text(500), 'web?': obj({ path: text(2048), viewport: size, scroll: obj({ x: num, y: num }), rect, 'label?': text(200), 'mode?': text(10), 'versionId?': id, 'referenceFrameId?': id }), 'flowId?': text(200), 'stepIndex?': num, 'place?': place });
+const anchor = obj({ laneId: id, 'appearance?': text(10), 'screenId?': text(200), 'stateId?': text(200), 'element?': text(500), 'size?': text(40), 'web?': obj({ path: text(2048), viewport: size, scroll: obj({ x: num, y: num }), rect, 'label?': text(200), 'mode?': text(10), 'versionId?': id, 'referenceFrameId?': id }), 'flowId?': text(200), 'stepIndex?': num, 'place?': place });
 const actor = obj({ kind: str });
 const comment = obj({
   id: id, threadId: id, author: actor, text: text(4000), mentions: arr(obj({ kind: str })), createdAt: num,

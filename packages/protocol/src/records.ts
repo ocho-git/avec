@@ -164,6 +164,8 @@ export interface Anchor {
   stateId?: string;
   /** Element identifier within that screen. */
   element?: string;
+  /** The iPhone size the comment was made on, by name. It shows on every size, pinned to the same element. */
+  size?: string;
   web?: WebAnchor;
   /**
    * For a drawing made on one step of a flow: that step. A flow step and the preview of the same screen and

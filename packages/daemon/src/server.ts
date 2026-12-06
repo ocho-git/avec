@@ -1177,6 +1177,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return;
       }
       // This Mac's own page is its owner's: the conversation of any lane here.
+      if (message.t === 'inView') return void hot.inView(message.laneId, message.keys);
       if (message.t === 'chat') {
         unchat?.();
         unchat = undefined;

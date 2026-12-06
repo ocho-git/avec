@@ -9,6 +9,11 @@ const zoomPercent = (k: number) => k < 0.01 ? Math.round(k * 1000) / 10 : Math.r
 interface ToolsProps {
   appearance: 'light' | 'dark' | 'both';
   onAppearance(value: 'light' | 'dark' | 'both'): void;
+  /** iPhone sizes with pictures, smallest first; empty hides the size control. `ownSize`: the exact one's name. */
+  sizes: string[];
+  ownSize: string | undefined;
+  deviceSize: string;
+  onDeviceSize(value: string): void;
   display: 'viewport' | 'full';
   onDisplay(mode: 'viewport' | 'full'): void;
   controller: ViewportController;
@@ -29,7 +34,7 @@ const MODES: { id: Tool; label: string; title: string; key: string; icon: ReactN
 ];
 
 /** Bottom right: the four modes (cursor, diff, comment, annotate; one is always on), the pen's colours while it is on, and zoom. */
-export function Tools({ appearance, onAppearance, display, onDisplay, controller, onFit, tool, onTool, ink, onInk, onUndo }: ToolsProps) {
+export function Tools({ appearance, onAppearance, sizes, ownSize, deviceSize, onDeviceSize, display, onDisplay, controller, onFit, tool, onTool, ink, onInk, onUndo }: ToolsProps) {
   const [percent, setPercent] = useState(() => zoomPercent(controller.viewport.k));
   useEffect(() => controller.subscribe((v) => setPercent(zoomPercent(v.k))), [controller]);
   const inking = tool === 'pen';
@@ -47,6 +52,15 @@ export function Tools({ appearance, onAppearance, display, onDisplay, controller
           </button>
         ))}
       </div>
+      {sizes.length > 1 && (
+        <div className="tool-group size-mode">
+          <select aria-label="Size" title="Size: the exact one, another iPhone size, or all side by side" value={deviceSize === 'own' || deviceSize === ownSize || !sizes.includes(deviceSize) && deviceSize !== 'all' ? 'own' : deviceSize} onChange={(e) => onDeviceSize(e.target.value)}>
+            <option value="own">{ownSize ?? 'This simulator'}</option>
+            {sizes.filter((s) => s !== ownSize).map((s) => <option key={s} value={s}>{s}</option>)}
+            <option value="all">All sizes</option>
+          </select>
+        </div>
+      )}
       <div className="tool-group display-mode" role="group" aria-label="Frame display">
         <button aria-pressed={display === 'viewport'} onClick={() => onDisplay('viewport')} title="Organized grid with scrollable viewports">Viewport</button>
         <button aria-pressed={display === 'full'} onClick={() => onDisplay('full')} title="Full captured pages in a horizontal row">Full page</button>

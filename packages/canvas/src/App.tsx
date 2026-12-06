@@ -1,4 +1,4 @@
-import { representativeWebScreens, webTemplateGroups } from '@avec/protocol';
+import { IPHONE_SIZES, representativeWebScreens, sizeOf, subjectKey, webTemplateGroups } from '@avec/protocol';
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -224,7 +224,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   /** The newest iteration still being built or waiting for a pick. */
   const activeTakes = openIterations(state, laneId)[0];
   const [appearance, setAppearance] = useState<'light' | 'dark' | 'both'>(() => { const a = storage.getItem('appearance'); return a === 'dark' || a === 'both' ? a : 'light'; });
-  const viewKey = `${laneId ?? ''}:${view}:${appearance}`;
+  /** `own`: the project's own simulator, exact. A size by name, or `all` side by side (size previews, docs/FAST-CAPTURE.md). */
+  const [deviceSize, setDeviceSize] = useState<string>(() => storage.getItem('device-size') ?? 'own');
+  const viewKey = `${laneId ?? ''}:${view}:${appearance}:${deviceSize}`;
 
   // The state is changed in place, so `rev` is what says it changed, and `revs` which part: what depends on
   // threads only is not worked out again when a still arrives, and the layout not when a comment does.
@@ -246,18 +248,33 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   },[laneId,map,webRuntime.preview]);
   const shownScreens = useMemo(()=>source !== 'daemon' ? new Set(map?.screens.map(s=>s.id)) : representativeWebScreens(map,webExamples,new Set(Object.values(state.threads).filter(t=>t.anchor.laneId===laneId && (t.status==='open' || selection?.kind==='thread' && selection.threadId===t.id)).flatMap(t=>t.anchor.screenId ? [t.anchor.screenId] : []))),[map,webExamples,state,revs.threads,laneId,selection,source]);
   const outlineMap = useMemo(()=>map ? {...map,screens:map.screens.filter(s=>shownScreens.has(s.id))} : map,[map,shownScreens]);
+  /** The sizes this project has pictures at, smallest first, once any size preview exists; and the exact one's. */
+  const { sizes, ownSize } = useMemo(() => {
+    const stills = laneId ? framesAsOf(state, laneId, picked ?? undefined) : [];
+    if (!stills.some(f => f.subject.size)) return { sizes: [] as string[], ownSize: undefined };
+    const names = new Set(stills.flatMap(f => { const n = sizeOf(f); return n ? [n] : []; }));
+    return { sizes: IPHONE_SIZES.map(s => s.name).filter(n => names.has(n)), ownSize: stills.map(f => f.subject.size ? undefined : sizeOf(f)).find(Boolean) };
+  }, [state, revs.frames, laneId, picked]);
   const frames = useMemo(() => {
     if (!laneId || !lane) return [];
     let stills = framesAsOf(state, laneId, picked ?? undefined);
     const reference = selection?.kind === 'thread' ? state.frames[state.threads[selection.threadId]?.anchor.web?.referenceFrameId ?? ''] : undefined;
     if (reference && reference.laneId === laneId) stills = stills.map(f => f.subject.screenId === reference.subject.screenId && f.subject.stateId === reference.subject.stateId && (f.subject.appearance ?? 'light') === (reference.subject.appearance ?? 'light') && !f.subject.flowId ? reference : f);
     const all = liveWeb ? withWebFrames(stills, map, lane, versions[0]?.id ?? '') : stills;
-    return all.filter(f => !f.subject.size).filter(f => appearance === 'both' || (f.subject.appearance ?? 'light') === appearance).filter(f=>f.subject.flowId || !map?.screens.some(s=>s.id===f.subject.screenId && s.webTemplate) || shownScreens.has(f.subject.screenId)).map(f => f.web && webSizes[f.id] ? { ...f, viewport: webSizes[f.id]! } : f);
-  }, [state, revs.frames, revs.threads, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance]);
+    const sized = (f: Frame) => deviceSize === 'all' || (deviceSize === 'own' || !sizes.includes(deviceSize) ? !f.subject.size : (sizeOf(f) ?? deviceSize) === deviceSize);
+    return all.filter(sized).filter(f => appearance === 'both' || (f.subject.appearance ?? 'light') === appearance).filter(f=>f.subject.flowId || !map?.screens.some(s=>s.id===f.subject.screenId && s.webTemplate) || shownScreens.has(f.subject.screenId)).map(f => f.web && webSizes[f.id] ? { ...f, viewport: webSizes[f.id]! } : f);
+  }, [state, revs.frames, revs.threads, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance, deviceSize, sizes]);
   const threads = useMemo(() => (laneId ? threadsOf(state, laneId) : []), [state, revs.threads, laneId]);
   // Since this viewer's last visit. Looking at a frame now clears its dot, not its place in this list.
   const changed = useMemo(() => changedSinceLook(state, frames, seen.atOpen), [state, revs.frames, frames, seen]);
   const openFrames = useMemo(() => framesWithOpenThreads(threads, frames), [threads, frames]);
+  // What is on screen is drawn first after a change: the daemon is told, a moment after the canvas settles.
+  const inViewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const sendInView = useCallback((shown: readonly Frame[]) => {
+    clearTimeout(inViewTimer.current);
+    if (!laneId) return;
+    inViewTimer.current = setTimeout(() => store.sendInView(laneId, [...new Set(shown.filter(f => f.laneId === laneId).map(f => subjectKey(f.subject)))]), 250);
+  }, [store, laneId]);
   /* eslint-enable react-hooks/exhaustive-deps */
 
   // While "changed" is on, what it showed stays, even as it is looked at. New changes join it.
@@ -1433,6 +1450,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       style={{ '--dock-left': `${dock.left}px`, '--dock-right': `${dock.right}px`, '--dock-bottom': `${dock.bottom}px`, '--rail-w-right': `${railW}px` } as React.CSSProperties}
     >
       <Surface
+        onVisible={sendInView}
         localImages={source === 'daemon'}
         web={(liveWeb || display === 'full' && source === 'daemon' && picked === null && tool !== 'diff') && map?.app.web ? { ...webRuntime, savedOnly: webSnapshots || picked !== null || tool === 'inspect', enableLive: () => { setWebSnapshots(false); if (tool === 'inspect') { setTool('select'); setWebMode('browse'); } }, examples:exampleGroups, chooseExample, mode: tool === 'inspect' ? 'inspect' : tool === 'note' ? 'comment' : webMode, browse: () => setWebMode('browse'), resize: (id, width, height) => { setWebSizes(s => { const next = { ...s, [id]: { width, height } }; storage.setItem('web-sizes', JSON.stringify(next)); return next; }); }, pick: (placed, region) => { select({ kind: 'frame', frameId: placed.frame.id, key: placed.key, region }); } } : undefined}
         presence={hub}
@@ -1682,7 +1700,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         </div>
       )}
 
-      {lane && !(narrow && (panels.navigator || rightTab !== null)) && <Tools appearance={appearance} onAppearance={a => { setAppearance(a); storage.setItem('appearance', a); select(null); }} display={display} onDisplay={next => switchView(next === 'full' ? 'full' : 'grid')} controller={controller} onFit={fitAll} tool={tool} onTool={setTool} ink={ink} onInk={chooseInk} onUndo={undoId ? undo : undefined} />}
+      {lane && !(narrow && (panels.navigator || rightTab !== null)) && <Tools appearance={appearance} onAppearance={a => { setAppearance(a); storage.setItem('appearance', a); select(null); }} sizes={sizes} ownSize={ownSize} deviceSize={deviceSize} onDeviceSize={v => { setDeviceSize(v); storage.setItem('device-size', v); select(null); }} display={display} onDisplay={next => switchView(next === 'full' ? 'full' : 'grid')} controller={controller} onFit={fitAll} tool={tool} onTool={setTool} ink={ink} onInk={chooseInk} onUndo={undoId ? undo : undefined} />}
       {toast ? (
         <div className="hint" data-tone={toast.tone} role={toast.tone === 'error' ? 'alert' : 'status'}>{toast.text}</div>
       ) : hint ? (

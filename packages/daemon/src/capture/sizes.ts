@@ -2,24 +2,14 @@
 // (docs/FAST-CAPTURE.md, spikes 19 to 21). The project's own simulator gives the exact picture; every other size is
 // a size preview, and says so. On a 3x iPhone a size preview matches a real simulator of that size, except for the
 // status bar, which it does not draw.
-import { captureAppearances, type Id, type Lane, type ScreenMap } from '@avec/protocol';
+import { captureAppearances, IPHONE_SIZES, subjectKey, type DeviceSize, type Id, type Lane, type ScreenMap } from '@avec/protocol';
 import type { Store } from '../store.ts';
 import type { HotHosts, SizeAsk } from './hot.ts';
 import { namedElements, regionsWithin, type AxNode } from './regions.ts';
 import type { Simulator } from './simulator.ts';
 import { Stills } from './stills.ts';
 
-/** A device's screen in points, its scale, and its top and bottom safe areas in portrait. */
-export interface DeviceSize { name: string; width: number; height: number; scale: number; top: number; bottom: number }
-
-/** The iPhone sizes in use, smallest first (measured in their simulators, spike 19). */
-export const IPHONE_SIZES: DeviceSize[] = [
-  { name: 'iPhone SE 3', width: 375, height: 667, scale: 2, top: 20, bottom: 0 },
-  { name: 'iPhone 17e', width: 390, height: 844, scale: 3, top: 47, bottom: 34 },
-  { name: 'iPhone 18 Pro', width: 402, height: 874, scale: 3, top: 62, bottom: 34 },
-  { name: 'iPhone Air', width: 420, height: 912, scale: 3, top: 68, bottom: 34 },
-  { name: 'iPhone 18 Pro Max', width: 440, height: 956, scale: 3, top: 62, bottom: 34 },
-];
+export { IPHONE_SIZES, type DeviceSize };
 
 /** The sizes to draw off screen: all but the one the project's own simulator already shows exactly. */
 export function otherSizes(own: { width: number; height: number } | undefined, sizes: DeviceSize[] = IPHONE_SIZES): DeviceSize[] {
@@ -44,6 +34,13 @@ export async function drawSizes(hot: HotHosts, store: Store, lane: Lane, map: Sc
     }
   }
   if (!asks.length) return { frames: [], problems: [] };
+  // What is on someone's screen first: that very picture, then other sizes of what they look at, then the rest.
+  const shown = hot.inView(lane.id);
+  const rank = (a: (typeof asks)[number]) => {
+    const subject = { screenId: a.screen.id, stateId: a.state.id, appearance: a.appearance };
+    return shown.has(subjectKey({ ...subject, size: a.size.name })) ? 0 : shown.has(subjectKey(subject)) || [...shown].some((k) => k.startsWith(`${subjectKey(subject)}@`)) ? 1 : 2;
+  };
+  asks.sort((a, b) => rank(a) - rank(b));
   const stills = new Stills(store, lane, versionId);
   const problems = await hot.draw(lane, sim, asks.map(({ screen: _s, state: _t, size: _z, appearance: _a, ...ask }) => ask), (n, png, tree) => {
     const ask = asks[n];

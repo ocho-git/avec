@@ -45,6 +45,8 @@ export type ClientMessage =
   | { t: 'presence'; presence: Presence }
   /** From a person: show me this lane's conversation with its agent, as it happens (null: stop). */
   | { t: 'chat'; laneId: string | null }
+  /** From a person: the pictures of a lane on their screen, by subject key, so those are drawn first after a change. */
+  | { t: 'inView'; laneId: string; keys: string[] }
   /**
    * From a host: part of a lane's conversation. `reset`: everything shown so far is replaced by these. `to`: for
    * one connection only (the history it asked for); without it, for everyone watching that lane.
@@ -159,6 +161,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     const presence = parsePresence(o.presence);
     return presence && { t: 'presence', presence };
   }
+  if (o.t === 'inView' && typeof o.laneId === 'string' && o.laneId.length <= 200 && Array.isArray(o.keys) && o.keys.length <= 500 && o.keys.every((k) => typeof k === 'string' && k.length <= 600)) return { t: 'inView', laneId: o.laneId, keys: o.keys as string[] };
   if (o.t === 'chat' && (o.laneId === null || (typeof o.laneId === 'string' && o.laneId.length <= 200))) return { t: 'chat', laneId: o.laneId };
   if (o.t === 'chatItems' && typeof o.laneId === 'string') {
     const items = parseChatItems(o.items);

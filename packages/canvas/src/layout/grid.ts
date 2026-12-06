@@ -1,7 +1,7 @@
 // Grid: every current frame, grouped by screen in the order of the map. Pure.
 // Within a screen: its states in map order, then the flow steps that land on it, in flow order.
 import type { Frame, ScreenMap } from '@avec/protocol';
-import { subjectKey, screenSections } from '@avec/protocol';
+import { IPHONE_SIZES, sizeOf, subjectKey, screenSections } from '@avec/protocol';
 import { frameSize, type Layout, type LayoutFn, type PlacedFrame, type PlacedGroup } from './types.ts';
 
 export const GRID = {
@@ -133,6 +133,7 @@ function screenCells(group: Group, map: ScreenMap): { frame:Frame; x:number; y:n
   const screen=map.screens.find(s=>s.id===group.id);
   const web=group.frames.some(f=>f.web || screen?.states.find(s=>s.id===f.subject.stateId)?.web);
   const cells:ReturnType<typeof screenCells>=[];
+  if(!web && group.frames.some(f=>f.subject.size)) return sizeCells(group);
   if(!web) {
     const columns=Math.min(3,group.frames.length), widths=Array.from({length:columns},(_,i)=>Math.max(...group.frames.filter((_,j)=>j%columns===i).map(f=>frameSize(f).width)));
     let y=0;
@@ -161,6 +162,26 @@ function screenCells(group: Group, map: ScreenMap): { frame:Frame; x:number; y:n
       }
       y+=height+GRID.stackGap;
     }
+  }
+  return cells;
+}
+
+/**
+ * A screen shown at several iPhone sizes: one row per state (and appearance), its sizes side by side from the
+ * smallest, as a web page's viewports are. A size missing from a row leaves its column empty, so sizes line up.
+ */
+function sizeCells(group: Group): { frame:Frame; x:number; y:number; width:number; height:number }[] {
+  const order=(f:Frame)=>{const name=sizeOf(f);const i=IPHONE_SIZES.findIndex(s=>s.name===name);return i<0?IPHONE_SIZES.length:i;};
+  const columns=[...new Set(group.frames.map(order))].sort((a,b)=>a-b);
+  const widths=columns.map(c=>Math.max(...group.frames.filter(f=>order(f)===c).map(f=>frameSize(f).width)));
+  const rows=new Map<string,Frame[]>();
+  for(const f of group.frames){const key=subjectKey({...f.subject,size:undefined});rows.set(key,[...(rows.get(key)??[]),f]);}
+  const cells:ReturnType<typeof sizeCells>=[];
+  let y=0;
+  for(const row of rows.values()){
+    let x=0,height=0;
+    columns.forEach((c,i)=>{const f=row.find(r=>order(r)===c);if(f){const size=frameSize(f);cells.push({frame:f,x,y,...size});height=Math.max(height,size.height);}x+=widths[i]!+GRID.webGap;});
+    y+=height+GRID.stackGap;
   }
   return cells;
 }

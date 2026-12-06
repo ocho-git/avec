@@ -1,5 +1,5 @@
 // A project's preview stills after a change, through hot reload when it can, otherwise through today's build.
-import type { Id, Lane, ScreenMap } from '@avec/protocol';
+import { mapSizes, type Id, type Lane, type ScreenMap } from '@avec/protocol';
 import type { Store } from '../store.ts';
 import { buildAndInstall } from './build.ts';
 import type { Records } from './coverage.ts';
@@ -36,7 +36,7 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
   }
   // Then every other iPhone size, off screen in the same host. A size that fails is said; the exact stills stay.
   const exact = Date.now();
-  const sized = hot.drawsSizes(lane) ? await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, otherSizes(sim.screen))) : { frames: [], problems: [] };
+  const sized = hot.drawsSizes(lane) ? await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, otherSizes(sim.screen, mapSizes(map)))) : { frames: [], problems: [] };
   console.log(`${new Date().toISOString()} ${lane.title}: reloaded ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms, ${shot.frames.length} stills in ${exact - started} ms, ${sized.frames.length} size previews in ${Date.now() - exact} ms`);
   return { frames: [...shot.frames, ...sized.frames], problems: [...shot.problems, ...sized.problems.map((p) => `Other sizes: ${p}`)] };
 }

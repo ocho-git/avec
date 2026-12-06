@@ -91,6 +91,7 @@ type Sim = Pick<Simulator, 'udid' | 'simctl' | 'simctlWith' | 'install'>;
 export class HotHosts {
   #options: HotOptions;
   #hosts = new Map<string, Host>();
+  #inView = new Map<string, Set<string>>();
 
   constructor(options: HotOptions) {
     this.#options = options;
@@ -243,6 +244,12 @@ export class HotHosts {
       files.push(absolute);
     }
     return { files };
+  }
+
+  /** What someone has on screen of a lane, by subject key: only an order for drawing, never a reason to draw. */
+  inView(laneId: string, keys?: string[]): Set<string> {
+    if (keys) this.#inView.set(laneId, new Set(keys));
+    return this.#inView.get(laneId) ?? new Set();
   }
 
   /** Whether the project's host file can draw previews at other sizes off screen (`AvecSizes` in the host asset). */

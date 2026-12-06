@@ -270,6 +270,10 @@ export class CanvasStore {
   }
 
   /** Tells others on a shared canvas where we are. */
+  sendInView(laneId: string, keys: string[]): void {
+    this.handle?.sendInView?.(laneId, keys);
+  }
+
   sendPresence(presence: Presence): boolean {
     return this.handle?.sendPresence?.(presence) ?? false;
   }

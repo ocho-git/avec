@@ -84,6 +84,8 @@ export interface SourceHandle {
   propose(op: Op): Promise<ProposeResult>;
   /** Tells others on a shared canvas where we are. False when it could not go (not connected, or not a room). */
   sendPresence?(presence: Presence): boolean;
+  /** The pictures of a lane on screen, by subject key: the daemon draws those first after a change. */
+  sendInView?(laneId: string, keys: string[]): void;
   /** Asks for a lane's conversation with its agent, as it happens (null: stop). */
   sendChat?(laneId: string | null): boolean;
 }
