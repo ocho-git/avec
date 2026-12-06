@@ -9,7 +9,7 @@ import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
 import { bothGates, HotHosts } from '../src/capture/hot.ts';
-import { exactStills, launchHot } from '../src/capture/hot-previews.ts';
+import { exactStills, launchHot, warm } from '../src/capture/hot-previews.ts';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
 import { Queue } from '../src/capture/simulator.ts';
 import { DuoGroup, DUO_POSTURES, type DuoDevices } from '../src/capture/duo.ts';
@@ -546,4 +546,38 @@ test('exact stills stop between two states when something newer comes, and are n
   shots = 5;
   await exactStills(s.hot, s.store, s.lane, oneState, sim, versionId, s.hot.generation(s.lane.id));
   assert.equal(shots, 5, 'nothing taken for an older version');
+});
+
+test('a state whose previews did not change keeps its exact stills from the version before; nothing is taken on screen', async () => {
+  const s = setup();
+  await running(s);
+  const own = ownSize({ width: 402, height: 874 })!;
+  let shots = 0;
+  const sim = onScreen(s.sim, () => { shots++; });
+  const first = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, first, [own], own);
+  await exactStills(s.hot, s.store, s.lane, oneState, sim, first, s.hot.generation(s.lane.id));
+  assert.equal(shots, 2, 'the first version has no exact stills to keep');
+  const key = subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' });
+  const was = s.store.state.frames[s.store.state.current[s.lane.id]![key]!]!;
+
+  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_same', laneId: s.lane.id, n: 9, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
+  await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, 'v_same', [own], own);
+  await exactStills(s.hot, s.store, s.lane, oneState, sim, 'v_same', s.hot.generation(s.lane.id));
+  assert.equal(shots, 2, 'nothing taken again');
+  const now = s.store.state.frames[s.store.state.current[s.lane.id]![key]!]!;
+  assert.deepEqual([now.versionId, now.sizePreview, now.image.hash, now.regions, now.change], ['v_same', undefined, was.image.hash, was.regions, undefined], 'the exact still, logged again for this version');
+});
+
+test('the host is warmed with one picture right after it starts, and nothing reaches the log', async () => {
+  const s = setup();
+  writeFileSync(join(s.root, '.avec', 'host', 'PreviewHostApp.swift'), '// host\nINJECTION_BUNDLE_NOTIFICATION AvecSizes\n');
+  s.allow();
+  assert.ok(await s.hot.build(s.lane, oneState, s.sim));
+  const sim = onScreen(s.sim);
+  const frames = Object.keys(s.store.state.frames).length;
+  await launchHot(s.hot, s.lane, oneState, sim, treeOf(s.root));
+  assert.ok(s.hot.running(s.lane.id) !== undefined);
+  assert.equal(Object.keys(s.store.state.frames).length, frames, 'the warming picture is thrown away');
+  assert.ok((await warm(s.hot, s.lane, oneState, sim))! >= 0, 'it draws');
 });

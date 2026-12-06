@@ -1,5 +1,7 @@
 // A project's preview stills after a change, through hot reload when it can, otherwise through today's build.
-import { mapSizes, type Id, type Lane, type ScreenMap } from '@avec/protocol';
+import { captureAppearances, mapSizes, subjectKey, type Frame, type Id, type Lane, type ScreenMap } from '@avec/protocol';
+import { newId } from '../ids.ts';
+import { previousFrame } from './stills.ts';
 import type { Store } from '../store.ts';
 import { buildAndInstall } from './build.ts';
 import type { Records } from './coverage.ts';
@@ -68,13 +70,49 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
   if (stale()) return;
   const started = Date.now();
   try {
-    const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, { open: (preview) => hot.open(lane, sim, preview), stale });
+    const { map: changed, carried } = carryExact(store, lane, map, versionId);
+    if (!changed.screens.length) return void console.log(`${new Date().toISOString()} ${lane.title}: no preview changed; ${carried} exact still${carried === 1 ? '' : 's'} carried over`);
+    const shot = await capturePreviews(store, lane, changed, sim, undefined, undefined, versionId, { open: (preview) => hot.open(lane, sim, preview), stale });
     const alive = await sim.queue.run(() => hot.alive(lane.id, sim));
     if (!alive) hot.forget(lane.id);
-    console.log(`${new Date().toISOString()} ${lane.title}: ${shot.frames.length} exact still${shot.frames.length === 1 ? '' : 's'} in ${Date.now() - started} ms${shot.dropped ? ', then stopped: something newer came' : ''}${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}${alive ? '' : '; the preview host stopped'}`);
+    console.log(`${new Date().toISOString()} ${lane.title}: ${shot.frames.length} exact still${shot.frames.length === 1 ? '' : 's'} in ${Date.now() - started} ms${carried ? `, ${carried} carried over unchanged` : ''}${shot.dropped ? ', then stopped: something newer came' : ''}${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}${alive ? '' : '; the preview host stopped'}`);
   } catch (error) {
     console.error(`${new Date().toISOString()} ${lane.title}: the exact stills were not taken: ${error instanceof Error ? error.message : error}`);
   }
+}
+
+/**
+ * A state whose previews (light and dark) are the same as in the version before, where that version also has its exact
+ * stills, keeps those: they are logged again for this version, the same picture with the same regions, and only the
+ * states whose previews changed are taken on screen. Returns those states, and how many stills were carried.
+ */
+export function carryExact(store: Store, lane: Lane, map: ScreenMap, versionId: Id): { map: ScreenMap; carried: number } {
+  const state = store.state;
+  const current = state.current[lane.id] ?? {};
+  const carry: Frame[] = [];
+  const screens = map.screens.map((screen) => ({
+    ...screen,
+    states: screen.states.filter((st) => {
+      if (!st.preview) return false;
+      const exact = captureAppearances(map).map((appearance) => {
+        const preview = state.frames[current[subjectKey({ screenId: screen.id, stateId: st.id, appearance })] ?? ''];
+        if (!preview || preview.versionId !== versionId || !preview.sizePreview || preview.change) return undefined;
+        const before = previousFrame(state, preview);
+        if (!before?.sizePreview || before.image.hash !== preview.image.hash) return undefined;
+        return Object.values(state.frames)
+          .filter((f) => f.laneId === lane.id && f.versionId === before.versionId && !f.sizePreview && subjectKey(f.subject) === subjectKey(preview.subject))
+          .sort((a, b) => b.capturedAt - a.capturedAt)[0];
+      });
+      if (exact.some((f) => !f)) return true;
+      carry.push(...(exact as Frame[]));
+      return false;
+    }),
+  })).filter((screen) => screen.states.length);
+  for (const f of carry) {
+    const { change: _change, ...rest } = f;
+    store.append({ kind: 'system' }, { type: 'frame.captured', frame: { ...rest, id: newId('f'), versionId, capturedAt: Date.now() } });
+  }
+  return { map: { ...map, screens }, carried: carry.length };
 }
 
 /** It crashed drawing the new code: build and launch it again, as if it had never reloaded. */
@@ -106,12 +144,30 @@ export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map
 export async function launchHot(hot: HotHosts, lane: Lane, map: ScreenMap, sim: Simulator, tree: string): Promise<void> {
   // The simulator can turn a launch away as busy (seen while another simulator was booting): once more, a moment later.
   const once = () => sim.queue.run(() => hot.launch(lane, map, sim, tree));
-  await once().catch(async (error) => {
+  const launched = await once().catch(async (error) => {
     if (!String(error instanceof Error ? error.message : error).includes('Busy')) throw error;
     await new Promise((resolve) => setTimeout(resolve, 3000));
     return once();
   }).catch((error) => {
     console.error(`${new Date().toISOString()} ${lane.title}: the preview host did not start with hot reload: ${error instanceof Error ? error.message : error}`);
     hot.forget(lane.id);
+    return false;
   });
+  if (launched) await warm(hot, lane, map, sim);
+}
+
+/**
+ * One picture drawn off screen right after the host starts, and thrown away: the first drawing in a new process finds
+ * the previews, switches on the accessibility tree and loads what the views need, which made the first change after a
+ * launch three times as slow as the next. Nothing goes to the log.
+ */
+export async function warm(hot: HotHosts, lane: Lane, map: ScreenMap, sim: Simulator): Promise<number | undefined> {
+  const own = hot.drawsSizes(lane) ? ownSize(sim.screen) : undefined;
+  const preview = map.screens.flatMap((screen) => screen.states).find((state) => state.preview)?.preview;
+  if (!own || !preview) return undefined;
+  const started = Date.now();
+  const problems = await sim.queue.run(() => hot.draw(lane, sim, [{ file: preview.file, name: preview.name, width: own.width, height: own.height, scale: own.scale, top: own.top, bottom: own.bottom, dark: false, whole: true }], () => undefined));
+  const ms = Date.now() - started;
+  console.log(`${new Date().toISOString()} ${lane.title}: the preview host is warm in ${ms} ms${problems.length ? ` (${problems.join('; ')})` : ''}`);
+  return ms;
 }
