@@ -95,6 +95,8 @@ export class HotHosts {
   #options: HotOptions;
   #hosts = new Map<string, Host>();
   #inView = new Map<string, Set<string>>();
+  /** Hosts known to be in front since their last reload or launch: no need to bring them forward again. */
+  #front = new Set<string>();
 
   constructor(options: HotOptions) {
     this.#options = options;
@@ -169,8 +171,11 @@ export class HotHosts {
     const host = this.#hosts.get(key);
     // A host file from before this asks through a link. iOS asks whether to open one when the host is not in front.
     if (!host || !this.drawsSizes(lane)) return void (await sim.simctl('openurl', sim.udid, url));
-    // In front first: a `launch` of a running app brings it forward without starting it again.
-    await sim.simctl('launch', sim.udid, host.bundleId).catch(() => undefined);
+    // In front first, once per redraw: a `launch` of a running app brings it forward without starting it again.
+    if (!this.#front.has(key)) {
+      await sim.simctl('launch', sim.udid, host.bundleId).catch(() => undefined);
+      this.#front.add(key);
+    }
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const ask = join(host.requests, `${id}.open`);
     writeFileSync(`${ask}.part`, url);
@@ -199,6 +204,8 @@ export class HotHosts {
    * Loads the code of `tree` into the lane's running host. Every changed file is checked first; any doubt is a build.
    */
   async reload(lane: Lane, sim: Sim, tree: string, key = lane.id): Promise<ReloadResult> {
+    // Since the last redraw something else may have come to the front (the app for flows, the live view).
+    this.#front.delete(key);
     const host = this.#hosts.get(key);
     if (!host) return { kind: 'rebuild', reason: 'no preview host was running with hot reload' };
     if (!this.#options.mayRun(lane)) return { kind: 'waits' };
@@ -340,6 +347,7 @@ export class HotHosts {
 
   /** Forgets the lane's host: the next change goes through today's build. */
   forget(laneId: string): void {
+    this.#front.delete(laneId);
     const host = this.#hosts.get(laneId);
     if (host) rmSync(host.requests, { recursive: true, force: true });
     this.#hosts.delete(laneId);

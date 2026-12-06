@@ -342,7 +342,8 @@ test('a state is opened through the host’s request folder, never a link iOS ma
   await s.hot.open(s.lane, s.sim, { file: 'App/Home.swift', name: 'List' });
   assert.deepEqual(s.sim.opened, ['avecpreview://open?file=App%2FHome.swift&name=List']);
   assert.ok(!s.sim.calls.some((c) => c[0] === 'openurl'));
-  assert.ok(s.sim.calls.some((c) => c[0] === 'launch' && c.length === 3), 'brought to the front without a relaunch');
+  await s.hot.open(s.lane, s.sim, { file: 'App/Home.swift', name: 'Other' });
+  assert.equal(s.sim.calls.filter((c) => c[0] === 'launch' && c.length === 3).length, 1, 'brought to the front once, without a relaunch');
 });
 
 test('a held change draws no sizes, and a host that is not running draws none', async () => {
