@@ -116,6 +116,22 @@ export class Runs {
     this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, by: hold.by });
   }
 
+  /**
+   * A session handed words from someone below level 3 carries their hold to any lane it builds or captures in, until
+   * the owner answers. The carried hold names no session, so a turn that ends with no change does not end it: only the
+   * owner's yes on its card does.
+   */
+  carry(sessionId: string, lane: Lane): void {
+    if (!sessionId || this.held(lane.id)) return;
+    for (const other of Object.values(this.store.state.lanes)) {
+      const hold = this.#hold(other.id);
+      if (hold?.sessions?.includes(sessionId)) {
+        this.hold(lane.id, hold.by);
+        return;
+      }
+    }
+  }
+
   /** From now on the lane holds `by`'s change: its preview stops and nothing builds it. */
   hold(laneId: Id, by: Who, sessionId?: string): void {
     const lane = this.store.state.lanes[laneId];
