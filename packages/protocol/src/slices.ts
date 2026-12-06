@@ -36,7 +36,7 @@ export function touches(op: Op): readonly Slice[] {
     case 'iteration.planned': return ['iterations', 'versions', 'frames'];
     case 'agent.wakeAsked': case 'agent.awake': case 'lane.chatShared': return ['wakes'];
     case 'device.offered': case 'device.trusted': return ['devices'];
-    case 'run.waiting': case 'run.allowed': return ['runs'];
+    case 'run.waiting': case 'run.allowed': case 'run.declined': return ['runs'];
     default:
       op satisfies never;
       return SLICES;

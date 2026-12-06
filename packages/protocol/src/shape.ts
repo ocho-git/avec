@@ -124,6 +124,7 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'device.trusted': { deviceId: id, trusted: bool },
   'run.waiting': { laneId: id, versionId: id, by: obj({ id: str, name: str }), 'others?': arr(obj({ id: str, name: str })), 'firstBuild?': (v) => v === true },
   'run.allowed': { laneId: id, versionId: id, 'signed?': signed },
+  'run.declined': { laneId: id, versionId: id, 'signed?': signed },
 };
 
 /** Why an op is not the shape its type says, or undefined when it is. */

@@ -85,7 +85,13 @@ export interface RunWait {
   at: Time;
   allowedAt?: Time;
   allowedBy?: Id;
+  /** The owner, or someone at level 3 there, said no: it stays unbuilt. */
+  declinedAt?: Time;
+  declinedBy?: Id;
 }
+
+/** Whether a card still waits for an answer: neither yes nor no yet. */
+export const runOpen = (run: RunWait | undefined): run is RunWait => !!run && run.allowedAt === undefined && run.declinedAt === undefined;
 
 /** In a Mac's own log, `entryHost` for that Mac itself. */
 export const THIS_MAC = '';
@@ -436,13 +442,23 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     case 'run.allowed': {
       const run = state.runs?.[op.laneId];
       const lane = state.lanes[op.laneId] ?? state.lanes[laneOfTake(state, op.laneId) ?? ''];
-      if (!run || run.allowedAt !== undefined || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
+      if (!runOpen(run) || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
       // From someone who may start processes there; through the room, signed by a browser that Mac trusts. What a
       // Mac copies down it checked itself, with what it knows of who it is.
       const may = entry.room !== undefined || levelOn(state, lane, entry.actor.id) >= 3;
       if (!may || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
       run.allowedAt = entry.at;
       run.allowedBy = entry.actor.id;
+      break;
+    }
+    case 'run.declined': {
+      const run = state.runs?.[op.laneId];
+      const lane = state.lanes[op.laneId] ?? state.lanes[laneOfTake(state, op.laneId) ?? ''];
+      if (!runOpen(run) || run.versionId !== op.versionId || entry.actor.kind !== 'person') break;
+      const may = entry.room !== undefined || levelOn(state, lane, entry.actor.id) >= 3;
+      if (!may || (needsSignature(entry, lane?.host) && !signedByTrusted(state, op.signed, entry.actor.id, lane?.host))) break;
+      run.declinedAt = entry.at;
+      run.declinedBy = entry.actor.id;
       break;
     }
     default:

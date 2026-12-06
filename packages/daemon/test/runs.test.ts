@@ -242,3 +242,27 @@ test('a worktree’s card releases that worktree only: the hold around it stays,
   writeFileSync(join(inner, 'A.swift'), 'let a = 9\n');
   assert.equal(runs.held(innerLane.id)?.by.name, 'Anna', 'changed again, the hold around it covers it again');
 });
+
+test('the owner can say no: the change stays unbuilt, the person who asked is told in one line, and the same change is not asked again', () => {
+  const { store, lane, runs, calls } = setup();
+  const id = comment(store, lane, anna, 'anna0010');
+  store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's1' }, { type: 'comment.delivered', commentId: id, sessionId: 's1' });
+  runs.afterVersion(lane, version(store, lane, 'v_000010', 's1'));
+  // Anna cannot say no to her own change's card for the owner either.
+  store.append(anna, { type: 'run.declined', laneId: lane.id, versionId: 'v_000010' });
+  assert.equal(store.state.runs![lane.id]!.declinedAt, undefined);
+  store.append(me, { type: 'run.declined', laneId: lane.id, versionId: 'v_000010' });
+  assert.ok(store.state.runs![lane.id]!.declinedAt, 'the card is answered no');
+  assert.deepEqual(calls.runs, [], 'nothing built');
+  assert.equal(runs.held(lane.id)?.by.name, 'Anna', 'it stays held');
+  const replies = Object.values(store.state.comments).filter((c) => c.threadId === 'th_anna0010' && c.reply);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0]!.text, 'Me said no to building this change, so it stays unbuilt.');
+  assert.deepEqual(replies[0]!.reply?.commentIds, [], 'it answers none of her requests');
+  const before = store.state.seq;
+  runs.askHeld(lane);
+  assert.equal(store.state.runs![lane.id]!.declinedAt !== undefined && store.state.seq === before, true, 'the same change is not asked about again');
+  // A yes after a no is not taken: the card is answered.
+  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: 'v_000010' });
+  assert.deepEqual(calls.runs, []);
+});

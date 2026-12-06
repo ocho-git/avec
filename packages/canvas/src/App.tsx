@@ -39,7 +39,7 @@ import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
-import { isSeen, laneOfTake, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, takeById, type RunWait } from '@avec/protocol';
+import { isSeen, laneOfTake, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, runOpen, takeById, type RunWait } from '@avec/protocol';
 import { browserDevice, trustedHere, untrustedLine } from './store/device-key.ts';
 import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
@@ -864,7 +864,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // Changes made for someone below level 3 on a Mac, waiting for a yes from someone who may start processes there.
   const runAsks = useMemo(() => Object.values(state.runs ?? {}).flatMap((run: RunWait) => {
     const lane = state.lanes[run.laneId] ?? state.lanes[laneOfTake(state, run.laneId) ?? ''];
-    if (run.allowedAt !== undefined || !lane || !viewer.me || levelOn(state, lane, viewer.me, viewer.here) < 3) return [];
+    if (!runOpen(run) || !lane || !viewer.me || levelOn(state, lane, viewer.me, viewer.here) < 3) return [];
     const mine = ownsLane(lane, viewer.me, viewer.here);
     // A new checkout's first build is its owner's to allow, nobody else's.
     if ((run.by.id === 'new-checkout' || run.firstBuild) && !mine) return [];
@@ -873,6 +873,11 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   }), [state, rev, viewer]);
   const allowRun = useCallback(async (run: RunWait) => {
     const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId });
+    if (!result.ok) say(result.reason, 'error');
+  }, [propose, say]);
+  // No: the change stays unbuilt, and whoever asked is told in their thread.
+  const declineRun = useCallback(async (run: RunWait) => {
+    const result = await propose({ type: 'run.declined', laneId: run.laneId, versionId: run.versionId });
     if (!result.ok) say(result.reason, 'error');
   }, [propose, say]);
   // On this Mac's own page: browsers offered on the shared canvas that this Mac does not trust yet.
@@ -1768,6 +1773,11 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                       ? `${whose} change is ready in ${lane.title}, whose build commands have not run on ${mac} yet. Build and run both?`
                       : `${whose} ${take ? `take ${take.letter}` : 'change'} is ready. Build and run it on ${mac}?`)}
                 </span>
+                {!untrusted && run.by.id !== 'new-checkout' && (
+                  <button type="button" className="text-button" onClick={() => void declineRun(run)}>
+                    Don’t build
+                  </button>
+                )}
                 {!untrusted && (
                   <button type="button" className="text-button" data-strong onClick={() => void allowRun(run)}>
                     Build and run

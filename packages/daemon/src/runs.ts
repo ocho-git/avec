@@ -7,8 +7,9 @@
 // its web preview is stopped and nothing builds it: not the build and stills after a turn, not a take's build, not
 // the agent's own `build_app`. The log says the build waits (`run.waiting`); the Mac's owner, or someone at level 3
 // here, says yes (`run.allowed`), checked on this Mac, and it builds, takes its stills and restarts the preview as usual.
-import { judgedAs, laneOfTake, levelOn, ownsLane, type Comment, type Id, type Lane, type LogEntry, type Take, type Version } from '@avec/protocol';
+import { judgedAs, laneOfTake, levelOn, ownsLane, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type Take, type Version } from '@avec/protocol';
 import { git, snapshot } from './git.ts';
+import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
 
@@ -51,6 +52,8 @@ interface Hold {
    */
   head?: string;
   stash?: string;
+  /** Carried here by this session from where it was handed the words: whose threads hear a no. */
+  carried?: string;
 }
 
 export interface RunsOptions {
@@ -137,7 +140,9 @@ export class Runs {
     // An open card that already shows all of it is enough; a first-build card that does not name the hold is not.
     const people = heldPeople(hold);
     const shows = (w: NonNullable<typeof waiting>) => w.by.id !== NEW_CHECKOUT_BY && people.every((p) => p.id === w.by.id || w.others?.some((o) => o.id === p.id));
-    if (waiting && waiting.allowedAt === undefined && shows(waiting) && (!first || waiting.firstBuild)) return;
+    if (runOpen(waiting) && shows(waiting) && (!first || waiting.firstBuild)) return;
+    // Said no to as it is: not asked again until it changes.
+    if (waiting?.declinedAt !== undefined && waiting.versionId === versionId) return;
     this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, ...named(people), ...(first ? { firstBuild: true as const } : {}) });
   }
 
@@ -159,6 +164,7 @@ export class Runs {
     }
     if (this.held(lane.id) || this.#settled(lane)) return;
     this.hold(lane.id, by);
+    this.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ ...this.#hold(lane.id)!, carried: sessionId }));
   }
 
   /**
@@ -254,7 +260,7 @@ export class Runs {
     // A held change in it too: one card that says both, so a yes never lets go of a hold it did not show.
     if (this.held(lane.id)) return this.askHeld(lane);
     const waiting = this.store.state.runs?.[lane.id];
-    if (waiting && waiting.versionId === versionId && waiting.allowedAt === undefined) return;
+    if (runOpen(waiting) && waiting.versionId === versionId) return;
     this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, by: { id: NEW_CHECKOUT_BY, name: lane.title } });
   }
 
@@ -286,7 +292,7 @@ export class Runs {
       if (Object.values(this.store.state.turns).some((t) => t.sessionId === op.sessionId && t.laneId === lane.id && t.touched.length > 0 && (t.endedAt ?? 0) >= (hold.since ?? 0))) return;
       const sessions = hold.sessions.filter((s) => s !== op.sessionId);
       const waiting = this.store.state.runs?.[lane.id];
-      if (sessions.length || (waiting && waiting.allowedAt === undefined)) {
+      if (sessions.length || runOpen(waiting)) {
         this.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ ...hold, sessions }));
         return;
       }
@@ -295,6 +301,7 @@ export class Runs {
       if (hold.preview) this.#options.run(lane, true);
       return;
     }
+    if (op.type === 'run.declined') return this.#declined(entry, op.laneId, op.versionId);
     if (op.type !== 'run.allowed') return;
     if (this.#quiet.delete(`${op.laneId}:${op.versionId}`)) return;
     const lane = this.#local(op.laneId);
@@ -302,7 +309,9 @@ export class Runs {
     // it was checked for a trusted browser's signature already (devices.ts).
     if (!lane || entry.actor.kind !== 'person' || this.restricted(lane, entry.actor.id)) return;
     const waiting = this.store.state.runs?.[op.laneId];
-    if (!waiting || waiting.versionId !== op.versionId) return;
+    // Taken by the log as this very answer: not one to a card already answered, a no included.
+    if (!waiting || waiting.versionId !== op.versionId || waiting.declinedAt !== undefined) return;
+    if (waiting.allowedAt !== undefined && (waiting.allowedAt !== entry.at || waiting.allowedBy !== entry.actor.id)) return;
     if (op.laneId !== lane.id) {
       const build = this.#takes.get(op.laneId);
       this.#takes.delete(op.laneId);
@@ -338,6 +347,39 @@ export class Runs {
     if (showedHold && now) this.store.setMeta(`run-ok:${lane.id}`, now);
     if (this.held(lane.id)) return this.askHeld(lane);
     this.#options.run(lane, hold?.preview ?? false);
+  }
+
+  /**
+   * The owner, or someone at level 3 here, said no on the card: the change stays unbuilt and held, and everyone whose
+   * request it was is told in their thread, in one line.
+   */
+  #declined(entry: LogEntry, laneId: Id, versionId: Id): void {
+    const lane = this.#local(laneId);
+    const run = this.store.state.runs?.[laneId];
+    // Taken by the log as this very answer: on this Mac, by someone who may, for the version that waited.
+    if (!lane || lane.id !== laneId || entry.actor.kind !== 'person' || !run || run.versionId !== versionId || run.declinedAt !== entry.at || run.declinedBy !== entry.actor.id) return;
+    const hold = this.held(lane.id);
+    if (!hold) return;
+    const people = new Set(heldPeople(hold).map((p) => p.id));
+    const state = this.store.state;
+    const threads = new Set<Id>();
+    for (const [commentId, delivered] of Object.entries(state.delivered)) {
+      const comment = state.comments[commentId];
+      if (!comment || comment.author.kind !== 'person' || !people.has(judgedAs(comment.author)!)) continue;
+      // The words the held change was made from: handed to the chat it was carried by, or here since the hold began.
+      const carried = hold.carried !== undefined && delivered.sessionId === hold.carried;
+      const here = delivered.at >= (hold.since ?? 0) - 60_000 && (hold.sessions?.includes(delivered.sessionId) || state.threads[comment.threadId]?.anchor.laneId === lane.id);
+      if (carried || here) threads.add(comment.threadId);
+    }
+    const text = `${entry.actor.name} said no to building this change, so it stays unbuilt.`;
+    for (const threadId of threads) {
+      const thread = state.threads[threadId];
+      const there = this.#local(thread?.anchor.laneId);
+      if (!thread || !there || there.id !== thread.anchor.laneId) continue;
+      const agent = Object.keys(state.deliveredByAgent).some((k) => k.endsWith(':codex') && state.comments[k.slice(0, -':codex'.length)]?.threadId === threadId) ? 'codex' : 'claude';
+      const actor: Actor = { kind: 'agent', agent, laneId: there.id };
+      this.store.append(actor, { type: 'comment.added', comment: { id: newId('c'), threadId, author: actor, text, mentions: [], createdAt: Date.now(), reply: { status: 'not_done', commentIds: [] } } });
+    }
   }
 
   /** This Mac's own lane (or a take of one), when `laneId` is one. */

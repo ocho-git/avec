@@ -139,7 +139,8 @@ export class Devices {
         this.store.setMeta(key, String(op.signed!.at));
         return { ...entry, at: Math.min(op.signed!.at, this.#now()) };
       }
-      case 'run.allowed': {
+      case 'run.allowed':
+      case 'run.declined': {
         const lane = this.#local(op.laneId);
         if (!lane) return entry;
         if (!person || levelOn(state, lane, person, here) < 3) return 'Only people who may start processes on this Mac can run a change on it.';

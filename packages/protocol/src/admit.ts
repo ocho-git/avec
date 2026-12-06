@@ -5,7 +5,7 @@ import type { Actor, Anchor } from './records.ts';
 import type { CanvasState } from './state.ts';
 import { levelOn, mayChangeThread, mayRemoveMark, ownsLane, type Here } from './permissions.ts';
 import { deviceKeyOf, deviceSigOf } from './signing.ts';
-import { laneOfTake } from './state.ts';
+import { laneOfTake, runOpen } from './state.ts';
 import { parseMentions } from './text.ts';
 
 /**
@@ -162,16 +162,17 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (Object.values(state.devices ?? {}).filter((d) => d.personId === me.id).length >= 20) return 'Too many browsers. Remove some on your Macs first.';
       return { type: 'device.offered', personId: me.id, deviceId: proposed.deviceId, publicKey, name: name || 'A browser' };
     }
-    case 'run.allowed': {
-      // Running a change is starting a process on that Mac: level 3 there. The Mac checks again itself.
+    case 'run.allowed':
+    case 'run.declined': {
+      // Running a change is starting a process on that Mac: level 3 there, to say yes or no. The Mac checks again itself.
       const laneId = typeof proposed.laneId === 'string' ? proposed.laneId : '';
       const run = state.runs?.[laneId];
       const lane = state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''];
       if (!run || !lane) return 'Nothing is waiting to run there.';
-      if (run.allowedAt !== undefined || run.versionId !== proposed.versionId) return 'That change is not the one waiting any more.';
+      if (!runOpen(run) || run.versionId !== proposed.versionId) return 'That change is not the one waiting any more.';
       if (me.kind !== 'person' || levelOn(state, lane, me.id, here) < 3) return 'Only people who may start processes on that Mac can build and run it.';
       const signed = deviceSigOf(proposed.signed);
-      return { type: 'run.allowed', laneId, versionId: run.versionId, ...(signed ? { signed } : {}) };
+      return { type: proposed.type, laneId, versionId: run.versionId, ...(signed ? { signed } : {}) };
     }
     case 'lane.chatShared': {
       const lane = state.lanes[typeof proposed.laneId === 'string' ? proposed.laneId : ''];

@@ -454,3 +454,12 @@ test('each owner’s pane is its own: one owner’s pane cannot resolve a thread
   assert.equal(typeof take({ at: 5, actor: pane, op: { type: 'stroke.removed', strokeId: 'st_jpane001' } }, 'host_jip', jip), 'object');
   assert.equal(room.state.strokes['st_jpane001'], undefined);
 });
+
+test('a no on a card goes up from its own Mac only, never from the pane', () => {
+  const { take } = twoMacs();
+  const sys: Actor = { kind: 'system' };
+  take({ at: 3, actor: sys, op: { type: 'run.waiting', laneId: 'lane_zwaailicht', versionId: 'v_card0001', by: { id: 'p_anna', name: 'Anna' } } }, 'host_jip', jip);
+  assert.equal(take({ at: 4, actor: anna, op: { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_card0001' } }, 'host_anna', anna), 'Not a lane of this Mac.');
+  assert.match(String(take({ at: 4, actor: { kind: 'person', id: 'p_jip', name: 'Jip', pane: true }, op: { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_card0001' } }, 'host_jip', jip)), /pane answers nothing/);
+  assert.equal(typeof take({ at: 5, actor: jip, op: { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_card0001' } }, 'host_jip', jip), 'object');
+});

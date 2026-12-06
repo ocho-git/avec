@@ -24,9 +24,9 @@ export interface DeviceSig {
 }
 
 /** Ops a browser signs. */
-export type SignedOp = Extract<Op, { type: 'approval.answered' | 'grant.changed' | 'run.allowed' }>;
+export type SignedOp = Extract<Op, { type: 'approval.answered' | 'grant.changed' | 'run.allowed' | 'run.declined' }>;
 
-export const isSignable = (op: Op): op is SignedOp => op.type === 'approval.answered' || op.type === 'grant.changed' || op.type === 'run.allowed';
+export const isSignable = (op: Op): op is SignedOp => op.type === 'approval.answered' || op.type === 'grant.changed' || op.type === 'run.allowed' || op.type === 'run.declined';
 
 /** How old a signature may be when a Mac checks it. */
 export const SIGNATURE_MAX_AGE_MS = 10 * 60_000;
@@ -74,6 +74,7 @@ export function signedPart(op: SignedOp): Record<string, unknown> {
     case 'grant.changed':
       return { type: op.type, host: op.host, person: op.person, level: op.level };
     case 'run.allowed':
+    case 'run.declined':
       return { type: op.type, laneId: op.laneId, versionId: op.versionId };
   }
 }

@@ -113,7 +113,9 @@ export type Op =
   /** `others`: everyone else whose request is in the change, after `by`. */
   | { type: 'run.waiting'; laneId: Id; versionId: Id; by: { id: Id; name: string }; others?: { id: Id; name: string }[]; firstBuild?: true }
   /** Someone who may start processes on that Mac says yes: build and run it. Signed when from the shared canvas. */
-  | { type: 'run.allowed'; laneId: Id; versionId: Id; signed?: DeviceSig };
+  | { type: 'run.allowed'; laneId: Id; versionId: Id; signed?: DeviceSig }
+  /** Someone who may start processes on that Mac says no: the change stays unbuilt, and whoever asked is told. */
+  | { type: 'run.declined'; laneId: Id; versionId: Id; signed?: DeviceSig };
 
 export type OpType = Op['type'];
 
@@ -154,6 +156,7 @@ const personOps: ReadonlySet<OpType> = new Set([
   'approval.answered',
   'device.offered',
   'run.allowed',
+  'run.declined',
 ]);
 
 /**
