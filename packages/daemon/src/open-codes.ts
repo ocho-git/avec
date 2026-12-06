@@ -56,5 +56,12 @@ export function viewerMay(method: string | undefined, path: string): boolean {
   return method === 'POST' && path === '/images';
 }
 
+/**
+ * Who a change from the pane is logged as: not the owner. The pane shows other people's comments, so a Claude that
+ * follows text it sees there must not prompt an agent as the owner. With no grant of its own, its tags wait for the
+ * owner's yes on the canvas, it is held from chats that act without asking, and it changes only threads it started.
+ */
+export const PANE_ACTOR = { kind: 'person' as const, id: 'p_claudepane', name: 'Claude’s pane' };
+
 /** Changes a viewer may propose: comments, marks on the canvas, and what they have seen. Nothing that answers or grants. */
 export const VIEWER_OPS = new Set(['thread.opened', 'comment.added', 'thread.seen', 'thread.resolved', 'thread.reopened', 'stroke.added', 'stroke.removed', 'media.added', 'media.removed']);

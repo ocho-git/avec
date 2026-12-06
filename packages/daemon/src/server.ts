@@ -44,7 +44,7 @@ import { rescaleHelper } from './rescale.ts';
 import { Broadcast } from './stream.ts';
 import { avecHome, Store } from './store.ts';
 import { UpdateChecker } from './update.ts';
-import { OpenCodes, OWNER_ONLY, viewerMay, VIEWER_OPS, VIEW_COOKIE, viewToken } from './open-codes.ts';
+import { OpenCodes, OWNER_ONLY, PANE_ACTOR, viewerMay, VIEWER_OPS, VIEW_COOKIE, viewToken } from './open-codes.ts';
 import { AGENT_HEADER, agentKey, cookie, OWNER_COOKIE, OWNER_HEADER, ownerKey, sameKey } from './key.ts';
 
 export { admit } from '@avec/protocol';
@@ -1147,10 +1147,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (message.t !== 'propose') return; // A host's messages are for the room, not for a daemon.
       if (viewer && !VIEWER_OPS.has((message.op as { type?: string }).type ?? '')) return void send({ t: 'reject', id: message.id, reason: OWNER_ONLY });
       // The owner may tidy anyone's threads when they own the shared canvas too.
-      const canvasOwner = lanes.here.owners?.has(store.meta('canvasOwner') ?? '') ?? false;
-      const op = admit(message.op, store.state, me, (hash) => store.hasImage(hash), Date.now(), lanes.here, canvasOwner);
+      const canvasOwner = !viewer && (lanes.here.owners?.has(store.meta('canvasOwner') ?? '') ?? false);
+      // What comes through the pane is the pane's, judged as someone's who is not the owner (open-codes.ts).
+      const actor = viewer ? PANE_ACTOR : me;
+      const op = admit(message.op, store.state, actor, (hash) => store.hasImage(hash), Date.now(), lanes.here, canvasOwner);
       if (typeof op === 'string') return void send({ t: 'reject', id: message.id, reason: op });
-      send({ t: 'ack', id: message.id, seq: store.append(me, op).seq });
+      send({ t: 'ack', id: message.id, seq: store.append(actor, op).seq });
     });
     ws.on('close', () => {
       unsubscribe?.();
