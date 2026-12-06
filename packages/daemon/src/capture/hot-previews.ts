@@ -144,30 +144,12 @@ export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map
 export async function launchHot(hot: HotHosts, lane: Lane, map: ScreenMap, sim: Simulator, tree: string): Promise<void> {
   // The simulator can turn a launch away as busy (seen while another simulator was booting): once more, a moment later.
   const once = () => sim.queue.run(() => hot.launch(lane, map, sim, tree));
-  const launched = await once().catch(async (error) => {
+  await once().catch(async (error) => {
     if (!String(error instanceof Error ? error.message : error).includes('Busy')) throw error;
     await new Promise((resolve) => setTimeout(resolve, 3000));
     return once();
   }).catch((error) => {
     console.error(`${new Date().toISOString()} ${lane.title}: the preview host did not start with hot reload: ${error instanceof Error ? error.message : error}`);
     hot.forget(lane.id);
-    return false;
   });
-  if (launched) await warm(hot, lane, map, sim);
-}
-
-/**
- * One picture drawn off screen right after the host starts, and thrown away: the first drawing in a new process finds
- * the previews, switches on the accessibility tree and loads what the views need, which made the first change after a
- * launch three times as slow as the next. Nothing goes to the log.
- */
-export async function warm(hot: HotHosts, lane: Lane, map: ScreenMap, sim: Simulator): Promise<number | undefined> {
-  const own = hot.drawsSizes(lane) ? ownSize(sim.screen) : undefined;
-  const preview = map.screens.flatMap((screen) => screen.states).find((state) => state.preview)?.preview;
-  if (!own || !preview) return undefined;
-  const started = Date.now();
-  const problems = await sim.queue.run(() => hot.draw(lane, sim, [{ file: preview.file, name: preview.name, width: own.width, height: own.height, scale: own.scale, top: own.top, bottom: own.bottom, dark: false, whole: true }], () => undefined));
-  const ms = Date.now() - started;
-  console.log(`${new Date().toISOString()} ${lane.title}: the preview host is warm in ${ms} ms${problems.length ? ` (${problems.join('; ')})` : ''}`);
-  return ms;
 }

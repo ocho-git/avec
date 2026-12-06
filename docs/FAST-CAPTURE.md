@@ -99,9 +99,9 @@ Measured through a throwaway daemon on the throwaway zwaailicht clone, one body-
 
 Then, as decided for Jip: the project's own size is drawn off screen too, first, and the exact stills follow in the background. Same edit, 3 runs:
 
-- **Save to the previews of the project's own size on the canvas: 6.1 to 6.3 s** (16.4 s on the first change after the host starts).
+- **Save to the previews of the project's own size on the canvas: 6.1 to 6.4 s**, the first change after the host starts included. It was 16 s only on a simulator made minutes before, still busy with its first boot: everything on it was 2.4 times as slow, the exact stills too. Warming the host with one picture after it starts changed nothing, so it is not done.
 - **Save to all 60 previews: 17.4 to 17.7 s.**
-- **Save to the exact stills, each replacing its preview: 53.3 to 53.7 s.** They come after the other sizes, at the back of the simulator's queue, and stop when a newer change or a live view comes.
+- **Save to the exact stills, each replacing its preview: 53.3 to 53.7 s.** They come after the other sizes, at the back of the simulator's queue, and stop when a newer change or a live view comes. The cost is per picture, not the queue: about 3 s each on screen (35 to 39 s for 12), after 17 s of previews. A state whose previews did not change keeps its exact stills from the version before; with nothing changed on screen, they are there 17.7 s after the save, with the last preview.
 
 What building it found:
 

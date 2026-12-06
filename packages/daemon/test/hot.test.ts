@@ -9,7 +9,7 @@ import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
 import { bothGates, HotHosts } from '../src/capture/hot.ts';
-import { exactStills, launchHot, warm } from '../src/capture/hot-previews.ts';
+import { exactStills, launchHot } from '../src/capture/hot-previews.ts';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
 import { Queue } from '../src/capture/simulator.ts';
 import { DuoGroup, DUO_POSTURES, type DuoDevices } from '../src/capture/duo.ts';
@@ -569,15 +569,3 @@ test('a state whose previews did not change keeps its exact stills from the vers
   assert.deepEqual([now.versionId, now.sizePreview, now.image.hash, now.regions, now.change], ['v_same', undefined, was.image.hash, was.regions, undefined], 'the exact still, logged again for this version');
 });
 
-test('the host is warmed with one picture right after it starts, and nothing reaches the log', async () => {
-  const s = setup();
-  writeFileSync(join(s.root, '.avec', 'host', 'PreviewHostApp.swift'), '// host\nINJECTION_BUNDLE_NOTIFICATION AvecSizes\n');
-  s.allow();
-  assert.ok(await s.hot.build(s.lane, oneState, s.sim));
-  const sim = onScreen(s.sim);
-  const frames = Object.keys(s.store.state.frames).length;
-  await launchHot(s.hot, s.lane, oneState, sim, treeOf(s.root));
-  assert.ok(s.hot.running(s.lane.id) !== undefined);
-  assert.equal(Object.keys(s.store.state.frames).length, frames, 'the warming picture is thrown away');
-  assert.ok((await warm(s.hot, s.lane, oneState, sim))! >= 0, 'it draws');
-});
