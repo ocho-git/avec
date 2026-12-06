@@ -5,7 +5,7 @@ import InjectionLite
 //
 // Requests: Avec writes `<id>.request` into $AVEC_RELOAD_REQUESTS, holding one source path. Each is reloaded in turn.
 // Events: one JSON line each in $AVEC_RELOAD_LOG:
-//   {"t":…, "event":"started"|"begin"|"compiling"|"compiled"|"failed"|"error"|"needsRebuild"|"problem"|"reloaded"|"finished",
+//   {"t":…, "event":"started"|"begin"|"compiling"|"compiled"|"failed"|"error"|"needsRebuild"|"problem"|"said"|"reloaded"|"finished",
 //    "request":…, "file":…, "detail":…}
 // InjectionLite says most of this only through print(), so stdout is teed through a pipe and read here.
 
@@ -86,6 +86,8 @@ private func teeStdout() {
             pending += String(decoding: data, as: UTF8.self)
             while let nl = pending.firstIndex(of: "\n") {
                 let line = String(pending[..<nl]); pending = String(pending[pending.index(after: nl)...])
+                // Everything InjectionLite says, kept, so a reload that stops part way can say where.
+                if line.hasPrefix("🔥") { emit("said", detail: String(line.prefix(400))) }
                 if line.contains("Size of type") { emit("needsRebuild", detail: line) }
                 if line.contains("❌ Compilation failed") { inErrors = true; errors = []; continue }
                 if inErrors {
