@@ -61,6 +61,7 @@ Asked for by Jip, to do after performance:
 
 ## Small things noticed
 
+- The owner key still releases a held change over the local socket: the canvas's own connection, opened with that key, can say yes on the card. So an agent with a shell that reads the owner key file can release a hold itself. This is the same limit as "any process running as the Mac's user can read both keys": the hold stops words from other people, not code already running as the owner.
 - A turn that only reads or runs commands for over an hour makes no edit the daemon sees. In a Claude Code with the plugin's own hooks module, the linked chat says it is alive about once a minute while a turn runs, so the sweeper leaves it. A chat on hooks alone (older Claude Code, Codex) has no such signal: such a turn is still ended after an hour of quiet.
 - The Worker and the room are now tested in Node (`packages/cloud/test/room/harness.ts`): a stand-in for the Durable Object, node:sqlite for its storage, fake D1 and R2. Their own types check with `npx wrangler types` once (writes the git-ignored `worker-configuration.d.ts`), then `npx tsc -p packages/cloud`.
 - A delivery comes as `line` (for people: who, where, their words) and `note` (for the model, which reads only the note). Nothing in the note outside a fenced block is a person's text unless it is a quoted JSON string (`packages/daemon/src/delivery.ts`). Showing `line` to the person without the model reading it is track B's.

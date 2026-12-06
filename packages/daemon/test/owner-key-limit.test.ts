@@ -1,0 +1,40 @@
+// The limit OPEN.md states, checked as it is: the owner key, over the local socket, can say yes on a held change's
+// card. If this ever stops being true, the line in OPEN.md must go.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { WebSocket } from 'ws';
+import type { Lane } from '@avec/protocol';
+import { startDaemon } from '../src/server.ts';
+
+const dirs: string[] = [];
+const temp = (n: string) => { const d = realpathSync(mkdtempSync(join(tmpdir(), `avec-limit-${n}-`))); dirs.push(d); return d; };
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const until = async (ok: () => boolean, what: string) => { for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(ok(), what); };
+
+test('the owner key over the local socket releases a hold, as OPEN.md says', async () => {
+  const repo = temp('repo');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const own = await startDaemon({ port: 0, home: temp('home'), tidyStills: false });
+  const owner = { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey };
+  try {
+    const lane = (await (await fetch(`http://127.0.0.1:${own.port}/lanes`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: repo }) })).json()) as Lane;
+    own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: own.store.state.runs![lane.id]!.versionId });
+    await until(() => own.lanes.newCheckout(lane.id) === undefined, 'first build allowed');
+    own.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, since: Date.now() }));
+    await fetch(`http://127.0.0.1:${own.port}/capture`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: repo }) });
+    const card = own.store.state.runs![lane.id]!;
+    assert.equal(card.allowedAt, undefined);
+    const ws = new WebSocket(`ws://127.0.0.1:${own.port}/sync`, { headers: { 'x-avec-owner': own.ownerKey } });
+    await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
+    ws.send(JSON.stringify({ t: 'propose', id: 'p1', op: { type: 'run.allowed', laneId: lane.id, versionId: card.versionId } }));
+    await until(() => own.store.meta(`run-hold:${lane.id}`) === 'null', 'released by whoever holds the owner key');
+    ws.close();
+    assert.match(readFileSync(new URL('../../../docs/OPEN.md', import.meta.url), 'utf8'), /owner key still releases a held change over the local socket/);
+  } finally { await own.close(); }
+});
