@@ -1,7 +1,7 @@
 // Private, durable Codex conversations. Canvas ops contain only lifecycle and short comment replies.
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { conversationKey, levelOn, maySeeChat, mayUseConversation, ownsLane, type ChatItem, type ChatRequest, type ChatTarget, type ConversationCommand, type ConversationResult, type ConversationStatus, type ConversationUpdate } from '@avec/protocol';
+import { conversationKey, levelOn, maySeeChat, mayUseConversation, ownsLane, type ChatItem, type ChatRequest, type ChatTarget, type ConversationCommand, type ConversationResult, type ConversationStatus, type ConversationUpdate, type Id } from '@avec/protocol';
 import { mask } from './approvals.ts';
 import { panelRequest } from './delivery.ts';
 import { CodexRpc, type Rpc, type RpcEvent, type RpcHandlers } from './codex/rpc.ts';
@@ -37,7 +37,7 @@ export class Conversations {
   /** Someone's own words go into a Codex chat of this Mac, by session (runs.ts holds what they ask for). */
   onWords: ((laneId: string, person: { id: string; name: string }, sessionId: string) => void) | undefined;
   /** A Codex chat of this Mac's panel starts a tool (a command, a file change, another server's tool), by session. */
-  onTool: ((sessionId: string, tool: string) => void) | undefined;
+  onTool: ((sessionId: string, tool: string, laneId: Id) => void) | undefined;
   #commands = new Map<string, { fingerprint: string; result: Promise<ConversationResult> }>();
   #stopped = false;
   #unsubscribe: () => void;
@@ -464,7 +464,7 @@ export class Conversations {
       this.#put(l, { id: p.itemId, at: old?.at ?? Date.now(), kind: 'agent', text: (old?.text ?? '') + p.delta, status: 'streaming' });
     }
     // Anything it does but think and talk is a tool that may change files (runs.ts), the kind unknown to us too.
-    if (e.method === 'item/started' && typeof p.item?.type === 'string' && !['agentMessage', 'reasoning', 'userMessage', 'plan'].includes(p.item.type)) this.onTool?.(this.#session(l), String(p.item.type));
+    if (e.method === 'item/started' && typeof p.item?.type === 'string' && !['agentMessage', 'reasoning', 'userMessage', 'plan'].includes(p.item.type)) this.onTool?.(this.#session(l), String(p.item.type), l.target.laneId);
     if ((e.method === 'item/started' || e.method === 'item/completed') && p.item) {
       const item = safeCodexItem(p.item, e.method === 'item/completed');
       if (item) this.#put(l, item);

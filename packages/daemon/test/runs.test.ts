@@ -102,16 +102,16 @@ test('a woken turn for someone below level 3 is held before it runs', async () =
   assert.equal(calls.stopped, 1);
 });
 
-test('a turn handed someone’s words that changes nothing holds no version, and asks once so the project may be served again', () => {
+test('a turn handed someone’s words whose tool calls Avec never saw counts as having written: held, one card, and a yes serves it again', () => {
   const { store, lane, runs, calls } = setup();
   const agent: Actor = { kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's1' };
   store.append(agent, { type: 'turn.started', turnId: 'turn_anna0009', laneId: lane.id, sessionId: 's1' });
   store.append(agent, { type: 'comment.delivered', commentId: comment(store, lane, anna, 'anna0009'), sessionId: 's1' });
   assert.equal(runs.mayRun(lane)?.kind, 'working', 'while the turn runs, nothing builds');
   store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's1', summary: 'Answered the question.' });
-  assert.equal(runs.mayRun(lane), undefined, 'a version from before the request is not held');
-  assert.equal(runs.mayRun(lane, true)?.kind, 'held', 'but nothing serves it live while the request waits');
-  assert.equal(store.state.runs?.[lane.id]?.by.name, 'Anna', 'one card, to let it be served again');
+  assert.equal(runs.mayRun(lane)?.kind, 'held', 'no hook of it reached Avec, so it may have changed files git does not show');
+  assert.equal(runs.mayRun(lane, true)?.kind, 'held', 'nothing serves it live either');
+  assert.equal(store.state.runs?.[lane.id]?.by.name, 'Anna', 'one card');
   store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId });
   assert.equal(runs.mayRun(lane, true), undefined);
   assert.deepEqual(calls.runs.at(-1), { lane: lane.id, preview: true }, 'the preview it stopped starts again');

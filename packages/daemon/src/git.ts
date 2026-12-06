@@ -1,7 +1,8 @@
 // Git is the source of truth for what changed. A snapshot is the whole working copy as a git tree,
 // taken through a private index so the person's own index, stash and branches are never touched.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import type { ChangedFile } from '@avec/protocol';
@@ -31,24 +32,44 @@ export function headSubject(root: string): string {
   }
 }
 
-/** The working copy as a tree: tracked and untracked files, without ignored ones. */
+/**
+ * The working copy as a tree: tracked and untracked files, without ignored ones. Taken through a private index kept
+ * per checkout between snapshots, so git rehashes only files whose size or time changed (a fresh index rehashed every
+ * file: about 140 ms for 4,000). It is started again from HEAD whenever HEAD moves, and when it cannot be used.
+ */
 export function snapshot(root: string): string {
-  const dir = mkdtempSync(join(tmpdir(), 'avec-index-'));
-  const env = { GIT_INDEX_FILE: join(dir, 'index') };
-  try {
-    try {
-      git(root, ['read-tree', 'HEAD'], env);
-    } catch {
-      // A repository with no commits yet: start from an empty index.
+  const dir = join(tmpdir(), 'avec-index');
+  mkdirSync(dir, { recursive: true });
+  let real = root;
+  try { real = realpathSync(root); } catch { /* Read as given. */ }
+  const name = join(dir, createHash('sha1').update(real).digest('hex').slice(0, 20));
+  const env = { GIT_INDEX_FILE: `${name}.index` };
+  let head = '';
+  try { head = git(root, ['rev-parse', '--verify', '-q', 'HEAD']); } catch { /* No commits yet. */ }
+  const take = (): string => {
+    if (!existsSync(env.GIT_INDEX_FILE) || readText(`${name}.head`) !== head) {
+      rmSync(env.GIT_INDEX_FILE, { force: true });
+      // A repository with no commits yet starts from an empty index.
+      if (head) git(root, ['read-tree', head], env);
+      writeFileSync(`${name}.head`, head);
     }
     // A worktree of the same repository cut inside this folder is a checkout of its own, with its own versions: it is
     // never part of this one's tree (else cutting one would change the project's).
     git(root, ['add', '-A', '--', '.', ...nestedWorktrees(root).map((rel) => `:(exclude,literal)${rel}`)], env);
     return git(root, ['write-tree'], env);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  };
+  try {
+    return take();
+  } catch (error) {
+    // A kept index that went bad (or another process holding its lock): once more from HEAD, else it fails as it is.
+    try { if (Date.now() - statSync(`${env.GIT_INDEX_FILE}.lock`).mtimeMs > 10_000) rmSync(`${env.GIT_INDEX_FILE}.lock`, { force: true }); } catch { /* No lock left. */ }
+    rmSync(env.GIT_INDEX_FILE, { force: true });
+    rmSync(`${name}.head`, { force: true });
+    try { return take(); } catch { throw error; }
   }
 }
+
+const readText = (path: string): string | undefined => { try { return readFileSync(path, 'utf8'); } catch { return undefined; } };
 
 /** The other worktrees of this checkout's repository that lie inside its folder, as paths relative to it. */
 function nestedWorktrees(root: string): string[] {

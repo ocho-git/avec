@@ -395,8 +395,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       await sim.queue.run(() => sim.ready());
       await sim.queue.run(() => {
         // Asked again as it starts: its project's first build, or a held turn there, may have come up while it waited.
+        // A held project stops it too, unless the owner said yes to this take's own card knowing what held it.
         const wait = runs.mayRun(lane);
-        if (wait?.kind === 'first' || wait?.kind === 'working') throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
+        if (wait && !(wait.kind === 'held' && runs.takeAllowed(lane, take.id))) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
         return buildAndInstall(store.dir, takeLane, map, sim, host);
       });
       const shot = await capturePreviews(store, takeLane, map, sim, undefined, lane.id);
@@ -449,7 +450,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const chats = new Chats(store);
   const conversations = new Conversations(store, lanes, () => `http://127.0.0.1:${port}`, options.codexConnect);
   // Words typed into an awake Codex chat by someone below level 3 here hold what it makes, as a comment's would.
-  conversations.onTool = (sessionId, tool) => runs.tool(sessionId, tool);
+  conversations.onTool = (sessionId, tool, laneId) => { const lane = store.state.lanes[laneId]; runs.tool(sessionId, tool, lane ? [lane] : []); };
   conversations.onWords = (laneId, person, sessionId) => {
     const lane = store.state.lanes[laneId];
     if (lane && runs.restricted(lane, person.id)) runs.hold(laneId, { id: person.id, name: person.name }, sessionId);
@@ -888,7 +889,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return json(res, 200, result);
       }
       if (req.method === 'POST' && url.pathname === '/hooks') {
-        const { answer, ack, nack } = lanes.hook((await readJson(req)) as HookPayload);
+        // Only the plugin's hook set that reports every tool call says `tools` (lanes.ts vouches for a turn by it). A
+        // tool call's hook answered after the hook gave up waiting counts as one Avec may not have seen in time.
+        const payload = { ...((await readJson(req)) as HookPayload), avec_tools: url.searchParams.get('tools') === '1' };
+        const { answer, ack, nack } = lanes.hook(payload);
+        const sent = Number(url.searchParams.get('sent')), wait = Number(url.searchParams.get('wait'));
+        if (payload.session_id && sent && wait && Date.now() - sent > wait - 500 && (payload.hook_event_name === 'PreToolUse' || payload.hook_event_name === 'PostToolUse')) lanes.late(payload.session_id);
         if (!answer) return void res.writeHead(200).end(); // An empty 2xx injects nothing.
         // Comments in the answer are delivered once it is written; a dropped connection offers them again.
         if (res.destroyed) return nack();

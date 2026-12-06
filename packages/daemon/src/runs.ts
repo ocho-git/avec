@@ -48,11 +48,12 @@ const names = (card: RunWait, people: Who[]) => people.length === 1 + (card.othe
 
 /**
  * Tools that only read: running one changes nothing a build would pick up. Every other tool counts as one that may
- * change files, unknown ones and other servers' tools included. Avec's own tools are matched by name, whatever the
- * harness calls the server.
+ * change files, unknown ones and other servers' tools included. Avec's own tools are matched by their exact names, as
+ * the plugin's server (`plugin_avec_avec`) or a server added by hand as `avec`: never another server that has `avec`
+ * in its name.
  */
 const READING = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebFetch', 'WebSearch', 'TodoWrite', 'ToolSearch']);
-const AVEC_READING = /^mcp__(?:[^_]*_)*avec(?:_[^_]*)*__(read_comment_context|reply_to_comment|build_app|capture_screens|approve)$/;
+const AVEC_READING = /^mcp__(?:plugin_avec_)?avec__(read_comment_context|reply_to_comment|build_app|capture_screens|approve)$/;
 export const readsOnly = (tool: string): boolean => READING.has(tool) || AVEC_READING.test(tool);
 
 /** A chat that was handed such words: whose, and the repositories it has carried them into, with when. */
@@ -132,7 +133,7 @@ export class Runs {
     this.#migrate();
     store.subscribe((entry) => this.#onEntry(entry));
     lanes.onSeen = (sessionId, lane) => this.see(sessionId, lane);
-    lanes.onTool = (sessionId, tool) => this.tool(sessionId, tool);
+    lanes.onTool = (sessionId, tool, where) => this.tool(sessionId, tool, where);
     lanes.onHanded = (laneId, sessionId, comments) => this.handed(laneId, sessionId, comments);
     // A yes that waited for a turn when this Mac stopped builds once nothing holds it; a quiet held turn ends.
     this.#timer = setInterval(() => this.tick(), 20_000);
@@ -339,24 +340,38 @@ export class Runs {
   }
 
   /**
-   * A chat runs a tool. One handed such words that runs anything but a reading tool may have changed files anywhere
-   * it carried them, seen by git or not (an ignored file, a submodule, another repository's folder): each of those
-   * repositories whose requests still wait is held as a whole from now on.
+   * A chat runs a tool. Anything but a reading tool may have changed files, seen by git or not (an ignored file, a
+   * submodule, another repository's folder): every repository it works in whose requests still wait is held as a whole
+   * from now on, whichever chat ran it (a fork or a reopened chat has a new id), and so is every repository a chat that
+   * was handed the words carried them into.
    */
-  tool(sessionId: string, tool: string): void {
+  tool(sessionId: string, tool: string, where: Lane[] = []): void {
     if (readsOnly(tool)) return;
-    const source = this.#source(sessionId);
-    if (!source) return;
-    for (const repo of Object.keys(source.repos)) {
+    const repos = new Map<string, Lane>();
+    for (const lane of where) { const local = this.#local(lane.id); if (local) repos.set(this.lanes.repoOf(local), local); }
+    for (const repo of Object.keys(this.#source(sessionId)?.repos ?? {})) {
       const lane = this.#lanes().find((l) => this.lanes.repoOf(l) === repo);
-      if (!lane) continue;
-      const mark = this.#mark(lane);
-      if (!this.#asks(mark).length || mark.wrote) continue;
-      mark.wrote = { at: Date.now(), tool: tool.slice(0, 80) };
-      this.#save(lane, mark);
-      this.#stopRepo(lane);
-      this.ask(lane);
+      if (lane && !repos.has(repo)) repos.set(repo, lane);
     }
+    for (const lane of repos.values()) this.#wrote(lane, tool);
+  }
+
+  /** The repository, if its requests wait, is held as a whole from now on: something may have changed files in it. */
+  #wrote(lane: Lane, why: string): void {
+    const mark = this.#mark(lane);
+    if (!this.#asks(mark).length) return;
+    // A yes given before this, waiting for a turn to end, no longer covers what is there: it asks again.
+    if (mark.wrote && mark.yes) {
+      delete mark.yes;
+      this.#save(lane, mark);
+      this.ask(lane, true);
+      return;
+    }
+    if (mark.wrote) return;
+    mark.wrote = { at: Date.now(), tool: why.slice(0, 120) };
+    this.#save(lane, mark);
+    this.#stopRepo(lane);
+    this.ask(lane);
   }
 
   /** This Mac's lanes in the same repository as `lane`, itself included. */
@@ -386,7 +401,9 @@ export class Runs {
     const unread: Record<Id, string> = {};
     for (const each of this.#repo(lane)) {
       try {
-        this.lanes.syncVersion(each);
+        // While marked, a worktree is read even while a chat works there; the end of a held chat's own turn makes its
+        // version instead (and holds everything until then).
+        this.lanes.syncVersion(each, marked && !this.#heldTurnIn(each));
       } catch (error) {
         if (!marked) continue;
         unread[each.id] = (error instanceof Error ? error.message : String(error)).split('\n').find((l) => l.trim())?.trim().slice(0, 200) ?? 'git did not answer';
@@ -399,6 +416,12 @@ export class Runs {
     if (Object.keys(unread).length) mark.unread = unread;
     else delete mark.unread;
     this.#save(lane, mark);
+  }
+
+  /** Whether a chat that carried requests into this lane's repository is running a turn in the lane now. */
+  #heldTurnIn(lane: Lane): boolean {
+    const repo = this.lanes.repoOf(lane);
+    return this.#running().some((t) => t.laneId === lane.id && this.#source(t.sessionId)?.repos[repo] !== undefined);
   }
 
   /**
@@ -577,6 +600,12 @@ export class Runs {
     return true;
   }
 
+  /** Whether this Mac's owner said yes to the take's own card. */
+  takeAllowed(lane: Lane, takeId: Id): boolean {
+    const card = this.store.state.runs?.[takeId];
+    return card?.allowedAt !== undefined && ownsLane(lane, card.allowedBy ?? '', this.lanes.here);
+  }
+
   /** A take whose card the owner said yes to builds once its project's first build is allowed and no held turn runs there. */
   #runTake(lane: Lane, takeId: Id): void {
     const take = this.#takes.get(takeId);
@@ -654,7 +683,15 @@ export class Runs {
         const lane = this.#local(op.laneId);
         if (!lane) return;
         const source = this.#source(op.sessionId);
-        if (source && this.#marked(lane)) {
+        // A turn Avec cannot vouch only read (it did not see every tool call before it ran, or the chat's harness does
+        // not say) counts as having written, in its project and wherever its chat carried someone's words.
+        const unseen = this.lanes.unproven(op.sessionId);
+        if (unseen) {
+          const repos = new Map<string, Lane>([[this.lanes.repoOf(lane), lane]]);
+          for (const repo of Object.keys(source?.repos ?? {})) { const at = this.#lanes().find((l) => this.lanes.repoOf(l) === repo); if (at && !repos.has(repo)) repos.set(repo, at); }
+          for (const at of repos.values()) this.#wrote(at, unseen);
+        }
+        if ((source || unseen) && this.#marked(lane)) {
           // What it left in the working copies is a version now, and the card shows if anything is held. A chat that
           // only read and answered leaves nothing to answer.
           this.#syncRepo(lane);
@@ -709,6 +746,7 @@ export class Runs {
       this.#syncRepo(lane);
       const all = this.#repo(lane);
       this.#clear(lane);
+      this.#taken(lane);
       for (const each of all) this.#run(each);
       return;
     }
@@ -759,6 +797,7 @@ export class Runs {
     }
     const run = this.#repo(lane).filter((l) => yes.versions[l.id] !== undefined || this.#mark(lane).lanes[l.id]?.preview);
     this.#clear(lane);
+    this.#taken(lane);
     for (const each of run) this.#run(each);
   }
 
@@ -766,6 +805,17 @@ export class Runs {
   #clear(lane: Lane): void {
     const mark = this.#mark(lane);
     this.#save(lane, { asks: [], cleared: Date.now(), lanes: Object.fromEntries(Object.entries(mark.lanes).flatMap(([id, h]) => (h.preview ? [[id, { preview: true as const }]] : []))) });
+  }
+
+  /**
+   * The repository's answered card goes once its answer is carried out: the page tells a yes this Mac took from one
+   * it never took (an older Avec there cannot read the answer), which stays on the card.
+   */
+  #taken(lane: Lane): void {
+    for (const each of this.#repo(lane)) {
+      const card = this.store.state.runs?.[each.id];
+      if (card && card.by.id !== NEW_CHECKOUT_BY && card.allowedAt !== undefined) this.store.append(system, { type: 'run.closed', laneId: each.id });
+    }
   }
 
   /** Runs the lane as after any turn, starting its preview again if the mark stopped it. */

@@ -868,10 +868,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const mine = true;
     // Said no to: a quiet card, which may still be built after all. Said yes to while a turn still runs: a quiet card
     // while that very turn is the running one, as its Mac says (`run.queued`).
-    if (!runOpen(run) && !runDeclined(run) && !queuedOn(state, run)) return [];
+    if (!runOpen(run) && !runDeclined(run) && !queuedOn(state, run) && !notTaken(run, lane, now)) return [];
     return [{ run, lane, mine }];
     // Cards that wait for an answer first; the quiet ones after.
-  }).sort((a, b) => Number(runDeclined(a.run)) - Number(runDeclined(b.run))), [state, rev, viewer]); // eslint-disable-line react-hooks/exhaustive-deps
+  }).sort((a, b) => Number(runDeclined(a.run)) - Number(runDeclined(b.run))), [state, rev, viewer, now]); // eslint-disable-line react-hooks/exhaustive-deps
   const allowRun = useCallback(async (run: RunWait) => {
     const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, card: run.at, ...(run.declinedAt !== undefined ? { after: run.declinedAt } : {}) });
     if (!result.ok) say(result.reason, 'error');
@@ -1780,7 +1780,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             // One card for the repository: every worktree changed since, built together on a yes.
             const where = [lane.title, ...(run.also ?? []).map((a) => state.lanes[a.laneId]?.title ?? 'another worktree')];
             const inWhere = where.length < 2 ? where.join('') : `${where.slice(0, -1).join(', ')} and ${where.at(-1)}`;
-            const unread = run.unread ? ` Avec could not read the change, so nothing builds until it can: ${run.unread}` : '';
+            const unread = run.unread ? ` Avec could not read the change, so nothing builds until it can: ${run.unread}.${runDeclined(run) ? ' If it stays that way, check it by hand and choose Back to normal.' : ' If it stays that way, choose Don’t build, check it by hand, then Back to normal.'}` : '';
+            // A preview Avec did not start (the project's own dev server) keeps reloading edits: Avec cannot stop it.
+            const web = state.maps[lane.id]?.app.web;
+            const ownServer = web && !web.command?.length ? ' Your own dev server for it keeps reloading these edits: Avec stops only what it started, so stop that server yourself until you answer.' : '';
             const asked = run.since !== undefined ? ` Asked ${new Date(run.since).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}.` : '';
             const firstBuild = !untrusted && run.firstBuild && run.by.id !== 'new-checkout' && (
               <button type="button" className="text-button" onClick={() => void allowFirstBuild(run)}>
@@ -1792,7 +1795,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               return (
                 <div key={run.laneId} className="mac-notice" data-quiet>
                   <span className="mac-notice-text">
-                    {who} said no to {whose} change in {inWhere}{withMine.replace(/,$/, '')}. Nothing in it builds until you build it after all, or go back to normal once you have fixed it by hand.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}{unread}
+                    {who} said no to {whose} change in {inWhere}{withMine.replace(/,$/, '')}. Nothing in it builds until you build it after all, or go back to normal once you have fixed it by hand.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}{unread}{ownServer}
                   </span>
                   {firstBuild}
                   {!untrusted && (
@@ -1805,6 +1808,13 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                       Build it after all
                     </button>
                   )}
+                </div>
+              );
+            }
+            if (notTaken(run, lane, now)) {
+              return (
+                <div key={run.laneId} className="mac-notice" data-quiet>
+                  <span className="mac-notice-text">{mine ? 'Your Mac' : mac} has not taken your yes to {whose} change. If it runs an older Avec, update Avec on that Mac; until then the change stays unbuilt.</span>
                 </div>
               );
             }
@@ -1822,8 +1832,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                   {untrusted ?? (run.by.id === 'new-checkout'
                     ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
                     : run.firstBuild
-                      ? `${whose} change${withMine} is ready in ${inWhere}, whose build commands have not run on ${mac} yet.${asked}${unread} Allow its first build on its own, or build and run both.`
-                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready in ${inWhere}.${asked}${unread} Build and run it on ${mac}?`)}
+                      ? `${whose} change${withMine} is ready in ${inWhere}, whose build commands have not run on ${mac} yet.${asked}${unread}${ownServer} Allow its first build on its own, or build and run both.`
+                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready in ${inWhere}.${asked}${unread}${ownServer} Build and run it on ${mac}?`)}
                 </span>
                 {firstBuild}
                 {/* A take nobody wants is left unpicked; a no is for a lane's change. */}
@@ -1975,6 +1985,14 @@ function conversationStatuses<V extends { status?: unknown }>(views: ReadonlyMap
 }
 const sameStatuses = (a: Map<string, { status: unknown }>, b: Map<string, { status: unknown }>): boolean =>
   a.size === b.size && [...a].every(([key, v]) => JSON.stringify(v.status) === JSON.stringify(b.get(key)?.status));
+
+/**
+ * A yes to a change's card that its Mac has not carried out a while later: a Mac on this Avec closes the card once it
+ * builds, says it waits for a turn (`run.queued`), or asks again. One on an older Avec cannot read the answer.
+ */
+function notTaken(run: RunWait, lane: { id: Id }, now: number): boolean {
+  return run.allowedAt !== undefined && !run.queuedTurn && run.by.id !== 'new-checkout' && run.laneId === lane.id && now - run.allowedAt > 20_000;
+}
 
 /** The turn a yes on this card waits for, while it really is the running one: its Mac said so (`run.queued`). */
 function queuedOn(state: CanvasState, run: RunWait): Turn | undefined {

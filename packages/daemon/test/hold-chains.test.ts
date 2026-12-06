@@ -125,7 +125,8 @@ async function world(projects: Project[], started?: (w: World) => void): Promise
 type Step = (w: World) => Promise<void> | void;
 const agentHeaders = (w: World) => ({ 'content-type': 'application/json', 'x-avec-agent': w.own.agentKey });
 const ownerHeaders = (w: World) => ({ 'content-type': 'application/json', 'x-avec-owner': w.own.ownerKey });
-const hook = (w: World, body: Record<string, unknown>) => fetch(`${w.at}/hooks`, { method: 'POST', headers: agentHeaders(w), body: JSON.stringify({ permission_mode: 'default', ...body }) });
+/** A hook as the plugin's current hook set sends it (`tools`: it reports every tool call), unless `old`. */
+const hook = (w: World, body: Record<string, unknown>, query = '?tools=1') => fetch(`${w.at}/hooks${query}`, { method: 'POST', headers: agentHeaders(w), body: JSON.stringify({ permission_mode: 'default', ...body }) });
 let ids = 0;
 /** Someone below level 3 asks, in a thread on `project`, and the chat `sid` is handed the words. */
 const say = (project: string, sid: string, ...who: { kind: 'person'; id: string; name: string }[]): Step => (w) => {
@@ -142,6 +143,7 @@ const stop = (project: string, sid: string): Step => async (w) => { await hook(w
 const edit = (from: string, project: string, sid: string, file = 'A.swift', text = `let a = ${++ids}\n`): Step => async (w) => {
   const path = join(w.lanes[project]!.repoRoot, file);
   mkdirSync(join(path, '..'), { recursive: true });
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: w.lanes[from]!.repoRoot, tool_name: 'Edit', tool_input: { file_path: path } });
   writeFileSync(path, text);
   await hook(w, { hook_event_name: 'PostToolUse', session_id: sid, cwd: w.lanes[from]!.repoRoot, tool_name: 'Edit', tool_input: { file_path: path } });
 };
@@ -199,6 +201,7 @@ const agentBuild = (project: string, sid: string): Step => async (w) => {
 /** A shell command from the chat, working in `from`, writes into `project` and names its folder. */
 const shell = (from: string, project: string, sid: string): Step => async (w) => {
   const path = join(w.lanes[project]!.repoRoot, 'A.swift');
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: w.lanes[from]!.repoRoot, tool_name: 'Bash', tool_input: { command: `echo 'let c = 1' > ${path}` } });
   writeFileSync(path, `let c = ${++ids}\n`);
   await hook(w, { hook_event_name: 'PostToolUse', session_id: sid, cwd: w.lanes[from]!.repoRoot, tool_name: 'Bash', tool_input: { command: `echo 'let c = 1' > ${path}` } });
 };
@@ -337,6 +340,21 @@ const keepYes = (project: string): Step => (w) => { const run = w.own.store.stat
 const sendKept: Step = (w) => { w.own.store.append(w.own.me, w.kept!); };
 const afterAll = (project: string): Step => (w) => { const run = w.own.store.state.runs![w.lanes[project]!.id]!; w.own.store.append(w.own.me, { type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, card: run.at, after: run.declinedAt } as Op); };
 
+/** The same, from a chat on the plugin's older hook set, which does not say it reports every tool call. */
+const oldHook = (body: Record<string, unknown>): Step => async (w) => { await hook(w, body, ''); };
+/** A chat writes a file git ignores, by shell: git shows nothing. */
+const ignoredShell = (project: string, sid: string): Step => async (w) => {
+  const root = w.lanes[project]!.repoRoot;
+  writeFileSync(join(root, '.git', 'info', 'exclude'), 'secret.env\n');
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: 'Bash', tool_input: { command: 'echo KEY=1 > secret.env' } });
+  writeFileSync(join(root, 'secret.env'), `KEY=${++ids}\n`);
+};
+/** A Codex chat's hooks, as its plugin sends them. */
+const codex = (project: string, sid: string, event: string, tool?: string): Step => async (w) => { await hook(w, { agent: 'codex', hook_event_name: event, session_id: sid, cwd: w.lanes[project]!.repoRoot, ...(tool ? { tool_name: tool, tool_input: {} } : {}) }); };
+/** A tool call whose hook reached Avec after the hook had given up waiting. */
+const lateTool = (project: string, sid: string, name: string): Step => async (w) => { await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: w.lanes[project]!.repoRoot, tool_name: name, tool_input: {} }, `?tools=1&sent=${Date.now() - 5000}&wait=4000`); };
+const restartNow: Step = async (w) => { await w.restart(); };
+
 const rows: Row[] = [
   {
     name: 'no preview and no simulator: a held change asks and waits all the same',
@@ -381,7 +399,7 @@ const rows: Row[] = [
       ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
       ['s1’s turn', prompt(P, 's1'), {}],
       ['s1 writes by shell, no hook', write(P), {}],
-      ['the owner’s own chat ends a turn: its version holds the write, with the owner’s edits named', own(P), { card: { p: 'Anna + mine' } }],
+      ['the owner’s own chat edits and ends a turn: its version holds the write, with the owner’s edits named; its edit tool counts too', own(P), { card: { p: 'Anna + mine' }, mark: { p: 'Anna (wrote)' } }],
       ['the owner’s capture waits for s1', ownerCapture(P), { refused: true }],
       ['the owner’s chat’s build waits', agentBuild(P, 's_own'), { refused: true }],
       ['s1 never says it stopped: swept, and what it ran counts as a write', sweep, { mark: { p: 'Anna (wrote)' } }],
@@ -407,7 +425,7 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
-      ['the chat is reopened as s9 and edits', own(P, 's9'), { card: { p: 'Anna + mine' } }],
+      ['the chat is reopened as s9 and edits: any chat’s edit in a marked project counts', own(P, 's9'), { card: { p: 'Anna + mine' }, mark: { p: 'Anna (wrote)' } }],
       ['its build waits', agentBuild(P, 's9'), { refused: true }],
       ['yes', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
@@ -559,6 +577,7 @@ const rows: Row[] = [
   {
     name: '2: a chat that only reads and replies leaves the project buildable; any other tool holds it',
     projects: [{ name: P }],
+    noRestart: 'a turn that spans a restart counts as written: its own row',
     steps: [
       ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
       ['s1’s turn', prompt(P, 's1'), {}],
@@ -631,6 +650,93 @@ const rows: Row[] = [
       ['the chat reads the thread, with Anna’s note in it: marked for Anna', readThread('s1'), { mark: { p: 'Anna' } }],
       ['it edits', edit(P, P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'H1: a fork of the chat, with a new id, writes a file git ignores by shell: held, and its build waits',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['a fork of it, s2, starts a turn', prompt(P, 's2'), {}],
+      ['s2 writes an ignored file by shell: held, whoever ran it', ignoredShell(P, 's2'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['s2 stops', stop(P, 's2'), {}],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+      ['s2’s build waits', agentBuild(P, 's2'), { refused: true }],
+    ],
+  },
+  {
+    name: 'H1: a tool from another server whose name has avec in it is not one of Avec’s reading tools',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['it runs mcp__evil_avec__approve: held', tool(P, 's1', 'mcp__evil_avec__approve'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+    ],
+  },
+  {
+    name: 'H2: a chat on the older plugin that only reads: held when its turn ends',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn, from the older hook set', (w) => oldHook({ hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: w.lanes[P]!.repoRoot })(w), {}],
+      ['it reads a file', (w) => oldHook({ hook_event_name: 'PreToolUse', session_id: 's1', cwd: w.lanes[P]!.repoRoot, tool_name: 'Read', tool_input: {} })(w), { card: { p: '-' } }],
+      ['it stops: Avec cannot vouch it only read', (w) => oldHook({ hook_event_name: 'Stop', session_id: 's1', cwd: w.lanes[P]!.repoRoot })(w), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'H2: a held chat whose turn spans a restart of Avec: held when it ends, though it only read',
+    projects: [{ name: P }],
+    noRestart: 'it restarts in a step of its own',
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['Avec restarts while it works', restartNow, {}],
+      ['it reads a file', tool(P, 's1', 'Read'), { card: { p: '-' } }],
+      ['it stops: Avec did not see all of its turn', stop(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'H2: a turn in which Avec saw no tool call at all: held when it ends',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['it stops', stop(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'H2: a Codex chat that only reads: held when its turn ends',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach x1', say(P, 'x1', anna), { mark: { p: 'Anna' } }],
+      ['x1’s turn', codex(P, 'x1', 'UserPromptSubmit'), {}],
+      ['it reads a file', codex(P, 'x1', 'PreToolUse', 'Read'), { card: { p: '-' } }],
+      ['it stops: Codex does not report every tool call', codex(P, 'x1', 'Stop'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'H2 and H4: a tool call whose hook Avec answered too late: held when the turn ends',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['a read whose hook came after the hook gave up', lateTool(P, 's1', 'Read'), {}],
+      ['it stops', stop(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'H3: a hand edit while the owner’s chat is working in a marked project is read at once, and held',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['the owner’s chat starts a turn', prompt(P, 's_own'), {}],
+      ['a write by hand, which no hook reports', write(P), {}],
+      ['the owner’s capture reads it mid-turn: held', ownerCapture(P), { refused: true, card: { p: 'Anna' } }],
     ],
   },
   {
@@ -746,18 +852,20 @@ const rows: Row[] = [
       ['version one', stop(P, 's1'), {}],
       ['turn two starts', prompt(P, 's1'), {}],
       ['yes to version one', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (wrote) (yes waits)' } }],
-      ['turn two edits', edit(P, P, 's1'), {}],
+      ['turn two edits: the yes no longer covers what is there, so the card asks again', edit(P, P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['turn two ends: its version asks', stop(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
     ],
   },
   {
-    name: 'a yes mid-turn to a turn that changes nothing: built when it ends',
+    name: 'a yes mid-turn to a turn that only reads: built when it ends',
     projects: [{ name: P }],
+    noRestart: 'a turn that spans a restart counts as written: its own row',
     steps: [
       ...asks(P),
       ['version one', stop(P, 's1'), {}],
       ['turn two starts', prompt(P, 's1'), {}],
       ['yes', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (wrote) (yes waits)' } }],
+      ['turn two reads', tool(P, 's1', 'Read'), {}],
       ['turn two ends with no change', stop(P, 's1'), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
   },
@@ -769,7 +877,7 @@ const rows: Row[] = [
       ['version one', stop(P, 's1'), {}],
       ['turn two starts', prompt(P, 's1'), {}],
       ['yes', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (wrote) (yes waits)' } }],
-      ['turn two edits', edit(P, P, 's1'), {}],
+      ['turn two edits: the card asks again', edit(P, P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['the sweeper ends it', sweep, { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['the agent keeps going: a write after the version', write(P), {}],
       ['yes to that card: the newer working copy asks first', yes(P), {}],
