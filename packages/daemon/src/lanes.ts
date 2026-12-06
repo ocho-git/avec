@@ -342,7 +342,7 @@ export class Lanes {
     try {
       const base = git(lane.repoRoot, ['merge-base', 'HEAD', git(project.repoRoot, ['rev-parse', 'HEAD'])]);
       const read = readMap(lane.repoRoot);
-      same = sameBuildInputs(lane.repoRoot, base, read && !('problems' in read) ? read.map : undefined);
+      same = sameBuildInputs(lane.repoRoot, base, read && !('problems' in read) ? read.map : undefined, project.repoRoot);
     } catch { same = false; }
     this.#inputs.set(lane.id, { at: Date.now(), same });
     return same;
