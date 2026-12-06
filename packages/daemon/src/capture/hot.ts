@@ -39,7 +39,8 @@ export const RELOAD_HOOK = 'INJECTION_BUNDLE_NOTIFICATION';
 
 export type ReloadResult =
   | { kind: 'reloaded'; ms: number; files: string[] }
-  | { kind: 'failed'; errors: string[] }
+  /** `relaunch`: some files had loaded before one failed, so the host was stopped; start it again on this tree. */
+  | { kind: 'failed'; errors: string[]; relaunch?: string }
   | { kind: 'rebuild'; reason: string }
   | { kind: 'waits' };
 
@@ -67,6 +68,8 @@ interface Host {
   bundleId: string;
   /** The git tree whose code the host runs. */
   tree: string;
+  /** The tree it was launched with: the code of the app as built. */
+  launched: string;
   log: string;
   requests: string;
   /** How much of the log has been read. */
@@ -168,7 +171,7 @@ export class HotHosts {
       SIMCTL_CHILD_AVEC_RELOAD_LOG: log,
       SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests,
     }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-HotReloadingBuildLogsDir', commands.log, '-avecNow', map.app.clock ?? defaultClock);
-    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, log, requests, read: 0 };
+    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, launched: tree, log, requests, read: 0 };
     const started = await this.#until(entry, (events) => events.some((e) => e.event === 'started'), 15_000);
     if (!started) return false;
     this.#hosts.set(key, entry);
@@ -227,35 +230,47 @@ export class HotHosts {
     if ('reason' in checked) return { kind: 'rebuild', reason: checked.reason };
     const started = Date.now();
     const errors: string[] = [];
+    let loaded = 0;
+    // All or nothing: a host left with some files new and some old would show code of no version.
+    const mixed = async (result: ReloadResult): Promise<ReloadResult> => {
+      if (!loaded) return result;
+      const launched = host.launched;
+      await this.stop(lane.id, sim, key);
+      return result.kind === 'failed' ? { ...result, relaunch: launched } : result;
+    };
     for (const file of checked.files) {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const request = join(host.requests, `${id}.request`);
       writeFileSync(`${request}.part`, file);
       renameSync(`${request}.part`, request);
-      const events = await this.#until(host, (all) => all.some((e) => e.request === id && e.event === 'finished'), this.#options.reloadMs ?? 60_000);
+      const seen: ReloadEvent[] = [];
+      const events = await this.#until(host, (all) => all.some((e) => e.request === id && e.event === 'finished'), this.#options.reloadMs ?? 60_000, seen);
       const mine = (events ?? []).filter((e) => e.request === id);
       if (!events) {
-        this.forget(key);
+        await this.stop(lane.id, sim, key);
+        // What the engine said last, so the log shows where it stopped.
+        const last = seen.filter((e) => e.request === id && e.event !== 'finished').at(-1);
+        console.log(`${new Date().toISOString()} ${lane.title}: the reload of ${relative(lane, file)} stopped after: ${last ? `${last.event}${last.detail ? ` ${last.detail}` : ''}` : 'nothing'}`);
         return { kind: 'rebuild', reason: `the reload of ${relative(lane, file)} did not finish` };
       }
       const failed = mine.filter((e) => e.event === 'error').map((e) => e.detail ?? '').filter(Boolean);
       if (failed.length || mine.some((e) => e.event === 'failed')) {
         errors.push(...(failed.length ? failed : [`${relative(lane, file)} did not compile`]));
-        continue;
+        return mixed({ kind: 'failed', errors: [...new Set(errors)] });
       }
       // The engine itself saw a type change, or could not find what to replace. It may have loaded the code anyway
       // on its own retry, so the host is not trusted after this.
       const doubt = mine.find((e) => e.event === 'needsRebuild' || e.event === 'problem');
       if (doubt || !mine.some((e) => e.event === 'reloaded')) {
-        this.forget(key);
+        await this.stop(lane.id, sim, key);
         return { kind: 'rebuild', reason: doubt?.detail?.slice(0, 200) ?? `the reload of ${relative(lane, file)} did not take` };
       }
+      loaded++;
     }
     if (!(await this.alive(key, sim))) {
       this.forget(key);
       return { kind: 'rebuild', reason: 'the preview host stopped during the reload' };
     }
-    if (errors.length) return { kind: 'failed', errors: [...new Set(errors)] };
     host.tree = tree;
     return { kind: 'reloaded', ms: Date.now() - started, files: checked.files.map((f) => relative(lane, f)) };
   }
@@ -362,8 +377,8 @@ export class HotHosts {
   }
 
   /** Stops the lane's hosts, on its own simulator and on the Duo's, if they run. */
-  async stop(laneId: string, sim?: Sim): Promise<void> {
-    for (const key of [laneId, duoKey(laneId)]) {
+  async stop(laneId: string, sim?: Sim, only?: string): Promise<void> {
+    for (const key of only ? [only] : [laneId, duoKey(laneId)]) {
       const host = this.#hosts.get(key);
       this.forget(key);
       if (host) await (sim ?? new Simulator(host.udid)).simctl('terminate', host.udid, host.bundleId).catch(() => undefined);
@@ -379,9 +394,9 @@ export class HotHosts {
   }
 
   /** Reads the host's events until `done` says so, or `ms` passes. */
-  async #until(host: Host, done: (events: ReloadEvent[]) => boolean, ms: number): Promise<ReloadEvent[] | undefined> {
+  async #until(host: Host, done: (events: ReloadEvent[]) => boolean, ms: number, seen: ReloadEvent[] = []): Promise<ReloadEvent[] | undefined> {
     const deadline = Date.now() + ms;
-    const events: ReloadEvent[] = [];
+    const events = seen;
     while (true) {
       if (existsSync(host.log)) {
         const text = readFileSync(host.log, 'utf8');

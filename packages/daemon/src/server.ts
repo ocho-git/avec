@@ -20,7 +20,7 @@ import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { bothGates, HotHosts } from './capture/hot.ts';
 import { buildPreviews, launchHot, reloadPreviews } from './capture/hot-previews.ts';
-import { DuoGroup, hasDuo, macDuo } from './capture/duo.ts';
+import { DUO_POSTURES, DuoGroup, hasDuo, macDuo } from './capture/duo.ts';
 import { serveSim, Simulator, Queue } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
 import { Runs } from './runs.ts';
@@ -297,7 +297,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let hotReady = false, hotApp: string | undefined, exact: (() => Promise<void>) | undefined;
     if (host && (read.map.screens.length || (was && !('app' in was)))) {
       // After a turn, the running host takes the change when it can (capture/hot.ts); otherwise today's build.
-      const reloaded = files && capturedTree && capturedVersion && read.map.screens.length ? await reloadPreviews(hot, store, lane, read.map, sim, capturedTree, capturedVersion) : undefined;
+      const reloaded = files && capturedTree && capturedVersion && read.map.screens.length ? await reloadPreviews(hot, store, lane, read.map, sim, capturedTree, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree)) : undefined;
       if (reloaded) ({ exact, ...previews } = reloaded);
       else ({ ready: hotReady, app: hotApp, ...previews } = await buildPreviews(hot, store, lane, read.map, sim, { records }, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree)));
     }
@@ -314,7 +314,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // The host just built, launched with hot reload for the next change.
     if (hotReady && capturedTree) await launchHot(hot, lane, read.map, sim, capturedTree);
     // The iPhone Duo, in its own simulator, when someone has it on screen (capture/duo.ts).
-    if (hotApp) duo.built(lane.id, hotApp);
+    if (hotApp && capturedTree) duo.built(lane.id, hotApp, capturedTree);
     if (capturedTree && capturedVersion && hasDuo(read.map)) void duo.capture(store, lane, read.map, capturedTree, capturedVersion).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: iPhone Duo: ${error instanceof Error ? error.message : error}`));
     // The capture borrowed the screen. Put back what someone was looking at, now running the new build.
     if (was) await openLive(lane, sim, was).catch(() => showing.delete(udid));
@@ -426,7 +426,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const duoIdle = setInterval(() => void duo.idle().catch(() => undefined), 60_000);
   duoIdle.unref();
   // Someone chose the Duo group: it boots and takes the newest version. Only the owner: it starts a simulator.
+  // How many of the owner's pages have each project's Duo on screen: it is let go only when none has.
+  const duoPages = new Map<string, number>();
   const lookDuo = (laneId: string, on: boolean) => {
+    const pages = Math.max(0, (duoPages.get(laneId) ?? 0) + (on ? 1 : -1));
+    duoPages.set(laneId, pages);
+    if (!on && pages > 0) return;
     const lane = store.state.lanes[laneId], map = store.state.maps[laneId], version = store.state.versions[store.state.laneVersions[laneId]?.at(-1) ?? ''];
     if (duo.look(laneId, on) && lane && map && version) void duo.capture(store, lane, map, version.tree, version.id).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: iPhone Duo: ${error instanceof Error ? error.message : error}`));
   };
@@ -1195,9 +1200,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
       // This Mac's own page is its owner's: the conversation of any lane here.
       if (message.t === 'inView') {
-        hot.inView(message.laneId, message.keys);
-        const on = message.keys.some((k) => k.includes('@iPhone Duo'));
-        if (!viewer && (on || duoOn.has(message.laneId))) { lookDuo(message.laneId, on); if (on) duoOn.add(message.laneId); else duoOn.delete(message.laneId); }
+        // The owner's own pages only, for a project on this Mac: it orders the owner's drawing and can boot the Duo.
+        if (viewer || !store.state.lanes[message.laneId]) return;
+        const keys = message.keys.slice(0, 500).filter((k) => k.length <= 300);
+        hot.inView(message.laneId, keys);
+        const on = keys.some((k) => DUO_POSTURES.some((p) => k.endsWith(`@${p.size}`)));
+        if (on !== duoOn.has(message.laneId)) { lookDuo(message.laneId, on); if (on) duoOn.add(message.laneId); else duoOn.delete(message.laneId); }
         return;
       }
       if (message.t === 'chat') {
@@ -1243,7 +1251,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       send({ t: 'ack', id: message.id, seq: store.append(actor, op).seq });
     });
     ws.on('close', () => {
-      for (const laneId of duoOn) duo.look(laneId, false);
+      for (const laneId of duoOn) lookDuo(laneId, false);
       unsubscribe?.();
       unlisten?.();
       unprogress?.();

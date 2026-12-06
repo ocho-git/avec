@@ -51,8 +51,8 @@ export class DuoGroup {
   #options: DuoOptions;
   #seen = new Map<string, number>();
   #on = new Set<string>();
-  /** The host app last built for each project, installed on the Duo when its host is not running. */
-  #apps = new Map<string, string>();
+  /** The host app last built for each project, and the tree it was built from: installed on the Duo when its host is not running. */
+  #apps = new Map<string, { app: string; tree: string }>();
   #udid: string | undefined;
 
   constructor(options: DuoOptions) {
@@ -84,9 +84,9 @@ export class DuoGroup {
     return seen !== undefined && this.#now() - seen < (this.#options.idleMs ?? DUO_IDLE_MS);
   }
 
-  /** The preview host just built for a project, for the Duo to install. */
-  built(laneId: string, app: string): void {
-    this.#apps.set(laneId, app);
+  /** The preview host just built for a project from `tree`, for the Duo to install. */
+  built(laneId: string, app: string, tree: string): void {
+    this.#apps.set(laneId, { app, tree });
   }
 
   /**
@@ -114,19 +114,33 @@ export class DuoGroup {
         ready = result.kind === 'reloaded';
       }
       if (!ready) {
-        const app = this.#apps.get(lane.id);
-        if (!app) return { frames: [], problems: ['iPhone Duo: the preview host has not been built yet.'] };
-        await sim.install(app);
-        if (!(await hot.launch(lane, map, sim, tree, key))) return none;
+        const built = this.#apps.get(lane.id);
+        if (!built) return { frames: [], problems: ['iPhone Duo: the preview host has not been built yet.'] };
+        await sim.install(built.app);
+        // It runs the code it was built from; a newer version is then reloaded into it, as on the project's own
+        // simulator. What it cannot reload waits for the next build: no older code is shown as this version.
+        if (!(await hot.launch(lane, map, sim, built.tree, key))) return none;
+        if (built.tree !== tree) {
+          const result = await hot.reload(lane, sim, tree, key);
+          if (result.kind === 'waits') return none;
+          if (result.kind !== 'reloaded') {
+            await hot.stop(lane.id, sim, key);
+            return { frames: [], problems: ['iPhone Duo: this version needs a build first; it is taken after the next one.'] };
+          }
+        }
       }
       const stills = new Stills(store, lane, versionId);
       const problems: string[] = [];
+      let stopped = false;
       for (const posture of DUO_POSTURES) {
+        if (stopped) break;
         await devices.fold(udid, posture.degrees);
         sim.display = posture.display;
-        for (const appearance of captureAppearances(map)) await withAppearance(sim, appearance, async () => {
+        for (const appearance of captureAppearances(map)) if (!stopped) await withAppearance(sim, appearance, async () => {
           for (const screen of map.screens) for (const state of screen.states) {
             if (!state.preview) continue;
+            // A hold, or a host that stopped: nothing more is taken.
+            if (stopped || !this.#options.mayRun(lane) || hot.running(key) === undefined) { stopped = true; return; }
             try {
               await hot.open(lane, sim, state.preview, key);
               const shot = await sim.capture();
@@ -137,6 +151,7 @@ export class DuoGroup {
               });
             } catch (error) {
               problems.push(`iPhone Duo, ${screen.id}/${state.id}: ${error instanceof Error ? error.message : String(error)}`);
+              if (!(await hot.alive(key, sim))) { hot.forget(key); stopped = true; return; }
             }
           }
         });

@@ -19,7 +19,7 @@ export const defaultClock = '2026-01-15T09:41:00+01:00';
  * `hot`: the host already runs the new code (hot.ts). Each state is opened in it rather than launched, so the reloaded
  * code stays loaded, and the host is left running. Coverage records stay those of the last build.
  */
-export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id, hot?: { open(preview: { file: string; name: string }): Promise<void>; stale?: () => boolean }): Promise<{ frames: Id[]; problems: string[]; dropped?: true }> {
+export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id, hot?: { open(preview: { file: string; name: string }): Promise<void>; stale?: () => boolean; only?: Set<string> }): Promise<{ frames: Id[]; problems: string[]; dropped?: true }> {
   const host = map.app.previewHost;
   if (!host) return { frames: [], problems: [] };
   const versionId = capturedVersion ?? store.state.laneVersions[lane.id]?.at(-1);
@@ -38,10 +38,14 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
       await sim.simctl('launch', sim.udid, 'com.apple.springboard').catch(() => undefined);
     }
     try {
-    for (const appearance of captureAppearances(map)) await withAppearance(sim, appearance, async () => {
+    // `only`: just these pictures, by subject. An appearance with none of them is not switched to.
+    const wanted = (appearance: 'light' | 'dark', screenId: string, stateId: string) => !hot?.only || hot.only.has(subjectKey({ screenId, stateId, appearance }));
+    for (const appearance of captureAppearances(map)) {
+    if (!map.screens.some((screen) => screen.states.some((state) => state.preview && wanted(appearance, screen.id, state.id)))) continue;
+    await withAppearance(sim, appearance, async () => {
     for (const screen of map.screens) {
       for (const state of screen.states) {
-        if (!state.preview) continue;
+        if (!state.preview || !wanted(appearance, screen.id, state.id)) continue;
         // Taken in the background and something newer came: stop here. What is in the log stays.
         if (hot?.stale?.()) throw dropped;
         const key = subjectKey({ screenId: screen.id, stateId: state.id, appearance });
@@ -95,6 +99,7 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
       }
     }
     });
+    }
     } catch (error) {
       if (error !== dropped) throw error;
       return { frames: await stills.done(), problems, dropped: true as const };

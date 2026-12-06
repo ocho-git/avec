@@ -26,6 +26,8 @@ export interface Capture {
 
 export class Stills {
   readonly frames: Id[] = [];
+  /** Pictures that were the same as the one already shown, and so not logged. */
+  unchanged = 0;
   #store: Store;
   #lane: Lane;
   #versionId: Id;
@@ -50,6 +52,14 @@ export class Stills {
           throw new Error('Capture has no valid screen size. Keep the previous still and retry the capture.');
         }
         const stored = await this.#store.putStill(capture.png);
+        // The same picture as the one already shown for this screen, with the same regions: nothing to log. The screen
+        // keeps its still from the version that last changed it.
+        const shown = this.#store.state.frames[this.#store.state.current[this.#lane.id]?.[subjectKey(capture.subject)] ?? ''];
+        if (shown && shown.image.hash === stored.hash && !shown.sizePreview === !capture.sizePreview && shown.source === capture.source
+          && JSON.stringify(shown.regions) === JSON.stringify(capture.regions) && JSON.stringify(shown.pinned) === JSON.stringify(capture.pinned)) {
+          this.unchanged++;
+          return;
+        }
         const scale = stored.width / capture.screen.width;
         if (!Number.isFinite(scale) || scale <= 0) throw new Error('Capture has an invalid image scale.');
         const frame: Frame = {

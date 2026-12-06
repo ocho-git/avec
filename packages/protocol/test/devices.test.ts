@@ -1,7 +1,7 @@
 // Device groups in the screen map: the agent keeps them, the map's check holds them to known families and sizes.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { IPHONE_SIZES, mapSizes, parseClientMessage, subjectKey, validateMap, type ScreenMap } from '../src/index.ts';
+import { IPHONE_SIZES, mapSizes, MAX_PICTURES, parseClientMessage, subjectKey, validateMap, type ScreenMap } from '../src/index.ts';
 
 const base = { version: 1, app: { name: 'App' }, screens: [{ id: 'Home', title: 'Home', states: [{ id: 'list', title: 'List' }] }], transitions: [], flows: [] };
 const withDevices = (devices: unknown) => ({ ...base, app: { ...base.app, devices } });
@@ -30,4 +30,12 @@ test('what is in view reaches the daemon only as a short list of keys', () => {
   assert.deepEqual(parseClientMessage(JSON.stringify({ t: 'inView', laneId: 'lane_1', keys: ['screen:Home/list'] })), { t: 'inView', laneId: 'lane_1', keys: ['screen:Home/list'] });
   assert.equal(parseClientMessage(JSON.stringify({ t: 'inView', laneId: 'lane_1', keys: [1] })), null);
   assert.equal(parseClientMessage(JSON.stringify({ t: 'inView', laneId: 'lane_1', keys: Array(501).fill('k') })), null);
+});
+
+test('a map that asks for too many pictures per change is turned away, plainly', () => {
+  const states = Array.from({ length: 160 }, (_, i) => ({ id: `s${i}`, title: `S${i}`, preview: { file: 'App/A.swift', name: `S${i}` } }));
+  const big = { version: 1, app: { name: 'A', devices: [{ family: 'iphone' }, { family: 'duo' }] }, screens: [{ id: 'A', title: 'A', states }], transitions: [], flows: [] };
+  const problems = validateMap(big);
+  assert.ok(problems.some((p) => p.includes(`At most ${MAX_PICTURES}`)), problems.join('\n'));
+  assert.deepEqual(validateMap({ ...big, screens: [{ id: 'A', title: 'A', states: states.slice(0, 10) }] }), []);
 });

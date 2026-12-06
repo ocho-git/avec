@@ -242,7 +242,16 @@ export function validateMap(input: unknown): string[] {
       if (i > 0 && !isText(step.tap)) problems.push(`Step ${i + 1} of flow "${flow.id}" needs the "tap" that leads to it.`);
     }
   }
+  // Every preview state is drawn at every size, in each appearance, after each change: bounded, so a redraw ends.
+  if (!problems.length) {
+    const previews = map.screens.reduce((n, screen) => n + (Array.isArray(screen.states) ? screen.states.filter((state) => isObject(state) && state.preview).length : 0), 0);
+    const pictures = previews * (mapSizes(map).length + (map.app.devices?.some((g) => g.family === 'duo') ? DUO_SIZES.length : 0)) * captureAppearances(map).length;
+    if (pictures > MAX_PICTURES) problems.push(`The map asks for ${pictures} pictures per change (${previews} states with a preview, every size, light and dark). At most ${MAX_PICTURES}: list fewer sizes in app.devices, or fewer states.`);
+  }
   return problems;
 }
+
+/** The most pictures one change may ask for: states with a preview × sizes × appearances. */
+export const MAX_PICTURES = 1500;
 
 export const captureAppearances = (map: ScreenMap): ('light' | 'dark')[] => map.app.appearances ?? ['light', 'dark'];

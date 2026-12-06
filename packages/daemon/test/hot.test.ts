@@ -9,7 +9,8 @@ import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
 import { bothGates, HotHosts } from '../src/capture/hot.ts';
-import { exactStills, launchHot } from '../src/capture/hot-previews.ts';
+import { buildPreviews, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
+import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
 import { Queue } from '../src/capture/simulator.ts';
 import { DuoGroup, DUO_POSTURES, type DuoDevices } from '../src/capture/duo.ts';
@@ -307,8 +308,10 @@ test('size previews line up with the same size in the next version, and never wi
   const second = 'v_two';
   s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: second, laneId: s.lane.id, n: 2, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
   const shot = await drawSizes(s.hot, s.store, s.lane, withPreviews, s.sim, second, one);
-  const light = shot.frames.map((id) => s.store.state.frames[id]!).find((f) => f.subject.appearance === 'light')!;
-  assert.equal(light.change, undefined, 'the same picture as the same size before: nothing changed');
+  assert.equal(shot.frames.length, 0, 'the same pictures as the same size before: nothing is logged');
+  const key = subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light', size: 'iPhone SE 3' });
+  const light = s.store.state.frames[s.store.state.current[s.lane.id]![key]!]!;
+  assert.equal(light.versionId, first, 'the screen keeps its still from the version that last changed it');
   // A still of the project's own size, with no size, is another subject.
   assert.notEqual(subjectKey(light.subject), subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' }));
 });
@@ -399,7 +402,7 @@ test('the Duo: nothing boots until someone wants it; then closed and open of eve
   duo.want(s.lane.id);
   assert.deepEqual((await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), versionId)).frames, []);
   assert.equal(d.said.length, 0, 'wanted, but no host built yet: not booted for nothing');
-  duo.built(s.lane.id, '/tmp/App.app');
+  duo.built(s.lane.id, '/tmp/App.app', treeOf(s.root));
   const shot = await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), versionId);
   assert.ok(d.said.includes('find') && d.said.includes('ready'));
   assert.deepEqual(d.said.filter((x) => x.startsWith('fold') || x.startsWith('shot')), ['fold:0', 'shot:1', 'shot:1', 'fold:180', 'shot:3', 'shot:3'], 'closed on the outer display, open on the inner');
@@ -424,7 +427,7 @@ test('the Duo meets both gates: a first build and a held change install and laun
   const s = setup();
   const d = fakeDuo();
   const duo = new DuoGroup({ hot: s.hot, mayRun: bothGates(s.lanes, s.runs), devices: d.devices });
-  duo.built(s.lane.id, '/tmp/App.app');
+  duo.built(s.lane.id, '/tmp/App.app', treeOf(s.root));
   duo.want(s.lane.id);
   const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
   assert.deepEqual((await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), versionId)).frames, []);
@@ -443,7 +446,7 @@ test('a hold stops the Duo’s host as well as the project’s own', async () =>
   s.allow();
   const d = fakeDuo();
   const duo = new DuoGroup({ hot: s.hot, mayRun: bothGates(s.lanes, s.runs), devices: d.devices });
-  duo.built(s.lane.id, '/tmp/App.app');
+  duo.built(s.lane.id, '/tmp/App.app', treeOf(s.root));
   duo.want(s.lane.id);
   await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), s.store.state.laneVersions[s.lane.id]!.at(-1)!);
   assert.ok(s.hot.running(duoKey(s.lane.id)) !== undefined);
@@ -569,3 +572,156 @@ test('a state whose previews did not change keeps its exact stills from the vers
   assert.deepEqual([now.versionId, now.sizePreview, now.image.hash, now.regions, now.change], ['v_same', undefined, was.image.hash, was.regions, undefined], 'the exact still, logged again for this version');
 });
 
+
+test('exact stills are kept per picture: light unchanged and dark changed, only dark is taken on screen', async () => {
+  const s = setup();
+  await running(s);
+  const own = ownSize({ width: 402, height: 874 })!;
+  const taken: string[] = [];
+  let appearance = 'light';
+  const sim = onScreen(s.sim, () => { taken.push(appearance); });
+  const ui = s.sim.simctl.bind(s.sim);
+  s.sim.simctl = async (...args: string[]) => { if (args[0] === 'ui' && args.length === 4) appearance = args[3]!; return ui(...args); };
+  const first = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, first, [own], own);
+  await exactStills(s.hot, s.store, s.lane, oneState, sim, first, s.hot.generation(s.lane.id));
+  taken.length = 0;
+
+  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_dark', laneId: s.lane.id, n: 9, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
+  const dark = pictures.get('402x874:true')!;
+  pictures.set('402x874:true', await sharp({ create: { width: 402, height: 874, channels: 3, background: '#333' } }).png().toBuffer());
+  try {
+    await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, 'v_dark', [own], own);
+  } finally { pictures.set('402x874:true', dark); }
+  await exactStills(s.hot, s.store, s.lane, oneState, sim, 'v_dark', s.hot.generation(s.lane.id));
+  assert.deepEqual(taken, ['dark'], 'only the changed picture');
+  const current = s.store.state.current[s.lane.id]!;
+  const now = (a: 'light' | 'dark') => s.store.state.frames[current[subjectKey({ screenId: 'Home', stateId: 'list', appearance: a })]!]!;
+  assert.deepEqual([now('light').versionId, now('light').sizePreview, now('dark').versionId, now('dark').sizePreview], ['v_dark', undefined, 'v_dark', undefined], 'both exact for this version');
+});
+
+/** A body-only edit to Home, committed, and its tree. */
+function edit(root: string, text = 'title + "!"') {
+  writeFileSync(join(root, 'Home.swift'), view.replace('Text(title)', `Text(${text})`));
+  return treeOf(root);
+}
+
+test('the Duo starts on the code its app was built from and reloads the newer version into it; what it cannot reload is not shown', async () => {
+  const s = setup();
+  s.allow();
+  const built = treeOf(s.root);
+  const d = fakeDuo();
+  const duo = new DuoGroup({ hot: s.hot, mayRun: bothGates(s.lanes, s.runs), devices: d.devices });
+  assert.ok(await s.hot.build(s.lane, duoMap, s.sim));
+  duo.built(s.lane.id, '/tmp/App.app', built);
+  duo.want(s.lane.id);
+  const newer = edit(s.root);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const shot = await duo.capture(s.store, s.lane, duoMap, newer, versionId);
+  assert.ok(shot.frames.length > 0);
+  assert.equal(s.hot.running(duoKey(s.lane.id)), newer, 'launched on the built tree, then reloaded to this version');
+  assert.ok(d.sim.calls.some((c) => c[0] === 'launch'), 'launched');
+
+  // A change that needs a build: nothing is taken, and no host is left claiming the newer tree.
+  await s.hot.stop(s.lane.id, d.sim as never, duoKey(s.lane.id));
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('let title: String', 'let title: String\n    let other: Int'));
+  const shape = treeOf(s.root);
+  const none = await duo.capture(s.store, s.lane, duoMap, shape, versionId);
+  assert.deepEqual(none.frames, []);
+  assert.match(none.problems.join(), /needs a build first/);
+  assert.equal(s.hot.running(duoKey(s.lane.id)), undefined);
+});
+
+test('a reload is checked against the disk before and after: a save in between drops the pictures and the host', async () => {
+  const s = setup();
+  await running(s);
+  const sim = onScreen(s.sim);
+  const tree = edit(s.root);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  await assert.rejects(reloadPreviews(s.hot, s.store, s.lane, oneState, sim, tree, versionId, () => { throw new Error('Source changed'); }), /Source changed/);
+  assert.ok(s.hot.running(s.lane.id) !== undefined, 'refused before the reload: the host is untouched');
+  let calls = 0;
+  const frames = Object.keys(s.store.state.frames).length;
+  await assert.rejects(reloadPreviews(s.hot, s.store, s.lane, oneState, sim, tree, versionId, () => { if (++calls > 1) throw new Error('Source changed'); }), /Source changed/);
+  assert.equal(s.hot.running(s.lane.id), undefined, 'saved during the reload: the host goes, and is built again');
+  assert.equal(Object.keys(s.store.state.frames).length, frames, 'nothing drawn under the older version');
+});
+
+test('a build the gate holds back is not made any other way', async () => {
+  const s = setup();
+  const records = { records: {} as never };
+  await assert.rejects(buildPreviews(s.hot, s.store, s.lane, oneState, onScreen(s.sim), records, undefined, () => undefined), new RegExp(RELOAD_WAITS.slice(0, 20)));
+  assert.equal(s.builds.n, 0);
+});
+
+test('a reload is all or nothing: one file loads, the next does not compile, and the host starts again on the code it was built with', async () => {
+  const s = setup((file) => (file.endsWith('Other.swift') ? 'error' : 'reloaded'));
+  await running(s);
+  const launched = s.hot.running(s.lane.id)!;
+  edit(s.root);
+  writeFileSync(join(s.root, 'Other.swift'), 'func other() -> Int { titel }\n');
+  const tree = treeOf(s.root);
+  const result = await s.hot.reload(s.lane, s.sim, tree);
+  assert.equal(result.kind, 'failed');
+  assert.equal(result.kind === 'failed' && result.relaunch, launched, 'to be started again on its built code');
+  assert.equal(s.hot.running(s.lane.id), undefined, 'stopped: nothing half new is shown');
+  assert.ok(s.sim.calls.some((c) => c[0] === 'terminate'));
+});
+
+test('an exact still is not carried where the preview shows less than it: a stitched still over a first-screen preview', async () => {
+  const s = setup();
+  await running(s);
+  const own = ownSize({ width: 402, height: 874 })!;
+  let shots = 0;
+  const sim = onScreen(s.sim, () => { shots++; });
+  // The exact still is stitched (tall); the preview, one screen.
+  const capture = (sim as unknown as { capture: () => Promise<Record<string, unknown>> }).capture;
+  (sim as unknown as { capture: () => Promise<unknown> }).capture = async () => ({ ...(await capture()), pinned: { top: 0, bottom: 0 } });
+  const first = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, first, [own], own);
+  await exactStills(s.hot, s.store, s.lane, oneState, sim, first, s.hot.generation(s.lane.id));
+  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_tall', laneId: s.lane.id, n: 9, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
+  await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, 'v_tall', [own], own);
+  shots = 0;
+  await exactStills(s.hot, s.store, s.lane, oneState, sim, 'v_tall', s.hot.generation(s.lane.id));
+  assert.equal(shots, 2, 'taken again on screen');
+});
+
+test('the Duo stops between states when a hold comes, at once', async () => {
+  const s = setup();
+  s.allow();
+  const d = fakeDuo();
+  const three = { ...duoMap, screens: [{ ...duoMap.screens[0]!, states: [0, 1, 2].map((n) => ({ id: `s${n}`, title: `S${n}`, preview: { file: 'App/Home.swift', name: `S${n}` } })) }] } as unknown as ScreenMap;
+  let allowed = true;
+  const duo = new DuoGroup({ hot: s.hot, mayRun: (lane) => allowed && bothGates(s.lanes, s.runs)(lane), devices: d.devices });
+  assert.ok(await s.hot.build(s.lane, three, s.sim));
+  duo.built(s.lane.id, '/tmp/App.app', treeOf(s.root));
+  duo.want(s.lane.id);
+  const capture = (d.sim as unknown as { capture: () => Promise<unknown> }).capture.bind(d.sim);
+  let shots = 0;
+  Object.assign(d.sim, { async capture() { if (++shots === 1) allowed = false; return capture(); } });
+  const started = Date.now();
+  const shot = await duo.capture(s.store, s.lane, three, treeOf(s.root), s.store.state.laneVersions[s.lane.id]!.at(-1)!);
+  assert.equal(shots, 1, 'nothing after the hold');
+  assert.equal(shot.frames.length, 1);
+  assert.ok(Date.now() - started < 3000, 'no waiting on states that will not come');
+});
+
+test('what is in view counts only from the owner’s page, for a project here, and is bounded', async () => {
+  const root = repo();
+  const own = await startDaemon({ port: 0, home: temp('home-v'), tidyStills: false, hotLibrary: async () => '/lib/AvecHotReload' });
+  try {
+    const at = `http://127.0.0.1:${own.port}`;
+    const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: root }) })).json()) as Lane;
+    const ws = new WebSocket(`ws://127.0.0.1:${own.port}/sync`, { headers: { 'x-avec-owner': own.ownerKey } });
+    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+    ws.send(JSON.stringify({ t: 'hello', canvasId: 'local', since: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    ws.send(JSON.stringify({ t: 'inView', laneId: 'lane_nowhere', keys: ['light:screen:Home/list'] }));
+    ws.send(JSON.stringify({ t: 'inView', laneId: lane.id, keys: [...Array.from({ length: 499 }, (_, i) => `light:screen:Home/s${i}`), `light:screen:${'x'.repeat(400)}`] }));
+    await until(() => own.hot.inView(lane.id).size > 0, 'heard');
+    assert.equal(own.hot.inView('lane_nowhere').size, 0, 'a project that is not here is ignored');
+    assert.equal(own.hot.inView(lane.id).size, 499, 'bounded: a key too long is left out');
+    ws.close();
+  } finally { await own.close(); }
+});
