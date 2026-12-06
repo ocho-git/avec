@@ -77,6 +77,8 @@ export class Approvals {
 
   /** Asks the owner. Returns the request's id at once; `answer(id)` waits for what they say. */
   ask(laneId: Id, sessionId: string, tool: string, input: Record<string, unknown>): Id {
+    // Waiting on a permission is a sign of life: the turn is not swept as stale while it waits.
+    this.lanes.touch(sessionId);
     const lane = this.store.state.lanes[laneId];
     const requestId = newId('ap');
     let resolve!: (answer: Answer) => void;

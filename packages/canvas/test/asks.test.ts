@@ -84,3 +84,17 @@ test('which comments in a thread ask its agent, and whose request runs on this M
   add({ kind: 'system' }, { type: 'comment.delivered', commentId: 'c_a1', sessionId: 's1' } as Op);
   assert.deepEqual(othersRunning(state, { here: {} }).map((r) => r.comment.id), ['c_a1']);
 });
+
+test('a held request: the owner is told why and what to do, anyone else that it waits for the owner', () => {
+  const { state, add, say } = canvas();
+  add(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 });
+  say(anna, 'h1', '@claude make it pink');
+  add({ kind: 'system' }, { type: 'delivery.held', laneId: 'lane_zw', agent: 'claude', commentIds: ['c_h1'], note: 'The chat is in auto, which may act without asking.' });
+  const forAnna = requestState(state, 'th_h1', as('p_anna'));
+  assert.equal(forAnna && requestLine(forAnna), 'Waiting for Jip to pass this on to Claude');
+  const forJip = requestState(state, 'th_h1', as('p_jip'));
+  assert.equal(forJip && requestLine(forJip), 'Held: Your chat is in auto, which may act without asking. Switch it out of that mode to pass this on, or answer here.');
+  add({ kind: 'system' }, { type: 'delivery.held', laneId: 'lane_zw', agent: 'claude', commentIds: ['c_h1'], note: 'Avec does not know yet whether the chat asks before it acts.' });
+  const unknown = requestState(state, 'th_h1', as('p_jip'));
+  assert.match((unknown && requestLine(unknown)) ?? '', /^Held: Avec does not know yet whether your chat asks before it acts\. Send a message in it, or answer here\.$/);
+});

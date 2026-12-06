@@ -6,6 +6,26 @@ import type { Directory } from './directory.ts';
 import { joinHuddle, type HuddleConfig } from './huddle.ts';
 import { readSessionClaims, signSession, verifyIdToken, type Jwk } from './identity.ts';
 
+/** Whose open connections to close: a person's browsers, or one Mac. */
+export type Disconnect = { person: string } | { host: string };
+
+/**
+ * Tries a room call up to three times. A connection left open after someone was let go keeps working, so a
+ * failure is said, not swallowed. True when it went through.
+ */
+async function retried(call: () => Promise<unknown>): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await call();
+      return true;
+    } catch (error) {
+      console.error(`a room call failed (attempt ${attempt + 1} of 3): ${error instanceof Error ? error.message : String(error)}`);
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 200 * (attempt + 1)));
+    }
+  }
+  return false;
+}
+
 export interface ApiDeps {
   dir: Directory;
   /** Google's public keys, by key id. */
@@ -21,7 +41,10 @@ export interface ApiDeps {
   /** Sends an email (invites). Without it an invite is a link to pass on by hand. */
   mail?: (to: string, message: { subject: string; text: string; html: string }) => Promise<unknown>;
   /** Closes every connection of someone taken off a canvas, at once. */
-  kick?: (canvasId: string, personId: string) => Promise<unknown>;
+  /** Takes someone off a canvas's room. `removal` names the removal, so asking again does not say it twice. */
+  kick?: (canvasId: string, personId: string, removal?: number) => Promise<unknown>;
+  /** Closes what is open on a canvas for a person's browsers (signed out) or for one Mac (unlinked), without taking anyone off. */
+  disconnect?: (canvasId: string, target: Disconnect) => Promise<unknown>;
   now?: () => number;
 }
 
@@ -111,8 +134,12 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
   }
 
   // Ends every session of this person, on every browser, this one too. For a lost laptop or a cookie that leaked.
+  // Pages already open stay connected after their session ends, so every canvas closes them too.
   if (route === 'POST /api/signout/everywhere') {
     await deps.dir.endSessions(me.id);
+    const canvases = deps.disconnect ? await deps.dir.canvasesOf(me.id) : [];
+    const closed = await Promise.all(canvases.map((c) => retried(() => deps.disconnect!(c.id, { person: me.id }))));
+    if (closed.includes(false)) return json(502, { error: 'Signed out everywhere, but a canvas still has a page of yours open. Try again in a moment.' }, { 'set-cookie': setCookie('', 0) });
     return json(200, {}, { 'set-cookie': setCookie('', 0) });
   }
 
@@ -143,16 +170,28 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
   }
   const host = /^DELETE \/api\/hosts\/(host_[a-z0-9]{6,40})$/.exec(route);
   if (host) {
+    // The Mac's open connection keeps working until its canvas closes it.
+    // Looked up unlinked or not: asking again after a failed close must close it.
+    const linked = await deps.dir.hostOwnedBy(host[1]!, me.id);
     await deps.dir.revokeHost(host[1]!, me.id);
+    if (linked && deps.disconnect && !(await retried(() => deps.disconnect!(linked.canvas, { host: linked.id })))) {
+      return json(502, { error: 'Unlinked, but the Mac is still connected to the canvas. Try again in a moment.' });
+    }
     return json(200, {});
   }
 
   // Taking someone off a canvas: its owner only. They are let go at once and stay out until invited again.
   const removal = /^DELETE \/api\/c\/([A-Za-z0-9_-]{1,64})\/members\/(p_[A-Za-z0-9]{3,40})$/.exec(route);
   if (removal) {
-    const done = await deps.dir.remove(removal[1]!, me.id, removal[2]!);
-    if (done !== true) return refuse(403, done);
-    await deps.kick?.(removal[1]!, removal[2]!).catch(() => undefined);
+    const [canvasId, personId] = [removal[1]!, removal[2]!];
+    const done = await deps.dir.remove(canvasId, me.id, personId);
+    // Taken off already, but their connections may not have closed: the owner can ask again.
+    const again = done !== true && (await deps.dir.role(canvasId, me.id)) === 'owner' && (await deps.dir.removedFrom(canvasId)).some((r) => r.person === personId);
+    if (done !== true && !again) return refuse(403, done);
+    const decided = (await deps.dir.removedFrom(canvasId)).find((r) => r.person === personId)?.at;
+    if (deps.kick && !(await retried(() => deps.kick!(canvasId, personId, decided)))) {
+      return json(502, { error: 'Taken off the canvas, but a page of theirs is still open. Try again in a moment.' });
+    }
     return json(200, {});
   }
 

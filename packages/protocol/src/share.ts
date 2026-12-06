@@ -11,8 +11,9 @@
 import type { LogEntry, Op } from './ops.ts';
 import type { Actor, Comment, Id } from './records.ts';
 import { laneOfTake, type CanvasState } from './state.ts';
-import { mayChangeThread, mayRemoveMark } from './permissions.ts';
+import { judgedAs, mayChangeThread, mayRemoveMark, PANE_PERSON } from './permissions.ts';
 import { capReply, parseMentions } from './text.ts';
+import { badShape } from './shape.ts';
 
 /** What a host sends up: its own entries only, never ones it copied down, with nothing private in them. */
 export function forShare(entry: LogEntry): LogEntry | undefined {
@@ -20,10 +21,16 @@ export function forShare(entry: LogEntry): LogEntry | undefined {
   const { op } = entry;
   if (op.type !== 'lane.registered') return entry;
   // The folder's name is enough for others to recognise the lane. The path on this Mac stays on this Mac.
-  return { ...entry, op: { ...op, lane: { ...op.lane, repoRoot: op.lane.repoRoot.split('/').filter(Boolean).at(-1) ?? '' } } };
+  return { ...entry, op: { ...op, lane: { ...op.lane, repoRoot: folderName(op.lane.repoRoot) } } };
 }
 
+/** The last part of a path: what others see of a lane's folder. */
+const folderName = (path: string): string => path.split('/').filter(Boolean).at(-1) ?? '';
+
 type Person = Actor & { kind: 'person' };
+
+/** What the canvas beside a Claude chat may send up, as on its own Mac (daemon: VIEWER_OPS). */
+const PANE_OPS = new Set<string | undefined>(['thread.opened', 'comment.added', 'thread.seen', 'thread.resolved', 'thread.reopened', 'stroke.added', 'stroke.removed', 'media.added', 'media.removed']);
 
 /**
  * What the room does with an entry a host forwards. A host speaks for its own lanes and for its owner, and
@@ -35,75 +42,132 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
   // A take's id stands in for a lane id: it is this Mac's when its iteration's lane is.
   const mine = (laneId: Id | undefined): boolean => laneId !== undefined && (state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''])?.host === host;
   const iterationMine = (id: Id): boolean => mine(state.iterations[id]?.laneId);
+  // A session whose turns ran on a lane of another Mac.
+  const sessionElsewhere = (sessionId: string): boolean => {
+    const running = state.turns[state.running[sessionId] ?? ''];
+    if (running && !mine(running.laneId)) return true;
+    return Object.values(state.turns).some((t) => t.sessionId === sessionId && !mine(t.laneId));
+  };
   // A person on a host's local page is that Mac's owner, whatever the local page called them.
-  const who = (actor: Actor): Actor | string => {
-    if (actor.kind === 'person') return owner;
-    if (actor.kind === 'agent') return mine(actor.laneId) ? actor : 'An agent of a lane on another Mac.';
-    return actor;
+  // Only the three kinds of actor there are, rebuilt from their known fields.
+  const who = (actor: unknown): Actor | string => {
+    const a = (typeof actor === 'object' && actor !== null ? actor : {}) as Record<string, unknown>;
+    // Written in the canvas beside a Claude chat: still the owner, with the mark that says so, so every Mac judges it
+    // as the pane's. The mark goes only on this Mac's own owner, as it says; nothing else can put it on anyone.
+    if (a.kind === 'person') return a.pane === true || a.id === PANE_PERSON ? { ...owner, pane: true } : owner;
+    if (a.kind === 'agent') {
+      if (typeof a.laneId !== 'string' || (a.agent !== 'claude' && a.agent !== 'codex' && a.agent !== 'generic')) return 'Not an agent.';
+      if (!mine(a.laneId)) return 'An agent of a lane on another Mac.';
+      return { kind: 'agent', agent: a.agent, laneId: a.laneId, ...(typeof a.sessionId === 'string' ? { sessionId: a.sessionId } : {}) };
+    }
+    if (a.kind === 'system') return { kind: 'system' };
+    return 'Nobody the room knows.';
   };
   const actor = who(entry.actor);
   if (typeof actor === 'string') return actor;
+  // The pane writes comments and marks and says what it has seen; it answers, grants and trusts nothing.
+  const pane = actor.kind === 'person' && actor.pane === true;
+  if (pane && !PANE_OPS.has(entry.op?.type)) return 'Claude’s pane answers nothing: its owner answers in their own browser.';
+  // Whose these words are: the entry's own author, marked as the pane's whenever the entry is.
+  const authorOf = (named: unknown): Actor | string => (pane ? actor : who(named));
+  const as = judgedAs(actor) ?? owner.id;
+  const shape = badShape(trimmed(entry.op));
+  if (shape) return shape;
   // Where the latest change wins by its time, a Mac's clock must not be able to win every time by running ahead.
   // The room's own time caps it. An honest Mac forwards after the fact, so its time is usually kept as it was,
-  // and both logs tell the same story.
+  // and both logs tell the same story. The same goes for the times a thread and a comment carry inside them.
   const at = Number.isFinite(entry.at) ? Math.min(entry.at, now) : now;
+  const capped = (time: number) => Math.min(time, at);
   const accept = (op: Op): Omit<LogEntry, 'seq'> => ({ at, actor, op, origin: { host, seq: entry.seq } });
-  // The room re-applies the rules a canvas's comments get: tags read from the text, and an agent's reply kept to one line.
-  const cleaned = (comment: Comment, author: Actor): Comment | string => {
+  // The room re-applies the rules a canvas's comments get: tags read from the text, and an agent's reply kept to
+  // one line. Only an agent replies, and an agent only replies, in a thread on its own lane.
+  const cleaned = (comment: Comment, author: Actor, laneId: Id): Comment | string => {
+    if ((author.kind === 'agent') !== (comment.reply !== undefined)) return author.kind === 'agent' ? 'An agent only replies.' : 'Only an agent replies.';
+    if (author.kind === 'agent' && author.laneId !== laneId) return 'An agent replies only on its own lane.';
+    const createdAt = capped(comment.createdAt);
     if (comment.reply) {
-      const text = capReply(String(comment.text ?? ''));
-      return text ? { ...comment, author, text, mentions: [] } : 'An empty reply.';
+      const text = capReply(comment.text);
+      return text ? { ...comment, author, text, mentions: [], createdAt } : 'An empty reply.';
     }
-    const text = typeof comment.text === 'string' ? comment.text : '';
-    if (!text.trim() || text.length > 4000) return 'A comment needs text, at most 4000 characters.';
-    return { ...comment, author, mentions: parseMentions(text) };
+    if (!comment.text.trim() || comment.text.length > 4000) return 'A comment needs text, at most 4000 characters.';
+    return { ...comment, author, mentions: parseMentions(comment.text), createdAt };
   };
-  const { op } = entry;
+  const op = trimmed(entry.op);
 
   switch (op.type) {
     case 'lane.registered': {
       const known = state.lanes[op.lane.id];
       if (known && known.host !== host) return 'That lane belongs to another Mac.';
-      return accept({ ...op, lane: { ...op.lane, owner: owner.id, host } });
+      // A take's id stands in for a lane id: a lane may not take one.
+      if (state.takeOf[op.lane.id]) return 'That id is a take’s.';
+      // The folder's name only, whatever the Mac sent: a full path could pass for a checkout on someone else's Mac.
+      return accept({ ...op, lane: { ...op.lane, repoRoot: folderName(op.lane.repoRoot), owner: owner.id, host } });
     }
     case 'turn.started':
+      if (state.turns[op.turnId]) return 'Bad or reused id.';
+      if (sessionElsewhere(op.sessionId)) return 'That session is another Mac’s.';
+      return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'file.changed':
+    case 'turn.ended':
+      // Turns are kept per session: another Mac's session must not be started, changed or ended from here.
+      if (sessionElsewhere(op.sessionId)) return 'That session is another Mac’s.';
+      return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'agent.message':
     case 'approval.needed':
-    case 'turn.ended':
     case 'map.updated':
     case 'build.published':
     case 'capture.updated':
     case 'delivery.held':
     case 'work.updated':
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
+    // An id names one thing for good: a version, a still or a turn another Mac already holds is never replaced.
     case 'version.created':
+      if (state.versions[op.version.id]) return 'Bad or reused id.';
       return mine(op.version.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'frame.captured':
+      if (state.frames[op.frame.id]) return 'Bad or reused id.';
       return mine(op.frame.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'comment.delivered': {
       const thread = state.threads[state.comments[op.commentId]?.threadId ?? ''];
       return thread && mine(thread.anchor.laneId) ? accept(op) : 'Not a comment for a lane of this Mac.';
     }
     case 'thread.opened': {
-      const author = who(op.comment.author);
-      if (typeof author === 'string') return author;
-      if (author.kind === 'system') return 'A comment needs an author.';
+      const writer = authorOf(op.comment.author);
+      if (typeof writer === 'string') return writer;
+      if (writer.kind === 'system') return 'A comment needs an author.';
       if (state.threads[op.thread.id] || state.comments[op.comment.id]) return 'Bad or reused id.';
+      // The comment that opens a thread is in that thread, not one somewhere else.
+      if (op.comment.threadId !== op.thread.id) return 'The comment is not in the thread it opens.';
       if (!state.lanes[op.thread.anchor.laneId]) return 'The comment is not attached to a known lane.';
+      // What the thread points at is on its own lane: a still or a version of another lane would lend its
+      // component, source and labels to this one.
+      const laneOfThread = op.thread.anchor.laneId;
+      const web = op.thread.anchor.web;
+      if (web?.referenceFrameId && state.frames[web.referenceFrameId]?.laneId !== laneOfThread) return 'The still is not on the thread’s lane.';
+      if (web?.versionId && state.versions[web.versionId]?.laneId !== laneOfThread) return 'The version is not on the thread’s lane.';
+      if (op.thread.versionId && state.versions[op.thread.versionId]?.laneId !== laneOfThread) return 'The version is not on the thread’s lane.';
       if (op.comment.reply && !mine(op.thread.anchor.laneId)) return 'A reply in a thread on another Mac.';
-      const comment = cleaned(op.comment, author);
-      return typeof comment === 'string' ? comment : accept({ ...op, comment });
+      const comment = cleaned(op.comment, writer, op.thread.anchor.laneId);
+      if (typeof comment === 'string') return comment;
+      // A thread starts open, now: a time ahead of the room's would let nobody change it again.
+      const t = op.thread;
+      const thread = {
+        ...t, createdAt: capped(t.createdAt),
+        ...(t.statusAt !== undefined ? { statusAt: capped(t.statusAt) } : {}),
+        ...(t.reopenedAt !== undefined ? { reopenedAt: capped(t.reopenedAt) } : {}),
+        ...(t.releasedAt !== undefined ? { releasedAt: capped(t.releasedAt) } : {}),
+      };
+      return accept({ ...op, thread, comment });
     }
     case 'comment.added': {
-      const author = who(op.comment.author);
-      if (typeof author === 'string') return author;
-      if (author.kind === 'system') return 'A comment needs an author.';
+      const writer = authorOf(op.comment.author);
+      if (typeof writer === 'string') return writer;
+      if (writer.kind === 'system') return 'A comment needs an author.';
       const thread = state.threads[op.comment.threadId];
       if (!thread || state.comments[op.comment.id]) return 'No such thread, or a reused id.';
       // An agent answers only in threads on its own Mac's lanes.
       if (op.comment.reply && !mine(thread.anchor.laneId)) return 'A reply in a thread on another Mac.';
-      const comment = cleaned(op.comment, author);
+      const comment = cleaned(op.comment, writer, thread.anchor.laneId);
       return typeof comment === 'string' ? comment : accept({ ...op, comment });
     }
     case 'thread.resolved':
@@ -111,7 +175,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'thread.released':
       // The owner, on the Mac's own page, by the same rule as anyone on the shared canvas.
       if (!state.threads[op.threadId]) return 'There is no such thread.';
-      return mayChangeThread(state, op.threadId, owner.id, {}, canvasOwner) ? accept(op) : 'Only whoever started this thread, the owner of its Mac, or the canvas’s owner can change it.';
+      return mayChangeThread(state, op.threadId, as, {}, canvasOwner && !pane) ? accept(op) : 'Only whoever started this thread, the owner of its Mac, or the canvas’s owner can change it.';
     case 'thread.seen':
       return state.threads[op.threadId] ? accept(op) : 'There is no such thread.';
     // The owner, on the Mac's own page: who may use this Mac, and answers to requests on its lanes.
@@ -123,20 +187,26 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     }
     case 'stroke.added': {
       if (state.strokes[op.stroke.id]) return 'Bad or reused id.';
-      return accept({ ...op, stroke: { ...op.stroke, author: owner } });
+      return accept({ ...op, stroke: { ...op.stroke, author: actor as Person } });
     }
     case 'stroke.removed':
-      return mayRemoveMark(state.strokes[op.strokeId]?.author, owner.id, {}, canvasOwner) ? accept(op) : 'Only whoever drew it, or the canvas’s owner, can remove a drawing.';
+      return mayRemoveMark(state.strokes[op.strokeId]?.author, as, {}, canvasOwner && !pane) ? accept(op) : 'Only whoever drew it, or the canvas’s owner, can remove a drawing.';
     case 'media.removed':
-      return mayRemoveMark(state.media[op.mediaId]?.author, owner.id, {}, canvasOwner) ? accept(op) : 'Only whoever added it, or the canvas’s owner, can remove a picture.';
+      return mayRemoveMark(state.media[op.mediaId]?.author, as, {}, canvasOwner && !pane) ? accept(op) : 'Only whoever added it, or the canvas’s owner, can remove a picture.';
     case 'media.added': {
       if (state.media[op.media.id]) return 'Bad or reused id.';
-      return accept({ ...op, media: { ...op.media, author: owner } });
+      return accept({ ...op, media: { ...op.media, author: actor as Person } });
     }
     case 'iteration.asked':
       if (state.iterations[op.iteration.id]) return 'Bad or reused id.';
       return mine(op.iteration.laneId) ? accept(op) : 'Not a lane of this Mac.';
-    case 'iteration.planned':
+    case 'iteration.planned': {
+      if (!iterationMine(op.iterationId)) return 'Not an iteration on a lane of this Mac.';
+      // Each take id is new: not another iteration's take, and not a lane's id.
+      const ids = op.takes.map((t) => t.id);
+      if (new Set(ids).size !== ids.length || ids.some((id) => state.takeOf[id] || state.lanes[id] || state.laneVersions[id])) return 'A take id that is already in use.';
+      return accept(op);
+    }
     case 'take.updated':
     case 'iteration.noted':
     case 'iteration.decided':
@@ -171,4 +241,21 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
 export function comparable(state: CanvasState): Omit<CanvasState, 'seq'> {
   const { seq: _seq, ...rest } = state;
   return rest;
+}
+
+/**
+ * A still's text cut to what anyone reads of it: iOS gives labels and values of any length, and a Mac from before
+ * this does not cut them itself. Cut here, the still is kept; refused, a whole screen would be missing for one label.
+ */
+function trimmed(op: Op): Op {
+  if (op.type !== 'frame.captured' || typeof op.frame !== 'object' || op.frame === null || !Array.isArray(op.frame.regions)) return op;
+  const cut = (v: unknown, max = 2000) => (typeof v === 'string' && v.length > max ? v.slice(0, max) : v);
+  const fields = ['label', 'value', 'identifier', 'parent', 'component', 'source', 'classes'] as const;
+  const regions = op.frame.regions.map((r) => {
+    if (typeof r !== 'object' || r === null) return r;
+    const out = { ...r } as Record<string, unknown>;
+    for (const f of fields) if (f in out) out[f] = cut(out[f]);
+    return out as unknown as typeof r;
+  });
+  return { ...op, frame: { ...op.frame, title: cut(op.frame.title, 500) as string, regions } };
 }

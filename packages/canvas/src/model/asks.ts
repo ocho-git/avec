@@ -73,7 +73,7 @@ export function mayPrompt(state: CanvasState, lane: Lane | undefined, viewer: Pi
  *   held      the Mac holds it back for now, and says why (the owner's open chat lets the agent act without asking)
  */
 export type RequestState =
-  | { kind: 'held'; agent: AgentKind; commentId: Id; note: string }
+  | { kind: 'held'; agent: AgentKind; commentId: Id; note: string; owner: string; mine: boolean }
   | { kind: 'rejected'; agent: AgentKind; commentId: Id }
   | { kind: 'asking'; agent: AgentKind; commentId: Id; owner: string; mine: boolean }
   | { kind: 'offline'; agent: AgentKind; commentId: Id; owner: string };
@@ -94,7 +94,10 @@ export function requestState(state: CanvasState, threadId: Id, viewer: Viewer): 
     return { kind: 'asking', agent, commentId: comment.id, owner: ownerName(state, lane, viewer), mine };
   }
   const held = state.held?.[`${thread.anchor.laneId}:${agent}`];
-  if (held?.commentIds.includes(comment.id)) return { kind: 'held', agent, commentId: comment.id, note: held.note ?? 'Held on the Mac for now.' };
+  if (held?.commentIds.includes(comment.id)) {
+    const mine = viewer.me !== null && ownsLane(lane, viewer.me, viewer.here);
+    return { kind: 'held', agent, commentId: comment.id, note: held.note ?? '', owner: ownerName(state, lane, viewer), mine };
+  }
   if (laneOffline(lane, viewer)) return { kind: 'offline', agent, commentId: comment.id, owner: ownerName(state, lane, viewer) };
   return null;
 }
@@ -104,8 +107,15 @@ export function requestLine(r: RequestState): string {
   switch (r.kind) {
     case 'rejected':
       return `Not passed on to ${agentName(r.agent)}`;
-    case 'held':
-      return r.note;
+    case 'held': {
+      // The owner is told why and what to do; whoever else sees it, that it waits for the owner.
+      if (!r.mine) return `Waiting for ${r.owner} to pass this on to ${agentName(r.agent)}`;
+      const why = r.note.replace(/^Held: /, '');
+      const unknown = !why || /does not know/.test(why);
+      return unknown
+        ? `Held: Avec does not know yet whether your chat asks before it acts. Send a message in it, or answer here.`
+        : `Held: ${why.replace(/^(the|your) chat/i, 'Your chat')} Switch it out of that mode to pass this on, or answer here.`;
+    }
     case 'asking':
       return `Waiting for ${r.owner} to allow this`;
     case 'offline':

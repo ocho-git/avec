@@ -4,6 +4,7 @@
 // The stream comes in sizes (1x, 2x, 3x; @avec/protocol). This viewer asks for the sharpest its panel can show and
 // steps down and up by what it measures (model/ladder.ts): skipping ahead when decoding falls behind, and the round
 // trip of a ping that travels back behind the video.
+import { retry, watchLine, type Liveness, type Retry } from './connection.ts';
 import { isRung, type Rung } from '@avec/protocol';
 import { ladderStep, startLadder, type Ladder, type LadderEvent } from '../model/ladder.ts';
 import { codecOf, emptyStream, parseChunk, streamMessage, type StreamState } from '../model/stream.ts';
@@ -65,7 +66,10 @@ export class RoomStream {
   skips = 0;
   #ladder: Ladder;
   #sending: Rung | null = null;
-  #beat: ReturnType<typeof setInterval> | undefined;
+  /** The open line's watch: a ping a second, and a line that answers nothing for five is dropped and tried again. */
+  #line: Liveness | undefined;
+  /** Tries again after a drop the viewer did not ask for: a blip, a deploy, a laptop waking. */
+  #again: Retry | undefined;
   #pingMs: number | null = null;
   /**
    * Since when the size now asked for has been on screen (its first picture drawn). A ping sent before that measured
@@ -135,32 +139,48 @@ export class RoomStream {
 
   open(): void {
     this.#closed = false;
+    this.#again ??= retry(() => { if (!this.#closed && !this.#ws) this.open(); });
     const ws = new WebSocket(this.#url);
     ws.binaryType = 'arraybuffer';
     // The size first, before the room's default would matter; then a ping a second, which also moves the ladder.
+    // Gone, by a close event or by not answering: shown as not live, and tried again unless the viewer closed it.
+    const lost = () => {
+      if (this.#ws !== ws) return;
+      this.#line?.stop();
+      this.#ws = null;
+      this.#state = { ...this.#state, live: false, driver: this.#state.driver };
+      this.#onState({ ...this.#state, refused: this.#closed ? null : this.#state.refused });
+      if (!this.#closed && !this.#state.refused) this.#again?.later();
+      try {
+        ws.close();
+      } catch {
+        // Already closed.
+      }
+    };
     ws.onopen = () => {
       if (this.#ws !== ws) return;
+      this.#again?.worked();
       this.#ask();
-      clearInterval(this.#beat);
-      this.#beat = setInterval(() => {
-        this.#say({ t: 'ping', n: performance.now() });
-        this.#step({ kind: 'tick' });
-      }, PING_MS);
+      this.#line?.stop();
+      this.#line = watchLine({
+        ping: () => {
+          this.#say({ t: 'ping', n: performance.now() });
+          this.#step({ kind: 'tick' });
+        },
+        beatMs: PING_MS,
+        answerMs: 5000,
+        dead: lost,
+      });
     };
     ws.onmessage = (e) => {
+      if (this.#ws === ws) this.#line?.heard();
       if (typeof e.data === 'string') {
         if (this.#text(e.data)) return;
         this.#state = streamMessage(this.#state, e.data);
         this.#onState(this.#state);
       } else this.#chunk(e.data as ArrayBuffer);
     };
-    ws.onclose = () => {
-      if (this.#ws !== ws) return;
-      clearInterval(this.#beat);
-      this.#ws = null;
-      this.#state = { ...this.#state, live: false, driver: this.#state.driver };
-      this.#onState({ ...this.#state, refused: this.#closed ? null : this.#state.refused });
-    };
+    ws.onclose = lost;
     this.#ws = ws;
   }
 
@@ -190,7 +210,9 @@ export class RoomStream {
   }
 
   close(): void {
-    clearInterval(this.#beat);
+    this.#line?.stop();
+    this.#again?.stop();
+    this.#again = undefined;
     this.#closed = true;
     const ws = this.#ws;
     this.#ws = null;

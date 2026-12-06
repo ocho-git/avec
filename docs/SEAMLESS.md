@@ -259,3 +259,26 @@ Track B comes before setup because it changes what setup has to install.
 3. **One address once shared,** if spike 6 passes? I would say yes.
 4. **The default pace:** picked by itself (as they come when idle, at a pause while you type)? I would say yes.
 5. **Worktree sessions become lanes by themselves?** I would say yes; it is the plan's step 5 with almost no interface to design.
+
+## What was built (1 December 2026, version 0.5.0)
+
+Both parts, joined on one branch and not yet released. Part 1 is the other thread's work (its notes are in `docs/OPEN.md` and the commit history); Part 2 is below.
+
+**The calls, as answered.** Updates by themselves: yes, but only for a version signed with the release key, which does not exist yet. The allow rule: not needed; reading a thread and replying run without a prompt by default (`quietTools`), building and capturing always ask. One address once shared: not now; the local and shared canvases link to each other. The default pace: not built (comments come as they come, at the end of a turn). Worktree sessions: become lanes by themselves, under their project, and their first build waits like any new project's.
+
+**Track A, setup.** One line (`install.sh` from the latest version; checks the download, runs nothing if cut short, says each change with how to undo it), then `/avec`. `avec open` and `avec setup` print a link that works once, for a minute; the key is never printed. Versions are said on every connection and the status line says which side to update. `avec capture` finds the simulator. `--help` after any command. `avec doctor` ends with a real round trip to the linked chat. Self-update: at a quiet moment, signed only, checked again before the switch, back to the version before by itself if the new one does not start, `avec rollback`, `avec update --off`. `avec stop` lasts until `avec start`. Two daemons started at once open the store once.
+
+**Track B, the chat and the canvas.** A held stream (`curl -N` to `/native/wait`) instead of a poll, with a held request and the poll as fallbacks. A delivery in three parts: the person's line as a notice Claude never reads, the note for Claude with the standing rules once, and a neutral prompt. The status line always says where Avec stands or the one fix. Avec's tool calls as one quiet line. Tools from the plugin itself, the tool server kept for Codex, woken turns and older Claude Code. The plugin starts Avec from fixed places only, never from anything a project sets. The chat last typed in gets comments; a chat that ends frees the lane; `/clear` keeps it working. A running turn says it is alive once a minute. The canvas beside the chat is a viewer that cannot answer for its owner.
+
+**Track C, sharing.** Share sends the project's name; a link just started from this Mac's canvas needs one approval, any other gets the full page. The approval page says what is approved; Copy invite link after it. The kept canvases are forgotten at sign-out.
+
+**What the spikes changed.** `prompt.compose` is refused on a Mac with managed settings, and so are the classic prompt and stop hooks; each refusal costs a turn, so none is hooked. `$.http.fetch` stops at 30 s, hence the curl stream. The Browser pane blocks a public page reaching 127.0.0.1, hence two addresses.
+
+**Not proven, and who tries it:**
+- Everything in a real Claude chat: the status line, a comment arriving within a second, the quiet tool rows, `/avec` opening the Browser pane, the plugin starting Avec after `avec stop`/`avec start`. Jip, about ten minutes (notes 9, 10 and 12 have the steps).
+- The app showing turns a headless run added (note 15). Jip.
+- Chrome and Safari reaching the local daemon from avec.dev (note 14). Jip, before one address is reconsidered.
+- A real signed release, a real self-update and a real roll-back: the chain is tested in a throwaway home with a stand-in for GitHub, not against GitHub. Needs the release key (Jip) and a release.
+- The self-update under the LaunchAgent (that launchd lets the detached updater outlive the daemon it stops). Jip's Mac, after the first signed release.
+- The one-click share approval: that browsers send the local canvas's origin as the referrer. Jip, one share.
+- The emailed invite that signs the friend in (spike 16): not built.

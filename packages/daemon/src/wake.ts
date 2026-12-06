@@ -17,7 +17,7 @@
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { levelOn, ownsLane, type CanvasState, type Comment, type Here, type Id, type Lane, type LogEntry } from '@avec/protocol';
+import { judgedAs, levelOn, ownsLane, type CanvasState, type Comment, type Here, type Id, type Lane, type LogEntry } from '@avec/protocol';
 import { DEFAULT_CLAUDE_MODEL, spawnWith } from './iterate.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
@@ -31,7 +31,7 @@ export const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '.
  * One headless turn: given the lane's folder, the session to resume (if any), a new session id and the prompt.
  * `restricted`: the turn acts on words of someone below level 3 on this Mac, so it may not touch build inputs.
  */
-export type WakeRun = (run: { cwd: string; resume?: string; fork: boolean; sessionId: string; prompt: string; model?: string; restricted: boolean }) => Promise<void>;
+export type WakeRun = (run: { cwd: string; resume?: string; fork: boolean; sessionId: string; prompt: string; model?: string; restricted: boolean; nested?: string[] }) => Promise<void>;
 
 export interface WakeOptions {
   /** How long the agent stays awake with nothing to do. */
@@ -45,7 +45,7 @@ export interface WakeOptions {
    * Called before a turn that acts on words of someone below level 3 here: their change may not run until someone
    * who may start processes here says yes (runs.ts).
    */
-  hold?: (laneId: Id, by: { id: Id; name: string }) => void;
+  hold?: (laneId: Id, by: { id: Id; name: string }, sessionId?: string) => void;
 }
 
 interface Awake {
@@ -144,11 +144,11 @@ export class Wakes {
         const restricted = restrictedBy(this.store.state, lane, offered.comments, this.lanes.here);
         if (restricted) {
           // Before anything is edited: the preview stops, and what the turn changes waits for a yes to run.
-          const author = offered.comments.find((c) => c.author.kind === 'person' && !ownsLane(lane, c.author.id, this.lanes.here) && levelOn(this.store.state, lane, c.author.id, this.lanes.here) < 3)?.author;
-          if (author?.kind === 'person') this.#options.hold?.(laneId, { id: author.id, name: author.name });
+          const author = offered.comments.find((c) => c.author.kind === 'person' && !ownsLane(lane, judgedAs(c.author)!, this.lanes.here) && levelOn(this.store.state, lane, judgedAs(c.author)!, this.lanes.here) < 3)?.author;
+          if (author?.kind === 'person') this.#options.hold?.(laneId, { id: judgedAs(author)!, name: author.name }, sessionId);
         }
         try {
-          await this.lanes.serial(laneId, () => this.#options.run({ cwd: lane.repoRoot, ...(resume ? { resume } : {}), fork, sessionId, prompt: offered.text, model, restricted }));
+          await this.lanes.serial(laneId, () => this.#options.run({ cwd: lane.repoRoot, ...(resume ? { resume } : {}), fork, sessionId, prompt: offered.text, model, restricted, nested: nestedLanes(this.store.state, lane) }));
           offered.ack();
           awake.session = sessionId;
         } catch (error) {
@@ -177,7 +177,7 @@ export function lastSession(store: Store, laneId: Id): string | undefined {
 
 /** Whether a woken turn acts on words of someone who may not start processes on this Mac: then it may not change what a build runs. */
 export function restrictedBy(state: CanvasState, lane: Lane, comments: readonly Comment[], here: Here): boolean {
-  return comments.some((c) => c.author.kind === 'person' && !ownsLane(lane, c.author.id, here) && levelOn(state, lane, c.author.id, here) < 3);
+  return comments.some((c) => c.author.kind === 'person' && !ownsLane(lane, judgedAs(c.author)!, here) && levelOn(state, lane, judgedAs(c.author)!, here) < 3);
 }
 
 /**
@@ -212,20 +212,26 @@ export const WAKE_DENIED = [
  * the commands a web lane runs).
  */
 export const WAKE_DENIED_BUILD_INPUTS = [
-  'Edit(./.avec/**)',
+  'Edit(./.avec/**)', 'Edit(**/.avec/**)',
+  // Other checkouts inside this one: Claude's app puts worktrees here, and each may be a lane with its own map.
+  'Edit(./.claude/worktrees/**)', 'Edit(**/.claude/**)',
+  // Installed packages a build or a dev server runs: git ignores them, so they would not show in a version.
+  'Edit(**/node_modules/**)', 'Edit(**/Pods/**)', 'Edit(**/.build/**)', 'Edit(**/DerivedData/**)', 'Edit(**/vendor/**)',
   'Edit(**/*.pbxproj)', 'Edit(**/*.xcconfig)', 'Edit(**/project.yml)', 'Edit(**/Package.swift)', 'Edit(**/Podfile)',
   'Edit(**/package.json)', 'Edit(**/*.config.*)',
   'Edit(**/*.sh)', 'Edit(**/Makefile)', 'Edit(**/scripts/**)',
 ];
 
 /** The rule lists a woken turn runs with. */
-export function wakeRules(restricted: boolean): { allowed: string[]; denied: string[] } {
-  return { allowed: [...WAKE_ALLOWED], denied: [...WAKE_DENIED, ...(restricted ? WAKE_DENIED_BUILD_INPUTS : [])] };
+export function wakeRules(restricted: boolean, nested: readonly string[] = []): { allowed: string[]; denied: string[] } {
+  // Every lane whose folder is inside this one is off limits too: its map and build files are its own.
+  const lanes = restricted ? nested.map((rel) => `Edit(./${rel}/**)`) : [];
+  return { allowed: [...WAKE_ALLOWED], denied: [...WAKE_DENIED, ...(restricted ? WAKE_DENIED_BUILD_INPUTS : []), ...lanes] };
 }
 
 /** Claude Code, headless, in the lane's folder, with the Avec plugin so the turn becomes a version and replies reach the canvas. */
-export const claudeTurn: WakeRun = async ({ cwd, resume, fork, sessionId, prompt, model, restricted }) => {
-  const rules = wakeRules(restricted);
+export const claudeTurn: WakeRun = async ({ cwd, resume, fork, sessionId, prompt, model, restricted, nested }) => {
+  const rules = wakeRules(restricted, nested);
   const args = [
     '-p', '--output-format', 'json',
     ...(resume ? ['--resume', resume] : []),
@@ -242,3 +248,10 @@ export const claudeTurn: WakeRun = async ({ cwd, resume, fork, sessionId, prompt
   // The approval tool may wait half an hour for the owner: Claude Code's own limit on a tool call is raised past it.
   await spawnWith('claude', args, cwd, prompt, { AVEC_WOKEN: '1', AVEC_SESSION: sessionId, MCP_TOOL_TIMEOUT: String(35 * 60_000) }, 60 * 60_000);
 };
+
+/** The folders, relative to `lane`'s, of the other lanes inside it (a worktree under `.claude/worktrees/`, say). */
+export function nestedLanes(state: CanvasState, lane: Lane): string[] {
+  return Object.values(state.lanes)
+    .filter((other) => other.id !== lane.id && other.repoRoot.startsWith(`${lane.repoRoot}/`))
+    .map((other) => other.repoRoot.slice(lane.repoRoot.length + 1));
+}

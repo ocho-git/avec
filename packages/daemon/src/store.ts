@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import sharp, { type Sharp } from 'sharp';
 import { Tiles } from './tiles.ts';
-import { apply, emptyState, type Actor, type CanvasState, type DeviceKey, type LogEntry, type Op } from '@avec/protocol';
+import { apply, emptyProgress, emptyState, isProgress, overlayProgress, takeProgress, type Actor, type CanvasState, type DeviceKey, type LogEntry, type Op, type Progress } from '@avec/protocol';
 
 /** A browser this Mac's owner trusts to sign answers for them, kept on this Mac only. */
 export interface TrustedDevice {
@@ -67,9 +67,48 @@ export class Store {
     for (const entry of this.since(0)) apply(this.state, entry);
   }
 
-  /** Appends an op and returns its entry. The only way anything gets into the log. */
+  /**
+   * Appends an op and returns its entry. The only way anything gets into the log. Progress (`work.updated`,
+   * `capture.updated`) is the exception: it is kept beside the log as live state (`progress`), and the entry
+   * returned for it is not in the log.
+   */
   append(actor: Actor, op: Op, at: number = Date.now()): LogEntry {
+    if (isProgress(op)) {
+      takeProgress(this.progress, op, at);
+      overlayProgress(this.state, this.progress);
+      this.#sayProgress();
+      return { seq: this.state.seq, at, actor, op };
+    }
     return this.#add({ seq: this.state.seq + 1, at, actor, op });
+  }
+
+  /** Where delivery and captures stand now. Not in the log; laid over the state so readers see it there too. */
+  readonly progress: Progress = emptyProgress();
+  #progressListeners = new Set<(progress: Progress) => void>();
+  /**
+   * Progress is told at most four times a second, always ending with the latest: a pass of 200 stills is a few
+   * messages, not 200 that each wake the room and reach every viewer.
+   */
+  progressEveryMs = 250;
+  #progressTold = 0;
+  #progressTimer: NodeJS.Timeout | undefined;
+  #sayProgress(): void {
+    if (this.#progressTimer) return;
+    const wait = Math.max(0, this.#progressTold + this.progressEveryMs - Date.now());
+    const tell = () => {
+      this.#progressTimer = undefined;
+      this.#progressTold = Date.now();
+      for (const listener of this.#progressListeners) listener(this.progress);
+    };
+    if (wait === 0) return tell();
+    this.#progressTimer = setTimeout(tell, wait);
+    this.#progressTimer.unref();
+  }
+
+  /** Calls `listener` whenever progress changes. Returns how to stop. */
+  onProgress(listener: (progress: Progress) => void): () => void {
+    this.#progressListeners.add(listener);
+    return () => this.#progressListeners.delete(listener);
   }
 
   /**
@@ -107,6 +146,12 @@ export class Store {
   }
 
   /** A small thing remembered beside the log, such as which Mac the room takes this one for. */
+  /** Every metadata record whose key starts with `prefix`. */
+  metaPrefixed(prefix: string): [string, string][] {
+    const rows = this.#db.prepare("select key, value from meta where key >= ? and key < ?").all(prefix, `${prefix}\uffff`) as { key: string; value: string }[];
+    return rows.map((row) => [row.key, row.value]);
+  }
+
   meta(key: string): string | undefined {
     return (this.#db.prepare('select value from meta where key = ?').get(key) as { value: string } | undefined)?.value;
   }

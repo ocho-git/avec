@@ -160,6 +160,6 @@ test('avec update in a source checkout says what to do and changes nothing', asy
   const cli = fileURLToPath(new URL('../../cli/src/main.ts', import.meta.url));
   const home = temp();
   const { stdout } = await promisify(execFile)(process.execPath, [cli, 'update'], { env: { ...process.env, AVEC_HOME: home, AVEC_PORT: '1' } });
-  assert.match(stdout, /^This is a source checkout: run `git pull` and `npm install` in .+, then `avec stop` and `avec start`\.\n$/);
+  assert.match(stdout, /^This Avec runs from its source: run `git pull` and `npm install` in .+, then `avec stop` and `avec start`\.\n$/);
   assert.deepEqual(readdirSync(home), []);
 });

@@ -8,6 +8,8 @@ A self-run, multiplayer canvas where every git branch of an app is a living lane
 
 ## Where things stand
 
+- **0.5.0, the fixes and effortless setup (1 December 2026):** the plan in `docs/SEAMLESS.md`, built and joined on one branch, not yet released. Part 1 (safety fixes, silent stalls, the log kept in the browser) and Part 2 (setup in one line and `/avec`; the Claude chat and the canvas in step through a held stream, a status line and quiet tool lines; sharing with one approval). Every new project's and worktree's first build waits for its owner's yes on the canvas. The canvas beside a Claude chat is a viewer that cannot answer for its owner. Self-update is built but stays quiet until Jip makes the release key (`docs/RELEASING.md`). What was built and what is not proven: the end of `docs/SEAMLESS.md` and `docs/OPEN.md`. Spikes 9 to 17: `docs/spikes/`.
+
 - **Project sharing and link previews (26 November):** Share starts linking from the active project, syncs without restarting, supports cancellation/stop/resume, filters other projects before uploading, and publishes metadata/screens progressively. Project/invite URLs have server-rendered social metadata and distinct PNG cards. One active shared connection per daemon remains the current limit. See `docs/build/S4-M8-project-share.md`.
 
 - **Appearances and saved inspection (25 November):** Light/Dark/Both frames, independent live web themes, appearance-aware comments/history/links, and richer saved DOM selection with parent hierarchy. Native preview/flow capture supports both appearances with restoration; verified with a fake driver, not a simulator. See `docs/build/W9-appearance-inspection.md`.

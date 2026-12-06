@@ -1,5 +1,6 @@
 // Messages on the WebSocket between a canvas and whoever holds the log:
 // the local daemon in private mode, the shared room later. Same messages both ways.
+import { parseProgress, type Progress } from './progress.ts';
 import { parseChatItems, type ChatItem } from './chat.ts';
 import type { LogEntry, Op } from './ops.ts';
 import type { ViewMode } from './records.ts';
@@ -48,9 +49,13 @@ export type ClientMessage =
    * From a host: part of a lane's conversation. `reset`: everything shown so far is replaced by these. `to`: for
    * one connection only (the history it asked for); without it, for everyone watching that lane.
    */
-  | { t: 'chatItems'; laneId: string; items: ChatItem[]; reset?: boolean; to?: string };
+  | { t: 'chatItems'; laneId: string; items: ChatItem[]; reset?: boolean; to?: string }
+  /** From a host: where delivery and captures stand on its lanes now, all of it. Beside the log, never in it. */
+  | { t: 'progress'; progress: Progress };
 
 export type ServerMessage =
+  /** Where delivery and captures stand now, on every lane the sender knows of. Beside the log, never in it. */
+  | { t: 'progress'; progress: Progress }
   | { t: 'conversation'; update: ConversationUpdate }
   | { t: 'conversationResult'; result: ConversationResult }
   | { t: 'conversationWatch'; watchers: ConversationWatcher[] }
@@ -61,7 +66,7 @@ export type ServerMessage =
    * To a host, `yours` is the number, in that host's own log, of its last entry the room already holds,
    * and `you` says which Mac the room takes it for and who its owner is, and who owns the canvas.
    */
-  | { t: 'welcome'; canvasId: string; head: number; logId?: string; yours?: number; workStatus?: boolean; you?: { host: string; owner: { id: string; name: string }; canvasOwner?: string } }
+  | { t: 'welcome'; canvasId: string; head: number; logId?: string; yours?: number; workStatus?: boolean; /** This server answers the text `ping` with `pong`. A room always has; a daemon from before 0.5 does not. */ pong?: boolean; /** To a person: who the room takes them for, so a page keeps a log in the browser only for them. */ person?: string; you?: { host: string; owner: { id: string; name: string }; canvasOwner?: string } }
   /** Not part of the log: the Macs that are connected right now. A lane on a Mac that is not listed is offline. */
   | { t: 'hosts'; online: string[] }
   /**
@@ -72,8 +77,11 @@ export type ServerMessage =
   | { t: 'here'; you: string; people: { conn: string; person: { id: string; name: string } }[] }
   | { t: 'presence'; conn: string; person: { id: string; name: string }; presence: Presence }
   | { t: 'left'; conn: string }
-  /** To a host: the room now holds this host's entries up to that number of the host's own log. */
-  | { t: 'forwarded'; upTo: number }
+  /**
+   * To a host: the room now holds this host's entries up to that number of the host's own log. `refused`: the
+   * ones it looked at and turned down, by the host's own number, and why. They are not asked for again.
+   */
+  | { t: 'forwarded'; upTo: number; refused?: { seq: number; reason: string }[] }
   /** Entries in order. Sent after `welcome` to catch up, then as they happen. */
   | { t: 'entries'; entries: LogEntry[] }
   | { t: 'ack'; id: string; seq: number }
@@ -146,6 +154,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   if (o.t === 'host' && typeof o.canvasId === 'string' && Number.isInteger(o.have) && (o.have as number) >= 0) return { t: 'host', canvasId: o.canvasId, have: o.have as number };
   if (o.t === 'forward' && Array.isArray(o.entries) && o.entries.length <= 500 && o.entries.every(isEntry)) return { t: 'forward', entries: o.entries as LogEntry[] };
   if (o.t === 'listening' && Array.isArray(o.lanes) && o.lanes.length <= 1000 && o.lanes.every((l) => typeof l === 'string')) return { t: 'listening', lanes: o.lanes as string[] };
+  if (o.t === 'progress') { const progress = parseProgress(o.progress); return progress && { t: 'progress', progress }; }
   if (o.t === 'presence') {
     const presence = parsePresence(o.presence);
     return presence && { t: 'presence', presence };
@@ -182,12 +191,16 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   if (o.t === 'welcome' && typeof o.canvasId === 'string' && Number.isInteger(o.head)) {
     const you = o.you as { host?: unknown; owner?: { id?: unknown; name?: unknown }; canvasOwner?: unknown } | undefined;
     const known = you && typeof you.host === 'string' && typeof you.owner?.id === 'string' && typeof you.owner.name === 'string' ? { you: { host: you.host, owner: { id: you.owner.id, name: you.owner.name }, ...(typeof you.canvasOwner === 'string' ? { canvasOwner: you.canvasOwner } : {}) } } : {};
-    return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(o.workStatus === true ? { workStatus: true } : {}), ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}), ...known };
+    return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(o.workStatus === true ? { workStatus: true } : {}), ...(o.pong === true ? { pong: true } : {}), ...(typeof o.person === 'string' ? { person: o.person } : {}), ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}), ...known };
   }
   if (o.t === 'entries' && Array.isArray(o.entries) && o.entries.every((e) => typeof e === 'object' && e !== null && Number.isInteger((e as { seq?: unknown }).seq))) {
     return { t: 'entries', entries: o.entries as LogEntry[] };
   }
-  if (o.t === 'forwarded' && Number.isInteger(o.upTo)) return { t: 'forwarded', upTo: o.upTo as number };
+  if (o.t === 'progress') { const progress = parseProgress(o.progress); return progress && { t: 'progress', progress }; }
+  if (o.t === 'forwarded' && Number.isInteger(o.upTo)) {
+    const refused = Array.isArray(o.refused) ? o.refused.filter((r): r is { seq: number; reason: string } => typeof r === 'object' && r !== null && Number.isInteger(r.seq) && typeof r.reason === 'string').map((r) => ({ seq: r.seq, reason: r.reason.slice(0, 500) })) : [];
+    return { t: 'forwarded', upTo: o.upTo as number, ...(refused.length ? { refused } : {}) };
+  }
   if (o.t === 'hosts' && Array.isArray(o.online) && o.online.every((h) => typeof h === 'string')) return { t: 'hosts', online: o.online as string[] };
   const who = (p: unknown): { id: string; name: string } | undefined => {
     const person = p as { id?: unknown; name?: unknown } | null;
