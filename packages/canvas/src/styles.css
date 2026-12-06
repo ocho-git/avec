@@ -367,6 +367,11 @@ body {
   color: var(--faint);
 }
 
+.frame-mark {
+  flex: 0 0 auto;
+  color: var(--faint);
+}
+
 .frame-version {
   flex: 0 0 auto;
   margin-left: auto;

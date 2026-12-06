@@ -1,6 +1,6 @@
 import { screenSections } from '@avec/protocol';
 import { GRID, groupByScreen } from './grid.ts';
-import { pictureSize, frameSize, type Layout, type LayoutFn } from './types.ts';
+import { pictureSize, frameSize, placeKey, type Layout, type LayoutFn } from './types.ts';
 
 /** A top-aligned strip. Measure the full catalog so filtering does not move its neighbours. */
 export const fullPageLayout: LayoutFn = ({ frames, known, map }) => {
@@ -26,7 +26,7 @@ export const fullPageLayout: LayoutFn = ({ frames, known, map }) => {
     group.frames.forEach((frame, i) => {
       const size = frame.image.hash ? pictureSize(frame) : frameSize(frame);
       if (shown.has(frame.id)) {
-        layout.frames.push({ key: frame.id, frame, groupId: group.id, fullPage: true, x, y: 0, ...size });
+        layout.frames.push({ key: placeKey(frame), frame, groupId: group.id, fullPage: true, x, y: 0, ...size });
         frameIds.push(frame.id);
       }
       const next = group.frames[i + 1];
