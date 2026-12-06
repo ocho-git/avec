@@ -138,6 +138,8 @@ const NEW_CHECKOUT = 'This project is new to Avec on this Mac, so its first buil
 /** Said to the owner wherever they meet the gate (the CLI, /avec, web start): one line, the same everywhere. */
 export const FIRST_BUILD_WAITS = 'Its first build waits for your yes on the canvas, in your own browser.';
 const WAITING_FOR_OWNER = FIRST_BUILD_WAITS;
+/** The previews that ran when Avec stopped for an update, for the new version to start again. */
+const RESUME_PREVIEWS = 'resume-previews.json';
 /** Said to the owner's own tools while a change someone else asked for waits for their yes. */
 export const heldLine = (name: string): string => `This change was asked for by ${name}, and waits for your yes on the canvas, in your own browser.`;
 
@@ -663,7 +665,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
       if (req.method === 'POST' && url.pathname === '/stop') {
         // An update stops Avec only at a quiet moment: checked again right before the switch.
-        if ((await readJson(req).catch(() => ({} as Record<string, unknown>))).reason === 'update' && !idle()) return json(res, 409, { error: 'Busy: the update waits for a quiet moment.' });
+        const forUpdate = (await readJson(req).catch(() => ({} as Record<string, unknown>))).reason === 'update';
+        if (forUpdate && !idle()) return json(res, 409, { error: 'Busy: the update waits for a quiet moment.' });
+        // The previews that run now are started again by the new version, so an update takes nothing away.
+        if (forUpdate) writeFileSync(join(store.dir, RESUME_PREVIEWS), JSON.stringify({ lanes: web.runningLanes(), at: Date.now() }) + '\n');
         json(res, 200, { ok: true });
         setImmediate(() => void close().then(() => options.onStop?.()));
         return;
@@ -1177,6 +1182,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   if (address && typeof address === 'object') port = address.port; // Port 0 in tests: use what the system gave.
 
   conversations.resumeWaiting();
+  // Back after an update: the previews that ran before it start again, unless their project now waits for its owner.
+  try {
+    const saved = JSON.parse(readFileSync(join(store.dir, RESUME_PREVIEWS), 'utf8')) as { lanes?: unknown; at?: unknown };
+    rmSync(join(store.dir, RESUME_PREVIEWS), { force: true });
+    if (typeof saved.at === 'number' && Date.now() - saved.at < 15 * 60_000 && Array.isArray(saved.lanes)) {
+      for (const id of saved.lanes) {
+        const lane = typeof id === 'string' ? store.state.lanes[id] : undefined;
+        if (lane && lanes.isLocal(lane) && !lanes.newCheckout(lane.id) && !runs.held(lane.id)) void web.start(lane).then(() => requestCapture(lane), () => undefined);
+      }
+    }
+  } catch { /* Nothing to start again. */ }
 
   // A shared canvas: follow the local log up to its room, and bring others' entries down.
   let share: Share | undefined;
