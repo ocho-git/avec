@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
-import { bothGates, HOT_SETTINGS, HotHosts } from '../src/capture/hot.ts';
+import { HOT_SETTINGS, HotHosts, theGate } from '../src/capture/hot.ts';
 import { buildPreviews, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
@@ -147,8 +147,16 @@ function setup(outcome?: Parameters<typeof fakeSimulator>[0]) {
   store.append(me, { type: 'grant.changed', host: 'here', person: 'p_anna', level: 2 });
   const builds = { n: 0 };
   const sim = fakeSimulator(outcome);
-  const hot: HotHosts = new HotHosts({ home: store.dir, mayRun: bothGates(lanes, runs), library: async () => '/lib/AvecHotReload', build: fakeBuild(root, builds), reloadMs: 3000 });
+  const hot: HotHosts = new HotHosts({ home: store.dir, mayRun: theGate(runs), library: async () => '/lib/AvecHotReload', build: fakeBuild(root, builds), reloadMs: 3000 });
   return { root, store, lanes, lane, runs, hot, sim, builds, allow: () => store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId }) };
+}
+
+/** Anna, who may not start processes, asked for a change and the agent made it: the hold's gate now says no. */
+function holdForAnna(s: ReturnType<typeof setup>) {
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).italic()'));
+  s.store.append(anna, { type: 'thread.opened', thread: { id: 'th_h', anchor: { laneId: s.lane.id }, status: 'open', createdAt: 1 }, comment: { id: 'c_h', threadId: 'th_h', author: anna, text: '@claude italic', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: 1 } });
+  s.store.append({ kind: 'agent', agent: 'claude', laneId: s.lane.id, sessionId: 's_h' }, { type: 'comment.delivered', commentId: 'c_h', sessionId: 's_h' });
+  assert.equal(s.runs.mayRun(s.lane)?.kind, 'held', 'held');
 }
 
 async function running(s: ReturnType<typeof setup>) {
@@ -174,7 +182,7 @@ test('a held change is never reloaded: the reload waits, no request reaches the 
   // Anna's words reach the agent: from now on the project holds her change.
   s.store.append(anna, { type: 'thread.opened', thread: { id: 'th_a', anchor: { laneId: s.lane.id }, status: 'open', createdAt: 1 }, comment: { id: 'c_a', threadId: 'th_a', author: anna, text: '@claude bold', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: 1 } });
   s.store.append({ kind: 'agent', agent: 'claude', laneId: s.lane.id, sessionId: 's1' }, { type: 'comment.delivered', commentId: 'c_a', sessionId: 's1' });
-  assert.ok(s.runs.held(s.lane.id), 'held');
+  assert.equal(s.runs.mayRun(s.lane)?.kind, 'held', 'held');
   assert.equal(s.hot.running(s.lane.id), undefined, 'the hold stopped the host');
   assert.equal(s.sim.alive, false);
   assert.deepEqual(await s.hot.reload(s.lane, s.sim, treeOf(s.root)), { kind: 'rebuild', reason: 'no preview host was running with hot reload' });
@@ -190,10 +198,31 @@ test('a held change waits even with the host still running', async () => {
   const s = setup();
   await running(s);
   writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).bold()'));
-  s.store.setMeta(`run-hold:${s.lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, since: Date.now() }));
-  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_b', laneId: s.lane.id, n: 2, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
-  assert.deepEqual(await s.hot.reload(s.lane, s.sim, treeOf(s.root)), { kind: 'waits' });
+  // Held behind the hold's back, as a hold that came up between two checks would be: the host still runs.
+  const gate = { held: false };
+  const hot: HotHosts = new HotHosts({ home: s.store.dir, mayRun: (lane) => !gate.held && theGate(s.runs)(lane), library: async () => '/lib/AvecHotReload', build: fakeBuild(s.root, s.builds), reloadMs: 3000 });
+  assert.ok(await hot.build(s.lane, map, s.sim));
+  assert.equal(await hot.launch(s.lane, map, s.sim, treeOf(s.root)), true);
+  const spawns = s.sim.calls.filter((c) => c[0] === 'spawn').length;
+  gate.held = true;
+  assert.deepEqual(await hot.reload(s.lane, s.sim, treeOf(s.root)), { kind: 'waits' });
+  assert.equal(s.sim.calls.filter((c) => c[0] === 'spawn').length, spawns, 'the host was not even asked whether it runs');
   assert.equal(s.sim.calls.filter((c) => c[0] === 'spawn').length, 0, 'the host was not even asked whether it runs');
+});
+
+test('a hold that comes up during a reload stops it before any code goes in', async () => {
+  const s = setup();
+  s.allow();
+  // The gate says yes at the start of the reload, and no by the time the file would be injected.
+  let asks = 0, holdAt = Infinity;
+  const hot: HotHosts = new HotHosts({ home: s.store.dir, mayRun: (lane) => ++asks < holdAt && theGate(s.runs)(lane), library: async () => '/lib/AvecHotReload', build: fakeBuild(s.root, s.builds), reloadMs: 3000 });
+  assert.ok(await hot.build(s.lane, map, s.sim));
+  assert.equal(await hot.launch(s.lane, map, s.sim, treeOf(s.root)), true);
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).bold()'));
+  holdAt = asks + 2;
+  assert.deepEqual(await hot.reload(s.lane, s.sim, treeOf(s.root)), { kind: 'waits' });
+  assert.equal(asks, holdAt, 'asked again just before the inject');
+  assert.ok(!readdirSync(s.sim.env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS!).some((f) => f.endsWith('.request')), 'no file was injected');
 });
 
 test('a change inside a body reloads; the host keeps running and now has that tree', async () => {
@@ -357,11 +386,12 @@ test('a held change draws no sizes, and a host that is not running draws none', 
   const s = setup();
   await running(s);
   const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
-  s.store.setMeta(`run-hold:${s.lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, since: Date.now() }));
-  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_b', laneId: s.lane.id, n: 2, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
+  holdForAnna(s);
   const held = await drawSizes(s.hot, s.store, s.lane, withPreviews, s.sim, versionId, IPHONE_SIZES);
   assert.equal(held.frames.length, 0);
-  assert.ok(!readdirSync(s.sim.env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS!).length, 'nothing was asked of the host');
+  assert.equal(s.hot.running(s.lane.id), undefined, 'the hold stopped the host');
+  const requests = s.sim.env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS!;
+  assert.ok(!existsSync(requests) || !readdirSync(requests).length, 'nothing was asked of it');
   const t = setup();
   t.allow();
   assert.equal((await drawSizes(t.hot, t.store, t.lane, withPreviews, t.sim, t.store.state.laneVersions[t.lane.id]!.at(-1)!, IPHONE_SIZES)).frames.length, 0);
@@ -395,7 +425,7 @@ test('the Duo: nothing boots until someone wants it; then closed and open of eve
   s.allow();
   const d = fakeDuo();
   let now = 0;
-  const duo = new DuoGroup({ hot: s.hot, mayRun: bothGates(s.lanes, s.runs), devices: d.devices, now: () => now, idleMs: 1000 });
+  const duo = new DuoGroup({ hot: s.hot, mayRun: theGate(s.runs), devices: d.devices, now: () => now, idleMs: 1000 });
   const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
   assert.deepEqual((await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), versionId)).frames, []);
   assert.equal(d.said.length, 0, 'not wanted: not even found');
@@ -426,7 +456,7 @@ test('the Duo: nothing boots until someone wants it; then closed and open of eve
 test('the Duo meets both gates: a first build and a held change install and launch nothing on it', async () => {
   const s = setup();
   const d = fakeDuo();
-  const duo = new DuoGroup({ hot: s.hot, mayRun: bothGates(s.lanes, s.runs), devices: d.devices });
+  const duo = new DuoGroup({ hot: s.hot, mayRun: theGate(s.runs), devices: d.devices });
   duo.built(s.lane.id, '/tmp/App.app', treeOf(s.root));
   duo.want(s.lane.id);
   const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
@@ -434,9 +464,8 @@ test('the Duo meets both gates: a first build and a held change install and laun
   assert.equal(d.said.length, 0, 'first build waits: nothing booted');
   assert.equal(s.store.state.runs?.[s.lane.id]?.by.id, 'new-checkout');
   s.allow();
-  s.store.setMeta(`run-hold:${s.lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, since: Date.now() }));
-  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_h', laneId: s.lane.id, n: 2, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
-  assert.deepEqual((await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), 'v_h')).frames, []);
+  holdForAnna(s);
+  assert.deepEqual((await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), s.store.state.laneVersions[s.lane.id]!.at(-1)!)).frames, []);
   assert.equal(d.said.length, 0, 'held: nothing booted, installed or launched');
   assert.ok(!d.sim.calls.some((c) => c[0] === 'install' || c[0] === 'launch'));
 });
@@ -445,7 +474,7 @@ test('a hold stops the Duo’s host as well as the project’s own', async () =>
   const s = setup();
   s.allow();
   const d = fakeDuo();
-  const duo = new DuoGroup({ hot: s.hot, mayRun: bothGates(s.lanes, s.runs), devices: d.devices });
+  const duo = new DuoGroup({ hot: s.hot, mayRun: theGate(s.runs), devices: d.devices });
   duo.built(s.lane.id, '/tmp/App.app', treeOf(s.root));
   duo.want(s.lane.id);
   await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), s.store.state.laneVersions[s.lane.id]!.at(-1)!);
@@ -611,7 +640,7 @@ test('the Duo starts on the code its app was built from and reloads the newer ve
   s.allow();
   const built = treeOf(s.root);
   const d = fakeDuo();
-  const duo = new DuoGroup({ hot: s.hot, mayRun: bothGates(s.lanes, s.runs), devices: d.devices });
+  const duo = new DuoGroup({ hot: s.hot, mayRun: theGate(s.runs), devices: d.devices });
   assert.ok(await s.hot.build(s.lane, duoMap, s.sim));
   duo.built(s.lane.id, '/tmp/App.app', built);
   duo.want(s.lane.id);
@@ -693,7 +722,7 @@ test('the Duo stops between states when a hold comes, at once', async () => {
   const d = fakeDuo();
   const three = { ...duoMap, screens: [{ ...duoMap.screens[0]!, states: [0, 1, 2].map((n) => ({ id: `s${n}`, title: `S${n}`, preview: { file: 'App/Home.swift', name: `S${n}` } })) }] } as unknown as ScreenMap;
   let allowed = true;
-  const duo = new DuoGroup({ hot: s.hot, mayRun: (lane) => allowed && bothGates(s.lanes, s.runs)(lane), devices: d.devices });
+  const duo = new DuoGroup({ hot: s.hot, mayRun: (lane) => allowed && theGate(s.runs)(lane), devices: d.devices });
   assert.ok(await s.hot.build(s.lane, three, s.sim));
   duo.built(s.lane.id, '/tmp/App.app', treeOf(s.root));
   duo.want(s.lane.id);
