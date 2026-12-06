@@ -169,20 +169,6 @@ export class Runs {
     this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, by: { id: NEW_CHECKOUT_BY, name: lane.title } });
   }
 
-  /**
-   * The owner ran the lane themselves (`avec capture`, starting the preview): that is their yes. The hold ends and
-   * the canvas stops asking, with nothing more run for it.
-   */
-  ownerRan(lane: Lane, me: { kind: 'person'; id: Id; name: string }): void {
-    if (!this.#hold(lane.id)) return;
-    this.store.setMeta(`run-hold:${lane.id}`, 'null');
-    const waiting = this.store.state.runs?.[lane.id];
-    if (waiting && waiting.allowedAt === undefined) {
-      this.#quiet.add(`${lane.id}:${waiting.versionId}`);
-      this.store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: waiting.versionId });
-    }
-  }
-
   #onEntry(entry: LogEntry): void {
     const { op } = entry;
     if (op.type === 'comment.delivered') {

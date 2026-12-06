@@ -80,19 +80,17 @@ test('words of someone below level 3 reach the agent: the preview stops and the 
   assert.equal(runs.held(lane.id), undefined);
 });
 
-test('the owner’s and level 3 people’s words build as usual; the owner running it is their yes', () => {
+test('the owner’s and level 3 people’s words build as usual; a held change waits for the owner’s answer', () => {
   const { store, lane, runs, calls } = setup();
   const id = comment(store, lane, bo, 'bo000001');
   store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's1' }, { type: 'comment.delivered', commentId: id, sessionId: 's1' });
   assert.equal(runs.afterVersion(lane, version(store, lane, 'v_000001', 's1')), false);
   assert.equal(calls.stopped, 0);
-  // A held lane the owner captures themselves: the hold ends, the canvas stops asking, nothing more is run.
+  // A held lane: nothing on the command line ends the hold; only the owner's answer on the card does.
   runs.hold(lane.id, { id: 'p_anna', name: 'Anna' });
   runs.afterVersion(lane, version(store, lane, 'v_000002', 's2'));
-  runs.ownerRan(lane, { kind: 'person', id: 'p_me', name: 'Me' });
-  assert.equal(runs.held(lane.id), undefined);
-  assert.ok(store.state.runs?.[lane.id]?.allowedAt);
-  assert.deepEqual(calls.runs, []);
+  assert.equal(runs.held(lane.id)?.by.name, 'Anna');
+  assert.equal('ownerRan' in runs, false, 'there is no other way to say yes');
 });
 
 test('a version made from words handed over after it is still held', () => {

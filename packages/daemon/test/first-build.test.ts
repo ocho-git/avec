@@ -99,3 +99,26 @@ test('a comment from the pane is the pane’s, not the owner’s: its tag waits 
     pane.ws.close();
   } finally { await own.close(); }
 });
+
+test('a change someone else asked for is released only by the owner’s answer on the card; the owner key on the command line is not that answer', async () => {
+  const own = await startDaemon({ port: 0, home: temp('home-held'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const repo = temp('repo-held');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const root = sh('git', 'rev-parse', '--show-toplevel');
+  const owner = { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey };
+  try {
+    const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: root }) })).json()) as Lane;
+    // The first build allowed, as the owner did on the card; then a change Anna asked for is held.
+    own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: own.store.state.runs![lane.id]!.versionId });
+    for (let i = 0; i < 50 && own.lanes.newCheckout(lane.id) !== undefined; i++) await new Promise((r) => setTimeout(r, 20));
+    own.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, since: Date.now() }));
+    const capture = await fetch(`${at}/capture`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: root }) });
+    assert.match(((await capture.json()) as { error: string }).error, /asked for by Anna, and waits for your yes on the canvas, in your own browser/);
+    const web = await fetch(`${at}/projects/${lane.id}/web/start`, { method: 'POST', headers: owner, body: '{}' });
+    assert.equal(web.status, 409);
+    assert.ok(own.store.meta(`run-hold:${lane.id}`)?.includes('Anna'), 'still held after both');
+  } finally { await own.close(); }
+});

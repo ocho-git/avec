@@ -138,6 +138,8 @@ const NEW_CHECKOUT = 'This project is new to Avec on this Mac, so its first buil
 /** Said to the owner wherever they meet the gate (the CLI, /avec, web start): one line, the same everywhere. */
 export const FIRST_BUILD_WAITS = 'Its first build waits for your yes on the canvas, in your own browser.';
 const WAITING_FOR_OWNER = FIRST_BUILD_WAITS;
+/** Said to the owner's own tools while a change someone else asked for waits for their yes. */
+export const heldLine = (name: string): string => `This change was asked for by ${name}, and waits for your yes on the canvas, in your own browser.`;
 
 /** A request's address, or undefined for one that is not an address at all (`//`, for one). */
 function parseAddress(path: string | undefined, port: number): URL | undefined {
@@ -701,9 +703,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           const subjects = webSnapshotSubjects(map,webInterest(lane),fullWebCapture.has(lane.id));
           return json(res, 200, { ...web.status(lane), ...(map?.app.web ? { routes: routeInventory(lane.repoRoot, map) } : {}), capture: store.state.captures?.[lane.id], snapshots: {queued:webQueue(lane).pending.size > 0, current: subjects.filter(k => current.has(k)).length,total:subjects.length,failures:Object.values(webSnapshotFailures(store,lane.id,version))} });
         }
-        // The owner starting it is their yes to a change that waits.
+        // Neither a new project's first build nor a held change runs here: only the owner's answer on the card does.
         if (req.method === 'POST' && webRoute[2] === 'start' && lanes.newCheckout(lane.id)) { runs.askCheckout(lane); return json(res, 409, { error: WAITING_FOR_OWNER }); }
-        if (req.method === 'POST' && webRoute[2] === 'start') { runs.ownerRan(lane, me); lanes.syncMap(lane); const status = await web.start(lane);
+        if (req.method === 'POST' && webRoute[2] === 'start' && runs.held(lane.id)) return json(res, 409, { error: heldLine(runs.held(lane.id)!.by.name) });
+        if (req.method === 'POST' && webRoute[2] === 'start') { lanes.syncMap(lane); const status = await web.start(lane);
           // First stills are asynchronous: pages are usable while browser setup/capture finishes.
           requestCapture(lane);
           return json(res, 200, status); }
@@ -913,7 +916,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!lane) throw new Error('That folder is not a lane. Run `avec` in it first.');
         // A new worktree's first build is answered on the canvas, like any run request: not by whoever holds the key.
         if (lanes.newCheckout(lane.id)) { runs.askCheckout(lane); throw new Error(WAITING_FOR_OWNER); }
-        runs.ownerRan(lane, me); // The owner capturing it is their yes to a change that waits.
+        // A held change runs only on the owner's answer on the card, in their own browser: the owner key on the command
+        // line is not that answer, since an agent allowed to run commands could use it.
+        const heldBy = runs.held(lane.id);
+        if (heldBy) throw new Error(heldLine(heldBy.by.name));
         if (lane.platform === 'web' || body.runtime === 'web') { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
         const udid = String(body.device ?? '');
         if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to use as "device": its UDID.');
