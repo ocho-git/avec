@@ -96,6 +96,13 @@ test('a comment from the pane is the pane’s, not the owner’s: its tag waits 
     // The owner's own thread: the pane can neither resolve nor reopen it.
     own.store.append(own.me, { type: 'thread.opened', thread: { id: 'th_ownerq01', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: 'c_ownerq01', threadId: 'th_ownerq01', author: own.me, text: 'hi', mentions: [], createdAt: Date.now() } });
     assert.equal((await pane.propose('r1', { type: 'thread.resolved', threadId: 'th_ownerq01' }))?.t, 'reject');
+    // Its own thread and its own drawing, through this same socket: the pane may resolve and remove them.
+    assert.equal((await pane.propose('r2', { type: 'thread.resolved', threadId: 'th_paneask01' }))?.t, 'ack', 'its own thread');
+    assert.equal((await pane.propose('s1', { type: 'stroke.added', stroke: { id: 'st_paneown01', anchor: { laneId: lane.id }, points: [[0, 0, 1], [4, 4, 1]], color: '#000000', width: 2 } }))?.t, 'ack');
+    assert.equal((await pane.propose('s2', { type: 'stroke.removed', strokeId: 'st_paneown01' }))?.t, 'ack', 'its own drawing');
+    // The owner's drawing is not the pane's to remove.
+    own.store.append(own.me, { type: 'stroke.added', stroke: { id: 'st_owner001', anchor: { laneId: lane.id }, points: [[0, 0, 1], [4, 4, 1]], color: '#000000', width: 2, author: own.me, createdAt: Date.now() } });
+    assert.equal((await pane.propose('s3', { type: 'stroke.removed', strokeId: 'st_owner001' }))?.t, 'reject');
     pane.ws.close();
   } finally { await own.close(); }
 });

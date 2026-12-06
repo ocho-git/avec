@@ -3,7 +3,7 @@
 import { mayPropose, type Op } from './ops.ts';
 import type { Actor, Anchor } from './records.ts';
 import type { CanvasState } from './state.ts';
-import { levelOn, mayChangeThread, mayRemoveMark, ownsLane, type Here } from './permissions.ts';
+import { judgedAs, levelOn, mayChangeThread, mayRemoveMark, ownsLane, type Here } from './permissions.ts';
 import { deviceKeyOf, deviceSigOf } from './signing.ts';
 import { laneOfTake, runOpen } from './state.ts';
 import { parseMentions } from './text.ts';
@@ -15,6 +15,9 @@ import { parseMentions } from './text.ts';
  */
 export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (hash: string) => boolean = () => false, now: number = Date.now(), here: Here = {}, canvasOwner = false): Op | string {
   if (!mayPropose(proposed)) return 'A canvas cannot send this.';
+  // Who is judged: the person, or for the canvas beside a Claude chat, that pane, as its stored words are judged, on
+  // the Mac's own page and in the room alike (permissions.ts: judgedAs).
+  const judged = judgedAs(me) ?? '';
   const idOk = (id: unknown): id is string => typeof id === 'string' && /^[a-z]{1,8}_[A-Za-z0-9]{6,40}$/.test(id);
   const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() && value.length <= 4000 ? value.trim() : undefined);
 
@@ -45,12 +48,12 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
     case 'thread.reopened':
     case 'thread.released': {
       if (!state.threads[proposed.threadId]) return 'There is no such thread.';
-      if (me.kind !== 'person' || !mayChangeThread(state, proposed.threadId, me.id, here, canvasOwner)) return 'Only whoever started this thread, the owner of its Mac, or the canvas’s owner can change it.';
+      if (me.kind !== 'person' || !mayChangeThread(state, proposed.threadId, judged, here, canvasOwner)) return 'Only whoever started this thread, the owner of its Mac, or the canvas’s owner can change it.';
       return proposed.type === 'thread.released' ? { type: 'thread.released', threadId: proposed.threadId, released: proposed.released === true } : { type: proposed.type, threadId: proposed.threadId };
     }
     case 'grant.changed': {
       // Only a Mac's owner says what others may do on it.
-      const owns = me.kind === 'person' && typeof proposed.host === 'string' && (proposed.host === here.host ? (here.owners?.has(me.id) ?? false) : Object.values(state.lanes).some((lane) => lane.host === proposed.host && lane.owner === me.id));
+      const owns = me.kind === 'person' && typeof proposed.host === 'string' && (proposed.host === here.host ? (here.owners?.has(judged) ?? false) : Object.values(state.lanes).some((lane) => lane.host === proposed.host && lane.owner === judged));
       if (!owns) return 'Only the owner of that Mac can change who may use it.';
       if (typeof proposed.person !== 'string' || proposed.person.length < 3 || proposed.person.length > 60) return 'No such person.';
       if (proposed.level !== 1 && proposed.level !== 2 && proposed.level !== 3) return 'A level is 1, 2 or 3.';
@@ -61,7 +64,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       const comment = state.comments[proposed.commentId];
       const lane = state.lanes[state.threads[comment?.threadId ?? '']?.anchor.laneId ?? ''];
       if (!comment || !lane) return 'There is no such comment.';
-      if (me.kind !== 'person' || !ownsLane(lane, me.id, here)) return 'Only the owner of that Mac can answer this.';
+      if (me.kind !== 'person' || !ownsLane(lane, judged, here)) return 'Only the owner of that Mac can answer this.';
       if (proposed.answer !== 'approved' && proposed.answer !== 'rejected') return 'The answer is approved or rejected.';
       return { type: 'comment.answered', commentId: proposed.commentId, answer: proposed.answer };
     }
@@ -83,7 +86,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
     case 'stroke.removed': {
       const stroke = state.strokes[proposed.strokeId];
       if (!stroke) return 'There is no such drawing.';
-      if (me.kind !== 'person' || !mayRemoveMark(stroke.author, me.id, here, canvasOwner)) return 'Only whoever drew it, or the canvas’s owner, can remove a drawing.';
+      if (me.kind !== 'person' || !mayRemoveMark(stroke.author, judged, here, canvasOwner)) return 'Only whoever drew it, or the canvas’s owner, can remove a drawing.';
       return { type: 'stroke.removed', strokeId: stroke.id };
     }
     case 'media.added': {
@@ -106,7 +109,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
     case 'media.removed': {
       const media = state.media[proposed.mediaId];
       if (!media) return 'There is no such picture.';
-      if (me.kind !== 'person' || !mayRemoveMark(media.author, me.id, here, canvasOwner)) return 'Only whoever added it, or the canvas’s owner, can remove a picture.';
+      if (me.kind !== 'person' || !mayRemoveMark(media.author, judged, here, canvasOwner)) return 'Only whoever added it, or the canvas’s owner, can remove a picture.';
       return { type: 'media.removed', mediaId: media.id };
     }
     case 'iteration.asked': {
@@ -121,14 +124,14 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (!screenId) return 'Say which screen to try.';
       if (!body) return 'Say what to try, in at most 4000 characters.';
       if (!Number.isInteger(i.count) || i.count < 2 || i.count > 4) return 'Ask for 2 to 4 takes.';
-      if (me.kind !== 'person' || levelOn(state, lane, me.id, here) < 2) return 'Only people who may prompt this Mac’s agent can ask for takes.';
+      if (me.kind !== 'person' || levelOn(state, lane, judged, here) < 2) return 'Only people who may prompt this Mac’s agent can ask for takes.';
       return { type: 'iteration.asked', iteration: { id: i.id, laneId: lane.id, anchor: { screenId, ...(stateId ? { stateId } : {}) }, prompt: body, count: i.count } };
     }
     case 'iteration.decided': {
       const it = state.iterations[proposed.iterationId];
       if (!it) return 'There is no such iteration.';
       if (it.status === 'picked' || it.status === 'dropped' || it.status === 'failed') return 'This iteration is over.';
-      if (me.kind !== 'person' || levelOn(state, state.lanes[it.laneId], me.id, here) < 2) return 'Only people who may prompt this Mac’s agent can pick.';
+      if (me.kind !== 'person' || levelOn(state, state.lanes[it.laneId], judged, here) < 2) return 'Only people who may prompt this Mac’s agent can pick.';
       if (proposed.takeId === null) return { type: 'iteration.decided', iterationId: it.id, takeId: null };
       const take = it.takes.find((t) => t.id === proposed.takeId);
       if (!take) return 'There is no such take.';
@@ -139,7 +142,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       // Waking runs the agent on the lane's Mac: only for people who may start processes there.
       const lane = state.lanes[typeof proposed.laneId === 'string' ? proposed.laneId : ''];
       if (!lane) return 'There is no such lane.';
-      if (me.kind !== 'person' || levelOn(state, lane, me.id, here) < 3) return 'Only people who may start processes on this Mac can wake its agent.';
+      if (me.kind !== 'person' || levelOn(state, lane, judged, here) < 3) return 'Only people who may start processes on this Mac can wake its agent.';
       return { type: 'agent.wakeAsked', laneId: lane.id, ...(proposed.agent === 'codex' || proposed.agent === 'claude' ? { agent: proposed.agent } : {}) };
     }
     case 'approval.answered': {
@@ -147,7 +150,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       const a = state.approvals[typeof proposed.requestId === 'string' ? proposed.requestId : ''];
       if (!a) return 'There is no such request.';
       if (a.answer) return 'That request was already answered.';
-      if (me.kind !== 'person' || !ownsLane(state.lanes[a.laneId], me.id, here)) return 'Only the owner of this Mac can allow what its agent does.';
+      if (me.kind !== 'person' || !ownsLane(state.lanes[a.laneId], judged, here)) return 'Only the owner of this Mac can allow what its agent does.';
       if (proposed.answer !== 'allow' && proposed.answer !== 'deny') return 'Answer allow or deny.';
       const signed = deviceSigOf(proposed.signed);
       return { type: 'approval.answered', requestId: a.id, answer: proposed.answer, ...(signed ? { signed } : {}) };
@@ -170,14 +173,14 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       const lane = state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''];
       if (!run || !lane) return 'Nothing is waiting to run there.';
       if (!runOpen(run) || run.versionId !== proposed.versionId) return 'That change is not the one waiting any more.';
-      if (me.kind !== 'person' || levelOn(state, lane, me.id, here) < 3) return 'Only people who may start processes on that Mac can build and run it.';
+      if (me.kind !== 'person' || levelOn(state, lane, judged, here) < 3) return 'Only people who may start processes on that Mac can build and run it.';
       const signed = deviceSigOf(proposed.signed);
       return { type: proposed.type, laneId, versionId: run.versionId, ...(signed ? { signed } : {}) };
     }
     case 'lane.chatShared': {
       const lane = state.lanes[typeof proposed.laneId === 'string' ? proposed.laneId : ''];
       if (!lane) return 'There is no such lane.';
-      if (me.kind !== 'person' || !ownsLane(lane, me.id, here)) return 'Only the owner of this Mac can share its conversation.';
+      if (me.kind !== 'person' || !ownsLane(lane, judged, here)) return 'Only the owner of this Mac can share its conversation.';
       return { type: 'lane.chatShared', laneId: lane.id, shared: proposed.shared === true };
     }
     default:
