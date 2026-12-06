@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { WebSocket } from 'ws';
 import type { ElementRegion, Rect } from '@avec/protocol';
+import { systemAlert } from './alerts.ts';
 import { fingerprint, namedElements, regionsWithin, type AxNode } from './regions.ts';
 
 const run = promisify(execFile);
@@ -154,8 +155,24 @@ export class Simulator {
     }
   }
 
-  /** Waits until two readings of the tree in a row are the same, then captures the picture and the tree. */
+  /**
+   * Waits until two readings of the tree in a row are the same, then captures the picture and the tree. A system prompt
+   * over the app (alerts.ts) is answered and the picture taken again: one never ends up in a still.
+   */
   async capture(settleMs = 600, timeoutMs = 6000): Promise<ScreenCapture> {
+    for (let answered = 0; ; answered++) {
+      const shot = await this.#settled(settleMs, timeoutMs);
+      // Read again after the picture: a prompt that came up while it was taken is in it.
+      const alert = systemAlert(shot.elements) ?? systemAlert((await this.tree()).elements);
+      if (!alert) return shot;
+      if (answered === 3) throw new Error(`A system prompt stays over the app: “${alert.title}”. No still was kept.`);
+      console.log(`${new Date().toISOString()} simulator ${this.udid}: answered a system prompt over the app (“${alert.title}”: ${alert.answer.label})`);
+      await this.tap(alert.answer.frame, shot.screen);
+      settleMs = 800;
+    }
+  }
+
+  async #settled(settleMs: number, timeoutMs: number): Promise<ScreenCapture> {
     await sleep(settleMs);
     let reading = await this.tree();
     const deadline = Date.now() + timeoutMs;
