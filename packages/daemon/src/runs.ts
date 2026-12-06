@@ -87,16 +87,33 @@ export class Runs {
    * lane whose folder holds this one's (a worktree inside the checkout a restricted turn could write into).
    */
   held(laneId: Id): Hold | undefined {
-    const own = this.#hold(laneId);
-    if (own) return own;
+    const holder = this.#holderOf(laneId);
+    return holder ? this.#hold(holder) : undefined;
+  }
+
+  /** The lane whose hold applies to `laneId`: its own, or the one whose folder holds it. */
+  #holderOf(laneId: Id): Id | undefined {
+    if (this.#hold(laneId)) return laneId;
     const lane = this.store.state.lanes[laneId];
     if (!lane) return undefined;
     for (const outer of Object.values(this.store.state.lanes)) {
       if (outer.id === laneId || !lane.repoRoot.startsWith(`${outer.repoRoot}/`)) continue;
-      const hold = this.#hold(outer.id);
-      if (hold) return hold;
+      if (this.#hold(outer.id)) return outer.id;
     }
     return undefined;
+  }
+
+  /**
+   * The card for a held lane, when it has none open: so the owner always has something to answer. Called whenever a
+   * held lane makes a version, and whenever a build, capture or preview meets the hold.
+   */
+  askHeld(lane: Lane): void {
+    const hold = this.held(lane.id);
+    const versionId = this.store.state.laneVersions[lane.id]?.at(-1);
+    if (!hold || !versionId) return;
+    const waiting = this.store.state.runs?.[lane.id];
+    if (waiting && waiting.allowedAt === undefined) return;
+    this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId, by: hold.by });
   }
 
   /** From now on the lane holds `by`'s change: its preview stops and nothing builds it. */
@@ -221,8 +238,10 @@ export class Runs {
       else console.log(`${new Date().toISOString()} a take’s build was allowed, but this Mac restarted since: its stills stay as they are`);
       return;
     }
-    const hold = this.#hold(lane.id);
-    this.store.setMeta(`run-hold:${lane.id}`, 'null');
+    // The yes releases the hold it names: the lane's own, or that of the lane whose folder holds it.
+    const holder = this.#holderOf(lane.id);
+    const hold = holder ? this.#hold(holder) : undefined;
+    if (holder) this.store.setMeta(`run-hold:${holder}`, 'null');
     // The yes to a new checkout's first build too, from its owner only: someone at level 3 may run a change, not
     // say yes to a checkout's own build commands.
     if (this.lanes.newCheckout(lane.id) && waiting.by.id === NEW_CHECKOUT_BY) {
