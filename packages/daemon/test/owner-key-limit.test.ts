@@ -43,4 +43,6 @@ test('OPEN.md says the other accepted limits plainly', () => {
   const open = readFileSync(new URL('../../../docs/OPEN.md', import.meta.url), 'utf8');
   assert.match(open, /A carried hold trusts the session id the caller sends/);
   assert.match(open, /first `avec update` by hand from 0\.4\.1 does not start the previews again/);
+  assert.match(open, /A Mac still on 0\.4\.1 ignores a no/);
+  assert.match(open, /A no pressed while the room still ran the older rules never reached the room/);
 });
