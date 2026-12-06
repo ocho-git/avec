@@ -25,3 +25,6 @@ tmp/
 CLAUDE.local.md
 # written by Claude Code each time it loads the mod
 packages/plugin/.claude-plugin/types/
+
+# hot-reload library: an editor's index build
+packages/daemon/hot-reload/.build/

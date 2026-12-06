@@ -13,7 +13,11 @@ import type { Simulator } from './simulator.ts';
 export const defaultClock = '2026-01-15T09:41:00+01:00';
 
 /** Opens every state's preview in the host, one after another, and logs a frame for each. */
-export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id): Promise<{ frames: Id[]; problems: string[] }> {
+/**
+ * `hot`: the host already runs the new code (hot.ts). Each state is opened in it rather than launched, so the reloaded
+ * code stays loaded, and the host is left running. Coverage records stay those of the last build.
+ */
+export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id, hot?: { open(preview: { file: string; name: string }): Promise<void> }): Promise<{ frames: Id[]; problems: string[] }> {
   const host = map.app.previewHost;
   if (!host) return { frames: [], problems: [] };
   const versionId = capturedVersion ?? store.state.laneVersions[lane.id]?.at(-1);
@@ -27,8 +31,10 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
     const now = map.app.clock ?? defaultClock;
     // If the app itself is in front, iOS adds a "back to <app>" link to the status bar of whatever opens next,
     // and it ends up in the first still. So the app is closed and the home screen brought forward first.
-    if (map.app.bundleId) await sim.simctl('terminate', sim.udid, map.app.bundleId).catch(() => undefined);
-    await sim.simctl('launch', sim.udid, 'com.apple.springboard').catch(() => undefined);
+    if (!hot) {
+      if (map.app.bundleId) await sim.simctl('terminate', sim.udid, map.app.bundleId).catch(() => undefined);
+      await sim.simctl('launch', sim.udid, 'com.apple.springboard').catch(() => undefined);
+    }
     try {
     for (const appearance of captureAppearances(map)) await withAppearance(sim, appearance, async () => {
     for (const screen of map.screens) {
@@ -37,10 +43,11 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
         const key = subjectKey({ screenId: screen.id, stateId: state.id, appearance });
         // A fresh launch per preview: nothing carries over from the one before.
         // The app's counters for this one launch: which code ran to draw this state.
-        const counters = coverage && tree ? profile() : undefined;
+        const counters = coverage && tree && !hot ? profile() : undefined;
         // One state that fails is said and skipped; the others are still taken.
         try {
-          await sim.simctlWith(counters?.env ?? {}, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', state.preview.file, '-previewName', state.preview.name, '-avecNow', now);
+          if (hot) await hot.open(state.preview);
+          else await sim.simctlWith(counters?.env ?? {}, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', state.preview.file, '-previewName', state.preview.name, '-avecNow', now);
           // A newly installed app can take seconds to draw its first screen, and a blank screen holds still just
           // as well as a finished one. So wait until something with a name is on it.
           const drawn = Date.now() + 10_000;
@@ -85,8 +92,8 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
     }
     });
     } finally {
-      // The host is not left running, whatever happened.
-      await sim.simctl('terminate', sim.udid, host.bundleId).catch(() => undefined);
+      // The host is not left running, whatever happened, unless it holds reloaded code.
+      if (!hot) await sim.simctl('terminate', sim.udid, host.bundleId).catch(() => undefined);
     }
     const frames = await stills.done();
     return { frames, problems };

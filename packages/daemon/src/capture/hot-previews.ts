@@ -1,0 +1,57 @@
+// A project's preview stills after a change, through hot reload when it can, otherwise through today's build.
+import type { Id, Lane, ScreenMap } from '@avec/protocol';
+import type { Store } from '../store.ts';
+import { buildAndInstall } from './build.ts';
+import type { Records } from './coverage.ts';
+import type { HotHosts } from './hot.ts';
+import { capturePreviews } from './previews.ts';
+import type { Simulator } from './simulator.ts';
+
+export const RELOAD_WAITS = 'This change waits for its owner’s yes on the canvas before it runs.';
+
+type Shot = { frames: Id[]; problems: string[] };
+
+/**
+ * The fast path: the running host takes the change, and the states in `map` (those coverage names) are drawn again
+ * in it. Undefined when the change needs today's build; the reason is logged.
+ */
+export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, tree: string, versionId: Id): Promise<Shot | undefined> {
+  if (!hot.usable(lane, map) || hot.running(lane.id) === undefined) return undefined;
+  const started = Date.now();
+  const result = await sim.queue.run(() => hot.reload(lane, sim, tree));
+  if (result.kind === 'waits') throw new Error(RELOAD_WAITS);
+  if (result.kind === 'rebuild') {
+    console.log(`${new Date().toISOString()} ${lane.title}: building instead of reloading, because ${result.reason}`);
+    return undefined;
+  }
+  // Did not compile: said with file and line, as a failed build is, and the last good stills stay.
+  if (result.kind === 'failed') throw new Error(`The app did not build.\n${result.errors.join('\n')}`);
+  const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, { open: (preview) => hot.open(lane, sim, preview) });
+  if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) {
+    // It crashed drawing the new code: build and launch it again, as if it had never reloaded.
+    hot.forget(lane.id);
+    console.log(`${new Date().toISOString()} ${lane.title}: the preview host stopped after a reload; building it again`);
+    return undefined;
+  }
+  console.log(`${new Date().toISOString()} ${lane.title}: reloaded ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms, ${shot.frames.length} stills in ${Date.now() - started} ms`);
+  return shot;
+}
+
+/**
+ * Today's path for the preview stills: build, a launch and a still per state, with coverage. With hot reload, the
+ * build has its settings, and the host is launched with the library afterwards, ready for the next change.
+ */
+export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage: { records: Records }, tree: string | undefined, versionId: Id | undefined, assertTree: () => void): Promise<Shot> {
+  const host = map.app.previewHost!;
+  const fast = hot.usable(lane, map) && tree !== undefined;
+  const built = (fast ? await sim.queue.run(() => hot.build(lane, map, sim)) : undefined) ?? await sim.queue.run(() => buildAndInstall(store.dir, lane, map, sim, host));
+  assertTree();
+  const shot = await capturePreviews(store, lane, map, sim, built && { records: coverage.records, app: built.app }, undefined, versionId);
+  if (fast && built?.derived.endsWith('-hot')) {
+    await sim.queue.run(() => hot.launch(lane, map, sim, tree)).catch((error) => {
+      console.error(`${new Date().toISOString()} ${lane.title}: the preview host did not start with hot reload: ${error instanceof Error ? error.message : error}`);
+      hot.forget(lane.id);
+    });
+  }
+  return shot;
+}

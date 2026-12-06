@@ -8,6 +8,9 @@
 //
 // Needs the SnapshotPreviewsCore product of https://github.com/getsentry/SnapshotPreviews and the
 // URL scheme `avecpreview` in the target's Info.plist.
+//
+// Hot reload: when Avec has loaded new code into the running host, the preview is built again with it (a SwiftUI
+// view is not drawn again just because its code changed). Without Avec's library this does nothing.
 import SnapshotPreviewsCore
 import SwiftUI
 
@@ -51,12 +54,14 @@ struct PreviewRequest: Hashable {
 struct HostView: View {
     let request: PreviewRequest?
     @State private var all: [PreviewType] = []
+    /// Counts hot reloads, so the preview is built again with the new code.
+    @State private var reloads = 0
 
     var body: some View {
         Group {
             if let request {
                 if let preview = resolve(request) {
-                    AnyView(preview.view()).id(request)
+                    AnyView(preview.view()).id(AvecReload(request: request, count: reloads))
                 } else {
                     ContentUnavailableView("No preview here", systemImage: "questionmark.square.dashed",
                                            description: Text([request.file, request.name ?? request.line.map(String.init) ?? ""].joined(separator: " · ")))
@@ -70,6 +75,7 @@ struct HostView: View {
             }
         }
         .task { all = FindPreviews.findPreviews() }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("INJECTION_BUNDLE_NOTIFICATION")).receive(on: RunLoop.main)) { _ in reloads += 1 }
     }
 
     /// By name when given. Otherwise the preview that starts at the line, or the last one that starts above it.
@@ -83,3 +89,5 @@ struct HostView: View {
         return (above ?? inFile.first)?.previews.first
     }
 }
+
+struct AvecReload: Hashable { let request: PreviewRequest; let count: Int }

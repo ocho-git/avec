@@ -1,0 +1,289 @@
+// Hot reload in a project's preview host: the new code of a change, loaded into the running host, with no build and
+// no relaunch (docs/FAST-CAPTURE.md, spikes 18 and 21).
+//
+// The host is the one today's path builds, with three more settings, launched with Avec's library inserted. The
+// library reloads nothing by itself: the daemon asks for each file, after checking three things.
+//   1. Both gates: a project's first build waits for its owner's yes, and a change from someone who may not start
+//      processes here is held (runs.ts). Launching the host builds the project's code; a reload runs it.
+//   2. The change only touches code: no stored property, enum case or type declaration changed (shape.ts), no file
+//      that is not Swift, no file added or removed. Anything else goes to today's build.
+//   3. Avec has the file's compile command (compile-commands.ts).
+// Each reload ends as reloaded (redraw), did not compile (say where, keep the last good pictures) or needs a build.
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Lane, ScreenMap } from '@avec/protocol';
+import { git } from '../git.ts';
+import type { Lanes } from '../lanes.ts';
+import type { Runs } from '../runs.ts';
+import { buildAndInstall } from './build.ts';
+import { CompileCommands } from './compile-commands.ts';
+import { hotLibrary } from './hot-library.ts';
+import { defaultClock } from './previews.ts';
+import { shapeChange } from './shape.ts';
+import type { Simulator } from './simulator.ts';
+
+/** Settings a hot-reload build adds on the command line. The project is not changed. */
+export const HOT_SETTINGS = [
+  // The compile commands, in the build log, for the engine to recompile one file.
+  'EMIT_FRONTEND_COMMAND_LINES=YES',
+  // Calls can be pointed at the new code.
+  'OTHER_LDFLAGS=$(inherited) -Xlinker -interposable',
+  // A private declaration's symbol is local and cannot be rebound: without this, edits in private views do nothing
+  // while the engine says they took (spike 21).
+  'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -enable-private-imports',
+  'COMPILATION_CACHE_ENABLE_CACHING=NO',
+];
+
+/** The host file has the redraw on reload: SwiftUI does not draw a view again because its code changed. */
+export const RELOAD_HOOK = 'INJECTION_BUNDLE_NOTIFICATION';
+
+export type ReloadResult =
+  | { kind: 'reloaded'; ms: number; files: string[] }
+  | { kind: 'failed'; errors: string[] }
+  | { kind: 'rebuild'; reason: string }
+  | { kind: 'waits' };
+
+export interface ReloadEvent { t: number; event: string; request?: string; file?: string; detail?: string }
+
+interface Host {
+  udid: string;
+  bundleId: string;
+  /** The git tree whose code the host runs. */
+  tree: string;
+  log: string;
+  requests: string;
+  /** How much of the log has been read. */
+  read: number;
+}
+
+export interface HotOptions {
+  home: string;
+  /** Both gates, checked before every launch and every reload. Says false (and raises the card) when either waits. */
+  mayRun(lane: Lane): boolean;
+  library?: (home: string) => Promise<string>;
+  build?: typeof buildAndInstall;
+  /** How long one file's reload may take. */
+  reloadMs?: number;
+}
+
+/**
+ * Both gates, as every hot-reload launch and reload checks them: a project's first build waits for its owner's yes,
+ * and a held change waits for the owner's yes on its card. Either one raises its card when it waits.
+ */
+export function bothGates(lanes: Pick<Lanes, 'newCheckout'>, runs: Pick<Runs, 'held' | 'askHeld' | 'askCheckout'>): (lane: Lane) => boolean {
+  return (lane) => {
+    if (lanes.newCheckout(lane.id, true)) { runs.askCheckout(lane); return false; }
+    if (runs.held(lane.id)) { runs.askHeld(lane); return false; }
+    return true;
+  };
+}
+
+type Sim = Pick<Simulator, 'udid' | 'simctl' | 'simctlWith' | 'install'>;
+
+export class HotHosts {
+  #options: HotOptions;
+  #hosts = new Map<string, Host>();
+
+  constructor(options: HotOptions) {
+    this.#options = options;
+  }
+
+  /** Whether the project can use hot reload: a preview host to build, and a host file with the redraw on reload. */
+  usable(lane: Lane, map: ScreenMap): boolean {
+    if (!map.app.project || !map.app.previewHost) return false;
+    try {
+      return readFileSync(join(lane.repoRoot, '.avec', 'host', 'PreviewHostApp.swift'), 'utf8').includes(RELOAD_HOOK);
+    } catch {
+      return false;
+    }
+  }
+
+  /** The tree the lane's running host has, when one is running. */
+  running(laneId: string): string | undefined {
+    return this.#hosts.get(laneId)?.tree;
+  }
+
+  commands(laneId: string): CompileCommands {
+    return new CompileCommands(this.#options.home, laneId);
+  }
+
+  /**
+   * Today's preview-host build with the hot-reload settings, in a folder of its own, and the compile commands kept.
+   * Returns undefined when a gate waits. The host is not launched yet: today's stills are taken first (`launch`).
+   */
+  async build(lane: Lane, map: ScreenMap, sim: Sim): Promise<{ seconds: number; app: string; derived: string } | undefined> {
+    if (!this.#options.mayRun(lane) || !map.app.previewHost) return undefined;
+    this.forget(lane.id);
+    const derived = join(this.#options.home, 'derived', `${lane.id}-hot`);
+    const built = await (this.#options.build ?? buildAndInstall)(this.#options.home, lane, map, sim as Simulator, map.app.previewHost, { settings: HOT_SETTINGS, derived });
+    if (built) this.commands(lane.id).harvest(join(derived, 'Logs', 'Build'));
+    return built;
+  }
+
+  /** Launches the host built by `build` with the library inserted, running the code of `tree`. */
+  async launch(lane: Lane, map: ScreenMap, sim: Sim, tree: string): Promise<boolean> {
+    const host = map.app.previewHost;
+    if (!host || !this.#options.mayRun(lane)) return false;
+    const library = await (this.#options.library ?? hotLibrary)(this.#options.home);
+    // A hold may have begun while the library was built.
+    if (!this.#options.mayRun(lane)) return false;
+    const dir = join(this.#options.home, 'hot', lane.id);
+    const requests = join(dir, 'requests');
+    const log = join(dir, 'reload.jsonl');
+    rmSync(requests, { recursive: true, force: true });
+    mkdirSync(requests, { recursive: true });
+    writeFileSync(log, '');
+    const commands = this.commands(lane.id);
+    commands.harvest(join(this.#options.home, 'derived', `${lane.id}-hot`, 'Logs', 'Build'));
+    await sim.simctlWith({
+      SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: library,
+      SIMCTL_CHILD_AVEC_RELOAD_LOG: log,
+      SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests,
+    }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-HotReloadingBuildLogsDir', commands.log, '-avecNow', map.app.clock ?? defaultClock);
+    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, log, requests, read: 0 };
+    const started = await this.#until(entry, (events) => events.some((e) => e.event === 'started'), 15_000);
+    if (!started) return false;
+    this.#hosts.set(lane.id, entry);
+    return true;
+  }
+
+  /** Brings the running host to the front on one preview, without relaunching it. */
+  async open(lane: Lane, sim: Sim, preview: { file: string; name: string }): Promise<void> {
+    const url = `avecpreview://open?file=${encodeURIComponent(preview.file)}&name=${encodeURIComponent(preview.name)}`;
+    await sim.simctl('openurl', sim.udid, url);
+  }
+
+  /** Whether the lane's host still runs, as the simulator's launchd lists apps. */
+  async alive(laneId: string, sim: Sim): Promise<boolean> {
+    const host = this.#hosts.get(laneId);
+    if (!host || host.udid !== sim.udid) return false;
+    try {
+      const { stdout } = await sim.simctl('spawn', sim.udid, 'launchctl', 'list');
+      return stdout.includes(`UIKitApplication:${host.bundleId}`);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Loads the code of `tree` into the lane's running host. Every changed file is checked first; any doubt is a build.
+   */
+  async reload(lane: Lane, sim: Sim, tree: string): Promise<ReloadResult> {
+    const host = this.#hosts.get(lane.id);
+    if (!host) return { kind: 'rebuild', reason: 'no preview host was running with hot reload' };
+    if (!this.#options.mayRun(lane)) return { kind: 'waits' };
+    if (!(await this.alive(lane.id, sim))) {
+      this.forget(lane.id);
+      return { kind: 'rebuild', reason: 'the preview host had stopped' };
+    }
+    const checked = this.check(lane, host.tree, tree);
+    if ('reason' in checked) return { kind: 'rebuild', reason: checked.reason };
+    const started = Date.now();
+    const errors: string[] = [];
+    for (const file of checked.files) {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const request = join(host.requests, `${id}.request`);
+      writeFileSync(`${request}.part`, file);
+      renameSync(`${request}.part`, request);
+      const events = await this.#until(host, (all) => all.some((e) => e.request === id && e.event === 'finished'), this.#options.reloadMs ?? 60_000);
+      const mine = (events ?? []).filter((e) => e.request === id);
+      if (!events) {
+        this.forget(lane.id);
+        return { kind: 'rebuild', reason: `the reload of ${relative(lane, file)} did not finish` };
+      }
+      const failed = mine.filter((e) => e.event === 'error').map((e) => e.detail ?? '').filter(Boolean);
+      if (failed.length || mine.some((e) => e.event === 'failed')) {
+        errors.push(...(failed.length ? failed : [`${relative(lane, file)} did not compile`]));
+        continue;
+      }
+      // The engine itself saw a type change, or could not find what to replace. It may have loaded the code anyway
+      // on its own retry, so the host is not trusted after this.
+      const doubt = mine.find((e) => e.event === 'needsRebuild' || e.event === 'problem');
+      if (doubt || !mine.some((e) => e.event === 'reloaded')) {
+        this.forget(lane.id);
+        return { kind: 'rebuild', reason: doubt?.detail?.slice(0, 200) ?? `the reload of ${relative(lane, file)} did not take` };
+      }
+    }
+    if (!(await this.alive(lane.id, sim))) {
+      this.forget(lane.id);
+      return { kind: 'rebuild', reason: 'the preview host stopped during the reload' };
+    }
+    if (errors.length) return { kind: 'failed', errors };
+    host.tree = tree;
+    return { kind: 'reloaded', ms: Date.now() - started, files: checked.files.map((f) => relative(lane, f)) };
+  }
+
+  /** The files to reload between two trees, or why the change needs a build. */
+  check(lane: Lane, from: string, to: string): { files: string[] } | { reason: string } {
+    if (from === to) return { files: [] };
+    let changes: string[];
+    try {
+      changes = git(lane.repoRoot, ['diff', '--name-status', '--no-renames', from, to]).split('\n').filter(Boolean);
+    } catch {
+      return { reason: 'the change could not be read from git' };
+    }
+    const commands = this.commands(lane.id);
+    const files: string[] = [];
+    for (const line of changes) {
+      const [status, path] = line.split('\t') as [string, string];
+      if (!path.endsWith('.swift')) return { reason: `${path} is not Swift code` };
+      if (status !== 'M') return { reason: `${path} was ${status === 'A' ? 'added' : status === 'D' ? 'removed' : 'changed'}` };
+      const shape = shapeChange(show(lane.repoRoot, from, path), show(lane.repoRoot, to, path), path);
+      if (shape) return { reason: shape };
+      const absolute = [join(lane.repoRoot, path), realpath(join(lane.repoRoot, path))].find((p) => commands.has(p));
+      if (!absolute) return { reason: `Avec has no compile command for ${path} yet` };
+      files.push(absolute);
+    }
+    return { files };
+  }
+
+  /** Stops the lane's host, if it runs. */
+  async stop(laneId: string, sim?: Sim): Promise<void> {
+    const host = this.#hosts.get(laneId);
+    this.forget(laneId);
+    if (host && sim && sim.udid === host.udid) await sim.simctl('terminate', sim.udid, host.bundleId).catch(() => undefined);
+  }
+
+  /** Forgets the lane's host: the next change goes through today's build. */
+  forget(laneId: string): void {
+    const host = this.#hosts.get(laneId);
+    if (host) rmSync(host.requests, { recursive: true, force: true });
+    this.#hosts.delete(laneId);
+  }
+
+  /** Reads the host's events until `done` says so, or `ms` passes. */
+  async #until(host: Host, done: (events: ReloadEvent[]) => boolean, ms: number): Promise<ReloadEvent[] | undefined> {
+    const deadline = Date.now() + ms;
+    const events: ReloadEvent[] = [];
+    while (true) {
+      if (existsSync(host.log)) {
+        const text = readFileSync(host.log, 'utf8');
+        const end = text.lastIndexOf('\n') + 1;
+        for (const line of text.slice(host.read, end).split('\n')) {
+          if (!line.trim()) continue;
+          try { events.push(JSON.parse(line) as ReloadEvent); } catch { /* A torn line: skipped. */ }
+        }
+        host.read = end;
+      }
+      if (done(events)) return events;
+      if (Date.now() > deadline) return undefined;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+}
+
+function show(root: string, tree: string, path: string): string | undefined {
+  try {
+    return git(root, ['show', `${tree}:${path}`]);
+  } catch {
+    return undefined;
+  }
+}
+
+function realpath(path: string): string {
+  try { return realpathSync(path); } catch { return path; }
+}
+
+function relative(lane: Lane, file: string): string {
+  return file.startsWith(`${lane.repoRoot}/`) ? file.slice(lane.repoRoot.length + 1) : file;
+}

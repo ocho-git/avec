@@ -18,6 +18,8 @@ import { buildAndInstall } from './capture/build.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
+import { bothGates, HotHosts } from './capture/hot.ts';
+import { buildPreviews, reloadPreviews } from './capture/hot-previews.ts';
 import { Simulator, Queue } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
 import { Runs } from './runs.ts';
@@ -63,6 +65,8 @@ export interface Daemon {
   ownerKey: string;
   /** What the plugin's hooks and tools send on agent routes. Kept in `agent-key` in the daemon's folder. */
   agentKey: string;
+  /** Hot reload in the projects' preview hosts. */
+  hot: HotHosts;
   close(): Promise<void>;
 }
 
@@ -83,6 +87,8 @@ export interface DaemonOptions {
   tidyStills?: boolean;
   /** Simulator transport override for isolated routing tests. */
   simulator?: (udid: string) => Simulator;
+  /** The hot-reload library, for tests: the path to insert instead of building it. */
+  hotLibrary?: (home: string) => Promise<string>;
   /** Share the canvas with this room. Defaults to what `share.json` in the home folder says, if it is there. */
   share?: ShareConfig;
   /** Sharing service; configured on this Mac, never supplied by a web request. */
@@ -288,9 +294,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // it has stills to take, or when someone is looking at it live.
     let previews: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
     if (host && (read.map.screens.length || (was && !('app' in was)))) {
-      const built = await sim.queue.run(() => buildAndInstall(store.dir, lane, read.map, sim, host));
-      assertCaptureTree(lane.repoRoot, capturedTree);
-      previews = await capturePreviews(store, lane, read.map, sim, built && { records, app: built.app }, undefined, capturedVersion);
+      // After a turn, the running host takes the change when it can (capture/hot.ts); otherwise today's build.
+      const reloaded = files && capturedTree && capturedVersion && read.map.screens.length ? await reloadPreviews(hot, store, lane, read.map, sim, capturedTree, capturedVersion) : undefined;
+      previews = reloaded ?? await buildPreviews(hot, store, lane, read.map, sim, { records }, capturedTree, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree));
     }
     let built: { seconds: number; app: string } | undefined;
     let flows: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
@@ -330,7 +336,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     await sim.queue.run(async () => {
       await sim.ready();
       await sim.simctl('ui', sim.udid, 'appearance', what.appearance ?? 'light');
-      await sim.simctl('launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', preview.file, '-previewName', preview.name, '-avecNow', map.app.clock ?? defaultClock);
+      // A host with hot reload is brought forward on the state rather than relaunched, so it keeps its new code.
+      if (await hot.alive(lane.id, sim)) await hot.open(lane, sim, preview);
+      else await sim.simctl('launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', preview.file, '-previewName', preview.name, '-avecNow', map.app.clock ?? defaultClock);
     });
     showing.set(sim.udid, { screenId: what.screenId, stateId: state.id, appearance: what.appearance });
     return `${what.screenId}/${state.id}`;
@@ -382,6 +390,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // Changes made for someone below level 3 here: nothing builds or serves them until a yes (runs.ts).
   const runs = new Runs(store, lanes, {
     stopPreview: (lane) => {
+      // A held change never reaches a host with hot reload: it stops, and the next build starts it again.
+      void hot.stop(lane.id, simulators.get(settings.devices[lane.id] ?? ''));
       if (!web.status(lane).running) return false;
       webCaptures.get(lane.id)?.abort.abort(new Error('Preview stopped: a change waits for its owner.'));
       captureAgain.delete(lane.id);
@@ -393,6 +403,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (preview) void web.start(lane).then(() => requestCapture(lane), (error) => console.error(`${new Date().toISOString()} the preview did not start again: ${error instanceof Error ? error.message : error}`));
       else requestCapture(lane);
     },
+  });
+  // Hot reload in each project's preview host. Both gates come first, before every launch and every reload.
+  const hot = new HotHosts({
+    home: store.dir,
+    ...(options.hotLibrary ? { library: options.hotLibrary } : {}),
+    mayRun: bothGates(lanes, runs),
   });
   // Browsers the owner trusts to answer from the shared canvas, and the check on what the room copies down.
   // A newer Avec, if GitHub has one. Off with AVEC_NO_UPDATE_CHECK=1.
@@ -1286,7 +1302,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     });
   };
 
-  return { port, store, lanes, iterations, me, ownerKey: key, agentKey: agentSecret, get share() { return share; }, close };
+  return { port, store, lanes, iterations, me, ownerKey: key, agentKey: agentSecret, hot, get share() { return share; }, close };
 }
 
 /** Owner routes are everything but these and `/health`. Hooks and the plugin's tools call these with the agent key. */

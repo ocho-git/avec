@@ -1,0 +1,245 @@
+// Hot reload in the preview host: both gates come before every launch and every reload, a change to what a type
+// stores builds instead, and each reload ends as reloaded, did not compile, or needs a build.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { gzipSync } from 'node:zlib';
+import type { Actor, Lane, ScreenMap } from '@avec/protocol';
+import { bothGates, HotHosts } from '../src/capture/hot.ts';
+import { Lanes } from '../src/lanes.ts';
+import { Runs } from '../src/runs.ts';
+import { startDaemon } from '../src/server.ts';
+import { Store } from '../src/store.ts';
+
+const dirs: string[] = [];
+const temp = (n: string) => { const d = realpathSync(mkdtempSync(join(tmpdir(), `avec-hot-${n}-`))); dirs.push(d); return d; };
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const sh = (cwd: string, ...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd, encoding: 'utf8' }).trim();
+const until = async (ok: () => boolean, what: string) => { for (let i = 0; i < 150 && !ok(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(ok(), what); };
+const me: Actor = { kind: 'person', id: 'p_me', name: 'Me' };
+const anna: Actor = { kind: 'person', id: 'p_anna', name: 'Anna' };
+
+const view = 'import SwiftUI\nstruct Home: View {\n    let title: String\n    var body: some View { Text(title) }\n}\n';
+const map: ScreenMap = { version: 1, app: { name: 'App', project: 'App.xcodeproj', scheme: 'App', previewHost: { scheme: 'AppPreviewHost', bundleId: 'com.example.host' } }, screens: [], transitions: [], flows: [] } as unknown as ScreenMap;
+
+function repo() {
+  const root = temp('repo');
+  sh(root, 'git', 'init', '-q', '-b', 'main'); sh(root, 'git', 'config', 'user.email', 't@l'); sh(root, 'git', 'config', 'user.name', 'T');
+  mkdirSync(join(root, '.avec', 'host'), { recursive: true });
+  writeFileSync(join(root, '.avec', 'host', 'PreviewHostApp.swift'), '// host\n.onReceive(NotificationCenter.default.publisher(for: Notification.Name("INJECTION_BUNDLE_NOTIFICATION")))\n');
+  writeFileSync(join(root, 'Home.swift'), view);
+  writeFileSync(join(root, 'Other.swift'), 'func other() -> Int { 1 }\n');
+  sh(root, 'git', 'add', '-A'); sh(root, 'git', 'commit', '-q', '-m', 'First');
+  return root;
+}
+const treeOf = (root: string) => { const index = join(root, '.git', 'avec-test-index'); rmSync(index, { force: true }); const env = { ...process.env, GIT_INDEX_FILE: index }; execFileSync('git', ['add', '-A'], { cwd: root, env }); return execFileSync('git', ['write-tree'], { cwd: root, env, encoding: 'utf8' }).trim(); };
+
+/**
+ * A simulator and a preview host that does what Avec's library does: takes request files and answers in the log.
+ * `outcome` says how each file's reload ends.
+ */
+function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsRebuild' | 'crash' = () => 'reloaded') {
+  const calls: string[][] = [];
+  let alive = false, env: Record<string, string> = {};
+  const timer = setInterval(() => {
+    const requests = env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS, log = env.SIMCTL_CHILD_AVEC_RELOAD_LOG;
+    if (!alive || !requests || !existsSync(requests)) return;
+    for (const name of readdirSync(requests).filter((n) => n.endsWith('.request')).sort()) {
+      const file = readFileSync(join(requests, name), 'utf8');
+      rmSync(join(requests, name));
+      const request = name.replace('.request', '');
+      const say = (event: string, detail?: string) => appendFileSync(log!, JSON.stringify({ t: Date.now() / 1000, event, request, file, ...(detail ? { detail } : {}) }) + '\n');
+      say('begin');
+      const end = outcome(file);
+      if (end === 'reloaded') { say('compiled'); say('reloaded'); }
+      if (end === 'error') { say('failed'); say('error', `${file}:3:5: error: cannot find 'titel' in scope`); }
+      if (end === 'needsRebuild') say('needsRebuild', 'Size of type changed');
+      if (end === 'crash') { say('reloaded'); alive = false; }
+      say('finished');
+    }
+  }, 10);
+  timer.unref();
+  const sim = {
+    udid: 'SIM-1',
+    calls,
+    get alive() { return alive; },
+    kill() { alive = false; },
+    async simctl(...args: string[]) {
+      calls.push(args);
+      if (args[0] === 'spawn') return { stdout: alive ? 'UIKitApplication:com.example.host[1234]' : 'UIKitApplication:com.apple.springboard', stderr: '' };
+      if (args[0] === 'terminate') alive = false;
+      return { stdout: '', stderr: '' };
+    },
+    async simctlWith(e: Record<string, string>, ...args: string[]) {
+      calls.push(args);
+      env = e;
+      if (args[0] === 'launch') { alive = true; appendFileSync(e.SIMCTL_CHILD_AVEC_RELOAD_LOG!, JSON.stringify({ t: Date.now() / 1000, event: 'started' }) + '\n'); }
+      return { stdout: '', stderr: '' };
+    },
+    async install() { calls.push(['install']); },
+    get env() { return env; },
+  };
+  return sim;
+}
+
+/** A build that writes a log with each Swift file's compile command, as Xcode does with the hot settings. */
+function fakeBuild(root: string, builds: { n: number }) {
+  return (async (_home: string, _lane: Lane, _map: ScreenMap, _sim: unknown, _target: unknown, extra: { derived: string }) => {
+    builds.n++;
+    const logs = join(extra.derived, 'Logs', 'Build');
+    mkdirSync(logs, { recursive: true });
+    const files = ['Home.swift', 'Other.swift'].map((f) => join(root, f));
+    const line = `0#1"/Applications/Xcode.app/usr/bin/swift-frontend -frontend -c ${files.map((f) => `-primary-file ${f}`).join(' ')} -module-name App -o /tmp/x.o`;
+    writeFileSync(join(logs, `${builds.n}.xcactivitylog`), gzipSync(Buffer.from(`${line}\r`)));
+    return { seconds: 1, app: '/tmp/App.app', derived: extra.derived };
+  }) as never;
+}
+
+function setup(outcome?: Parameters<typeof fakeSimulator>[0]) {
+  const root = repo();
+  const store = new Store(temp('home'));
+  const lanes = new Lanes(store);
+  lanes.here = { host: 'here', owners: new Set(['p_me']) };
+  const lane = lanes.register(root, 'p_me');
+  const runs = new Runs(store, lanes, { stopPreview: () => { void hot.stop(lane.id, sim); return false; }, run: () => undefined });
+  store.append(me, { type: 'grant.changed', host: 'here', person: 'p_anna', level: 2 });
+  const builds = { n: 0 };
+  const sim = fakeSimulator(outcome);
+  const hot: HotHosts = new HotHosts({ home: store.dir, mayRun: bothGates(lanes, runs), library: async () => '/lib/AvecHotReload', build: fakeBuild(root, builds), reloadMs: 3000 });
+  return { root, store, lanes, lane, runs, hot, sim, builds, allow: () => store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId }) };
+}
+
+async function running(s: ReturnType<typeof setup>) {
+  s.allow();
+  assert.ok(await s.hot.build(s.lane, map, s.sim));
+  assert.equal(await s.hot.launch(s.lane, map, s.sim, treeOf(s.root)), true);
+}
+
+test('a new project’s first build waits: no hot-reload build, no launch, no reload, and the card is raised', async () => {
+  const s = setup();
+  assert.ok(s.lanes.newCheckout(s.lane.id, true), 'a new project');
+  assert.equal(await s.hot.build(s.lane, map, s.sim), undefined);
+  assert.equal(s.builds.n, 0, 'nothing was built');
+  assert.equal(await s.hot.launch(s.lane, map, s.sim, treeOf(s.root)), false);
+  assert.equal(s.sim.calls.length, 0, 'nothing was launched');
+  assert.equal(s.store.state.runs?.[s.lane.id]?.by.id, 'new-checkout', 'the first-build card is up');
+});
+
+test('a held change is never reloaded: the reload waits, no request reaches the host, and the hold stops it', async () => {
+  const s = setup();
+  await running(s);
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).bold()'));
+  // Anna's words reach the agent: from now on the project holds her change.
+  s.store.append(anna, { type: 'thread.opened', thread: { id: 'th_a', anchor: { laneId: s.lane.id }, status: 'open', createdAt: 1 }, comment: { id: 'c_a', threadId: 'th_a', author: anna, text: '@claude bold', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: 1 } });
+  s.store.append({ kind: 'agent', agent: 'claude', laneId: s.lane.id, sessionId: 's1' }, { type: 'comment.delivered', commentId: 'c_a', sessionId: 's1' });
+  assert.ok(s.runs.held(s.lane.id), 'held');
+  assert.equal(s.hot.running(s.lane.id), undefined, 'the hold stopped the host');
+  assert.equal(s.sim.alive, false);
+  assert.deepEqual(await s.hot.reload(s.lane, s.sim, treeOf(s.root)), { kind: 'rebuild', reason: 'no preview host was running with hot reload' });
+  // Even a host that somehow still ran is not asked: the gate comes before anything is written.
+  const builds = s.builds.n;
+  assert.equal(await s.hot.build(s.lane, map, s.sim), undefined, 'and no hot-reload build');
+  assert.equal(s.builds.n, builds);
+  assert.equal(await s.hot.launch(s.lane, map, s.sim, treeOf(s.root)), false, 'and no launch');
+  assert.equal(s.store.state.runs?.[s.lane.id]?.by.id, 'p_anna', 'the card for Anna’s change is up');
+});
+
+test('a held change waits even with the host still running', async () => {
+  const s = setup();
+  await running(s);
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).bold()'));
+  s.store.setMeta(`run-hold:${s.lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: false, since: Date.now() }));
+  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_b', laneId: s.lane.id, n: 2, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
+  assert.deepEqual(await s.hot.reload(s.lane, s.sim, treeOf(s.root)), { kind: 'waits' });
+  assert.equal(s.sim.calls.filter((c) => c[0] === 'spawn').length, 0, 'the host was not even asked whether it runs');
+});
+
+test('a change inside a body reloads; the host keeps running and now has that tree', async () => {
+  const s = setup();
+  await running(s);
+  assert.deepEqual(s.sim.env.SIMCTL_CHILD_DYLD_INSERT_LIBRARIES, '/lib/AvecHotReload', 'launched with the library inserted');
+  assert.ok(s.sim.calls.some((c) => c.includes('-HotReloadingBuildLogsDir')), 'pointed at Avec’s own compile commands');
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).bold()'));
+  const tree = treeOf(s.root);
+  const result = await s.hot.reload(s.lane, s.sim, tree);
+  assert.equal(result.kind, 'reloaded');
+  assert.deepEqual(result.kind === 'reloaded' && result.files, ['Home.swift']);
+  assert.equal(s.hot.running(s.lane.id), tree);
+});
+
+test('a stored property added to a view struct builds instead, and the host is never asked', async () => {
+  const s = setup();
+  await running(s);
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('    let title: String\n', '    let title: String\n    var flag = false\n'));
+  const result = await s.hot.reload(s.lane, s.sim, treeOf(s.root));
+  assert.equal(result.kind, 'rebuild');
+  assert.match(result.kind === 'rebuild' ? result.reason : '', /stored property of Home/);
+  assert.equal(s.sim.calls.filter((c) => c[0] === 'spawn').length, 1, 'only asked whether it still runs');
+});
+
+test('a file that is not Swift, a new file, and a file with no kept command each build instead', async () => {
+  const s = setup();
+  await running(s);
+  writeFileSync(join(s.root, 'project.yml'), 'name: App\n');
+  assert.match((await s.hot.reload(s.lane, s.sim, treeOf(s.root)) as { reason: string }).reason, /project.yml is not Swift code/);
+  rmSync(join(s.root, 'project.yml'));
+  writeFileSync(join(s.root, 'New.swift'), 'struct New {}\n');
+  assert.match((await s.hot.reload(s.lane, s.sim, treeOf(s.root)) as { reason: string }).reason, /New.swift was added/);
+  rmSync(join(s.root, 'New.swift'));
+  writeFileSync(join(s.root, '.avec', 'host', 'PreviewHostApp.swift'), '// host changed INJECTION_BUNDLE_NOTIFICATION\n');
+  assert.match((await s.hot.reload(s.lane, s.sim, treeOf(s.root)) as { reason: string }).reason, /no compile command for .avec\/host\/PreviewHostApp.swift/);
+});
+
+test('did not compile: said with file and line, and the host keeps the last good code', async () => {
+  const s = setup(() => 'error');
+  await running(s);
+  const before = s.hot.running(s.lane.id);
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(titel)'));
+  const result = await s.hot.reload(s.lane, s.sim, treeOf(s.root));
+  assert.equal(result.kind, 'failed');
+  assert.match(result.kind === 'failed' ? result.errors[0]! : '', /Home.swift:3:5: error: cannot find 'titel'/);
+  assert.equal(s.hot.running(s.lane.id), before, 'still the last good tree');
+});
+
+test('the engine’s own “needs a rebuild”, and a host that dies, both build again and drop the host', async () => {
+  const s = setup(() => 'needsRebuild');
+  await running(s);
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).italic()'));
+  assert.deepEqual(await s.hot.reload(s.lane, s.sim, treeOf(s.root)), { kind: 'rebuild', reason: 'Size of type changed' });
+  assert.equal(s.hot.running(s.lane.id), undefined);
+
+  const c = setup(() => 'crash');
+  await running(c);
+  writeFileSync(join(c.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).italic()'));
+  assert.deepEqual(await c.hot.reload(c.lane, c.sim, treeOf(c.root)), { kind: 'rebuild', reason: 'the preview host stopped during the reload' });
+  assert.equal(c.hot.running(c.lane.id), undefined, 'the next change rebuilds and relaunches');
+
+  const d = setup();
+  await running(d);
+  d.sim.kill();
+  writeFileSync(join(d.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).italic()'));
+  assert.deepEqual(await d.hot.reload(d.lane, d.sim, treeOf(d.root)), { kind: 'rebuild', reason: 'the preview host had stopped' });
+});
+
+test('in the daemon, the hold on a project stops its host with hot reload', async () => {
+  const root = repo();
+  const own = await startDaemon({ port: 0, home: temp('home-d'), tidyStills: false, hotLibrary: async () => '/lib/AvecHotReload' });
+  try {
+    const at = `http://127.0.0.1:${own.port}`;
+    const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: root }) })).json()) as Lane;
+    const sim = fakeSimulator();
+    assert.equal(await own.hot.launch(lane, map, sim, treeOf(root)), false, 'not before the first build’s yes');
+    own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: own.store.state.runs![lane.id]!.versionId });
+    await until(() => own.lanes.newCheckout(lane.id) === undefined, 'allowed');
+    mkdirSync(join(own.store.dir, 'derived', `${lane.id}-hot`, 'Logs', 'Build'), { recursive: true });
+    assert.equal(await own.hot.launch(lane, map, sim, treeOf(root)), true);
+    own.store.append(own.me, { type: 'grant.changed', host: own.lanes.here.host ?? 'here', person: 'p_anna', level: 2 });
+    own.store.append(anna, { type: 'thread.opened', thread: { id: 'th_a', anchor: { laneId: lane.id }, status: 'open', createdAt: 1 }, comment: { id: 'c_a', threadId: 'th_a', author: anna, text: '@claude bold', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: 1 } });
+    own.store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's1' }, { type: 'comment.delivered', commentId: 'c_a', sessionId: 's1' });
+    await until(() => own.store.meta(`run-hold:${lane.id}`)?.includes('Anna') === true, 'held');
+    assert.equal(own.hot.running(lane.id), undefined, 'the host is gone with the hold');
+  } finally { await own.close(); }
+});

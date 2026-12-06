@@ -1,0 +1,44 @@
+diff --git a/Sources/InjectionLite/InjectionBase.swift b/Sources/InjectionLite/InjectionBase.swift
+index 8620c64..ec5aa76 100644
+--- a/Sources/InjectionLite/InjectionBase.swift
++++ b/Sources/InjectionLite/InjectionBase.swift
+@@ -29,6 +29,12 @@ open class InjectionBase: NSObject {
+         #if !targetEnvironment(simulator) && !os(macOS)
+         log(APP_NAME+": can only be used in the simulator or unsandboxed macOS")
+         #endif
++        // Avec: nothing is watched. Avec checks each change first (who asked for it, what it changes) and then asks
++        // for the reload of one file (`avecReload`).
++        if getenv("AVEC_RELOAD_REQUESTS") != nil {
++            log(APP_NAME+": reloads only when Avec asks")
++            return
++        }
+         let home = NSHomeDirectory()
+             .replacingOccurrences(of: #"(/Users/[^/]+).*"#, with: "$1",
+                                   options: .regularExpression)
+diff --git a/Sources/InjectionLite/InjectionLite.swift b/Sources/InjectionLite/InjectionLite.swift
+index 937b41d..69300b3 100644
+--- a/Sources/InjectionLite/InjectionLite.swift
++++ b/Sources/InjectionLite/InjectionLite.swift
+@@ -19,6 +19,22 @@ open class InjectionLite: InjectionBase {
+     var recompiler = Recompiler()
+     var reloader = Reloader()
+ 
++    /// Avec: the instance the library started, so a request can reach it.
++    public static var current: InjectionLite?
++
++    public override init() {
++        super.init()
++        Self.current = self
++    }
++
++    /// Avec: compiles and loads one source file as a save would, then calls `done` on the injection queue.
++    public func avecReload(source: String, done: @escaping () -> Void) {
++        Reloader.injectionQueue.async {
++            self.inject(source: source)
++            done()
++        }
++    }
++
+     override func inject(source: String) {
+         _ = Self.cacheLock
+         os_unfair_lock_lock(&Self.cacheLock)
