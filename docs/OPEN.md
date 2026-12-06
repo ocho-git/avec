@@ -61,6 +61,8 @@ Asked for by Jip, to do after performance:
 
 ## Small things noticed
 
+- A carried hold trusts the session id the caller sends. A caller with the agent key can name a fresh id and build under it, with no hold carried. The agent key is readable by any process running as the Mac's user, so this is the same limit as below; the hold stops words from other people reaching a build through a chat, not code already running here.
+- The first `avec update` by hand from 0.4.1 does not start the previews again: the command line that sends the stop is the installed 0.4.1 one, which does not ask Avec to note them. Updates after that one do.
 - The owner key still releases a held change over the local socket: the canvas's own connection, opened with that key, can say yes on the card. So an agent with a shell that reads the owner key file can release a hold itself. This is the same limit as "any process running as the Mac's user can read both keys": the hold stops words from other people, not code already running as the owner.
 - A turn that only reads or runs commands for over an hour makes no edit the daemon sees. In a Claude Code with the plugin's own hooks module, the linked chat says it is alive about once a minute while a turn runs, so the sweeper leaves it. A chat on hooks alone (older Claude Code, Codex) has no such signal: such a turn is still ended after an hour of quiet.
 - The Worker and the room are now tested in Node (`packages/cloud/test/room/harness.ts`): a stand-in for the Durable Object, node:sqlite for its storage, fake D1 and R2. Their own types check with `npx wrangler types` once (writes the git-ignored `worker-configuration.d.ts`), then `npx tsc -p packages/cloud`.

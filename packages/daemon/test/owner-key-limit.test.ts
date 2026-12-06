@@ -38,3 +38,9 @@ test('the owner key over the local socket releases a hold, as OPEN.md says', asy
     assert.match(readFileSync(new URL('../../../docs/OPEN.md', import.meta.url), 'utf8'), /owner key still releases a held change over the local socket/);
   } finally { await own.close(); }
 });
+
+test('OPEN.md says the other accepted limits plainly', () => {
+  const open = readFileSync(new URL('../../../docs/OPEN.md', import.meta.url), 'utf8');
+  assert.match(open, /A carried hold trusts the session id the caller sends/);
+  assert.match(open, /first `avec update` by hand from 0\.4\.1 does not start the previews again/);
+});
