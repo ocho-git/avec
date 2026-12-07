@@ -288,9 +288,9 @@ Track B comes before setup because it changes what setup has to install.
 | C · one address once shared | Not now | Jip's check 14 |
 | C · held stream instead of the poll | Done | Nothing |
 | Robust · status line and canvas chip in the same words | Partly | Nothing |
-| Robust · "Claude is not reporting" with a Fix button | Not started | Nothing |
-| Robust · checked on every push | Not started: no workflow in the repository | Nothing to write it; it runs once pushed |
-| Robust · `avec doctor --report` | Not started | Nothing |
+| Robust · "Claude is not reporting" with a Fix button | Not started: what the button should do (restart the chat, update the plugin) needs a decision | Jip's call on the fix |
+| Robust · checked on every push | Written (`.github/workflows/check.yml`: typecheck, tests, canvas build on macOS); never run | A push |
+| Robust · `avec doctor --report` | Done: one file with versions, the checks and the end of the log, keys and link codes taken out, home as ~ | Nothing |
 
 ## What was built (1 December 2026, version 0.5.0)
 
