@@ -361,7 +361,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // After a turn, the running host takes the change when it can (capture/hot.ts); otherwise today's build.
       const reloaded = files && capturedTree && capturedVersion && read.map.screens.length ? await reloadPreviews(hot, store, lane, read.map, sim, capturedTree, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree)) : undefined;
       if (reloaded) ({ exact, ...previews } = reloaded);
-      else ({ ready: hotReady, app: hotApp, ...previews } = await buildPreviews(hot, store, lane, read.map, sim, { records }, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree)));
+      else ({ ready: hotReady, app: hotApp, ...previews } = await buildPreviews(hot, store, lane, read.map, sim, { records }, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree), async () => {
+        const wait = await runs.mayRunNow(lane, true);
+        return wait && (wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
+      }));
       // Nobody watching live: the exact stills of what is in view come next, straight from the host, before the app
       // is built for the flows (they wait behind it in the simulator's queue). With a live view they follow it.
       if (exact && !was) { void exact().catch(() => undefined); exact = undefined; }

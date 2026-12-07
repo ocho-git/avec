@@ -223,16 +223,20 @@ export function carryExact(store: Store, lane: Lane, map: ScreenMap, versionId: 
  * Today's path for the preview stills: build, a launch and a still per state, with coverage. With hot reload the
  * build has its settings; `ready` says the host can be launched with the library once the capture is done (`launchHot`).
  */
-export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage: { records: Records }, versionId: Id | undefined, assertTree: () => void | Promise<void>): Promise<Shot & { ready: boolean; app?: string }> {
+export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage: { records: Records }, versionId: Id | undefined, assertTree: () => void | Promise<void>, why?: () => Promise<string | undefined>): Promise<Shot & { ready: boolean; app?: string }> {
   const host = map.app.previewHost!;
+  // What a gate that waits says: a project's first build waits in other words than a held change (server.ts `why`).
+  const waits = async () => new Error((await why?.()) ?? RELOAD_WAITS);
   // Exact stills still being taken for an older change stop: this capture takes them anew.
   hot.supersede(lane.id);
   // Each build asks the gate again as it starts (in `hot.build`, or here): it may have waited its turn in the queue.
-  const hotBuilt = hot.usable(lane, map) ? await sim.queue.run(async () => { await assertTree(); return hot.build(lane, map, sim); }) : undefined;
-  // The hot build is turned away only by a gate: then nothing is built at all.
-  if (hot.usable(lane, map) && !hotBuilt) throw new Error(RELOAD_WAITS);
+  const usable = hot.usable(lane, map);
+  const hotBuilt = usable ? await sim.queue.run(async () => { await assertTree(); return hot.build(lane, map, sim); }) : undefined;
+  // Turned away by a gate: nothing is built at all. A host the map names no scheme for is not built: the installed one
+  // is captured, as before hot reload.
+  if (usable && !hotBuilt && !(await hot.mayRunNow(lane, true))) throw await waits();
   const built = hotBuilt ?? await sim.queue.run(async () => {
-    if (!(await hot.mayRunNow(lane, true))) throw new Error(RELOAD_WAITS);
+    if (!(await hot.mayRunNow(lane, true))) throw await waits();
     await assertTree();
     return buildAndInstall(store.dir, lane, map, sim, host);
   });

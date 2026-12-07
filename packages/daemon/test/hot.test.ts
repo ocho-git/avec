@@ -142,7 +142,8 @@ for (const size of IPHONE_SIZES) for (const dark of [false, true]) {
 
 /** A build that writes a log with each Swift file's compile command, as Xcode does with the hot settings. */
 function fakeBuild(root: string, builds: { n: number }) {
-  return (async (_home: string, _lane: Lane, _map: ScreenMap, _sim: unknown, _target: unknown, extra: { derived: string }) => {
+  return (async (_home: string, _lane: Lane, _map: ScreenMap, _sim: unknown, target: { scheme?: string }, extra: { derived: string }) => {
+    if (!target?.scheme) return undefined; // As buildAndInstall: no scheme, nothing to build.
     builds.n++;
     const logs = join(extra.derived, 'Logs', 'Build');
     mkdirSync(logs, { recursive: true });
@@ -825,6 +826,23 @@ test('the Duo checks the disk before a reload and after it, as the project\'s ow
   await assert.rejects(duo.capture(s.store, s.lane, duoMap, newer, versionId, () => { if (++calls > 1) throw new Error('Source changed'); }), /Source changed/);
   assert.equal(s.hot.running(duoKey(s.lane.id)), undefined, 'the host goes');
   assert.equal(Object.keys(s.store.state.frames).length, frames);
+});
+
+test('a preview host the map names no scheme for is captured as installed, not taken for a gate that waits', async () => {
+  const s = setup();
+  s.allow();
+  const noScheme = { ...oneState, app: { ...oneState.app, previewHost: { bundleId: 'com.example.host' } } } as ScreenMap;
+  let shots = 0;
+  const shot = await buildPreviews(s.hot, s.store, s.lane, noScheme, onScreen(s.sim, () => shots++), { records: {} as never }, s.store.state.laneVersions[s.lane.id]!.at(-1)!, () => undefined);
+  assert.equal(s.builds.n, 0, 'nothing built');
+  assert.equal(shot.ready, false, 'no host is launched for reloads');
+  assert.ok(shots > 0, 'the installed host is captured');
+});
+
+test('a project\'s first build that waits says so in its own words', async () => {
+  const s = setup();
+  await assert.rejects(buildPreviews(s.hot, s.store, s.lane, oneState, onScreen(s.sim), { records: {} as never }, undefined, () => undefined, async () => 'Its first build waits for your yes on the canvas, in your own browser.'), /Its first build waits/);
+  assert.equal(s.builds.n, 0);
 });
 
 test('a build the gate holds back is not made any other way', async () => {
