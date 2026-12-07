@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BAR_MAX, BAR_STEPS, barParts, nextBarLevel } from '../src/model/bar.ts';
+import { BAR_MAX, BAR_STEPS, barChip, barParts, chipPlace, nextBarLevel } from '../src/model/bar.ts';
 import { BELOW_BARS, THREAD_CARD_W, threadHome } from '../src/ui/anchor-place.ts';
 import { describeAnchor } from '../src/model/inbox.ts';
 import type { ScreenMap } from '@avec/protocol';
@@ -21,6 +21,39 @@ test('the bar steps only while it does not fit, and never past the last step', (
   let level = 0;
   for (let i = 0; i < 10; i++) level = nextBarLevel(level, true);
   assert.equal(level, BAR_MAX);
+});
+
+test('the status takes no width in the bar: it is one chip, under the icon it is about, a failure first', () => {
+  // Nothing the bar gives up is the status: it is never in the row.
+  assert.ok(!BAR_STEPS.some((s) => /note|status/i.test(s)));
+  assert.equal(barChip({ connection: 'ok' }), null);
+  assert.deepEqual(barChip({ connection: 'ok', screens: { phase: 'updating' } }), { text: 'Updating screens', anchor: 'device', tone: 'working' });
+  assert.deepEqual(barChip({ connection: 'ok', screens: { phase: 'failed', note: 'xcodebuild failed' } }), { text: 'Screen refresh failed · older screens shown', anchor: 'device', tone: 'failure', title: 'xcodebuild failed' });
+  assert.equal(barChip({ connection: 'ok', screens: { phase: 'ready' } }), null);
+  // A failure beats something working, which beats quiet words.
+  const held = { line: 'Waiting for Jip’s yes', answer: 'waiting' as const };
+  assert.equal(barChip({ connection: 'ok', held, screens: { phase: 'updating' } })?.text, 'Updating screens');
+  assert.equal(barChip({ connection: 'reconnecting', screens: { phase: 'failed' } })?.anchor, 'device');
+  assert.equal(barChip({ connection: 'failed', screens: { phase: 'updating' } })?.text, 'Not connected');
+  assert.deepEqual(barChip({ connection: 'ok', held }), { text: 'Waiting for Jip’s yes', anchor: 'claude', tone: 'idle' });
+  // A chat's own words hang under its dot; a chat that is just linked says nothing.
+  assert.equal(barChip({ connection: 'ok', chats: { claude: ['linked'] } }), null);
+  assert.deepEqual(barChip({ connection: 'ok', chats: { claude: ['linked', 'paused', '2 comments waiting'] } }), { text: 'Paused · 2 comments waiting', anchor: 'claude', tone: 'idle' });
+  assert.equal(barChip({ connection: 'ok', held, chats: { claude: ['started before the update', 'open a new chat'] } })?.tone, 'failure');
+  assert.equal(barChip({ connection: 'ok', sample: true, screens: { phase: 'updating' } })?.text, 'Updating screens');
+});
+
+test('the chip stays inside the page at 320 px, moved sideways, its pointer still under its icon', () => {
+  // Centred under an icon in the middle of a wide page.
+  assert.deepEqual(chipPlace({ left: 900, right: 936 }, 200, 1280), { left: 818, width: 200, pointer: 100 });
+  // Near the right edge of a phone: moved left, the pointer follows the icon.
+  const p = chipPlace({ left: 270, right: 306 }, 260, 320);
+  assert.equal(p.left + p.width, 312);
+  assert.equal(p.left + p.pointer, 288);
+  // Wider than the page: as wide as it can be, never past either edge, the pointer kept off the rounded ends.
+  const wide = chipPlace({ left: 300, right: 318 }, 500, 320);
+  assert.deepEqual([wide.left, wide.width], [8, 304]);
+  assert.equal(wide.pointer, 294);
 });
 
 test('a thread with no place on the canvas opens in the comments panel, at any width', () => {

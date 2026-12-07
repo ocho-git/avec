@@ -36,7 +36,8 @@ import type { PinLook, PinView, Selection } from './selection.ts';
 import type { CanvasStore } from './store/store.ts';
 import { CommentsPanel } from './ui/CommentsPanel.tsx';
 import { ChevronDown, CloseIcon, CommentsIcon, MoreDotsIcon, PeopleIcon, PhoneIcon, ShareIcon } from './ui/icons.tsx';
-import { barParts, nextBarLevel } from './model/bar.ts';
+import { barChip, barParts, nextBarLevel } from './model/bar.ts';
+import { BarChip } from './ui/BarChip.tsx';
 import { BELOW_BARS, threadHome } from './ui/anchor-place.ts';
 import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, heldChangeForMe, heldLine, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
@@ -1743,7 +1744,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                 </button>
               )}
               {canSim && (rightTab === 'simulator' || !bar.inMore.includes('simulator')) && (
-                <button type="button" className="icon-button" aria-pressed={rightTab === 'simulator'} onClick={() => showSim(!sim?.open)} aria-label="Simulator" title="Simulator, live  S">
+                <button type="button" className="icon-button" data-chip="device" aria-pressed={rightTab === 'simulator'} onClick={() => showSim(!sim?.open)} aria-label="Simulator" title="Simulator, live  S">
                   <PhoneIcon />
                   <span className="tab-label" aria-hidden="true"><span><span>Simulator</span></span></span>
                 </button>
@@ -1756,7 +1757,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               )}
               {((canSim && rightTab !== 'simulator' && bar.inMore.includes('simulator')) || (room && !peopleOpen && bar.inMore.includes('sharing'))) && (
                 <span className="bar-more">
-                  <button type="button" className="icon-button" aria-expanded={barMore} onClick={() => setBarMore((m) => !m)} aria-label="More panels" title="More panels">
+                  <button type="button" className="icon-button" data-chip={bar.inMore.includes('simulator') ? 'more' : undefined} aria-expanded={barMore} onClick={() => setBarMore((m) => !m)} aria-label="More panels" title="More panels">
                     <MoreDotsIcon />
                   </button>
                   {barMore && (
@@ -1780,10 +1781,6 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             </div>
           )}
           <div className="rail-trail">
-            {/* What the canvas as a whole is doing, once: the connection, a change held, the stills being refreshed. */}
-            <span className="bar-note" role="status" title={laneCapture?.phase === 'failed' && laneCapture.note ? laneCapture.note : undefined}>
-              {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : heldNow ? heldLine(heldNow.owner, heldNow.answer) : laneCapture?.phase === 'failed' ? 'Screen refresh failed · older screens shown' : laneCapture?.phase === 'updating' ? 'Updating screens' : ''}
-            </span>
             {lane && source !== 'fixture' && <div className="bar-agents" data-stacked={bar.stacked || undefined}>{(['claude', 'codex'] as const).map((agent) => (
               <AgentFace
                 key={agent}
@@ -1821,6 +1818,18 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           </div>
           {room && joinedWide && huddleOptions.facesOnCursors && <div className="rail-huddle">{huddleBar}</div>}
         </header>
+        {/* What the canvas is doing, as one chip under the icon it is about: never in the bar's row. */}
+        <BarChip
+          head={rightHead}
+          hidden={rightTab !== null}
+          chip={barChip({
+            connection: status === 'reconnecting' ? 'reconnecting' : status === 'failed' && source !== 'fixture' ? 'failed' : 'ok',
+            sample: source === 'fixture' && !empty,
+            ...(heldNow ? { held: { line: heldLine(heldNow.owner, heldNow.answer), answer: heldNow.answer } } : {}),
+            ...(laneCapture ? { screens: { phase: laneCapture.phase, ...(laneCapture.note ? { note: laneCapture.note } : {}) } } : {}),
+            ...(lane && source === 'daemon' && chatWords?.[lane.id] ? { chats: { claude: chatWords[lane.id] } } : {}),
+          })}
+        />
         {rightNow === 'people' && room && <PeoplePanel api={roomApi} canvasId={canvasId} state={state} rev={rev} propose={propose} here={hereIds} onProfile={profileSaved} />}
         {rightNow === 'share' && lane && <SharePane key={lane.id} base={imageBase} laneId={lane.id} name={lane.title} />}
         {rightNow === 'chat' && lane && (
