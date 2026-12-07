@@ -44,6 +44,9 @@ const failing = new Set<string>();
 /** Whether the stand-in keeps details of stills, as a newer Worker does; off, it answers 404 as an older one. */
 let detailsKept = false;
 const details = new Set<string>();
+/** Details the stand-in refuses as a Worker refuses bad ones (400), and how often each was offered. */
+let detailsRefused = false;
+const detailPuts = new Map<string, number>();
 /** Sent once, ahead of the next welcome. */
 let stray: object | undefined;
 
@@ -66,6 +69,8 @@ before(async () => {
     if (detail && detailsKept && allowed(req.headers)) {
       if (req.method === 'HEAD') return void res.writeHead(details.has(detail) ? 200 : 404).end();
       for await (const _ of req) { /* drained */ }
+      detailPuts.set(detail, (detailPuts.get(detail) ?? 0) + 1);
+      if (detailsRefused) return void res.writeHead(400).end();
       details.add(detail);
       return void res.writeHead(200).end();
     }
@@ -318,6 +323,33 @@ test('details the room did not keep are sent once the room keeps them, after the
     await until(() => details.has(name), 'the details follow once the window has passed');
   } finally {
     detailsKept = false;
+    share.stop();
+  }
+});
+
+test('details the room refuses (400) are not offered again: the still goes up without its regions', async () => {
+  const mine = new Store(home);
+  const share = new Share(mine, new Lanes(mine), config);
+  share.pictureTries = 1;
+  share.pictureRetryMs = 50;
+  share.pumpRetryMs = 50;
+  share.start();
+  detailsKept = true;
+  detailsRefused = true;
+  try {
+    await until(() => share.status.connected && !share.status.syncing, 'caught up');
+    const png = await sharp({ create: { width: 40, height: 80, channels: 3, background: '#662244' } }).png().toBuffer();
+    const still = await mine.putStill(png);
+    const before = room.head;
+    const frame: Frame = { id: 'f_refused1', laneId: 'lane_zwaailicht', versionId: 'v_first1', subject: { screenId: 'Refused' }, source: 'preview', title: 'R', image: { ...still, scale: 2 }, regions: [{ kind: 'Button', label: 'No', frame: { x: 1, y: 2, width: 3, height: 4 } }], capturedAt: 0 };
+    mine.append({ kind: 'system' }, { type: 'frame.captured', frame: forLog(mine, frame) });
+    await until(() => room.head === before + 1, 'the still goes up');
+    const name = room.state.frames['f_refused1']!.details!;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(detailPuts.get(name), 1, 'offered once');
+  } finally {
+    detailsKept = false;
+    detailsRefused = false;
     share.stop();
   }
 });

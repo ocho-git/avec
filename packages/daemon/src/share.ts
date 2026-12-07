@@ -477,6 +477,13 @@ export class Share {
         this.#noDetailsUntil = Date.now() + this.noDetailsMs;
         return this.#detailsLater(hash);
       }
+      // Refused for what they are: asking again would be refused again, every minute, for good. The still keeps its
+      // picture and shows with no regions.
+      if (response.status === 400) {
+        console.error(`${new Date().toISOString()} the room refused a still's details (400); that still goes up without its regions`);
+        this.#uploaded.add(`details:${hash}`);
+        return;
+      }
       if (!response.ok) throw new Error(`A still's details could not be sent (${response.status}).`);
     }
     this.#uploaded.add(`details:${hash}`);

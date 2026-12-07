@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import sharp, { type Sharp } from 'sharp';
 import { Tiles } from './tiles.ts';
-import { apply, emptyProgress, own, emptyState, framesOf, isProgress, overlayProgress, takeProgress, type Actor, type CanvasState, type DeviceKey, type FrameDetails, type LogEntry, type Op, type Progress } from '@avec/protocol';
+import { apply, emptyProgress, fitDetails, own, emptyState, framesOf, isProgress, overlayProgress, takeProgress, type Actor, type CanvasState, type DeviceKey, type FrameDetails, type LogEntry, type Op, type Progress } from '@avec/protocol';
 
 /** A browser this Mac's owner trusts to sign answers for them, kept on this Mac only. */
 export interface TrustedDevice {
@@ -221,7 +221,8 @@ export class Store {
    * sha256 of those bytes, as the room checks them. Returns the name.
    */
   putDetails(details: FrameDetails): string {
-    const bytes = Buffer.from(JSON.stringify(details));
+    // Cut to what every reader takes: the room refuses details it would have to cut (protocol `fitDetails`).
+    const bytes = Buffer.from(JSON.stringify(fitDetails(details)));
     const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
     const path = join(this.dir, 'images', `${hash}.json`);
     if (!existsSync(path)) writeFileSync(path, bytes);

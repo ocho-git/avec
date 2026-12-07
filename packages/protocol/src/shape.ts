@@ -85,18 +85,36 @@ export function readDetails(value: unknown, cut = true): { regions: unknown[]; b
   const v = value as Record<string, unknown>;
   const boxes = v.boxes === undefined ? [] : v.boxes;
   if (!Array.isArray(v.regions) || !Array.isArray(boxes) || v.regions.length > MAX_DETAIL_REGIONS || boxes.length > MAX_DETAIL_BOXES) return undefined;
-  if (!v.regions.every((r) => region(r)) || !boxes.every((b) => rect(b))) return undefined;
+  if (!boxes.every((b) => rect(b))) return undefined;
   const regions: unknown[] = [];
-  for (const r of v.regions as Record<string, unknown>[]) {
-    const each = { ...r };
+  for (const r of v.regions as unknown[]) {
+    if (typeof r !== 'object' || r === null) return undefined;
+    const each = { ...(r as Record<string, unknown>) };
+    // Cut before the shape is checked, so a text of any length is cut, not refused, when `cut`.
     for (const f of regionTexts) {
       if (typeof each[f] !== 'string' || (each[f] as string).length <= MAX_REGION_TEXT) continue;
       if (!cut) return undefined;
       each[f] = (each[f] as string).slice(0, MAX_REGION_TEXT);
     }
+    if (!region(each)) return undefined;
     regions.push(each);
   }
   return { regions, boxes };
+}
+
+/**
+ * A still's details made to fit what every reader takes (`readDetails` without cutting): at most so many regions and
+ * boxes, each text cut to `MAX_REGION_TEXT`, a region of the wrong shape left out. The Mac stores only this, so the
+ * Worker never refuses details for their size.
+ */
+export function fitDetails<D extends { regions: readonly unknown[]; boxes: readonly unknown[] }>(details: D): D {
+  const regions = details.regions.slice(0, MAX_DETAIL_REGIONS).flatMap((r) => {
+    if (typeof r !== 'object' || r === null) return [];
+    const each = { ...(r as Record<string, unknown>) };
+    for (const f of regionTexts) if (typeof each[f] === 'string' && (each[f] as string).length > MAX_REGION_TEXT) each[f] = (each[f] as string).slice(0, MAX_REGION_TEXT);
+    return region(each) ? [each] : [];
+  });
+  return { ...details, regions, boxes: details.boxes.slice(0, MAX_DETAIL_BOXES).filter((b) => rect(b)) } as D;
 }
 
 /** At most this many stills in one `frames.captured`: the sizes of one state. */

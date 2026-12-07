@@ -1,7 +1,7 @@
 // Several stills of one state in one entry, and a frame's details kept beside the log.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { apply, badShape, emptyState, framesOf, fromHost, MAX_DETAIL_REGIONS, MAX_REGION_TEXT, readDetails, subjectKey, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
+import { apply, badShape, emptyState, framesOf, fromHost, MAX_DETAIL_REGIONS, MAX_REGION_TEXT, fitDetails, readDetails, subjectKey, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
 
 const lane: Lane = { id: 'lane_aaaaaaaa', title: 'a', platform: 'ios', repoRoot: 'a', branch: 'main', owner: 'p_jip', createdAt: 0 };
 const hash = (c: string) => c.repeat(32);
@@ -75,4 +75,15 @@ test('a still’s details are checked as a frame’s regions are: shape, count a
   const long = { ...ok, label: 'x'.repeat(MAX_REGION_TEXT + 5) };
   assert.equal((readDetails({ regions: [long] })!.regions[0] as { label: string }).label.length, MAX_REGION_TEXT, 'a page cuts a long text');
   assert.equal(readDetails({ regions: [long] }, false), undefined, 'the Worker refuses it');
+});
+
+test('details made to fit on the Mac are taken by every reader, uncut; any text is cut in cut mode, not refused', () => {
+  const frame = { x: 0, y: 0, width: 1, height: 1 };
+  const long = 'x'.repeat(12_000);
+  const fitted = fitDetails({ regions: [{ kind: 'Button', frame, label: long }, { kind: 3, frame }, ...Array.from({ length: MAX_DETAIL_REGIONS + 5 }, () => ({ kind: 'Text', frame }))], boxes: [frame] });
+  assert.equal(fitted.regions.length, MAX_DETAIL_REGIONS - 1, 'counted to the cap, the wrong shape left out');
+  assert.equal((fitted.regions[0] as { label: string }).label.length, MAX_REGION_TEXT);
+  assert.ok(readDetails(fitted, false), 'the Worker takes it as it is');
+  const cut = readDetails({ regions: [{ kind: 'Button', frame, label: long }], boxes: [] });
+  assert.equal((cut!.regions[0] as { label: string }).label.length, MAX_REGION_TEXT, 'over 10,000 characters: cut, not refused');
 });
