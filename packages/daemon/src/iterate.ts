@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { levelOn, type Actor, type Here, type Id, type Iteration, type Lane, type LogEntry, type MapScreen, type ScreenMap, type Take } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
-import { addAvecWorktree, applyToWorkTree, avecGitAsync, commitOf, diffTrees, keepTree, removeAvecWorktree, snapshot } from './git.ts';
+import { PickRefused, addAvecWorktree, commitOf, diffTrees, keepTree, pickIntoWorkTree, removeAvecWorktree, snapshot } from './git.ts';
 import { quote } from './delivery.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
@@ -276,15 +276,16 @@ export class Iterations {
     const state = this.store.state;
     if (Object.values(state.turns).some((t) => t.laneId === lane.id && t.endedAt === undefined && state.running[t.sessionId] === t.id)) throw new Error('The lane’s agent is working. Pick again when it is done.');
 
-    // The take's change, applied to the working copy only: the person's index and branch are left alone.
-    const patch = await avecGitAsync(lane.repoRoot, ['diff', '--binary', '--no-renames', '--no-ext-diff', '--no-textconv', from.tree, version.tree]);
-    try {
-      await applyPatch(lane.repoRoot, patch);
-    } catch {
-      throw new Error(`${take.letter} could not be brought in: the lane has changed the same lines since the takes started.`);
-    }
-    // Picked by someone below level 3 here, the version it makes is held in their name (runs.ts).
+    // Picked by someone below level 3 here, the version it makes is held in their name (runs.ts): marked before
+    // anything is written.
     this.#options.picking?.(lane, it.pickingBy ?? '', take.id);
+    // The take's change, brought into the working copy only, all or nothing (git.ts `pickIntoWorkTree`).
+    try {
+      await pickIntoWorkTree(lane.repoRoot, from.tree, version.tree);
+    } catch (error) {
+      if (error instanceof PickRefused) throw new Error(`${take.letter} could not be brought in. ${error.message}`);
+      throw new Error(`${take.letter} could not be brought in, and nothing was changed: ${error instanceof Error ? error.message.split('\n')[0] : error}`);
+    }
     const tree = snapshot(lane.repoRoot);
     const versions = this.store.state.laneVersions[lane.id] ?? [];
     const last = this.store.state.versions[versions.at(-1) ?? ''];
@@ -320,14 +321,6 @@ export class Iterations {
   }
 }
 
-async function applyPatch(root: string, patch: string): Promise<void> {
-  // Applied in Avec's repository and written by Avec: the working copy only, through none of the project's settings.
-  try {
-    await applyToWorkTree(root, patch);
-  } catch (error) {
-    throw new Error(String((error as { stderr?: string }).stderr ?? '').trim() || (error instanceof Error ? error.message : 'git apply failed'));
-  }
-}
 
 /**
  * Runs the agent once, headless, in `cwd`, and returns its last message. A take may edit files and read; it

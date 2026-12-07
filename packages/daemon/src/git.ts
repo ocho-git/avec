@@ -11,7 +11,7 @@
 // HEAD and branch, its shared git folder) are read from the files directly.
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { type Stats, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { type Stats, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ChangedFile } from '@avec/protocol';
@@ -306,13 +306,27 @@ export function avecGitHome(): string {
   return real(gitHome());
 }
 
+/** A path in git's C-style quotes: `\`, `"` and control bytes escaped, everything else as it is. */
+function cQuote(path: string): string {
+  let out = '';
+  for (const byte of Buffer.from(path, 'utf8')) {
+    if (byte === 0x5c) out += '\\\\';
+    else if (byte === 0x22) out += '\\"';
+    else if (byte < 0x20 || byte === 0x7f) out += `\\${byte.toString(8).padStart(3, '0')}`;
+    else out += String.fromCharCode(byte);
+  }
+  // Bytes above 0x7f were added one by one: put them back together as UTF-8.
+  return `"${Buffer.from(out, 'latin1').toString('utf8')}"`;
+}
+
 /** The environment for git in Avec's repository of the checkout at `root`, with that folder as the work tree if asked. */
 function avecEnv(root: string, work: boolean, extra: Record<string, string> = {}): { env: Record<string, string>; at: Located; repo: string } {
   const at = locate(root);
   if (!at) throw new Error(`${root} is not a git checkout.`);
   const { repo, format, project } = avecRepoOf(at);
   // The project's commits and trees, read as plain object files: nothing in them runs, and nothing is fetched.
-  const objects: Record<string, string> = project ? { GIT_ALTERNATE_OBJECT_DIRECTORIES: join(project, 'objects') } : {};
+  // Quoted the way git reads it, so a `:` (the list's separator) or any other character in the path is the path's own.
+  const objects: Record<string, string> = project ? { GIT_ALTERNATE_OBJECT_DIRECTORIES: cQuote(join(project, 'objects')) } : {};
   // Attributes from the empty tree: whatever a config file says (even one written since the repair above), no
   // `.gitattributes` names a filter, a diff driver or a conversion for git to apply.
   return { env: cleanEnv({ GIT_DIR: repo, GIT_ATTR_SOURCE: EMPTY[format], ...(work ? { GIT_WORK_TREE: root } : {}), ...objects, ...extra }), at, repo };
@@ -393,8 +407,9 @@ const seen = new Map<string, Map<string, Seen>>();
  * snapshot, as a file that cannot be read does. Git only says which paths the ignore rules match.
  *
  * A git repository inside it (a submodule, a nested clone, a folder with any `.git` in it) is read as plain folders,
- * so a change inside it is a change. Only a folder the project's own shared git folder lists as one of its worktrees
- * (`worktrees/<name>/gitdir`) is left out, as a checkout of its own: never because of what the folder itself says.
+ * so a change inside it is a change. Only a folder that is one of Avec's own lanes for this repository (registered
+ * before any mark) and that the project's shared git folder lists as one of its worktrees is left out, as a checkout
+ * of its own: never because of what the folder itself, or a listing, says.
  *
  * By default every file is hashed. With `keep`, a file whose size, times and inode are what they were when Avec last
  * hashed it here is not hashed again: a hint for what changed, never what decides whether something may run.
@@ -403,13 +418,51 @@ export function snapshot(root: string, keep?: string | true): string {
   return drive(snapshotSteps(root, !!keep));
 }
 
-/** The same, off the event loop. Every file hashed: it is what decisions use. */
+/** The same, off the event loop. Every file hashed: it is what decisions use. Never while the repository is tidied. */
 export function snapshotAsync(root: string): Promise<string> {
-  return driveAsync(snapshotSteps(root, false));
+  const { repo } = avecEnv(root, false);
+  return reading(repo, () => driveAsync(snapshotSteps(root, false)));
+}
+
+/** Per Avec repository: reads in flight, and a tidy that waits for them and holds new ones back. */
+const gates = new Map<string, { readers: number; tidy?: Promise<void>; idle?: () => void }>();
+async function reading<T>(repo: string, run: () => Promise<T>): Promise<T> {
+  for (let g = gates.get(repo); g?.tidy; g = gates.get(repo)) await g.tidy;
+  const gate = gates.get(repo) ?? { readers: 0 };
+  gates.set(repo, gate);
+  gate.readers++;
+  try { return await run(); } finally { if (--gate.readers === 0) gate.idle?.(); }
+}
+async function tidying<T>(repo: string, run: () => Promise<T>): Promise<T> {
+  for (let g = gates.get(repo); g?.tidy; g = gates.get(repo)) await g.tidy;
+  const gate = gates.get(repo) ?? { readers: 0 };
+  gates.set(repo, gate);
+  let release!: () => void;
+  gate.tidy = new Promise((r) => (release = r));
+  try {
+    if (gate.readers) await new Promise<void>((r) => (gate.idle = r));
+    gate.idle = undefined;
+    return await run();
+  } finally {
+    gate.tidy = undefined;
+    // What the hint remembers may name objects the tidy removed: it starts again.
+    seen.delete(repo);
+    release();
+  }
 }
 
 const nfc = mac ? (s: string) => s.normalize('NFC') : (s: string) => s;
 const ALWAYS = new Set(['.gitignore', '.gitattributes']);
+
+/**
+ * The checkouts Avec itself knows as worktrees of the repository whose shared git folder is `common` (its lanes,
+ * registered before any mark): set by lanes.ts. Only these are left out of a snapshot, and only where the repository
+ * lists them too; a folder's own `.git`, or a listing a chat planted, leaves nothing out.
+ */
+let known: (common: string) => Set<string> = () => new Set();
+export function useKnownCheckouts(provider: (common: string) => Set<string>): void {
+  known = provider;
+}
 
 /** The folders a repository's shared git folder lists as its own worktrees, and Avec's takes: checkouts of their own. */
 function ownCheckouts(commons: string[]): Set<string> {
@@ -433,7 +486,9 @@ function* snapshotSteps(root: string, hint: boolean): Steps {
   const { env, at, repo } = avecEnv(root, false);
   const head = headOf(root).commit;
   const started = Date.now();
-  const cache = hint ? seen.get(repo) : undefined;
+  // Not while the repository is tidied: what the hint remembers may be going (a sync read cannot wait for it).
+  const busy = !!gates.get(repo)?.tidy;
+  const cache = hint && !busy ? seen.get(repo) : undefined;
   const tmp = mkdtempSync(join(tmpdir(), 'avec-index-'));
   try {
     const none = join(tmp, 'none');
@@ -466,7 +521,8 @@ function* snapshotSteps(root: string, hint: boolean): Steps {
       }
     }
 
-    const skip = ownCheckouts([at.common, repo]);
+    const lanes = known(at.common);
+    const skip = new Set([...ownCheckouts([at.common, repo])].filter((dir) => lanes.has(dir)));
     const avecs = real(gitHome());
     let count = 0;
     // One folder with its own ignore rules: the project's, or a repository inside it.
@@ -507,7 +563,8 @@ function* snapshotSteps(root: string, hint: boolean): Steps {
     const todo = [...files.values()].filter((f) => !f.oid);
     if (todo.length) {
       const sources = todo.map((f, i) => {
-        if (!f.link && !f.abs.includes('\n')) return f.abs;
+        // One path a line, and git drops a carriage return at a line's end: such a path is copied first.
+        if (!f.link && !/[\n\r]/.test(f.abs)) return f.abs;
         const copy = join(tmp, `raw-${i}`);
         writeFileSync(copy, f.link ? readlinkSync(f.abs, { encoding: 'buffer' }) : readFileSync(f.abs));
         return copy;
@@ -521,7 +578,7 @@ function* snapshotSteps(root: string, hint: boolean): Steps {
     }
     if (files.size) yield step(root, ['update-index', '-z', '--index-info'], [...files.values()].map((f) => `${f.mode} ${f.oid}\t${f.path}\0`).join(''));
     const tree = (yield step(root, ['write-tree'])).trim();
-    if (hint) {
+    if (hint && !busy) {
       const next = new Map<string, Seen>();
       // A file changed in the last two seconds may change again within the same time stamp: hashed next time too.
       for (const f of files.values()) if (f.stat.mtimeMs < started - 2000) next.set(f.abs, { size: f.stat.size, mtime: f.stat.mtimeMs, ctime: f.stat.ctimeMs, ino: f.stat.ino, mode: f.stat.mode, oid: f.oid! });
@@ -574,70 +631,155 @@ export function removeAvecWorktree(root: string, dir: string): void {
   try { avecGit(root, ['worktree', 'prune']); } catch { /* Nothing to prune. */ }
 }
 
-/**
- * Applies a patch between two of Avec's trees to the working copy only (the person's index and branch are left
- * alone): applied blob to blob in a fresh index over the working copy as it is, then each changed file written byte
- * for byte by Avec. Git never writes the folder, so no attribute converts or filters what lands there (git's own
- * `apply` cannot run with attributes switched off). A path outside the folder, in a `.git`, or through a link is
- * refused, and nothing is written.
- */
-export async function applyToWorkTree(root: string, patch: string): Promise<void> {
-  if (!patch.trim()) return;
-  const tree = await snapshotAsync(root);
-  const dir = mkdtempSync(join(tmpdir(), 'avec-apply-'));
+/** A pick that would destroy or misplace something: nothing was written. The message names the files. */
+export class PickRefused extends Error {}
+
+/** A blob's bytes from Avec's repository of the checkout at `root`, off the event loop. */
+function blob(root: string, oid: string): Promise<Buffer> {
+  const { env } = avecEnv(root, false);
+  const step: Step = { args: ['cat-file', 'blob', oid], env, cwd: gitHome() };
+  repair(step);
+  return new Promise((done, fail) => execFile(GIT, ['--no-pager', ...step.args], { cwd: step.cwd, env, encoding: 'buffer', maxBuffer: 500_000_000 }, (error, out) => (error ? fail(error) : done(out))));
+}
+
+/** Writes bytes over a file by way of a new file beside it, renamed into place. */
+function writeOver(file: string, bytes: Buffer, mode: string): void {
+  mkdirSync(dirname(file), { recursive: true });
+  const temp = join(dirname(file), `.${basename(file)}.avec-${process.pid}-${Math.random().toString(36).slice(2, 10)}`);
   try {
-    const env = { GIT_INDEX_FILE: join(dir, 'index') };
-    await avecGitAsync(root, ['read-tree', tree], { env });
-    await avecGitAsync(root, ['apply', '--cached', '--whitespace=nowarn', '-'], { env, input: patch });
-    const next = (await avecGitAsync(root, ['write-tree'], { env })).trim();
-    const parts = (await avecGitAsync(root, ['diff-tree', '-r', '-z', '--no-renames', tree, next])).split('\0');
-    const changes: { mode: string; oid: string; status: string; path: string }[] = [];
-    for (let i = 0; i + 1 < parts.length; i += 2) {
-      const head = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) (\w)/.exec(parts[i]!);
-      if (!head) throw new Error('git gave a change Avec could not read.');
-      changes.push({ mode: head[2]!, oid: head[4]!, status: head[5]!, path: parts[i + 1]! });
+    writeFileSync(temp, bytes, { mode: mode === '100755' ? 0o755 : 0o644 });
+    chmodSync(temp, mode === '100755' ? 0o755 : 0o644);
+    renameSync(temp, file);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+const isGitName = (segment: string) => segment.toLowerCase().replace(/[. ]+$/, '') === '.git';
+
+/**
+ * Brings a take's change (from the tree it started at, `from`, to its own, `to`) into the working copy only; the
+ * person's index and branch are left alone. All or nothing, and nothing that is in no version is ever lost:
+ *
+ * - every file it touches is checked first: one it adds that is already on disk (an ignored `.env`, say), one it
+ *   changes or removes that changed on disk since `from` (unless the two edits merge cleanly), a link, a folder that
+ *   would become a file or the other way, or anything in a `.git` folder refuses the whole pick, naming the files;
+ * - then the working copy as it is is kept as a version in Avec's repository (`refs/avec/picks/…`), so a pick can be
+ *   undone, and each file is written beside itself and renamed into place;
+ * - a failure part way puts back every file already written, from that version.
+ *
+ * Git never writes the folder, so no attribute converts or filters what lands there.
+ */
+export async function pickIntoWorkTree(root: string, from: string, to: string, options: { afterWrite?: (path: string) => void } = {}): Promise<{ saved?: string }> {
+  const parts = (await avecGitAsync(root, ['diff-tree', '-r', '-z', '--no-renames', from, to])).split('\0');
+  const changes: { oldMode: string; newMode: string; oldOid: string; newOid: string; status: string; path: string }[] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const head = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) (\w)/.exec(parts[i]!);
+    if (!head) throw new Error('git gave a change Avec could not read.');
+    changes.push({ oldMode: head[1]!, newMode: head[2]!, oldOid: head[3]!, newOid: head[4]!, status: head[5]!, path: parts[i + 1]! });
+  }
+  if (!changes.length) return {};
+  const now = await snapshotAsync(root);
+  const disk = new Map<string, { mode: string; oid: string }>();
+  for (const entry of (await avecGitAsync(root, ['ls-tree', '-r', '-z', '--full-tree', now])).split('\0')) {
+    const m = /^(\d+) \w+ ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+    if (m) disk.set(m[3]!, { mode: m[1]!, oid: m[2]! });
+  }
+  const present: string[] = [], changed: string[] = [], shape: string[] = [];
+  const plan: { path: string; write?: { mode: string; oid: string } }[] = [];
+  const none = /^0+$/;
+  for (const c of changes) {
+    const segments = c.path.split('/');
+    if (isAbsolute(c.path) || segments.some((s) => s === '' || s === '.' || s === '..' || isGitName(s)) || c.oldMode === '120000' || c.newMode === '120000') { shape.push(c.path); continue; }
+    // Every folder on the way is a folder (not a link, not a file).
+    let blocked = false;
+    for (let i = 1; i < segments.length && !blocked; i++) {
+      try { if (!lstatSync(join(root, ...segments.slice(0, i))).isDirectory()) blocked = true; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     }
-    // Every path checked before anything is written.
-    for (const change of changes) {
-      const segments = change.path.split('/');
-      if (isAbsolute(change.path) || segments.some((s) => s === '' || s === '.' || s === '..' || s.toLowerCase() === '.git')) throw new Error(`${change.path} is not a path Avec writes.`);
-      let at = root;
-      for (const segment of segments.slice(0, -1)) {
-        at = join(at, segment);
-        try { if (lstatSync(at).isSymbolicLink()) throw new Error(`${change.path} goes through a link.`); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    if (blocked) { shape.push(c.path); continue; }
+    let stat: Stats | undefined;
+    try { stat = lstatSync(join(root, c.path)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    if (stat && !stat.isFile()) { shape.push(c.path); continue; }
+    const on = disk.get(c.path);
+    if (none.test(c.oldOid)) {
+      // Added by the take.
+      if (!stat) plan.push({ path: c.path, write: { mode: c.newMode, oid: c.newOid } });
+      else if (!(on && on.oid === c.newOid && on.mode === c.newMode)) present.push(c.path);
+      continue;
+    }
+    if (!stat || !on) { if (none.test(c.newOid) && !stat) continue; changed.push(c.path); continue; }
+    if (on.oid === c.oldOid && on.mode === c.oldMode) {
+      plan.push(none.test(c.newOid) ? { path: c.path } : { path: c.path, write: { mode: c.newMode, oid: c.newOid } });
+      continue;
+    }
+    // Both changed it: brought in only where the two edits merge cleanly.
+    if (!none.test(c.newOid) && on.mode === c.oldMode) {
+      try {
+        const merged = (await avecGitAsync(root, ['merge-file', '--object-id', on.oid, c.oldOid, c.newOid])).trim();
+        if (OID.test(merged)) { plan.push({ path: c.path, write: { mode: c.newMode, oid: merged } }); continue; }
+      } catch { /* A conflict. */ }
+    }
+    changed.push(c.path);
+  }
+  const list = (paths: string[]) => paths.slice(0, 6).join(', ') + (paths.length > 6 ? ` and ${paths.length - 6} more` : '');
+  const why = [
+    present.length ? `It would replace files that are in no version: ${list(present)}.` : '',
+    changed.length ? `These files changed in the project since the takes started: ${list(changed)}.` : '',
+    shape.length ? `It would write through a link, turn a folder into a file or a file into a folder, or touch a .git folder: ${list(shape)}.` : '',
+  ].filter(Boolean);
+  if (why.length) throw new PickRefused(why.join(' '));
+  if (!plan.length) return {};
+
+  // The working copy as it is, kept before anything is written: what a pick replaces can always be had back.
+  const saved = keepTree(root, now, `picks/${Date.now()}`, 'avec: the working copy before a pick');
+  const done: string[] = [];
+  try {
+    for (const step of plan) {
+      const file = join(root, step.path);
+      if (step.write) writeOver(file, await blob(root, step.write.oid), step.write.mode);
+      else rmSync(file, { force: true });
+      done.push(step.path);
+      options.afterWrite?.(step.path);
+    }
+  } catch (error) {
+    for (const path of done.reverse()) {
+      const was = disk.get(path);
+      try {
+        if (was) writeOver(join(root, path), await blob(root, was.oid), was.mode);
+        else rmSync(join(root, path), { force: true });
+      } catch (undo) {
+        console.error(`${new Date().toISOString()} could not put back ${path} after a failed pick (kept on ${saved}): ${undo instanceof Error ? undo.message : undo}`);
       }
     }
-    const { env: base } = avecEnv(root, false);
-    for (const change of changes) {
-      const file = join(root, change.path);
-      if (change.status === 'D' || change.mode === '000000') { rmSync(file, { force: true }); continue; }
-      const bytes = execFileSync(GIT, ['--no-pager', 'cat-file', 'blob', change.oid], { cwd: gitHome(), env: base, maxBuffer: 500_000_000, stdio: ['ignore', 'pipe', 'pipe'] });
-      mkdirSync(dirname(file), { recursive: true });
-      try { if (lstatSync(file).isSymbolicLink() || change.mode === '120000') rmSync(file, { force: true }); } catch { /* New. */ }
-      if (change.mode === '120000') symlinkSync(bytes.toString(), file);
-      else { writeFileSync(file, bytes); chmodSync(file, change.mode === '100755' ? 0o755 : 0o644); }
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+    throw error;
   }
+  return { saved };
 }
 
 /**
  * Keeps Avec's repository for a project from only growing: drops every ref under `refs/avec/` that `keep` does not
- * want, points a ref at each tree in `trees` (what stills were drawn from), then packs what is kept and removes what
+ * want, points a ref at each tree in `trees` (what stills were drawn from, what running turns started from), then packs what is kept and removes what
  * nothing reaches and nothing has touched for an hour (a snapshot being taken now is never touched). Off the event
  * loop.
  */
-export async function tidyAvecRepo(root: string, keep: (ref: string) => boolean, trees: string[], expire = '1.hour.ago'): Promise<{ dropped: number }> {
+export function tidyAvecRepo(root: string, keep: (ref: string) => boolean, trees: string[], expire = '1.hour.ago'): Promise<{ dropped: number }> {
+  return tidying(avecEnv(root, false).repo, () => tidyNow(root, keep, trees, expire));
+}
+async function tidyNow(root: string, keep: (ref: string) => boolean, trees: string[], expire: string): Promise<{ dropped: number }> {
   const refs = (await avecGitAsync(root, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/avec/'])).split('\n').filter(Boolean).map((l) => l.split(' ') as [string, string]);
   const want = new Set(trees.filter((t) => OID.test(t)));
   const lines: string[] = [];
+  const picks = refs.map(([ref]) => ref).filter((ref) => ref.startsWith('refs/avec/picks/')).sort((a, b) => Number(b.split('/').pop()) - Number(a.split('/').pop()));
+  const lastPicks = new Set(picks.slice(0, 10));
   for (const [ref] of refs) {
-    if (ref.startsWith('refs/avec/stills/')) { if (!want.delete(ref.slice('refs/avec/stills/'.length))) lines.push(`delete ${ref}`); continue; }
+    if (ref.startsWith('refs/avec/picks/')) { if (!lastPicks.has(ref)) lines.push(`delete ${ref}`); continue; }
+    if (ref.startsWith('refs/avec/trees/')) { if (!want.delete(ref.slice('refs/avec/trees/'.length))) lines.push(`delete ${ref}`); continue; }
+    if (ref.startsWith('refs/avec/stills/')) { lines.push(`delete ${ref}`); continue; }
     if (!keep(ref)) lines.push(`delete ${ref}`);
   }
   for (const tree of want) {
-    try { if ((await avecGitAsync(root, ['cat-file', '-t', tree])).trim() === 'tree') lines.push(`update refs/avec/stills/${tree} ${tree}`); } catch { /* Gone already. */ }
+    try { if ((await avecGitAsync(root, ['cat-file', '-t', tree])).trim() === 'tree') lines.push(`update refs/avec/trees/${tree} ${tree}`); } catch { /* Gone already. */ }
   }
   if (lines.length) await avecGitAsync(root, ['update-ref', '--stdin'], { input: `${lines.join('\n')}\n` });
   // Only Avec's own objects are packed (`-l`): the project's, read through alternates, stay where they are.

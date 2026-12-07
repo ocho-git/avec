@@ -517,7 +517,8 @@ const rows: Row[] = [
       ['a worktree is cut inside the project: the project’s card names it, and the project’s own version stays', cut(W, P), { card: { p: 'Anna (+w)' }, mark: { w: 'Anna (wrote)' } }],
       ['the owner’s capture of the worktree waits', ownerCapture(W), { refused: true }],
       ['its preview start waits', ownerPreview(W), { refused: true }],
-      ['one yes on the project’s card builds both (the worktree has no simulator yet): the mark is gone', yes(P), { card: { p: '-' }, mark: { p: '-', w: '-' }, built: 1 }],
+      // A worktree cut after the mark is no checkout of its own to the project: what lands in it is the project's too.
+      ['one yes on the project’s card builds both (the worktree has no simulator yet, and is read as part of the project): the mark is gone', yes(P), { card: { p: '-' }, mark: { p: '-', w: '-' }, built: 2 }],
     ],
   },
   {
@@ -1108,6 +1109,30 @@ const rows: Row[] = [
       ['a yes while it points elsewhere builds nothing', yes(P), { built: 0 }],
       ['`commondir` is gone again', commonDir(P, undefined), {}],
       ['a yes builds it: nothing changed, so the version is the one on the card', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'L1: a tool still writing while the yes is read: nothing builds, and a card for what is there asks',
+    projects: [{ name: P }],
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['the chat starts a shell command after its turn, not yet ended', tool(P, 's1', 'Bash'), {}],
+      ['yes while it runs: asks again, nothing built', yes(P), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' }, built: 0, builtAfterRestart: 0 }],
+      ['the command ends', async (w) => { await hook(w, { hook_event_name: 'PostToolUse', session_id: 's1', cwd: w.lanes[P]!.repoRoot, tool_name: 'Bash', tool_input: {} }); }, {}],
+      ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'L2: the held chat writes after the yes, before a new turn: the mark is back and asks again',
+    projects: [{ name: P }],
+    noRestart: 'what is kept between a yes and its build is this Avec’s own memory',
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+      ['the chat writes again with no new prompt', async (w) => { write(P)(w); await tool(P, 's1', 'Bash')(w); }, {}],
+      ['the owner’s capture waits: held again, as written', ownerCapture(P), { refused: true, card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
     ],
   },
   {

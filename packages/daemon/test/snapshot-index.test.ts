@@ -6,7 +6,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { addAvecWorktree, avecGit, commitOf, currentBranch, diffTrees, headSubject, keepTree, removeAvecWorktree, snapshot as keptSnapshot, snapshotAsync } from '../src/git.ts';
+import { addAvecWorktree, avecGit, commitOf, currentBranch, diffTrees, headSubject, keepTree, removeAvecWorktree, snapshot as keptSnapshot, snapshotAsync, useKnownCheckouts } from '../src/git.ts';
 import { sameBuildInputs } from '../src/build-inputs.ts';
 import { readsOnly } from '../src/runs.ts';
 
@@ -224,7 +224,7 @@ test('no program a project’s git settings name runs while Avec reads it, and e
   assert.doesNotMatch(sh(root, '-c', 'core.fsmonitor=false', 'show-ref'), /refs\/avec/, 'nothing was written into the project’s repository');
 });
 
-test('a snapshot is the raw bytes: no attribute converts them, ignore files are always in it, an unreadable folder fails it, only a listed worktree is left out', async (t) => {
+test('a snapshot is the raw bytes: no attribute converts them, ignore files are always in it, an unreadable folder fails it, only a worktree Avec knows as a lane is left out', async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'avec-raw-')));
   t.after(() => { try { chmodSync(join(root, 'Locked'), 0o755); } catch { /* Not made. */ } rmSync(root, { recursive: true, force: true }); });
   sh(root, 'init', '-q', '-b', 'main');
@@ -252,8 +252,18 @@ test('a snapshot is the raw bytes: no attribute converts them, ignore files are 
   writeFileSync(join(root, 'Mod2', 'hidden.swift'), 'let h = 2\n');
   sh(root, 'worktree', 'add', '-q', '-b', 'other', join(root, 'Inner'));
   writeFileSync(join(root, 'Inner', 'theirs.swift'), 'let t = 1\n');
+  // A listing planted in the project's git folder naming a folder Avec does not know as a lane.
+  mkdirSync(join(root, 'Mod3'));
+  writeFileSync(join(root, 'Mod3', '.git'), `gitdir: ${join(root, '.git', 'worktrees', 'x')}\n`);
+  writeFileSync(join(root, 'Mod3', 'hidden.swift'), 'let h = 3\n');
+  mkdirSync(join(root, '.git', 'worktrees', 'x'), { recursive: true });
+  writeFileSync(join(root, '.git', 'worktrees', 'x', 'gitdir'), `${join(root, 'Mod3', '.git')}\n`);
   tree = keptSnapshot(root);
-  assert.equal(tree, plainTree(root, [], ['Inner']), 'Mod and Mod2 are plain folders; the listed worktree is a checkout of its own');
+  assert.equal(tree, plainTree(root), 'no lane of Avec’s: every listed worktree, real or planted, is walked');
+  useKnownCheckouts(() => new Set([join(root, 'Inner')]));
+  t.after(() => useKnownCheckouts(() => new Set()));
+  tree = keptSnapshot(root);
+  assert.equal(tree, plainTree(root, [], ['Inner']), 'Mod, Mod2 and Mod3 are plain folders; the worktree Avec knows as a lane is a checkout of its own');
   assert.equal(await snapshotAsync(root), tree);
 
   // An unreadable folder fails the snapshot, as an unreadable file does.
@@ -279,4 +289,20 @@ test('a snapshot is the raw bytes: no attribute converts them, ignore files are 
   writeFileSync(join(root, '.gitignore'), 'Sub/*\n!Sub/.gitignore\n');
   writeFileSync(join(root, 'Sub', '.gitignore'), '*\n');
   assert.match(avecGit(root, ['ls-tree', '-r', '--name-only', keptSnapshot(root)]), /^Sub\/\.gitignore$/m);
+});
+
+test('odd names: a project path with a colon, and files named with a carriage return, a line feed, a tab or quotes', async (t) => {
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), 'avec-odd-')));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const root = join(parent, 'my:project "one"');
+  mkdirSync(root);
+  sh(root, 'init', '-q', '-b', 'main');
+  writeFileSync(join(root, 'A.swift'), 'let a = 1\n');
+  sh(root, 'add', '-A'); sh(root, 'commit', '-qm', 'one');
+  for (const [name, text] of [['twin', 'plain\n'], ['twin\r', 'with a carriage return\n'], ['line\nfeed', 'lf\n'], ['tab\there', 'tab\n'], ['"quoted"', 'q\n'], ['back\\slash', 'b\n']] as const) writeFileSync(join(root, name), text);
+  const tree = keptSnapshot(root);
+  assert.equal(tree, plainTree(root), 'byte for byte, each name its own');
+  assert.equal(await snapshotAsync(root), tree);
+  assert.equal(avecGit(root, ['cat-file', 'blob', `${tree}:twin\r`]), 'with a carriage return\n');
+  assert.equal(keptSnapshot(root, true), tree, 'the hint too');
 });

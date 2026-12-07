@@ -145,15 +145,20 @@ export class Runs {
     this.store = store;
     this.lanes = lanes;
     this.#options = options;
+    for (const [repo, kept] of Object.entries(read<Record<string, Record<string, { n: number; at: number }>>>(store.meta('open-tools')) ?? {})) this.#open.set(repo, new Map(Object.entries(kept)));
     // A lane never leaves a marked repository because where its git folder points changed (lanes.ts `repoOf`).
     lanes.keepsRepo = (key) => {
       const kept = read<Partial<Mark>>(store.meta(`mark:${key}`));
       return !!kept && this.#asks({ asks: kept.asks ?? [], ...(kept.cleared !== undefined ? { cleared: kept.cleared } : {}), lanes: {} }).length > 0;
     };
+    lanes.markedSince = (key) => {
+      const kept = read<Partial<Mark>>(store.meta(`mark:${key}`));
+      return kept ? this.#asks({ asks: kept.asks ?? [], ...(kept.cleared !== undefined ? { cleared: kept.cleared } : {}), lanes: {} })[0]?.at : undefined;
+    };
     this.#migrate();
     store.subscribe((entry) => this.#onEntry(entry));
     lanes.onSeen = (sessionId, lane) => this.see(sessionId, lane);
-    lanes.onTool = (sessionId, tool, where) => this.tool(sessionId, tool, where);
+    lanes.onTool = (sessionId, tool, where, phase) => this.tool(sessionId, tool, where, phase);
     lanes.freshFor = (lane) => this.#marked(lane);
     // The plugin's tool hooks skip Avec while no project is paused only once this Mac's daemon says it keeps the
     // `watching` file: an older daemon never writes it and relies on every tool call (`watches`, with its process id).
@@ -433,7 +438,7 @@ export class Runs {
    * from now on, whichever chat ran it (a fork or a reopened chat has a new id), and so is every repository a chat that
    * was handed the words carried them into.
    */
-  tool(sessionId: string, tool: string, where: Lane[] = []): void {
+  tool(sessionId: string, tool: string, where: Lane[] = [], phase?: 'before' | 'after'): void {
     if (readsOnly(tool) && !(tool.startsWith('mcp__') && where.some((lane) => definesAvecServer(lane.repoRoot)))) return;
     const repos = new Map<string, Lane>();
     for (const lane of where) { const local = this.#local(lane.id); if (local) repos.set(this.lanes.repoOf(local), local); }
@@ -441,8 +446,39 @@ export class Runs {
       const lane = this.#lanes().find((l) => this.lanes.repoOf(l) === repo);
       if (lane && !repos.has(repo)) repos.set(repo, lane);
     }
-    for (const lane of repos.values()) this.#wrote(lane, tool);
+    const now = Date.now();
+    for (const [repo, lane] of repos) {
+      // A tool's before hook comes before it writes: until its after hook, it may still be writing.
+      const open = this.#open.get(repo) ?? new Map<string, { n: number; at: number }>();
+      if (phase === 'after') { const n = (open.get(sessionId)?.n ?? 1) - 1; if (n > 0) open.set(sessionId, { n, at: now }); else open.delete(sessionId); }
+      else {
+        if (phase === 'before') open.set(sessionId, { n: (open.get(sessionId)?.n ?? 0) + 1, at: now });
+        this.#activity.set(repo, now);
+        if (this.#source(sessionId)?.repos[repo] !== undefined) this.#heldActivity.set(repo, now);
+      }
+      this.#open.set(repo, open);
+      this.#saveOpen();
+      this.#wrote(lane, tool);
+    }
   }
+  /** Tools that may change files, begun and not yet ended, per repository and chat: kept across a restart. */
+  #open = new Map<string, Map<string, { n: number; at: number }>>();
+  #saveOpen(): void {
+    const kept = Object.fromEntries([...this.#open].filter(([, m]) => m.size).map(([repo, m]) => [repo, Object.fromEntries(m)]));
+    this.store.setMeta('open-tools', JSON.stringify(kept));
+  }
+  /** Whether a tool that may change files may be writing in the lane's repository now (begun in the last ten minutes, not ended), or wrote since `since`. */
+  #writing(lane: Lane, since: number): boolean {
+    const repo = this.lanes.repoOf(lane);
+    const recent = [...(this.#open.get(repo)?.values() ?? [])].some((o) => Date.now() - o.at < 600_000);
+    return (this.#activity.get(repo) ?? 0) >= since || recent;
+  }
+  /** When a tool that may change files last ran in each repository (any chat), or a version was made there. */
+  #activity = new Map<string, number>();
+  /** The same, for chats that carried someone's words into it. */
+  #heldActivity = new Map<string, number>();
+  /** A repository a yes just cleared, with its mark, until a new turn starts there (ten minutes at most): a held chat's write before then puts it back. */
+  #clearedByYes = new Map<string, { at: number; mark: Mark }>();
 
   /** The repository, if its requests wait, is held as a whole from now on: something may have changed files in it. */
   #wrote(lane: Lane, why: string): void {
@@ -612,6 +648,16 @@ export class Runs {
   }
 
   mayRun(lane: Lane, serve = false): Wait | undefined {
+    // A yes cleared the repository, but a chat that carried someone's words wrote there before the build started:
+    // the mark is back, as written, and asks again.
+    const repo = this.lanes.repoOf(lane);
+    const cleared = this.#clearedByYes.get(repo);
+    if (cleared && Date.now() - cleared.at > 600_000) this.#clearedByYes.delete(repo);
+    else if (cleared && (this.#heldActivity.get(repo) ?? 0) > cleared.at) {
+      this.#clearedByYes.delete(repo);
+      const { yes: _, ...mark } = cleared.mark;
+      this.#save(lane, { ...mark, cleared: (mark.asks[0]?.at ?? 1) - 1, wrote: { at: Date.now(), tool: 'a write before the build started' } });
+    }
     if (this.lanes.newCheckout(lane.id, true) !== undefined) {
       this.ask(lane);
       return { kind: 'first', people: this.heldFor(lane) };
@@ -788,12 +834,15 @@ export class Runs {
       }
       case 'turn.started': {
         const lane = this.#local(op.laneId);
+        // A new turn after a yes is the owner's own work again: what it writes is not the answered request's.
+        if (lane) this.#clearedByYes.delete(this.lanes.repoOf(lane));
         if (lane) this.see(op.sessionId, lane);
         return;
       }
       case 'version.created': {
         const lane = this.#local(op.version.laneId);
         if (!lane || lane.id !== op.version.laneId) return;
+        this.#activity.set(this.lanes.repoOf(lane), Date.now());
         if (op.version.sessionId) this.see(op.version.sessionId, lane);
         const yes = this.#mark(lane).yes;
         if (yes && !Object.values(yes.versions).includes(op.version.id)) this.#revokeYes(lane);
@@ -801,6 +850,10 @@ export class Runs {
         return;
       }
       case 'turn.ended': {
+        // A tool with no after hook (it failed) is over once its turn is.
+        let ended = false;
+        for (const open of this.#open.values()) ended = open.delete(op.sessionId) || ended;
+        if (ended) this.#saveOpen();
         const lane = this.#local(op.laneId);
         if (!lane) return;
         this.#syncWatch(); // A `watching` file removed during the turn makes it unseen.
@@ -895,6 +948,9 @@ export class Runs {
     this.#answer(lane, () => {
       const now = this.store.state.runs?.[laneId];
       if (!now || now.versionId !== versionId || now.allowedAt !== entry.at || now.allowedBy !== by) return;
+      // A tool may be writing as the yes is read, or wrote since it was given: what was read is not what is there.
+      // A card for what is there now.
+      if (this.#marked(lane) && this.#writing(lane, entry.at)) return this.ask(lane, true);
       this.#decideYes(entry as LogEntry & { actor: { kind: 'person'; name: string } }, lane, now, by, back);
     });
   }
@@ -957,7 +1013,13 @@ export class Runs {
       this.#change(lane, (m) => { delete m.yes; });
       return this.ask(lane, true);
     }
+    const repo = this.lanes.repoOf(lane);
+    if ((this.#activity.get(repo) ?? 0) > yes.at) {
+      this.#change(lane, (m) => { delete m.yes; });
+      return this.ask(lane, true);
+    }
     const run = this.#repo(lane).filter((l) => yes.versions[l.id] !== undefined || this.#mark(lane).lanes[l.id]?.preview);
+    this.#clearedByYes.set(repo, { at: Date.now(), mark: this.#mark(lane) });
     this.#clear(lane);
     this.#taken(lane);
     for (const each of run) this.#run(each);

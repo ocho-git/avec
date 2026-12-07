@@ -931,6 +931,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (['UserPromptSubmit', 'Stop', 'StopFailure'].includes(payload.hook_event_name ?? '') && typeof payload.cwd === 'string') {
           const at = lanes.laneAt(payload.cwd);
           if (at) await runs.prepare(at).catch(() => undefined);
+          // A prompt in a new worktree of a project makes it a lane: its first version is read off the event loop.
+          else if (payload.hook_event_name === 'UserPromptSubmit') await lanes.readFirst(payload.cwd, true).catch(() => undefined);
         }
         const { answer, ack, nack } = lanes.hook(payload);
         const sent = Number(url.searchParams.get('sent')), wait = Number(url.searchParams.get('wait'));
@@ -1038,6 +1040,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // The owner's side: registering a checkout as a lane.
       if (req.method === 'POST' && url.pathname === '/lanes') {
         const body = await readJson(req);
+        await lanes.readFirst(String(body.cwd ?? '')).catch(() => undefined);
         const registered = lanes.register(String(body.cwd ?? ''), me.id, body.agent === 'codex' ? 'codex' : 'claude');
         // Whether its first build still waits for the owner's yes, so the CLI and /avec can say so and start nothing.
         return json(res, 200, { ...registered, ...(lanes.newCheckout(registered.id) ? { firstBuildWaits: true } : {}) });

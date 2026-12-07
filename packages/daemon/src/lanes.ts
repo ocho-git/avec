@@ -11,7 +11,7 @@ import {
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
 import { sameBuildInputs } from './build-inputs.ts';
-import { avecGitHome, avecRepoFor, commonDir, currentBranch, diffTrees, dropOldRefs, dropRefs, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync, tidyAvecRepo } from './git.ts';
+import { useKnownCheckouts, avecGitHome, avecRepoFor, commonDir, currentBranch, diffTrees, dropOldRefs, dropRefs, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync, tidyAvecRepo } from './git.ts';
 import { newId } from './ids.ts';
 import { STALE_MS } from './native.ts';
 import { describeAnchor, heldFor, renderDelivery, type Delivery } from './delivery.ts';
@@ -247,7 +247,9 @@ export class Lanes {
         if (take) return keepTakes.has(take[1]!);
         return true;
       };
-      const trees = lanes.flatMap((l) => new Records(this.store.dir, l.id).trees());
+      // What stills were drawn from, and what each running turn started from (its version is made against it).
+      const ids = new Set(lanes.map((l) => l.id));
+      const trees = [...lanes.flatMap((l) => new Records(this.store.dir, l.id).trees()), ...[...this.#sessions.values()].flatMap((s) => (s.baseTree && ids.has(s.laneId) ? [s.baseTree] : []))];
       try {
         dropped += (await tidyAvecRepo(lanes[0]!.repoRoot, keep, trees)).dropped;
       } catch (error) {
@@ -283,7 +285,7 @@ export class Lanes {
   }
 
   /** A session runs a tool (its hooks, or the Codex panel's events): its name, whatever it is, and the projects it works in (runs.ts). */
-  onTool: ((sessionId: string, tool: string, where: Lane[]) => void) | undefined;
+  onTool: ((sessionId: string, tool: string, where: Lane[], phase?: 'before' | 'after') => void) | undefined;
   /**
    * What Avec saw of each running Claude turn's tool calls, by session: how many before and after they ran, and why
    * it cannot vouch for them, if it cannot. Kept in memory only: a turn that began before this daemon started has
@@ -304,6 +306,8 @@ export class Lanes {
   onHanded: ((laneId: Id, sessionId: string | undefined, comments: readonly Comment[]) => void) | undefined;
 
   constructor(store: Store) {
+    // Which worktrees a snapshot leaves out is this Mac's own lanes' business (git.ts `useKnownCheckouts`).
+    useKnownCheckouts((common) => this.knownCheckouts(common));
     // Where delivery stood before a restart, as the queue kept it: a paused delivery still reads paused.
     for (const [key, value] of store.metaPrefixed('work:')) {
       try {
@@ -324,6 +328,27 @@ export class Lanes {
   // Lanes
 
   /** Registers the checkout that holds `cwd` as a lane. Asking again for the same checkout returns the same lane. */
+  /**
+   * Reads a checkout that is not a lane yet off the event loop, for the registration that follows (`register`): its
+   * first version hashes every file, which for a large project would block the daemon for many seconds.
+   */
+  async readFirst(cwd: string, worktreesOnly = false): Promise<void> {
+    const root = repoRoot(cwd);
+    if (!root || this.#laneAtRoot(root)) return;
+    // From a chat's prompt: only a worktree of a project this Mac has would become a lane (`#worktreeLane`).
+    if (worktreesOnly) {
+      const common = this.#commonDir(root);
+      if (!common || !isLinkedWorktree(root) || !Object.values(this.store.state.lanes).some((l) => this.isLocal(l) && !l.retiredAt && l.repoRoot !== root && this.#commonDir(l.repoRoot) === common)) return;
+    }
+    // What registering writes into a project's own folder first, so it is part of that first version.
+    if (!isLinkedWorktree(root)) { prepareWeb(root); contextDir(root); }
+    const tree = await snapshotAsync(root).catch(() => undefined);
+    if (!tree) return;
+    this.#firstTrees.set(root, tree);
+    setImmediate(() => { if (this.#firstTrees.get(root) === tree) this.#firstTrees.delete(root); });
+  }
+  #firstTrees = new Map<string, string>();
+
   register(cwd: string, owner: Id, agent: AgentKind = 'claude', title?: string, beforeLogged?: (laneId: Id) => void, project?: Id): Lane {
     const root = repoRoot(cwd);
     if (!root) throw new Error(`${cwd} is not inside a git repository.`);
@@ -352,8 +377,10 @@ export class Lanes {
     // The ignore file for the agent's pictures is made now, so it is part of the first version and is never
     // mistaken for something a turn changed. Not in a worktree lane: it would show there as an untracked folder.
     if (!project) contextDir(root);
-    // A first version, so stills have something to belong to before any turn has run.
-    const tree = snapshot(root);
+    // A first version, so stills have something to belong to before any turn has run: read off the event loop
+    // just before (`readFirst`), or here and now.
+    const tree = this.#firstTrees.get(root) ?? snapshot(root);
+    this.#firstTrees.delete(root);
     const firstVersion = newId('v');
     this.store.append(system, {
       type: 'version.created',
@@ -493,6 +520,19 @@ export class Lanes {
   }
   #repoKeys = new Map<Id, { key: string; dev: number; ino: number }>();
   #gitMoved = new Set<Id>();
+  /** Set by runs.ts: since when a repository's requests wait (undefined when none do). */
+  markedSince: (key: string) => number | undefined = () => undefined;
+  /** This Mac's lanes in the repository whose shared git folder is `common`, registered before its mark: what a snapshot of another of them leaves out (git.ts). */
+  knownCheckouts(common: string): Set<string> {
+    const out = new Set<string>();
+    for (const lane of Object.values(this.store.state.lanes)) {
+      if (!this.isLocal(lane) || lane.retiredAt || this.#commonDir(lane.repoRoot) !== common) continue;
+      const since = this.markedSince(this.repoOf(lane));
+      if (since !== undefined && lane.createdAt >= since) continue;
+      try { out.add(realpathSync.native(lane.repoRoot)); } catch { /* Gone. */ }
+    }
+    return out;
+  }
   /** Set by runs.ts: whether a repository has requests waiting, so a lane cannot leave it. */
   keepsRepo: (key: string) => boolean = () => false;
   /** Whether the lane's git folder changed while its repository was marked: it stays held, and its card says so. */
@@ -695,7 +735,7 @@ export class Lanes {
     const tool = (e.hook_event_name === 'PreToolUse' || e.hook_event_name === 'PostToolUse') ? e.tool_name || 'a tool with no name' : undefined;
     if (!lane) {
       // Not one of our lanes: say nothing, change nothing. A chat handed someone's words still says what it ran.
-      if (tool) this.onTool?.(e.session_id, tool, this.#touches(e));
+      if (tool) this.onTool?.(e.session_id, tool, this.#touches(e), e.hook_event_name === 'PreToolUse' ? 'before' : 'after');
       return r(undefined);
     }
     const session = this.#sessions.get(e.session_id) ?? this.#recall(e.session_id) ?? { laneId: lane.id, agent: e.agent ?? 'claude', lastSeen: 0 };
@@ -714,7 +754,7 @@ export class Lanes {
     const where = [lane, ...this.#touches(e).filter((l) => l.id !== lane.id)];
     for (const other of where.slice(1)) this.onSeen?.(e.session_id, other);
     this.#see(e, session.agent);
-    if (tool) this.onTool?.(e.session_id, tool, where);
+    if (tool) this.onTool?.(e.session_id, tool, where, e.hook_event_name === 'PreToolUse' ? 'before' : 'after');
     const actor: Actor = { kind: 'agent', agent: session.agent, laneId: lane.id, sessionId: e.session_id };
     if (e.transcript_path && e.hook_event_name === 'UserPromptSubmit') this.store.setMeta(`transcript:${lane.id}:${session.agent}`, JSON.stringify({ sessionId: e.session_id, path: e.transcript_path }));
     if (e.transcript_path && (e.hook_event_name === 'Stop' || e.hook_event_name === 'UserPromptSubmit')) {
