@@ -220,6 +220,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     }
   })();
   lanes.here = known ? { host: known.host, owners: new Set([me.id, known.owner.id]) } : { owners: new Set([me.id]) };
+  // Versions measured before a restart against a base head that has moved since.
+  lanes.remeasureStale();
   const simulators = new Map<string, Simulator>();
   const deviceJobs = new Map<string, Queue>();
   const deviceQueue = (udid: string) => {

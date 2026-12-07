@@ -45,12 +45,14 @@ const PACKED_REFS = 16_000_000;
 
 /** Each repository's `packed-refs`, read and parsed once for as long as its size and time stay the same. */
 const packedCache = new Map<string, { key: string; refs: Map<string, string> }>();
+/** At most this many refs kept parsed across repositories, oldest repository's dropped first (the newest is always kept). */
+export const PACKED_KEPT = 400_000;
 function packedRefs(common: string): Map<string, string> {
   const path = join(common, 'packed-refs');
   let key: string;
   try { const st = lstatSync(path); if (!st.isFile()) return new Map(); key = `${st.size}:${st.mtimeMs}:${st.ino}`; } catch { return new Map(); }
   const kept = packedCache.get(common);
-  if (kept?.key === key) return kept.refs;
+  if (kept?.key === key) { packedCache.delete(common); packedCache.set(common, kept); return kept.refs; }
   const refs = new Map<string, string>();
   for (const line of (read(path, PACKED_REFS) ?? '').split('\n')) {
     const [oid, name] = line.trim().split(' ');
@@ -58,7 +60,13 @@ function packedRefs(common: string): Map<string, string> {
   }
   packedCache.delete(common);
   packedCache.set(common, { key, refs });
-  while (packedCache.size > 50) packedCache.delete(packedCache.keys().next().value!);
+  let total = 0;
+  for (const kept of packedCache.values()) total += kept.refs.size;
+  for (const [name, kept] of packedCache) {
+    if (total <= PACKED_KEPT || name === common) break;
+    packedCache.delete(name);
+    total -= kept.refs.size;
+  }
   return refs;
 }
 /**
@@ -1015,10 +1023,11 @@ const KEPT_DISTANCES = 500;
  * of the same HEAD and tree is not measured twice. Undefined when there is nothing to measure against, no commit yet,
  * or git cannot say in time.
  */
-export async function baseDistance(root: string, tree: string, room?: { branch: string; commit: string }): Promise<Distance | undefined> {
+export async function baseDistance(root: string, tree: string, room?: { branch: string; commit: string }, versionHead?: string): Promise<Distance | undefined> {
   try {
     const at = locate(root);
-    const head = headOf(root).commit;
+    // The version's own commit when it is known: the checkout may have moved on since the version was made.
+    const head = versionHead !== undefined ? (OID.test(versionHead) ? versionHead : undefined) : headOf(root).commit;
     if (!at || !head) return undefined;
     const git = (args: string[]) => avecGitAsync(root, args, { timeout: DISTANCE_TIMEOUT_MS, maxBuffer: 50_000_000 });
     const has = async (commit: string) => { try { return (await git(['cat-file', '-t', commit])).trim() === 'commit'; } catch { return false; } };

@@ -32,7 +32,12 @@ const KEPT_RESULTS = 500;
 /** Pictures marked as never to be had, or waited on, kept at most this many each: the oldest go first. */
 const KEPT_MARKS = 500;
 /** Trims a kept map or set to `most`, the oldest added first to go. */
-export function keep<K>(kept: Set<K> | Map<K, unknown>, most: number): void {
+export function keep<K>(kept: Set<K> | Map<K, unknown>, most: number, fresh?: K): void {
+  // The one just set counts as newest, even when it was there before: a Map or Set keeps a key's first place.
+  if (fresh !== undefined && kept.has(fresh)) {
+    if (kept instanceof Map) { const value = kept.get(fresh); kept.delete(fresh); kept.set(fresh, value); }
+    else { kept.delete(fresh); kept.add(fresh); }
+  }
   while (kept.size > most) kept.delete(kept.keys().next().value!);
 }
 
@@ -201,10 +206,10 @@ export class Comparisons {
     if (kept) return kept;
     const found = await this.#measure(frame, base);
     if (found === 'no host') return 'never';
-    if (found === 'never') { this.#never.add(from); keep(this.#never, KEPT_MARKS); }
+    if (found === 'never') { this.#never.add(from); keep(this.#never, KEPT_MARKS, from); }
     else if (found !== 'later') {
       this.#results.set(key, found);
-      keep(this.#results, KEPT_RESULTS);
+      keep(this.#results, KEPT_RESULTS, key);
     }
     return found;
   }
@@ -228,7 +233,7 @@ export class Comparisons {
     const from = this.#from(base);
     if ((this.#missing.get(from) ?? 0) > Date.now()) return 'later';
     const bytes = await this.room()?.fromRoom(`images/${base.image.hash}${baseHost ? `?host=${baseHost}` : ''}`, MAX_ROOM_PICTURE_BYTES);
-    if (!bytes) { this.#missing.delete(from); this.#missing.set(from, Date.now() + this.retryMs); keep(this.#missing, KEPT_MARKS); return 'later'; }
+    if (!bytes) { this.#missing.delete(from); this.#missing.set(from, Date.now() + this.retryMs); keep(this.#missing, KEPT_MARKS, from); return 'later'; }
     this.#missing.delete(from);
     // This Mac's own copy first: a fault reading it is this Mac's, never the base picture's.
     let ours: Sharp, want: { width?: number; height?: number };
