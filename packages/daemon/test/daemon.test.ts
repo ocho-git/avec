@@ -452,6 +452,7 @@ test('the log and what is waiting for the agent survive a restart', async () => 
   const c = await canvas();
   await c.propose(comment('@claude after the restart', 'th_restart01'));
   c.close();
+  await daemon.lanes.measured(); // Background measuring done, so nothing is appended between counting and closing.
   const seq = daemon.store.state.seq;
   const snapshot = JSON.parse(JSON.stringify(daemon.store.state));
   await daemon.close();
@@ -620,6 +621,8 @@ test('a turn that fails (out of usage, an API error) ends at once, keeping what 
   await hook('UserPromptSubmit', 's-fail');
   await hook('StopFailure', 's-fail', { error: 'rate_limit' });
   assert.equal(state.activity[lane.id]!.text, 'Stopped: rate_limit');
+  // The versions made above are measured in the background (lanes.ts `measure`): done before counting entries.
+  await daemon.lanes.measured();
   const seq = state.seq;
   await hook('StopFailure', 's-fail', { error: 'rate_limit' });
   assert.equal(daemon.store.state.seq, seq);
@@ -899,6 +902,7 @@ test('a page is told where captures stand beside the log, when it says hello and
   for (let i = 0; i < 100 && !said.length; i++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(said.length >= 1, 'on hello');
   const laneId = Object.keys(daemon.store.state.lanes)[0]!;
+  await daemon.lanes.measured(); // Background measuring done before counting entries.
   const seq = daemon.store.state.seq;
   daemon.store.append({ kind: 'system' }, { type: 'capture.updated', laneId, versionId: 'v_progress1', phase: 'updating' });
   for (let i = 0; i < 100 && !said.at(-1)?.progress?.captures[laneId]; i++) await new Promise((r) => setTimeout(r, 10));

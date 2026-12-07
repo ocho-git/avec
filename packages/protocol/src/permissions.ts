@@ -189,3 +189,29 @@ export function leastTrusted(state: CanvasState, lane: Lane | undefined, authors
   }
   return least;
 }
+
+/**
+ * Whose words a comment carries: its author's, and for a thread asked instead of another every first author back
+ * along the chain (`askedAuthors`). None for an agent's or Avec's own comment.
+ */
+export function wordsOf(state: CanvasState, comment: Comment): { id: Id; name: string }[] {
+  if (comment.author.kind !== 'person') return [];
+  return [{ id: judgedAs(comment.author)!, name: comment.author.name }, ...askedAuthors(state, comment.threadId)];
+}
+
+/** The lane a comment's thread is on. */
+const laneOfComment = (state: CanvasState, comment: Comment): Lane | undefined => state.lanes[state.threads[comment.threadId]?.anchor.laneId ?? ''];
+
+/**
+ * The one definition of "the owner's own words": a comment whose every writer, back along an Ask mine instead chain,
+ * owns the lane its thread is on. An agent's or Avec's comment counts as the owner's, as it always has.
+ */
+export function ownersOwnWords(state: CanvasState, comment: Comment, here: Here = {}): boolean {
+  const lane = laneOfComment(state, comment);
+  return wordsOf(state, comment).every((w) => ownsLane(lane, w.id, here));
+}
+
+/** The writers of a comment (as `wordsOf`) who may not start processes on its lane's Mac: neither its owner nor level 3. */
+export function restrictedWordsOf(state: CanvasState, comment: Comment, here: Here = {}, lane: Lane | undefined = laneOfComment(state, comment)): { id: Id; name: string }[] {
+  return wordsOf(state, comment).filter((w) => !ownsLane(lane, w.id, here) && levelOn(state, lane, w.id, here) < 3);
+}

@@ -511,10 +511,11 @@ test('after a restart a paused delivery still reads paused, and progress is told
 });
 
 test('a thread asked instead of another counts as its original author’s words too: guarded as theirs, its place marked', async () => {
-  const { store, lanes, lane } = setup();
+  const { store, lanes, lane, hook } = setup();
   const { Runs } = await import('../src/runs.ts');
   const { present } = await import('../src/delivery.ts');
   const runs = new Runs(store, lanes, { stopPreview: () => false, run: () => undefined } as never);
+  hook('UserPromptSubmit', 'sx', { permission_mode: 'default' }); // a chat that asks: Teo's words may reach it
   const teo: Actor = { kind: 'person', id: 'p_teo', name: 'Teo' };
   // Teo's thread on another Mac's checkout of the same project, with words in its element.
   const theirs = { ...store.state.lanes[lane.id]!, id: 'lane_teo00001', host: 'h_teo', owner: 'p_teo', repoRoot: '/teo' };
@@ -572,4 +573,40 @@ test('asked instead twice: the first author’s words stay theirs on the Mac at 
   assert.equal(((await lanes.context('t_own3', { agent: 'claude', sessionId: 'sz' })) as { anchorUntrusted?: boolean }).anchorUntrusted, true);
   assert.match(present(store.state, lanes.here, [mine]), /first written by "Ada"/);
   runs.close();
+});
+
+test('an asked-instead thread is held from a chat that acts without asking, as its first writer’s words would be', async () => {
+  const { store, lanes, lane, hook } = setup();
+  const { heldFor } = await import('../src/delivery.ts');
+  const { restrictedBy } = await import('../src/wake.ts');
+  const ada: Actor = { kind: 'person', id: 'p_ada', name: 'Ada' };
+  const ben: Actor = { kind: 'person', id: 'p_ben', name: 'Ben' };
+  const other = (id: string, owner: string, host: string) => { const l = { ...store.state.lanes[lane.id]!, id, host, owner, repoRoot: `/${id}` }; store.append({ kind: 'system' }, { type: 'lane.registered', lane: l }); return l; };
+  const bens = other('lane_ben00002', 'p_ben', 'h_ben');
+  const mySecond = other('lane_mine0002', 'p_me', 'h_mac');
+  store.append(me, { type: 'grant.changed', host: 'h_mac', person: 'p_ben', level: 3 });
+  const open = (id: string, laneId: string, who: Actor, askedFrom?: string) => { store.append(who, { type: 'thread.opened', thread: { id, anchor: { laneId }, status: 'open', createdAt: 1, ...(askedFrom ? { askedFrom } : {}) }, comment: { id: `c${id}`, threadId: id, author: who, text: 'Make it blue @claude', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: 1 } }); return store.state.comments[`c${id}`]!; };
+  // Ada (level 1 nowhere here) on Ben's checkout; the owner asks it here.
+  open('t_adaA', bens.id, ada);
+  const asked = open('t_meA', lane.id, me, 't_adaA');
+  for (const mode of [undefined, 'acceptEdits', 'bypassPermissions', 'dontAsk']) assert.deepEqual(heldFor(store.state, lanes.here, [asked], mode), [asked], `held in ${mode ?? 'an unknown mode'}`);
+  for (const mode of ['default', 'plan']) assert.deepEqual(heldFor(store.state, lanes.here, [asked], mode), [], `given in ${mode}`);
+  assert.equal(restrictedBy(store.state, store.state.lanes[lane.id]!, [asked], lanes.here), true, 'a woken turn on it may not change what a build runs');
+  // The owner's own words asked from one of their own checkouts to another: not held.
+  open('t_mine1', mySecond.id, me);
+  const ownChain = open('t_mine2', lane.id, me, 't_mine1');
+  assert.deepEqual(heldFor(store.state, lanes.here, [ownChain], 'acceptEdits'), []);
+  assert.equal(restrictedBy(store.state, store.state.lanes[lane.id]!, [ownChain], lanes.here), false);
+  // Ada → Ben → the owner: held on this Mac though Ben is level 3 here.
+  open('t_adaB', bens.id, ada);
+  open('t_benB', bens.id, ben, 't_adaB');
+  const twice = open('t_meB', lane.id, me, 't_benB');
+  assert.deepEqual(heldFor(store.state, lanes.here, [twice], 'acceptEdits'), [twice]);
+  // What the agent reads in a chat that edits without asking: nothing of it, said as for any held comment.
+  hook('UserPromptSubmit', 'sAccept', { permission_mode: 'acceptEdits' });
+  const read = (await lanes.context('t_meA', { agent: 'claude', sessionId: 'sAccept' })) as { comments: unknown[]; heldBack?: string };
+  assert.equal(read.comments.length, 0);
+  assert.match(read.heldBack ?? '', /wait.* for the owner/);
+  hook('UserPromptSubmit', 'sAsk', { permission_mode: 'default' });
+  assert.equal(((await lanes.context('t_meA', { agent: 'claude', sessionId: 'sAsk' })) as { comments: unknown[] }).comments.length, 1);
 });

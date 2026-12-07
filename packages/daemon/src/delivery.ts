@@ -1,7 +1,7 @@
 // What an agent is shown when comments reach it. One renderer for every path: a hook's answer, a woken turn,
 // a linked Claude chat and a linked Codex chat all get the same fence, the same author roles and the same hold.
 import { randomBytes } from 'node:crypto';
-import { own, ID_PATTERN, judgedAs, levelOn, mayReachAgent, ownsLane, withoutInvisible, askedAuthors, leastTrusted, SOMEONE, type AgentKind, type CanvasState, type Comment, type Frame, type Here, type Id, type Lane, type Thread } from '@avec/protocol';
+import { own, ID_PATTERN, judgedAs, levelOn, mayReachAgent, ownsLane, ownersOwnWords, withoutInvisible, askedAuthors, leastTrusted, SOMEONE, type AgentKind, type CanvasState, type Comment, type Frame, type Here, type Id, type Lane, type Thread } from '@avec/protocol';
 
 /**
  * Permission modes in which the agent asks before it acts. Only a chat in one of these is handed other people's
@@ -44,12 +44,14 @@ export interface DeliveryOptions {
 }
 
 /**
- * The comments a chat in `mode` may not be handed: anyone's but the Mac's owner's, while the agent acts unasked.
+ * The comments a chat in `mode` may not be handed: anyone's but the Mac's owner's, while the agent acts unasked. A
+ * comment by the owner in a thread asked instead of someone else's carries their words, and is held as theirs.
  * Fails closed: a chat whose mode is not known yet, or not known to ask, counts as one that acts unasked.
  */
 export function heldFor(state: CanvasState, here: Here, comments: readonly Comment[], mode: string | undefined): Comment[] {
   if (mode && ASKING_MODES.has(mode)) return [];
-  return comments.filter((c) => c.author.kind === 'person' && !ownsLane(own(state.lanes, state.threads[c.threadId]?.anchor.laneId ?? ''), judgedAs(c.author)!, here));
+  // Anyone's words but the owner's, back along an Ask mine instead chain too: one definition (`ownersOwnWords`).
+  return comments.filter((c) => !ownersOwnWords(state, c, here));
 }
 
 /**

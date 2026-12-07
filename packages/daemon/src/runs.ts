@@ -22,7 +22,7 @@
 //
 // `mayRun` is the gate every build, capture, preview start, live screen and take asks; `exec` is where a process
 // starts. Only the Mac's owner answers (`run.allowed`, `run.declined`).
-import { MAX_CHANGES, askedAuthors, own, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
+import { MAX_CHANGES, own, wordsOf, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
@@ -205,18 +205,10 @@ export class Runs {
 
   /** Every author among these comments who may not start processes there, once each. */
   restrictedAuthors(lane: Lane, comments: readonly Comment[]): Who[] {
-    const words = comments.flatMap((c) => [...(c.author.kind === 'person' ? [{ id: judgedAs(c.author)!, name: c.author.name }] : []), ...this.#askedOf(c)]);
-    return unique(words.filter((who) => this.restricted(lane, who.id)));
+    // Each writer, back along an Ask mine instead chain too (`wordsOf`), judged as if they had written here.
+    return unique(comments.flatMap((c) => wordsOf(this.store.state, c)).filter((who) => this.restricted(lane, who.id)));
   }
 
-  /**
-   * A comment in a thread asked instead of another (Ask mine instead): its words began as someone else's, so they
-   * count as every first author's back along the chain too (protocol `askedAuthors`), each judged as if they had
-   * written here. The owner pressing Ask is not an approval of their text. A missing link counts as someone restricted.
-   */
-  #askedOf(comment: Comment): Who[] {
-    return askedAuthors(this.store.state, comment.threadId);
-  }
 
   // Guards
 

@@ -414,3 +414,17 @@ test('invisible characters a model reads are taken out: tag characters, variatio
   const heart = String.fromCodePoint(0x2764, 0xFE0F);
   assert.deepEqual(withoutInvisible(`${heart} x${String.fromCodePoint(0xFE0F)}`), { text: `${heart} x`, removed: 1 });
 });
+
+test('emoji keep their selectors and joiners; the rest of the invisible set goes', () => {
+  const cp = (...c: number[]) => String.fromCodePoint(...c);
+  const keycap = cp(0x31, 0xFE0F, 0x20E3), family = cp(0x1F468, 0x200D, 0x1F469, 0x200D, 0x1F467), coder = cp(0x1F468, 0x1F3FD, 0x200D, 0x1F4BB);
+  assert.deepEqual(withoutInvisible(`${keycap} ${family} ${coder}`), { text: `${keycap} ${family} ${coder}`, removed: 0 });
+  assert.deepEqual(withoutInvisible(`1${cp(0xFE0F)} a${cp(0x200D)}b ${cp(0x200D)}`), { text: '1 ab ', removed: 3 });
+  assert.deepEqual(withoutInvisible(['061C', '180B', '180D', '180F', 'FFF9', 'FFFB', '1D173', '1D17A'].map((h) => cp(parseInt(h, 16))).join('')), { text: '', removed: 8 });
+});
+
+test('a grant names a person as sign-in does, never the reserved someone', () => {
+  const ok = (person: string) => fromHost({ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'grant.changed', host: 'host_mac', person, level: 2 } }, emptyState(), 'host_mac', jip);
+  assert.equal(typeof ok('p_anna'), 'object');
+  for (const bad of ['someone', 'p_x', 'anna', 'p_anna;', 'p_' + 'a'.repeat(41)]) assert.equal(typeof ok(bad), 'string', bad);
+});

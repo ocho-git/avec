@@ -45,7 +45,7 @@ import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, heldChangeForMe, heldLine, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
-import { askedAuthors, commentsOf, isSeen, leastTrusted, SOMEONE, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, type CanvasState, type RunWait } from '@avec/protocol';
+import { askedAuthors, commentsOf, isSeen, leastTrusted, SOMEONE, wordsOf, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, type CanvasState, type RunWait } from '@avec/protocol';
 import { browserDevice, trustedHere, untrustedLine } from './store/device-key.ts';
 import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
@@ -926,8 +926,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const askMine = selectedThread && me !== null ? askMineLane(state, selectedThread, (l) => ownsLane(l, me, viewer.here), lane?.id) : null;
   // Whose words those are: if they may not start processes on that checkout, asking guards it, as their comment would.
   // Every author back along the chain counts: the one with least say there is named.
-  const askMineFirst = askMine && selectedThread ? commentsOf(state, selectedThread.id)[0]?.author : undefined;
-  const askMineLeast = askMine && selectedThread ? leastTrusted(state, askMine, [askMineFirst?.kind === 'person' ? { id: askMineFirst.id, name: askMineFirst.name } : SOMEONE, ...askedAuthors(state, selectedThread.id)], viewer.here) : undefined;
+  // As the Mac judges it (`wordsOf`): a comment written in Claude's pane is the pane's, not its person's.
+  const askMineFirst = askMine && selectedThread ? commentsOf(state, selectedThread.id)[0] : undefined;
+  const askMineLeast = askMine && selectedThread ? leastTrusted(state, askMine, askMineFirst?.author.kind === 'person' ? wordsOf(state, askMineFirst) : [SOMEONE, ...askedAuthors(state, selectedThread.id)], viewer.here) : undefined;
   const askMineGuardedBy = askMineLeast && askMineLeast.level < 3 ? (askMineLeast.id === SOMEONE.id ? 'Someone' : personName(state, askMineLeast.id, viewer.names)) : undefined;
   // A shared canvas's projects, every Mac's, named apart where two have the same title; and opening another.
   // The demo (the fixture) lists its branches the same way, so each of them can be opened there too.
