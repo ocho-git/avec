@@ -2,7 +2,7 @@ import { representativeWebScreens, webTemplateGroups } from '@avec/protocol';
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { projectId, projectStorage, projectUrl } from './model/projects.ts';
+import { firstProject, projectId, projectLabel, projectStorage, projectUrl, roomProjects } from './model/projects.ts';
 import { friendFirstLook, friendLevelChanged } from './model/friend.ts';
 import { LocalHome } from './ui/account/LocalHome.tsx';
 import { Logo } from './ui/Logo';
@@ -56,6 +56,7 @@ import { Huddle } from './huddle/huddle.ts';
 import { canFloat, FaceCluster, FloatStrip, HuddleControls, openFloat, ScreenPips, type HuddleOptions } from './ui/HuddleUI.tsx';
 import { whereIsLog } from './store/where.ts';
 import { RoomGate } from './ui/account/Account.tsx';
+import { Select } from './ui/Select.tsx';
 import { PeoplePanel } from './ui/account/PeoplePanel.tsx';
 import { Avatar, PeopleDirectory } from './ui/People.tsx';
 import { directoryOf } from './model/people.ts';
@@ -126,7 +127,22 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     window.addEventListener('popstate', change);
     return () => { window.removeEventListener('hashchange', change); window.removeEventListener('popstate', change); };
   }, []);
-  const laneId = requested ?? (source === 'daemon' ? undefined : Object.values(state.lanes).find((l) => !l.retiredAt)?.id);
+  // A shared canvas opened with no project named: the viewer's own, then the default branch's (`firstProject`). Who is
+  // looking is asked once; the choice is made when both are known and kept, so the canvas never switches under them.
+  const [roomPerson, setRoomPerson] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (source !== 'room' || requested || roomPerson !== undefined) return;
+    let gone = false;
+    void new RoomApi().me().then((a) => { if (!gone) setRoomPerson(a.ok ? a.value.person.id : null); }, () => { if (!gone) setRoomPerson(null); });
+    return () => { gone = true; };
+  }, [source, requested, roomPerson]);
+  const [opened, setOpened] = useState<string | undefined>(undefined);
+  const hasLanes = Object.keys(state.lanes).length > 0;
+  useEffect(() => {
+    if (source !== 'room' || requested || opened || roomPerson === undefined || !hasLanes) return;
+    setOpened(firstProject(state.lanes, roomPerson, whereIsLog(location).canvasId)?.id);
+  }, [source, requested, opened, roomPerson, hasLanes, state]);
+  const laneId = requested ?? (source === 'daemon' ? undefined : source === 'room' ? opened : Object.values(state.lanes).find((l) => !l.retiredAt)?.id);
   const lane = laneId ? state.lanes[laneId] : undefined;
   const viewport = useMemo(() => source === 'fixture' ? controller : new ViewportController(), [controller, laneId, source]);
   useEffect(() => { if (lane) document.title = `${lane.title} · Avec`; else if (source !== 'room') document.title = 'Projects · Avec'; }, [lane?.title, source]);
@@ -827,6 +843,16 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       names,
     };
   }, [room, roomMe, directory, you, online, source]);
+  // A shared canvas's projects, every Mac's, named apart where two have the same title; and opening another.
+  const projects = useMemo(() => room ? roomProjects(state.lanes).map((l) => ({ value: l.id, label: projectLabel(l, state.lanes, (id) => personName(state, id, viewer.names)) })) : [], [room, state, rev, viewer]);
+  const title = lane ? (room ? projectLabel(lane, state.lanes, (id) => personName(state, id, viewer.names), false) : lane.title) : undefined;
+  const openProject = useCallback((id: string) => {
+    const url = new URL(location.href);
+    url.searchParams.set('project', id);
+    url.hash = '';
+    history.pushState(history.state, '', url);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, []);
   // Whether the one looking owns the canvas: they may tidy anyone's threads and pictures.
   const canvasOwner = room ? roomMe?.canvases.some((c) => c.id === canvasId && c.role === 'owner') === true : !!you?.canvasOwner && viewer.here.owners?.has(you.canvasOwner) === true;
   const mayChange = useCallback((threadId: Id) => source === 'fixture' || (!!viewer.me && mayChangeThread(state, threadId, viewer.me, viewer.here, canvasOwner)), [source, viewer, state, canvasOwner]);
@@ -1660,12 +1686,13 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             <Logo />
           )}
           {empty ? (
-            <span className="bar-title">{lane?.title ?? (source === 'room' ? openingTitle : 'Avec')}</span>
+            <span className="bar-title">{title ?? (source === 'room' ? openingTitle : 'Avec')}</span>
           ) : (
             <button type="button" className="bar-title bar-title-button" aria-expanded={panels.navigator} onClick={() => togglePanel('navigator')} title="Screens and flows  [">
-              {lane?.title ?? 'Avec'}
+              {title ?? 'Avec'}
             </button>
           )}
+          {room && projects.length > 1 && lane && <Select compact label="Project" className="bar-project" value={lane.id} options={projects} onChange={openProject} />}
           {lane && <span className="project-branch" title={lane.repoRoot}>{lane.branch}</span>}
           {shownVersion !== undefined && (
             <button type="button" className="bar-version" aria-expanded={leftOpen && panels.versions} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title="Versions  V">

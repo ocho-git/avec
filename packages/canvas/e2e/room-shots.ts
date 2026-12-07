@@ -2,7 +2,10 @@
 // and a room socket answered here (a welcome, the log, two other people). For looking at the top-right bar and the
 // comment thread at pane widths without a room, a Mac or a sign-in. Build the canvas first (npm run build -w @avec/canvas).
 //
-//   node packages/canvas/e2e/room-shots.ts [--out docs/design/bar] [--only bar|thread] [--label before|after] [--status updating|failed]
+//   node packages/canvas/e2e/room-shots.ts [--out docs/design/bar] [--only bar|thread|together] [--label before|after] [--status updating|failed]
+//
+// `together`: one repository's canvas with three checkouts (Jip's on main, Anna's on main and on a branch), as Jip, as
+// Anna and as Bo, with no project in the link, and with the project switcher open (docs/design/together).
 import { readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { chromium, type Page } from 'playwright';
@@ -39,6 +42,9 @@ if (status === 'updating' || status === 'failed') {
 
 const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.json': 'application/json', '.webp': 'image/webp', '.jpg': 'image/jpeg' };
 
+// Who the room says is looking (its /api/me), for the together shots.
+let viewer: { id: string; name: string } = { id: jip.id, name: 'Jip' };
+
 async function open(page: Page, people: string[], hash = '') {
   if (process.argv.includes('--debug')) {
     page.on('console', (m) => console.log('console', m.type(), m.text().slice(0, 300)));
@@ -49,7 +55,7 @@ async function open(page: Page, people: string[], hash = '') {
     let path = url.pathname;
     if (path.startsWith('/api/') && process.argv.includes('--debug')) console.log('api', path);
     if (path.startsWith('/api/')) {
-      const me = { id: jip.id, name: 'Jip' };
+      const me = viewer;
       const body = path === '/api/me'
         ? { person: me, profile: me, canvases: [{ id: CANVAS, name: 'zwaailicht' }], hosts: [] }
         : path.endsWith('/members')
@@ -119,6 +125,41 @@ try {
         });
         console.log(`thread ${id} ${width}: ${JSON.stringify(boxes)}`);
         await page.screenshot({ path: join(out, `${label}-${id === 'th_lane_shots' ? 'lane' : id === 'th_gone_shots' ? 'gone' : 'pinned'}-${width}.png`) });
+        await page.close();
+      }
+    }
+  }
+  if (only === 'together') {
+    const out = join(docs, 'together');
+    mkdirSync(out, { recursive: true });
+    // Two more checkouts of the same repository, on Anna's Mac: her main, and a branch of hers.
+    const anna = { kind: 'person', id: 'p_anna', name: 'Anna' } as const;
+    const theirs = (id: string, branch: string, n: number): Entry => ({ seq: log.length + 1, at: at + 10_000 + n, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { ...lane, id, owner: anna.id, host: 'h_anna', branch, createdAt: at + 10_000 + n } } });
+    log.push(theirs('lane_anna_main', 'main', 1));
+    log.push(theirs('lane_anna_port', 'anna/port-forward', 2));
+    // Her name in the log, as a comment of hers gives it.
+    log.push(extra({ type: 'thread.opened', thread: { id: 'th_anna_hello', anchor: { laneId: 'lane_anna_main' }, status: 'open', createdAt: at + 10_003 }, comment: { id: 'cm_anna_hello', threadId: 'th_anna_hello', author: anna, text: 'My checkout is here too', mentions: [], createdAt: at + 10_003 } }, anna));
+    for (const [who, file] of [[{ id: jip.id, name: 'Jip' }, 'jip'], [{ id: anna.id, name: 'Anna' }, 'anna'], [{ id: 'p_bo', name: 'Bo' }, 'bo']] as const) {
+      viewer = who;
+      for (const width of [390, 1280]) {
+        const page = await browser.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });
+        await open(page, ['Anna', 'Bo'].filter((n) => n !== who.name));
+        const shown = await page.evaluate(() => ({ title: document.querySelector('.bar-title')?.textContent, project: new URL(location.href).searchParams.get('project'), options: document.querySelector('.bar-project')?.textContent }));
+        console.log(`together ${file} ${width}: ${JSON.stringify(shown)}`);
+        await page.screenshot({ path: join(out, `${label}-opens-as-${file}-${width}.png`) });
+        if (width === 1280 && file === 'anna') {
+          const select = page.locator('.bar-project');
+          if (await select.count()) {
+            await select.click();
+            await page.waitForTimeout(400);
+            console.log(`together switcher: ${JSON.stringify(await page.locator('.select-option').allTextContents())}`);
+            await page.screenshot({ path: join(out, `${label}-switcher-${width}.png`) });
+            await page.locator('.select-option').first().click();
+            await page.waitForTimeout(900);
+            console.log(`together switched: ${JSON.stringify(await page.evaluate(() => ({ title: document.querySelector('.bar-title')?.textContent, project: new URL(location.href).searchParams.get('project') })))}`);
+            await page.screenshot({ path: join(out, `${label}-switched-${width}.png`) });
+          }
+        }
         await page.close();
       }
     }

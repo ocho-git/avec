@@ -14,7 +14,8 @@ export interface Option<T extends string> {
 const GAP = 6;
 const EDGE = 8;
 
-export function Select<T extends string>({ value, options, onChange, icon, label, className }: { value: T; options: readonly Option<T>[]; onChange(value: T): void; icon?: ReactNode; label: string; className?: string }) {
+/** `compact`: the button is only its chevron (the choice is shown beside it), and the menu is as wide as it needs. */
+export function Select<T extends string>({ value, options, onChange, icon, label, className, compact }: { value: T; options: readonly Option<T>[]; onChange(value: T): void; icon?: ReactNode; label: string; className?: string; compact?: boolean }) {
   const id = useId();
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -28,9 +29,9 @@ export function Select<T extends string>({ value, options, onChange, icon, label
     if (!r) return;
     const height = options.length * 36 + 12;
     const above = r.bottom + GAP + height > innerHeight - EDGE && r.top - GAP - height > EDGE;
-    const left = Math.max(EDGE, Math.min(r.left, innerWidth - EDGE - Math.max(r.width, 200)));
+    const left = Math.max(EDGE, Math.min(r.left, innerWidth - EDGE - Math.max(compact ? 260 : r.width, 200)));
     setAt(above ? { left, width: r.width, bottom: innerHeight - r.top + GAP } : { left, width: r.width, top: r.bottom + GAP });
-  }, [options.length]);
+  }, [options.length, compact]);
 
   const show = useCallback(() => {
     place();
@@ -105,7 +106,7 @@ export function Select<T extends string>({ value, options, onChange, icon, label
       <button
         ref={button}
         type="button"
-        className={`select ${className ?? ''}`}
+        className={`select ${compact ? 'select-compact ' : ''}${className ?? ''}`}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
@@ -115,7 +116,7 @@ export function Select<T extends string>({ value, options, onChange, icon, label
         onKeyDown={onButtonKey}
       >
         {icon && <span className="select-icon">{icon}</span>}
-        <span className="select-value">{current?.label}</span>
+        {!compact && <span className="select-value">{current?.label}</span>}
         <span className="select-chevron">
           <ChevronDown />
         </span>
@@ -132,7 +133,7 @@ export function Select<T extends string>({ value, options, onChange, icon, label
             aria-activedescendant={`${id}-${active}`}
             className="select-menu"
             data-above={at.bottom !== undefined || undefined}
-            style={{ left: at.left, width: Math.max(at.width, 200), top: at.top, bottom: at.bottom }}
+            style={{ left: at.left, ...(compact ? { minWidth: 200, maxWidth: 320 } : { width: Math.max(at.width, 200) }), top: at.top, bottom: at.bottom }}
             onKeyDown={onMenuKey}
           >
             {options.map((o, i) => (

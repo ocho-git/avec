@@ -25,3 +25,37 @@ export function projectStorage(scope: string, backing?: Pick<Storage, 'getItem' 
 export function worktreeLanes(lanes: Record<string, Lane>, projectId: string): Lane[] {
   return Object.values(lanes).filter((lane) => lane.project === projectId && !lane.retiredAt).sort((a, b) => b.createdAt - a.createdAt);
 }
+
+/** The projects on a shared canvas: every Mac's, without retired ones and without worktree lanes. */
+export function roomProjects(lanes: Record<string, Lane>): Lane[] {
+  return Object.values(lanes).filter((lane) => !lane.project && !lane.retiredAt).sort((a, b) => a.title.localeCompare(b.title) || a.createdAt - b.createdAt);
+}
+
+const DEFAULT_BRANCHES = ['main', 'master', 'trunk'];
+
+/**
+ * What a shared canvas opens on when the link names no project: the checkouts of the canvas's own repository first
+ * (`repo`, its id), and of those the viewer's own (on the default branch first), then the default branch's; then the
+ * same over every project there, then the first.
+ */
+export function firstProject(lanes: Record<string, Lane>, me: string | null | undefined, repo?: string): Lane | undefined {
+  const all = roomProjects(lanes);
+  const main = (l: Lane) => DEFAULT_BRANCHES.includes(l.branch);
+  const pick = (from: Lane[]) => {
+    const mine = me ? from.filter((l) => l.owner === me) : [];
+    return mine.find(main) ?? mine[0] ?? from.find(main);
+  };
+  return (repo ? pick(all.filter((l) => l.repo === repo)) : undefined) ?? pick(all) ?? all[0];
+}
+
+/**
+ * A project's name in a list of a shared canvas's projects: its title, and its owner's name when another project
+ * there has the same title ("Kitchen · Anna"), and its branch when the same person has two (left out where the branch is
+ * shown beside it, as in the bar).
+ */
+export function projectLabel(lane: Lane, lanes: Record<string, Lane>, ownerName: (id: string) => string, withBranch = true): string {
+  const same = roomProjects(lanes).filter((l) => l.id !== lane.id && l.title.trim().toLowerCase() === lane.title.trim().toLowerCase());
+  if (!same.length) return lane.title;
+  const owner = ownerName(lane.owner);
+  return withBranch && same.some((l) => l.owner === lane.owner) ? `${lane.title} · ${owner} · ${lane.branch}` : `${lane.title} · ${owner}`;
+}

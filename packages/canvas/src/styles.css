@@ -6408,6 +6408,23 @@ button:disabled {
   transform: rotate(180deg);
 }
 
+/* Only the chevron: the choice is named beside it (the shared canvas's project, after its title in the bar). */
+.select.select-compact {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  justify-content: center;
+  padding: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.select-menu .select-option {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .select-value {
   flex: 1;
   min-width: 0;
