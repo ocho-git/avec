@@ -1,0 +1,121 @@
+// Renders the shared canvas as a room serves it, with nothing behind it: the built page, the demo's log and stills,
+// and a room socket answered here (a welcome, the log, two other people). For looking at the top-right bar and the
+// comment thread at pane widths without a room, a Mac or a sign-in. Build the canvas first (npm run build -w @avec/canvas).
+//
+//   node packages/canvas/e2e/room-shots.ts [--out docs/design/bar] [--only bar|thread] [--label before|after]
+import { readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import { chromium, type Page } from 'playwright';
+
+const arg = (name: string, fallback: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1]! : fallback; };
+const canvasDir = new URL('..', import.meta.url).pathname;
+const dist = join(canvasDir, 'dist');
+const demo = join(canvasDir, 'public', 'demo');
+const docs = new URL('../../../docs/design/', import.meta.url).pathname;
+const only = arg('only', 'all');
+const label = arg('label', 'after');
+const CANVAS = 'cv_shots';
+const ORIGIN = 'https://room.test';
+
+type Entry = { seq: number; at: number; actor: unknown; op: { type: string; [k: string]: unknown } };
+const log = JSON.parse(readFileSync(join(demo, 'log.json'), 'utf8')) as Entry[];
+const lane = (log.find((e) => e.op.type === 'lane.registered')!.op as { lane: { id: string; owner: string; host?: string } }).lane;
+// On a Mac that is online, so the simulator's button shows as it does for Jip.
+lane.host = 'h_shots';
+const jip = { kind: 'person', id: lane.owner, name: 'Jip' } as const;
+const at = log.at(-1)!.at;
+const extra = (op: Entry['op'], actor: unknown = jip): Entry => ({ seq: log.length + 1, at: at + log.length * 1000, actor, op });
+// A message sent from the bar's Claude button: a thread on the lane, not on a screen.
+log.push(extra({ type: 'thread.opened', thread: { id: 'th_lane_shots', anchor: { laneId: lane.id }, status: 'open', createdAt: at + 1 }, comment: { id: 'cm_lane_shots', threadId: 'th_lane_shots', author: jip, text: 'Make the alert rows a little calmer @claude', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: at + 1 } }));
+// A thread on a screen the map no longer has.
+log.push(extra({ type: 'thread.opened', thread: { id: 'th_gone_shots', anchor: { laneId: lane.id, screenId: 'OldOnboarding', stateId: 'default' }, status: 'open', createdAt: at + 2 }, comment: { id: 'cm_gone_shots', threadId: 'th_gone_shots', author: jip, text: 'This step can go', mentions: [], createdAt: at + 2 } }));
+
+const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.json': 'application/json', '.webp': 'image/webp', '.jpg': 'image/jpeg' };
+
+async function open(page: Page, people: string[], hash = '') {
+  if (process.argv.includes('--debug')) {
+    page.on('console', (m) => console.log('console', m.type(), m.text().slice(0, 300)));
+    page.on('pageerror', (e) => console.log('pageerror', e.message));
+  }
+  await page.route(`${ORIGIN}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    let path = url.pathname;
+    if (path.startsWith('/api/') && process.argv.includes('--debug')) console.log('api', path);
+    if (path.startsWith('/api/')) {
+      const me = { id: jip.id, name: 'Jip' };
+      const body = path === '/api/me'
+        ? { person: me, profile: me, canvases: [{ id: CANVAS, name: 'zwaailicht' }], hosts: [] }
+        : path.endsWith('/members')
+          ? { members: [{ ...me, role: 'owner' }, ...['Anna', 'Bo'].map((name) => ({ id: `p_${name.toLowerCase()}`, name, role: 'member' }))] }
+          : {};
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    }
+    const images = `/c/${CANVAS}/images/`;
+    if (path.startsWith(images)) path = join('/images', path.slice(images.length));
+    const file = path.startsWith('/images/') ? join(demo, path) : join(dist, path);
+    if (path.startsWith(`/c/${CANVAS}`) || !existsSync(file) || path === '/') return route.fulfill({ status: 200, contentType: 'text/html', body: readFileSync(join(dist, 'index.html')) });
+    return route.fulfill({ status: 200, contentType: types[extname(file)] ?? 'image/png', body: readFileSync(file) });
+  });
+  await page.routeWebSocket(/\/sync/, (ws) => {
+    ws.onMessage((m) => {
+      if (m === 'ping') return ws.send('pong');
+      const msg = JSON.parse(String(m)) as { t: string };
+      if (msg.t !== 'hello') return;
+      ws.send(JSON.stringify({ t: 'welcome', canvasId: CANVAS, head: log.length, pong: true, person: jip.id, logId: 'log_shots' }));
+      ws.send(JSON.stringify({ t: 'entries', entries: log }));
+      ws.send(JSON.stringify({ t: 'hosts', online: ['h_shots'] }));
+      ws.send(JSON.stringify({ t: 'here', you: 'c_me', people: [{ conn: 'c_me', person: { id: jip.id, name: 'Jip' } }, ...people.map((name, i) => ({ conn: `c_${i}`, person: { id: `p_${name.toLowerCase()}`, name } }))] }));
+    });
+  });
+  await page.goto(`${ORIGIN}/c/${CANVAS}${hash}`);
+  await page.waitForSelector('.rail-head', { timeout: 15_000 });
+  await page.waitForTimeout(1200);
+}
+
+const browser = await chromium.launch();
+try {
+  const widths = (process.argv.includes('--widths') ? arg('widths', '') : '320,390,480,560,640,700,1280').split(',').map(Number);
+  if (only === 'all' || only === 'bar') {
+    const out = join(docs, 'bar');
+    mkdirSync(out, { recursive: true });
+    for (const width of widths) {
+      const page = await browser.newPage({ viewport: { width, height: 640 }, deviceScaleFactor: 2, colorScheme: 'light' });
+      await open(page, ['Anna', 'Bo']);
+      const head = page.locator('.rail-right .rail-head').first();
+      const box = await head.boundingBox();
+      console.log(`bar ${width}: ${box ? `${Math.round(box.width)}×${Math.round(box.height)} at ${Math.round(box.x)}` : 'none'}`);
+      await page.screenshot({ path: join(out, `${label}-${width}.png`), clip: { x: 0, y: 0, width, height: 120 } });
+      // With the comments open: the open tab carries its name.
+      await page.locator('.rail-right .bar-comments').click();
+      await page.waitForTimeout(700);
+      const opened = await head.boundingBox();
+      console.log(`bar ${width} open: ${opened ? `${Math.round(opened.width)}×${Math.round(opened.height)}` : 'none'}`);
+      await page.screenshot({ path: join(out, `${label}-open-${width}.png`), clip: { x: 0, y: 0, width, height: 120 } });
+      await page.close();
+    }
+  }
+  if (only === 'all' || only === 'thread') {
+    const out = join(docs, 'thread');
+    mkdirSync(out, { recursive: true });
+    // Whole pages are large: a phone, a pane beside a chat, a window, at 1x.
+    for (const width of process.argv.includes('--widths') ? widths : [390, 700, 1280]) {
+      for (const id of ['th_lane_shots', 'th_gone_shots', 'th_jYBEFZE5gWOtD6xR']) {
+        const page = await browser.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });
+        // As from a link to the comment, with the comments open beside it.
+        await open(page, ['Anna'], `#thread=${id}`);
+        const list = page.locator('.rail-right .bar-comments');
+        if ((await list.getAttribute('aria-pressed')) !== 'true') await list.click();
+        await page.waitForTimeout(900);
+        const boxes = await page.evaluate(() => {
+          const r = (q: string) => { const b = document.querySelector(q)?.getBoundingClientRect(); return b ? { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) } : null; };
+          return { level: document.querySelector('.rail-right .rail-head')?.getAttribute('data-level'), trail: [...document.querySelectorAll('.rail-right .rail-trail > *')].map((e) => e.className + ':' + Math.round(e.getBoundingClientRect().right)), thread: r('aside[aria-label="Thread"]'), head: r('.rail-right .rail-head'), rail: r('.rail-right') };
+        });
+        console.log(`thread ${id} ${width}: ${JSON.stringify(boxes)}`);
+        await page.screenshot({ path: join(out, `${label}-${id === 'th_lane_shots' ? 'lane' : id === 'th_gone_shots' ? 'gone' : 'pinned'}-${width}.png`) });
+        await page.close();
+      }
+    }
+  }
+} finally {
+  await browser.close();
+}
