@@ -21,8 +21,8 @@ const state = async ($) => {
   return beginning.get(id);
 };
 /** A chat's state and its timer: at session start, and again after /clear. */
-const begin = async ($, id, cwd) => {
-  const s = { id, cwd, base: BASE, connected: false, polling: false, said: new Set(), unconfirmed: undefined, mode: 'stream', listening: false, retryAt: 0, failures: 0, ownTools: toolsRegistered };
+const begin = async ($, id, cwd, commands = true) => {
+  const s = { id, cwd, base: BASE, connected: false, polling: false, said: new Set(), unconfirmed: undefined, mode: 'stream', listening: false, retryAt: 0, failures: 0, ownTools: toolsRegistered, commands };
   try { s.mine = String(JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)).version ?? '') || undefined; } catch { /* Said by nobody. */ }
   sessions.set(id, s);
   await hello($, s);
@@ -61,7 +61,7 @@ const send = async ($, s, action, extra = {}) => {
   const ack = s.unconfirmed && action !== 'ack' ? { ack: s.unconfirmed } : {};
   let response;
   try {
-    response = await $.http.fetch(`${s.base}/native`, { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'x-avec-agent': key } : {}) }, body: JSON.stringify({ cwd: s.cwd, session: s.id, action, ...(s.mine ? { plugin: s.mine } : {}), ...ack, ...extra }) });
+    response = await $.http.fetch(`${s.base}/native`, { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'x-avec-agent': key } : {}) }, body: JSON.stringify({ cwd: s.cwd, session: s.id, action, ...(s.mine ? { plugin: s.mine } : {}), commands: s.commands !== false, ...ack, ...extra }) });
   } catch { throw Object.assign(new Error(DOWN), { down: true }); }
   if (!response.status) throw Object.assign(new Error(DOWN), { down: true });
   if (response.status === 403 && /agent key/.test(response.text)) throw Object.assign(new Error(response.text), { noKey: true });
@@ -101,12 +101,17 @@ export const statusLine = (s) => {
   // Avec updated itself and this chat still runs the plugin it started with: a new chat loads the new one.
   if (s.version && s.mine && compare(s.version, s.mine) > 0) return 'Avec · updated · open a new chat';
   if (s.version && s.mine && compare(s.version, s.mine) < 0) return 'Avec · needs updating · run avec update';
-  if (!s.connected) return s.otherChat ? 'Avec · in use by another chat · type /avec-connect' : 'Avec · not linked · type /avec-connect';
+  // Where this app did not register Avec's commands, the words never name one: the CLI does the same from the chat.
+  const typed = s.commands !== false;
+  if (!s.connected) {
+    if (s.otherChat) return `Avec · in use by another chat · ${typed ? 'type /avec-connect' : 'run avec connect claude here'}`;
+    return `Avec · not linked · ${typed ? 'type /avec-connect' : 'send a message here to link'}`;
+  }
   const { waiting = 0, held = false, updating = false, branch, firstBuildWaits = false } = s.status ?? {};
   const comments = (n) => (n === 1 ? '1 comment waiting' : `${n} comments waiting`);
   // Named by its branch, so a worktree's chat says which one it is.
   const parts = [branch ? `Avec · ${branch} · linked` : 'Avec · linked'];
-  if (held) parts.push(`paused · ${comments(waiting)} · type /avec-resume`);
+  if (held) parts.push(`paused · ${comments(waiting)} · ${typed ? 'type /avec-resume' : 'run avec resume'}`);
   else if (waiting) parts.push(comments(waiting));
   if (firstBuildWaits) parts.push('first build waits for your yes on the canvas');
   if (updating) parts.push('screens updating');
@@ -602,11 +607,15 @@ export function register(on, options = {}) {
     try {
       interactive = true;
       const id = await $.session.id();
-      await $.command.register({ name: 'avec', description: 'Start Avec, add this project and open its canvas', immediate: true });
-      await $.command.register({ name: 'avec-connect', description: 'Make this chat the one Avec sends comments to', immediate: true });
-      await $.command.register({ name: 'avec-resume', description: 'Let paused comments reach this chat again', immediate: true });
+      // Commands refused here still leave the rest of the mod working; the daemon is told, so nothing asks for them.
+      let commands = true;
+      try {
+        await $.command.register({ name: 'avec', description: 'Start Avec, add this project and open its canvas', immediate: true });
+        await $.command.register({ name: 'avec-connect', description: 'Make this chat the one Avec sends comments to', immediate: true });
+        await $.command.register({ name: 'avec-resume', description: 'Let paused comments reach this chat again', immediate: true });
+      } catch { commands = false; }
       try { await registerTools($); toolsRegistered = true; } catch { /* An older Claude Code: the tool server's tools stand. */ }
-      await begin($, id, e.cwd);
+      await begin($, id, e.cwd, commands);
     } catch { /* Avec never stops a session from starting. */ }
     return next(e);
   });

@@ -40,7 +40,7 @@ test('install.sh installs the newest release, adds PATH once, and refuses a bad 
   const env = { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', HOME: home, AVEC_INSTALL_BASE: at, AVEC_INSTALL_API: at, AVEC_INSTALL_SKIP_SETUP: '1' };
   const run = () => promisify(execFile)('/bin/sh', [script], { env });
   const { stdout } = await run();
-  assert.match(stdout, /Avec 2\.0\.0 is installed\. Open a new terminal, then open a project in Claude and type \/avec\./);
+  assert.match(stdout, /Avec 2\.0\.0 is installed\. Open a new terminal, then open a project in Claude and type \/avec \(or run avec setup claude in the project\)\./);
   assert.match(stdout, /Added avec to your PATH in .*\.zshrc \(two lines marked # Avec; delete them to undo\)\./);
   assert.match(stdout, /To remove it: rm -rf/);
   assert.match(readlinkSync(join(home, '.local/share/avec/current')), /avec-2\.0\.0-/);
@@ -58,7 +58,8 @@ test('the landing page, the setup docs and the script give the same one line', (
   assert.ok(line);
   assert.ok(read('docs/SETUP.md').includes(line), 'SETUP.md');
   assert.ok(read('scripts/install.sh').includes(line), 'install.sh says how it is run');
-  assert.match(read('packages/canvas/src/ui/account/Landing.tsx'), /type \/avec in this chat/);
+  // The prompt never tells the chat to type a command its app may not have: the CLI does the same everywhere.
+  assert.match(read('packages/canvas/src/ui/account/Landing.tsx'), /Run \\`avec setup claude\\` in this project, then \\`avec open\\`/);
 });
 
 test('install.sh cut short anywhere runs nothing', async () => {

@@ -9061,3 +9061,71 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   flex: 0 0 auto;
   margin: -4px 4px 0 -8px;
 }
+
+/* The bar's status chip (ui/BarChip.tsx): it hangs from the bar's bottom edge, half over it, under the icon it is
+   about, in the bar's own surface and shadow. It never takes a click or a share of the bar's row. */
+.bar-chip {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid var(--panel-line);
+  border-radius: 999px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  color: var(--faint);
+  font: 12px/1 var(--sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-3px);
+  transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+}
+
+.bar-chip[data-on] {
+  opacity: 1;
+  transform: none;
+}
+
+.bar-chip[data-tone='failure'] {
+  color: var(--dim);
+}
+
+.bar-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bar-chip-hit {
+  position: absolute;
+  inset: 50% 0 0;
+  pointer-events: auto;
+}
+
+.bar-chip:not([data-on]) .bar-chip-hit {
+  pointer-events: none;
+}
+
+/* A small notch on its top edge, under the icon, when the chip had to move sideways to stay on the page. */
+.bar-chip-pointer {
+  position: absolute;
+  top: -4px;
+  width: 7px;
+  height: 7px;
+  border-top: 1px solid var(--panel-line);
+  border-left: 1px solid var(--panel-line);
+  background: var(--panel);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar-chip {
+    transform: none;
+    transition: none;
+  }
+}

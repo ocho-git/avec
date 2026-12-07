@@ -25,7 +25,7 @@ Version 0.5.0 (December 2026). The local canvas works end to end on one Mac: rea
 Follow [docs/SETUP.md](docs/SETUP.md). In short, on a Mac with Claude Code or Codex signed in:
 
 1. `curl -fsSL https://github.com/ocho-git/avec/releases/latest/download/install.sh | sh`
-2. Open your app's project in Claude and type `/avec`. For Codex: `avec setup codex` in the project.
+2. Open your app's project in Claude and type `/avec` (where your Claude app has no `/avec`, run `avec setup claude` in the project). For Codex: `avec setup codex` in the project.
 3. Say yes to the project's first build on the canvas. `avec doctor` says what is missing.
 
 Avec updates itself once versions are signed; see [Updating](docs/SETUP.md#updating).

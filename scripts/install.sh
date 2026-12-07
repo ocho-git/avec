@@ -59,7 +59,7 @@ avec_install() {
     # Says itself what it changes: starting at login (undo: avec uninstall-agent) and the Claude plugin.
     (cd "$HOME" && "$prefix/bin/avec" setup claude --no-project)
   fi
-  echo "Avec $version is installed. Open a new terminal, then open a project in Claude and type /avec."
+  echo "Avec $version is installed. Open a new terminal, then open a project in Claude and type /avec (or run avec setup claude in the project)."
 }
 
 avec_install "$@"

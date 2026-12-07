@@ -2,7 +2,7 @@
 // and a room socket answered here (a welcome, the log, two other people). For looking at the top-right bar and the
 // comment thread at pane widths without a room, a Mac or a sign-in. Build the canvas first (npm run build -w @avec/canvas).
 //
-//   node packages/canvas/e2e/room-shots.ts [--out docs/design/bar] [--only bar|thread] [--label before|after]
+//   node packages/canvas/e2e/room-shots.ts [--out docs/design/bar] [--only bar|thread] [--label before|after] [--status updating|failed]
 import { readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { chromium, type Page } from 'playwright';
@@ -29,6 +29,13 @@ const extra = (op: Entry['op'], actor: unknown = jip): Entry => ({ seq: log.leng
 log.push(extra({ type: 'thread.opened', thread: { id: 'th_lane_shots', anchor: { laneId: lane.id }, status: 'open', createdAt: at + 1 }, comment: { id: 'cm_lane_shots', threadId: 'th_lane_shots', author: jip, text: 'Make the alert rows a little calmer @claude', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: at + 1 } }));
 // A thread on a screen the map no longer has.
 log.push(extra({ type: 'thread.opened', thread: { id: 'th_gone_shots', anchor: { laneId: lane.id, screenId: 'OldOnboarding', stateId: 'default' }, status: 'open', createdAt: at + 2 }, comment: { id: 'cm_gone_shots', threadId: 'th_gone_shots', author: jip, text: 'This step can go', mentions: [], createdAt: at + 2 } }));
+
+// The stills being refreshed, or a refresh that failed: the bar's status for the screens.
+const status = arg('status', '');
+if (status === 'updating' || status === 'failed') {
+  const version = [...log].reverse().find((e) => e.op.type === 'version.created')?.op as { version?: { id: string } } | undefined;
+  log.push(extra({ type: 'capture.updated', laneId: lane.id, versionId: version?.version?.id ?? 'v_shots', phase: status, ...(status === 'failed' ? { note: 'xcodebuild failed: the scheme Zwaailicht has no simulator destination' } : {}) }, { kind: 'system' }));
+}
 
 const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.json': 'application/json', '.webp': 'image/webp', '.jpg': 'image/jpeg' };
 

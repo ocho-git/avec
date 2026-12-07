@@ -201,14 +201,14 @@ async function showReadiness(roundTrip = false): Promise<void> {
     console.log(chat === 'older' ? '○ Claude chat: not checked: this Avec is too old for the check. Run avec update.'
       : chat === 'failed' ? '○ Claude chat: could not be checked. Run avec doctor again.'
       : chat?.answered ? `✓ Claude chat: answered Avec in ${chat.ms} ms`
-      : '○ Claude chat: no linked chat answered within 10 s. Open a Claude chat in this project and type /avec.');
+      : '○ Claude chat: no linked chat answered within 10 s. Open a Claude chat in this project and send it a message.');
   }
   // A warning, never a failure.
   const update = await newerAvec(await health());
   if (update) console.log(`○ ${update}`);
   const answered = typeof chat === 'object' && chat.answered;
   if (report.ready && (answered || !roundTrip)) console.log(roundTrip ? 'Working: the canvas and the linked Claude chat reach each other.' : 'Project checks passed.');
-  else console.log(report.ready ? 'Not working yet: no Claude chat answered. Open one in this project and type /avec, then run avec doctor again.' : 'Not working yet. Do what the lines above say, then run avec doctor again.');
+  else console.log(report.ready ? 'Not working yet: no Claude chat answered. Open one in this project and send it a message, then run avec doctor again.' : 'Not working yet. Do what the lines above say, then run avec doctor again.');
 }
 
 /**
@@ -255,7 +255,7 @@ const HELP: Record<string, string> = {
   doctor: 'avec doctor [--json | --report]\n  Check this project\'s setup, then check that the linked Claude chat answers.\n  --report writes one file to send when something is wrong: versions, the checks and the end of Avec\'s log, with no keys.',
   update: 'avec update [--check | --off | --on]\n  Install the newest version after checking the download. Avec also does this by itself when nothing is running.\n  --check only reports. --off stops the updates it makes by itself; --on starts them again.',
   rollback: 'avec rollback\n  Go back to the version installed before this one.',
-  connect: 'avec connect codex [chat-id]\n  Link this project to a Codex chat.',
+  connect: 'avec connect codex [chat-id] | avec connect claude\n  Link this project to a Codex chat. avec connect claude, run from inside a Claude chat, makes that chat the one comments reach.',
   context: 'avec context <thread> [--agent claude|codex]\n  Read a comment thread, as the plugin\'s tool does.',
   reply: 'avec reply <thread> --receipt <receipt> --status done|partly|not_done|question --text "One line" [--agent claude|codex]\n  Answer a comment thread, as the plugin\'s tool does.',
   pause: 'avec pause [claude|codex]\n  Hold canvas comments from reaching the chat.',
@@ -321,7 +321,7 @@ try {
       } else {
         installClaudePlugin();
         pinInstalledPlugin();
-        console.log(`Installed the Avec plugin in Claude Code. To remove it: claude plugin uninstall avec@avec${project ? '. In a Claude chat in this project, type /avec.' : ''}`);
+        console.log(`Installed the Avec plugin in Claude Code. To remove it: claude plugin uninstall avec@avec${project ? '. Open a Claude chat in this project: it links when you send it a message.' : ''}`);
       }
       if (!project) break; // The one-line install says the next step itself, once.
       console.log('Open the canvas with avec open.');
@@ -330,7 +330,13 @@ try {
     }
     case 'connect': {
       await ensureDaemon();
-      if (process.argv[3] === 'claude') { console.log('A Claude chat in this project links by itself. To switch to another chat, type /avec-connect in it.'); break; }
+      if (process.argv[3] === 'claude') {
+        // Run by the chat itself: Claude Code gives the commands it runs the chat's id. Without it, nothing is linked.
+        if (!process.env.CLAUDE_CODE_SESSION_ID) throw new Error('Run avec connect claude from inside the Claude chat you want linked: ask the chat to run it.');
+        const linked = await api('/connect/claude', { cwd: process.cwd(), session: process.env.CLAUDE_CODE_SESSION_ID }) as { lane: string; paused: boolean };
+        console.log(`Linked ${linked.lane} to this Claude chat: comments reach it now.${linked.paused ? ' Comments are paused: avec resume lets them through.' : ''}`);
+        break;
+      }
       const thread = process.argv[4] ?? process.env.CODEX_THREAD_ID;
       if (!thread) throw new Error('Run avec connect codex from your Codex chat, or pass its chat ID.');
       await api('/connect', { cwd: process.cwd(), thread: thread.replace(/^codex:\/\/threads\//, '') });
@@ -744,6 +750,8 @@ async function finishUpdate(): Promise<void> {
   const back = !!from && newer(from, install.version);
   console.log(back ? `Back on Avec ${install.version}.` : `Updated Avec ${from ? `${from} to ` : 'to '}${install.version}.${notes ? ` What changed: ${notes}` : ''}`);
   for (const problem of problems) console.log(problem);
-  console.log(back ? 'Open a new Claude chat to use this version’s plugin.' : 'Open a new Claude chat to use the new plugin.');
+  // Claude Code keeps an open chat on the plugin copy it started with (the docs: a copied plugin's hooks keep the old
+  // path until /reload-plugins, which reloads hooks and commands; the old copy stays 14 days). Said once, plainly.
+  console.log(`Open Claude chats keep the plugin they started with: open a new chat, or type /reload-plugins in one, to use ${back ? 'this version’s' : 'the new'} plugin.`);
   if (problems.length) process.exitCode = 1;
 }

@@ -360,11 +360,35 @@ test('a new chat takes over from a linked chat only once that one has gone quiet
     assert.equal((await native('chat-first')).connected, true);
     const second = await native('chat-second');
     assert.equal(second.connected, false);
-    assert.equal(second.note, 'Another chat is linked to Avec here. Type /avec-connect to use this one.');
+    assert.equal(second.note, 'Another chat is linked to Avec here. To use this one, type /avec-connect.');
     own.store.setMeta(`native-seen:${ownLane.id}:claude`, String(Date.now() - 31_000));
     assert.equal((await native('chat-second')).connected, true, 'the first has not been seen for over 30 s');
     assert.equal((await native('chat-first', 'poll')).connected, false, 'and the first is now unlinked');
     assert.equal((await native('chat-first', 'connect')).connected, true, '/avec-connect still switches back at once');
+  } finally { await own.close(); }
+});
+
+test('a chat on an older plugin is told once, through its own hooks; avec connect claude is the owner’s', async () => {
+  const own = await startDaemon({ port: 0, home: temp('home-stale'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const checkout = makeRepo();
+  await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: checkout }) });
+  const hookAt = async (session: string, query = '') => {
+    const res = await fetch(`${at}/hooks${query}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: session, cwd: checkout }) });
+    const text = await res.text();
+    return text ? (JSON.parse(text) as { systemMessage?: string }) : undefined;
+  };
+  const version = (JSON.parse(readFileSync(join(import.meta.dirname, '../../plugin/.claude-plugin/plugin.json'), 'utf8')) as { version: string }).version;
+  try {
+    // 0.4.1's hook names no plugin and prints the daemon's answer as it is: one line, once.
+    assert.equal((await hookAt('chat-041'))?.systemMessage, 'Avec · this chat started before the update · open a new chat');
+    assert.equal((await hookAt('chat-041'))?.systemMessage, undefined);
+    assert.equal((await hookAt('chat-now', `?tools=1&plugin=${version}`))?.systemMessage, undefined);
+    const connect = (headers: Record<string, string>, session: string) => fetch(`${at}/connect/claude`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ cwd: checkout, session }) });
+    assert.equal((await connect({ 'x-avec-agent': own.agentKey }, 'chat-041')).status, 403, 'not with the agent key');
+    const linked = await connect({ 'x-avec-owner': own.ownerKey }, 'chat-041');
+    assert.equal(linked.status, 200);
+    assert.equal(((await linked.json()) as { linked: boolean }).linked, true);
   } finally { await own.close(); }
 });
 
