@@ -181,3 +181,37 @@ test('the base is the main checkout the room saw first, whatever date a Mac give
   store.copyDown({ seq: 4, at: 1, actor: { kind: 'person', id: 'p_eve', name: 'Eve' }, op: { type: 'lane.seen', laneId: backdated.id } } as never);
   assert.equal(store.state.seenAt?.[backdated.id], 2000, 'only the room says it');
 });
+
+test('the room dating a checkout, or taking its date away, compares this Mac’s stills again', async (t) => {
+  const { store, comparisons, lane, still } = setup(t);
+  const eve = lane('lane_eve', 'main', 'host_eve'), his = lane('lane_his', 'main', 'host_his'), mine = lane('lane_b', 'feature');
+  await still(eve.id, await screen(10, '#cc2200'));
+  await still(his.id, await screen());
+  store.copyDown({ seq: 1, at: 1000, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: eve.id } });
+  const f = await still(mine.id, await screen());
+  await comparisons.idle();
+  assert.ok(said(store, f)!.ratio > 0, 'against Eve’s, the only dated one');
+  // Eve's lane leaves main: the base is the next dated one, and hers is compared again without anything else.
+  store.copyDown({ seq: 2, at: 2000, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: his.id } });
+  store.copyDown({ seq: 3, at: 3000, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: eve.id, cleared: true } });
+  await comparisons.idle();
+  assert.equal(said(store, f)?.ratio, 0, 'against his now');
+  assert.equal(differsFromBase(store.state, f), false);
+});
+
+test('a missing base picture is asked for once for every still that shares it; one that is not a picture is never retried', async (t) => {
+  const { store, comparisons, lane, still, asked, roomPictures } = setup(t);
+  const base = lane('lane_main', 'main', 'host_his'), a = lane('lane_a', 'a'), b = lane('lane_b', 'b');
+  const shot = await still(base.id, await screen());
+  roomPictures.delete(`images/${shot.image.hash}`);
+  await still(a.id, await screen());
+  await still(b.id, await screen());
+  await comparisons.idle();
+  assert.equal(asked.filter((p) => p.startsWith(`images/${shot.image.hash}`)).length, 1, 'the second still did not ask again at once');
+  // A base whose hash is not one: nothing is asked, now or later.
+  store.append({ kind: 'system' }, { type: 'frame.captured', frame: { ...shot, id: 'f_badhash', image: { ...shot.image, hash: 'not-a-hash' } } } as never);
+  const before = asked.length;
+  await new Promise((r) => setTimeout(r, 120));
+  await comparisons.idle();
+  assert.ok(asked.slice(before).every((p) => !p.includes('not-a-hash')));
+});

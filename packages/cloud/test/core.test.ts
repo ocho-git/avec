@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { comparable, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
+import { baseLane, comparable, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
 import { REDUCER_VERSION, Room, SNAPSHOT_EVERY, closes, splitParts, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
 
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
@@ -341,4 +341,67 @@ test('the room dates a checkout of its repository when it first sees it; a Mac c
   const eve = room.forward('host_eve', anna, [theirs({ type: 'lane.registered', lane: { ...checkout, id: 'lane_evemain', createdAt: -1 } }), theirs({ type: 'lane.seen', laneId: 'lane_evemain' })], 7000);
   assert.deepEqual(eve.refused.map((r) => r.seq), [2], 'only the room says when it saw a lane');
   assert.equal(room.state.seenAt?.['lane_evemain'], 7000);
+});
+
+test('a checkout is dated only while it is on a default branch; leaving or retiring takes the date away', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  const base = { ...lane, id: 'lane_jipmain', repo: 'c1', branch: 'main' };
+  let eveSeq = 0;
+  const eve = (op: Op): LogEntry => ({ seq: ++eveSeq, at: 1, actor: { kind: 'system' }, op });
+  const early = { ...lane, id: 'lane_evexxxx', repo: 'c1', branch: 'feature', createdAt: -1 };
+  // Eve registers early on a feature branch: no date.
+  assert.deepEqual(room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: early })], 1000).appended.map((e) => e.op.type), ['lane.registered']);
+  assert.equal(room.state.seenAt?.[early.id], undefined);
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: base })], 2000);
+  assert.equal(room.state.seenAt?.[base.id], 2000);
+  // Then moves it to main: dated now, after the real base.
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: { ...early, branch: 'main' } })], 3000);
+  assert.equal(room.state.seenAt?.[early.id], 3000);
+  assert.equal(baseLane(room.state, 'c1')?.id, base.id, 'switching to main later does not make it the base');
+  // The base retires and comes back: its date goes, and it comes back newer than Eve's.
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: { ...base, retiredAt: 3500 } })], 4000);
+  assert.equal(room.state.seenAt?.[base.id], undefined);
+  assert.equal(baseLane(room.state, 'c1')?.id, early.id);
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: base })], 5000);
+  assert.equal(room.state.seenAt?.[base.id], 5000, 'un-retired: dated anew');
+  assert.equal(baseLane(room.state, 'c1')?.id, early.id);
+  // Eve leaves main and comes back: dated anew too, after the base.
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: { ...early, branch: 'feature' } }), eve({ type: 'lane.registered', lane: { ...early, branch: 'main' } })], 6000);
+  assert.equal(room.state.seenAt?.[early.id], 6000);
+  assert.equal(baseLane(room.state, 'c1')?.id, base.id);
+});
+
+test('a room from before dates its checkouts when it wakes, in the order the log had them on main', () => {
+  // Stored by a room that did not date lanes: Jip's main first; Eve's lane made on a branch, dated 0, moved to main later.
+  const at = (n: number, host: string, l: Lane): LogEntry => ({ seq: n, at: n * 10, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { ...l, host } }, origin: { host, seq: n } });
+  const jipMain = { ...lane, id: 'lane_jipmain', repo: 'c1', branch: 'main', createdAt: 50 };
+  const eveLane = { ...lane, id: 'lane_evexxxx', repo: 'c1', branch: 'feature', createdAt: 0 };
+  const annaMain = { ...lane, id: 'lane_annamain', repo: 'c1', branch: 'main', createdAt: 10 };
+  const old = [at(1, 'host_eve', eveLane), at(2, 'host_mac', jipMain), at(3, 'host_eve', { ...eveLane, branch: 'main' }), at(4, 'host_anna', annaMain)];
+  const kept = storage(old);
+  const room = new Room('c1', kept);
+  const dates = room.state.seenAt ?? {};
+  assert.ok(dates[jipMain.id]! < dates[eveLane.id]! && dates[eveLane.id]! < dates[annaMain.id]!, JSON.stringify(dates));
+  assert.equal(baseLane(room.state, 'c1')?.id, jipMain.id);
+  assert.equal(kept.kept.length, 7, 'the dates are in the log, so every Mac gets them');
+  // And a newcomer after that is dated later still.
+  room.forward('host_new', anna, [{ seq: 1, at: 0, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { ...lane, id: 'lane_newmain', repo: 'c1', branch: 'main', createdAt: -5 } } }]);
+  assert.equal(baseLane(room.state, 'c1')?.id, jipMain.id);
+  // Woken again: nothing more to date.
+  assert.equal(new Room('c1', storage(kept.kept)).head, kept.kept.length);
+});
+
+test('a date the room could not store is put right when it wakes', () => {
+  seq = 0;
+  const kept: LogEntry[] = [];
+  let failNext = false;
+  const room = new Room('c1', { load: () => kept, append: (entry) => { if (failNext && entry.op.type === 'lane.seen') throw new Error('disk full'); kept.push(entry); }, logId: () => 'log-1' });
+  failNext = true;
+  const result = room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: { ...lane, repo: 'c1' } })], 1000);
+  assert.deepEqual(result.appended.map((e) => e.op.type), ['lane.registered'], 'the lane is kept; its date is not');
+  assert.equal(room.state.seenAt?.[lane.id], undefined);
+  failNext = false;
+  const woke = new Room('c1', { load: () => kept, append: (entry) => void kept.push(entry), logId: () => 'log-1' });
+  assert.ok(woke.state.seenAt?.[lane.id]);
 });

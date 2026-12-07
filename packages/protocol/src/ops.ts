@@ -45,11 +45,12 @@ export type Op =
    */
   | { type: 'frame.compared'; laneId: Id; frameId: Id; baseFrameId: Id; ratio: number; boxes: Rect[]; moved: string[] | null }
   /**
-   * The room saw a lane for the first time, at this entry's time. Written by the room alone and sent to every Mac,
-   * the lane's own included, so all of them order a repository's checkouts the same way and no Mac can date itself
-   * into being the base (`baseLane`).
+   * The room saw a checkout of its repository on a default branch, at this entry's time; `cleared` when it left one
+   * or retired, so coming back is dated anew. Written by the room alone and sent to every Mac, the lane's own
+   * included, so all of them order a repository's checkouts the same way and no Mac can date itself into being the
+   * base (`baseLane`).
    */
-  | { type: 'lane.seen'; laneId: Id }
+  | { type: 'lane.seen'; laneId: Id; cleared?: true }
   /**
    * The lane's app, built for the simulator at that version, is in the room's storage for others to pull and run.
    * `sha256` is the hex hash of the zip that was uploaded. A Mac that pulls it checks the bytes against it, and

@@ -26,6 +26,8 @@ export function checkoutsOf(state: CanvasState, repo: string): Lane[] {
  * there, so rows do not jump between two checkouts of the same branch.
  */
 export function baseLane(state: CanvasState, repo: string): Lane | undefined {
+  // Where the room dates checkouts, only a dated one can be the base: an undated one is newer than any dated one.
+  if (Object.keys(state.seenAt ?? {}).length) return checkoutsOf(state, repo).find((l) => onDefaultBranch(l) && state.seenAt?.[l.id] !== undefined);
   return checkoutsOf(state, repo).find((l) => DEFAULT_BRANCHES.includes(l.branch));
 }
 
@@ -38,6 +40,11 @@ export function baseFrames(state: CanvasState, repo: string): Map<string, Frame>
     if (frame) out.set(key, frame);
   }
   return out;
+}
+
+/** A checkout that may be a repository's base: of a repository, on a default branch, not retired. */
+export function onDefaultBranch(lane: Lane): boolean {
+  return !!lane.repo && !lane.retiredAt && DEFAULT_BRANCHES.includes(lane.branch);
 }
 
 /** The base still a checkout's still is compared with: the base's newest of the same subject. */

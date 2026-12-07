@@ -2,7 +2,7 @@
 // The Durable Object in room.ts is a thin shell around this: it keeps the entries in its SQLite and the sockets open.
 // Kept apart so it runs, and is tested, in plain Node.
 import {
-  LogGapError, STATE_RULES, admit, apply, emptyState, forViewer, fromHost, replay,
+  LogGapError, STATE_RULES, admit, apply, emptyState, forViewer, fromHost, onDefaultBranch, replay,
   type Actor, type CanvasState, type Id, type LogEntry, type Op, type ServerMessage,
 } from '@avec/protocol';
 
@@ -160,7 +160,53 @@ export class Room {
         this.#take(skipped(entry));
       }
     }
+    // Lanes from before the room dated them, or one whose date could not be stored: dated now, in log order.
+    this.#dateLanes(Date.now());
     this.#snapshotIfDue();
+  }
+
+  /**
+   * Which checkout of the repository is the base is ordered by when the room saw it on a default branch, by the
+   * room's own clock (`lane.seen`), never by a date a Mac gives. A checkout gets a date while it is on a default
+   * branch and not retired, and loses it when it leaves or retires, so coming back is dated anew. Run after every
+   * lane the room takes, and when it wakes: lanes from before this, or a date that could not be stored, are dated
+   * then, in the order the log first had each of them on a default branch.
+   */
+  #dateLanes(now: number): LogEntry[] {
+    const seen = this.state.seenAt ?? {};
+    const lanes = Object.values(this.state.lanes).filter((l) => l.repo);
+    const clear = lanes.filter((l) => !onDefaultBranch(l) && seen[l.id] !== undefined);
+    const date = lanes.filter((l) => onDefaultBranch(l) && seen[l.id] === undefined);
+    // Several at once (a wake after this was added): in the order the log put each on a default branch, a
+    // millisecond apart and no later than now.
+    const order = date.length > 1 ? this.#onDefaultSince(new Set(date.map((l) => l.id))) : new Map<Id, number>();
+    date.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || (a.id < b.id ? -1 : 1));
+    const ops: [number, Op][] = [
+      ...clear.map((l): [number, Op] => [now, { type: 'lane.seen', laneId: l.id, cleared: true }]),
+      ...date.map((l, i): [number, Op] => [now - (date.length - 1 - i), { type: 'lane.seen', laneId: l.id }]),
+    ];
+    // Each stored on its own; one that fails stops the rest, which are put right next time. What was kept is sent.
+    const out: LogEntry[] = [];
+    for (const [at, op] of ops) {
+      try { out.push(this.#append({ at, actor: { kind: 'system' }, op })); } catch (error) {
+        console.warn(`canvas ${this.canvasId}: a lane could not be dated now: ${error instanceof Error ? error.message : String(error)}`);
+        break;
+      }
+    }
+    return out;
+  }
+
+  /** For each lane: the log number from which it has been on a default branch, unretired, without a break. */
+  #onDefaultSince(ids: Set<Id>): Map<Id, number> {
+    const since = new Map<Id, number>();
+    // Past a snapshot, the whole log is read from storage: only when several lanes need a date at once.
+    const all = this.#base ? [...(this.#storage.since?.(0) ?? this.#entries)] : this.#entries;
+    for (const e of all) {
+      if (e.op.type !== 'lane.registered' || !ids.has(e.op.lane.id)) continue;
+      if (!onDefaultBranch({ ...e.op.lane, repo: e.op.lane.repo ?? 'x' })) since.delete(e.op.lane.id);
+      else if (!since.has(e.op.lane.id)) since.set(e.op.lane.id, e.seq);
+    }
+    return since;
   }
 
   /** The state as of the snapshot, fresh, with the entries after it applied: for taking back a change. */
@@ -314,10 +360,9 @@ export class Room {
       }
       try {
         appended.push(this.#append(taken));
-        // The first time the room sees a lane, said by the room at its own time: what orders a repository's
-        // checkouts (`baseLane`), so no Mac can date its lane into being the base. Only a checkout of the canvas's
-        // repository takes part; one from before this gets its date when it next registers.
-        if (taken.op.type === 'lane.registered' && taken.op.lane.repo && !this.state.seenAt?.[taken.op.lane.id]) appended.push(this.#append({ at: now, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: taken.op.lane.id } }));
+        // Its date, when it is on a default branch, or its date taken away. A date that cannot be stored now is put
+        // right the next time a lane comes, or when the room wakes.
+        if (taken.op.type === 'lane.registered') appended.push(...this.#dateLanes(now));
       } catch (error) {
         console.error(`canvas ${this.canvasId}: entry ${entry.seq} from ${host} not taken: ${error instanceof Error ? error.message : String(error)}`);
         // Storage failed: nothing of it was kept, and the Mac must send it again. Its place stays where it was,

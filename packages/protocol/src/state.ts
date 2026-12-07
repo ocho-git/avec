@@ -298,7 +298,8 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     case 'lane.seen':
       // The room's word alone, and the first time counts.
       if (entry.actor.kind !== 'system' || entry.origin) break;
-      (state.seenAt ??= {})[op.laneId] ??= entry.at;
+      if (op.cleared) delete state.seenAt?.[op.laneId];
+      else (state.seenAt ??= {})[op.laneId] ??= entry.at;
       break;
     case 'thread.opened':
       state.threads[op.thread.id] = op.thread;

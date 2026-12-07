@@ -137,7 +137,7 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'work.updated': { laneId: id, agent: str, commentIds: arr(id), phase: str },
   'capture.updated': { laneId: id, versionId: id, phase: str, 'note?': str },
   'lane.registered': { lane },
-  'lane.seen': { laneId: id },
+  'lane.seen': { laneId: id, 'cleared?': (v) => v === true },
   'turn.started': { turnId: id, laneId: id, sessionId: str },
   'file.changed': { laneId: id, sessionId: str, path: str, tool: str, 'stills?': arr(str) },
   'agent.message': { laneId: id, sessionId: str, text: str },
