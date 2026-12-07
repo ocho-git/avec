@@ -170,7 +170,6 @@ export function Inspector(props: InspectorProps) {
           agent={lane?.agent}
           laneId={placed.frame.laneId}
           onSend={send}
-          autoFocus
         />
       ) : (
         <p className="panel-note">This element has no identifier of ours, so a comment could not follow it. Comment on the screen, or ask the agent to give it one.</p>
