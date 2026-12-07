@@ -30,6 +30,29 @@ export const live: Exec = (lane, start) => start(lane.repoRoot, () => {});
 /** Where builds from a guarded project's approved copy go: a folder of their own, never the live builds'. */
 export const guardedDerived = (home: string, laneId: string) => join(home, 'derived', `${laneId}-guarded`);
 
+/**
+ * The guard on a simulator (server.ts `mayLaunch`): while a project is guarded, its code starts there only as built from
+ * its own approved copy, in the launching lane's own `-guarded` folder (the lane the simulator is for, when one of them
+ * is; never another guarded lane's build of the same bundle). Refused: an app under a bundle a guarded project's map
+ * names that was not, and a link on a guarded project's simulator or on the Duo while it looks at it (the app a link
+ * opens is not known). Every other project's apps start as ever; Apple's own too. Returns the app it must be.
+ */
+export function guardedLaunch(input: { bundleId: string | null; app: string | undefined; guarded: readonly Lane[]; bundles: (lane: Lane) => ReadonlySet<string>; on: (lane: Lane) => boolean; duo: boolean; home: string }): string | undefined {
+  const { bundleId, app, guarded, bundles, on, duo, home } = input;
+  if (bundleId?.startsWith('com.apple.') || !guarded.length) return undefined;
+  if (bundleId === null) {
+    const mine = guarded.find(on);
+    if (mine) throw new Error(`${mine.title} is guarded: Avec opens no links on its simulator${duo ? ' (the Duo)' : ''}.`);
+    return undefined;
+  }
+  const owners = guarded.filter((lane) => bundles(lane).has(bundleId));
+  if (!owners.length) return undefined;
+  const launching = owners.filter(on);
+  const from = launching.length ? launching : owners;
+  if (app && from.some((lane) => app.startsWith(guardedDerived(home, lane.id) + '/'))) return app;
+  throw new Error(`${owners[0]!.title} is guarded, and what is installed on the simulator was not built from its approved copy. It is built again first.`);
+}
+
 /** Whether an app was built from a guarded project's approved copy (it lies in a `guardedDerived` folder). */
 export function builtFromCopy(home: string, app: string): boolean {
   const derived = join(home, 'derived') + '/';
