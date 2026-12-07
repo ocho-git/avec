@@ -11,7 +11,7 @@
 // Each reload ends as reloaded (redraw), did not compile (say where, keep the last good pictures) or needs a build.
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Lane, ScreenMap } from '@avec/protocol';
+import { mapSizes, type Lane, type ScreenMap } from '@avec/protocol';
 import { avecGit, diffTrees } from '../git.ts';
 import type { Lanes } from '../lanes.ts';
 import type { Runs } from '../runs.ts';
@@ -40,6 +40,23 @@ export const HOT_SETTINGS = [
 /** The host file has the redraw on reload: SwiftUI does not draw a view again because its code changed. */
 /** How long what a page has in view counts without a word from it, and how long a chosen size is remembered. */
 export const IN_VIEW_MS = 10 * 60_000, CHOSEN_MS = 30 * 60_000;
+/** At most this many sizes are remembered as chosen per project: there are fewer device sizes than this. */
+export const MAX_CHOSEN = 32;
+
+/**
+ * What someone else's page says it has in view, kept to the pictures the project's map has: a state of a screen in the
+ * map, at a size the map draws. Anything else is dropped before it is remembered.
+ */
+export function hintKeys(map: ScreenMap | undefined, keys: string[]): string[] {
+  if (!map) return [];
+  const sizes = new Set(mapSizes(map).map((s) => s.name));
+  const states = new Map(map.screens.map((screen) => [screen.id, new Set(screen.states.map((state) => state.id))]));
+  return keys.filter((key) => {
+    const parts = /^(?:dark:)?screen:([^/@]+)(?:\/([^@]+))?(?:@([^@/]+))?$/.exec(key);
+    const known = parts && states.get(parts[1]!);
+    return !!known && (!parts[2] || known.has(parts[2])) && (!parts[3] || sizes.has(parts[3]));
+  });
+}
 
 /** How often a reload that has not finished checks that the host still runs. */
 export const GONE_EVERY_MS = 2000;
@@ -237,8 +254,10 @@ export class HotHosts {
   async open(lane: Lane, sim: Sim, preview: { file: string; name: string }, key = lane.id): Promise<PointRect[]> {
     const url = `avecpreview://open?file=${encodeURIComponent(preview.file)}&name=${encodeURIComponent(preview.name)}`;
     const host = this.#hosts.get(key);
+    // No host: a link would start the app, past the gate and without the library.
+    if (!host) throw new Error('the preview host is not running');
     // A host file from before this asks through a link. iOS asks whether to open one when the host is not in front.
-    if (!host || !this.drawsSizes(lane)) { await sim.simctl('openurl', sim.udid, url); return []; }
+    if (!this.drawsSizes(lane)) { await sim.simctl('openurl', sim.udid, url); return []; }
     // In front first, once per redraw: a `launch` of a running app brings it forward without starting it again.
     const brought = !this.#front.has(key);
     if (brought) await this.#toFront(host, key, sim);
@@ -370,8 +389,12 @@ export class HotHosts {
     this.#front.delete(laneId);
   }
 
-  /** Brings the running host in front: a `launch` of a running app brings it forward without starting it again. */
+  /**
+   * Brings the running host in front: a `launch` of a running app brings it forward without starting it again. Never
+   * a start: a host that has stopped would be started without the gate and without the library, so it is left.
+   */
   async #toFront(host: Host, key: string, sim: Sim): Promise<void> {
+    if (!(await this.alive(key, sim))) return;
     await sim.simctl('launch', sim.udid, host.bundleId).catch(() => undefined);
     this.#front.add(key);
   }
@@ -411,9 +434,10 @@ export class HotHosts {
       this.#inView.set(laneId, pages);
       // A size someone chose, or has a picture of in view, is drawn after every change for half an hour.
       const chosen = this.#chosen.get(laneId) ?? new Map<string, number>();
+      for (const [size, at] of chosen) if (at < now - CHOSEN_MS) chosen.delete(size);
       for (const key of keys) {
         const size = /@([^@/]+)$/.exec(key)?.[1];
-        if (size) chosen.set(size, now);
+        if (size && (chosen.has(size) || chosen.size < MAX_CHOSEN)) chosen.set(size, now);
       }
       this.#chosen.set(laneId, chosen);
     }
@@ -488,7 +512,7 @@ export class HotHosts {
   async draw(lane: Lane, sim: Sim, pictures: SizeAsk[], each: (n: number, png: Buffer, tree: unknown, said: DrawnLine) => void): Promise<string[]> {
     const host = this.#hosts.get(lane.id);
     if (!host || !pictures.length) return [];
-    if (!this.#options.mayRun(lane)) return [];
+    if (!(await this.mayRunNow(lane))) return [];
     // A host behind another app is suspended by iOS and draws nothing (seen for a size picked after the flows).
     if (!this.#front.has(lane.id)) await this.#toFront(host, lane.id, sim);
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;

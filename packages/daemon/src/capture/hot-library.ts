@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { GIT } from '../git.ts';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -54,9 +55,12 @@ async function build(dir: string, lib: string): Promise<string> {
   mkdirSync(work, { recursive: true });
   const lite = join(work, 'InjectionLite'), shim = join(work, 'AvecHotReload');
   try {
-    await run('git', ['clone', '--quiet', INJECTION_LITE.url, lite], { timeout: 120_000 });
-    await run('git', ['-C', lite, 'checkout', '--quiet', INJECTION_LITE.commit]);
-    await run('git', ['-C', lite, 'apply', join(SOURCES, 'injectionlite.patch')]);
+    // Avec's own copy of a public repository, in Avec's own folder: no project is touched, and none of the user's git
+    // settings, hooks or credentials are read.
+    const env = { PATH: '/usr/bin:/bin', HOME: work, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' };
+    await run(GIT, ['clone', '--quiet', '--no-recurse-submodules', INJECTION_LITE.url, lite], { timeout: 120_000, env });
+    await run(GIT, ['-C', lite, 'checkout', '--quiet', INJECTION_LITE.commit], { env });
+    await run(GIT, ['-C', lite, 'apply', join(SOURCES, 'injectionlite.patch')], { env });
     cpSync(SOURCES, shim, { recursive: true });
     await run('xcodebuild', ['build', '-scheme', 'AvecHotReload', '-destination', 'generic/platform=iOS Simulator', '-configuration', 'Debug',
       '-derivedDataPath', join(work, 'dd'), '-clonedSourcePackagesDirPath', join(work, 'spm'), '-onlyUsePackageVersionsFromResolvedFile', '-disableAutomaticPackageResolution', '-quiet'],

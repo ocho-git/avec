@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { Lanes, Share, Store, type ShareConfig } from '@avec/daemon';
+import { Lanes, Share, Store, forLog, type ShareConfig } from '@avec/daemon';
 import { parseClientMessage, type Frame, type Lane, type LogEntry, type Op } from '@avec/protocol';
 import { Room, type Person, type RoomStorage } from '../src/core.ts';
 
@@ -262,6 +262,28 @@ test('a picture that keeps failing steps aside: its entry and the ones behind it
     assert.ok(!pictures.has(still.hash), 'without the picture for now');
     failing.delete(still.hash);
     await until(() => pictures.has(still.hash), 'the picture follows');
+  } finally {
+    share.stop();
+  }
+});
+
+test('a room from before the details of stills (no /details) does not hold up the queue: stills go up without them at once', async () => {
+  const mine = new Store(home);
+  const share = new Share(mine, new Lanes(mine), config);
+  share.pumpRetryMs = 60_000; // A failed try would wait this long: the test would time out.
+  share.start();
+  try {
+    await until(() => share.status.connected && !share.status.syncing, 'caught up');
+    const png = await sharp({ create: { width: 40, height: 80, channels: 3, background: '#224466' } }).png().toBuffer();
+    const still = await mine.putStill(png);
+    const region = { kind: 'Button', label: 'Menu', frame: { x: 1, y: 2, width: 3, height: 4 } };
+    const before = room.head;
+    for (const n of [1, 2]) {
+      const frame: Frame = { id: `f_nodetail${n}0`, laneId: 'lane_zwaailicht', versionId: 'v_first1', subject: { screenId: `NoDetails${n}` }, source: 'preview', title: 'D', image: { ...still, scale: 2 }, regions: [{ ...region, label: `Menu ${n}` }], capturedAt: 0 };
+      mine.append({ kind: 'system' }, { type: 'frame.captured', frame: forLog(mine, frame) });
+    }
+    await until(() => room.head === before + 2, 'both stills go up');
+    assert.match(room.state.frames['f_nodetail10']!.details!, /^[0-9a-f]{32}$/, 'named, for a newer reader');
   } finally {
     share.stop();
   }

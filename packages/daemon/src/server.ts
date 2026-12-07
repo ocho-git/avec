@@ -19,7 +19,7 @@ import { buildAndInstall, stopBuilds } from './capture/build.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
-import { HotHosts, theGate } from './capture/hot.ts';
+import { HotHosts, hintKeys, theGate } from './capture/hot.ts';
 import { buildPreviews, catchUp, launchHot, reloadPreviews } from './capture/hot-previews.ts';
 import { DUO_POSTURES, DuoGroup, hasDuo, macDuo } from './capture/duo.ts';
 import { serveSim, Simulator, Queue } from './capture/simulator.ts';
@@ -1436,7 +1436,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     share = config ? new Share(store, lanes, config, me.id, chats, conversations) : undefined;
     // Someone on the shared canvas: what they have in view, and the sizes they chose. Only an order and a wish for this
     // Mac's own drawing; the Duo is never booted for it.
-    if (share) share.onInView = (laneId, from, keys) => { hot.inView(laneId, keys.filter((k) => k.length <= 300), `room:${from}`); wanted(laneId); };
+    if (share) share.onInView = (laneId, from, keys) => { hot.inView(laneId, hintKeys(store.state.maps[laneId], keys.filter((k) => k.length <= 300)), `room:${from}`); wanted(laneId); };
     broadcast = config ? new Broadcast(store, lanes, config, () => {
       const configured = Object.keys(settings.devices).filter(id => (!config.laneId || config.laneId === id) && store.state.lanes[id] && !store.state.lanes[id]!.host);
       const live = configured.length === 1 ? liveSimulator(configured[0]) : undefined;

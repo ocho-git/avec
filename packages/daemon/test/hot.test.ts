@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
-import { CHOSEN_MS, HOT_SETTINGS, HotHosts, IN_VIEW_MS, liveRects, theGate } from '../src/capture/hot.ts';
+import { CHOSEN_MS, hintKeys, HOT_SETTINGS, HotHosts, IN_VIEW_MS, liveRects, MAX_CHOSEN, theGate } from '../src/capture/hot.ts';
 import { buildPreviews, catchUp, exactSoon, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
@@ -1011,6 +1011,34 @@ test('past the cap of files changed since the build, or after a slow reload, the
   assert.equal((await t.hot.reload(t.lane, t.sim, edit(t.root))).kind, 'reloaded');
   const slow = await t.hot.reload(t.lane, t.sim, edit(t.root, 'title + "?"'));
   assert.ok(slow.kind === 'rebuild' && /the last reload took/.test(slow.reason), slow.kind === 'rebuild' ? slow.reason : slow.kind);
+});
+
+test('someone else’s hint keeps only pictures the map has, and the sizes chosen stay few', () => {
+  const mapped = { ...map, app: { ...map.app, devices: [{ family: 'iphone', sizes: ['iPhone SE 3', 'iPhone Air'] }] }, screens: [{ id: 'Home', states: [{ id: 'list' }, { id: 'empty' }] }] } as unknown as ScreenMap;
+  assert.deepEqual(hintKeys(mapped, [
+    'screen:Home/list', 'dark:screen:Home/empty@iPhone SE 3', 'screen:Home@iPhone Air',
+    'screen:Home/gone', 'screen:Elsewhere/list', 'screen:Home/list@iPhone 99', 'flow:signin#0', 'nonsense', 'screen:Home/list@a@b',
+  ]), ['screen:Home/list', 'dark:screen:Home/empty@iPhone SE 3', 'screen:Home@iPhone Air']);
+  assert.deepEqual(hintKeys(undefined, ['screen:Home/list']), [], 'no map, nothing');
+  const s = setup();
+  s.hot.inView(s.lane.id, Array.from({ length: 200 }, (_, n) => `screen:Home/list@size${n}`), 'here', 0);
+  assert.equal(s.hot.chosen(s.lane.id, 0).size, MAX_CHOSEN);
+  // Half an hour on, the old ones are gone and new ones fit again.
+  s.hot.inView(s.lane.id, ['screen:Home/list@iPhone Air'], 'here', CHOSEN_MS + 1);
+  assert.deepEqual([...s.hot.chosen(s.lane.id, CHOSEN_MS + 1)], ['iPhone Air']);
+});
+
+test('a host that has stopped is never started again to bring it forward: not for a reload, an open or a draw', async () => {
+  const s = setup();
+  await running(s);
+  s.hot.behind(s.lane.id);
+  s.sim.kill();
+  const launches = () => s.sim.calls.filter((c) => c[0] === 'launch').length;
+  const before = launches();
+  const own = ownSize({ width: 402, height: 874 })!;
+  assert.deepEqual(await s.hot.draw(s.lane, s.sim, [{ file: 'Home.swift', name: 'Home', width: own.width, height: own.height, scale: 1, top: 0, bottom: 0, dark: false }], () => undefined), ['the preview host stopped while drawing previews']);
+  await assert.rejects(s.hot.open(s.lane, s.sim, { file: 'Home.swift', name: 'Home' }));
+  assert.equal(launches(), before, 'nothing launched');
 });
 
 test('a host that stops by itself after a reload starts again from its build with every changed file as one library; a second stop builds', async () => {

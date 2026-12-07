@@ -448,16 +448,30 @@ export class Share {
     this.#uploaded.add(hash);
   }
 
+  /**
+   * Until when the room is taken to keep no details: a Worker from before them answers 404. Each still would otherwise
+   * wait out three failed tries before its entry went up. Its frames show with no regions, as an older reader shows them.
+   */
+  #noDetailsUntil = 0;
+  /** How long a room without details is not asked again. */
+  noDetailsMs = 10 * 60_000;
+
   /** A frame's details, put where the canvas reads them: the room checks the bytes against the name. */
   async #uploadDetails(hash: string): Promise<void> {
     const bytes = this.#store.detailsBytes(hash);
     if (!bytes) return; // Nothing to send; the frame shows with no regions.
+    if (Date.now() < this.#noDetailsUntil) return;
     const at = `${this.config.url}/c/${this.config.canvasId}/details/${hash}`;
     const headers = this.#headers();
     const there = await fetch(at, { method: 'HEAD', headers, signal: AbortSignal.timeout(30_000) });
     if (there.status === 401) throw new Error('The room did not accept this Mac. Share the canvas again.');
     if (!there.ok) {
       const response = await fetch(at, { method: 'PUT', headers: { ...headers, 'content-type': 'application/json', 'content-length': String(bytes.length) }, body: new Uint8Array(bytes), signal: AbortSignal.timeout(60_000) });
+      if (response.status === 404 || response.status === 405) {
+        console.error(`${new Date().toISOString()} the room keeps no details of stills (it answered ${response.status}); stills go up without their regions for now`);
+        this.#noDetailsUntil = Date.now() + this.noDetailsMs;
+        return;
+      }
       if (!response.ok) throw new Error(`A still's details could not be sent (${response.status}).`);
     }
     this.#uploaded.add(`details:${hash}`);
