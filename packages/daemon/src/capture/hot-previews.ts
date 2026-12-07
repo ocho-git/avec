@@ -121,7 +121,8 @@ export async function catchUp(hot: HotHosts, store: Store, lane: Lane, sim: Simu
     const shot = await sim.queue.run(async () => (current() ? await drawSizes(hot, store, lane, drawn.map, sim, drawn.versionId, sizes) : undefined));
     if (shot) console.log(`${new Date().toISOString()} ${lane.title}: ${sizes.map((s) => s.name).join(', ')} chosen: ${shot.frames.length} previews in ${Date.now() - started} ms${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}`);
   }
-  if (current()) await exactSoon(hot, store, lane, drawn.map, sim, drawn.versionId);
+  // Exact stills follow the owner's own pages only, and only when what they have in view changed.
+  if (current() && hot.ownerViewChanged(lane.id)) await exactSoon(hot, store, lane, drawn.map, sim, drawn.versionId);
 }
 
 /**

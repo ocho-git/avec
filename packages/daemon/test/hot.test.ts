@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
-import { CHOSEN_MS, hintKeys, HOT_RELOAD_DEFAULT, HOT_SETTINGS, HotHosts, type HotOptions, IN_VIEW_MS, liveRects, MAX_CHOSEN, RELOAD_MAX_FILES, RELOAD_MAX_MS, theGate } from '../src/capture/hot.ts';
+import { CHOSEN_MS, hintKeys, HOT_RELOAD_DEFAULT, HOT_SETTINGS, HotHosts, type HotOptions, IN_VIEW_MS, liveRects, MAX_CHOSEN, MAX_PAGES_PER_PERSON, MAX_ROOM_PAGES, RELOAD_MAX_FILES, RELOAD_MAX_MS, theGate } from '../src/capture/hot.ts';
 import { buildPreviews, catchUp, exactSoon, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
@@ -1028,6 +1028,24 @@ test('a size chosen for every screen is kept when the map draws it, and chooses 
   const s = setup();
   s.hot.inView(s.lane.id, hintKeys(mapped, ['screen:*@iPhone SE 3']), 'room:anna');
   assert.deepEqual([...s.hot.chosen(s.lane.id)], ['iPhone SE 3']);
+});
+
+test('other people’s pages are bounded: keys once, a few tabs per person, a few dozen in all, gone when they close', () => {
+  const s = setup();
+  const now = Date.now();
+  s.hot.inView(s.lane.id, ['screen:Home/list', 'screen:Home/list'], 'room:p_anna/c1', now);
+  assert.deepEqual([...s.hot.inView(s.lane.id)], ['screen:Home/list'], 'once');
+  for (let i = 2; i <= 9; i++) s.hot.inView(s.lane.id, [`screen:Home/t${i}`], `room:p_anna/c${i}`, now + i);
+  assert.equal([...s.hot.inView(s.lane.id, undefined, 'here', now + 10)].length, MAX_PAGES_PER_PERSON, 'her newest tabs only');
+  for (let i = 0; i < 40; i++) s.hot.inView(s.lane.id, [`screen:Home/p${i}`], `room:p_${i}/c`, now + 20 + i);
+  assert.ok([...s.hot.inView(s.lane.id, undefined, 'here', now + 70)].length <= MAX_ROOM_PAGES, 'a few dozen in all');
+  s.hot.inView(s.lane.id, [], 'room:p_39/c', now + 80);
+  assert.ok(![...s.hot.inView(s.lane.id, undefined, 'here', now + 81)].includes('screen:Home/p39'), 'closed: gone');
+  // None of it is the owner's: exact stills are not asked for by it.
+  assert.equal(s.hot.ownerViewChanged(s.lane.id), true, 'first look');
+  assert.equal(s.hot.ownerViewChanged(s.lane.id), false, 'other people changed nothing the owner sees');
+  s.hot.inView(s.lane.id, ['screen:Home/list'], 'here:owner');
+  assert.equal(s.hot.ownerViewChanged(s.lane.id), true);
 });
 
 test('a hint naming the record’s own properties draws nothing', () => {

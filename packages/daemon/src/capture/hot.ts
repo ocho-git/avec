@@ -42,6 +42,8 @@ export const HOT_SETTINGS = [
 export const IN_VIEW_MS = 10 * 60_000, CHOSEN_MS = 30 * 60_000;
 /** At most this many sizes are remembered as chosen per project: there are fewer device sizes than this. */
 export const MAX_CHOSEN = 32;
+/** At most this many other people's pages count per project, and this many per person (tabs). */
+export const MAX_ROOM_PAGES = 32, MAX_PAGES_PER_PERSON = 4;
 
 /**
  * What someone else's page says it has in view, kept to the pictures the project's map has: a state of a screen in the
@@ -184,6 +186,8 @@ export class HotHosts {
   #hosts = new Map<string, Host>();
   #inView = new Map<string, Map<string, { keys: string[]; at: number }>>();
   #chosen = new Map<string, Map<string, number>>();
+  /** What the owner's pages had in view when an exact pass was last started for it (`ownerViewChanged`). */
+  #ownerViewSeen = new Map<string, string>();
   /** What the last redraw of each lane drew: its version, the states, the code, and the other sizes drawn. */
   #drawn = new Map<string, Drawn>();
   #live = new Map<string, PointRect[]>();
@@ -475,8 +479,20 @@ export class HotHosts {
    */
   inView(laneId: string, keys?: string[], from = 'here', now = Date.now()): Set<string> {
     const pages = this.#inView.get(laneId) ?? new Map<string, { keys: string[]; at: number }>();
-    if (keys) {
+    // Nothing in view (a page that closed, or a room connection that went): that page no longer counts.
+    if (keys && !keys.length) pages.delete(from);
+    else if (keys) {
+      keys = [...new Set(keys)];
+      pages.delete(from);
       pages.set(from, { keys, at: now });
+      // Other people's pages are bounded, oldest out first: per person (by the room's `person/connection`), then in all.
+      if (from.startsWith('room:')) {
+        const person = from.slice(0, from.lastIndexOf('/') + 1 || from.length);
+        const theirs = [...pages.keys()].filter((page) => page.startsWith('room:') && page.startsWith(person));
+        for (const page of theirs.slice(0, Math.max(0, theirs.length - MAX_PAGES_PER_PERSON))) pages.delete(page);
+        const room = [...pages.keys()].filter((page) => page.startsWith('room:'));
+        for (const page of room.slice(0, Math.max(0, room.length - MAX_ROOM_PAGES))) pages.delete(page);
+      }
       this.#inView.set(laneId, pages);
       // A size someone chose, or has a picture of in view, is drawn after every change for half an hour.
       const chosen = this.#chosen.get(laneId) ?? new Map<string, number>();
@@ -503,6 +519,17 @@ export class HotHosts {
     const out = new Set<string>();
     for (const [page, said] of this.#inView.get(laneId) ?? []) if (!page.startsWith('room:') && said.at >= now - IN_VIEW_MS) for (const key of said.keys) out.add(key);
     return out;
+  }
+
+  /**
+   * Whether what the owner's pages have in view changed since this was last asked for the lane: an exact pass is
+   * started only then, not on every hint.
+   */
+  ownerViewChanged(laneId: string): boolean {
+    const now = [...this.ownerInView(laneId)].sort().join('\n');
+    if (this.#ownerViewSeen.get(laneId) === now) return false;
+    this.#ownerViewSeen.set(laneId, now);
+    return true;
   }
 
   /** The sizes someone chose for a lane in the last half hour, by name. */
