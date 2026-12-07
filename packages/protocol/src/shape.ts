@@ -10,6 +10,8 @@
 // heard of yet, and must not be refused for it. What `apply` repairs (a still's scale written as null by old
 // captures) is accepted as it is.
 import { framesOf, type Op } from './ops.ts';
+import { MAX_DISTANCE } from './records.ts';
+import { DEFAULT_BRANCHES } from './together.ts';
 
 type Check = (value: unknown) => boolean;
 
@@ -58,10 +60,14 @@ const thread = obj({ id: id, anchor, status: (v) => v === 'open' || v === 'resol
 const lane = obj({ id: id, title: text(200), platform: text(10), 'platforms?': arr(text(10)), repoRoot: text(1000), branch: text(300), 'owner?': str, 'host?': str, 'agent?': str, createdAt: num, 'project?': id, 'retiredAt?': num, 'repo?': text(64) });
 /** A whole number, zero or more. */
 const count: Check = (v) => Number.isInteger(v) && (v as number) >= 0;
+/** How far a version is from the base: a default branch's name, commits, and counts that stay small. */
+const distance: Check = (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= MAX_DISTANCE;
+const oid: Check = (v) => typeof v === 'string' && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(v);
+const versionBase = obj({ branch: (v) => typeof v === 'string' && DEFAULT_BRANCHES.includes(v), commit: oid, 'against?': (v) => v === 'room', 'head?': oid, ahead: distance, behind: distance, files: distance });
 const version = obj({
   id: id, laneId: id, n: num, kind: str, tree: str, 'ref?': str, 'commit?': str, 'sessionId?': str, 'turnId?': id,
   files: arr(obj({ path: str, status: str, source: str })), summary: str, createdAt: num,
-  'base?': obj({ branch: text(300), commit: (v) => typeof v === 'string' && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(v), ahead: count, behind: count, files: count }),
+  'base?': versionBase,
 });
 const region = obj({ kind: str, frame: rect, 'identifier?': str, 'label?': str, 'value?': str, 'parent?': str, 'component?': str, 'source?': str, 'classes?': str });
 const frame = obj({
@@ -150,6 +156,7 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'approval.answered': { requestId: id, answer: str, 'signed?': signed },
   'turn.ended': { laneId: id, sessionId: str, 'versionId?': id, summary: str },
   'version.created': { version },
+  'version.measured': { laneId: id, versionId: id, base: versionBase },
   'map.updated': { laneId: id, 'versionId?': id, map },
   'frame.captured': { frame },
   // Each part laid over `common` must be a whole frame.

@@ -78,3 +78,26 @@ test('who and how far: a variant names its owner, branch and distance; the base 
   assert.deepEqual(whoOf(state, portHome, names), { id: 'p_anna', name: 'Anna', line: 'anna/port · 3 ahead, 1 behind · 4 files' });
   assert.deepEqual(rowFaces([hisHome, portHome, hersHome].map((f) => whoOf(state, f, names))).map((w) => w.name), ['Anna'], 'Anna once, for two variants');
 });
+
+test('a distance said afterwards (version.measured) counts; one from a stale own main says so; only its own Mac says it', () => {
+  const { state, log, lane, still } = canvas();
+  const his = lane('lane_his', 'p_jip', 'main');
+  const port = lane('lane_port', 'p_anna', 'anna/port');
+  const version = (laneId: string, n: number) => log({ type: 'version.created', version: { id: `v_${laneId}_${n}`, laneId, n, kind: 'turn', tree: 't', files: [], summary: '', createdAt: n } });
+  version(his.id, 1); version(port.id, 1);
+  const head = 'b'.repeat(40);
+  log({ type: 'version.measured', laneId: his.id, versionId: `v_${his.id}_1`, base: { branch: 'main', commit: head, head, ahead: 0, behind: 0, files: 0 } });
+  // Measured against her own main, which is not where his base is.
+  log({ type: 'version.measured', laneId: port.id, versionId: `v_${port.id}_1`, base: { branch: 'main', commit: 'a'.repeat(40), ahead: 2, behind: 0, files: 1 } });
+  const portHome = still(port.id, 'Home', 'b');
+  still(his.id, 'Home', 'a');
+  assert.equal(whoOf(state, portHome, names)?.line, 'anna/port · 2 ahead · 1 file · from own main');
+  // Against his commit (the room's base): nothing more to say.
+  log({ type: 'version.measured', laneId: port.id, versionId: `v_${port.id}_1`, base: { branch: 'main', commit: head, against: 'room', ahead: 1, behind: 0, files: 1 } });
+  assert.equal(whoOf(state, portHome, names)?.line, 'anna/port · 1 ahead · 1 file');
+  // A person, or a version of another lane: not taken.
+  log({ type: 'version.measured', laneId: port.id, versionId: `v_${port.id}_1`, base: { branch: 'main', commit: head, ahead: 9, behind: 9, files: 9 } }, { kind: 'person', id: 'p_jip', name: 'Jip' });
+  log({ type: 'version.measured', laneId: port.id, versionId: `v_${his.id}_1`, base: { branch: 'main', commit: head, ahead: 9, behind: 9, files: 9 } });
+  assert.equal(distanceOf(state, port.id)?.ahead, 1);
+  assert.equal(distanceOf(state, his.id)?.ahead, 0);
+});

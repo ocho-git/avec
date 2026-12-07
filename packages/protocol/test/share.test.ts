@@ -167,6 +167,12 @@ test('a host speaks for its own lanes and its own owner only', () => {
   assert.equal(typeof fromHost(at(compared('f_nothere')), state, 'host_mac', jip), 'string', 'a still its Mac does not hold');
   assert.equal(typeof fromHost(at({ ...compared(still.id), ratio: 2 } as Op), state, 'host_mac', jip), 'string', 'a share of pixels over 1');
   assert.equal(typeof fromHost(at(compared(still.id)), state, 'host_mac', jip), 'object', 'its own still');
+  // How far a version is: its own Mac's word, about a version of its own lane.
+  const version = Object.values(state.versions).find((v) => v.laneId === 'lane_zwaailicht')!;
+  const measured = (versionId: string, laneId = 'lane_zwaailicht'): Op => ({ type: 'version.measured', laneId, versionId, base: { branch: 'main', commit: 'a'.repeat(40), ahead: 1, behind: 0, files: 1 } });
+  assert.equal(typeof other(at(measured(version.id))), 'string', 'another Mac\'s version');
+  assert.equal(typeof fromHost(at(measured('v_nothere')), state, 'host_mac', jip), 'string', 'a version its Mac does not hold');
+  assert.equal(typeof fromHost(at(measured(version.id)), state, 'host_mac', jip), 'object', 'its own version');
   assert.equal(typeof other(at({ type: 'lane.registered', lane: { ...w.lane, title: 'taken over' } })), 'string', 'another Mac\'s lane');
   assert.equal(typeof other(at({ type: 'turn.ended', laneId: 'lane_zwaailicht', sessionId: 's1', summary: 'x' })), 'string');
   const as = (op: Op, author: Actor): Op => (op.type === 'comment.added' ? { ...op, comment: { ...op.comment, author } } : op);

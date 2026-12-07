@@ -1,6 +1,6 @@
 // Everything that happens on a canvas is one of these, appended to one log per canvas.
 // The local daemon holds the log in private mode; the shared room will hold the same log later.
-import type { AgentKind, Actor, Comment, Frame, Id, Lane, Level, Media, Rect, Stroke, Take, Thread, Time, Version } from './records.ts';
+import type { AgentKind, Actor, Comment, Frame, Id, Lane, Level, Media, Rect, Stroke, Take, Thread, Time, Version, VersionBase } from './records.ts';
 import type { ScreenMap } from './map.ts';
 import type { DeviceKey, DeviceSig } from './signing.ts';
 
@@ -30,6 +30,8 @@ export type Op =
   | { type: 'turn.ended'; laneId: Id; sessionId: string; versionId?: Id; summary: string }
   // What the app looks like
   | { type: 'version.created'; version: Version }
+  /** How far a version is from the base, measured after it was made (git.ts `baseDistance`). Its own Mac's word. */
+  | { type: 'version.measured'; laneId: Id; versionId: Id; base: VersionBase }
   | { type: 'map.updated'; laneId: Id; versionId?: Id; map: ScreenMap }
   | { type: 'frame.captured'; frame: Frame }
   /**
