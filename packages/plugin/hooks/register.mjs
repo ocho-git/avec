@@ -214,7 +214,7 @@ const startOnce = async ($) => {
   }
   const release = `${home}/.local/share/avec/bin/avec`;
   if (!await exists($, release)) return 'not installed';
-  return (await $.process.run([release, 'start'], { env: await safeEnv($), timeoutMs: 20_000 })).exitCode === 0 ? 'started' : 'could not start';
+  return (await $.process.run([release, 'start', '--no-keep-alive'], { env: await safeEnv($), timeoutMs: 20_000 })).exitCode === 0 ? 'started' : 'could not start';
 };
 const startAvec = async ($, s, now) => {
   s.held = await heldBy($, now);

@@ -36,6 +36,7 @@ Each needs the app or another person; nothing headless can show it.
 - The app showing turns a headless run added (note 15).
 - A real second person: a friend on another network opening a shared canvas, the first-look words for their level, commenting, watching; a teammate's setup from the committed project; a second Mac.
 - One share from avec.dev: that the browser sends the local canvas's origin as the referrer (note 14).
+- `avec start` on his own Mac, which hands his running Avec to launchd (a LaunchAgent at `~/Library/LaunchAgents/dev.avec.daemon.plist` that runs his checkout's CLI); a real launchd round trip under a throwaway label passed on 7 December (start, `kill -9`, back in 10 s, stop, nothing left).
 - The release key and the first release: `npm run release:key`, commit, `npm run release`, then the printed `gh` line; the first self-update under the LaunchAgent after it.
 
 ## Never proven
