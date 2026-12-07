@@ -88,7 +88,10 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
 const passes = new Map<string, Promise<void>>();
 export function exactSoon(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, versionId: Id): Promise<void> {
   const generation = hot.generation(lane.id);
-  const next = (passes.get(lane.id) ?? Promise.resolve()).then(() => exactStills(hot, store, lane, map, sim, versionId, generation));
+  // With none running it starts now, in this tick, so it is in the simulator's queue before what is asked after it
+  // (the build for the flows): a tick later it waited behind that build, about 35 s.
+  const prior = passes.get(lane.id);
+  const next = prior ? prior.then(() => exactStills(hot, store, lane, map, sim, versionId, generation)) : exactStills(hot, store, lane, map, sim, versionId, generation);
   passes.set(lane.id, next);
   void next.finally(() => { if (passes.get(lane.id) === next) passes.delete(lane.id); });
   return next;

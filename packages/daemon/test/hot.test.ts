@@ -9,7 +9,7 @@ import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
 import { CHOSEN_MS, HOT_SETTINGS, HotHosts, IN_VIEW_MS, liveRects, theGate } from '../src/capture/hot.ts';
-import { buildPreviews, catchUp, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
+import { buildPreviews, catchUp, exactSoon, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
 import { Queue } from '../src/capture/simulator.ts';
@@ -609,6 +609,21 @@ test('the exact still replaces its preview quietly: the same screen of the same 
   const again = await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, next, [own], own);
   const light = again.frames.map((id) => s.store.state.frames[id]!).find((f) => f.subject.appearance === 'light')!;
   assert.equal(light.change, undefined, 'the same preview as before: nothing changed, though the exact still differs');
+});
+
+test('an exact pass is in the simulator’s queue before what is asked after it, such as the build for the flows', async () => {
+  const s = setup();
+  await running(s);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const own = ownSize({ width: 402, height: 874 })!;
+  await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, versionId, [own], own);
+  const order: string[] = [];
+  const sim = onScreen(s.sim, () => { order.push('exact'); });
+  seeAll(s);
+  const pass = exactSoon(s.hot, s.store, s.lane, oneState, sim, versionId);
+  const build = (sim as unknown as { queue: Queue }).queue.run(async () => { order.push('build'); });
+  await Promise.all([pass, build]);
+  assert.deepEqual(order, ['exact', 'exact', 'build']);
 });
 
 test('exact stills stop between two states when something newer comes, and are not started for a version that is not the newest', async () => {
