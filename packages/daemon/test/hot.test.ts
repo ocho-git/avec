@@ -1076,3 +1076,15 @@ test('a host that stops by itself after a reload starts again from its build wit
   await t.hot.build(t.lane, map, t.sim);
   assert.equal(t.hot.canRestart(t.lane.id), false);
 });
+
+test('a restart the simulator turns away gives way to a build, not a failed capture', async () => {
+  const s = setup(() => 'crash');
+  await running(s);
+  await s.hot.reload(s.lane, s.sim, edit(s.root));
+  assert.ok(s.hot.canRestart(s.lane.id));
+  const simctlWith = s.sim.simctlWith;
+  s.sim.simctlWith = async () => { throw new Error('Simulator device failed to launch com.example.host.'); };
+  const result = await s.hot.restart(s.lane, map, s.sim, treeOf(s.root));
+  assert.deepEqual(result, { kind: 'rebuild', reason: 'the preview host did not start again' });
+  s.sim.simctlWith = simctlWith;
+});

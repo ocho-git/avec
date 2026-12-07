@@ -590,7 +590,12 @@ export class HotHosts {
     if (!last) return { kind: 'rebuild', reason: 'no preview host to start again' };
     if (!(await this.mayRunNow(lane))) return { kind: 'waits' };
     const started = Date.now();
-    if (!(await this.launch(lane, map, sim, last.launched, key))) {
+    // A launch the simulator turns away (seen: "did not return a process handle") is a build, not a failed capture.
+    const launched = await this.launch(lane, map, sim, last.launched, key).catch((error: unknown) => {
+      console.log(`${new Date().toISOString()} ${lane.title}: the preview host did not start again: ${error instanceof Error ? error.message.split('\n')[0] : error}`);
+      return false;
+    });
+    if (!launched) {
       return (await this.mayRunNow(lane)) ? { kind: 'rebuild', reason: 'the preview host did not start again' } : { kind: 'waits' };
     }
     this.#front.add(key);
