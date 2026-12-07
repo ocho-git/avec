@@ -803,7 +803,24 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
   const publicKey: DeviceKey = { kty: 'EC', crv: 'P-256', x: jwk.x!, y: jwk.y! };
   const deviceId = deviceIdOf(publicKey);
   daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: jip, op: { type: 'device.offered', personId: 'p_jip', deviceId, publicKey, name: 'Safari on Mac' } });
-  assert.equal((await fetch(`${base}/devices/${deviceId}/trust`, { method: 'POST', headers: owner() })).status, 200);
+  // Trusting it takes the owner's browser and a fresh confirmation there: the owner key alone, the viewer cookie or
+  // the agent key cannot, and a token works once, for that browser only.
+  const trustAt = (path: string, headers: Record<string, string>, body?: unknown) => fetch(`${base}/devices/${deviceId}/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body ?? {}) });
+  const page = { origin: base, cookie: `avec_owner=${daemon.ownerKey}`, 'sec-fetch-site': 'same-origin' };
+  assert.equal((await trustAt('trust', owner())).status, 403, 'the owner key in a header');
+  assert.equal((await trustAt('trust/ask', owner())).status, 403, 'nor may it ask');
+  assert.equal((await trustAt('trust/ask', { ...agent(), origin: base })).status, 403, 'the agent key');
+  assert.equal((await trustAt('trust/ask', { origin: base, cookie: `avec_view=${daemon.viewKey}` })).status, 403, 'the viewer cookie');
+  assert.equal((await trustAt('trust/ask', { cookie: page.cookie })).status, 403, 'the owner cookie with no page behind it');
+  assert.equal((await trustAt('trust/ask', { ...page, 'sec-fetch-site': 'same-site' })).status, 403, 'another page on this Mac');
+  const asked = (await (await trustAt('trust/ask', page)).json()) as { token: string; device: { code: string } };
+  assert.match(asked.token, /^[A-Za-z0-9_-]{22}$/);
+  assert.ok(asked.device.code, 'the confirmation shows the browser’s code');
+  assert.equal((await trustAt('trust', page)).status, 403, 'no token: no trust');
+  assert.equal((await trustAt('trust', owner(), { token: asked.token })).status, 403, 'a token is no use without the browser');
+  assert.equal((await trustAt('trust', page, { token: 'x'.repeat(22) })).status, 403, 'nor one this Mac never gave');
+  assert.equal((await trustAt('trust', page, { token: asked.token })).status, 200);
+  assert.equal((await trustAt('trust', page, { token: asked.token })).status, 403, 'not replayable');
   const at = Date.now();
   const sig = sign('sha256', Buffer.from(signedText(grant, 'c_test', at)), { key: pair.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
   daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: jip, op: { ...grant, signed: { device: deviceId, at, sig } } });
