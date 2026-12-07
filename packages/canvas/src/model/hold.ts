@@ -56,6 +56,8 @@ export interface HoldInput {
   changeCount?: number;
   /** Someone's words reached a chat Avec could not name: every project on this Mac is guarded with this one. */
   wide?: boolean;
+  /** Guarded, and its map serves from the owner's own dev server: Avec does not show it until Back to normal. */
+  guardedOwnServer?: boolean;
 }
 
 /** One group of a guarded card's changes: Source, Configuration, Packages, Other files. */
@@ -200,6 +202,16 @@ export function changeLists(changes: readonly Change[], count = changes.length):
 }
 
 function guardedView(input: HoldInput, before: HoldNote[], answers: boolean): HoldView {
+  // Its own dev server: nothing to build or approve, only Back to normal shows it again.
+  if (input.guardedOwnServer && !input.unread) {
+    return {
+      quiet: true,
+      title: `${input.where} isn’t shown while guarded`,
+      meta: [`Guarded since ${input.whose} request`, input.asked].filter(Boolean).join(' · '),
+      notes: [{ tone: 'warn', text: 'This project uses your own dev server. While guarded Avec does not show it.' }, ...(answers ? [{ tone: 'wait' as const, text: 'Back to normal doesn’t make chats that already read the request forget it.' }] : [])],
+      actions: answers ? ['back'] : [],
+    };
+  }
   const notes = [...before];
   const changes = input.changes?.length ? changeLists(input.changes, input.changeCount) : undefined;
   // Said once, beside Back to normal: going back does not take the request out of a chat that already read it.

@@ -114,6 +114,8 @@ export interface RunWait {
   changeCount?: number;
   /** Every project on the Mac is guarded with this one: the words reached a chat Avec could not name. */
   wide?: true;
+  /** Guarded, and it serves from the owner's own dev server, which Avec does not show then. */
+  ownServer?: true;
   at: Time;
   allowedAt?: Time;
   allowedBy?: Id;
@@ -479,7 +481,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       (state.runs ??= {})[op.laneId] = {
         laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.others?.length ? { others: op.others.slice(0, 20) } : {}), ...(op.firstBuild ? { firstBuild: true as const } : {}), ...(op.mine ? { mine: true as const } : {}), ...(op.since !== undefined ? { since: op.since } : {}),
         ...(op.also?.length ? { also: op.also.slice(0, 50) } : {}), ...(op.unread ? { unread: op.unread.slice(0, 300) } : {}), ...(op.working ? { working: true as const } : {}), ...(op.closes ? { closes: true as const } : {}), ...(op.again ? { again: true as const } : {}), at: entry.at,
-        ...(op.guarded ? { guarded: true as const } : {}), ...(op.tree ? { tree: op.tree } : {}), ...(op.changed?.length ? { changed: op.changed.slice(0, 30).map((p) => p.slice(0, 300)) } : {}), ...(op.changedMore ? { changedMore: op.changedMore } : {}), ...(op.changes?.length ? { changes: op.changes.slice(0, 500).map((c) => ({ path: c.path.slice(0, 300), how: c.how })) } : {}), ...(op.changeCount ? { changeCount: op.changeCount } : {}), ...(op.wide ? { wide: true as const } : {}),
+        ...(op.guarded ? { guarded: true as const } : {}), ...(op.tree ? { tree: op.tree } : {}), ...(op.changed?.length ? { changed: op.changed.slice(0, 30).map((p) => p.slice(0, 300)) } : {}), ...(op.changedMore ? { changedMore: op.changedMore } : {}), ...(op.changes?.length ? { changes: op.changes.slice(0, 500).map((c) => ({ path: c.path.slice(0, 300), how: c.how })) } : {}), ...(op.changeCount ? { changeCount: op.changeCount } : {}), ...(op.wide ? { wide: true as const } : {}), ...(op.ownServer ? { ownServer: true as const } : {}),
         ...(op.declined ? { declinedAt: entry.at, declinedBy: op.declined } : {}),
       };
       break;

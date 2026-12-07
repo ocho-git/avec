@@ -112,6 +112,14 @@ export const READ_FIRST = 'Read the thread first with read_comment_context: a re
 /** Versions per lane whose files Avec keeps whatever else holds them (`tidyRepos`). */
 const KEEP_VERSIONS = 50;
 
+/**
+ * The one rule for whether a lane is this Mac's own: born here (no host), or named as this Mac's by the room. Every
+ * check that something is local asks this.
+ */
+export function isHere(lane: Lane | undefined, here: { host?: string }): lane is Lane {
+  return !!lane && (lane.host === undefined || lane.host === here.host);
+}
+
 export class Lanes {
   readonly store: Store;
   /** How long one long poll is held before answering "nothing yet". */
@@ -482,7 +490,7 @@ export class Lanes {
    * is copied down with its own Mac's id, and nothing on this Mac may act for it.
    */
   isLocal(lane: Lane | undefined): lane is Lane {
-    return !!lane && (lane.host === undefined || lane.host === this.here.host);
+    return isHere(lane, this.here);
   }
 
   /** Folders whose checkouts never become lanes by themselves: the worktrees takes are built in. */

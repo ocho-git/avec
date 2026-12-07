@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, rmdirSync } f
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { levelOn, own, type Actor, type Here, type Id, type Iteration, type Lane, type LogEntry, type MapScreen, type ScreenMap, type Take } from '@avec/protocol';
+import { judgedAs, levelOn, own, type Actor, type Here, type Id, type Iteration, type Lane, type LogEntry, type MapScreen, type ScreenMap, type Take } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
 import { PickRefused, addAvecWorktree, avecGit, commitOf, diffTrees, keepTree, pickIntoWorkTree, removeAvecWorktree, snapshot } from './git.ts';
 import { quote } from './delivery.ts';
@@ -35,6 +35,8 @@ export interface IterationsOptions {
    * instructions reach the agent.
    */
   takesDir?: string;
+  /** A take is gone with its worktree: what Avec kept for it elsewhere (its guarded copy, runs.ts) goes too. */
+  cleared?: (takeId: Id) => void;
   /** Where takes went before (`OLD_TAKES_DIR`), for tests. */
   oldTakesDir?: string;
   agent?: () => TakeAgent;
@@ -117,7 +119,7 @@ export class Iterations {
 
   /** A lane hosted by this Mac. */
   #local(lane: Lane | undefined): lane is Lane {
-    return !!lane && (lane.host === undefined || lane.host === this.#here().host);
+    return this.lanes.isLocal(lane);
   }
 
   /**
@@ -293,19 +295,24 @@ export class Iterations {
 
   async #run(laneId: Id, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number, signal?: AbortSignal, iterationId?: Id): Promise<string> {
     const author = iterationId ? this.store.state.iterations[iterationId]?.author : undefined;
-    const asker = author?.kind === 'person' ? author.id : undefined;
+    // Judged as the permissions judge a comment's author (a pane's words are not its person's); no one to judge, or a
+    // project Avec cannot name (server.ts), counts as someone who may not start processes here.
+    const asker = author ? judgedAs(author) : undefined;
+    const restricted = !!this.#options.mayRunCommands && (!asker || !this.#options.mayRunCommands(laneId, asker));
     const set = this.#agent();
-    const agent = set === 'codex' && asker && this.#options.mayRunCommands && !this.#options.mayRunCommands(laneId, asker) ? 'claude' : set;
+    // A program of the owner's choosing runs whatever it likes: never for someone who may not start processes here.
+    if (restricted && typeof set === 'object') throw new Error('Takes for someone who may not start processes on this Mac run only on Claude or Codex, not on the take command in settings.json.');
+    const agent = set === 'codex' && restricted ? 'claude' : set;
     const named = this.#options.model?.();
-    if (agent !== 'claude') return runAgent(agent, step, cwd, prompt, env, timeout, named, signal);
+    if (agent !== 'claude') return runAgent(agent, step, cwd, prompt, env, timeout, named, signal, this.store.dir);
     const model = named ?? this.lanes.agentModel(laneId) ?? DEFAULT_CLAUDE_MODEL;
     try {
-      return await runAgent(agent, step, cwd, prompt, env, timeout, model, signal);
+      return await runAgent(agent, step, cwd, prompt, env, timeout, model, signal, this.store.dir);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (signal?.aborted || named || model === DEFAULT_CLAUDE_MODEL || !/usage credits|limit|does not support this model|model/i.test(message)) throw error;
       console.log(`${new Date().toISOString()} ${model} refused (${oneLine(message, 120)}); running on ${DEFAULT_CLAUDE_MODEL} instead`);
-      return runAgent(agent, step, cwd, prompt, env, timeout, DEFAULT_CLAUDE_MODEL, signal);
+      return runAgent(agent, step, cwd, prompt, env, timeout, DEFAULT_CLAUDE_MODEL, signal, this.store.dir);
     }
   }
 
@@ -372,16 +379,34 @@ export class Iterations {
     }
     const derived = this.#options.derivedDir;
     const takes = this.store.state.iterations[it.id]?.takes ?? it.takes;
-    if (derived) for (const t of takes) rmSync(join(derived, t.id), { recursive: true, force: true });
+    if (derived) for (const t of takes) { rmSync(join(derived, t.id), { recursive: true, force: true }); rmSync(join(derived, `${t.id}-guarded`), { recursive: true, force: true }); }
+    for (const t of takes) this.#options.cleared?.(t.id);
   }
 }
 
 
 /**
- * What a take's Claude may not load: the project's settings (its hooks run shell commands) and its MCP servers.
- * Checked against Claude Code 2.1.331's `--help`.
+ * What a take's Claude may not load or reach, whoever asked for it. `--restricted` loads no settings file at all (the
+ * owner's own hooks would run on files a friend's take just wrote: a formatter hook running the take's new prettier
+ * config), no tool that runs commands, and confines the file tools to the take's folder; no MCP server either.
+ * Checked against Claude Code 2.1.331's `--help` and code.claude.com/docs (cli-reference, settings-reference).
  */
-export const TAKE_CLAUDE_LIMITS = ['--setting-sources', 'user', '--strict-mcp-config'] as const;
+export const TAKE_CLAUDE_LIMITS = ['--restricted', '--strict-mcp-config'] as const;
+
+/**
+ * The settings a take's Claude runs with (`--settings`, which `--restricted` still reads): every hook off (user,
+ * project, local and plugin hooks; only managed ones run), reads refused outside the take's folder in every mode, and
+ * Avec's own folder refused by name, all of it but the takes.
+ */
+export function takeClaudeSettings(avecDir: string | undefined): string {
+  const deny: string[] = [];
+  if (avecDir) {
+    let names: string[] = [];
+    try { names = readdirSync(avecDir).filter((n) => n !== 'takes'); } catch { /* Not made yet. */ }
+    for (const name of [...new Set([...names, 'copies', 'derived', 'settings.json', 'avec.db'])]) deny.push(`Read(/${join(avecDir, name)})`, `Read(/${join(avecDir, name)}/**)`);
+  }
+  return JSON.stringify({ disableAllHooks: true, permissions: { blockReadsOutsideWorkingDirectories: true, deny } });
+}
 /**
  * What a take's Codex may not do, whoever asked for the take: run commands at all (no shell tool, so no install or
  * build outside the guarded path), run hooks, plugins, apps or MCP servers, or ask anyone to approve anything. Codex's
@@ -396,12 +421,12 @@ export const TAKE_CODEX_LIMITS = ['--disable', 'shell_tool', '--disable', 'hooks
  * may not run commands, with either agent. Nobody can
  * approve a tool from here, so nothing that needs approval is offered.
  */
-export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number, model?: string, signal?: AbortSignal): Promise<string> {
+export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number, model?: string, signal?: AbortSignal, avecDir?: string): Promise<string> {
   if (agent === 'claude') {
     // Medium effort: a take is one focused change, and three of them run at once.
-    // No shell tool, and none of the project's own settings: its hooks are shell commands a chat may have written, and
-    // its MCP servers are programs. Only the owner's own settings load (`--setting-sources user`).
-    const args = ['-p', '--output-format', 'json', '--model', model ?? DEFAULT_CLAUDE_MODEL, '--effort', 'medium', '--permission-mode', step === 'plan' ? 'default' : 'acceptEdits', '--tools', step === 'plan' ? '' : 'Read,Edit,Write,Glob,Grep', ...TAKE_CLAUDE_LIMITS];
+    // No shell tool, no settings file (the project's hooks are shell commands a chat may have written, and the owner's
+    // would run on what the take wrote), no MCP server, no read outside the take's folder.
+    const args = ['-p', '--output-format', 'json', '--model', model ?? DEFAULT_CLAUDE_MODEL, '--effort', 'medium', '--permission-mode', step === 'plan' ? 'default' : 'acceptEdits', '--tools', step === 'plan' ? '' : 'Read,Edit,Write,Glob,Grep', ...TAKE_CLAUDE_LIMITS, '--settings', takeClaudeSettings(avecDir)];
     if (step === 'plan') args.push('--no-session-persistence');
     const out = await spawnWith('claude', args, cwd, prompt, env, timeout, signal);
     let parsed: unknown;

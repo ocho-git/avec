@@ -3,7 +3,7 @@
 // is one chain a review found; the comment on it says which.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -301,10 +301,16 @@ test('a take’s build running when a guard begins is stopped; a take’s agent 
   const bin = temp('bin');
   writeFileSync(join(bin, 'claude'), `#!/bin/sh\nprintf '%s\\n' "$@" > "${join(bin, 'args')}"\necho '{"type":"result","result":"ok"}'\n`);
   chmodSync(join(bin, 'claude'), 0o755);
-  await runAgent('claude', 'take', take, 'do it', { PATH: `${bin}:/usr/bin:/bin` }, 10_000);
+  await runAgent('claude', 'take', take, 'do it', { PATH: `${bin}:/usr/bin:/bin` }, 10_000, undefined, undefined, d.store.dir);
   const args = readFileSync(join(bin, 'args'), 'utf8').split('\n');
   for (const a of TAKE_CLAUDE_LIMITS) assert.ok(args.includes(a), a);
   assert.ok(!args.join(' ').includes('Bash'), 'no shell tool');
+  assert.ok(!args.includes('--setting-sources'), 'no settings file loads, the owner’s own hooks included');
+  const settings = JSON.parse(args[args.indexOf('--settings') + 1]!) as { disableAllHooks: boolean; permissions: { blockReadsOutsideWorkingDirectories: boolean; deny: string[] } };
+  assert.equal(settings.disableAllHooks, true, 'no hook runs');
+  assert.equal(settings.permissions.blockReadsOutsideWorkingDirectories, true, 'nothing outside the take’s folder is read');
+  assert.ok(settings.permissions.deny.includes(`Read(/${join(d.store.dir, 'copies')}/**)`), 'Avec’s folder by name');
+  assert.ok(!settings.permissions.deny.some((r) => r.includes(join(d.store.dir, 'takes'))), 'but not the takes, where it works');
   // Codex: the pinned version reads every limit as off.
   const codex = join(import.meta.dirname, '..', '..', '..', 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
   const out = execFileSync(process.execPath, [codex, 'features', 'list', ...TAKE_CODEX_LIMITS.filter((a) => a !== '--ignore-rules')], { env: { PATH: '/usr/bin:/bin', CODEX_HOME: temp('codex') }, encoding: 'utf8' });
@@ -585,6 +591,13 @@ test('words handed to a chat Avec cannot name guard every project on the Mac, an
   assert.equal(d.runs.guarded(B), true, 'where that chat goes next is not knowable');
   assert.ok(await d.runs.mayRunNow(B));
   assert.equal(d.store.state.runs![B.id]!.wide, true);
+  // A project registered while it is in force is covered too.
+  const C = add(d, repo('c', { 'C.swift': '1\n' }));
+  assert.equal(d.runs.guarded(C), true, 'registered later, guarded all the same');
+  // Back to normal on one of them holds for that one; the rest stay guarded.
+  await yes(d, B, { back: true });
+  assert.equal(d.runs.guarded(B), false);
+  assert.equal(d.runs.guarded(C), true);
 });
 
 test('a take’s card lists what it changes against the project as approved', { timeout: 30_000 }, async (t) => {
@@ -635,6 +648,9 @@ class HostSim extends Simulator {
   calls: string[][] = [];
   running = new Set<string>();
   requests: string | undefined;
+  containers = temp('containers');
+  /** Held open to keep a launch on its way. */
+  slow: Promise<void> = Promise.resolve();
   #timer = setInterval(() => this.#answer(), 20);
   constructor(udid: string) { super(udid); this.#timer.unref(); }
   override async ready(): Promise<void> {}
@@ -642,8 +658,18 @@ class HostSim extends Simulator {
   protected override async xcrun(args: readonly string[], env: Record<string, string> = {}): Promise<{ stdout: string; stderr: string }> {
     this.calls.push([...args]);
     const launch = launchedBy(args);
+    if (launch?.bundleId) await this.slow;
     if (launch?.bundleId) { this.running.add(launch.bundleId); if (env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS) this.requests = env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS; }
     if (args[0] === 'terminate') this.running.delete(args[2]!);
+    // Installed apps live in containers of their own, as on a real simulator.
+    if (args[0] === 'install') {
+      const bundle = /<string>([^<]+)<\/string>/.exec(readFileSync(join(args[2]!, 'Info.plist'), 'utf8'))![1]!;
+      const to = join(this.containers, bundle, 'App.app');
+      rmSync(to, { recursive: true, force: true });
+      mkdirSync(join(to, '..'), { recursive: true });
+      cpSync(args[2]!, to, { recursive: true });
+    }
+    if (args[0] === 'get_app_container') return { stdout: existsSync(join(this.containers, args[2]!, 'App.app')) ? join(this.containers, args[2]!, 'App.app') + '\n' : '', stderr: '' };
     if (args[0] === 'spawn') return { stdout: [...this.running].map((b) => `UIKitApplication:${b}[1]`).join('\n'), stderr: '' };
     return { stdout: '', stderr: '' };
   }
@@ -669,7 +695,8 @@ const { mkdirSync, writeFileSync, appendFileSync } = require('node:fs');
 const a = process.argv.slice(2), at = (f) => a[a.indexOf(f) + 1];
 const app = at('-derivedDataPath') + '/Build/Products/Debug-iphonesimulator/' + at('-scheme') + '.app';
 mkdirSync(app, { recursive: true });
-writeFileSync(app + '/Info.plist', '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.' + at('-scheme') + '</string></dict></plist>');
+writeFileSync(app + '/Info.plist', '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.' + at('-scheme') + '</string><key>CFBundleExecutable</key><string>' + at('-scheme') + '</string></dict></plist>');
+writeFileSync(app + '/' + at('-scheme'), 'built in ' + at('-project'));
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({ project: at('-project'), derived: at('-derivedDataPath'), args: a }) + '\\n');
 `);
   chmodSync(join(bin, 'xcodebuild'), 0o755);
@@ -738,4 +765,197 @@ test('a guard stops the preview host and the app built from the live folder; whi
   await refreshed(d, P);
   await d.runs.mayRunNow(P);
   assert.equal(await drawn(), 0);
+});
+
+test('a guarded web project that uses its own dev server is not shown, and a guarded preview never shows a server already listening where the copy points', { timeout: 60_000 }, async (t) => {
+  // The owner's own dev server, started by hand: the map has no command.
+  const port = await freePort();
+  const own = spawn(process.execPath, ['-e', `require('node:http').createServer((q, r) => r.end('own')).listen(${port}, '127.0.0.1')`], { stdio: 'ignore' });
+  t.after(() => own.kill('SIGKILL'));
+  await until('own server up', async () => (await fetch(`http://127.0.0.1:${port}/`).then((r) => r.text(), () => '')) === 'own');
+  const map = JSON.stringify({ version: 1, app: { name: 'W', appearances: ['light'], web: { origin: `http://127.0.0.1:${port}`, discover: false } }, screens: [], transitions: [], flows: [] });
+  const root = repo('own', { 'app.js': 'one\n', '.avec/map.json': map });
+  const d = await boot();
+  t.after(() => d.close());
+  const lane = add(d, root);
+  const start = () => fetch(`http://127.0.0.1:${d.port}/projects/${lane.id}/web/start`, { method: 'POST', headers: owner(d), body: '{}' });
+  assert.equal((await start()).status, 200, 'unguarded: the owner’s own server is shown');
+  assert.ok(d.web.status(lane).running);
+  ask(d, lane, 's_anna');
+  await d.runs.idle();
+  assert.ok(!d.web.status(lane).running, 'the guard stopped showing it');
+  await yes(d, lane);
+  const refused = await start();
+  assert.equal(refused.status, 409);
+  assert.match(((await refused.json()) as { error: string }).error, /own dev server\. While guarded Avec does not show it/);
+  assert.ok(!d.web.status(lane).running);
+  const card = d.store.state.runs![lane.id]!;
+  assert.equal(card.ownServer, true, 'the card says so, with Back to normal');
+  const { holdView } = await import('../../canvas/src/model/hold.ts');
+  const view = holdView({ kind: 'waiting', guarded: true, guardedOwnServer: true, where: 'W', mac: 'this Mac', whose: 'Anna’s' } as never);
+  assert.deepEqual(view.actions, ['back']);
+  assert.match(view.notes.map((n) => n.text).join(' '), /While guarded Avec does not show it/);
+  // Even asked directly, the preview never proxies a server Avec did not start from the copy.
+  await assert.rejects(d.web.start(lane), /own dev server/);
+  // Back to normal: shown again.
+  d.store.append(d.me, { type: 'run.allowed', laneId: lane.id, versionId: card.versionId, back: true } as Op);
+  await d.runs.answered();
+  assert.equal((await start()).status, 200);
+
+  // A project with a command: guarded, something already listening at the copy's origin is refused, not shown.
+  const port2 = await freePort();
+  const squatter = spawn(process.execPath, ['-e', `require('node:http').createServer((q, r) => r.end('squat')).listen(${port2}, '127.0.0.1')`], { stdio: 'ignore' });
+  t.after(() => squatter.kill('SIGKILL'));
+  await until('squatter up', async () => (await fetch(`http://127.0.0.1:${port2}/`).then((r) => r.text(), () => '')) === 'squat');
+  const w = webRepo(port2);
+  const W = add(d, w);
+  ask(d, W, 's_anna2');
+  await d.runs.idle();
+  await yes(d, W);
+  await assert.rejects(d.web.start(W), /already in use/);
+  assert.ok(!d.web.status(W).running);
+});
+
+test('a take for someone who may not start processes never runs the owner’s own take command, and a pane’s words are judged as a pane’s', { timeout: 30_000 }, async (t) => {
+  const p = repo('takes', { 'Pill.swift': 'let shape = 1\n', '.avec/map.json': JSON.stringify({ version: 1, app: { name: 'T', appearances: ['light'] }, screens: [{ id: 'Pill', title: 'Pill', source: 'Pill.swift', states: [{ id: 'on', title: 'On' }] }], transitions: [], flows: [] }) });
+  const home = temp('home');
+  const ran = join(temp('ran'), 'ran');
+  writeFileSync(join(home, 'settings.json'), JSON.stringify({ devices: {}, takeAgent: { command: ['/bin/sh', '-c', `echo x >> ${ran}; echo '["Round: round","Square: square"]'`] } }));
+  const d = await boot(home);
+  t.after(() => d.close());
+  const P = add(d, p);
+  const asked = (id: string, author: object) => { d.store.append(author as never, { type: 'iteration.asked', iteration: { id, laneId: P.id, anchor: { screenId: 'Pill', stateId: 'on' }, prompt: 'rounder', count: 2 } }); };
+  asked('it_annacustomcommand', anna);
+  await until('Anna’s takes ended', () => d.store.state.iterations['it_annacustomcommand']?.status === 'failed');
+  assert.ok(!existsSync(ran), 'the command never ran for Anna');
+  // The owner's words through a pane (a page that is not the owner's own) are a pane's, not the owner's.
+  asked('it_ownerpanewords', { ...d.me, pane: true });
+  await until('the pane’s takes ended', () => d.store.state.iterations['it_ownerpanewords']?.status === 'failed');
+  assert.ok(!existsSync(ran), 'nor for a pane');
+  asked('it_ownerownwords', d.me);
+  await until('the owner’s command ran', () => existsSync(ran));
+  await until('the owner’s takes settled', () => !['planning', 'running'].includes(d.store.state.iterations['it_ownerownwords']?.status ?? 'planning'));
+});
+
+test('a guard on one project refuses only its own apps: another project on the same simulator starts, a copy-built app must be its own and the one installed, and a launch on its way when the guard begins is ended', { timeout: 60_000 }, async (t) => {
+  fakeXcodebuild(t);
+  const mapOf = (name: string) => ({ version: 1, app: { name, appearances: ['light'], project: 'P.xcodeproj', scheme: name, bundleId: `com.example.${name}` }, screens: [], transitions: [], flows: [] });
+  const a = repo('alpha', { 'A.swift': '1\n', '.avec/map.json': JSON.stringify(mapOf('Alpha')) });
+  const b = repo('beta', { 'B.swift': '1\n', '.avec/map.json': JSON.stringify(mapOf('Beta')) });
+  const sims = new Map<string, HostSim>();
+  const d = await boot(temp('home'), (udid) => { const s = sims.get(udid) ?? new HostSim(udid); sims.set(udid, s); return s; });
+  t.after(async () => { for (const s of sims.values()) s.stop(); await d.close(); });
+  const A = add(d, a), B = add(d, b);
+  const udid = '00000000-0000-0000-0000-0000000000B1';
+  for (const cwd of [a, b]) await fetch(`http://127.0.0.1:${d.port}/capture`, { method: 'POST', headers: owner(d), body: JSON.stringify({ cwd, device: udid }) });
+  const sim = sims.get(udid)!;
+  const { buildAndInstall } = await import('../src/capture/build.ts');
+  const pm = (m: object) => m as unknown as import('@avec/protocol').ScreenMap;
+  assert.ok(await buildAndInstall(d.store.dir, A, pm(mapOf('Alpha')), sim));
+  assert.ok(await buildAndInstall(d.store.dir, B, pm(mapOf('Beta')), sim));
+
+  ask(d, A, 's_a1');
+  await d.runs.idle();
+  // B is not guarded: its app starts on the shared simulator, and on another one (the Duo's).
+  await sim.launch('com.example.Beta');
+  const other = new HostSim('00000000-0000-0000-0000-0000000000B2');
+  t.after(() => other.stop());
+  other.mayLaunch = sim.mayLaunch;
+  await other.launch('com.example.Beta');
+  // A's app built from the live folder does not, and the refusal names A.
+  await assert.rejects(sim.launch('com.example.Alpha'), (e: Error) => e.message.startsWith(`${A.title} is guarded`) && !e.message.includes(B.title));
+  await assert.rejects(sim.simctl('openurl', udid, 'alpha://x'), new RegExp(`${A.title} is guarded`));
+
+  // Approved and built from A's copy: it starts.
+  await yes(d, A);
+  await assert.rejects(sim.launch('com.example.Alpha'), /is guarded/);
+  const built = await buildAndInstall(d.store.dir, A, pm(mapOf('Alpha')), sim, undefined, undefined, (lane, start) => d.runs.exec(lane, start));
+  assert.match(built!.app, new RegExp(`${A.id}-guarded/`));
+  await sim.launch('com.example.Alpha');
+  // Installed over behind Avec's back: what the simulator holds is put back from the copy's build before it starts.
+  const installs = () => sim.calls.filter((c) => c[0] === 'install').length;
+  const before = installs();
+  writeFileSync(join(sim.containers, 'com.example.Alpha', 'App.app', 'Alpha'), 'something else');
+  await sim.launch('com.example.Alpha');
+  assert.equal(installs(), before + 1, 'reinstalled from the copy’s build');
+  assert.equal(readFileSync(join(sim.containers, 'com.example.Alpha', 'App.app', 'Alpha'), 'utf8'), readFileSync(join(built!.app, 'Alpha'), 'utf8'));
+  // An app for A's bundle from another project's copy folder is not A's.
+  const foreign = join(d.store.dir, 'derived', `${B.id}-guarded`, 'Alpha.app');
+  cpSync(built!.app, foreign, { recursive: true });
+  await sim.install(foreign);
+  await assert.rejects(sim.launch('com.example.Alpha'), /is guarded/);
+
+  // Back to normal, then a launch on its way when A is guarded again: it lands, is asked again, and is ended.
+  writeFileSync(join(a, 'A.swift'), '2\n');
+  await refreshed(d, A);
+  await yes(d, A, { back: true });
+  assert.equal(d.runs.guarded(A), false);
+  // The app the copy built under the last guard goes back on: that guard is over, so it is just an app now.
+  await sim.install(built!.app);
+  let land!: () => void;
+  sim.slow = new Promise((r) => { land = r; });
+  const launching = sim.launch('com.example.Alpha');
+  await sleep(100);
+  ask(d, A, 's_a2');
+  await d.runs.idle();
+  land();
+  await assert.rejects(launching, /is guarded/);
+  assert.ok(!sim.running.has('com.example.Alpha'), 'ended as it landed');
+  assert.ok(sim.running.has('com.example.Beta'), 'B still runs');
+  // What Avec knew under the guard before counts no more: that app, still installed from A's copy folder, waits for a
+  // build under this guard.
+  await yes(d, A);
+  await assert.rejects(sim.launch('com.example.Alpha'), /is guarded/);
+  assert.ok(await buildAndInstall(d.store.dir, A, pm(mapOf('Alpha')), sim, undefined, undefined, (lane, start) => d.runs.exec(lane, start)));
+  await sim.launch('com.example.Alpha');
+});
+
+test('copies nothing needs go: a lane’s a day after Back to normal, with its copy-built apps, and a take’s once it is gone', { timeout: 30_000 }, async (t) => {
+  const p = repo('tidy', { 'A.swift': '1\n' });
+  const d = await boot();
+  t.after(() => d.close());
+  const P = add(d, p);
+  ask(d, P, 's1');
+  await d.runs.idle();
+  const copy = d.runs.copyOf(P.id);
+  const derived = join(d.store.dir, 'derived', `${P.id}-guarded`);
+  mkdirSync(derived, { recursive: true });
+  // A take's copy, made as a take's build would.
+  const take = temp('take');
+  sh(p, 'git', 'worktree', 'add', '-q', '--detach', take);
+  await d.runs.prepare(P, { id: 'tk_gone', root: take });
+  assert.ok(existsSync(d.runs.copyOf('tk_gone')));
+  assert.deepEqual(d.runs.tidyCopies(), ['tk_gone'], 'a take Avec no longer knows: its copy goes; the guarded lane’s stays');
+  assert.ok(!existsSync(d.runs.copyOf('tk_gone')) && existsSync(copy));
+  await yes(d, P, { back: true });
+  assert.equal(d.runs.guarded(P), false);
+  assert.deepEqual(d.runs.tidyCopies(), [], 'kept for a day after Back to normal');
+  assert.deepEqual(d.runs.tidyCopies(Date.now() + 2 * 86_400_000), [P.id]);
+  assert.ok(!existsSync(copy) && !existsSync(derived), 'the copy and what was built from it');
+  assert.ok(!readdirSync(join(d.store.dir, 'copies')).some((n) => n.startsWith(P.id)), 'and every file kept beside it');
+});
+
+test('stills of a guarded preview carry the version it serves, not a newer one the live folder has since', { timeout: 60_000 }, async (t) => {
+  const port = await freePort();
+  const root = webRepo(port);
+  const d = await boot();
+  t.after(() => d.close());
+  const lane = add(d, root);
+  ask(d, lane, 's_anna');
+  await d.runs.idle();
+  await yes(d, lane);
+  assert.equal((await fetch(`http://127.0.0.1:${d.port}/projects/${lane.id}/web/start`, { method: 'POST', headers: owner(d), body: '{}' })).status, 200);
+  const served = d.store.state.laneVersions[lane.id]!.at(-1)!;
+  assert.equal(d.runs.servedVersion(lane), served);
+  // The live folder moves on to a newer version; the preview still serves what was approved.
+  // A capture between the new version and the guard noticing it (a still of what runs): labelled as what it serves.
+  writeFileSync(join(root, 'app.js'), 'two\n');
+  d.lanes.syncVersion(d.store.state.lanes[lane.id]!);
+  assert.notEqual(d.store.state.laneVersions[lane.id]!.at(-1), served, 'a newer version');
+  assert.equal(d.runs.alive(lane.id), 1);
+  assert.equal(d.runs.servedVersion(lane), served, 'what runs is still labelled as what it serves');
+  // Once noticed, the preview stops: nothing is served, so nothing is labelled as served.
+  await d.runs.idle();
+  assert.equal(d.runs.alive(lane.id), 0);
+  assert.equal(d.runs.servedVersion(lane), undefined);
 });

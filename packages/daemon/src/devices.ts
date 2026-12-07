@@ -95,7 +95,7 @@ export class Devices {
   #local(laneId: Id | undefined): Lane | undefined {
     const state = this.store.state;
     const lane = own(state.lanes, laneId ?? '') ?? own(state.lanes, laneOfTake(state, laneId ?? '') ?? '');
-    return lane && (lane.host === undefined || lane.host === this.lanes.here.host) ? lane : undefined;
+    return this.lanes.isLocal(lane) ? lane : undefined;
   }
 
   /** Why a signed answer from `person` is not taken, or undefined when it is. */

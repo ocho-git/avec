@@ -24,10 +24,11 @@
 // starts. Only the Mac's owner answers (`run.allowed`, `run.declined`).
 import { MAX_CHANGES, own, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { readMap } from './capture/flows.ts';
 import { avecGitAsync, gitForCopy } from './git.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
@@ -104,17 +105,21 @@ interface Guard { since: number; people: Who[]; roots: string[]; wide?: true }
 interface Source { people: Who[]; repos: Record<string, number>; cleared?: Record<string, number> }
 
 /** A worktree's (or a take's) copy as last hashed: its tree and every file's digest, or why it could not be read. */
-interface Current { hash?: string; files?: Map<string, string>; unread?: string }
+interface Current { hash?: string; files?: Map<string, string>; unread?: string; /** The lane's version the copy was read at (`prepare`). */ version?: Id }
 
 /** Why the gate says no. */
 export type Wait =
   | { kind: 'first'; people: Who[] }
-  | { kind: 'held'; people: Who[]; answer: 'waiting' | 'no'; unread?: string };
+  | { kind: 'held'; people: Who[]; answer: 'waiting' | 'no'; unread?: string; /** The copy's map serves from the owner's own dev server, which Avec does not show while guarded. */ ownServer?: true };
+
+/** What the card and the owner are told about a guarded web project that uses its own dev server. */
+export const OWN_SERVER_LINE = 'This project uses your own dev server. While guarded Avec does not show it.';
 
 /** What the owner is told when the gate stops their own build, capture or preview. */
 export function waitLine(wait: Exclude<Wait, { kind: 'first' }>): string {
   const names = namesOf(wait.people) || 'Someone';
   if (wait.unread) return `Avec can’t read this project, so nothing builds: ${wait.unread}`;
+  if (wait.ownServer) return `${OWN_SERVER_LINE} On the canvas, in your own browser, choose Back to normal to show it again.`;
   if (wait.answer === 'no') return `You said no to building this project as it is now. On the canvas, in your own browser, choose Build it after all, or Back to normal.`;
   return `This project is guarded since ${names}’s request: what is in it now builds after your yes on the canvas, in your own browser.`;
 }
@@ -133,6 +138,8 @@ export interface RunsOptions {
   stopTake?(takeId: Id): void;
   /** Builds the lane and takes its stills as after any turn, and starts its web preview again if `preview`. */
   run(lane: Lane, preview: boolean): void;
+  /** A guard began on the lane, or ended (Back to normal): what Avec knew was built from its copy no longer counts. */
+  guardChanged?(lane: Lane, guarded: boolean): void;
   /** Every process started on a project's code, for tests: where, and the copy's tree when guarded. */
   executed?(laneId: Id, root: string, tree: string | undefined): void;
 }
@@ -225,12 +232,22 @@ export class Runs {
     const repo = this.lanes.repoOf(lane);
     let found: Guard | undefined;
     for (const [key, guard] of this.#guards()) {
-      const covers = key === repo || this.#roots(key, guard).some((root) => nests(root, lane.repoRoot));
+      // A guard of words Avec could not place covers every project on this Mac, those registered after it too, but not
+      // one the owner put back to normal since it began.
+      const wide = !!guard?.wide && !(Number(this.store.meta(`normal-since:${lane.id}`)) >= guard.since);
+      const covers = key === repo || wide || this.#roots(key, guard).some((root) => nests(root, lane.repoRoot));
       if (!covers) continue;
       const g = guard ?? { since: 0, people: [], roots: [] };
-      found = found ? { since: Math.min(found.since, g.since), people: unique([...found.people, ...g.people]), roots: [] } : { ...g, roots: [] };
+      found = found ? { since: Math.min(found.since, g.since), people: unique([...found.people, ...g.people]), roots: [], ...(found.wide || g.wide ? { wide: true as const } : {}) } : { ...g, roots: [] };
     }
     return found;
+  }
+
+  /** Guarded web projects whose copy's map serves from the owner's own dev server (`prepare`). */
+  #ownServer = new Set<Id>();
+  /** Whether a guarded project's approved copy serves from the owner's own dev server, which Avec does not show. */
+  ownServer(lane: Lane): boolean {
+    return this.#guardOf(lane) !== undefined && this.#ownServer.has(lane.id);
   }
 
   /** Whether the lane is guarded now. */
@@ -261,8 +278,10 @@ export class Runs {
     this.store.setMeta(`guard:${repo}`, JSON.stringify(g));
     this.#syncWatch();
     const covered = this.#covered(lane);
+    for (const each of covered) this.store.deleteMeta(`normal-since:${each.id}`);
     for (const each of covered) {
       this.#writeOld(each, g);
+      this.#options.guardChanged?.(each, true);
       this.#stop(each);
     }
     // Whatever runs from these projects' folders now, previews, builds and takes' builds among them, is killed in
@@ -451,6 +470,9 @@ export class Runs {
     await this.#lock(id, async () => {
       if (this.#closed) return;
       const copy = this.copyOf(id);
+      // The newest version before the copy is read: what it holds is that version or newer, never older, so stills of
+      // what runs from it are never labelled with a version newer than they show.
+      const version = take ? undefined : this.store.state.laneVersions[lane.id]?.at(-1);
       try {
         await ensurePrivateDir(this.#dir());
         // Nothing started from the live folder runs on while its copy is made (a guard that just began killed them).
@@ -473,7 +495,12 @@ export class Runs {
         await writeGit(copy, git);
         // Avec's own `.git` in the copy is never part of the tree: a commit is not a change to approve.
         const hashed = await hashTree(copy, this.#file(id, 'hash'), { git: 'root', outputs }, synced.entries);
-        this.#current.set(id, { hash: hashed.hash, files: hashed.files });
+        this.#current.set(id, { hash: hashed.hash, files: hashed.files, ...(version ? { version } : {}) });
+        // What the copy's map serves from: the owner's own dev server (no command) is never shown while guarded.
+        if (!take) {
+          const m = readMap(copy);
+          if (m && !('problems' in m) && m.map.app.web && !m.map.app.web.command?.length) this.#ownServer.add(id); else this.#ownServer.delete(id);
+        }
         // A take's changes are shown against its project's (`holdTake`): it has no base of its own.
         if (!take && !existsSync(this.#file(id, 'approved')) && !existsSync(this.#file(id, 'base'))) await saveJson(this.#file(id, 'base'), Object.fromEntries(hashed.files));
       } catch (error) {
@@ -557,7 +584,7 @@ export class Runs {
    * Whether the lane's code may run now: build, capture, show it live, or (with `serve`) start its preview. Undefined
    * when it may (from its copy, when guarded: `exec`); else why not, with the card made sure of.
    */
-  mayRun(lane: Lane, _serve = false, _starting = false): Wait | undefined {
+  mayRun(lane: Lane, serve = false, _starting = false): Wait | undefined {
     if (this.lanes.newCheckout(lane.id, true) !== undefined) {
       this.ask(lane);
       return { kind: 'first', people: this.heldFor(lane) };
@@ -565,7 +592,12 @@ export class Runs {
     const guard = this.#guardOf(lane);
     if (!guard) return undefined;
     const cur = this.#current.get(lane.id);
-    if (cur?.hash && this.#approved(lane.id).includes(cur.hash)) return undefined;
+    if (cur?.hash && this.#approved(lane.id).includes(cur.hash)) {
+      // Approved, but what it would show is the owner's own server, which Avec did not start from the copy.
+      if (!serve || !this.#ownServer.has(lane.id)) return undefined;
+      this.ask(lane, true);
+      return { kind: 'held', people: guard.people, answer: 'waiting', ownServer: true };
+    }
     this.ask(lane, true);
     return { kind: 'held', people: guard.people, answer: this.store.meta(`guard-no:${lane.id}`) ? 'no' : 'waiting', ...(cur?.unread ? { unread: cur.unread } : {}) };
   }
@@ -614,8 +646,9 @@ export class Runs {
         throw new Error('This project changed since its tree was approved, so it asks again on the canvas.');
       }
       this.#options.executed?.(id, copy, tree);
-      this.#ran.set(id, { hash: tree, files: hashed.files });
-      this.#current.set(id, { hash: tree, files: hashed.files });
+      const version = this.#current.get(id)?.version;
+      this.#ran.set(id, { hash: tree, files: hashed.files, ...(version ? { version } : {}) });
+      this.#current.set(id, { hash: tree, files: hashed.files, ...(version ? { version } : {}) });
       // What it says back names the project, never the copy: the agent reads it.
       try {
         return scrubbed(await start(copy, this.#keep(id, lane.id, copy)), copy);
@@ -644,6 +677,45 @@ export class Runs {
     const others = this.#lanes().filter((l) => l.id !== lane.id && !nests(l.repoRoot, lane.repoRoot) && !nests(lane.repoRoot, l.repoRoot)).map((l) => realOf(l.repoRoot));
     return { avec: realOf(this.store.dir), others: [...others, ...this.#copies().filter((c) => c !== own)], home: realOf(homedir()) };
   }
+  /**
+   * Removes a copy and everything Avec keeps beside it (its hash, approvals, base, outputs) and the builds made from it
+   * (`derived/<id>-guarded`). Not while anything started from it runs. Returns whether it went.
+   */
+  forgetCopy(id: Id): boolean {
+    if (this.alive(id) > 0) return false;
+    rmSync(this.copyOf(id), { recursive: true, force: true });
+    for (const what of ['copy', 'hash', 'approved', 'base', 'outputs', 'outputs-hash'] as const) rmSync(this.#file(id, what), { force: true });
+    rmSync(join(this.store.dir, 'derived', `${id}-guarded`), { recursive: true, force: true });
+    for (const map of [this.#current, this.#ran]) map.delete(id);
+    this.#ownServer.delete(id);
+    return true;
+  }
+
+  /**
+   * Copies nothing needs any more: a lane's once it is retired, or back to normal for more than a day; a take's once
+   * its take is gone (or its iteration over); and any copy of an id Avec no longer knows. Run with the git tidy.
+   */
+  tidyCopies(now = Date.now()): Id[] {
+    const state = this.store.state;
+    const ids = new Set<Id>();
+    try { for (const name of readdirSync(this.#dir())) ids.add(name.replace(/\.(copy|hash|approved|base|outputs|outputs-hash)\.json$/, '')); } catch { return []; }
+    const gone: Id[] = [];
+    for (const id of ids) {
+      const lane = own(state.lanes, id);
+      const take = laneOfTake(state, id);
+      let drop: boolean;
+      if (lane) {
+        const since = Number(this.store.meta(`normal-since:${id}`));
+        drop = !!lane.retiredAt || (!this.#guardOf(lane) && Number.isFinite(since) && since > 0 && now - since > 86_400_000);
+      } else if (take) {
+        const it = state.iterations[state.takeOf[id] ?? ''];
+        drop = !it || !['planning', 'running', 'ready'].includes(it.status);
+      } else drop = true;
+      if (drop && this.forgetCopy(id)) gone.push(id);
+    }
+    return gone;
+  }
+
   #copies(): string[] {
     return [...this.#ownerOf.keys(), ...this.#lanes().map((l) => l.id)].map((id) => this.copyOf(id));
   }
@@ -699,6 +771,15 @@ export class Runs {
       await new Promise((r) => setTimeout(r, 25));
     }
   }
+  /**
+   * The version a guarded lane's running preview serves: the one its copy was read at when it started. Stills taken of
+   * it carry this version, not a newer one the live folder has since. Undefined when not guarded or nothing runs.
+   */
+  servedVersion(lane: Lane): Id | undefined {
+    if (!this.#guardOf(lane) || this.alive(lane.id) === 0) return undefined;
+    return this.#ran.get(lane.id)?.version;
+  }
+
   /** How many processes started from the lane's (or take's) folders are alive now: for tests. */
   alive(id: Id): number { return this.#alive.get(id)?.size ?? 0; }
 
@@ -738,7 +819,8 @@ export class Runs {
     if (!cur) { void this.#refresh(lane); return; }
     const state = this.store.state;
     const card = state.runs?.[lane.id];
-    if (cur.hash && this.#approved(lane.id).includes(cur.hash)) {
+    const ownServer = this.#ownServer.has(lane.id);
+    if (cur.hash && this.#approved(lane.id).includes(cur.hash) && !ownServer) {
       // Back to a tree the owner approved: its card goes.
       if (card?.guarded && (runOpen(card) || runDeclined(card))) this.store.append(system, { type: 'run.closed', laneId: lane.id });
       return this.#askFirst(lane);
@@ -749,9 +831,9 @@ export class Runs {
     if (!versionId) return;
     const first = this.lanes.newCheckout(lane.id) !== undefined;
     const no = this.store.meta(`guard-no:${lane.id}`);
-    if (card?.guarded && card.tree === cur.hash && card.unread === cur.unread && names(card, guard.people) && card.since === guard.since && !!card.wide === !!guard.wide && !!card.firstBuild === first && (no ? runDeclined(card) : runOpen(card))) return;
+    if (card?.guarded && card.tree === cur.hash && card.unread === cur.unread && names(card, guard.people) && card.since === guard.since && !!card.wide === !!guard.wide && !!card.ownServer === ownServer && !!card.firstBuild === first && (no ? runDeclined(card) : runOpen(card))) return;
     this.store.append(system, {
-      type: 'run.waiting', laneId: lane.id, versionId, ...named(guard.people), since: guard.since, guarded: true, ...(guard.wide ? { wide: true as const } : {}),
+      type: 'run.waiting', laneId: lane.id, versionId, ...named(guard.people), since: guard.since, guarded: true, ...(guard.wide ? { wide: true as const } : {}), ...(ownServer ? { ownServer: true as const } : {}),
       // Every change for the owner's yes (`changes`, grouped on the card); `changed` for canvases before it.
       ...(cur.hash ? { tree: cur.hash } : {}), ...(changed.length ? { changed: changed.slice(0, 30).map((c) => c.path), ...(changed.length > 30 ? { changedMore: changed.length - 30 } : {}), changes: changed.slice(0, MAX_CHANGES), changeCount: changed.length } : {}),
       ...(first ? { firstBuild: true as const } : {}), ...(no ? { declined: no } : {}), ...(cur.unread ? { unread: cur.unread } : {}), closes: true,
@@ -963,7 +1045,10 @@ export class Runs {
     // A guard that still covers one of them (an outer project guarded on its own) stays.
     for (const each of all) {
       this.store.deleteMeta(`guard-no:${each.id}`);
+      // A wide guard begun before this no longer covers it: the owner put it back to normal since.
+      this.store.setMeta(`normal-since:${each.id}`, String(at));
       this.#writeOld(each, this.#guardOf(each));
+      if (!this.#guardOf(each)) this.#options.guardChanged?.(each, false);
     }
     this.#syncWatch();
     for (const each of all) {
@@ -1039,7 +1124,7 @@ export class Runs {
   #local(laneId: Id | undefined): Lane | undefined {
     const state = this.store.state;
     const lane = own(state.lanes, laneId ?? '') ?? own(state.lanes, laneOfTake(state, laneId ?? '') ?? '');
-    return lane && (lane.host === undefined || lane.host === this.lanes.here.host) ? lane : undefined;
+    return this.lanes.isLocal(lane) ? lane : undefined;
   }
 }
 

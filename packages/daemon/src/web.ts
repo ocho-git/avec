@@ -12,6 +12,8 @@ import { readMap } from './capture/flows.ts';
 import { discoverWebPages, type DiscoveryResult } from './web-catalog.ts';
 import { syncWebRoutes } from './routes.ts';
 const bridge = readFileSync(new URL('./web-bridge.js', import.meta.url), 'utf8');
+/** A guarded project whose copy's map has no command: its server would be the owner's own, not one from the copy (runs.ts `OWN_SERVER_LINE`). */
+export const OWN_SERVER_GUARDED = 'This project uses your own dev server. While guarded Avec does not show it.';
 interface Preview { origin: string; target: string; proxy: Server; sockets: WebSocketServer; child?: ChildProcess; note?: string; discovery?: Omit<DiscoveryResult,'pages'> & {added:number}; scanning?: boolean; abort?: AbortController; scan?: Promise<void> }
 export class WebProjects {
   #running = new Map<string, Preview>();
@@ -59,6 +61,11 @@ export class WebProjects {
    * the live folder by full path while building from the copy, Avec's folder, another project. Throws to refuse.
    */
   checkCommand: (lane: Lane, root: string, argv: readonly string[]) => void = () => {};
+  /**
+   * Whether the project is guarded (runs.ts): then only a server Avec starts from the approved copy is shown, at the
+   * origin the copy's map names; the owner's own dev server, or anything already listening there, never is.
+   */
+  guarded: (lane: Lane) => boolean = () => false;
   /** The map that decides what runs in `root`: the live one when it is the project's own folder, else the copy's. */
   #mapIn(lane: Lane, root: string, live: ReturnType<typeof readMap>) {
     const read = root === lane.repoRoot ? live : readMap(root);
@@ -90,20 +97,30 @@ export class WebProjects {
       const finish=(ok:boolean)=>{socket.destroy();resolve(ok);};
       socket.setTimeout(1500);socket.once('connect',()=>finish(true));socket.once('error',()=>finish(false));socket.once('timeout',()=>finish(false));
     });
-    const existing = await reachable();
+    // Guarded: what listens at the live map's origin says nothing; the copy decides, inside the gate (below).
+    const guarded = this.guarded(lane);
+    const existing = guarded ? false : await reachable();
     if (existing && config.command) throw Error(`Port ${target.port || '80'} is already in use. Stop that server or omit app.web.command to explicitly use the existing server.`);
     if (!existing) {
-      if (!config.command) throw Error(`Start the project server at ${target.origin}, or add app.web.command to its map.`);
+      if (!config.command && !guarded) throw Error(`Start the project server at ${target.origin}, or add app.web.command to its map.`);
       mkdirSync(join(this.home, 'web'), { recursive: true });
       const log = openSync(join(this.home, 'web', `${lane.id}.log`), 'a');
       const stops = this.#stops.get(lane.id) ?? 0;
       try {
         // What runs, where, and what it serves are read from the folder the gate hands over, as it is at that moment:
         // while guarded, the copy whose tree the owner approved, never the live map a chat may be editing.
-        child = await this.exec(lane, (root, keep) => {
+        child = await this.exec(lane, async (root, keep) => {
           if ((this.#stops.get(lane.id) ?? 0) !== stops) throw Error('The preview was stopped: the project is guarded.');
           const inner = this.#mapIn(lane, root, read);
+          if (!inner.command && root !== lane.repoRoot) throw Error(OWN_SERVER_GUARDED);
           if (!inner.command) throw Error(`Start the project server at ${inner.origin}, or add app.web.command to its map.`);
+          if (root !== lane.repoRoot) {
+            // From the copy: the origin is the copy's, and nothing may be listening there already (a server Avec did
+            // not start from the copy would be shown as the approved one).
+            target = new URL(inner.origin);
+            if (this.parents().includes(target.origin)) throw Error('The web origin must be your app server, not Avec.');
+            if (await reachable()) throw Error(`Port ${target.port || '80'} is already in use. While the project is guarded Avec shows only a server it starts from the approved project: stop that server.`);
+          }
           const at = resolve(root, inner.cwd ?? '.');
           if (relative(root, at).startsWith('..')) throw Error('Web working directory must stay in the project.');
           this.checkCommand(lane, root, inner.command);
