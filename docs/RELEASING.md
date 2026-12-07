@@ -39,6 +39,8 @@ until they update by hand (`avec update`).
 npm run release
 ```
 
+How soon other Macs notice: from this version on, each Mac's Avec asks GitHub within the hour (an Avec from before asks once a day), and `avec status`, `avec doctor` and `avec update --check` ask on the spot. An Intel Mac sees "is out, but not yet for Intel Macs" until the release has its `x64` archive.
+
 It refuses, in one plain line, without the key, with a key inside the repository, with one that is not P-256, with one
 that does not match `release-key.ts`, or when the version written in the plugin's manifests, the marketplace file and
 the tool server disagree, or when a shipped file differs from the last commit. (`AVEC_RELEASE_KEY` names another key file; a folder after `--` another output folder.) It ships only what git tracks in its folders plus the canvas build, and refuses if the staged copy holds a key, a `.env`, a `.git`, Avec's own data, a package cache or Codex's program. It
