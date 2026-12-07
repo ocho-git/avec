@@ -1297,6 +1297,43 @@ const rows: Row[] = [
     ],
   },
   {
+    name: 'R1: someone new asks while a yes is being decided: the yes covers only who the card named, and nothing builds',
+    projects: [{ name: P }],
+    noRestart: 'an answer being decided is this Avec’s own memory',
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['yes, and Cy’s words reach the chat while it is read', async (w) => { yes(P)(w); say(P, 's1', cy)(w); await w.own.runs.answered(); }, { card: { p: 'Anna, Cy' }, mark: { p: 'Anna, Cy (wrote)' }, built: 0 }],
+      ['a yes to the card that names both builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'R2: Anna asks again as the yes to her card is read: it builds what the card showed, and her new request stays held',
+    projects: [{ name: P }],
+    noRestart: 'an answer being decided is this Avec’s own memory',
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['yes, and Anna’s new words reach the chat while it is read', async (w) => { await sleep(5); yes(P)(w); say(P, 's1', anna)(w); await w.own.runs.answered(); }, { card: { p: '-' }, mark: { p: 'Anna' }, built: 1 }],
+      ['her words start a turn: the pin is spent', prompt(P, 's1'), {}],
+      ['it edits: held, on a new card', edit(P, P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'R3: a held chat writes after the yes and keeps on past ten minutes: the clearing never lapses into a build',
+    projects: [{ name: P }],
+    noRestart: 'what is kept between a yes and its build is this Avec’s own memory',
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+      ['the chat writes again with no new prompt', async (w) => { write(P)(w); await tool(P, 's1', 'Bash')(w); }, {}],
+      ['ten minutes on', async (w) => { w.own.runs.clearedByYesMs = 1; await sleep(5); }, {}],
+      ['the owner’s capture still waits: held again, as written', async (w) => { await ownerCapture(P)(w); w.own.runs.clearedByYesMs = 600_000; }, { refused: true, card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+    ],
+  },
+  {
     name: 'L2: the held chat writes after the yes, before a new turn: the mark is back and asks again',
     projects: [{ name: P }],
     noRestart: 'what is kept between a yes and its build is this Avec’s own memory',
