@@ -24,7 +24,7 @@ export const PROMPT = `Set up Avec for this app.
 4. Tell me to click Share in the project's canvas when I want others to see it.`;
 
 /**
- * The demo is Kova, a made-up money app (examples/demo-app), on a canvas built by fixtures/demo.ts. It opens on the
+ * The demo is Coin, a made-up money app (examples/coin), on a canvas built by fixtures/demo.ts. It opens on the
  * thread the landing page tells: Mira asking for a bigger balance, and Claude's change.
  */
 const DEMO = `/demo#thread=${STORY.thread}`;
@@ -189,7 +189,7 @@ function Demo() {
                 <Ico d={BACK} />
                 <Ico d={FORWARD} dim />
               </span>
-              <span className="lw-title">Set up Avec for kova</span>
+              <span className="lw-title">Set up Avec for coin</span>
               <Ico d={CHEVRON} small />
               <span className="lw-grow" />
               <span className="lw-ico">
@@ -255,7 +255,7 @@ function Demo() {
               </span>
             </div>
             <div className="landing-window" data-live={live || undefined}>
-              <iframe src={src} title="A sample canvas: Kova, a made-up money app" loading="lazy" tabIndex={live ? 0 : -1} />
+              <iframe src={src} title="A sample canvas: Coin, a made-up money app" loading="lazy" tabIndex={live ? 0 : -1} />
               {!live && (
                 <button type="button" className="landing-window-cover" onClick={open}>
                   <span className="landing-window-cta">Look around</span>
@@ -300,7 +300,7 @@ function Shot({ src, label }: { src: string; label: string }) {
   return (
     <figure className="landing-shot">
       <div className="landing-phone">
-        <img src={src} alt={`Kova's home screen, ${label.toLowerCase()}`} loading="lazy" decoding="async" draggable={false} />
+        <img src={src} alt={`Coin's home screen, ${label.toLowerCase()}`} loading="lazy" decoding="async" draggable={false} />
       </div>
       <figcaption>{label}</figcaption>
     </figure>

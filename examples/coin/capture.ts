@@ -22,6 +22,7 @@ export interface Shot {
   screen: string;
   state: string;
   device: Device;
+  appearance: 'light' | 'dark';
   lane: string;
   v: number;
 }
@@ -66,8 +67,8 @@ export async function capture(shots: Shot[]): Promise<Captured[]> {
     const out: Captured[] = [];
     for (const shot of shots) {
       const size = DEVICES[shot.device];
-      const page = await browser.newPage({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: size.scale });
-      const query = new URLSearchParams({ screen: shot.screen, state: shot.state, device: shot.device, lane: shot.lane, v: String(shot.v) });
+      const page = await browser.newPage({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: size.scale, colorScheme: shot.appearance });
+      const query = new URLSearchParams({ screen: shot.screen, state: shot.state, device: shot.device, appearance: shot.appearance, lane: shot.lane, v: String(shot.v) });
       await page.goto(`http://127.0.0.1:${port}/?${query}`);
       await page.waitForSelector('html[data-ready]');
       await page.evaluate(() => document.fonts.ready);
