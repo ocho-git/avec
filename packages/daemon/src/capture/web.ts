@@ -13,6 +13,7 @@ import type { Store } from '../store.ts';
 import { assertCaptureTree } from '../refresh.ts';
 import { webSubjectKey, currentWebCapture, WEB_CAPTURE_SCALE, WEB_CAPTURE_CHROME_VERSION } from './web-budget.ts';
 import { imageFile } from '../image-files.ts';
+import { landed, untrusted, WarmPages as WarmPagesClass, type Warm, type WarmPages } from './web-warm.ts';
 const appearanceScript = readFileSync(new URL('../web-appearance.js', import.meta.url), 'utf8');
 let installing: Promise<void> | undefined;
 // One snapshot browser across projects. Live frames use the viewer's browser independently.
@@ -21,10 +22,16 @@ export interface WebSnapshotFailure { title: string; path: string; message: stri
 export function webSnapshotFailures(store: Store, laneId: string, versionId: string | undefined): Record<string,WebSnapshotFailure> {
   try { const saved=JSON.parse(store.meta(`web-capture-errors:${laneId}`) ?? '{}'); return saved.versionId===versionId ? saved.errors ?? {} : {}; } catch {return {};}
 }
-export function captureWeb(store: Store, lane: Lane, origin: string, versionId: string, signal?: AbortSignal, progress?: (done: number, total: number) => void, subjects?: ReadonlySet<string>) {
-  const run = captureTail.catch(() => {}).then(() => captureWebNow(store, lane, origin, versionId, signal, progress, subjects));
+/** Hot reload for a web lane: where its warm pages live, and which subjects (those in view) to keep warm. */
+export interface WebWarm { pages: WarmPages; keep: ReadonlySet<string> }
+export function captureWeb(store: Store, lane: Lane, origin: string, versionId: string, signal?: AbortSignal, progress?: (done: number, total: number) => void, subjects?: ReadonlySet<string>, warm?: WebWarm) {
+  const run = captureTail.catch(() => {}).then(() => captureWebNow(store, lane, origin, versionId, signal, progress, subjects, warm));
   captureTail = run.catch(() => {});
   return run;
+}
+/** The warm pages of every web lane, in one browser started when first needed (web-warm.ts). */
+export function newWarmPages(): WarmPages {
+  return new WarmPagesClass(async () => { await prepareBrowser(); return chromium.launch({ headless: true }); });
 }
 export async function prepareBrowser(): Promise<void> {
   if (existsSync(chromium.executablePath())) return;
@@ -34,7 +41,7 @@ export async function prepareBrowser(): Promise<void> {
   }).finally(() => { installing = undefined; });
   return installing;
 }
-async function captureWebNow(store: Store, lane: Lane, origin: string, versionId: string, signal?: AbortSignal, progress?: (done: number, total: number) => void, subjects?: ReadonlySet<string>) {
+async function captureWebNow(store: Store, lane: Lane, origin: string, versionId: string, signal?: AbortSignal, progress?: (done: number, total: number) => void, subjects?: ReadonlySet<string>, warm?: WebWarm) {
   const started = Date.now(), read = readMap(lane.repoRoot);
   if (!read || 'problems' in read || !read.map.app.web) throw Error('Configure the web screen map first.');
   const tree = own(store.state.versions, versionId)?.tree;
@@ -52,6 +59,18 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
   const wanted = (screenId: string, stateId: string, appearance: string) => !subjects || subjects.has(webSubjectKey(screenId,stateId,appearance));
   const total = read.map.screens.reduce((sum, s) => sum + s.states.reduce((n,t) => n + (t.web ? captureAppearances(read.map).filter(a => wanted(s.id,t.id,a)).length : 0), 0), 0);
   let done = 0;
+  // Warm pages (web-warm.ts): the ones still to be trusted wait for their HMR update together, at most 3 s in all.
+  const sigOf = (recipe: unknown, appearance: string) => JSON.stringify([origin, recipe, appearance, read.map.app.web!.theme ?? {}]);
+  const ready = new Map<string, Warm>();
+  if (warm) {
+    for (const screen of read.map.screens) for (const state of screen.states) for (const appearance of captureAppearances(read.map)) {
+      const key = webSubjectKey(screen.id, state.id, appearance), w = warm.pages.get(lane.id, key);
+      if (!w || !state.web || !wanted(screen.id, state.id, appearance) || captured.has(key)) continue;
+      if (await untrusted(w, sigOf(state.web, appearance))) warm.pages.drop(lane.id, key, w);
+      else ready.set(key, w);
+    }
+    await Promise.all([...ready.values()].map((w) => landed(w)));
+  }
   try {
     for (const screen of read.map.screens) for (const state of screen.states) for (const appearance of captureAppearances(read.map)) {
       signal?.throwIfAborted();
@@ -59,7 +78,31 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
       if (captured.has(webSubjectKey(screen.id, state.id, appearance))) { progress?.(++done, total); continue; }
       await assertCaptureTree(lane.repoRoot, tree);
       const recipe = state.web;
-      const context = await browser.newContext({ viewport: recipe.viewport, deviceScaleFactor: WEB_CAPTURE_SCALE, reducedMotion: 'reduce', colorScheme: appearance });
+      const key = webSubjectKey(screen.id, state.id, appearance);
+      const hot = ready.get(key);
+      if (hot && warm && !(await untrusted(hot, sigOf(recipe, appearance)))) {
+        try {
+          await hot.page.evaluate('document.fonts.ready');
+          await waitForQuiet(hot.page, hot.requests);
+          const { png, regions, truncated } = await captureWebPage(hot.page, hot.requests);
+          await assertCaptureTree(lane.repoRoot, tree);
+          signal?.throwIfAborted();
+          warm.pages.shot(hot);
+          stills.add({ subject: { screenId: screen.id, stateId: state.id, appearance }, source: 'web', web: recipe, webCapture: { truncated, elementsVersion: 2, chromeVersion: WEB_CAPTURE_CHROME_VERSION }, pinned: { top: 0, bottom: 0 }, title: screen.title, png, screen: recipe.viewport, regions, ...(screen.source ? { sourceFile: screen.source } : {}) });
+          await stills.done();
+          delete failures[key]; saveFailures();
+          progress?.(++done, total);
+          continue;
+        } catch (error) {
+          // Taken cold below instead; a stop or a newer tree ends the capture as it does there.
+          signal?.throwIfAborted(); await assertCaptureTree(lane.repoRoot, tree);
+          warm.pages.drop(lane.id, key, hot);
+        }
+      } else if (hot && warm) warm.pages.drop(lane.id, key, hot);
+      // In view with hot reload on: opened in the warm browser and kept open for the next version.
+      const keep = !!warm?.keep.has(key);
+      let kept = false;
+      const context = await (keep ? await warm!.pages.browser() : browser).newContext({ viewport: recipe.viewport, deviceScaleFactor: WEB_CAPTURE_SCALE, reducedMotion: 'reduce', colorScheme: appearance });
       // A hung font, script or navigation must not block the rest of the catalog indefinitely.
       const timeout = recipe.timeoutMs ?? 30_000;
       const deadline = setTimeout(() => { void context.close().catch(() => {}); }, timeout);
@@ -81,9 +124,10 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
         await page.evaluate('document.fonts.ready');
         await waitForQuiet(page, requests);
         const { png, regions, truncated } = await captureWebPage(page, requests);
-        requests.stop();
         await assertCaptureTree(lane.repoRoot, tree);
         signal?.throwIfAborted();
+        if (keep) { warm!.pages.keep(lane.id, key, sigOf(recipe, appearance), context, page, requests); kept = true; }
+        else requests.stop();
         stills.add({ subject: { screenId: screen.id, stateId: state.id, appearance }, source: 'web', web: recipe, webCapture: { truncated, elementsVersion: 2, chromeVersion: WEB_CAPTURE_CHROME_VERSION }, pinned: { top: 0, bottom: 0 }, title: screen.title, png, screen: recipe.viewport, regions, ...(screen.source ? { sourceFile: screen.source } : {}) });
         // Publish each finished preview and release its PNG before navigating to the next page.
         await stills.done();
@@ -96,7 +140,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
         failures[webSubjectKey(screen.id,state.id,appearance)] = {title:`${screen.title} / ${state.title}`,path:recipe.path,message:String(error instanceof Error ? error.message : error).slice(0,500)};
         saveFailures();
       }
-      finally { clearTimeout(deadline); await context.close(); }
+      finally { clearTimeout(deadline); if (!kept) await context.close(); }
       signal?.throwIfAborted();
       await assertCaptureTree(lane.repoRoot, tree);
       progress?.(++done, total);

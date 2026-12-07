@@ -288,6 +288,19 @@ Estimated or chosen, not measured:
 - The Duo on the canvas, and a Duo reload after a turn.
 - Any of this on Jip's own Mac or daemon.
 
+## Web lanes: hot reload (design, 7 December)
+
+**What a web lane has today.** The canvas shows a web lane's pages live, through Avec's proxy in front of the project's own dev server, so its HMR already updates what the owner sees. The stills are what a version keeps: history, the room, comments pinned to a page, the overview. After a turn every mapped page is taken again, up to four per batch, each one cold: a new browser context, the page loaded, its steps clicked through, fonts, the page's own requests, a scroll to the bottom and back, then the picture.
+
+**What hot reload adds.** The pages someone has in view stay open in the snapshot browser between versions, already past their steps. The dev server's HMR reaches them as it reaches the live page. When a version is made, each warm page is shot as soon as the update has landed and the page is quiet again: no load, no steps, no fonts. Pages not in view are taken cold as today, in the background.
+
+- **When the update has landed:** the page's own HMR line in its console (`[vite] hot updated`, `[Fast Refresh] done`), or 3 s without one, whichever comes first; then the quiet wait the cold path already uses (`web-quiet.ts`).
+- **When a warm page cannot be trusted, it is taken cold:** it reloaded itself (a full reload loses its steps), it shows the dev server's error overlay, its URL moved, the map changed its recipe, or the preview restarted on a new origin. The version check stays as it is: a still is kept only if the tree on disk is still the version's (`assertCaptureTree`).
+- **Limits:** at most 12 warm pages per lane (what in view holds), the oldest closed first; all closed when the preview stops, the lane's hot reload is turned off, or the daemon stops. One browser for every lane's warm pages, as today for cold captures.
+- **Same setting as native:** a web lane uses it when the project's hot reload is on (`hotReload` in settings, else `HOT_RELOAD_DEFAULT`). Off, nothing changes.
+
+**Measured first** (scratch Vite + React app, four pages: two routes in light and dark, an edit to the title, three rounds): cold, 3.6 to 3.8 s for the four stills; warm, 1.8 to 1.9 s from the save, every title right, every page took the update without a reload. On a heavier app the gap should be wider, since load, fonts and data are what the warm path skips; not measured yet.
+
 ## Open for Jip
 
 1. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.
