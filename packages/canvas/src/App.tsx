@@ -436,6 +436,12 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   }, [tool, narrow]);
 
   const say = useCallback((text: string, tone?: 'error') => setToast({ text, ...(tone ? { tone } : {}) }), []);
+  // A friend's first visit to a shared canvas: one hint, once per browser, once there is something to comment on.
+  useEffect(() => {
+    if (source !== 'room' || status !== 'ready' || layout.frames.length === 0 || storage.getItem('hint:comment') === '1') return;
+    storage.setItem('hint:comment', '1');
+    say(matchMedia('(pointer: coarse)').matches ? 'Tap a screen to comment.' : 'Click a screen to comment.');
+  }, [source, status, layout.frames.length, say]);
   const askTakes = useCallback(async (screenId: string, stateId: string | undefined, prompt: string, count: number): Promise<string | null> => {
     if (!laneId) return 'There is no lane here.';
     const id = newId('it');

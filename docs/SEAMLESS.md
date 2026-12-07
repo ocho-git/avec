@@ -284,7 +284,7 @@ Track B comes before setup because it changes what setup has to install.
 | C · Share in one button | Done | Jip's one share (the referrer) |
 | C · the friend's page names the project before sign-in | Partly: the title and preview card do; no picture of the screens on the page itself | Nothing |
 | C · one email invite that signs in | Not started | A Firebase service-account key as a Worker secret |
-| C · land on what changed, one hint | Not started | Nothing |
+| C · land on what changed, one hint | Done: a first look that cannot show everything readably centres the newest version's still; a shared canvas says "Tap (or Click) a screen to comment." once per browser | Nothing |
 | C · one address once shared | Not now | Jip's check 14 |
 | C · held stream instead of the poll | Done | Nothing |
 | Robust · status line and canvas chip in the same words | Partly | Nothing |
