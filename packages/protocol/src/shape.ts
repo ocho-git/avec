@@ -60,16 +60,45 @@ const version = obj({
   id: id, laneId: id, n: num, kind: str, tree: str, 'ref?': str, 'commit?': str, 'sessionId?': str, 'turnId?': id,
   files: arr(obj({ path: str, status: str, source: str })), summary: str, createdAt: num,
 });
+const region = obj({ kind: str, frame: rect, 'identifier?': str, 'label?': str, 'value?': str, 'parent?': str, 'component?': str, 'source?': str, 'classes?': str });
 const frame = obj({
   id: id, laneId: id, versionId: id, source: str, title: str, image: stillImage, capturedAt: num,
   subject: obj({ screenId: str, 'appearance?': str, 'stateId?': str, 'flowId?': str, 'stepIndex?': num, 'size?': str }),
-  regions: arr(obj({ kind: str, frame: rect, 'identifier?': str, 'label?': str, 'value?': str, 'parent?': str, 'component?': str, 'source?': str, 'classes?': str })),
+  regions: arr(region),
   'web?': obj({ path: str, viewport: size, 'ready?': str, 'timeoutMs?': num, 'steps?': arr(obj({ selector: str })) }),
   'webCapture?': obj({ truncated: bool }),
   'referenceFrameId?': id, 'sourceFile?': str, 'sourceLine?': num,
   'viewport?': size, 'pinned?': obj({ top: num, bottom: num }),
   'change?': obj({ fromFrameId: id, boxes: arr(rect), ratio: num }), 'sizePreview?': bool, 'details?': (v) => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v),
 });
+/** At most this many regions and change boxes in a still's details, and this long each of a region's texts. */
+export const MAX_DETAIL_REGIONS = 5000, MAX_DETAIL_BOXES = 2000, MAX_REGION_TEXT = 2000;
+const regionTexts = ['label', 'value', 'identifier', 'parent', 'component', 'source', 'classes'] as const;
+
+/**
+ * A still's details (`Frame.details`) as read from anywhere: every region and box checked as a frame's are in the
+ * log, at most so many, each region's texts at most `MAX_REGION_TEXT` long (cut when `cut`, refused otherwise).
+ * Undefined when it is not details at all.
+ */
+export function readDetails(value: unknown, cut = true): { regions: unknown[]; boxes: unknown[] } | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const v = value as Record<string, unknown>;
+  const boxes = v.boxes === undefined ? [] : v.boxes;
+  if (!Array.isArray(v.regions) || !Array.isArray(boxes) || v.regions.length > MAX_DETAIL_REGIONS || boxes.length > MAX_DETAIL_BOXES) return undefined;
+  if (!v.regions.every((r) => region(r)) || !boxes.every((b) => rect(b))) return undefined;
+  const regions: unknown[] = [];
+  for (const r of v.regions as Record<string, unknown>[]) {
+    const each = { ...r };
+    for (const f of regionTexts) {
+      if (typeof each[f] !== 'string' || (each[f] as string).length <= MAX_REGION_TEXT) continue;
+      if (!cut) return undefined;
+      each[f] = (each[f] as string).slice(0, MAX_REGION_TEXT);
+    }
+    regions.push(each);
+  }
+  return { regions, boxes };
+}
+
 /** At most this many stills in one `frames.captured`: the sizes of one state. */
 export const MAX_FRAMES_AT_ONCE = 16;
 // As `validateMap` checks it on the Mac before a map is logged: the canvas reads `app.web` and every list.

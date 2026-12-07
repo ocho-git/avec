@@ -1,5 +1,5 @@
 // The canvas's copy of the log, replayed into a state. One interface whatever the source.
-import { apply, emptyProgress, own, emptyState, framesOf, LogGapError, overlayProgress, SLICES, touches, type CanvasState, type FrameDetails, type LogEntry, type Op, type Presence, type Progress, type Slice } from '@avec/protocol';
+import { apply, emptyProgress, own, readDetails, emptyState, framesOf, LogGapError, overlayProgress, SLICES, touches, type CanvasState, type FrameDetails, type LogEntry, type Op, type Presence, type Progress, type Slice } from '@avec/protocol';
 import { ChatHub } from './chat.ts';
 import { ConversationHub } from './conversations.ts';
 import type { ChatTarget, ConversationCommand, ConversationResult, SelectedPick } from '@avec/protocol';
@@ -134,7 +134,8 @@ export class CanvasStore {
       if (!hash || own(state.frames, logged.id)!.regions.length) continue;
       let got = this.details.get(hash);
       if (!got) {
-        got = fetch(`${this.snapshot.imageBase}/details/${hash}`).then((r) => (r.ok ? (r.json() as Promise<FrameDetails>) : undefined)).catch(() => undefined);
+        // Checked as the log checks a frame's regions, whoever sent them: a bad file gives the still no regions.
+        got = fetch(`${this.snapshot.imageBase}/details/${hash}`).then((r) => (r.ok ? r.json() : undefined)).then((v) => readDetails(v) as FrameDetails | undefined).catch(() => undefined);
         this.details.set(hash, got);
       }
       void got.then((details) => {

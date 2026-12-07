@@ -1,7 +1,7 @@
 // Several stills of one state in one entry, and a frame's details kept beside the log.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { apply, badShape, emptyState, framesOf, fromHost, subjectKey, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
+import { apply, badShape, emptyState, framesOf, fromHost, MAX_DETAIL_REGIONS, MAX_REGION_TEXT, readDetails, subjectKey, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
 
 const lane: Lane = { id: 'lane_aaaaaaaa', title: 'a', platform: 'ios', repoRoot: 'a', branch: 'main', owner: 'p_jip', createdAt: 0 };
 const hash = (c: string) => c.repeat(32);
@@ -61,4 +61,18 @@ test('a reader from before the grouped op leaves it alone', () => {
   const unknown = { type: 'something.newer' } as unknown as Op;
   apply(state, { seq: 1, at: 1, actor: { kind: 'system' }, op: unknown });
   assert.equal(JSON.stringify(state.frames), before);
+});
+
+test('a still’s details are checked as a frame’s regions are: shape, count and text length', () => {
+  const ok = { kind: 'button', frame: { x: 0, y: 0, width: 10, height: 10 }, label: 'Go' };
+  assert.deepEqual(readDetails({ regions: [ok], boxes: [{ x: 1, y: 2, width: 3, height: 4 }] }), { regions: [ok], boxes: [{ x: 1, y: 2, width: 3, height: 4 }] });
+  assert.deepEqual(readDetails({ regions: [ok] }), { regions: [ok], boxes: [] }, 'no boxes: none');
+  assert.equal(readDetails({ regions: [{ kind: 'button' }] }), undefined, 'a region without a frame');
+  assert.equal(readDetails({ regions: [{ ...ok, frame: { x: 0, y: 0, width: '10', height: 10 } }] }), undefined, 'a frame that is not numbers');
+  assert.equal(readDetails({ regions: [ok], boxes: [{ x: 1 }] }), undefined, 'a box that is not a rectangle');
+  assert.equal(readDetails({ regions: Array.from({ length: MAX_DETAIL_REGIONS + 1 }, () => ok) }), undefined, 'too many');
+  assert.equal(readDetails('nonsense'), undefined);
+  const long = { ...ok, label: 'x'.repeat(MAX_REGION_TEXT + 5) };
+  assert.equal((readDetails({ regions: [long] })!.regions[0] as { label: string }).label.length, MAX_REGION_TEXT, 'a page cuts a long text');
+  assert.equal(readDetails({ regions: [long] }, false), undefined, 'the Worker refuses it');
 });

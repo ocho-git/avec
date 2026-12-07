@@ -82,6 +82,11 @@ test('a still’s details are kept once for the canvas, and only under the hash 
   assert.equal(await read.text(), body);
   assert.equal((await call(`/c/c1/details/${name}`)).status, 401, 'not for someone who is not on the canvas');
   assert.equal((await call(`/c/c1/details/${'c'.repeat(32)}`, { headers: asPerson })).status, 404);
+  // Named right, but not a still's details: refused, as the log refuses such regions.
+  for (const bad of [JSON.stringify({ regions: [{ kind: 'Button' }], boxes: [] }), JSON.stringify({ regions: [{ kind: 'Button', label: 'x'.repeat(2001), frame: { x: 1, y: 2, width: 3, height: 4 } }], boxes: [] }), 'not json']) {
+    const badName = createHash('sha256').update(bad).digest('hex').slice(0, 32);
+    assert.equal((await put(badName, bad)).status, 400, bad.slice(0, 40));
+  }
 });
 
 test('a second hello on a ready socket is not sent entries ahead of its catch-up', async () => {
@@ -162,7 +167,7 @@ test('when a Mac leaves, pages are told its progress is gone', async () => {
 });
 
 test('what a person has in view reaches the lane’s Mac as a hint, at most twice a second, and nothing else does', async () => {
-  const { connect, say } = await makeRoom();
+  const { connect, say, room } = await makeRoom();
   const a = (await connect(roomHeaders(new Headers(), macA, 'c1'))) as FakeSocket;
   const b = (await connect(roomHeaders(new Headers(), macB, 'c1'))) as FakeSocket;
   const page = (await connect(roomHeaders(new Headers(), { kind: 'person', person: anna, role: 'member' }, 'c1'))) as FakeSocket;
@@ -175,9 +180,17 @@ test('what a person has in view reaches the lane’s Mac as a hint, at most twic
   await say(page, { t: 'inView', laneId: 'lane_aaaaaa', keys: ['screen:*@iPhone SE 3', 'screen:Home/list'] });
   await say(page, { t: 'inView', laneId: 'lane_aaaaaa', keys: ['screen:Home/other'] });
   await say(page, { t: 'inView', laneId: 'lane_nothere', keys: ['screen:Home/list'] });
-  const hints = a.messages().filter((m) => m.t === 'inViewHint') as unknown as { laneId: string; keys: string[]; from: string }[];
-  assert.equal(hints.length, 1, 'the second within half a second is dropped');
-  assert.deepEqual([hints[0]!.laneId, hints[0]!.keys], ['lane_aaaaaa', ['screen:*@iPhone SE 3', 'screen:Home/list']]);
-  assert.equal(typeof hints[0]!.from, 'string');
+  const hints = () => a.messages().filter((m) => m.t === 'inViewHint') as unknown as { laneId: string; keys: string[]; from: string }[];
+  assert.equal(hints().length, 1, 'the second within half a second waits');
+  assert.deepEqual([hints()[0]!.laneId, hints()[0]!.keys], ['lane_aaaaaa', ['screen:*@iPhone SE 3', 'screen:Home/list']]);
+  assert.match(hints()[0]!.from, /^p_anna\//, 'who it is, for the Mac to bound each person');
+  await say(page, { t: 'inView', laneId: 'lane_aaaaaa', keys: ['screen:Home/newest'] });
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(hints().length, 2, 'the newest is sent when the half second ends');
+  assert.deepEqual(hints()[1]!.keys, ['screen:Home/newest']);
   assert.equal(b.messages().filter((m) => m.t === 'inViewHint').length, 0, 'only the lane’s own Mac');
+  // The page goes: the Mac is told it has nothing in view any more.
+  page.close(1000, 'bye');
+  await (room as unknown as { webSocketClose(ws: unknown): Promise<void> }).webSocketClose(page);
+  assert.deepEqual(hints().at(-1)!.keys, []);
 });

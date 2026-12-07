@@ -1,6 +1,6 @@
 // The Worker in front of every shared canvas. It decides who a request is from, then hands sockets to the
 // canvas's room and pictures to R2. Everything else is a file of the canvas page.
-import { thumbnailWidths } from '@avec/protocol';
+import { readDetails, thumbnailWidths } from '@avec/protocol';
 import { socialPreview, withSocialHead } from '../social.ts';
 import { handleApi, signedIn } from '../api.ts';
 import { apiDeps, devLogin, identify, type Env } from './auth.ts';
@@ -242,6 +242,10 @@ export default {
         if (!request.body || !(size > 0) || size > 2_000_000) return text(413, 'Details can be at most 2 MB.');
         const bytes = await request.arrayBuffer();
         if (await detailsName(bytes) !== details[1]) return text(400, 'The details do not match their name.');
+        // Checked as a frame's regions are in the log: every region and box, none too many, no text too long.
+        let parsed: unknown;
+        try { parsed = JSON.parse(new TextDecoder().decode(bytes)); } catch { parsed = undefined; }
+        if (!readDetails(parsed, false)) return text(400, 'These are not a still’s details.');
         await env.IMAGES.put(key, bytes, { httpMetadata: { contentType: 'application/json' }, customMetadata: { host: who.host } });
         return text(200, 'Stored.');
       }
