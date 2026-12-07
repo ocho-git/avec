@@ -1021,6 +1021,25 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
 
       // Which checkout a tool call works in, when the agent did not say: the folder it runs in, else its session's lane.
+      // The chat points its owner's open canvas at a screen or a thread: "show me checkout". Only this Mac's pages move.
+      if (req.method === 'POST' && url.pathname === '/tools/show') {
+        const body = await readJson(req);
+        const asker = typeof body.session === 'string' ? body.session : '';
+        const lane = store.state.lanes[lanes.sessionLane(asker) ?? ''] ?? lanes.laneAt(String(body.cwd ?? ''));
+        if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
+        const threadId = typeof body.thread === 'string' && body.thread ? body.thread : undefined;
+        const screen = typeof body.screen === 'string' && body.screen ? body.screen : undefined;
+        if (threadId && store.state.threads[threadId]?.anchor.laneId !== lane.id) return json(res, 404, { error: 'No such thread on this lane.' });
+        const screens = store.state.maps[lane.id]?.screens ?? [];
+        const found = screen ? screens.find((s) => s.id === screen) ?? screens.find((s) => s.title?.toLowerCase() === screen.toLowerCase()) : undefined;
+        if (screen && !found) return json(res, 404, { error: `No screen ${screen} in this lane's map. Screens: ${screens.slice(0, 30).map((s) => s.id).join(', ')}.` });
+        if (!threadId && !found) return json(res, 400, { error: 'Name a screen or a thread.' });
+        const stateId = typeof body.state === 'string' && body.state ? body.state : undefined;
+        const message = { t: 'show' as const, laneId: lane.id, ...(threadId ? { threadId } : { screenId: found!.id, ...(stateId ? { stateId } : {}) }) };
+        let pages = 0;
+        for (const show of shows) pages += show(message) ? 1 : 0;
+        return json(res, 200, { ok: true, pages, shown: threadId ? `thread ${threadId}` : found!.title ?? found!.id });
+      }
       if (req.method === 'GET' && url.pathname === '/tools/lane') {
         const at = (cwd: string | null) => (cwd ? lanes.laneAt(cwd) : undefined);
         const asker = url.searchParams.get('session') || (url.searchParams.get('codex') === '1' ? runningCodexSession() ?? '' : '');
@@ -1212,6 +1231,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   // The log, live. A canvas says how far it has got and receives everything after that.
   const sockets = new WebSocketServer({ noServer: true });
+  /** The open pages of this Mac's canvas, for `show_on_canvas`. */
+  const shows = new Set<(message: ServerMessage) => boolean>();
   http.on('upgrade', (req, socket, head) => {
     const url = parseAddress(req.url, port);
     if (!url) return void socket.end('HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n');
@@ -1247,6 +1268,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
   function serve(ws: WebSocket, viewer = false): void {
     const send = (message: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(message));
+    // Every page of this Mac's own canvas follows `show_on_canvas`, the viewer beside the chat too.
+    const show = (message: ServerMessage) => (ws.readyState === ws.OPEN ? (send(message), true) : false);
+    shows.add(show);
+    ws.on('close', () => shows.delete(show));
     let unsubscribe: (() => void) | undefined;
     let unlisten: (() => void) | undefined;
     let unprogress: (() => void) | undefined;

@@ -5,7 +5,7 @@ import { ConversationHub } from './conversations.ts';
 import type { ChatTarget, ConversationCommand, ConversationResult } from '@avec/protocol';
 import { PresenceHub } from './presence.ts';
 import { indexedCache, type LogCache } from './logcache.ts';
-import type { LogSource, ProposeResult, SourceHandle, SourceName, SourceSink, SourceStatus, UploadResult, You } from './source.ts';
+import type { LogSource, ProposeResult, SourceHandle, SourceName, SourceSink, SourceStatus, Shown, UploadResult, You } from './source.ts';
 
 export interface Snapshot {
   state: CanvasState;
@@ -28,6 +28,8 @@ export interface Snapshot {
   online: readonly string[] | null;
   /** On this Mac's own page while it shares: which Mac this is, and its owner in the room. */
   you: You | null;
+  /** The last place this Mac's agent asked the page to show, numbered so the same place twice still moves it. */
+  shown?: Shown & { n: number };
 }
 
 const allRevs = (n: number): Record<Slice, number> => Object.fromEntries(SLICES.map((s) => [s, n])) as Record<Slice, number>;
@@ -182,6 +184,9 @@ export class CanvasStore {
         this.progress = progress;
         overlayProgress(this.state, progress);
         this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, ['progress']) });
+      },
+      show: (target) => {
+        if (live) this.set({ shown: { ...target, n: (this.snapshot.shown?.n ?? 0) + 1 } });
       },
       hosts: (online) => {
         if (!live) return;

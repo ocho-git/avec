@@ -211,6 +211,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             sink.progress?.(message.progress);
           } else if (message.t === 'listening') {
             sink.listening?.(message.lanes);
+          } else if (message.t === 'show') {
+            sink.show?.({ laneId: message.laneId, ...(message.screenId ? { screenId: message.screenId } : {}), ...(message.stateId ? { stateId: message.stateId } : {}), ...(message.threadId ? { threadId: message.threadId } : {}) });
           } else if (message.t === 'hosts') {
             sink.hosts?.(message.online);
           } else if (message.t === 'here' || message.t === 'presence' || message.t === 'left') {

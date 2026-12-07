@@ -54,6 +54,8 @@ export type ClientMessage =
   | { t: 'progress'; progress: Progress };
 
 export type ServerMessage =
+  /** Not part of the log: this Mac's agent asks its owner's open canvas to show a screen or a thread (`show_on_canvas`). */
+  | { t: 'show'; laneId: string; screenId?: string; stateId?: string; threadId?: string }
   /** Where delivery and captures stand now, on every lane the sender knows of. Beside the log, never in it. */
   | { t: 'progress'; progress: Progress }
   | { t: 'conversation'; update: ConversationUpdate }

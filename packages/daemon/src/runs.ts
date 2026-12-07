@@ -55,7 +55,7 @@ const names = (card: RunWait, people: Who[]) => people.length === 1 + (card.othe
  * in its name.
  */
 const READING = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebFetch', 'WebSearch', 'TodoWrite', 'ToolSearch']);
-const AVEC_READING = /^mcp__plugin_avec_avec__(read_comment_context|reply_to_comment|build_app|capture_screens|approve)$/;
+const AVEC_READING = /^mcp__plugin_avec_avec__(read_comment_context|reply_to_comment|show_on_canvas|build_app|capture_screens|approve)$/;
 export const readsOnly = (tool: string): boolean => READING.has(tool) || AVEC_READING.test(tool);
 
 /**

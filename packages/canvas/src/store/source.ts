@@ -51,6 +51,8 @@ export interface SourceSink {
   you?(you: You | null): void;
   /** Other people on a shared canvas: who is here, where they point, who left; `drop` when the connection went. */
   people?(event: PeopleEvent): void;
+  /** This Mac's agent asks the page to show a screen or a thread (`show_on_canvas`). Not part of the log. */
+  show?(target: Shown): void;
   /** Part of a lane's conversation with its agent, or why it cannot be shown. */
   chat?(laneId: string, items: readonly ChatItem[], reset: boolean, closed?: string): void;
 }
@@ -96,3 +98,6 @@ export interface LogSource {
   readonly cacheKey?: string;
   start(sink: SourceSink): SourceHandle;
 }
+
+/** Where this Mac's agent asked the canvas to look: a screen (and state), or a thread. */
+export interface Shown { laneId: string; screenId?: string; stateId?: string; threadId?: string }

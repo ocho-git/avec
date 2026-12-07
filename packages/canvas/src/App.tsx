@@ -136,7 +136,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 }
 
 function ProjectCanvas({ store, controller, project }: { store: CanvasStore; controller: ViewportController; project: string | undefined }) {
-  const { state, rev, revs, source, status, imageBase, listening, online, you } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { state, rev, revs, source, status, imageBase, listening, online, you, shown } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [openingTitle] = useState(() => document.title.replace(/\s*· Avec$/, '') || 'Project');
   const [storage] = useState(() => projectStorage(`${location.pathname}:${project ?? 'fixture'}`));
   const [seen] = useState(() => createSeenStore(storage));
@@ -615,6 +615,12 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
+  // The chat asked to show something here ("show me checkout"): followed like a link, on the lane this page shows.
+  useEffect(() => {
+    if (!shown || shown.laneId !== laneId) return;
+    incoming.current = shown.threadId ? { kind: 'thread', laneId: shown.laneId, threadId: shown.threadId } : { kind: 'screen', laneId: shown.laneId, subject: { screenId: shown.screenId!, ...(shown.stateId ? { stateId: shown.stateId } : {}) } };
+    setLinkSeq((n) => n + 1);
+  }, [shown?.n]);
   useEffect(() => {
     if (incoming.current) return; // Not before an incoming link has been followed.
     const hash = currentLink ? linkHash(currentLink) : '';
