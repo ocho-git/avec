@@ -171,6 +171,8 @@ export const FIRST_BUILD_WAITS = 'Its first build waits for your yes on the canv
 const WAITING_FOR_OWNER = FIRST_BUILD_WAITS;
 /** The previews that ran when Avec stopped for an update, for the new version to start again. */
 const RESUME_PREVIEWS = 'resume-previews.json';
+/** A web project's pages kept open for hot reload close once nobody has said for this long what they have in view. */
+export const WARM_IDLE_MS = 3 * 60_000;
 
 /** A request's address, or undefined for one that is not an address at all (`//`, for one). */
 function parseAddress(path: string | undefined, port: number): URL | undefined {
@@ -349,7 +351,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!udid) webCaptures.set(lane.id, { versionId, abort });
         // Hot reload for a web lane: what is in view stays open and takes the dev server's updates (capture/web-warm.ts).
         // Never while guarded (`hot.reloads`): asked again just before each page is kept, and once the capture ends.
-        const warm = !udid && hot.reloads(lane) ? { pages: warmPages, keep: new Set(webInterested.get(lane.id) ?? []), allowed: () => hot.reloads(lane) } : undefined;
+        const warm = !udid && hot.reloads(lane) ? { pages: warmPages, keep: new Set(inView(lane.id)), allowed: () => hot.reloads(lane) } : undefined;
         if (!udid && !warm) warmPages.dropLane(lane.id);
         const result = !udid ? await captureWeb(store, lane, preview.origin!, versionId, AbortSignal.any([webCaptureAbort.signal, abort.signal]), (done, total) => {
           store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating', note: `Snapshots ${done} of ${total}` });
@@ -713,6 +715,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const recapturing = new Set<string>();
   const webCaptures = new Map<string, { versionId: string; abort: AbortController }>();
   const webInterested = new Map<string, string[]>();
+  // When someone last said what of a web project they have in view (the canvas says it again each minute). Pages kept
+  // open for hot reload close once nobody has for `WARM_IDLE_MS`, when the project retires, or its preview's server ends.
+  const webInterestAt = new Map<string, number>();
+  const inView = (laneId: string) => Date.now() - (webInterestAt.get(laneId) ?? 0) < WARM_IDLE_MS ? webInterested.get(laneId) ?? [] : [];
+  web.onServerExit = (laneId) => warmPages.dropLane(laneId);
+  const warmSweep = setInterval(guarded('closing idle warm pages', () => {
+    for (const laneId of warmPages.lanes()) {
+      const lane = own(store.state.lanes, laneId);
+      if (!lane || lane.retiredAt || !web.status(lane).running || !inView(laneId).length) warmPages.dropLane(laneId);
+    }
+  }), 30_000);
+  warmSweep.unref();
   let closing = false;
   const captureJobs = new Set<Promise<void>>();
   const captureAgain = new Map<string, { native: boolean; files: ChangedFile[]; agent?: 'codex' | 'claude' }>();
@@ -1091,7 +1105,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
               const requested=requestedWeb(lane);for(const key of keys)requested.add(key);
               store.setMeta(`web-capture-requested:${lane.id}`,JSON.stringify([...requested]));
             }
-            webInterested.set(lane.id,[...(webInterested.get(lane.id) ?? []).filter(k => !keys.includes(k)),...keys].slice(-12));
+            webInterested.set(lane.id,[...(webInterested.get(lane.id) ?? []).filter(k => !keys.includes(k)),...keys].slice(-12)); webInterestAt.set(lane.id, Date.now());
           }
           if (webRoute[2] === 'snapshots') {
             // Apply after the active batch releases its failure snapshot, otherwise its next
@@ -1777,6 +1791,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     for (const timer of catchUps.values()) clearTimeout(timer);
     catchUps.clear();
     clearInterval(staleTurns);
+    clearInterval(warmSweep);
     clearInterval(reportingTimer); clearInterval(chatTimer); if (chatLook) clearTimeout(chatLook);
     update.stop();
     webCaptureAbort.abort();

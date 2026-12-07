@@ -13,7 +13,7 @@ import type { Store } from '../store.ts';
 import { assertCaptureTree } from '../refresh.ts';
 import { webSubjectKey, currentWebCapture, WEB_CAPTURE_SCALE, WEB_CAPTURE_CHROME_VERSION } from './web-budget.ts';
 import { imageFile } from '../image-files.ts';
-import { landed, untrusted, WarmPages as WarmPagesClass, type Warm, type WarmPages } from './web-warm.ts';
+import { bounded, changedFiles, CHECK_MS, landed, relevant, untrusted, watchModules, WarmPages as WarmPagesClass, type Warm, type WarmPages } from './web-warm.ts';
 const appearanceScript = readFileSync(new URL('../web-appearance.js', import.meta.url), 'utf8');
 let installing: Promise<void> | undefined;
 // One snapshot browser across projects. Live frames use the viewer's browser independently.
@@ -59,17 +59,24 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
   const wanted = (screenId: string, stateId: string, appearance: string) => !subjects || subjects.has(webSubjectKey(screenId,stateId,appearance));
   const total = read.map.screens.reduce((sum, s) => sum + s.states.reduce((n,t) => n + (t.web ? captureAppearances(read.map).filter(a => wanted(s.id,t.id,a)).length : 0), 0), 0);
   let done = 0;
-  // Warm pages (web-warm.ts): the ones still to be trusted wait for their HMR update together, at most 3 s in all.
+  // Warm pages (web-warm.ts): each must have taken the update of what changed since its last still, or it is taken
+  // cold. They wait together, at most `LANDED_MS`; a page that does not answer is closed.
   const sigOf = (recipe: unknown, appearance: string) => JSON.stringify([origin, recipe, appearance, read.map.app.web!.theme ?? {}]);
   const ready = new Map<string, Warm>();
-  if (warm) {
+  if (warm && tree) {
+    const waits: Promise<void>[] = [];
     for (const screen of read.map.screens) for (const state of screen.states) for (const appearance of captureAppearances(read.map)) {
       const key = webSubjectKey(screen.id, state.id, appearance), w = warm.pages.get(lane.id, key);
       if (!w || !state.web || !wanted(screen.id, state.id, appearance) || captured.has(key)) continue;
-      if (await untrusted(w, sigOf(state.web, appearance))) warm.pages.drop(lane.id, key, w);
-      else ready.set(key, w);
+      const drop = () => warm.pages.drop(lane.id, key, w);
+      const sig = sigOf(state.web, appearance);
+      waits.push((async () => {
+        const fresh = await bounded(CHECK_MS, drop, () => untrusted(w, sig)).then((why) => !why, () => false)
+          && await landed(w, lane.repoRoot, relevant(w, lane.repoRoot, await changedFiles(lane.repoRoot, w.tree, tree).catch(() => ['?'])));
+        if (fresh) ready.set(key, w); else drop();
+      })());
     }
-    await Promise.all([...ready.values()].map((w) => landed(w)));
+    await Promise.all(waits);
   }
   try {
     for (const screen of read.map.screens) for (const state of screen.states) for (const appearance of captureAppearances(read.map)) {
@@ -80,14 +87,18 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
       const recipe = state.web;
       const key = webSubjectKey(screen.id, state.id, appearance);
       const hot = ready.get(key);
-      if (hot && warm && (warm.allowed?.() ?? true) && !(await untrusted(hot, sigOf(recipe, appearance)))) {
+      // The same deadline as a cold page: a warm page whose script hangs is closed, and the capture goes on cold.
+      const dropHot = () => { if (hot) warm?.pages.drop(lane.id, key, hot); };
+      if (hot && warm && tree && (warm.allowed?.() ?? true) && !(await bounded(CHECK_MS, dropHot, () => untrusted(hot, sigOf(recipe, appearance))).catch(() => 'it did not answer'))) {
         try {
-          await hot.page.evaluate('document.fonts.ready');
-          await waitForQuiet(hot.page, hot.requests);
-          const { png, regions, truncated } = await captureWebPage(hot.page, hot.requests);
+          const { png, regions, truncated } = await bounded(recipe.timeoutMs ?? 30_000, dropHot, async () => {
+            await hot.page.evaluate('document.fonts.ready');
+            await waitForQuiet(hot.page, hot.requests);
+            return captureWebPage(hot.page, hot.requests);
+          });
           await assertCaptureTree(lane.repoRoot, tree);
           signal?.throwIfAborted();
-          warm.pages.shot(hot);
+          warm.pages.shot(hot, tree);
           stills.add({ subject: { screenId: screen.id, stateId: state.id, appearance }, source: 'web', web: recipe, webCapture: { truncated, elementsVersion: 2, chromeVersion: WEB_CAPTURE_CHROME_VERSION }, pinned: { top: 0, bottom: 0 }, title: screen.title, png, screen: recipe.viewport, regions, ...(screen.source ? { sourceFile: screen.source } : {}) });
           await stills.done();
           delete failures[key]; saveFailures();
@@ -109,7 +120,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
       try {
         await context.addInitScript({ content: `window.name=${JSON.stringify('avec:')} + ${JSON.stringify(appearance)}; window.__avecThemeConfig=${JSON.stringify(JSON.stringify(read.map.app.web.theme ?? {}))};` + appearanceScript + quietScript });
         const page = await context.newPage(); page.setDefaultTimeout(Math.min(15_000,timeout));
-        const requests = trackRequests(page);
+        const requests = trackRequests(page), modules = keep ? watchModules(page, origin) : new Set<string>();
         const response = await page.goto(origin + recipe.path, { waitUntil: recipe.ready ? 'domcontentloaded' : 'load', timeout: recipe.timeoutMs ?? 20_000 });
         if (response && response.status() >= 400) throw Error(`Page returned HTTP ${response.status()}`);
         if (recipe.ready) await page.locator(recipe.ready).first().waitFor({ state: 'visible' });
@@ -126,7 +137,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
         const { png, regions, truncated } = await captureWebPage(page, requests);
         await assertCaptureTree(lane.repoRoot, tree);
         signal?.throwIfAborted();
-        if (keep && (warm!.allowed?.() ?? true)) { warm!.pages.keep(lane.id, key, sigOf(recipe, appearance), context, page, requests); kept = true; }
+        if (keep && tree && (warm!.allowed?.() ?? true)) { warm!.pages.keep(lane.id, key, sigOf(recipe, appearance), context, page, requests, tree, modules); kept = true; }
         else requests.stop();
         stills.add({ subject: { screenId: screen.id, stateId: state.id, appearance }, source: 'web', web: recipe, webCapture: { truncated, elementsVersion: 2, chromeVersion: WEB_CAPTURE_CHROME_VERSION }, pinned: { top: 0, bottom: 0 }, title: screen.title, png, screen: recipe.viewport, regions, ...(screen.source ? { sourceFile: screen.source } : {}) });
         // Publish each finished preview and release its PNG before navigating to the next page.
