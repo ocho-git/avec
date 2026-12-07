@@ -90,6 +90,9 @@ iPad and Mac groups are not built now.
 
 ## Built
 
+**Hot reload is off until the reload crash is fixed, then on by default again.** Hot reload stays the intended per-lane default (CLAUDE.md); while a reload can crash the host, a project reloads only when its owner turns it on in `settings.json` (`"hotReload": { "<lane id>": true }`). Off, every change is today's build, exactly (its settings and its folder), and the host from that build runs without the reload library: it still draws the other sizes and the exact stills, and it is never sent a reload. Turning the default back on is one line: `HOT_RELOAD_DEFAULT` in `packages/daemon/src/capture/hot.ts`.
+
+
 Branch `jip/fast-capture-5f70de`, not pushed. Everything below was measured through a throwaway daemon on the throwaway zwaailicht clone, on an iPhone 18 Pro simulator, with one edit to `IncidentDetail.swift` that coverage traces to 6 states (12 pictures in light and dark).
 
 ### What happens after a save
@@ -193,8 +196,8 @@ Adding a modifier or a subview changes the concrete type behind `some View`. The
   | IncidentDetail + NearbySheet | 6 of 6 |
 
   NearbySheet alone also crashed once right after a build. So it is not the number of libraries (a fresh host with one library crashes) and not one pair; IncidentDetail and NearbySheet (the screen with the map) together always do. The edits only change a string or a number. The cause is not found.
-- **After a crash the host does not start again until its simulator does** (6 of 6, and still not after a minute). dyld runs without the simulator's shared cache for that app only (`Library not loaded: /usr/lib/libSystem.B.dylib … no dyld cache`); Settings and the app itself start fine. A build does not help: its launch fails the same way. Shutting the simulator down and booting it took 2 to 5 s, and then the host started. Avec does not restart a project's simulator by itself (open for Jip, below).
-- **A host that stops by itself starts again from its build with the change as one library, once, before a build** (`restart`): about 8 s where a build takes minutes, when the simulator lets it start. If it stops again, or does not start, the next change builds.
+- **After a crash the host does not start again until its simulator does** (6 of 6, and still not after a minute). dyld runs without the simulator's shared cache for that app only (`Library not loaded: /usr/lib/libSystem.B.dylib … no dyld cache`); Settings and the app itself start fine. A build does not help: its launch fails the same way. Shutting the simulator down and booting it took 2 to 5 s, and then the host started. Avec restarts by itself only a simulator it made (the Duo's). A project's own simulator is never restarted silently: its owner's canvas shows "The simulator stopped after a hot reload." with **Restart it**, which only the owner can press; changes go to builds meanwhile.
+- **A reload that stops the host takes the project off hot reload until Avec starts again.** Said once in the log, and with the line above on the owner's canvas. A restart from the build with the change as one library was tried: it launched twice and crashed again twice, so it is gone.
 - **A 20-edit session across seven files** (IncidentDetail, AppClock, NearbySheet, TimeMachine, ExtraViews, Pins, PreviewSheet), each turn one edit, through the daemon on the clone. Seconds per reload by the files in its library: 1 file 1.8 to 2.1 s, 2 files 2.5 to 3.1 s, 3 files 3.0 to 4.3 s, 4 files 3.6 to 4.0 s, 5 files 3.6 to 4.5 s, 6 files 4.5 s. 3 of 17 reloads crashed the host: IncidentDetail + PreviewSheet + AppClock once, and both libraries that held NearbySheet. The restart launched both times it was tried and crashed again both times; a build followed. Three turns were lost to builds stopped by the next edit. The crash sequence asked for (IncidentDetail, then another file, three different files, the same file twice, back to the first) reloaded the first two and crashed on the third. **The caps:** past 6 files changed since the build, or after a reload over 5 s, the next change is a build and becomes the new start (`RELOAD_MAX_FILES`, `RELOAD_MAX_MS`). Six files took at most 4.5 s and seconds grow slowly; the crashes, not the seconds, are what a smaller library would help, and they do not follow the count.
 - **A map is capped at 1,500 pictures per change** (states with a preview × sizes × appearances).
 - **Network images get no second pass yet.**
@@ -246,4 +249,4 @@ Estimated or chosen, not measured:
 
 1. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.
 2. Is there an app that builds for iPad or Mac to test those groups with?
-3. **Restart a project's simulator after the host crashes?** On iOS 27.0 the host does not start again after a crash until its simulator does; a shutdown and boot takes 2 to 5 s. Without it the lane is stuck (reloads and builds both fail to launch the host) until someone restarts the simulator. A restart also drops the live view and the app's running state on that simulator for a few seconds.
+
