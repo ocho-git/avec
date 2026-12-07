@@ -215,6 +215,15 @@ function Demo() {
     const t = setTimeout(() => setStep('done'), WORK_MS);
     return () => clearTimeout(t);
   }, [step]);
+  // Once the new version is in, a divider slides to the middle: before on the left, after on the right, yours to drag.
+  const [split, setSplit] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    setSplit(0);
+    if (step !== 'done') return;
+    const t = setTimeout(() => setSplit(50), 900);
+    return () => clearTimeout(t);
+  }, [step, branch]);
   // The stills a branch can show, loaded before they are needed so a switch or a change never waits on the network.
   useEffect(() => {
     for (const l of PANE) for (const src of [...l.screens.map((s) => s.src), l.thread.before]) new Image().src = src;
@@ -354,9 +363,34 @@ function Demo() {
                         {s.title}
                         {asked && <span className="mc-version">{after ? 'New version' : step === 'working' ? 'Claude is working' : ''}</span>}
                       </figcaption>
-                      <div className="mc-phone">
+                      <div className="mc-phone" data-dragging={(asked && dragging) || undefined}>
                         <img src={asked ? thread.before : s.src} alt={`Coin, ${s.title}`} draggable={false} />
-                        {asked && <img src={s.src} alt="" aria-hidden={!after} className="mc-after" data-on={after || undefined} draggable={false} />}
+                        {asked && <img src={s.src} alt="" aria-hidden={!after} className="mc-after" data-on={after || undefined} draggable={false} style={after ? { clipPath: `inset(0 0 0 ${split}%)` } : undefined} />}
+                        {after && (
+                          <>
+                            <span className="mc-split-line" data-shown={split > 0 || undefined} style={{ left: `${split}%` }} aria-hidden="true">
+                              <span className="mc-split-knob" />
+                            </span>
+                            <span className="mc-split-tag" data-side="before" data-shown={split > 0 || undefined}>
+                              Before
+                            </span>
+                            <span className="mc-split-tag" data-side="after" data-shown={split > 0 || undefined}>
+                              After
+                            </span>
+                            <input
+                              type="range"
+                              className="mc-split"
+                              min={0}
+                              max={100}
+                              value={split}
+                              aria-label="Before and after"
+                              onChange={(e) => setSplit(Number(e.target.value))}
+                              onPointerDown={() => setDragging(true)}
+                              onPointerUp={() => setDragging(false)}
+                              onBlur={() => setDragging(false)}
+                            />
+                          </>
+                        )}
                         {asked && (
                           <button
                             type="button"
