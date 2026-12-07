@@ -7884,6 +7884,10 @@ button:disabled {
   margin: 0;
 }
 
+.mc-comment + .mc-comment {
+  margin-top: 10px;
+}
+
 .mc-who {
   display: block;
   margin-bottom: 2px;

@@ -1,6 +1,6 @@
 // avec.dev for someone not signed in: what Avec is and why you would want it, a prompt that sets it up from inside
 // Claude Code, a sample canvas to look around in, one change from comment to new version, and a way to sign in.
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RoomApi } from '../../auth/api.ts';
 import { releaseNotes, VERSION } from '../../release.ts';
 import { PANE, STORY } from './demo-story.ts';
@@ -79,6 +79,7 @@ export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void 
             <Shot src={STORY.before} label="Before" />
             <div className="landing-thread">
               <Bubble who={STORY.who} text={STORY.ask} />
+              <Bubble who={STORY.tag.who} text={STORY.tag.text} />
               <Bubble who="Claude" agent text={STORY.reply} />
               <p className="landing-thread-note">The reply is one line, with the before and after attached.</p>
             </div>
@@ -87,7 +88,7 @@ export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void 
         </section>
 
         <footer className="landing-foot">
-          <span>♥ Make AI collaborative again. By Ocho.</span>
+          <span>♥ Make AI collaborative again. By <a href="https://ocho.so">Ocho</a>.</span>
           <span className="landing-foot-links">
             <a href={GITHUB}>GitHub</a>
             <a href={X}>@jipvandervelde</a>
@@ -224,12 +225,20 @@ function Demo() {
                 Ran 2 commands <Ico d={CHEVRON_RIGHT} small />
               </p>
               {step !== 'asked' && (
-                <p className="lw-you lw-in" key={`ask-${branch}`}>
-                  <span className="lw-who">
-                    {thread.who}, on {screen}
-                  </span>
-                  {thread.ask}
-                </p>
+                <Fragment key={`ask-${branch}`}>
+                  <p className="lw-you lw-in">
+                    <span className="lw-who">
+                      {thread.who}, on {screen}
+                    </span>
+                    {thread.ask}
+                  </p>
+                  {thread.tag && (
+                    <p className="lw-you lw-in">
+                      <span className="lw-who">{thread.tag.who}</span>
+                      {thread.tag.text}
+                    </p>
+                  )}
+                </Fragment>
               )}
               {step === 'working' && <p className="lw-tool lw-in lw-working">Editing app.js and styles.css</p>}
               {step === 'done' && (
@@ -336,6 +345,12 @@ function Demo() {
                               <span className="mc-who">{thread.who}</span>
                               <Mention text={thread.ask} />
                             </p>
+                            {thread.tag && (
+                              <p className="mc-comment">
+                                <span className="mc-who">{thread.tag.who}</span>
+                                <Mention text={thread.tag.text} />
+                              </p>
+                            )}
                             {step === 'asked' && (
                               <button type="button" className="mc-send" onClick={() => setStep('working')}>
                                 Send to Claude
