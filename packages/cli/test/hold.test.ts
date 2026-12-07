@@ -43,7 +43,7 @@ test('the daemon lock is taken once, and taken over from a process that is gone'
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('avec stop leaves a hold that avec start lifts; two daemons started at once leave one running', async () => {
+test('avec stop leaves a hold that avec start lifts; two daemons started at once leave one running', { timeout: 90_000 }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'avec-stop-'));
   const port = await freePort();
   // A scratch HOME too: nothing here may reach the owner's own LaunchAgents.
@@ -57,12 +57,15 @@ test('avec stop leaves a hold that avec start lifts; two daemons started at once
     // Two daemons at once: one opens the store and serves, the other leaves before opening anything.
     daemons.push(...[0, 1].map(() => spawn(process.execPath, [cli, 'daemon'], { env, stdio: ['ignore', 'pipe', 'pipe'] })));
     const out = daemons.map((d) => { let text = ''; d.stdout!.on('data', (b) => { text += b; }); return () => text; });
-    const exited = daemons.map((d) => new Promise<number | null>((r) => d.on('exit', (code) => r(code))));
+    // `close`, not `exit`: a process can exit before what it wrote is read, and its line is what is checked.
+    const exited = daemons.map((d) => new Promise<number | null>((r) => d.on('close', (code) => r(code))));
     const first = await Promise.race(exited.map((p, i) => p.then(() => i)));
     assert.match(out[first]!(), /another avec daemon is starting or running; this one leaves/);
+    // The other one serves once it has started, however long a busy Mac takes; it is not given a fixed few seconds.
+    const other = daemons[1 - first]!;
     let up = false;
-    for (let i = 0; i < 50 && !up; i++) { up = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false); if (!up) await new Promise((r) => setTimeout(r, 100)); }
-    assert.ok(up, 'the other one serves');
+    while (!up && other.exitCode === null) { up = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false); if (!up) await new Promise((r) => setTimeout(r, 100)); }
+    assert.ok(up, `the other one serves: ${out[1 - first]!()}`);
     const started = await run(process.execPath, [cli, 'start', '--no-keep-alive'], { env });
     assert.match(started.stdout, /already running/);
     assert.equal(existsSync(join(home, 'held')), false, 'a start on purpose lifts the hold');

@@ -151,10 +151,15 @@ test("a person's own edits between turns are not credited to the agent", async (
 
 test('a session outside any lane is left alone', async () => {
   const elsewhere = temp('elsewhere');
+  // The tests before made versions, which are measured in the background (`version.measured`): settled first, so
+  // what comes after is this session's alone.
+  await daemon.lanes.measured();
   const seq = daemon.store.state.seq;
   assert.equal(await hook('UserPromptSubmit', 's-out', {}, elsewhere), undefined);
   await hook('Stop', 's-out', {}, elsewhere);
-  assert.equal(daemon.store.state.seq, seq, 'nothing was logged');
+  await daemon.lanes.measured();
+  const since = [...daemon.store.since(seq)];
+  assert.deepEqual(since.map((e) => e.op.type), [], 'nothing was logged');
   assert.equal((await fetch(`${base}/wait?session=s-out`, { headers: agent() })).status, 410, 'its waiter is told to stop asking');
 });
 

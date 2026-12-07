@@ -188,13 +188,14 @@ try {
           const titleAt = await variant.locator('.frame-title').boundingBox();
           if (titleAt) await page.mouse.click(titleAt.x + 4, titleAt.y + titleAt.height / 2);
           await page.waitForTimeout(400);
-          await page.locator('.panel-compare button', { hasText: 'Wipe' }).click();
+          // The keys, with the screen's panel open: its comment box does not take them.
+          await page.keyboard.press('KeyC');
           await page.waitForTimeout(300);
           const box = await variant.locator('.frame-still').boundingBox();
           if (box) { await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.5); await page.waitForTimeout(400); }
-          console.log(`compare wipe ${width}: ${JSON.stringify(await page.evaluate(() => ({ labels: [...document.querySelectorAll('.frame[data-comparing] .wipe-labels span')].map((n) => n.textContent), panel: document.querySelector('.panel-compare')?.textContent })))}`);
+          console.log(`compare wipe ${width}: ${JSON.stringify(await page.evaluate(() => ({ focus: document.activeElement?.tagName, labels: [...document.querySelectorAll('.frame[data-comparing] .wipe-labels span')].map((n) => n.textContent), panel: document.querySelector('.panel-compare')?.textContent })))}`);
           await page.screenshot({ path: join(out, `${label}-compare-wipe-${width}.png`) });
-          await page.locator('.panel-compare button', { hasText: 'Side by side' }).click();
+          await page.keyboard.press('Shift+KeyC');
           await page.waitForTimeout(700);
           console.log(`compare side ${width}: ${JSON.stringify(await page.evaluate(() => ({ title: document.querySelector('.compare-sheet h2')?.textContent, sides: [...document.querySelectorAll('.compare-side figcaption')].map((n) => n.textContent), boxes: document.querySelectorAll('.compare-boxes rect').length })))}`);
           await page.screenshot({ path: join(out, `${label}-compare-side-${width}.png`) });
@@ -206,6 +207,12 @@ try {
           await page.keyboard.press('Escape');
           await page.waitForTimeout(300);
           console.log(`compare closed ${width}: ${await page.locator('.compare-sheet').count()}`);
+          // Return writes on the still: then C is a letter in the comment, never a compare.
+          const comparingBefore = await page.locator('.frame[data-comparing]').count();
+          await page.keyboard.press('Enter');
+          await page.keyboard.press('KeyC');
+          await page.waitForTimeout(200);
+          console.log(`compare typing ${width}: ${JSON.stringify(await page.evaluate(() => ({ focus: document.activeElement?.tagName, text: (document.activeElement as HTMLTextAreaElement | null)?.value })))} comparing ${comparingBefore} → ${await page.locator('.frame[data-comparing]').count()}`);
         }
         await page.close();
       }
