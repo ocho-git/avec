@@ -3265,6 +3265,121 @@ button:disabled {
   padding-right: 8px;
 }
 
+/* The card a change made for someone else waits on, on its Mac's own page: a title, one line of facts, at most a
+   note or two, and the answers on their own row. Wraps instead of cutting words off. */
+.hold-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 440px;
+  max-width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--hairline), var(--shadow);
+  color: var(--text);
+  text-align: left;
+  pointer-events: auto;
+  animation: arrive 180ms var(--ease);
+}
+
+.hold-card[data-quiet] {
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.hold-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hold-card-body p {
+  margin: 0;
+}
+
+.hold-card-title {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  overflow-wrap: anywhere;
+}
+
+.hold-card[data-quiet] .hold-card-title {
+  font-weight: 500;
+}
+
+.hold-card-meta {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dim);
+}
+
+.hold-card-note {
+  position: relative;
+  margin-top: 6px !important;
+  padding-left: 14px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dim);
+  text-wrap: pretty;
+}
+
+.hold-card-note::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.hold-card-note[data-tone='warn']::before {
+  background: var(--orange);
+}
+
+.hold-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.hold-card-button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  background: var(--press);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  transition: background-color 120ms var(--ease), filter 120ms var(--ease);
+}
+
+.hold-card-button[data-strong] {
+  background: var(--accent);
+  color: #fff;
+}
+
+.hold-card-button:active {
+  filter: brightness(0.92);
+}
+
+.hold-card-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .hold-card-button:hover {
+    filter: brightness(0.96);
+  }
+}
+
 /* Other people on a shared canvas. Cursors sit in the layer that pans and zooms, and are drawn page-sized. */
 .peer-cursor {
   position: absolute;

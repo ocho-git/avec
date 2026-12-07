@@ -45,6 +45,8 @@ import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresence
 import { colourFor, type Selected } from './model/presence.ts';
 import { ChatField } from './ui/ChatField.tsx';
 import { SharedSimPanel } from './ui/SharedSimPanel.tsx';
+import { HoldCard } from './ui/HoldCard.tsx';
+import { holdView } from './model/hold.ts';
 import { Huddle } from './huddle/huddle.ts';
 import { canFloat, FaceCluster, FloatStrip, HuddleControls, openFloat, ScreenPips, type HuddleOptions } from './ui/HuddleUI.tsx';
 import { whereIsLog } from './store/where.ts';
@@ -1799,84 +1801,38 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           {runAsks.slice(0, 2).map(({ run, lane, mine }) => {
             const mac = mine ? 'this Mac' : macOf(ownerName(state, lane, viewer), false);
             const take = run.laneId !== lane.id ? takeById(state, run.laneId)?.take : undefined;
-            const untrusted = room && !trustedHere(state, lane.host) ? untrustedLine(mine ? 'your Mac' : mac) : null;
             // Everyone whose request is in the change: "Anna’s", "Anna and Bo’s".
             const names = [run.by, ...(run.others ?? [])].map((p) => personName(state, p.id, viewer.names, p.name));
-            const whose = `${names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`}’s`;
-            // The owner's own edits since are in the same version, and a yes builds them together.
-            const withMine = run.mine ? ', with your own edits since then in it,' : '';
             // One card for the repository: every worktree changed since, built together on a yes.
             const where = [lane.title, ...(run.also ?? []).map((a) => state.lanes[a.laneId]?.title ?? 'another worktree')];
-            const inWhere = where.length < 2 ? where.join('') : `${where.slice(0, -1).join(', ')} and ${where.at(-1)}`;
-            const unread = run.unread ? ` Avec could not read the change, so nothing builds until it can: ${run.unread}.${runDeclined(run) ? ' If it stays that way, check it by hand and choose Back to normal.' : ' If it stays that way, choose Don’t build, check it by hand, then Back to normal.'}` : '';
-            const working = run.working && runOpen(run) ? ' A chat is still working in this project, so this asks again once it stops.' : '';
             // A preview Avec did not start (the project's own dev server) keeps reloading edits: Avec cannot stop it.
             const web = state.maps[lane.id]?.app.web;
-            const ownServer = web && !web.command?.length ? ' Your own dev server for it keeps reloading these edits: Avec stops only what it started, so stop that server yourself until you answer.' : '';
-            const asked = run.since !== undefined ? ` Asked ${new Date(run.since).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}.` : '';
-            const firstBuild = !untrusted && run.firstBuild && run.by.id !== 'new-checkout' && (
-              <button type="button" className="text-button" onClick={() => void allowFirstBuild(run)}>
-                Allow its first build
-              </button>
-            );
-            if (runDeclined(run)) {
-              const who = run.declinedBy === viewer.me ? 'You' : personName(state, run.declinedBy ?? '', viewer.names);
-              return (
-                <div key={run.laneId} className="mac-notice" data-quiet>
-                  <span className="mac-notice-text">
-                    {who} said no to {whose} change in {inWhere}{withMine.replace(/,$/, '')}. Nothing in it builds until you build it after all, or go back to normal once you have fixed it by hand.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}{unread}{working}{ownServer}
-                  </span>
-                  {firstBuild}
-                  {!untrusted && (
-                    <button type="button" className="text-button" onClick={() => void backToNormal(run)}>
-                      Back to normal
-                    </button>
-                  )}
-                  {!untrusted && (
-                    <button type="button" className="text-button" onClick={() => void allowRun(run)}>
-                      Build it after all
-                    </button>
-                  )}
-                </div>
-              );
-            }
-            if (notTaken(run, lane, now, answered.current)) {
-              return (
-                <div key={run.laneId} className="mac-notice" data-quiet>
-                  <span className="mac-notice-text">{mine ? 'Your Mac' : mac} has not taken your yes to {whose} change. If it runs an older Avec, update Avec on that Mac; until then the change stays unbuilt.</span>
-                </div>
-              );
-            }
+            // Today: the time alone. Before: with the day.
+            const when = (t: number) => new Date(t).toLocaleString(undefined, { ...(new Date(t).toDateString() === new Date(now).toDateString() ? {} : { weekday: 'short' }), hour: 'numeric', minute: '2-digit' });
             const queued = queuedOn(state, run);
-            if (queued) {
-              return (
-                <div key={run.laneId} className="mac-notice" data-quiet>
-                  <span className="mac-notice-text">Building when {queued.agent === 'codex' ? 'Codex' : 'Claude'} finishes.</span>
-                </div>
-              );
-            }
+            const view = holdView({
+              kind: runDeclined(run) ? 'declined' : notTaken(run, lane, now, answered.current) ? 'notTaken' : queued ? 'queued' : 'waiting',
+              whose: `${listed(names)}’s`,
+              where: listed(where),
+              mac,
+              ...(take ? { take: take.letter } : {}),
+              ...(run.by.id === 'new-checkout' ? { newCheckout: run.by.name } : {}),
+              ...(run.firstBuild && run.by.id !== 'new-checkout' ? { firstBuild: true } : {}),
+              ...(run.mine ? { mine: true } : {}),
+              ...(run.since !== undefined ? { asked: when(run.since) } : {}),
+              ...(run.unread ? { unread: run.unread } : {}),
+              ...(run.working && runOpen(run) ? { working: true } : {}),
+              ...(web && !web.command?.length ? { ownServer: true } : {}),
+              untrusted: room && !trustedHere(state, lane.host) ? untrustedLine(mine ? 'your Mac' : mac) : null,
+              ...(run.declinedBy !== undefined ? { declinedBy: run.declinedBy === viewer.me ? 'You' : personName(state, run.declinedBy, viewer.names) } : {}),
+              ...(queued ? { agent: queued.agent === 'codex' ? 'codex' : 'claude' } : {}),
+            });
             return (
-              <div key={run.laneId} className="mac-notice">
-                <span className="mac-notice-text">
-                  {untrusted ?? (run.by.id === 'new-checkout'
-                    ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
-                    : run.firstBuild
-                      ? `${whose} change${withMine} is ready in ${inWhere}, whose build commands have not run on ${mac} yet.${asked}${unread}${working}${ownServer} Allow its first build on its own, or build and run both.`
-                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready in ${inWhere}.${asked}${unread}${working}${ownServer} Build and run it on ${mac}?`)}
-                </span>
-                {firstBuild}
-                {/* A take nobody wants is left unpicked; a no is for a lane's change. */}
-                {!untrusted && run.by.id !== 'new-checkout' && !take && (
-                  <button type="button" className="text-button" onClick={() => void declineRun(run)}>
-                    Don’t build
-                  </button>
-                )}
-                {!untrusted && (
-                  <button type="button" className="text-button" data-strong onClick={() => void allowRun(run)}>
-                    Build and run
-                  </button>
-                )}
-              </div>
+              <HoldCard
+                key={run.laneId}
+                view={view}
+                onAction={(action) => void (action === 'firstBuild' ? allowFirstBuild(run) : action === 'decline' ? declineRun(run) : action === 'back' ? backToNormal(run) : allowRun(run))}
+              />
             );
           })}
           {huddleNotice && (
@@ -2024,6 +1980,8 @@ function notTaken(run: RunWait, lane: { id: Id }, now: number, answered: Readonl
   return !!run.closes && answered.has(cardKey(run)) && run.allowedAt !== undefined && !run.queuedTurn && run.by.id !== 'new-checkout' && run.laneId === lane.id && now - run.allowedAt > 20_000;
 }
 const cardKey = (run: RunWait) => `${run.laneId}:${run.at}`;
+/** "Anna", "Anna and Bo", "Anna, Bo and Cas". */
+const listed = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
 /** The turn a yes on this card waits for, while it really is the running one: its Mac said so (`run.queued`). */
 function queuedOn(state: CanvasState, run: RunWait): Turn | undefined {

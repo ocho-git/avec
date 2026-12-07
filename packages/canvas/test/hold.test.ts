@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { holdView, type HoldInput } from '../src/model/hold.ts';
+
+const base: HoldInput = { kind: 'waiting', whose: 'Anna’s', where: 'Checkout', mac: 'this Mac', asked: '2:05 PM' };
+
+test('a waiting card says what is ready, when it was asked, and offers both answers', () => {
+  const view = holdView(base);
+  assert.equal(view.title, 'Anna’s change is ready in Checkout');
+  assert.equal(view.meta, 'Asked 2:05 PM');
+  assert.deepEqual(view.notes, []);
+  assert.deepEqual(view.actions, ['decline', 'build']);
+  assert.equal(view.quiet, false);
+});
+
+test('your own edits are a fact on the one line; a first build is a note with an answer of its own', () => {
+  const view = holdView({ ...base, mine: true, firstBuild: true });
+  assert.equal(view.meta, 'Asked 2:05 PM · With your edits since');
+  assert.deepEqual(view.notes, [{ tone: 'wait', text: 'Its build commands haven’t run on this Mac yet. You can allow just the first build.' }]);
+  assert.deepEqual(view.actions, ['firstBuild', 'decline', 'build']);
+});
+
+test('a chat still working is a note that sorts itself out; the answers stay', () => {
+  const view = holdView({ ...base, working: true });
+  assert.deepEqual(view.notes, [{ tone: 'wait', text: 'A chat is still working in this project. This asks again when it stops.' }]);
+  assert.deepEqual(view.actions, ['decline', 'build']);
+});
+
+test('a change Avec could not read says why, and what to do if it stays that way', () => {
+  const read = holdView({ ...base, unread: 'Checkout: fatal: index file corrupt' }).notes[0]!;
+  assert.equal(read.tone, 'warn');
+  assert.match(read.text, /^Avec can’t read the change: fatal: index file corrupt\. Nothing builds until it can\. If it stays that way, choose Don’t build/);
+  const moved = holdView({ ...base, unread: 'Checkout: The project’s git folder changed.' }).notes[0]!;
+  assert.match(moved.text, /^Avec can’t read the change because Checkout’s git folder changed\./);
+  assert.match(holdView({ ...base, kind: 'declined', unread: 'Checkout: x' }).notes[1]!.text, /check it by hand, then Back to normal\.$/);
+});
+
+test('said no to: a quiet card with Back to normal and Build it after all', () => {
+  const view = holdView({ ...base, kind: 'declined', declinedBy: 'You' });
+  assert.equal(view.title, 'You said no to Anna’s change');
+  assert.equal(view.meta, 'In Checkout');
+  assert.equal(view.quiet, true);
+  assert.deepEqual(view.actions, ['back', 'buildAfter']);
+});
+
+test('a take cannot be said no to; a browser the Mac does not trust gets no answers, only why', () => {
+  assert.deepEqual(holdView({ ...base, take: 'B' }).actions, ['build']);
+  assert.equal(holdView({ ...base, take: 'B' }).title, 'Anna’s take B is ready in Checkout');
+  const untrusted = holdView({ ...base, untrusted: 'Trust this browser on your Mac to answer.' });
+  assert.deepEqual(untrusted.actions, []);
+  assert.equal(untrusted.notes.at(-1)!.text, 'Trust this browser on your Mac to answer.');
+});
+
+test('a new worktree, a queued yes and a yes not taken', () => {
+  assert.equal(holdView({ ...base, newCheckout: 'Checkout' }).title, 'Checkout is new to Avec');
+  assert.deepEqual(holdView({ ...base, newCheckout: 'Checkout' }).actions, ['build']);
+  const queued = holdView({ ...base, kind: 'queued', agent: 'codex' });
+  assert.equal(queued.title, 'Building when Codex finishes');
+  assert.deepEqual(queued.actions, []);
+  assert.equal(holdView({ ...base, kind: 'notTaken', mac: 'Bo’s Mac' }).title, 'Bo’s Mac hasn’t taken your yes');
+});
