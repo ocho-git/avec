@@ -266,6 +266,21 @@ A direct harness on my own simulator: a fresh host each time, one preview open, 
 - **Change made:** a host with reloads now runs with `NO_CACHING=1`, so every reload compiles with the command the current build left in the kept log, and nothing in /tmp is shared between Avec homes or projects of the same name. Hot reload stays off by default: this is not a known fix.
 - **Next, when hot reload is tried again:** the 20-edit session over seven files that crashed 3 of 17 reloads, on a host started with the cache off. If it no longer crashes, the cache was it; if it does, the crash reports again, since this session saw none.
 
+### The reload crash, third session (7 December): 0 crashes in 67 reloads
+
+On what ships (main with the guard merged, `NO_CACHING=1`), through a throwaway daemon with hot reload on for the lane, each turn a prompt, one edit, a stop:
+
+| Session | Project, files | Reloads | Crashes | Builds (caps, restarts) |
+| --- | --- | --- | --- | --- |
+| 1 | zwaailicht clone: IncidentDetail, NearbySheet, AppClock, PreviewSheet, TimeMachine, ExtraViews, Pins | 16 | 0 | 4 |
+| 2 | the same 20 edits again | 16 | 0 | 4 |
+| 3 and 4 | Kassa, a second app written for this (a custom `ButtonStyle`, a wrapped `UITextView`, sheets, an `@Observable` model, `Canvas`, `Form`): 7 files | 17 and 18 | 0 | 3 and 2 |
+
+- **67 reloads, 0 crashes**, 32 on zwaailicht and 35 on Kassa. The same zwaailicht session crashed 3 of 17 before. Reloads took 1.1 to 7.8 s, median 2.2 s.
+- **What changed is not pinned down.** The second session's lead was InjectionLite's long-term command cache. A test against it: NearbySheet's command from another build, one where `Incident` had one more stored property, put in the cache, and NearbySheet reloaded with the cache on. The engine tried it, dropped it within 70 ms and compiled again from the build log: no crash in 4 reloads, the same as with the cache off (2). So a stale command in the cache does not get through on its own; what made the crash stop is still unknown.
+- **Found on the way, not fixed:** a flow step whose accessibility tree comes back with a 0 × 0 screen right after the app launches ("search-address", step 0, here) makes the whole capture fail ("no valid screen size"). After a build, that means the host is never launched with the library, and the next change builds again. It cost 3 turns in session 1. `Simulator.capture` could fall back to the last good size it already keeps (`this.screen`).
+- **Fixed on the way:** a project in a temporary folder (/private/tmp, /private/var) never reloaded, because Xcode logs those paths as /tmp and /var. Compile commands are now looked for under both (112e6a4).
+
 ### Measured and estimated
 
 Measured, on the clone through a throwaway daemon (iPhone 18 Pro simulator, iOS 27.0, Xcode 27):
