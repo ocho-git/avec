@@ -7859,7 +7859,7 @@ button:disabled {
 .mc-thread {
   position: absolute;
   z-index: 4;
-  width: clamp(200px, 29cqw, 270px);
+  width: clamp(250px, 33cqw, 300px);
   margin-top: -14px;
   padding: 12px 14px;
   border-radius: 14px;
@@ -8050,15 +8050,22 @@ button:disabled {
     display: none;
   }
   .mc-screen {
-    width: 40cqw;
+    width: 31cqw;
   }
   .mc-thread[data-side] {
-    left: calc(100% + 4cqw);
+    left: calc(100% + 3cqw);
     right: auto;
-    width: 47cqw;
+    width: 60cqw;
     min-width: 0;
     padding: 10px 12px;
     font-size: 12.5px;
+  }
+  .mc-send-round {
+    width: 24px;
+    height: 24px;
+  }
+  .mc-compose {
+    padding-left: 10px;
   }
 }
 

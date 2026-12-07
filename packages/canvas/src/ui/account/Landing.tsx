@@ -79,6 +79,7 @@ export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void 
             <Shot src={STORY.before} label="Before" />
             <div className="landing-thread">
               <Bubble who={STORY.who} text={STORY.ask} />
+              <Bubble who={STORY.tag.who} text={STORY.tag.text} />
               <Bubble who="Claude" agent text={STORY.reply} />
               <p className="landing-thread-note">The reply is one line, with the before and after attached.</p>
             </div>

@@ -1,12 +1,16 @@
 // Written by fixtures/demo.ts: the change on the demo canvas that the landing page tells. Do not edit by hand.
 export const STORY = {
-  "thread": "th_coinFreeze001",
-  "who": "Teo",
-  "screen": "Card",
-  "ask": "If I lose my card, Freeze shouldn’t be a switch at the bottom @claude",
-  "reply": "Freeze is now the first of three round buttons under the card, beside Details and PIN; the switch is gone.",
-  "before": "/demo/images/3a0c03654501bc99127401e817f409cd",
-  "after": "/demo/images/7e4230f7af55ff354599a5dae3a1c4f0"
+  "thread": "th_coinDayCards1",
+  "who": "Michel",
+  "screen": "Activity",
+  "ask": "Give each day its own card with its total, and show me what this week cost",
+  "tag": {
+    "who": "Jip",
+    "text": "@claude please update"
+  },
+  "reply": "Each day is a card with its total; this week’s spending sits on top as bars, today lit.",
+  "before": "/demo/images/aad123c89b33b19e6a4eca4186f0bff5",
+  "after": "/demo/images/06cfe3932e300d4b6521c3843db2b701"
 } as const;
 
 /** The drawn canvas in the landing page's window: each branch's screens and its one thread. */

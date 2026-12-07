@@ -307,9 +307,9 @@ for (const [hash, data] of images) {
 }
 console.log(`${images.size} images, ${(bytes / 1e6).toFixed(1)} MB, in ${OUT}`);
 
-// The change the landing page tells: Teo's Freeze on the card, before and after (the pane above tells the balance).
+// The change the landing page tells: Michel's day cards on activity-list, before and after (the pane opens on the balance).
 const framesOf = (laneId: string, key: string) => Object.values(state.frames).filter((f) => f.laneId === laneId && subjectKey(f.subject) === key).sort((a, b) => a.capturedAt - b.capturedAt);
-const cardFrames = framesOf(main.id, 'screen:Card/card');
+const dayFrames = framesOf(activity.id, 'screen:Activity/all');
 const src = (f: Frame) => `/demo/images/${f.image.hash}`;
 
 // The drawn canvas in the landing page's window: per branch, three screens in light, and the one thread asked there,
@@ -332,13 +332,14 @@ await writeFile(
   `// Written by fixtures/demo.ts: the change on the demo canvas that the landing page tells. Do not edit by hand.
 export const STORY = ${JSON.stringify(
     {
-      thread: FREEZE,
-      who: 'Teo',
-      screen: 'Card',
-      ask: freezeAsk.text,
-      reply: freezeReply,
-      before: `/demo/images/${cardFrames[0]!.image.hash}`,
-      after: `/demo/images/${cardFrames.at(-1)!.image.hash}`,
+      thread: CARDS,
+      who: 'Michel',
+      screen: 'Activity',
+      ask: cardsAsk.text,
+      tag: { who: 'Jip', text: cardsTag.text },
+      reply: cardsReply,
+      before: `/demo/images/${dayFrames[0]!.image.hash}`,
+      after: `/demo/images/${dayFrames.at(-1)!.image.hash}`,
     },
     null,
     2,
