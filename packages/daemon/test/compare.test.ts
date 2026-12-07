@@ -6,13 +6,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
-import { differsFromBase, type ElementRegion, type Frame, type Lane } from '@avec/protocol';
+import { baseLane, differsFromBase, SAME_RATIO, type ElementRegion, type Frame, type Lane } from '@avec/protocol';
 import { Comparisons } from '../src/compare.ts';
-import { roomCopy } from '../src/share.ts';
+import { FROM_ROOM, roomCopy } from '../src/share.ts';
 import { Store } from '../src/store.ts';
 import type { Lanes } from '../src/lanes.ts';
 
-const me = 'h_me';
+const me = 'host_me';
 /** A screen of 120 by 80 pixels at 2x: white, with a dark button that `at` moves along. */
 async function screen(at = 10, colour = '#223344'): Promise<Buffer> {
   const button = await sharp({ create: { width: 40, height: 20, channels: 3, background: colour } }).png().toBuffer();
@@ -26,7 +26,7 @@ function setup(t: test.TestContext) {
   const roomPictures = new Map<string, Buffer>();
   const asked: string[] = [];
   const room = { fromRoom: async (path: string) => { asked.push(path); return roomPictures.get(path.split('?')[0]!); } };
-  const comparisons = new Comparisons(store, lanes, () => room);
+  const comparisons = new Comparisons(store, lanes, () => room, 20);
   store.subscribe(comparisons.saw);
   t.after(() => comparisons.stop());
   let n = 0;
@@ -44,7 +44,7 @@ function setup(t: test.TestContext) {
     store.append({ kind: 'system' }, { type: 'frame.captured', frame });
     return frame;
   };
-  return { store, comparisons, lane, still, asked };
+  return { store, comparisons, lane, still, asked, roomPictures };
 }
 const said = (store: Store, frame: Frame) => store.state.compared?.[frame.id];
 
@@ -68,11 +68,11 @@ test('two checkouts on this Mac: an equal screen adds nothing, a changed one say
 
 test('a base on another Mac is read from the room’s copy: an equal screen still compares equal', async (t) => {
   const { store, comparisons, lane, still, asked } = setup(t);
-  const base = lane('lane_his', 'main', 'h_his'), mine = lane('lane_hers', 'main');
+  const base = lane('lane_his', 'main', 'host_his'), mine = lane('lane_hers', 'main');
   const b1 = await still(base.id, await screen());
   const equal = await still(mine.id, await screen());
   await comparisons.idle();
-  assert.ok(asked.some((p) => p.startsWith('images/') && p.includes('host=h_his')), 'his picture, as his Mac sent it');
+  assert.ok(asked.some((p) => p.startsWith('images/') && p.includes('host=host_his')), 'his picture, as his Mac sent it');
   assert.equal(said(store, equal)?.ratio, 0, 'packed the same way, the same screen matches');
   assert.equal(differsFromBase(store.state, equal), false);
   // His newer still is a new base: hers is compared again, and now differs.
@@ -86,7 +86,7 @@ test('a base on another Mac is read from the room’s copy: an equal screen stil
 
 test('regions that moved or are only in one still are named; a picture the room does not have is not guessed', async (t) => {
   const { store, comparisons, lane, still } = setup(t);
-  const base = lane('lane_main', 'main', 'h_his'), mine = lane('lane_b', 'feature');
+  const base = lane('lane_main', 'main', 'host_his'), mine = lane('lane_b', 'feature');
   const r = (identifier: string, x: number): ElementRegion => ({ identifier, kind: 'button', frame: { x, y: 15, width: 20, height: 10 } });
   await still(base.id, await screen(), [r('order', 5), r('cancel', 40)]);
   const f = await still(mine.id, await screen(), [r('order', 30), r('help', 0)]);
@@ -98,4 +98,86 @@ test('regions that moved or are only in one still are named; a picture the room 
   await comparisons.idle();
   assert.notEqual(said(store, f)?.baseFrameId, 'f_gone');
   assert.equal(differsFromBase(store.state, f), true);
+});
+
+test('regions not known on either side are unknown, not moved: the pixels alone say', async (t) => {
+  const { store, comparisons, lane, still } = setup(t);
+  const base = lane('lane_main', 'main', 'host_his'), mine = lane('lane_b', 'feature');
+  const r = (identifier: string, x: number): ElementRegion => ({ identifier, kind: 'button', frame: { x, y: 15, width: 20, height: 10 } });
+  await still(base.id, await screen());
+  const f = await still(mine.id, await screen(), [r('order', 5)]);
+  await comparisons.idle();
+  assert.equal(said(store, f)?.moved, null, 'the base has none, and no details to read them from');
+  assert.equal(differsFromBase(store.state, f), false, 'equal pixels: the same screen');
+});
+
+test('a base picture that could not be had says nothing, and is asked for again', async (t) => {
+  const { store, comparisons, lane, still, asked, roomPictures } = setup(t);
+  const base = lane('lane_main', 'main', 'host_his'), mine = lane('lane_b', 'feature');
+  const b = await still(base.id, await screen());
+  const kept = roomPictures.get(`images/${b.image.hash}`)!;
+  roomPictures.delete(`images/${b.image.hash}`);
+  const f = await still(mine.id, await screen());
+  await comparisons.idle();
+  assert.equal(said(store, f), undefined, 'no comparison without the base picture');
+  roomPictures.set(`images/${b.image.hash}`, kept);
+  for (let i = 0; i < 50 && !said(store, f); i++) { await new Promise((r) => setTimeout(r, 20)); await comparisons.idle(); }
+  assert.equal(said(store, f)?.ratio, 0, 'compared once the room has it');
+  assert.ok(asked.filter((p) => p.startsWith(`images/${b.image.hash}`)).length >= 2);
+});
+
+test('a hash or host that is not one is never put in a room address', async (t) => {
+  const { store, comparisons, lane, still, asked } = setup(t);
+  const base = lane('lane_main', 'main', 'host_his'), mine = lane('lane_b', 'feature');
+  await still(base.id, await screen());
+  // A Mac's lane with a host that is not one, and stills whose hashes are paths.
+  store.append({ kind: 'system' }, { type: 'lane.registered', lane: { ...store.state.lanes[base.id]!, host: 'host_his/../../api' } });
+  await still(mine.id, await screen());
+  await comparisons.idle();
+  assert.ok(asked.every((p) => FROM_ROOM.test(p)), JSON.stringify(asked));
+  for (const bad of ['images/../../api/hosts', 'images/' + 'a'.repeat(32) + '?host=host_x#y', 'images/' + 'a'.repeat(32) + '?host=host_his&x=1', 'details/' + 'a'.repeat(31) + '/', 'api/canvases']) assert.equal(FROM_ROOM.test(bad), false, bad);
+  assert.equal(FROM_ROOM.test(`images/${'a'.repeat(32)}?host=host_his`), true);
+});
+
+test('a base picture of another size is not decoded: changed all over', async (t) => {
+  const { store, comparisons, lane, still, roomPictures } = setup(t);
+  const base = lane('lane_main', 'main', 'host_his'), mine = lane('lane_b', 'feature');
+  const b = await still(base.id, await screen());
+  roomPictures.set(`images/${b.image.hash}`, await sharp({ create: { width: 9000, height: 9000, channels: 3, background: '#fff' } }).webp().toBuffer());
+  const f = await still(mine.id, await screen());
+  await comparisons.idle();
+  assert.equal(said(store, f), undefined, 'larger than any still: refused');
+  roomPictures.set(`images/${b.image.hash}`, await roomCopy(sharp(await screen()).resize(100, 80), 100));
+  const g = await still(mine.id, await screen(12));
+  await comparisons.idle();
+  assert.deepEqual(said(store, g)?.boxes, [{ x: 0, y: 0, width: 120, height: 80 }]);
+  assert.equal(said(store, g)?.ratio, 1);
+});
+
+test('a few stray pixels are the same screen; the threshold is one in ten thousand', async (t) => {
+  const { store, lane, still } = setup(t);
+  const base = lane('lane_main', 'main'), mine = lane('lane_b', 'feature');
+  const b = await still(base.id, await screen());
+  const f = await still(mine.id, await screen(11));
+  const say = (ratio: number) => store.append({ kind: 'system' }, { type: 'frame.compared', laneId: mine.id, frameId: f.id, baseFrameId: b.id, ratio, boxes: [], moved: null });
+  assert.equal(SAME_RATIO, 0.0001);
+  say(0.00009);
+  assert.equal(differsFromBase(store.state, f), false);
+  say(0.001);
+  assert.equal(differsFromBase(store.state, f), true);
+});
+
+test('the base is the main checkout the room saw first, whatever date a Mac gives its lane', (t) => {
+  const { store, lane } = setup(t);
+  const his = lane('lane_his', 'main', 'host_his');
+  const backdated = { ...lane('lane_eve', 'main', 'host_eve'), createdAt: 0 };
+  store.append({ kind: 'system' }, { type: 'lane.registered', lane: backdated });
+  assert.equal(baseLane(store.state, 'cv_kitchen')?.id, backdated.id, 'not seen by the room: by date, as on one Mac');
+  store.copyDown({ seq: 1, at: 1000, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: his.id } });
+  store.copyDown({ seq: 2, at: 2000, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: backdated.id } });
+  assert.equal(baseLane(store.state, 'cv_kitchen')?.id, his.id, 'seen first');
+  store.copyDown({ seq: 3, at: 1, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: backdated.id } });
+  assert.equal(baseLane(store.state, 'cv_kitchen')?.id, his.id, 'the first time counts');
+  store.copyDown({ seq: 4, at: 1, actor: { kind: 'person', id: 'p_eve', name: 'Eve' }, op: { type: 'lane.seen', laneId: backdated.id } } as never);
+  assert.equal(store.state.seenAt?.[backdated.id], 2000, 'only the room says it');
 });

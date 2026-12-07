@@ -23,6 +23,8 @@ export interface CanvasState {
   current: Record<Id, Record<string, Id>>;
   /** Per still: how it differs from its repository's base still (`frame.compared`), as its Mac said last. */
   compared?: Record<Id, Comparison>;
+  /** When the room first saw each shared lane (`lane.seen`): the order a repository's base is chosen by. */
+  seenAt?: Record<Id, Time>;
   threads: Record<Id, Thread>;
   comments: Record<Id, Comment>;
   /** Comment ids per thread, oldest first. */
@@ -183,7 +185,7 @@ export interface Wake {
 }
 
 /** What `frame.compared` says of a still. */
-export interface Comparison { baseFrameId: Id; ratio: number; boxes: Rect[]; moved: string[]; at: Time }
+export interface Comparison { baseFrameId: Id; ratio: number; boxes: Rect[]; /** Null when either still's regions were not known. */ moved: string[] | null; at: Time }
 
 export function emptyState(): CanvasState {
   return {
@@ -293,6 +295,11 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       (state.compared ??= {})[op.frameId] = { baseFrameId: op.baseFrameId, ratio: op.ratio, boxes: op.boxes, moved: op.moved, at: entry.at };
       break;
     }
+    case 'lane.seen':
+      // The room's word alone, and the first time counts.
+      if (entry.actor.kind !== 'system' || entry.origin) break;
+      (state.seenAt ??= {})[op.laneId] ??= entry.at;
+      break;
     case 'thread.opened':
       state.threads[op.thread.id] = op.thread;
       state.comments[op.comment.id] = op.comment;

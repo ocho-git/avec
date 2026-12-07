@@ -325,3 +325,20 @@ test('a Mac catching up sees what changed on its owner’s other Mac by name, an
   assert.deepEqual(waiting(room.hostHello('host_desk', 0, jip))?.changed, ['A.swift'], 'the same owner’s other Mac');
   assert.equal(waiting(room.hostHello('host_anna', 0, anna))?.changed, undefined, 'another person’s Mac');
 });
+
+test('the room dates a checkout of its repository when it first sees it; a Mac cannot date one itself', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  const checkout = { ...lane, repo: 'c1' };
+  const first = room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: checkout })], 5000);
+  assert.deepEqual(first.appended.map((e) => e.op.type), ['lane.registered', 'lane.seen']);
+  assert.equal(first.appended[1]!.origin, undefined, 'the room’s own entry, so the Mac that sent the lane gets it too');
+  assert.equal(room.deliver({ kind: 'host', host: 'host_mac', owner: jip }, first.appended)?.t, 'entries');
+  assert.equal(room.state.seenAt?.[checkout.id], 5000, 'at the room’s time, not the lane’s createdAt of 0');
+  assert.equal(room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: { ...checkout, title: 'again' } })], 9000).appended.length, 1, 'once');
+  let other = 0;
+  const theirs = (op: Op): LogEntry => ({ seq: ++other, at: 1, actor: { kind: 'system' }, op });
+  const eve = room.forward('host_eve', anna, [theirs({ type: 'lane.registered', lane: { ...checkout, id: 'lane_evemain', createdAt: -1 } }), theirs({ type: 'lane.seen', laneId: 'lane_evemain' })], 7000);
+  assert.deepEqual(eve.refused.map((r) => r.seq), [2], 'only the room says when it saw a lane');
+  assert.equal(room.state.seenAt?.['lane_evemain'], 7000);
+});

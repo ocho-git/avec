@@ -7,9 +7,18 @@ import type { CanvasState } from './state.ts';
 /** The branches a repository's base is taken from. */
 export const DEFAULT_BRANCHES = ['main', 'master', 'trunk'];
 
-/** The checkouts of one repository on the canvas (`Lane.repo`), oldest first, without retired ones. */
+/**
+ * The checkouts of one repository on the canvas (`Lane.repo`), without retired ones: first those the room has seen, in
+ * the order it first saw them (`lane.seen`, the room's own time), then any it has not yet, by when they were made.
+ * A lane's own `createdAt` is its Mac's word, so it orders only lanes the room has not dated.
+ */
 export function checkoutsOf(state: CanvasState, repo: string): Lane[] {
-  return Object.values(state.lanes).filter((l) => l.repo === repo && !l.retiredAt).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  const seen = (l: Lane) => state.seenAt?.[l.id];
+  return Object.values(state.lanes).filter((l) => l.repo === repo && !l.retiredAt).sort((a, b) => {
+    const [x, y] = [seen(a), seen(b)];
+    if (x !== undefined || y !== undefined) return x === undefined ? 1 : y === undefined ? -1 : x - y || (a.id < b.id ? -1 : 1);
+    return a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1);
+  });
 }
 
 /**
@@ -52,8 +61,15 @@ export function differsFromBase(state: CanvasState, frame: Frame): boolean {
   if (base.image.hash === frame.image.hash) return false;
   const said = state.compared?.[frame.id];
   if (!said || said.baseFrameId !== base.id) return true;
-  return said.ratio > 0 || said.moved.length > 0;
+  // Unknown regions (`null`): the pixels alone say.
+  return said.ratio > SAME_RATIO || (said.moved?.length ?? 0) > 0;
 }
+
+/**
+ * Up to this share of pixels may differ and the screen still counts as the same: one in ten thousand, a few stray
+ * pixels of anti-aliasing or a blinking caret, never a changed word (a short word on a phone still is about 1 in 1000).
+ */
+export const SAME_RATIO = 0.0001;
 
 /** The element regions in one still and not the other, or in both at different places (more than a point apart). */
 export function movedRegions(a: Frame['regions'], b: Frame['regions']): string[] {

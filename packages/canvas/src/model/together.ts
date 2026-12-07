@@ -1,7 +1,7 @@
 // A repository with several checkouts on the canvas, by screen (docs/PLAN.md "Two people, one project", slice 3):
 // each screen's base still, from the default branch's checkout, with a variant beside it from each checkout whose still
 // differs. The lane filter picks this, every checkout's stills, or one checkout as it was before.
-import { baseLane, checkoutsOf, DEFAULT_BRANCHES, differsFromBase, type CanvasState, type Frame, type Lane } from '@avec/protocol';
+import { baseLane, checkoutsOf, DEFAULT_BRANCHES, differsFromBase, subjectKey, type CanvasState, type Frame, type Lane } from '@avec/protocol';
 import { framesAsOf } from './versions.ts';
 
 /** `screens`: the base and what differs from it; `all`: every checkout's stills; `one`: the opened checkout alone. */
@@ -42,4 +42,17 @@ export function checkoutFrames(state: CanvasState, lane: Lane | undefined, filte
     }
   }
   return out;
+}
+
+/**
+ * A repository's rows with this checkout's live pages: each of its stills swapped in place for its live page, and a
+ * page of a screen no row has yet at the end. Other checkouts' stills are left as they are, and a screen this
+ * checkout matches the base on stays the base's alone.
+ */
+export function liveAmong(rows: Frame[], laneId: string, live: Frame[]): Frame[] {
+  const key = (f: Frame) => subjectKey(f.subject);
+  const byKey = new Map(live.map((f) => [key(f), f]));
+  const out = rows.map((f) => (f.laneId === laneId ? byKey.get(key(f)) ?? f : f));
+  const placed = new Set(rows.map(key));
+  return [...out, ...live.filter((f) => !placed.has(key(f)))];
 }

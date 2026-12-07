@@ -314,6 +314,10 @@ export class Room {
       }
       try {
         appended.push(this.#append(taken));
+        // The first time the room sees a lane, said by the room at its own time: what orders a repository's
+        // checkouts (`baseLane`), so no Mac can date its lane into being the base. Only a checkout of the canvas's
+        // repository takes part; one from before this gets its date when it next registers.
+        if (taken.op.type === 'lane.registered' && taken.op.lane.repo && !this.state.seenAt?.[taken.op.lane.id]) appended.push(this.#append({ at: now, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: taken.op.lane.id } }));
       } catch (error) {
         console.error(`canvas ${this.canvasId}: entry ${entry.seq} from ${host} not taken: ${error instanceof Error ? error.message : String(error)}`);
         // Storage failed: nothing of it was kept, and the Mac must send it again. Its place stays where it was,

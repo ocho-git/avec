@@ -2,7 +2,7 @@ import { own, DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf,
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { checkoutFrames, CHECKOUT_FILTERS, sharedCheckouts, type CheckoutFilter } from './model/together.ts';
+import { checkoutFrames, CHECKOUT_FILTERS, liveAmong, sharedCheckouts, type CheckoutFilter } from './model/together.ts';
 import { barTitle, firstProject, projectId, projectStorage, projectUrl, switcherProjects } from './model/projects.ts';
 import { friendFirstLook, friendLevelChanged } from './model/friend.ts';
 import { LocalHome } from './ui/account/LocalHome.tsx';
@@ -318,7 +318,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     let stills = together ?? framesAsOf(state, laneId, picked ?? undefined);
     const reference = selection?.kind === 'thread' ? state.frames[state.threads[selection.threadId]?.anchor.web?.referenceFrameId ?? ''] : undefined;
     if (reference && reference.laneId === laneId) stills = stills.map(f => f.subject.screenId === reference.subject.screenId && f.subject.stateId === reference.subject.stateId && (f.subject.appearance ?? 'light') === (reference.subject.appearance ?? 'light') && !f.subject.flowId ? reference : f);
-    const all = liveWeb && !together ? withWebFrames(stills, map, lane, versions[0]?.id ?? '') : stills;
+    // This checkout's live pages, where its own stills are; other checkouts' stills stay stills (model/together.ts).
+    const all = !liveWeb ? stills : !together ? withWebFrames(stills, map, lane, versions[0]?.id ?? '') : liveAmong(stills, laneId, withWebFrames(stills.filter((f) => f.laneId === laneId), map, lane, versions[0]?.id ?? ''));
     const sized = (f: Frame) => deviceSize === 'all' || (deviceSize === 'own' || !sizes.includes(deviceSize) ? !f.subject.size : (sizeOf(f) ?? deviceSize) === deviceSize);
     return all.filter(sized).filter(f => appearance === 'both' || (f.subject.appearance ?? 'light') === appearance).filter(f=>f.subject.flowId || !map?.screens.some(s=>s.id===f.subject.screenId && s.webTemplate) || shownScreens.has(f.subject.screenId)).map(f => f.web && webSizes[f.id] ? { ...f, viewport: webSizes[f.id]! } : f);
   }, [state, revs.frames, revs.threads, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance, deviceSize, sizes, checkouts, checkoutFilter, names, revs.lanes]);

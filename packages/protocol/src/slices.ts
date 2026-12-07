@@ -14,6 +14,7 @@ export function touches(op: Op): readonly Slice[] {
   switch (op.type) {
     case 'work.updated': case 'capture.updated': return ['progress'];
     case 'lane.registered': return ['lanes', 'versions', 'frames'];
+    case 'lane.seen': return ['lanes'];
     case 'turn.started': return ['turns'];
     case 'file.changed': return ['turns'];
     case 'agent.message': return ['activity'];
@@ -45,7 +46,7 @@ export function touches(op: Op): readonly Slice[] {
 
 /** Which state fields belong to each slice. The test checks that an op changes no field outside its slices. */
 export const SLICE_FIELDS: Record<Slice, readonly string[]> = {
-  lanes: ['lanes'], versions: ['versions', 'laneVersions'], frames: ['frames', 'current', 'compared'], maps: ['maps'],
+  lanes: ['lanes', 'seenAt'], versions: ['versions', 'laneVersions'], frames: ['frames', 'current', 'compared'], maps: ['maps'],
   threads: ['threads', 'comments', 'threadComments'], strokes: ['strokes'], media: ['media'], turns: ['turns', 'running'],
   activity: ['activity'], approvals: ['approvals'], grants: ['grants', 'removed'], answers: ['answers'], seen: ['seen'],
   delivery: ['delivered', 'deliveredByAgent', 'held'], progress: ['work', 'captures'], builds: ['builds'],

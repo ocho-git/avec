@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { apply, emptyState, type Actor, type Frame, type Lane, type Op } from '@avec/protocol';
-import { checkoutFrames, sharedCheckouts } from '../src/model/together.ts';
+import { checkoutFrames, liveAmong, sharedCheckouts } from '../src/model/together.ts';
 
 const sys: Actor = { kind: 'system' };
 function canvas() {
@@ -48,4 +48,11 @@ test('by screen: the base’s stills, and a variant only where a checkout’s di
   // Its own Mac's word only: a person cannot say a still matches.
   log({ type: 'frame.compared', laneId: port.id, frameId: fresh.id, baseFrameId: menu.id, ratio: 0, boxes: [], moved: [] }, { kind: 'person', id: 'p_jip', name: 'Jip' });
   assert.equal(state.compared?.[fresh.id], undefined);
+});
+
+test('by screen, this checkout’s live pages take the place of its own stills only', () => {
+  const f = (id: string, laneId: string, screenId: string) => ({ id, laneId, subject: { screenId } }) as never;
+  const rows = [f('b1', 'base', 'Home'), f('m1', 'mine', 'Home'), f('b2', 'base', 'Cart')];
+  const live = [f('web_home', 'mine', 'Home'), f('web_cart', 'mine', 'Cart'), f('web_new', 'mine', 'New')];
+  assert.deepEqual(liveAmong(rows, 'mine', live).map((x: { id: string }) => x.id), ['b1', 'web_home', 'b2', 'web_new']);
 });
