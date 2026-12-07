@@ -101,8 +101,17 @@ const gh = createServer((req, res) => {
   if (u === '/repos/ocho-git/avec/releases/latest') return void res.end(JSON.stringify({ tag_name: `v${latest}`, html_url: `https://github.com/ocho-git/avec/releases/tag/v${latest}`, assets: assets(latest) }));
   const m = /^\/ocho-git\/avec\/releases\/download\/v([\d.]+)\/(.+)$/.exec(u);
   if (m && out[m[1]] && existsSync(join(out[m[1]], m[2]))) return void res.end(readFileSync(join(out[m[1]], m[2])));
+  // The stand-in room, for the share seeded below: who the Mac is linked for, by its token.
+  if (u === '/api/host/owner') {
+    room.asked.push(req.headers.authorization ?? '');
+    if (req.headers.authorization !== 'Bearer tok_upgrade') return void res.writeHead(401).end();
+    return void res.end(JSON.stringify({ canvas: 'cv_upgrade', owner: { id: 'p_upgrade_owner', name: 'Owner' } }));
+  }
   res.writeHead(404).end();
 });
+// It only notes that the Mac dialed its socket: no welcome, so nothing is copied either way.
+const room = { asked: [], dialed: [] };
+gh.on('upgrade', (req, socket) => { room.dialed.push(req.url ?? ''); socket.destroy(); });
 await new Promise((r) => gh.listen(0, '127.0.0.1', r));
 const port = 47000 + Math.floor(Math.random() * 900);
 const env = {
@@ -160,7 +169,14 @@ try {
   check(setup.status === 0, `${FROM} avec setup claude (LaunchAgent on the stand-in, project, Claude plugin in a scratch config)`, setup.out);
   const h0 = await health();
   check(!!h0?.ok, `${FROM} daemon up on ${port}`, JSON.stringify(h0));
-  check(existsSync(join(home, 'Library', 'LaunchAgents', 'dev.avec.daemon.plist')), `${FROM} wrote its LaunchAgent as dev.avec.daemon under the scratch HOME`);
+  // The job's label by the previous version's own rule: since 0.5.1 a data folder or port other than the owner's own
+  // gets a label of its own (dev.avec.daemon.<hash>), so a test never names the owner's job; 0.4.1 always used
+  // dev.avec.daemon. Either way the file is under the scratch HOME, never the owner's.
+  const fromLabel = existsSync(join(trees.from, 'packages/daemon/src/launch-label.ts'))
+    ? (await import(join(trees.from, 'packages/daemon/src/launch-label.ts'))).launchLabel(avecHome, port) : 'dev.avec.daemon';
+  const plist = join(home, 'Library', 'LaunchAgents', `${fromLabel}.plist`);
+  check(existsSync(plist) && readdirSync(join(home, 'Library', 'LaunchAgents')).length === 1, `${FROM} wrote its LaunchAgent as ${fromLabel} under the scratch HOME, and nothing else there`, existsSync(join(home, 'Library', 'LaunchAgents')) ? readdirSync(join(home, 'Library', 'LaunchAgents')).join(' ') : 'no LaunchAgents folder');
+  check(readFileSync(plist, 'utf8').includes(join(prefix, 'current')) && (FROM === '0.4.1' || calls().some((c) => c.includes(fromLabel))), `${FROM}'s LaunchAgent runs the release by its current link and was loaded on the stand-in launchctl`, `${readFileSync(plist, 'utf8').slice(0, 600)}\n${calls().join(' | ')}`);
   const laneId = /"(lane_[A-Za-z0-9]+)"/.exec(await replay())?.[1];
   check(!!laneId, `a project: ${laneId}`);
   // State: a comment thread with a reply, a kept picture, a turn with an edit (Avec's own snapshot repo).
@@ -190,7 +206,32 @@ try {
   const claudeList = () => (spawnSync('claude', ['plugin', 'list'], { env, encoding: 'utf8' }).stdout ?? '').split('\n').filter((l) => /Version|avec@/.test(l)).join(' ').replace(/\s+/g, ' ');
   console.log(`     plugin before: ${claudeList().split('\n').filter((l) => /avec/i.test(l)).join(' | ').slice(0, 200)}`);
 
-  console.log(`     ${FROM} LaunchAgent runs: ` + [...readFileSync(join(home, 'Library', 'LaunchAgents', 'dev.avec.daemon.plist'), 'utf8').matchAll(/<string>([^<]*)<\/string>/g)].slice(1, 4).map((m) => m[1]).join(' '));
+  console.log(`     ${FROM} LaunchAgent runs: ` + [...readFileSync(plist, 'utf8').matchAll(/<string>([^<]*)<\/string>/g)].slice(1, 4).map((m) => m[1]).join(' '));
+  // What a room leaves on a Mac that shares one project, written as the previous version keeps it, since this run has
+  // no real room: the identity the room's welcome gave (one canvas, before canvases were counted apart: the cursor
+  // under `roomHead`), a browser trusted under the previous version's id rule, and the project's share link, which
+  // points at the stand-in. The daemon is running; it reads these when the update starts the new version.
+  const canvasId = 'cv_upgrade', ownerId = 'p_upgrade_owner', legacyHead = 7;
+  const { DatabaseSync } = await import('node:sqlite');
+  const deviceKey = (() => { const jwk = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' }); return { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y }; })();
+  const fromDevices = await import(join(trees.from, 'packages/daemon/src/devices.ts'));
+  const oldDeviceId = fromDevices.deviceIdOf.length === 1 ? fromDevices.deviceIdOf(deviceKey) : undefined;
+  {
+    const db = new DatabaseSync(join(avecHome, 'canvas.sqlite'));
+    const set = db.prepare('insert into meta (key, value) values (?, ?) on conflict (key) do update set value = excluded.value');
+    set.run('identity', JSON.stringify({ host: 'h_upgrade_mac', owner: { id: ownerId, name: 'Owner' }, canvasOwner: ownerId }));
+    set.run('canvasId', canvasId);
+    set.run('canvasOwner', ownerId);
+    set.run('roomHead', String(legacyHead));
+    set.run('roomLogId', 'rl_upgrade');
+    if (oldDeviceId) db.prepare('insert into devices (id, person, name, key, trusted_at) values (?, ?, ?, ?, ?)').run(oldDeviceId, ownerId, 'Old browser', JSON.stringify(deviceKey), Date.now());
+    db.close();
+  }
+  const shareConfig = { url: `http://127.0.0.1:${gh.address().port}`, canvasId, laneId, host: 'h_upgrade_mac', token: 'tok_upgrade' };
+  for (const name of ['share.json', `share-${laneId}.json`]) writeFileSync(join(avecHome, name), JSON.stringify(shareConfig, null, 2), { mode: 0o600 });
+  const settingsBefore = existsSync(join(avecHome, 'settings.json')) ? readFileSync(join(avecHome, 'settings.json'), 'utf8') : undefined;
+  console.log(`     seeded a ${FROM} share of ${canvasId} (room head ${legacyHead}), its identity, ${oldDeviceId ? `a browser trusted as ${oldDeviceId}` : 'no trusted browser (the previous version had no id rule to copy)'}; settings.json ${settingsBefore === undefined ? 'absent' : 'present'}`);
+
   // 3. this version published; the previous version's own avec update.
   latest = TO;
   const callsBefore = calls().length;
@@ -213,6 +254,23 @@ try {
   check(hookAfter.ok, `the old agent key is still taken by ${TO} (${hookAfter.status})`);
   console.log(`     plugin after: ${claudeList().split('\n').filter((l) => /avec/i.test(l)).join(' | ').slice(0, 200)}`);
   check(claudeList().includes(TO), `the Claude plugin is ${TO}`);
+
+  // New in 0.5.2, on a Mac that already shared a project: its owner comes from the identity the old room left, so the
+  // share asks the room whose Mac it is, finds the same person and dials without asking the owner anything.
+  for (let i = 0; i < 40 && !room.dialed.length; i++) await new Promise((r) => setTimeout(r, 250));
+  const shareNow = await fetch(`${base}/projects/${laneId}/share`, { headers: { 'x-avec-owner': ownerKey() } }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
+  check(room.asked.length > 0 && room.dialed.some((u) => u === `/c/${canvasId}/host`) && shareNow.phase === 'shared' && !shareNow.ownerConflict, `${TO} keeps the Mac's owner from the old identity and shares ${canvasId} without a prompt`, JSON.stringify({ asked: room.asked.length, dialed: room.dialed, shareNow }));
+  // The cursor kept before canvases were counted apart becomes this canvas's own, the room's log id with it.
+  const metaNow = (() => { const db = new DatabaseSync(join(avecHome, 'canvas.sqlite'), { readOnly: true }); try { return Object.fromEntries(db.prepare("select key, value from meta where key like 'roomHead%' or key like 'roomLogId%'").all().map((r) => [r.key, r.value])); } finally { db.close(); } })();
+  check(shareNow.have === legacyHead && metaNow[`roomHead:${canvasId}`] === String(legacyHead) && metaNow[`roomLogId:${canvasId}`] === 'rl_upgrade', `the store's room cursor moved to ${canvasId}: head ${legacyHead}, same room log`, JSON.stringify({ have: shareNow.have, metaNow }));
+  // A browser trusted under the old id rule is kept, signs nothing, and is marked to trust again.
+  const devicesNow = await fetch(`${base}/devices`, { headers: { 'x-avec-owner': ownerKey() } }).then((r) => r.json()).catch(() => ({ devices: [] }));
+  if (oldDeviceId) check(devicesNow.devices?.some((d) => d.id === oldDeviceId && d.trusted && d.trustAgain === true), `the browser trusted under ${FROM} is kept and marked trust-again`, JSON.stringify(devicesNow));
+  else check(false, 'a browser trusted under the previous version to check', `${FROM} has no one-argument deviceIdOf`);
+  // Hot reload is on unless a project's settings say otherwise: the old settings carry no choice, and the new code's default is on.
+  const settingsAfter = existsSync(join(avecHome, 'settings.json')) ? readFileSync(join(avecHome, 'settings.json'), 'utf8') : undefined;
+  const hotDefault = /export const HOT_RELOAD_DEFAULT = true;/.test(readFileSync(join(prefix, 'current', 'packages/daemon/src/capture/hot.ts'), 'utf8'));
+  check(hotDefault && settingsAfter === settingsBefore && !/hotReload/.test(settingsAfter ?? ''), `hot reload on by default for the old project (settings.json unchanged, no hotReload in it)`, JSON.stringify({ hotDefault, settingsBefore, settingsAfter }));
   const status = await avec(['status']);
   console.log('     avec status: ' + status.out.trim().split('\n').join(' / '));
   const plists = readdirSync(join(home, 'Library', 'LaunchAgents'));

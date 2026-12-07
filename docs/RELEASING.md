@@ -69,7 +69,10 @@ npm run e2e:upgrade
 It builds the previous tag and this commit (as committed) with their own release scripts, signed with a key made for
 the run and deleted after, installs the previous one with its own installer, gives it a project, a thread, a picture
 and a turn, and runs its own `avec update` against a loopback stand-in for GitHub. It checks the data, the keys, the
-Claude plugin, keep-alive, `avec rollback` both ways, and a fresh install through the new `install.sh`. All of it in
+Claude plugin, keep-alive, `avec rollback` both ways, and a fresh install through the new `install.sh`. Before the
+update it also writes what a room leaves on a Mac that shares one project (the room's identity, the room cursor, a
+browser trusted under the old id rule, the project's share link pointing at a stand-in room), so the new version's
+handling of those is checked too. All of it in
 scratch folders on a stand-in launchctl, with Claude Code on a scratch config. `-- --from v0.4.1` picks another
 starting version; `-- --keep` leaves the scratch folder for a look. It needs the network once per version (`npm ci`
 and Node's own download) and takes a few minutes.
@@ -91,6 +94,29 @@ name). What a 0.4.1 Mac does and needs:
   0.4.1 still read everything, except old versions' diffs: 0.5.1 removes the `refs/avec/*` that 0.4.1 kept in each
   project.
 - Not covered: permissions given to others and a shared canvas's link (no room in the run).
+
+## 0.5.1 to 0.5.2 (7 December 2026)
+
+Run as above before 0.5.2 was published: 22 of 22 checks held, with no change on the 0.5.2 side. The first runs from
+0.5.1 failed only in the harness: since 0.5.1 a data folder or port other than the owner's own gets a LaunchAgent
+label of its own (`dev.avec.daemon.<hash>`, so a test can never touch the owner's job), and the check still looked for
+`dev.avec.daemon.plist`. It now works the label out by the old version's own rule. What a 0.5.1 Mac does and needs:
+
+- It updates itself when idle; `avec update` does it now. Its LaunchAgent runs `<prefix>/current/...`, so launchd
+  runs 0.5.2 after the update.
+- The data, the owner and agent keys, the log, kept pictures and the Claude plugin carried over, and `avec rollback`
+  works both ways: 0.5.1 still reads everything 0.5.2 touched.
+- A Mac that already shares a project keeps its owner (taken from the identity the room gave 0.5.1) and goes on
+  sharing without asking anything. The room cursor kept before canvases were counted apart becomes that canvas's own.
+- **Browsers trusted before need trusting once more.** A browser's id now covers its person too, so one trusted under
+  0.5.1 is kept, signs nothing, and is marked to trust again on the Mac's own page.
+- A Mac still on 0.5.1 keeps syncing with an updated room, but cannot carry out signed actions from room pages until it
+  updates.
+- Hot reload is on for every project whose `settings.json` says nothing about it; 0.5.1's settings say nothing, so it
+  is on after the update.
+- Checked against a stand-in room only (it answers who the Mac is linked for and notes that the Mac dials; it sends no
+  welcome). Not covered: a real room's welcome, signed actions from a room page, permissions given to others, and hot
+  reload actually running (that needs a simulator or a web preview).
 
 ## Dry run (7 December 2026, with a throwaway key)
 
