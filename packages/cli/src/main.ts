@@ -62,7 +62,7 @@ async function ensureDaemon(): Promise<boolean> {
   if (await health()) return false;
   mkdirSync(home, { recursive: true });
   // With the LaunchAgent installed, launchd runs the daemon, so a crash restarts it.
-  if (launchAgentServes(home, port) && loadLaunchAgent() && await waitFor(true, 60)) return true;
+  if (launchAgentServes(home, port) && loadLaunchAgent({ home, port }) && await waitFor(true, 60)) return true;
   const log = openSync(join(home, 'daemon.log'), 'a');
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'daemon'], { detached: true, stdio: ['ignore', log, log], env: daemonEnv() });
   child.unref();
@@ -78,7 +78,7 @@ async function ensureDaemon(): Promise<boolean> {
 async function stopDaemon(forUpdate = false): Promise<'stopped' | 'not running'> {
   // launchd starts a crashed daemon again, not one that stopped cleanly. A stop by hand unloads it too; for an update
   // it stays loaded, and the new version's start asks launchd to run it again.
-  const unload = () => { if (!forUpdate && launchAgentServes(home, port)) unloadLaunchAgent(); };
+  const unload = () => { if (!forUpdate && launchAgentServes(home, port)) unloadLaunchAgent({ home, port }); };
   const running = await health();
   if (!running) {
     unload();
@@ -302,7 +302,7 @@ try {
       if (!process.argv.includes('--no-launch-agent') && await confirm('Keep Avec running at login?', true)) {
         // The daemon then runs under launchd. One started by hand gives way to it.
         if (held(home) === 'stopped') releaseHold(home);
-        if (await keepAlive()) console.log(`Avec now starts at login and again if it stops unexpectedly (${launchAgentFile()}). avec stop turns it off until avec start.`);
+        if (await keepAlive()) console.log(`Avec now starts at login and again if it stops unexpectedly (${launchAgentFile({ home, port })}). avec stop turns it off until avec start.`);
       }
       await ensureDaemon();
       // --no-project: the one-line install, run outside any checkout. Avec and the plugin only; /avec adds projects.
@@ -375,7 +375,7 @@ try {
       // The lock comes before anything is opened: of two daemons started at once, one opens the store, one leaves.
       mkdirSync(home, { recursive: true });
       // launchd starts a daemon that died again and again; each start after the third in ten minutes waits longer.
-      if (runByLaunchd()) await pauseBeforeRestart(home, (line) => console.log(`${new Date().toISOString()} ${line}`));
+      if (runByLaunchd({ home, port })) await pauseBeforeRestart(home, (line) => console.log(`${new Date().toISOString()} ${line}`));
       const unlock = lockDaemon(home);
       if (!unlock) { console.log(`${new Date().toISOString()} another avec daemon is starting or running; this one leaves.`); break; }
       process.on('exit', unlock);
@@ -393,7 +393,7 @@ try {
       const kept = !process.argv.includes('--no-keep-alive') && await keepAlive();
       const started = await ensureDaemon() || kept;
       console.log(started ? `Avec is running on ${base}.` : `Avec was already running on ${base}.`);
-      if (kept) console.log(`launchd now keeps it running: at login, and again if it stops unexpectedly (${launchAgentFile()}). avec stop turns it off until avec start.`);
+      if (kept) console.log(`launchd now keeps it running: at login, and again if it stops unexpectedly (${launchAgentFile({ home, port })}). avec stop turns it off until avec start.`);
       break;
     }
     case 'web': {
@@ -560,12 +560,12 @@ try {
       hold(home, 'stopped');
       const was = await stopDaemon();
       // Off until avec start: nothing starts it at login either.
-      if (launchAgentServes(home, port)) removeLaunchAgent();
+      if (launchAgentServes(home, port)) removeLaunchAgent({ home, port });
       console.log(was === 'stopped' ? 'Stopped. Avec stays off until avec start.' : 'Not running. Avec stays off until avec start.');
       break;
     }
     case 'uninstall-agent': {
-      console.log(removeLaunchAgent() ? 'Avec no longer starts at login, and is stopped. avec start --no-keep-alive runs it without launchd; avec start sets launchd up again.' : 'Avec was not set to start at login.');
+      console.log(removeLaunchAgent({ home, port }) ? 'Avec no longer starts at login, and is stopped. avec start --no-keep-alive runs it without launchd; avec start sets launchd up again.' : 'Avec was not set to start at login.');
       break;
     }
     default:

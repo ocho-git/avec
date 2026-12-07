@@ -127,8 +127,8 @@ async function startMac(name: string): Promise<Mac> {
   mkdirSync(avec, { recursive: true });
   writeFileSync(join(home, '.gitconfig'), `[user]\n\tname = ${name}\n\temail = ${name.toLowerCase()}@example.invalid\n`);
   const port = await freePort();
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, AVEC_HOME: avec, AVEC_PORT: String(port), AVEC_ROOMS: ROOM, AVEC_NO_UPDATE_CHECK: '1' };
-  for (const k of ['AVEC_DAEMON', 'AVEC_LAUNCH_LABEL', 'XPC_SERVICE_NAME', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'AVEC_SESSION']) delete env[k];
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, AVEC_HOME: avec, AVEC_PORT: String(port), AVEC_ROOMS: ROOM, AVEC_NO_UPDATE_CHECK: '1', AVEC_TEST_GUARD: '1' };
+  for (const k of ['AVEC_DAEMON', 'AVEC_LAUNCHCTL', 'XPC_SERVICE_NAME', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'AVEC_SESSION']) delete env[k];
   const proc = spawn(process.execPath, [CLI, 'daemon'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   children.push(proc);
   let out = '';

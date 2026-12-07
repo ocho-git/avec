@@ -6,12 +6,13 @@
   "workspaces": ["packages/*"],
   "engines": { "node": ">=26" },
   "scripts": {
-    "test": "AVEC_NO_UPDATE_CHECK=1 node --test \"packages/*/test/*.test.ts\"",
-    "test:quick": "AVEC_NO_UPDATE_CHECK=1 node --test $(ls packages/*/test/*.test.ts | grep -v /hold-chains.test.ts)",
-    "test:hold": "AVEC_NO_UPDATE_CHECK=1 node --test packages/daemon/test/hold-chains.test.ts",
+    "test": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs --test \"packages/*/test/*.test.ts\"",
+    "test:quick": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs --test $(ls packages/*/test/*.test.ts | grep -v /hold-chains.test.ts)",
+    "test:hold": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs --test packages/daemon/test/hold-chains.test.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "e2e:claude": "AVEC_NO_UPDATE_CHECK=1 node packages/daemon/e2e/claude-live.ts",
-    "e2e:two": "AVEC_NO_UPDATE_CHECK=1 node packages/daemon/e2e/two-macs.ts",
+    "e2e:claude": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs packages/daemon/e2e/claude-live.ts",
+    "launchd:round-trip": "node scripts/launchd-round-trip.mjs",
+    "e2e:two": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs packages/daemon/e2e/two-macs.ts",
     "codex:types": "node packages/daemon/scripts/codex-types.mjs",
     "release:key": "node scripts/make-release-key.mjs",
     "release": "node scripts/package-release.mjs"

@@ -4,27 +4,27 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { launchctlBinary, launchLabel } from '../../daemon/src/launch-label.ts';
 
-export const DEFAULT_LABEL = 'dev.avec.daemon';
-/** Another label only for tests, so a real launchd round trip never touches the owner's own agent. */
-export const label = (): string => process.env.AVEC_LAUNCH_LABEL || DEFAULT_LABEL;
+/** Which daemon a LaunchAgent serves: its data folder and port, which also decide its label (see launchLabel). */
+export interface Serves { home: string; port: number }
 
-export function launchAgentFile(): string {
-  return join(homedir(), 'Library', 'LaunchAgents', `${label()}.plist`);
+export const label = (at: Serves): string => launchLabel(at.home, at.port);
+
+export function launchAgentFile(at: Serves): string {
+  return join(homedir(), 'Library', 'LaunchAgents', `${label(at)}.plist`);
 }
 
 const xml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const domain = () => `gui/${process.getuid?.() ?? 501}`;
-const service = () => `${domain()}/${label()}`;
-const launchctl = (...args: string[]) => spawnSync('launchctl', args, { stdio: 'ignore' }).status === 0;
+const service = (at: Serves) => `${domain()}/${label(at)}`;
+const launchctl = (...args: string[]) => spawnSync(launchctlBinary(), args, { stdio: 'ignore' }).status === 0;
 
-export interface AgentSpec {
+export interface AgentSpec extends Serves {
   /** A Node that lasts: the release's `current/bin/node`, or the stable path of the Node `avec start` ran with. */
   node: string;
   /** The CLI by a path that lasts: the release's `current/...`, or this checkout's own `main.ts`. */
   script: string;
-  home: string;
-  port: number;
   path: string;
 }
 
@@ -42,12 +42,11 @@ export function agentSpecFor(install: { kind: 'release' | 'source'; prefix?: str
 
 export function launchAgentPlist(spec: AgentSpec): string {
   const env: Record<string, string> = { PATH: spec.path, HOME: homedir(), AVEC_HOME: spec.home, AVEC_PORT: String(spec.port) };
-  if (label() !== DEFAULT_LABEL) env.AVEC_LAUNCH_LABEL = label();
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>${xml(label())}</string>
+  <key>Label</key><string>${xml(label(spec))}</string>
   <key>ProgramArguments</key>
   <array>
     <string>${xml(spec.node)}</string>
@@ -71,23 +70,23 @@ ${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</str
 
 /** Writes the LaunchAgent and loads it, replacing an older one. */
 export function installLaunchAgent(spec: AgentSpec): void {
-  const file = launchAgentFile();
+  const file = launchAgentFile(spec);
   mkdirSync(dirname(file), { recursive: true });
   mkdirSync(spec.home, { recursive: true });
-  if (existsSync(file)) unloadLaunchAgent();
+  if (existsSync(file)) unloadLaunchAgent(spec);
   writeFileSync(file, launchAgentPlist(spec));
-  loadLaunchAgent();
+  loadLaunchAgent(spec);
 }
 
 /** True when the installed LaunchAgent is exactly this one. */
 export function launchAgentCurrent(spec: AgentSpec): boolean {
-  try { return readFileSync(launchAgentFile(), 'utf8') === launchAgentPlist(spec); } catch { return false; }
+  try { return readFileSync(launchAgentFile(spec), 'utf8') === launchAgentPlist(spec); } catch { return false; }
 }
 
 /** True when the installed LaunchAgent runs the daemon for this data folder and port. */
 export function launchAgentServes(home: string, port: number): boolean {
   try {
-    const text = readFileSync(launchAgentFile(), 'utf8');
+    const text = readFileSync(launchAgentFile({ home, port }), 'utf8');
     return text.includes(`<key>AVEC_HOME</key><string>${xml(home)}</string>`) && text.includes(`<key>AVEC_PORT</key><string>${port}</string>`);
   } catch {
     return false;
@@ -95,27 +94,27 @@ export function launchAgentServes(home: string, port: number): boolean {
 }
 
 /** Loads it if it is not loaded, then starts it if it is not running. */
-export function loadLaunchAgent(): boolean {
-  const loaded = launchctl('bootstrap', domain(), launchAgentFile());
-  return launchctl('kickstart', service()) || loaded;
+export function loadLaunchAgent(at: Serves): boolean {
+  const loaded = launchctl('bootstrap', domain(), launchAgentFile(at));
+  return launchctl('kickstart', service(at)) || loaded;
 }
 
 /** Unloads it, which also stops the daemon it started. It still loads at the next login. */
-export function unloadLaunchAgent(): boolean {
-  return launchctl('bootout', service());
+export function unloadLaunchAgent(at: Serves): boolean {
+  return launchctl('bootout', service(at));
 }
 
 /** Unloads it and removes it, so nothing starts the daemon at login. */
-export function removeLaunchAgent(): boolean {
-  const file = launchAgentFile();
+export function removeLaunchAgent(at: Serves): boolean {
+  const file = launchAgentFile(at);
   if (!existsSync(file)) return false;
-  unloadLaunchAgent();
+  unloadLaunchAgent(at);
   rmSync(file, { force: true });
   return true;
 }
 
 /** True in a daemon launchd started from this LaunchAgent: launchd names the job in XPC_SERVICE_NAME. */
-export const runByLaunchd = (env: NodeJS.ProcessEnv = process.env): boolean => env.XPC_SERVICE_NAME === label();
+export const runByLaunchd = (at: Serves, env: NodeJS.ProcessEnv = process.env): boolean => env.XPC_SERVICE_NAME === label(at);
 
 export const RESTART_WINDOW_MS = 10 * 60_000;
 /**

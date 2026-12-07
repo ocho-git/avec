@@ -49,6 +49,7 @@ import { UpdateChecker } from './update.ts';
 import { OpenCodes, OWNER_ONLY, PANE_ACTOR, viewerMay, VIEWER_OPS, VIEW_COOKIE, viewToken } from './open-codes.ts';
 import { AGENT_HEADER, agentKey, cookie, OWNER_COOKIE, OWNER_HEADER, ownerKey, sameKey } from './key.ts';
 import { guarded } from './guard.ts';
+import { launchLabel } from './launch-label.ts';
 
 export { admit } from '@avec/protocol';
 
@@ -179,9 +180,9 @@ function guardStrayRejections(): void {
 
 export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> {
   // launchd names the job it started in XPC_SERVICE_NAME: a daemon the LaunchAgent runs says so on /health.
-  const keptAlive = process.env.XPC_SERVICE_NAME === (process.env.AVEC_LAUNCH_LABEL || 'dev.avec.daemon');
   guardStrayRejections();
   const store = new Store(options.home ?? avecHome());
+  const keptAlive = !!process.env.XPC_SERVICE_NAME && process.env.XPC_SERVICE_NAME === launchLabel(store.dir, options.port ?? defaultPort);
   // Avec's own repositories for snapshots (git.ts) live in the daemon's folder. A test's daemon leaves them in a
   // folder of its own process, so daemons sharing one process never move them.
   if (!options.home) useGitHome(join(store.dir, 'git'));

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // A stand-in for launchctl in tests: bootstrap, kickstart and bootout as launchd does them for one LaunchAgent,
-// with its state in FAKE_LAUNCHD. It never restarts a daemon that dies; the real launchd round trip checks that.
+// with its state in FAKE_LAUNCHD. What it starts stays on the stand-in and under the test guard. It never restarts a
+// daemon that dies; the real round trip, by hand, checks that (scripts/launchd-round-trip.mjs).
 import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -28,7 +29,7 @@ function start(job) {
   if (job.pid && alive(job.pid)) return;
   const { argv, env, name, out } = parse(readFileSync(job.plist, 'utf8'));
   const log = openSync(out, 'a');
-  const child = spawn(argv[0], argv.slice(1), { detached: true, stdio: ['ignore', log, log], env: { ...env, XPC_SERVICE_NAME: name } });
+  const child = spawn(argv[0], argv.slice(1), { detached: true, stdio: ['ignore', log, log], env: { ...env, XPC_SERVICE_NAME: name, AVEC_TEST_GUARD: '1', AVEC_LAUNCHCTL: process.env.AVEC_LAUNCHCTL ?? '', FAKE_LAUNCHD: dir } });
   child.unref();
   job.pid = child.pid;
   writeFileSync(state(name), JSON.stringify(job));
