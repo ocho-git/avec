@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
-import { CHOSEN_MS, hintKeys, HOT_SETTINGS, HotHosts, IN_VIEW_MS, liveRects, MAX_CHOSEN, RELOAD_MAX_FILES, RELOAD_MAX_MS, theGate } from '../src/capture/hot.ts';
+import { CHOSEN_MS, hintKeys, HOT_RELOAD_DEFAULT, HOT_SETTINGS, HotHosts, type HotOptions, IN_VIEW_MS, liveRects, MAX_CHOSEN, RELOAD_MAX_FILES, RELOAD_MAX_MS, theGate } from '../src/capture/hot.ts';
 import { buildPreviews, catchUp, exactSoon, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
@@ -124,7 +124,7 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
     async simctlWith(e: Record<string, string>, ...args: string[]) {
       calls.push(args);
       env = e;
-      if (args[0] === 'launch') { alive = true; behind = false; appendFileSync(e.SIMCTL_CHILD_AVEC_RELOAD_LOG!, JSON.stringify({ t: Date.now() / 1000, event: 'started' }) + '\n'); }
+      if (args[0] === 'launch') { alive = true; behind = false; if (e.SIMCTL_CHILD_AVEC_RELOAD_LOG) appendFileSync(e.SIMCTL_CHILD_AVEC_RELOAD_LOG, JSON.stringify({ t: Date.now() / 1000, event: 'started' }) + '\n'); }
       return { stdout: '', stderr: '' };
     },
     async install() { calls.push(['install']); },
@@ -153,7 +153,7 @@ function fakeBuild(root: string, builds: { n: number }) {
   }) as never;
 }
 
-function setup(outcome?: Parameters<typeof fakeSimulator>[0], caps: { maxFiles?: number; maxMs?: number } = {}) {
+function setup(outcome?: Parameters<typeof fakeSimulator>[0], caps: Partial<HotOptions> = {}) {
   const root = repo();
   const store = new Store(temp('home'));
   const lanes = new Lanes(store);
@@ -163,7 +163,7 @@ function setup(outcome?: Parameters<typeof fakeSimulator>[0], caps: { maxFiles?:
   store.append(me, { type: 'grant.changed', host: 'here', person: 'p_anna', level: 2 });
   const builds = { n: 0 };
   const sim = fakeSimulator(outcome);
-  const hot: HotHosts = new HotHosts({ home: store.dir, mayRun: theGate(runs), library: async () => '/lib/AvecHotReload', build: fakeBuild(root, builds), reloadMs: 3000, ...caps });
+  const hot: HotHosts = new HotHosts({ home: store.dir, mayRun: theGate(runs), reloads: () => true, library: async () => '/lib/AvecHotReload', build: fakeBuild(root, builds), reloadMs: 3000, ...caps });
   return { root, store, lanes, lane, runs, hot, sim, builds, allow: () => store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId }) };
 }
 
@@ -216,7 +216,7 @@ test('a held change waits even with the host still running', async () => {
   writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).bold()'));
   // Held behind the hold's back, as a hold that came up between two checks would be: the host still runs.
   const gate = { held: false };
-  const hot: HotHosts = new HotHosts({ home: s.store.dir, mayRun: (lane) => !gate.held && theGate(s.runs)(lane), library: async () => '/lib/AvecHotReload', build: fakeBuild(s.root, s.builds), reloadMs: 3000 });
+  const hot: HotHosts = new HotHosts({ home: s.store.dir, mayRun: (lane) => !gate.held && theGate(s.runs)(lane), reloads: () => true, library: async () => '/lib/AvecHotReload', build: fakeBuild(s.root, s.builds), reloadMs: 3000 });
   assert.ok(await hot.build(s.lane, map, s.sim));
   assert.equal(await hot.launch(s.lane, map, s.sim, treeOf(s.root)), true);
   const spawns = s.sim.calls.filter((c) => c[0] === 'spawn').length;
@@ -232,7 +232,7 @@ test('the gate is read off the event loop before a build, a launch and a reload,
   const asked: string[] = [];
   const hot: HotHosts = new HotHosts({
     home: s.store.dir, mayRun: (lane, starting) => { asked.push(starting ? 'starting' : 'ask'); return theGate(s.runs)(lane, starting); },
-    prepare: async () => { asked.push('prepare'); }, library: async () => '/lib/AvecHotReload', build: fakeBuild(s.root, s.builds), reloadMs: 3000,
+    prepare: async () => { asked.push('prepare'); }, reloads: () => true, library: async () => '/lib/AvecHotReload', build: fakeBuild(s.root, s.builds), reloadMs: 3000,
   });
   assert.ok(await hot.build(s.lane, map, s.sim));
   assert.deepEqual(asked.splice(0), ['prepare', 'starting'], 'a build');
@@ -247,7 +247,7 @@ test('a hold that comes up during a reload stops it before any code goes in', as
   s.allow();
   // The gate says yes at the start of the reload, and no by the time the file would be injected.
   let asks = 0, holdAt = Infinity;
-  const hot: HotHosts = new HotHosts({ home: s.store.dir, mayRun: (lane) => ++asks < holdAt && theGate(s.runs)(lane), library: async () => '/lib/AvecHotReload', build: fakeBuild(s.root, s.builds), reloadMs: 3000 });
+  const hot: HotHosts = new HotHosts({ home: s.store.dir, mayRun: (lane) => ++asks < holdAt && theGate(s.runs)(lane), reloads: () => true, library: async () => '/lib/AvecHotReload', build: fakeBuild(s.root, s.builds), reloadMs: 3000 });
   assert.ok(await hot.build(s.lane, map, s.sim));
   assert.equal(await hot.launch(s.lane, map, s.sim, treeOf(s.root)), true);
   writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).bold()'));
@@ -1051,50 +1051,43 @@ test('a host that has stopped is never started again to bring it forward: not fo
   assert.equal(launches(), before, 'nothing launched');
 });
 
-test('a host that stops by itself after a reload starts again from its build with every changed file as one library; a second stop builds', async () => {
-  let crashes = 1;
-  const s = setup(() => (crashes-- > 0 ? 'crash' : 'reloaded'));
+test('hot reload off: built as today, launched without the library, never reloaded; the host still draws', async () => {
+  let libraries = 0;
+  const s = setup(undefined, { reloads: () => false });
+  s.allow();
+  let settings: string[] | undefined, derived: string | undefined;
+  const build = fakeBuild(s.root, s.builds) as unknown as (...args: unknown[]) => Promise<unknown>;
+  const hot: HotHosts = new HotHosts({ home: s.store.dir, mayRun: theGate(s.runs), reloads: () => undefined, library: async () => { libraries++; return '/lib/AvecHotReload'; }, build: (async (...args: unknown[]) => { ({ settings, derived } = args[5] as { settings: string[]; derived: string }); return build(...args); }) as never });
+  assert.equal(HOT_RELOAD_DEFAULT, false, 'off until the reload crash is fixed');
+  assert.equal(hot.reloads(s.lane), false, 'nobody set it: the default');
+  assert.ok(await hot.build(s.lane, map, s.sim));
+  assert.deepEqual(settings, [], 'today’s build, none of the hot-reload settings');
+  assert.equal(derived, join(s.store.dir, 'derived', s.lane.id), 'and today’s folder');
+  assert.equal(await hot.launch(s.lane, map, s.sim, treeOf(s.root)), true);
+  assert.equal(libraries, 0, 'the library is never built');
+  assert.deepEqual(Object.keys(s.sim.env!), ['SIMCTL_CHILD_AVEC_RELOAD_REQUESTS'], 'nothing inserted: only where to ask for sizes');
+  assert.ok(hot.running(s.lane.id), 'the host runs, to draw sizes and exact stills');
+  assert.deepEqual(await hot.reload(s.lane, s.sim, edit(s.root)), { kind: 'rebuild', reason: 'hot reload is off for this project' });
+  assert.equal(s.sim.requested.length, 0, 'no reload reached the host');
+  // Off in the project's setting: the same.
+  assert.equal(s.hot.reloads(s.lane), false);
   await running(s);
-  const built = s.hot.running(s.lane.id)!;
-  edit(s.root);
-  writeFileSync(join(s.root, 'Other.swift'), 'func other() -> Int { 2 }\n');
-  const tree = treeOf(s.root);
-  const first = await s.hot.reload(s.lane, s.sim, tree);
-  assert.ok(first.kind === 'rebuild' && first.stopped, 'stopped by itself');
-  assert.ok(s.hot.canRestart(s.lane.id));
-  const launches = () => s.sim.calls.filter((c) => c[0] === 'launch' && c.includes('--terminate-running-process')).length;
-  const before = launches();
-  const again = await s.hot.restart(s.lane, map, s.sim, tree);
-  assert.ok(again.kind === 'reloaded' && again.restarted, again.kind);
-  assert.equal(launches(), before + 1, 'launched once, from its build');
-  assert.deepEqual(s.sim.requested.at(-1)!.map((f) => f.split('/').at(-1)), ['Home.swift', 'Other.swift'], 'one library');
-  assert.equal(s.hot.running(s.lane.id), tree);
-  // The next change stops it again, and so does the start with that change: then a build.
-  crashes = 1;
-  const third = await s.hot.reload(s.lane, s.sim, edit(s.root, 'title + "?"'));
-  assert.ok(third.kind === 'rebuild' && third.stopped);
-  crashes = 1;
-  assert.equal((await s.hot.restart(s.lane, map, s.sim, treeOf(s.root))).kind, 'rebuild');
-  assert.equal(s.hot.canRestart(s.lane.id), false, 'a build next');
-  void built;
-  // A build starts afresh: nothing is kept to start again from.
-  const t = setup(() => 'crash');
-  await running(t);
-  await t.hot.reload(t.lane, t.sim, edit(t.root));
-  assert.ok(t.hot.canRestart(t.lane.id));
-  t.allow();
-  await t.hot.build(t.lane, map, t.sim);
-  assert.equal(t.hot.canRestart(t.lane.id), false);
+  assert.equal((await s.hot.reload(s.lane, s.sim, edit(s.root, 'title + "?"'))).kind, 'rebuild');
+  assert.equal(s.sim.requested.length, 0);
 });
 
-test('a restart the simulator turns away gives way to a build, not a failed capture', async () => {
-  const s = setup(() => 'crash');
+test('a reload that stops the host takes the project off hot reload until Avec starts again, said once', async () => {
+  const stopped: [string, string][] = [];
+  const s = setup(() => 'crash', { onStopped: (laneId, udid) => stopped.push([laneId, udid]) });
   await running(s);
-  await s.hot.reload(s.lane, s.sim, edit(s.root));
-  assert.ok(s.hot.canRestart(s.lane.id));
-  const simctlWith = s.sim.simctlWith;
-  s.sim.simctlWith = async () => { throw new Error('Simulator device failed to launch com.example.host.'); };
-  const result = await s.hot.restart(s.lane, map, s.sim, treeOf(s.root));
-  assert.deepEqual(result, { kind: 'rebuild', reason: 'the preview host did not start again' });
-  s.sim.simctlWith = simctlWith;
+  const first = await s.hot.reload(s.lane, s.sim, edit(s.root));
+  assert.ok(first.kind === 'rebuild' && first.stopped, 'stopped by itself');
+  assert.equal(s.hot.reloads(s.lane), false, 'builds from now on');
+  assert.deepEqual(stopped, [[s.lane.id, 'SIM-1']], 'said once, with its simulator');
+  // The next build launches the host without the library, and nothing is said again.
+  await running(s);
+  assert.deepEqual(Object.keys(s.sim.env!), ['SIMCTL_CHILD_AVEC_RELOAD_REQUESTS']);
+  assert.deepEqual(await s.hot.reload(s.lane, s.sim, edit(s.root, 'title + "?"')), { kind: 'rebuild', reason: 'hot reload is off for this project' });
+  s.hot.lost(s.lane.id);
+  assert.equal(stopped.length, 1);
 });

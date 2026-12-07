@@ -128,7 +128,11 @@ function localPerson(): Actor & { kind: 'person' } {
   return { kind: 'person', id: 'p_local', name: name || userInfo().username };
 }
 
-export interface Settings { devices: Record<string, string>; trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent; takeModel?: string }
+export interface Settings {
+  devices: Record<string, string>;
+  /** Hot reload per project, by lane id; a project not named uses `HOT_RELOAD_DEFAULT` (capture/hot.ts). */
+  hotReload?: Record<string, boolean>;
+  trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent; takeModel?: string }
 
 /**
  * `settings.json`, with what it leaves out at its default. People edit this file by hand: a file without
@@ -504,7 +508,28 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     ...(options.hotLibrary ? { library: options.hotLibrary } : {}),
     mayRun: theGate(runs),
     prepare: (lane) => runs.prepare(lane),
+    reloads: (lane) => {
+      const on = settings.hotReload && typeof settings.hotReload === 'object' ? own(settings.hotReload, lane.id) : undefined;
+      return typeof on === 'boolean' ? on : undefined;
+    },
+    onStopped: (laneId, udid) => void simulatorStopped(laneId, udid),
   });
+  // A reload stopped a project's preview host: it builds every change from now on, and on iOS 27.0 its simulator does
+  // not start the host again until it restarts. Avec restarts only a simulator it made (the Duo's); a project's own one
+  // is the owner's to restart, from one line on their canvas.
+  const stoppedSims = new Map<string, string>();
+  const simulatorStopped = async (laneId: string, udid: string) => {
+    const lane = own(store.state.lanes, laneId);
+    console.log(`${new Date().toISOString()} ${lane?.title ?? laneId}: a hot reload stopped the preview host, so this project builds every change until Avec starts again`);
+    if (duo.owns(udid)) {
+      const sim = simulators.get(udid) ?? makeSimulator(udid);
+      await sim.simctl('shutdown', udid).catch(() => undefined);
+      await sim.simctl('boot', udid).catch(() => undefined);
+      return;
+    }
+    stoppedSims.set(laneId, udid);
+    for (const send of ownerPages) send({ t: 'simulatorStopped', laneId, stopped: true });
+  };
   // Someone chose a size or scrolled to new pictures: what the last redraw left out is drawn now (capture/hot-previews.ts).
   const catchUps = new Map<string, ReturnType<typeof setTimeout>>();
   const wanted = (laneId: string) => {
@@ -1173,6 +1198,26 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         lookReporting();
         return json(res, 200, { ok: true });
       }
+      // "The simulator stopped after a hot reload" → Restart it, from the owner's own page (the owner check above): the
+      // project's simulator is shut down and booted again. Only the one that simulator stopped on, and only once asked.
+      if (req.method === 'POST' && url.pathname === '/simulators/restart') {
+        const body = await readJson(req);
+        const lane = own(store.state.lanes, String(body.laneId ?? ''));
+        const udid = lane ? stoppedSims.get(lane.id) : undefined;
+        if (!lane || !udid) return json(res, 404, { error: 'No simulator is waiting to restart for this project.' });
+        const sim = simulators.get(udid) ?? makeSimulator(udid);
+        try {
+          await sim.queue.run(async () => {
+            await sim.simctl('shutdown', udid).catch(() => undefined);
+            await sim.simctl('boot', udid);
+          });
+        } catch (error) {
+          return json(res, 500, { error: `The simulator did not start again: ${error instanceof Error ? error.message.split('\n')[0] : error}` });
+        }
+        stoppedSims.delete(lane.id);
+        for (const send of ownerPages) send({ t: 'simulatorStopped', laneId: lane.id, stopped: false });
+        return json(res, 200, { ok: true });
+      }
       // Which checkout a tool call works in, when the agent did not say: the folder it runs in, else its session's lane.
       // The chat points its owner's open canvas at a screen or a thread: "show me checkout". Only this Mac's pages move.
       if (req.method === 'POST' && url.pathname === '/tools/show') {
@@ -1449,6 +1494,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       ownerPages.add(send);
       ws.on('close', () => ownerPages.delete(send));
       for (const [laneId, state] of reporting.current()) send({ t: 'reporting', laneId, state });
+      for (const laneId of stoppedSims.keys()) send({ t: 'simulatorStopped', laneId, stopped: true });
       for (const { laneId, words } of chatWordsNow()) if (words) send({ t: 'chatStatus', laneId, words });
     }
     let unsubscribe: (() => void) | undefined;

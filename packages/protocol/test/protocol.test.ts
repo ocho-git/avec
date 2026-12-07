@@ -149,3 +149,10 @@ test('messages from a canvas are parsed strictly', () => {
   assert.deepEqual(parseServerMessage('{"t":"listening","lanes":["lane_1"]}'), { t: 'listening', lanes: ['lane_1'] });
   assert.equal(parseServerMessage('{"t":"listening","lanes":[1]}'), null);
 });
+
+test('a stopped simulator is said to the owner’s pages in a checked message', () => {
+  assert.deepEqual(parseServerMessage(JSON.stringify({ t: 'simulatorStopped', laneId: 'l_1', stopped: true })), { t: 'simulatorStopped', laneId: 'l_1', stopped: true });
+  assert.deepEqual(parseServerMessage(JSON.stringify({ t: 'simulatorStopped', laneId: 'l_1', stopped: false })), { t: 'simulatorStopped', laneId: 'l_1', stopped: false });
+  assert.equal(parseServerMessage(JSON.stringify({ t: 'simulatorStopped', laneId: 'l_1', stopped: 'yes' })), null);
+  assert.equal(parseServerMessage(JSON.stringify({ t: 'simulatorStopped', laneId: 'x'.repeat(201), stopped: true })), null);
+});

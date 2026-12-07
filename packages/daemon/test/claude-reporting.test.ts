@@ -96,3 +96,19 @@ test('Try again on an unreadable card is the owner’s, reads again, and never b
   assert.equal(ok.status, 200, await ok.clone().text());
   assert.equal(Object.values(own.store.state.runs ?? {}).filter((r) => r.allowedAt !== undefined).length, allowedBefore, 'no yes');
 });
+
+test('restarting a project’s simulator is the owner’s alone, and only when one waits', async (t) => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'avec-sim-restart-')));
+  const root = join(scratch, 'project');
+  mkdirSync(root);
+  execFileSync('git', ['init', '-q', '-b', 'main', root]);
+  const own = await startDaemon({ port: 0, home: join(scratch, 'home'), tidyStills: false, claudeHome: join(scratch, 'claude-home') });
+  t.after(async () => { await own.close(); rmSync(scratch, { recursive: true, force: true }); });
+  const at = `http://127.0.0.1:${own.port}`;
+  const lane = own.lanes.register(root, own.me.id);
+  const ask = (headers: Record<string, string>) => fetch(`${at}/simulators/restart`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ laneId: lane.id }) });
+  assert.equal((await ask({ 'x-avec-agent': own.agentKey })).status, 403, 'not an agent');
+  const none = await ask({ 'x-avec-owner': own.ownerKey });
+  assert.equal(none.status, 404, 'nothing waits: no simulator is touched');
+  assert.match(((await none.json()) as { error: string }).error, /No simulator is waiting/);
+});

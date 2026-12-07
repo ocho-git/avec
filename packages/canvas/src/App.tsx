@@ -142,7 +142,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 }
 
 function ProjectCanvas({ store, controller, project }: { store: CanvasStore; controller: ViewportController; project: string | undefined }) {
-  const { state, rev, revs, source, status, imageBase, listening, online, you, shown, reporting, chatWords } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { state, rev, revs, source, status, imageBase, listening, online, you, shown, reporting, chatWords, stoppedSims } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [openingTitle] = useState(() => document.title.replace(/\s*· Avec$/, '') || 'Project');
   const [storage] = useState(() => projectStorage(`${location.pathname}:${project ?? 'fixture'}`));
   const [seen] = useState(() => createSeenStore(storage));
@@ -983,6 +983,21 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // so to its owner's own pages only; Fix installs or updates the plugin, and the chat is then restarted to load it.
   const notReporting = source === 'daemon' && laneId ? reporting?.[laneId] : undefined;
   const [fixingClaude, setFixingClaude] = useState(false);
+  // A hot reload stopped this project's preview host and its simulator will not start it again until it restarts:
+  // the owner restarts it from here (Avec never restarts a project's own simulator by itself). Builds go on meanwhile.
+  const simStopped = source === 'daemon' && !!laneId && !!stoppedSims?.[laneId];
+  const [restartingSim, setRestartingSim] = useState(false);
+  const restartSim = useCallback(async () => {
+    if (!laneId) return;
+    setRestartingSim(true);
+    try {
+      const r = await fetch(`${imageBase}/simulators/restart`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ laneId }) }).catch(() => undefined);
+      const body = (await r?.json().catch(() => ({}))) as { error?: string } | undefined;
+      if (!r?.ok) say(body?.error ?? 'Avec did not answer. The simulator was not restarted.', 'error');
+    } finally {
+      setRestartingSim(false);
+    }
+  }, [laneId, imageBase, say]);
   const fixClaude = useCallback(async () => {
     if (!laneId) return;
     setFixingClaude(true);
@@ -2014,7 +2029,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           ) : null}
         </Anchored>
       )}
-      {(raised || shownPick || running.length > 0 || huddleNotice || newerAvec || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0 || !!notReporting) && (
+      {(raised || shownPick || running.length > 0 || huddleNotice || newerAvec || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0 || !!notReporting || simStopped) && (
         <div className="mac-notices" role="status">
           {shownOffers.slice(0, 2).map((d) => (
             <div key={d.id} className="mac-notice">
@@ -2029,6 +2044,15 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               </button>
             </div>
           ))}
+          {simStopped && (
+            <div className="mac-notice">
+              <span className="dot" data-kind="waiting" />
+              <span className="mac-notice-text">The simulator stopped after a hot reload.</span>
+              <button type="button" className="text-button" data-strong disabled={restartingSim} onClick={() => void restartSim()}>
+                {restartingSim ? 'Restarting…' : 'Restart it'}
+              </button>
+            </div>
+          )}
           {notReporting && (
             <div className="mac-notice" data-quiet={notReporting === 'restart' || undefined}>
               <span className="dot" data-kind={notReporting === 'restart' ? 'done' : 'waiting'} />

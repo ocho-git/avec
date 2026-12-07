@@ -218,6 +218,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             sink.chatStatus?.(message.laneId, message.words);
           } else if (message.t === 'reporting') {
             sink.reporting?.(message.laneId, message.state);
+          } else if (message.t === 'simulatorStopped') {
+            sink.simulatorStopped?.(message.laneId, message.stopped);
           } else if (message.t === 'show') {
             sink.show?.({ laneId: message.laneId, ...(message.screenId ? { screenId: message.screenId } : {}), ...(message.stateId ? { stateId: message.stateId } : {}), ...(message.threadId ? { threadId: message.threadId } : {}) });
           } else if (message.t === 'hosts') {

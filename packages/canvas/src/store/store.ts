@@ -32,6 +32,8 @@ export interface Snapshot {
   shown?: Shown & { n: number };
   /** Projects of this Mac whose Claude chat does not report, and whether the Fix ran (its chat must be restarted). */
   reporting?: Record<string, 'silent' | 'restart'>;
+  /** Projects of this Mac whose simulator waits to restart after a hot reload stopped the preview host. */
+  stoppedSims?: Record<string, true>;
   /** Each linked Claude chat's status line words, by lane. */
   chatWords?: Record<string, string[]>;
 }
@@ -237,6 +239,11 @@ export class CanvasStore {
         const next = { ...(this.snapshot.reporting ?? {}) };
         if (state) next[laneId] = state; else delete next[laneId];
         this.set({ reporting: next });
+      },
+      simulatorStopped: (laneId, stopped) => {
+        const next = { ...(this.snapshot.stoppedSims ?? {}) };
+        if (stopped) next[laneId] = true; else delete next[laneId];
+        this.set({ stoppedSims: next });
       },
       show: (target) => {
         if (live) this.set({ shown: { ...target, n: (this.snapshot.shown?.n ?? 0) + 1 } });

@@ -55,6 +55,8 @@ export interface SourceSink {
   show?(target: Shown): void;
   /** A Claude chat at work in a project of this Mac has never reported (`silent`), or must be restarted after the Fix. Owner's pages only. */
   reporting?(laneId: string, state: 'silent' | 'restart' | null): void;
+  /** A hot reload stopped a project's preview host, and its simulator waits for the owner to restart it. Owner's pages only. */
+  simulatorStopped?(laneId: string, stopped: boolean): void;
   /** Where a project's linked Claude chat stands, in its status line's words; null: none linked. Owner's pages only. */
   chatStatus?(laneId: string, words: string[] | null): void;
   /** Part of a lane's conversation with its agent, or why it cannot be shown. */

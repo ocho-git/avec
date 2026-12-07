@@ -55,6 +55,11 @@ export class DuoGroup {
   #apps = new Map<string, { app: string; tree: string }>();
   #udid: string | undefined;
 
+  /** Whether the simulator is Avec's own Duo simulator, the one Avec may restart by itself. */
+  owns(udid: string): boolean {
+    return this.#udid !== undefined && this.#udid === udid;
+  }
+
   constructor(options: DuoOptions) {
     this.#options = options;
   }

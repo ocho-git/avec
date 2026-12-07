@@ -25,18 +25,16 @@ type Shot = { frames: Id[]; problems: string[] };
  * whole scrolling screen, to be run in the background: each exact still replaces its preview as the same screen of
  * the same version, and the pass stops when something newer comes.
  */
-export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, tree: string, versionId: Id, assertTree: () => void | Promise<void>, again = true): Promise<(Shot & { exact?: () => Promise<void> }) | undefined> {
-  if (!hot.usable(lane, map) || (hot.running(lane.id) === undefined && !hot.canRestart(lane.id))) return undefined;
+export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, tree: string, versionId: Id, assertTree: () => void | Promise<void>): Promise<(Shot & { exact?: () => Promise<void> }) | undefined> {
+  // Off for this project, or off since a reload stopped its host: every change builds (hot.ts `reloads`).
+  if (!hot.usable(lane, map) || !hot.reloads(lane) || hot.running(lane.id) === undefined) return undefined;
   // Exact stills still being taken for an older change stop: this one is newer.
   hot.supersede(lane.id);
   const started = Date.now();
   // The engine compiles the files as they are on disk, and the checks before it read the version's tree: the two must be
   // the same before the reload and after it, or the pictures would be of code that is not this version's.
   await assertTree();
-  // A host that stopped by itself is started again from its build with the change loaded, once, before a build.
-  const load = () => sim.queue.run(() => (hot.running(lane.id) === undefined ? hot.restart(lane, map, sim, tree) : hot.reload(lane, sim, tree)));
-  let result = await load();
-  if (result.kind === 'rebuild' && result.stopped && hot.canRestart(lane.id)) result = await load();
+  const result = await sim.queue.run(() => hot.reload(lane, sim, tree));
   if (result.kind === 'waits') throw new Error(RELOAD_WAITS);
   if (result.kind !== 'rebuild') {
     try { await assertTree(); } catch (error) {
@@ -53,15 +51,10 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
   if (result.kind === 'failed') {
     throw new Error(`The app did not build.\n${result.errors.join('\n')}`);
   }
-  const reloaded = `${result.restarted ? 'started the preview host again and ' : ''}reloaded ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms`;
-  // Stopped after the reload, while drawing: started again with the change, once; then a build.
-  const crashed = (): Promise<undefined | (Shot & { exact?: () => Promise<void> })> => {
-    if (again && !result.restarted) {
-      hot.lost(lane.id);
-      console.log(`${new Date().toISOString()} ${lane.title}: the preview host stopped after a reload; starting it again with the change`);
-      return reloadPreviews(hot, store, lane, map, sim, tree, versionId, assertTree, false);
-    }
-    hot.forget(lane.id);
+  const reloaded = `reloaded ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms`;
+  // Stopped after the reload, while drawing: the project builds from now on (hot.ts `lost`), this change too.
+  const crashed = (): Promise<undefined> => {
+    hot.lost(lane.id);
     console.log(`${new Date().toISOString()} ${lane.title}: the preview host stopped after a reload; building it again`);
     return Promise.resolve(undefined);
   };
@@ -256,7 +249,7 @@ export async function launchHot(hot: HotHosts, lane: Lane, map: ScreenMap, sim: 
     await new Promise((resolve) => setTimeout(resolve, 3000));
     return once();
   }).catch((error) => {
-    console.error(`${new Date().toISOString()} ${lane.title}: the preview host did not start with hot reload: ${error instanceof Error ? error.message : error}`);
+    console.error(`${new Date().toISOString()} ${lane.title}: the preview host did not start: ${error instanceof Error ? error.message : error}`);
     hot.forget(lane.id);
   });
 }

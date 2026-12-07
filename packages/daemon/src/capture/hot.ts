@@ -65,11 +65,15 @@ export const GONE_EVERY_MS = 2000;
  * new start: each reload compiles every file changed since the build again.
  */
 export const RELOAD_MAX_FILES = 6, RELOAD_MAX_MS = 5000;
+/**
+ * Whether a project reloads its preview host when nobody has set it (`hotReload` in settings.json). Off until the
+ * reload crash is fixed (docs/FAST-CAPTURE.md), then on by default again: this line is the whole change.
+ */
+export const HOT_RELOAD_DEFAULT = false;
 export const RELOAD_HOOK = 'INJECTION_BUNDLE_NOTIFICATION';
 
 export type ReloadResult =
-  /** `restarted`: the host had stopped, and was started again from its build with the change loaded (`restart`). */
-  | { kind: 'reloaded'; ms: number; files: string[]; restarted?: true }
+  | { kind: 'reloaded'; ms: number; files: string[] }
   | { kind: 'failed'; errors: string[] }
   /** `stopped`: the host stopped by itself; it can be started again with the change (`restart`) before a build. */
   | { kind: 'rebuild'; reason: string; stopped?: true }
@@ -112,6 +116,8 @@ interface Host {
   loaded: Set<string>;
   /** How long the last reload took. */
   lastMs?: number;
+  /** Launched with the reload library: off, it only draws sizes and opens states, and never reloads. */
+  reloads: boolean;
 }
 
 /** What a redraw drew. `sizes`: the other sizes drawn, by name; the project's own is always drawn. */
@@ -150,6 +156,13 @@ export interface HotOptions {
   maxMs?: number;
   /** How long drawing a set of sizes may take. */
   drawMs?: number;
+  /** Whether the project reloads its host (`hotReload` in settings.json); `HOT_RELOAD_DEFAULT` when it says nothing. */
+  reloads?: (lane: Lane) => boolean | undefined;
+  /**
+   * A host with reloads stopped by itself: the project builds every change for the rest of this run. Called once per
+   * project, with the simulator it ran on (on iOS 27.0 that simulator starts the host again only once it restarts).
+   */
+  onStopped?: (laneId: string, udid: string) => void;
 }
 
 /**
@@ -173,8 +186,8 @@ export class HotHosts {
   #live = new Map<string, PointRect[]>();
   /** Hosts known to be in front since their last reload or launch: no need to bring them forward again. */
   #front = new Set<string>();
-  /** What a host that stopped by itself ran: the tree it was built from, for `restart`. */
-  #lost = new Map<string, { launched: string }>();
+  /** Projects whose host stopped after a reload: every change builds until Avec starts again. */
+  #stopped = new Set<string>();
   /** Counts what makes a lane's pictures in the background out of date: a newer change, someone opening a state live. */
   #generation = new Map<string, number>();
 
@@ -190,6 +203,15 @@ export class HotHosts {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Whether the project reloads its preview host: its setting (`HOT_RELOAD_DEFAULT` without one), and never again in
+   * this run once a reload has stopped its host. Off, the host is built and launched without the reload library and
+   * only draws sizes and exact stills; every change is a build.
+   */
+  reloads(lane: Lane): boolean {
+    return !this.#stopped.has(lane.id) && (this.#options.reloads?.(lane) ?? HOT_RELOAD_DEFAULT);
   }
 
   /** The tree the lane's running host has, when one is running. */
@@ -210,8 +232,10 @@ export class HotHosts {
     this.forget(lane.id);
     this.forget(duoKey(lane.id));
     const derived = join(this.#options.home, 'derived', `${lane.id}-hot`);
-    const built = await (this.#options.build ?? buildAndInstall)(this.#options.home, lane, map, sim as Simulator, map.app.previewHost, { settings: HOT_SETTINGS, derived });
-    if (built) this.commands(lane.id).harvest(join(derived, 'Logs', 'Build'));
+    // Without reloads, today's build exactly (its settings and its folder): the host only draws.
+    const reloads = this.reloads(lane);
+    const built = await (this.#options.build ?? buildAndInstall)(this.#options.home, lane, map, sim as Simulator, map.app.previewHost, { settings: reloads ? HOT_SETTINGS : [], derived: reloads ? derived : join(this.#options.home, 'derived', lane.id) });
+    if (built && reloads) this.commands(lane.id).harvest(join(derived, 'Logs', 'Build'));
     return built;
   }
 
@@ -222,7 +246,9 @@ export class HotHosts {
   async launch(lane: Lane, map: ScreenMap, sim: Sim, tree: string, key = lane.id): Promise<boolean> {
     const host = map.app.previewHost;
     if (!host || !(await this.mayRunNow(lane))) return false;
-    const library = await (this.#options.library ?? hotLibrary)(this.#options.home);
+    // Without reloads the library is never built nor inserted: the host only draws sizes and opens states.
+    const reloads = this.reloads(lane);
+    const library = reloads ? await (this.#options.library ?? hotLibrary)(this.#options.home) : undefined;
     // A hold may have begun while the library was built.
     if (!(await this.mayRunNow(lane, true))) return false;
     const dir = join(this.#options.home, 'hot', key);
@@ -232,19 +258,35 @@ export class HotHosts {
     mkdirSync(requests, { recursive: true });
     writeFileSync(log, '');
     const commands = this.commands(lane.id);
-    commands.harvest(join(this.#options.home, 'derived', `${lane.id}-hot`, 'Logs', 'Build'));
+    if (library) commands.harvest(join(this.#options.home, 'derived', `${lane.id}-hot`, 'Logs', 'Build'));
     // What the map grants or refuses, set for the host's own bundle before it starts (alerts.ts).
     if ('presetPrivacy' in sim && typeof sim.presetPrivacy === 'function') await (sim as Simulator).presetPrivacy(host.bundleId, map.app.launch ?? {});
-    await sim.simctlWith({
-      SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: library,
-      SIMCTL_CHILD_AVEC_RELOAD_LOG: log,
-      SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests,
-    }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-HotReloadingBuildLogsDir', commands.log, '-avecNow', map.app.clock ?? defaultClock);
-    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, launched: tree, log, requests, read: 0, loaded: new Set() };
-    const started = await this.#until(entry, (events) => events.some((e) => e.event === 'started'), 15_000);
+    const clock = ['-avecNow', map.app.clock ?? defaultClock];
+    if (library) {
+      await sim.simctlWith({
+        SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: library,
+        SIMCTL_CHILD_AVEC_RELOAD_LOG: log,
+        SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests,
+      }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-HotReloadingBuildLogsDir', commands.log, ...clock);
+    } else {
+      await sim.simctlWith({ SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, ...clock);
+    }
+    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, launched: tree, log, requests, read: 0, loaded: new Set(), reloads: !!library };
+    // With the library, its first word; without it, the simulator listing the app.
+    const started = library ? await this.#until(entry, (events) => events.some((e) => e.event === 'started'), 15_000) : await this.#listed(sim, host.bundleId, 15_000);
     if (!started) return false;
     this.#hosts.set(key, entry);
     return true;
+  }
+
+  async #listed(sim: Sim, bundleId: string, ms: number): Promise<boolean> {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+      const { stdout } = await sim.simctl('spawn', sim.udid, 'launchctl', 'list').catch(() => ({ stdout: '' }));
+      if (stdout.includes(`UIKitApplication:${bundleId}`)) return true;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    return false;
   }
 
   /**
@@ -319,6 +361,7 @@ export class HotHosts {
     // Since the last redraw something else may have come to the front (the app for flows, the live view).
     this.#front.delete(key);
     const host = this.#hosts.get(key);
+    if (!this.reloads(lane) || (host && !host.reloads)) return { kind: 'rebuild', reason: 'hot reload is off for this project' };
     if (!host) return { kind: 'rebuild', reason: 'no preview host was running with hot reload' };
     if (!(await this.mayRunNow(lane))) return { kind: 'waits' };
     if (!(await this.alive(key, sim))) {
@@ -564,51 +607,22 @@ export class HotHosts {
   }
 
   /**
-   * A host that stopped by itself: forgotten, but the tree it was built from is kept, so the next change can start it
-   * again with every changed file as one library (`restart`) rather than build.
+   * A host that stopped by itself: forgotten. One with reloads takes the project off hot reload for the rest of this run
+   * (said once, `onStopped`): every reload crash so far was in the same place in SwiftUI, and after one the simulator
+   * did not start the host again until it restarted.
    */
   lost(key: string): void {
     const host = this.#hosts.get(key);
     if (!host) return;
     this.forget(key);
-    this.#lost.set(key, { launched: host.launched });
-  }
-
-  /** Whether a host that stopped by itself can be started again from its build (`lost`). */
-  canRestart(key: string): boolean {
-    return this.#lost.has(key);
-  }
-
-  /**
-   * Starts a host that stopped by itself again from its build, and loads every file changed since as one library.
-   * Seconds, where a build takes minutes. A host that had loaded several libraries one after another crashed in SwiftUI
-   * (docs/FAST-CAPTURE.md); a fresh host with one library has not. Once: if this fails, the next change builds.
-   */
-  async restart(lane: Lane, map: ScreenMap, sim: Sim, tree: string, key = lane.id): Promise<ReloadResult> {
-    const last = this.#lost.get(key);
-    this.#lost.delete(key);
-    if (!last) return { kind: 'rebuild', reason: 'no preview host to start again' };
-    if (!(await this.mayRunNow(lane))) return { kind: 'waits' };
-    const started = Date.now();
-    // A launch the simulator turns away (seen: "did not return a process handle") is a build, not a failed capture.
-    const launched = await this.launch(lane, map, sim, last.launched, key).catch((error: unknown) => {
-      console.log(`${new Date().toISOString()} ${lane.title}: the preview host did not start again: ${error instanceof Error ? error.message.split('\n')[0] : error}`);
-      return false;
-    });
-    if (!launched) {
-      return (await this.mayRunNow(lane)) ? { kind: 'rebuild', reason: 'the preview host did not start again' } : { kind: 'waits' };
-    }
-    this.#front.add(key);
-    const result = await this.reload(lane, sim, tree, key);
-    if (result.kind === 'reloaded') return { ...result, ms: Date.now() - started, restarted: true };
-    // Started again, and this stopped it too: the next change builds.
-    if (result.kind === 'rebuild') this.#lost.delete(key);
-    return result.kind === 'rebuild' ? { kind: 'rebuild', reason: result.reason } : result;
+    const laneId = key.endsWith('~duo') ? key.slice(0, -'~duo'.length) : key;
+    if (!host.reloads || this.#stopped.has(laneId)) return;
+    this.#stopped.add(laneId);
+    this.#options.onStopped?.(laneId, host.udid);
   }
 
   /** Forgets the lane's host: the next change goes through today's build. */
   forget(laneId: string): void {
-    this.#lost.delete(laneId);
     this.#front.delete(laneId);
     const host = this.#hosts.get(laneId);
     if (host) rmSync(host.requests, { recursive: true, force: true });
