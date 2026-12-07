@@ -2,6 +2,7 @@
 // Claude Code, a real canvas to look around in, one change from comment to new version, and a way to sign in.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RoomApi } from '../../auth/api.ts';
+import { releaseNotes, VERSION } from '../../release.ts';
 import { isEmailSignInLink } from '../../route.ts';
 import { CheckIcon, CloseIcon } from '../icons.tsx';
 import { Logo } from '../Logo.tsx';
@@ -152,6 +153,9 @@ function Prompt() {
         {copied ? <CheckIcon /> : null}
         {copied ? 'Prompt copied' : 'Open Claude to paste prompt'}
       </button>
+      <a className="landing-version" href={releaseNotes(VERSION)} title="What is new in this version">
+        Version {VERSION}
+      </a>
     </div>
   );
 }

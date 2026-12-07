@@ -7204,7 +7204,24 @@ button:disabled {
 }
 
 .landing-prompt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
   margin-top: 36px;
+}
+
+/* The released version, quiet beside the button; it opens that version's notes. */
+.landing-version {
+  color: var(--dim);
+  font-size: 13px;
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+  transition: color 120ms var(--ease);
+}
+.landing-version:hover,
+.landing-version:focus-visible {
+  color: var(--text);
 }
 
 .landing-start {
