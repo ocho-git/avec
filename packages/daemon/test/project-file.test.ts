@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readProjectFile, writeProjectFile } from '../src/project-file.ts';
+import { notCommitted } from '../src/git.ts';
 
 test('the project file: written once on the first share, read only for this Mac’s rooms, never trusted beyond an id', () => {
   const root = mkdtempSync(join(tmpdir(), 'avec-project-file-'));
@@ -66,4 +67,25 @@ test('the project file is read from the descriptor that was checked: a pipe ther
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('what the owner still has to commit: the project file and Avec’s ignore file, until a commit has them', () => {
+  const root = mkdtempSync(join(tmpdir(), 'avec-notcommitted-'));
+  try {
+    const git = (...a: string[]) => execFileSync('git', a, { cwd: root, env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+    git('init', '-q', '-b', 'main');
+    const files = ['.avec/project.json', '.avec/.gitignore'];
+    // No commit yet: nothing to say.
+    mkdirSync(join(root, '.avec'));
+    writeFileSync(join(root, '.avec/.gitignore'), 'context/\n');
+    assert.deepEqual(notCommitted(root, files), []);
+    writeFileSync(join(root, 'A.txt'), 'a\n');
+    git('add', 'A.txt'); git('commit', '-qm', 'one');
+    writeProjectFile(root, { canvas: 'cv_k', room: 'https://avec.dev' });
+    assert.deepEqual(notCommitted(root, files), files);
+    git('add', '.avec/project.json'); git('commit', '-qm', 'project');
+    assert.deepEqual(notCommitted(root, files), ['.avec/.gitignore']);
+    git('add', '.avec/.gitignore'); git('commit', '-qm', 'ignore');
+    assert.deepEqual(notCommitted(root, files), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

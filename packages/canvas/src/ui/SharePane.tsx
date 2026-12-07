@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { withProject } from './account/share-flow.ts';
 
-type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; project?: string };
+type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; project?: string; commit?: string[] };
 
 export function SharePane({ base, laneId, name }: { base: string; laneId: string; name: string }) {
   const [state, setState] = useState<ShareState | null>(null);
@@ -60,7 +60,7 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       {!state && <p>Checking sharing…</p>}
       {state?.phase === 'starting' && <p>Preparing your sharing link…</p>}
       {state?.phase === 'waiting' && <><p>Approve this Mac on avec.dev. Screens start appearing there once you do.</p><a className="share-primary" href={state.url && withProject(state.url, name)} target="_blank" rel="noopener" referrerPolicy="origin">Continue on avec.dev ↗</a></>}
-      {state?.phase === 'shared' && <><p>{state.connected ? state.syncing ? `Sending this project… ${state.pictures ?? 0} screens sent. They appear on avec.dev as they arrive.` : 'Sharing is active. Updates sync in the background.' : 'Connecting… Your project will sync when the connection returns.'}</p><div className="share-actions"><a className="share-primary" href={state.url} target="_blank" rel="noopener noreferrer">Open shared project ↗</a><button type="button" className="text-button" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy link'}</button></div><p>Stopping sharing leaves already shared screens and comments on avec.dev.</p></>}
+      {state?.phase === 'shared' && <><p>{state.connected ? state.syncing ? `Sending this project… ${state.pictures ?? 0} screens sent. They appear on avec.dev as they arrive.` : 'Sharing is active. Updates sync in the background.' : 'Connecting… Your project will sync when the connection returns.'}</p><div className="share-actions"><a className="share-primary" href={state.url} target="_blank" rel="noopener noreferrer">Open shared project ↗</a><button type="button" className="text-button" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy link'}</button></div><p>Stopping sharing leaves already shared screens and comments on avec.dev.</p>{state.commit?.length ? <p>Commit {state.commit.map((f, i) => <span key={f}>{i ? ' and ' : ''}<code>{f}</code></span>)} together, so other checkouts of this repository join this canvas.</p> : null}</>}
       {state?.phase === 'other' && <p>{state.project} is already sharing from this local server. Open that project and stop sharing before connecting this one.</p>}
     </div>
     {(error || state?.problem) && <p role="alert">{error || state?.problem}</p>}

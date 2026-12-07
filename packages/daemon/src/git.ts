@@ -1013,6 +1013,30 @@ export function avecGitBytes(): Promise<{ bytes: number; repos: number }> {
   return new Promise((done) => execFile('/usr/bin/du', ['-sk', dir], { env: { PATH: '/usr/bin:/bin' } }, (error, out) => done({ bytes: error ? 0 : Number.parseInt(out, 10) * 1024, repos })));
 }
 
+/** Committed-or-not answers by checkout, commit and path, so a status asked every second reads git once per commit. */
+const inHead = new Map<string, boolean>();
+/**
+ * Of `paths` (relative to the checkout), those that are in its folder but not in its HEAD commit: what its owner still
+ * has to commit. Read in Avec's repository from the project's objects; nothing when there is no commit yet or git
+ * cannot say.
+ */
+export function notCommitted(root: string, paths: string[]): string[] {
+  let commit: string | undefined;
+  try { commit = headOf(root).commit; } catch { return []; }
+  if (!commit) return [];
+  return paths.filter((path) => {
+    if (!existsSync(join(root, path))) return false;
+    const key = `${root}\0${commit}\0${path}`;
+    let has = inHead.get(key);
+    if (has === undefined) {
+      try { has = avecGit(root, ['ls-tree', '--name-only', commit, '--', path]).trim() === path; } catch { return false; }
+      inHead.set(key, has);
+      if (inHead.size > 200) inHead.delete(inHead.keys().next().value!);
+    }
+    return !has;
+  });
+}
+
 /** The commit two commits share, in Avec's repository reading the project's objects. */
 export function mergeBase(root: string, a: string, b: string): string {
   return avecGit(root, ['merge-base', a, b]).trim();
