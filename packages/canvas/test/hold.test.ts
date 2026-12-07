@@ -85,3 +85,26 @@ test('said no to while a chat still works: only the first build alone, until it 
   assert.deepEqual(holdView({ ...base, kind: 'declined', working: true }).actions, []);
   assert.deepEqual(holdView({ ...base, kind: 'declined' }).actions, ['back', 'buildAfter']);
 });
+
+test('a guarded card asks about the tree as it is now: who asked, since when, what changed, and the way back', () => {
+  const view = holdView({ ...base, guarded: true, changed: ['ios/App/ContentView.swift', 'Podfile', 'node_modules/x/index.js', 'a.txt'], changedMore: 2 });
+  assert.equal(view.title, 'Build Checkout as it is now?');
+  assert.equal(view.meta, 'Guarded since Anna’s request · 2:05 PM');
+  assert.deepEqual(view.notes, [{ tone: 'wait', text: 'Changed: ContentView.swift, Podfile, index.js and 3 more' }]);
+  assert.deepEqual(view.actions, ['decline', 'back', 'buildThis']);
+});
+
+test('a friend sees no file names; a no keeps Build it after all and Back to normal', () => {
+  assert.deepEqual(holdView({ ...base, guarded: true }).notes, []);
+  const no = holdView({ ...base, kind: 'declined', guarded: true });
+  assert.equal(no.title, 'You said no to Checkout as it is now');
+  assert.deepEqual(no.actions, ['back', 'buildAfter']);
+  assert.equal(no.quiet, true);
+});
+
+test('a guarded project Avec cannot read offers no build, only Don’t build and Back to normal', () => {
+  const view = holdView({ ...base, guarded: true, unread: 'a link leads outside the project' });
+  assert.equal(view.title, 'Avec can’t read Checkout');
+  assert.ok(!view.actions.includes('buildThis'));
+  assert.ok(view.actions.includes('back'));
+});

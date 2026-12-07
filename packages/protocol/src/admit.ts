@@ -177,7 +177,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (me.kind !== 'person' || !ownsLane(lane, judged, here)) return 'Only the owner of that Mac answers whether a change runs on it.';
       const firstOnly = proposed.type === 'run.allowed' && proposed.firstBuild === true;
       const back = proposed.type === 'run.allowed' && !firstOnly && proposed.back === true;
-      const open = firstOnly ? run.firstBuild === true && run.allowedAt === undefined : back ? runDeclined(run) : proposed.type === 'run.allowed' ? runOpen(run) || runDeclined(run) : runOpen(run);
+      const open = firstOnly ? run.firstBuild === true && run.allowedAt === undefined : back ? runDeclined(run) || (run.guarded === true && runOpen(run)) : proposed.type === 'run.allowed' ? runOpen(run) || runDeclined(run) : runOpen(run);
       if (!open) return 'That change is not the one waiting any more.';
       // While a chat still works on the change, a yes (or Build it after all, or Back to normal) would be for files it is
       // still changing: asked again when it stops. The reducer refuses it too.

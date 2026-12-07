@@ -271,14 +271,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   }
 
 
-  /**
-   * The one gate asked again just before a process starts (runs.ts): a build that waited its turn in a queue may be
-   * held by now. Throws the owner's line when it is.
-   */
-  function gateNow(lane: Lane, serve = false): void {
-    const wait = runs.mayRun(lane, serve, true);
-    if (wait) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
-  }
+  /** Where a process on the lane's code starts (runs.ts `exec`): the live folder, or its private copy while guarded. */
+  const execIn = (lane: Lane, start: (root: string) => Promise<unknown>) => runs.exec(lane, start);
   /** The same, with a marked repository read off the event loop first. */
   async function gateSoon(lane: Lane, serve = false): Promise<void> {
     const wait = await runs.mayRunNow(lane, serve, true);
@@ -347,16 +341,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // it has stills to take, or when someone is looking at it live.
     let previews: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
     if (host && (read.map.screens.length || (was && !('app' in was)))) {
-      const built = await sim.queue.run(async () => { await gateSoon(lane); await assertCaptureTree(lane.repoRoot, capturedTree); return buildAndInstall(store.dir, lane, read.map, sim, host); });
+      const built = await sim.queue.run(async () => { await gateSoon(lane); await assertCaptureTree(lane.repoRoot, capturedTree); return buildAndInstall(store.dir, lane, read.map, sim, host, execIn); });
       await assertCaptureTree(lane.repoRoot, capturedTree);
-      previews = await capturePreviews(store, lane, read.map, sim, built && { records, app: built.app }, undefined, capturedVersion);
+      // Coverage names files as the build saw them: in the folder it built (the private copy, while guarded).
+      previews = await capturePreviews(store, built ? { ...lane, repoRoot: built.root } : lane, read.map, sim, built && { records, app: built.app }, undefined, capturedVersion);
     }
-    let built: { seconds: number; app: string } | undefined;
+    let built: { seconds: number; app: string; root: string } | undefined;
     let flows: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
     if (read.map.flows.length || (was && 'app' in was)) {
-      built = await sim.queue.run(async () => { await gateSoon(lane); await assertCaptureTree(lane.repoRoot, capturedTree); return buildAndInstall(store.dir, lane, read.map, sim); });
+      built = await sim.queue.run(async () => { await gateSoon(lane); await assertCaptureTree(lane.repoRoot, capturedTree); return buildAndInstall(store.dir, lane, read.map, sim, undefined, execIn); });
       await assertCaptureTree(lane.repoRoot, capturedTree);
-      flows = await captureFlows(store, lane, read.map, sim, built && { records, app: built.app }, capturedVersion);
+      flows = await captureFlows(store, built ? { ...lane, repoRoot: built.root } : lane, read.map, sim, built && { records, app: built.app }, capturedVersion);
       // Others on a shared canvas can pull this build and run it in their own simulator.
       const versionId = capturedVersion;
       if (built && share && versionId && read.map.app.bundleId) await share.publishBuild(lane.id, versionId, built.app, read.map.app.bundleId).catch((error) => console.error(`${new Date().toISOString()} the build was not published: ${error instanceof Error ? error.message : error}`));
@@ -437,19 +432,21 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       await sim.queue.run(async () => {
         // Asked again as it starts: its project's first build, or a held turn there, may have come up while it waited.
         // A held project stops it too, unless the owner said yes to this take's own card knowing what held it.
-        const wait = await runs.mayRunNow(lane);
-        if (wait && !(wait.kind === 'held' && runs.takeAllowed(lane, take.id))) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
-        return buildAndInstall(store.dir, takeLane, map, sim, host);
+        // Its project's first build may have come up while it waited; a guarded project builds the take only from
+        // its own copy, on a tree the owner approved (runs.ts `exec`).
+        if (lanes.newCheckout(lane.id, true) !== undefined) throw new Error(WAITING_FOR_OWNER);
+        return buildAndInstall(store.dir, takeLane, map, sim, host, (_l, start) => runs.exec(lane, start, { id: take.id, root }));
       });
       const shot = await capturePreviews(store, takeLane, map, sim, undefined, lane.id);
       return { frames: shot.frames.length, problems: shot.problems };
     });
     // A marked project's worktrees are read off the event loop first (runs.ts `prepare`).
-    return runs.prepare(lane).catch(() => undefined).then(() => runs.holdTake(lane, take, shoot) ? { frames: 0, problems: ['Its build waits for the yes of this Mac’s owner.'] } : shoot());
+    // A guarded project's take is copied and hashed first (runs.ts `prepare`).
+    return runs.prepare(lane, { id: take.id, root }).catch(() => undefined).then(() => runs.holdTake(lane, take, shoot) ? { frames: 0, problems: ['Its build waits for the yes of this Mac’s owner.'] } : shoot());
   }
   // Changes made for someone below level 3 here: nothing builds or serves them until a yes (runs.ts).
   // A preview's server starts only if the gate still says so as it spawns: the start may have waited on its port.
-  web.beforeSpawn = (lane) => gateNow(lane, true);
+  web.exec = (lane, start) => runs.exec(lane, start);
   const runs = new Runs(store, lanes, {
     stopPreview: (lane) => {
       // A build of it already running stops too, and so does a capture of its web preview.
@@ -708,7 +705,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           const again = await runs.mayRunNow(lane, false, true);
           if (again) throw new Error(again.kind === 'first' ? NEW_CHECKOUT : agentWaitLine(again));
           if (store.state.laneVersions[lane.id]?.at(-1) !== pinned) throw new Error('The project changed while its build waited its turn. Build again.');
-          return buildAndInstall(store.dir, lane, read.map, sim);
+          return buildAndInstall(store.dir, lane, read.map, sim, undefined, execIn);
         });
       });
       return built ? { ok: true, seconds: built.seconds } : { ok: false, errors: 'The screen map names no project and scheme to build.' };

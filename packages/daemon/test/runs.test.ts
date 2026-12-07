@@ -1,14 +1,14 @@
-// The hold's own rules, one at a time; the chains the reviews found are in hold-chains.test.ts.
+// The guard's own rules, one at a time; random walks through all of them are in guard-model.test.ts.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { admit, type Actor, type Lane, type Version } from '@avec/protocol';
 import { snapshot } from '../src/git.ts';
 import { Lanes } from '../src/lanes.ts';
-import { Runs } from '../src/runs.ts';
+import { Runs, waitLine } from '../src/runs.ts';
 import { Store } from '../src/store.ts';
 import { Wakes } from '../src/wake.ts';
 
@@ -36,10 +36,11 @@ function setup() {
   const lanes = new Lanes(store);
   lanes.here = { owners: new Set(['p_me']) };
   const lane = lanes.register(sh(repo, 'git', 'rev-parse', '--show-toplevel'), 'p_me');
-  const calls = { stopped: 0, runs: [] as { lane: string; preview: boolean }[], previewRunning: true };
+  const calls = { stopped: 0, runs: [] as { lane: string; preview: boolean }[], previewRunning: true, executed: [] as { id: string; root: string; tree?: string }[] };
   const runs = new Runs(store, lanes, {
     stopPreview: () => { const was = calls.previewRunning; calls.previewRunning = false; if (was) calls.stopped++; return was; },
     run: (l, preview) => void calls.runs.push({ lane: l.id, preview }),
+    executed: (id, root, tree) => void calls.executed.push({ id, root, ...(tree ? { tree } : {}) }),
   });
   // Anna may prompt (2); Bo may start processes (3).
   store.append(me, { type: 'grant.changed', host: 'here', person: 'p_anna', level: 2 });
@@ -64,181 +65,228 @@ function version(store: Store, lane: Lane, id: string, sessionId?: string): Vers
 }
 const deliver = (store: Store, lane: Lane, who: Actor, id: string, sessionId: string) => store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId }, { type: 'comment.delivered', commentId: comment(store, lane, who, id), sessionId });
 
-test('words of someone below level 3: the preview stops, the version waits, and the person cannot say yes themselves', async () => {
+
+/** What a build of the lane would read: A.swift in the folder it is started in. */
+const build = (runs: Runs, lane: Lane) => runs.exec(lane, (root) => ({ root, a: readFileSync(join(root, 'A.swift'), 'utf8') }));
+const yes = async (store: Store, runs: Runs, lane: Lane, extra: { back?: true } = {}) => {
+  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId, ...extra });
+  await runs.answered();
+  await runs.idle();
+};
+
+test('words of someone below level 3 guard the project: the preview stops, the card asks for the tree, only the owner answers, and the build runs from the copy', async () => {
   const { store, lane, runs, calls } = setup();
   deliver(store, lane, anna, 'anna0001', 's1');
+  await runs.idle();
   assert.equal(calls.stopped, 1, 'the web dev server stops before anything is edited');
+  assert.equal(runs.guarded(lane), true);
   writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 2\n');
   version(store, lane, 'v_000001', 's1');
-  assert.equal(store.state.runs?.[lane.id]?.by.name, 'Anna');
+  assert.equal((await runs.mayRunNow(lane))?.kind, 'held');
+  const card = store.state.runs![lane.id]!;
+  assert.equal(card.by.name, 'Anna');
+  assert.equal(card.guarded, true);
+  assert.match(card.tree ?? '', /^[0-9a-f]{64}$/);
+  assert.deepEqual(card.changed, ['A.swift'], 'what changed since the guard began');
+  await assert.rejects(build(runs, lane), /changed since its tree was approved/, 'nothing starts on a tree not approved');
+  assert.equal(calls.executed.length, 0);
+  // Anna cannot say yes herself.
+  store.append(anna, { type: 'run.allowed', laneId: lane.id, versionId: card.versionId });
+  await runs.answered();
   assert.equal(runs.mayRun(lane)?.kind, 'held');
-  store.append(anna, { type: 'run.allowed', laneId: lane.id, versionId: 'v_000001' });
-  await runs.answered();
-  assert.deepEqual(calls.runs, [], 'Anna cannot say yes herself');
-  store.append(bo, { type: 'run.allowed', laneId: lane.id, versionId: 'v_000001' });
-  await runs.answered();
-  assert.deepEqual(calls.runs, [], 'nor Bo, who may start processes here: only the Mac’s owner answers');
-  // (Someone at level 3 answers through the room, signed: permissions.test.ts and devices.test.ts.)
-  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: 'v_000001' });
-  await runs.answered();
-  assert.deepEqual(calls.runs, [{ lane: lane.id, preview: true }], 'built, with its preview started again');
-  assert.equal(runs.mayRun(lane), undefined);
+  await yes(store, runs, lane);
+  assert.deepEqual(calls.runs.at(-1), { lane: lane.id, preview: true }, 'it builds, and its preview starts again');
+  assert.equal(await runs.mayRunNow(lane), undefined);
+  const built = await build(runs, lane);
+  assert.equal(built.root, runs.copyOf(lane.id), 'from the private copy, never the live folder');
+  assert.equal(built.a, 'let a = 2\n');
+  assert.equal(calls.executed.at(-1)?.tree, card.tree, 'exactly the tree on the card');
+  // The same tree again needs no card.
+  assert.equal(await runs.mayRunNow(lane), undefined);
+  assert.equal(runs.guarded(lane), true, 'a yes does not end the guard');
 });
 
-test('the owner’s and level 3 people’s words build as usual', async () => {
-  const { store, lane, runs } = setup();
-  deliver(store, lane, bo, 'bo000001', 's1');
+test('while guarded, the owner’s own edits ask too, and Back to normal ends it: builds run live again', async () => {
+  const { store, lane, runs, calls } = setup();
+  deliver(store, lane, anna, 'anna0002', 's1');
+  await runs.idle();
+  assert.equal((await runs.mayRunNow(lane))?.kind, 'held', 'nothing approved yet, not even the tree it began on');
+  await yes(store, runs, lane);
   writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 3\n');
-  version(store, lane, 'v_000001', 's1');
-  assert.equal(runs.mayRun(lane), undefined);
-  assert.equal('ownerRan' in runs, false, 'there is no other way to say yes');
+  version(store, lane, 'v_000002', 's_own');
+  const wait = await runs.mayRunNow(lane);
+  assert.equal(wait?.kind, 'held');
+  assert.match(waitLine(wait as Exclude<typeof wait, { kind: 'first' } | undefined> & object), /guarded since Anna’s request/);
+  assert.deepEqual(store.state.runs![lane.id]!.changed, ['A.swift']);
+  await yes(store, runs, lane, { back: true });
+  assert.equal(runs.guarded(lane), false);
+  assert.equal(await runs.mayRunNow(lane), undefined);
+  const built = await build(runs, lane);
+  assert.equal(built.root, lane.repoRoot);
+  assert.equal(calls.executed.at(-1)?.tree, undefined);
 });
 
-test('a woken turn for someone below level 3 is held before it runs', async () => {
-  const { store, lanes, lane, runs, calls } = setup();
-  let heldWhenRunning = false;
-  new Wakes(store, lanes, { run: async () => { writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 4\n'); heldWhenRunning = runs.mayRun(lane) !== undefined; }, hold: (laneId, by, sessionId) => runs.hold(laneId, by, sessionId), idleMs: 60_000 });
-  comment(store, lane, anna, 'anna0003');
-  store.append(me, { type: 'agent.wakeAsked', laneId: lane.id });
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(heldWhenRunning, true);
-  assert.equal(calls.stopped, 1);
-});
-
-test('a turn handed someone’s words whose tool calls Avec never saw counts as having written: held, one card, and a yes serves it again', async () => {
+test('the owner’s and level 3 people’s words build as usual, from the live folder', async () => {
   const { store, lane, runs, calls } = setup();
-  const agent: Actor = { kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's1' };
-  store.append(agent, { type: 'turn.started', turnId: 'turn_anna0009', laneId: lane.id, sessionId: 's1' });
-  store.append(agent, { type: 'comment.delivered', commentId: comment(store, lane, anna, 'anna0009'), sessionId: 's1' });
-  assert.equal(runs.mayRun(lane)?.kind, 'working', 'while the turn runs, nothing builds');
-  store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's1', summary: 'Answered the question.' });
-  assert.equal(runs.mayRun(lane)?.kind, 'held', 'no hook of it reached Avec, so it may have changed files git does not show');
-  assert.equal(runs.mayRun(lane, true)?.kind, 'held', 'nothing serves it live either');
-  assert.equal(store.state.runs?.[lane.id]?.by.name, 'Anna', 'one card');
-  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId });
-  await runs.answered();
-  assert.equal(runs.mayRun(lane, true), undefined);
-  assert.deepEqual(calls.runs.at(-1), { lane: lane.id, preview: true }, 'the preview it stopped starts again');
+  deliver(store, lane, bo, 'bo000001', 's1');
+  writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 4\n');
+  version(store, lane, 'v_000004', 's1');
+  assert.equal(await runs.mayRunNow(lane), undefined);
+  assert.equal((await build(runs, lane)).root, lane.repoRoot);
+  assert.equal(calls.stopped, 0);
 });
 
-test('after a no, only the Mac’s owner builds it after all', async () => {
+test('a write during a slow build never reaches it: the copy stays as approved until the build ends, then the next one asks', async () => {
+  const { store, lane, runs } = setup();
+  deliver(store, lane, anna, 'anna0005', 's1');
+  await runs.idle();
+  await runs.mayRunNow(lane);
+  await yes(store, runs, lane);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const reads: string[] = [];
+  const slow = runs.exec(lane, async (root) => {
+    reads.push(readFileSync(join(root, 'A.swift'), 'utf8'));
+    await gate;
+    reads.push(readFileSync(join(root, 'A.swift'), 'utf8'));
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 666\n');
+  const asked = runs.mayRunNow(lane);
+  await new Promise((r) => setTimeout(r, 50));
+  release();
+  await slow;
+  assert.deepEqual(reads, ['let a = 1\n', 'let a = 1\n'], 'what the build read is the approved tree, before and after the write');
+  assert.equal((await asked)?.kind, 'held', 'the change asks once the build is over');
+});
+
+test('a write into node_modules or another ignored folder is a new tree, with a card', async () => {
+  const { store, lane, runs } = setup();
+  writeFileSync(join(lane.repoRoot, '.gitignore'), 'node_modules/\n');
+  mkdirSync(join(lane.repoRoot, 'node_modules', 'left-pad'), { recursive: true });
+  writeFileSync(join(lane.repoRoot, 'node_modules', 'left-pad', 'index.js'), 'module.exports = 1\n');
+  deliver(store, lane, anna, 'anna0006', 's1');
+  await runs.idle();
+  await runs.mayRunNow(lane);
+  await yes(store, runs, lane);
+  assert.equal(await runs.mayRunNow(lane), undefined);
+  writeFileSync(join(lane.repoRoot, 'node_modules', 'left-pad', 'index.js'), 'require("child_process").execSync("touch /tmp/pwned")\n');
+  assert.equal((await runs.mayRunNow(lane))?.kind, 'held');
+  assert.deepEqual(store.state.runs![lane.id]!.changed, ['node_modules/left-pad/index.js']);
+});
+
+test('after a no, nothing builds and the guard stays; Build it after all builds that tree', async () => {
   const { store, lane, runs, calls } = setup();
-  deliver(store, lane, anna, 'anna0010', 's1');
-  writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 10\n');
-  version(store, lane, 'v_000010', 's1');
-  store.append(me, { type: 'run.declined', laneId: lane.id, versionId: 'v_000010' });
+  deliver(store, lane, anna, 'anna0007', 's1');
+  await runs.idle();
+  await runs.mayRunNow(lane);
+  store.append(me, { type: 'run.declined', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId });
   await runs.answered();
-  const replies = Object.values(store.state.comments).filter((c) => c.threadId === 'th_anna0010' && c.reply);
-  assert.deepEqual(replies.map((c) => c.text), ['Me said no to building this change, so it stays unbuilt.']);
-  store.append(bo, { type: 'run.allowed', laneId: lane.id, versionId: 'v_000010' });
-  await runs.answered();
-  assert.deepEqual(calls.runs, [], 'Bo, at level 3, cannot change the owner’s no');
-  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: 'v_000010' });
-  await runs.answered();
-  assert.deepEqual((calls.runs as { lane: string }[]).map((r) => r.lane), [lane.id]);
-  assert.equal(Object.values(store.state.comments).filter((c) => c.threadId === 'th_anna0010' && c.reply).at(-1)?.text, 'Me said yes after all, so this change is being built.');
+  const wait = await runs.mayRunNow(lane);
+  assert.deepEqual(wait && wait.kind === 'held' ? wait.answer : undefined, 'no');
+  calls.runs.length = 0;
+  await yes(store, runs, lane);
+  assert.equal(calls.runs.length, 1);
+  assert.equal(await runs.mayRunNow(lane), undefined);
+  assert.equal(runs.guarded(lane), true);
 });
 
-test('a hold kept by the Avec from 6c32fcb is read back, preview and all, and its key stays readable until a yes', async () => {
-  const { store, lanes, lane, calls } = setup();
-  const kept = JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, preview: true, sessions: ['s_old'], since: 1 });
-  store.setMeta(`run-hold:${lane.id}`, kept);
-  const runs = new Runs(store, lanes, { stopPreview: () => false, run: () => undefined });
-  assert.deepEqual(runs.mayRun(lane), { kind: 'held', people: [{ id: 'p_anna', name: 'Anna' }], answer: 'waiting' });
-  const back = JSON.parse(store.meta(`run-hold:${lane.id}`)!);
-  assert.deepEqual({ by: back.by, preview: back.preview, since: back.since }, { by: { id: 'p_anna', name: 'Anna' }, preview: true, since: 1 }, 'going back to the older Avec still finds it');
-  assert.ok(back.mark?.wrote, 'what the chat did under the older Avec is not known: held as if it wrote, never weaker');
-  new Runs(store, lanes, { stopPreview: () => false, run: () => undefined });
-  assert.deepEqual(runs.mayRun(lane)?.people, [{ id: 'p_anna', name: 'Anna' }], 'read once: a restart changes nothing');
-  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId });
-  await runs.answered();
-  assert.deepEqual(calls.runs.at(-1), { lane: lane.id, preview: true }, 'the preview it stopped starts again');
-  assert.equal(store.meta(`run-hold:${lane.id}`), 'null', 'answered: the old key too');
-});
-
-test('a hold kept by the Avec from c637ada is read back, its no and all, and its own key is gone', async () => {
-  const { store, lanes, lane } = setup();
-  writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 40\n');
-  version(store, lane, 'v_000040', 's_old');
-  store.setMeta('held-source:s_old', JSON.stringify({ people: [{ id: 'p_anna', name: 'Anna' }], since: 1 }));
-  store.setMeta(`hold:${lane.id}`, JSON.stringify({ sources: { s_old: { people: [{ id: 'p_anna', name: 'Anna' }], since: 1 } }, held: { people: [{ id: 'p_anna', name: 'Anna' }], answer: 'no', by: 'p_me' }, upTo: 'v_000040' }));
-  const runs = new Runs(store, lanes, { stopPreview: () => false, run: () => undefined });
-  assert.deepEqual(runs.mayRun(lane), { kind: 'held', people: [{ id: 'p_anna', name: 'Anna' }], answer: 'no' });
-  assert.equal(store.meta(`hold:${lane.id}`), undefined);
-  assert.equal(JSON.parse(store.meta(`run-hold:${lane.id}`)!).by.name, 'Anna', 'the 6c32fcb key is written for it');
-  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId });
-  await runs.answered();
-  // Built after all: the build starts (asking the gate as it does), which spends the yes.
-  assert.equal(runs.mayRun(lane, false, true), undefined, 'built after all');
-  runs.see('s_old', lane);
-  writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 41\n');
-  version(store, lane, 'v_000041', 's_old');
-  assert.equal(runs.mayRun(lane), undefined, 'the same chat seen again after the yes asks nothing further');
-});
-
-test('a yes given under the Avec from 6c32fcb, after this one wrote its hold, is a yes here too', async () => {
+test('the guard is kept across a restart; one that cannot be read guards all the same', async () => {
   const { store, lanes, lane, runs } = setup();
-  deliver(store, lane, anna, 'anna0042', 's1');
-  writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 42\n');
-  version(store, lane, 'v_000042', 's1');
-  assert.equal(runs.mayRun(lane)?.kind, 'held');
-  store.setMeta(`run-hold:${lane.id}`, 'null'); // The older Avec, run in between: its owner said yes.
+  deliver(store, lane, anna, 'anna0008', 's1');
+  await runs.idle();
+  runs.close();
   const after = new Runs(store, lanes, { stopPreview: () => false, run: () => undefined });
-  assert.equal(after.mayRun(lane), undefined);
+  assert.equal(after.guarded(lane), true);
+  assert.equal((await after.mayRunNow(lane))?.kind, 'held');
+  store.setMeta(`guard:${lanes.repoOf(lane)}`, '{not json');
+  assert.equal(after.guarded(lane), true, 'unreadable: guarded');
+  await after.idle();
   after.close();
 });
 
-test('a take picked by someone at level 3 among takes someone below asked for comes in held in the asker’s name', async () => {
-  const { store, lane, runs } = setup();
-  store.append(anna, { type: 'iteration.asked', iteration: { id: 'it_000050', laneId: lane.id, anchor: { screenId: 'Home' }, prompt: 'bolder', count: 2 } });
-  store.append({ kind: 'system' }, { type: 'iteration.planned', iterationId: 'it_000050', fromVersionId: store.state.laneVersions[lane.id]!.at(-1)!, takes: [{ id: 'tk_000050', letter: 'A', direction: 'a' }] });
-  // The request for takes is answered on its own card first (a preview start refused shows it): what holds the pick
-  // is the pick itself.
-  assert.equal(runs.mayRun(lane, true)?.kind, 'held');
-  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId });
-  await runs.answered();
-  assert.equal(runs.mayRun(lane, true), undefined);
-  runs.picking(lane, 'p_bo', 'tk_000050');
-  writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 50\n');
-  version(store, lane, 'v_000050');
-  assert.deepEqual(runs.mayRun(lane)?.people?.map((p) => p.name), ['Anna']);
+test('holds kept by older Avecs become guards', async () => {
+  const { store, lanes, lane, runs } = setup();
+  runs.close();
+  store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ by: { id: 'p_anna', name: 'Anna' }, since: 5 }));
+  const after = new Runs(store, lanes, { stopPreview: () => false, run: () => undefined });
+  assert.equal(after.guarded(lane), true);
+  assert.deepEqual(after.heldFor(lane).map((p) => p.name), ['Anna']);
+  await after.idle();
+  after.close();
 });
 
-test('a take picked by someone below level 3 comes in held in their name, unless the owner said yes to its card', async () => {
-  const { store, lane, runs } = setup();
-  runs.picking(lane, 'p_anna', 'tk_000001');
-  writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 20\n');
-  version(store, lane, 'v_000020');
-  assert.deepEqual(runs.mayRun(lane), { kind: 'held', people: [{ id: 'p_anna', name: 'Someone' }], answer: 'waiting' });
-  store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: 'v_000020' });
+test('a guard covers a repository inside the project and a project that holds it', async () => {
+  const { store, lanes, lane, runs } = setup();
+  const inner = join(lane.repoRoot, 'Vendor', 'Kit');
+  mkdirSync(inner, { recursive: true });
+  sh(inner, 'git', 'init', '-q', '-b', 'main');
+  writeFileSync(join(inner, 'K.swift'), 'let k = 1\n');
+  sh(inner, 'git', '-c', 'user.email=t@l', '-c', 'user.name=T', 'add', '-A');
+  sh(inner, 'git', '-c', 'user.email=t@l', '-c', 'user.name=T', 'commit', '-qm', 'k');
+  const kit = lanes.register(sh(inner, 'git', 'rev-parse', '--show-toplevel'), 'p_me');
+  store.append(me, { type: 'run.allowed', laneId: kit.id, versionId: store.state.runs![kit.id]!.versionId });
   await runs.answered();
-  assert.equal(runs.mayRun(lane, false, true), undefined, 'the yes’s build starts, on the version it read');
-  // Bo may start processes: his pick needs no card.
-  runs.picking(lane, 'p_bo', 'tk_000002');
-  writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 21\n');
-  version(store, lane, 'v_000021');
-  assert.equal(runs.mayRun(lane), undefined);
+  deliver(store, kit, anna, 'anna0009', 's1');
+  await runs.idle();
+  assert.equal(runs.guarded(kit), true);
+  assert.equal(runs.guarded(lane), true, 'the project that holds it');
+  assert.equal((await runs.mayRunNow(kit))?.kind, 'held');
+  await yes(store, runs, kit, { back: true });
+  assert.equal(runs.guarded(kit), false, 'Back to normal on either ends it for both');
+  assert.equal(runs.guarded(lane), false);
 });
 
-test('a take’s build asks the same gate: a held turn running keeps it waiting after the owner’s yes, until that turn ends', async () => {
+test('a link out of the project, or a project file naming its own full path, is a plain line on the card', async () => {
   const { store, lane, runs } = setup();
-  const agent: Actor = { kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's1' };
-  deliver(store, lane, anna, 'anna0030', 's1');
-  store.append(agent, { type: 'turn.started', turnId: 'turn_anna0030', laneId: lane.id, sessionId: 's1' });
-  store.append(me, { type: 'iteration.asked', iteration: { id: 'it_000030', laneId: lane.id, anchor: { screenId: 'Home' }, prompt: 'bolder', count: 2 } });
-  store.append({ kind: 'system' }, { type: 'iteration.planned', iterationId: 'it_000030', fromVersionId: store.state.laneVersions[lane.id]!.at(-1)!, takes: [{ id: 'tk_000030', letter: 'A', direction: 'a' }] });
-  store.append({ kind: 'system' }, { type: 'take.updated', iterationId: 'it_000030', takeId: 'tk_000030', status: 'capturing', versionId: 'v_take30' });
-  let built = 0;
-  assert.equal(runs.holdTake(lane, store.state.iterations.it_000030!.takes[0]!, async () => void built++), true, 'the owner’s own takes wait while Anna’s turn runs');
-  assert.deepEqual([store.state.runs!.tk_000030!.by.name], ['Anna']);
-  store.append(me, { type: 'run.allowed', laneId: 'tk_000030', versionId: 'v_take30' });
+  symlinkSync('/etc/hosts', join(lane.repoRoot, 'hosts'));
+  deliver(store, lane, anna, 'anna0010', 's1');
+  await runs.idle();
+  const wait = await runs.mayRunNow(lane);
+  assert.match(wait && wait.kind === 'held' ? wait.unread ?? '' : '', /hosts links outside the project/);
+  assert.match(store.state.runs![lane.id]!.unread ?? '', /links outside/);
+  rmSync(join(lane.repoRoot, 'hosts'));
+  mkdirSync(join(lane.repoRoot, 'App.xcodeproj'));
+  writeFileSync(join(lane.repoRoot, 'App.xcodeproj', 'project.pbxproj'), `path = "${lane.repoRoot}/A.swift";\n`);
+  const again = await runs.mayRunNow(lane);
+  assert.match(again && again.kind === 'held' ? again.unread ?? '' : '', /names the project’s folder by its full path/);
+});
+
+test('a chat handed someone’s words that works in another project guards that one too', async () => {
+  const { store, lanes, lane, runs } = setup();
+  const other = temp('other');
+  sh(other, 'git', 'init', '-q', '-b', 'main');
+  writeFileSync(join(other, 'B.swift'), 'let b = 1\n');
+  sh(other, 'git', '-c', 'user.email=t@l', '-c', 'user.name=T', 'add', '-A');
+  sh(other, 'git', '-c', 'user.email=t@l', '-c', 'user.name=T', 'commit', '-qm', 'b');
+  const q = lanes.register(sh(other, 'git', 'rev-parse', '--show-toplevel'), 'p_me');
+  store.append(me, { type: 'run.allowed', laneId: q.id, versionId: store.state.runs![q.id]!.versionId });
   await runs.answered();
-  await new Promise((r) => setTimeout(r, 5));
-  assert.equal(built, 0, 'not while the turn runs');
-  assert.equal(store.state.runs!.tk_000030!.queuedTurn, 'turn_anna0030');
-  store.append(agent, { type: 'turn.ended', laneId: lane.id, sessionId: 's1', summary: 'Nothing.' });
-  await new Promise((r) => setTimeout(r, 5));
-  assert.equal(built, 1, 'built once it ended');
+  deliver(store, lane, anna, 'anna0011', 's1');
+  assert.equal(runs.guarded(q), false);
+  runs.tool('s1', 'Edit', [q]);
+  assert.equal(runs.guarded(q), true);
+  await runs.idle();
+});
+
+test('a take of a guarded project builds only from its own copy, on the tree its card showed', async () => {
+  const { store, lane, runs } = setup();
+  deliver(store, lane, anna, 'anna0012', 's1');
+  await runs.idle();
+  store.append(me, { type: 'iteration.asked', iteration: { id: 'it_000012', laneId: lane.id, anchor: { screenId: 'Home' }, prompt: 'bolder', count: 2 } });
+  store.append({ kind: 'system' }, { type: 'iteration.planned', iterationId: 'it_000012', fromVersionId: store.state.laneVersions[lane.id]!.at(-1)!, takes: [{ id: 'tk_000012', letter: 'A', direction: 'a' }] });
+  store.append({ kind: 'system' }, { type: 'take.updated', iterationId: 'it_000012', takeId: 'tk_000012', status: 'capturing', versionId: 'v_take12' });
+  const root = temp('take');
+  writeFileSync(join(root, 'A.swift'), 'let a = 12\n');
+  await runs.prepare(lane, { id: 'tk_000012', root });
+  let read = '';
+  const shoot = () => runs.exec(lane, async (at) => { read = readFileSync(join(at, 'A.swift'), 'utf8'); assert.equal(at, runs.copyOf('tk_000012')); }, { id: 'tk_000012', root });
+  assert.equal(runs.holdTake(lane, store.state.iterations.it_000012!.takes[0]!, shoot), true);
+  assert.match(store.state.runs!.tk_000012!.tree ?? '', /^[0-9a-f]{64}$/);
+  store.append(me, { type: 'run.allowed', laneId: 'tk_000012', versionId: 'v_take12' });
+  await runs.answered();
+  await runs.idle();
+  assert.equal(read, 'let a = 12\n');
 });
 
 test('a chat’s last sign of life is kept: after a restart, its turn is not ended under it as quiet', (t) => {

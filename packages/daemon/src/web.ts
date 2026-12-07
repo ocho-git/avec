@@ -46,9 +46,14 @@ export class WebProjects {
   starting(laneId: string): boolean { return this.#starting.has(laneId); }
   /** Builds of the lane running now, stopped by a hold (runs.ts). */
   #builds = new Map<string, Set<ChildProcess>>();
-  stopBuilds(laneId: string): void { for (const child of this.#builds.get(laneId) ?? []) this.#kill(child); }
-  /** Asked just before a preview's server is spawned; throws to stop it (the hold, runs.ts). */
-  beforeSpawn: ((lane: Lane) => void) | undefined;
+  /** Stops counted per lane: a build or server about to start after one does not start. */
+  #stops = new Map<string, number>();
+  stopBuilds(laneId: string): void { this.#stops.set(laneId, (this.#stops.get(laneId) ?? 0) + 1); for (const child of this.#builds.get(laneId) ?? []) this.#kill(child); }
+  /**
+   * Where a process on the lane's code starts (runs.ts `exec`): `start` is given the folder, the live one or Avec's
+   * private copy while the project is guarded, and throws to stop it.
+   */
+  exec: <T>(lane: Lane, start: (root: string) => T | Promise<T>) => Promise<T> = async (lane, start) => start(lane.repoRoot);
   start(lane: Lane): Promise<object> {
     const pending = this.#starting.get(lane.id);
     if (pending) return pending;
@@ -77,9 +82,13 @@ export class WebProjects {
       if (!config.command) throw Error(`Start the project server at ${target.origin}, or add app.web.command to its map.`);
       mkdirSync(join(this.home, 'web'), { recursive: true });
       const log = openSync(join(this.home, 'web', `${lane.id}.log`), 'a');
-      try { this.beforeSpawn?.(lane); } catch (error) { closeSync(log); throw error; }
-      child = spawn(config.command[0]!, config.command.slice(1), { cwd, stdio: ['ignore', log, log], detached: true, env: { ...process.env, HOST: '127.0.0.1' } });
-      closeSync(log);
+      const stops = this.#stops.get(lane.id) ?? 0;
+      try {
+        child = await this.exec(lane, (root) => {
+          if ((this.#stops.get(lane.id) ?? 0) !== stops) throw Error('The preview was stopped: the project is guarded.');
+          return spawn(config.command![0]!, config.command!.slice(1), { cwd: resolve(root, config.cwd ?? '.'), stdio: ['ignore', log, log], detached: true, env: { ...process.env, HOST: '127.0.0.1' } });
+        });
+      } finally { closeSync(log); }
       let failed: Error | undefined; child.once('error', e => { failed = e; });
       const deadline = Date.now() + 60_000;
       while (!(await reachable())) {
@@ -157,8 +166,10 @@ export class WebProjects {
     if (!read || 'problems' in read || !read.map.app.web?.build) return { ok: false, errors: 'Set app.web.build to the project’s build command in .avec/map.json.' };
     const config = read.map.app.web, args = config.build!;
     const started = Date.now();
-    return new Promise<{ ok: boolean; seconds: number; errors?: string }>(resolveResult => {
-      const child = spawn(args[0]!, args.slice(1), { cwd: resolve(lane.repoRoot, config.cwd ?? '.'), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const stops = this.#stops.get(lane.id) ?? 0;
+    return this.exec(lane, (root) => new Promise<{ ok: boolean; seconds: number; errors?: string }>(resolveResult => {
+      if ((this.#stops.get(lane.id) ?? 0) !== stops) return resolveResult({ ok: false, seconds: 0, errors: 'The build was stopped: the project is guarded.' });
+      const child = spawn(args[0]!, args.slice(1), { cwd: resolve(root, config.cwd ?? '.'), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
       const builds = this.#builds.get(lane.id) ?? new Set();
       this.#builds.set(lane.id, builds.add(child));
       child.once('exit', () => builds.delete(child)); child.once('error', () => builds.delete(child));
@@ -167,7 +178,7 @@ export class WebProjects {
       const timer = setTimeout(() => child.kill('SIGTERM'), 300_000);
       child.once('error', e => { clearTimeout(timer); resolveResult({ ok: false, seconds: 0, errors: e.message }); });
       child.once('exit', code => { clearTimeout(timer); resolveResult({ ok: code === 0, seconds: (Date.now() - started) / 1000, ...(code !== 0 ? { errors: output || 'Build stopped.' } : {}) }); });
-    });
+    })).catch((error: unknown) => ({ ok: false, seconds: 0, errors: error instanceof Error ? error.message : String(error) }));
   }
   async stop(laneId: string) {
     const pending = this.#starting.get(laneId); if (pending) await pending.catch(() => {});

@@ -3,7 +3,7 @@
 // whose edits), at most one note when something stands in the way, and the answers. Pure, so every state can be
 // rendered and tested from plain input.
 
-export type HoldAction = 'firstBuild' | 'decline' | 'build' | 'back' | 'buildAfter' | 'recheck';
+export type HoldAction = 'firstBuild' | 'decline' | 'build' | 'buildThis' | 'back' | 'buildAfter' | 'recheck';
 
 export interface HoldInput {
   /** Waiting for an answer, said no to, a yes the Mac has not taken, or a yes waiting for a chat to finish. */
@@ -42,6 +42,13 @@ export interface HoldInput {
   declinedBy?: string;
   /** The chat a queued yes waits for. */
   agent?: 'claude' | 'codex';
+  /**
+   * The project is guarded (runs.ts on the Mac): this card asks for its tree as it is now. Back to normal is always
+   * offered, and what changed since the last approved tree is listed (its Mac's owner alone is sent the names).
+   */
+  guarded?: boolean;
+  changed?: readonly string[];
+  changedMore?: number;
 }
 
 export interface HoldNote {
@@ -64,6 +71,7 @@ export const HOLD_LABEL: Record<HoldAction, string> = {
   firstBuild: 'Allow first build',
   decline: 'Don’t build',
   build: 'Build and run',
+  buildThis: 'Build this',
   back: 'Back to normal',
   buildAfter: 'Build it after all',
   recheck: 'Try again',
@@ -100,9 +108,12 @@ export function holdView(input: HoldInput): HoldView {
     const plain = where ? why.replace(/^The project’s /, `${where}’s `) : why;
     notes.push({ tone: 'warn', text: `Avec can’t read the change. ${plain.replace(/([^.])$/, '$1.')} Nothing builds until it can. ${fix}` });
   }
-  if (input.working && (input.kind === 'waiting' || input.kind === 'declined')) notes.push({ tone: 'wait', text: 'A chat is still working in this project. You can answer when it stops.' });
+  // A guarded project's yes covers the tree as it is when you answer, so a chat still working is no reason to wait.
+  if (input.working && !input.guarded && (input.kind === 'waiting' || input.kind === 'declined')) notes.push({ tone: 'wait', text: 'A chat is still working in this project. You can answer when it stops.' });
   if (input.ownServer) notes.push({ tone: 'warn', text: 'Your own dev server keeps reloading these edits. Stop it until you answer: Avec only stops what it started.' });
   if (input.untrusted) notes.push({ tone: 'wait', text: input.untrusted });
+
+  if (input.guarded && !input.newCheckout) return guardedView(input, notes, answers);
 
   const facts = [
     input.asked ? `Asked ${input.asked}` : undefined,
@@ -141,5 +152,45 @@ export function holdView(input: HoldInput): HoldView {
     // Unreadable: nothing would build, so the main answer is not offered; Try again reads it again.
     // While a chat still works on it, only Don't build (and the first build alone): a yes waits until it stops.
     actions: answers ? (input.unread ? [...(input.take ? [] : ['decline' as const]), ...(input.mayRecheck ? ['recheck' as const] : [])] : [...(input.firstBuild ? ['firstBuild' as const] : []), ...(input.take ? [] : ['decline' as const]), ...(input.working ? [] : ['build' as const])]) : [],
+  };
+}
+
+/** "A.swift", "A.swift and Podfile", "A.swift, Podfile and 3 more": the last part of each path, as many as read well. */
+export function changedLine(paths: readonly string[], more = 0): string {
+  const names = paths.map((p) => p.slice(p.lastIndexOf('/') + 1) || p);
+  const shown = names.slice(0, 3);
+  const rest = names.length - shown.length + more;
+  if (rest > 0) return `${shown.join(', ')} and ${rest} more`;
+  return shown.length < 2 ? shown.join('') : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`;
+}
+
+/**
+ * A guarded project's card: the tree as it is now, waiting for a yes. Who asked and since when; what changed since the
+ * last approved tree; Build this, Don't build, Back to normal. The owner's own edits ask too, so the title is about
+ * the project, not about whose change it is.
+ */
+function guardedView(input: HoldInput, before: HoldNote[], answers: boolean): HoldView {
+  const notes = [...before];
+  if (input.changed?.length) notes.unshift({ tone: 'wait', text: `Changed: ${changedLine(input.changed, input.changedMore)}` });
+  if (input.firstBuild) notes.unshift({ tone: 'wait', text: `Its build commands haven’t run on ${input.mac} yet. You can allow just the first build.` });
+  const meta = [`Guarded since ${input.whose} request`, input.asked].filter(Boolean).join(' · ');
+  const first = input.firstBuild && !input.unread ? ['firstBuild' as const] : [];
+  if (input.kind === 'declined') {
+    return {
+      quiet: true,
+      title: `${input.declinedBy ?? 'You'} said no to ${input.where} as it is now`,
+      meta,
+      notes: [{ tone: 'wait', text: input.unread ? 'Nothing in it builds. Go back to normal once you’ve looked at it.' : 'Nothing in it builds. Build it after all, or go back to normal once you’ve looked at it.' }, ...notes],
+      actions: answers ? [...first, 'back', ...(input.unread ? (input.mayRecheck ? ['recheck' as const] : []) : ['buildAfter' as const])] : [],
+    };
+  }
+  return {
+    quiet: false,
+    title: input.unread ? `Avec can’t read ${input.where}` : input.take ? `Build take ${input.take} as it is?` : `Build ${input.where} as it is now?`,
+    meta,
+    notes,
+    actions: answers ? (input.unread
+      ? [...(input.take ? [] : ['decline' as const]), 'back' as const, ...(input.mayRecheck ? ['recheck' as const] : [])]
+      : [...first, ...(input.take ? [] : ['decline' as const]), 'back' as const, 'buildThis' as const]) : [],
   };
 }

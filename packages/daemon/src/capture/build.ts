@@ -22,26 +22,40 @@ export function stopBuilds(laneId: string): void {
  * Returns how long the build took and where the app is, or undefined when there was nothing to build.
  * The build carries the compiler's coverage counters, so a still can say which code drew it (coverage.ts).
  */
-export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, sim: Simulator, target: { scheme?: string; bundleId?: string } = map.app): Promise<{ seconds: number; app: string } | undefined> {
+/** Where a process on a lane's code starts (runs.ts `exec`): the live folder, or Avec's private copy while guarded. */
+export type Exec = (lane: Lane, start: (root: string) => Promise<unknown>) => Promise<unknown>;
+const live: Exec = (lane, start) => start(lane.repoRoot);
+
+export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, sim: Simulator, target: { scheme?: string; bundleId?: string } = map.app, exec: Exec = live): Promise<{ seconds: number; app: string; root: string } | undefined> {
   const { project } = map.app;
   const { scheme, bundleId } = target;
   if (!project || !scheme) return undefined;
-  const derived = join(home, 'derived', lane.id);
+  // Builds from the private copy (a guarded project) keep a derived folder of their own: going in and out of the
+  // guard would otherwise rebuild everything each way (measured: 27 s against 2 s on a small app with pods).
+  let derived = join(home, 'derived', lane.id);
   const started = Date.now();
   const abort = new AbortController();
   const mine = running.get(lane.id) ?? new Set();
   running.set(lane.id, mine.add(abort));
+  let root = lane.repoRoot;
   try {
-    await run('xcodebuild', ['build', '-project', join(lane.repoRoot, project), '-scheme', scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal });
+    // The stop is registered above, before the gate hashes the copy: a stop meanwhile is seen here.
+    await exec(lane, (at) => {
+      if (abort.signal.aborted) throw new Error('stopped');
+      root = at;
+      if (at !== lane.repoRoot) derived = join(home, 'derived', `${lane.id}-guarded`);
+      return run('xcodebuild', ['build', '-project', join(at, project), '-scheme', scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal });
+    });
   } catch (error) {
-    if (abort.signal.aborted) throw new Error('The build was stopped: a change waits for its owner.');
+    if (abort.signal.aborted) throw new Error('The build was stopped: the project is guarded.');
+    if (!(error as { stdout?: unknown }).stdout && !(error as { stderr?: unknown }).stderr && error instanceof Error && !/xcodebuild/.test(error.message)) throw error;
     const output = String((error as { stdout?: string }).stdout ?? '') + String((error as { stderr?: string }).stderr ?? '');
     const errors = output.split('\n').filter((line) => /error:/.test(line)).slice(0, 8);
     throw new Error(`The app did not build.\n${errors.join('\n') || output.slice(-1500)}`);
   } finally {
     mine.delete(abort);
   }
-  if (abort.signal.aborted) throw new Error('The build was stopped: a change waits for its owner.');
+  if (abort.signal.aborted) throw new Error('The build was stopped: the project is guarded.');
   const products = join(derived, 'Build', 'Products', 'Debug-iphonesimulator');
   const apps = existsSync(products) ? readdirSync(products).filter((name) => name.endsWith('.app')) : [];
   let app: string | undefined;
@@ -51,5 +65,5 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
   }
   if (!app) throw new Error(`The build finished but no app${bundleId ? ` with bundle id ${bundleId}` : ''} was found in ${products}.`);
   await sim.install(app);
-  return { seconds: Math.round((Date.now() - started) / 1000), app };
+  return { seconds: Math.round((Date.now() - started) / 1000), app, root };
 }

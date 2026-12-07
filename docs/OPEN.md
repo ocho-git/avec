@@ -28,6 +28,32 @@ What is half done, waiting, unproven or not started. Updated 7 December 2026 (ev
 | Phase 2 of `docs/SEAMLESS.md`, the log (fixes thread, branch jip/fixes-2fe6cd) | Done, not deployed: progress beside the log; per-slice revisions in the page store; the log kept in the browser (IndexedDB); the room saves a snapshot every 500 entries and wakes from it | Measure on a real canvas: wake time, first paint with a kept log, renders per op. Clear the kept logs on sign-out (account UI). App itself still re-renders per op; only its derived lists are spared |
 | Worktree lanes | A Claude session in a git worktree of a project this Mac has becomes a lane by itself, named by its branch, listed under its project on the project page (each branch opens its own canvas). Its first build waits for the owner's yes on the canvas, like any new project's | Untried with the desktop app's own worktrees |
 
+## Guarded projects (`daemon/src/runs.ts`, `tree.ts`)
+
+Once someone below level 3 has words handed in a project, the project is guarded until the owner chooses Back to normal: its worktrees, a project around it and repos nested in it too. While guarded, a build or a served preview runs only from Avec's own copy of the tree (`<data>/copies/<lane>`, 0700, one stable path per lane, updated in place with APFS clones), and only when that copy's hash is one the owner said yes to. The copy is hashed again right before exec, with the abort registered first and a lock held to the build's end; a write to the live folder during a build never reaches it (the model test checks what the build read). Not guarded: the live folder exactly as before, nothing copied.
+
+Measured 7 December on Jip's Mac (M-series, APFS), throwaway projects:
+
+| | Web: 80,037 entries, node_modules 76,848 files, 978 MB (sudokuadaycom has 72,232, 1.4 GB) | iOS: xcodegen app with 6 pods, Pods 2,979 files, 260 MB, 3,289 entries |
+| --- | --- | --- |
+| Hash of the live tree, cold / warm cache | 3.4–3.7 s (759 MB read) / 1.6–1.7 s | 0.23 s / 0.03 s |
+| First copy (`cp -c`) | 13.6–15.5 s | 0.5 s |
+| Extra disk for the copy | within `df` noise (−2 to +113 MB) | 3.2 MB |
+| Update the copy, nothing or one file changed | 3.1 s | 0.04 s |
+| Hash of the copy, cold / warm | 5.2 s / 1.6 s | — |
+| A write inside node_modules or Pods | a new tree, so a card | a new tree, so a card |
+
+iOS builds: today 26.6 s first, 2.1 s incremental. Guarded: first build from the copy 28.0 s, copy update after an edit 0.1–0.3 s, incremental 1.9–2.1 s. Guarded builds keep their own DerivedData (`derived/<lane>-guarded`): sharing one cost a full rebuild (27 s) at every switch between live and copy. So a guarded request costs about 3–5 s on a large web project, well under a second on iOS. Node's `copyFile` with FICLONE copies every byte on macOS (500 MB used); `cp -c` clones. The hash cache does not help right after a clone: a file whose ctime is under a second old is hashed every time.
+
+Known not to work from the copy:
+- Absolute paths to the live folder in project files (`project.pbxproj`, `.xcworkspace`, schemes, xcconfig, Package.swift, Podfile, package.json, project.yml): the card says so and nothing builds.
+- Links that are absolute or climb out of the project: refused the same way. Links inside are copied as links, never followed.
+- git in the copy: its own `.git` written by Avec (HEAD, branch and tags, objects borrowed from the live repo through `alternates`), never the project's config. There is no index, so `git status` sees every file as new; reftable tags are left out; the borrowed objects are not in the hash.
+- CocoaPods projects need `-workspace`; Avec builds with `-project` (true before the guard too).
+- A project's own dev server (one Avec did not start) keeps serving the live folder. Takes build from their own copy.
+
+Out of scope, written down plainly: files outside the project that a build reads (DerivedData, `~/.swiftpm`, global caches, the toolchain). The chat runs as the owner, so it can write those, and Avec's own folder and the copy too; the hash right before exec catches a change to the copy, not one made during the build.
+
 ## Which Claude apps load the mod
 
 From Claude Code's own docs and changelog, read 7 December 2026 (not tried on each version):
@@ -42,7 +68,7 @@ From Claude Code's own docs and changelog, read 7 December 2026 (not tried on ea
 
 Tests never reach the owner's own Avec. The launchd label comes from the data folder and port: only the owner's own folder on 4747 is `dev.avec.daemon`, anything else gets `dev.avec.daemon.<hash>` with its LaunchAgent under that run's HOME. `scripts/test-guard.mjs`, loaded by `npm test`, `test:quick`, `test:hold` and the e2e scripts, refuses to run if AVEC_HOME is the owner's own folder, gives every test a scratch one, and turns on a guard under which the real `/bin/launchctl` is refused (also inside any `node --test`): tests that reach launchd use the stand-in in `packages/cli/test/fixtures/` through AVEC_LAUNCHCTL. `isolation.test.ts` runs start, status, setup, update, rollback and stop with HOME at a canary and checks by stat that nothing of the owner's changed. The plugin's hook tests (`packages/plugin/hooks/*.test.ts`) run in Claude Code's own `claude plugin test` with a scratch HOME, as part of `npm test` and `test:quick` (`npm run test:plugin` alone); without Claude Code they skip, except in CI, which installs it first (unverified until the first real run: that the npm build has `plugin test`). Before this (7 December) `update-chain.test.ts` ran the real launchctl under Avec's own label and took the owner's running Avec down.
 
-`.github/workflows/check.yml` has two jobs on `macos-latest`: `check` (git 2.45 or newer, `npm ci`, Chromium through `avec web install`, typecheck, `npm run test:quick`, the canvas build) and `hold` (`npm run test:hold`, the hold table). `e2e:claude` and the plugin's own validation need a Claude login and stay out. On 7 December its steps passed locally in a fresh clone with an empty npm cache, a scratch HOME and only the system and Node on PATH: 822 passed and 2 skipped (no Claude Code), the hold table 119 of 119 in 300 s. Unknown until the first real run: the runner's git (the step fails plainly below 2.45), Node 26 on setup-node, the Chromium download from the runner, timing on a slower machine, and npm's install-script warnings (`allowScripts`) becoming errors in a later npm.
+`.github/workflows/check.yml` has two jobs on `macos-latest`: `check` (git 2.45 or newer, `npm ci`, Chromium through `avec web install`, typecheck, `npm run test:quick`, the canvas build) and `hold` (`npm run test:hold`, the guard's model test: 24 random walks of 70 steps, about 20 s). `e2e:claude` and the plugin's own validation need a Claude login and stay out. On 7 December its steps passed locally in a fresh clone with an empty npm cache, a scratch HOME and only the system and Node on PATH: 822 passed and 2 skipped (no Claude Code), the hold table 119 of 119 in 300 s. Unknown until the first real run: the runner's git (the step fails plainly below 2.45), Node 26 on setup-node, the Chromium download from the runner, timing on a slower machine, and npm's install-script warnings (`allowScripts`) becoming errors in a later npm.
 
 ## Only Jip can check
 

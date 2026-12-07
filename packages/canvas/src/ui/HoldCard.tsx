@@ -2,7 +2,7 @@ import { HOLD_LABEL, type HoldAction, type HoldView } from '../model/hold.ts';
 
 /** The card a change made for someone else waits on: see model/hold.ts for what it says in each state. */
 export function HoldCard({ view, onAction }: { view: HoldView; onAction: (action: HoldAction) => void }) {
-  const strong: HoldAction | undefined = view.quiet ? undefined : view.actions.includes('build') ? 'build' : view.actions.includes('recheck') ? 'recheck' : undefined;
+  const strong: HoldAction | undefined = view.quiet ? undefined : view.actions.includes('build') ? 'build' : view.actions.includes('buildThis') ? 'buildThis' : view.actions.includes('recheck') ? 'recheck' : undefined;
   return (
     <div className="hold-card" data-quiet={view.quiet || undefined}>
       <div className="hold-card-body">
