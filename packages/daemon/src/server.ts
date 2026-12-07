@@ -1155,8 +1155,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!named) return json(res, 404, { error: 'No canvas names that person as this Mac’s owner.' });
         if (url.pathname === '/owner/make/ask') return json(res, 200, { token: trustAsks.ask(`owner:${person}`) });
         if (!trustAsks.take(body.token, `owner:${person}`)) return json(res, 403, { error: 'That confirmation was used or is more than a minute old. Ask again.' });
-        const canvases = lanes.makeOwner(person, me.id);
-        for (const { share } of [...shares.values()]) if (share.stopped && canvases.includes(share.config.canvasId)) activateShare(share.config);
+        const { made, stopped } = lanes.makeOwner(person, me.id);
+        for (const { share } of [...shares.values()]) {
+          if (share.stopped && made.includes(share.config.canvasId)) activateShare(share.config);
+          else if (stopped.includes(share.config.canvasId)) share.holdForOwner();
+        }
         return json(res, 200, { ok: true });
       }
       if (req.method === 'POST' && deviceRoute) {

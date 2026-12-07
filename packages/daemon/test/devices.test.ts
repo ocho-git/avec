@@ -200,6 +200,7 @@ test('a signed yes held back past the owner’s no is not taken as Build it afte
 test('one canvas’s room cannot speak for another canvas’s projects, for a project not shared to it, or for this Mac’s name there', () => {
   const t = setup();
   const me = { owner: { id: 'p_jip', name: 'Jip' } };
+  t.store.setMeta('macOwner', 'p_jip');
   t.lanes.knowRoom('cv_a', { host: 'host_mac', ...me }, 'p_local');
   t.lanes.knowRoom('cv_b', { host: 'host_mac2', ...me }, 'p_local');
   assert.deepEqual([...t.lanes.here.hosts!].sort(), ['host_mac', 'host_mac2']);

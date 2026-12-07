@@ -8,7 +8,7 @@ import { Directory, type Sql } from '../src/directory.ts';
 function directory(clock = { now: 1_800_000_000_000 }) {
   const db = new DatabaseSync(':memory:');
   db.exec('pragma foreign_keys = on');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     // Rows as plain objects, which is how D1 gives them.
@@ -77,7 +77,7 @@ test('linking a Mac: it asks, its owner agrees in the browser, it collects its s
   assert.ok(typeof linked === 'object');
   assert.deepEqual([linked.canvas, linked.owner], [canvas.id, jip]);
   assert.equal(await dir.collectLink(link.device), 'gone', 'the secret is handed over once');
-  assert.deepEqual(await dir.hostByToken(linked.token), { host: linked.host, canvas: canvas.id, owner: jip });
+  assert.deepEqual(await dir.hostByToken(linked.token), { host: linked.host, canvas: canvas.id, owner: jip, ownerEmail: 'jip@example.com' });
   assert.equal(await dir.hostByToken('made-up'), undefined);
   assert.equal(await dir.hostByToken(''), undefined);
 

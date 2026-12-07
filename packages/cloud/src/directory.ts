@@ -59,11 +59,11 @@ export class Directory {
     const name = (who.name ?? who.email?.split('@')[0] ?? 'Someone').slice(0, 80);
     if (known) {
       // Keep the address current: invites are matched against it.
-      await this.#sql.run('update people set email = ? where id = ?', who.email ?? null, known.id);
+      await this.#sql.run('update people set email = ?, verified_email = ? where id = ?', who.email ?? null, who.emailVerified ? who.email ?? null : null, known.id);
       return { kind: 'person', id: known.id, name: known.name };
     }
     const id = `p_${random(14)}`;
-    await this.#sql.run('insert into people (id, firebase_uid, email, name, created_at) values (?, ?, ?, ?, ?)', id, who.uid, who.email ?? null, name, this.#now());
+    await this.#sql.run('insert into people (id, firebase_uid, email, verified_email, name, created_at) values (?, ?, ?, ?, ?, ?)', id, who.uid, who.email ?? null, who.emailVerified ? who.email ?? null : null, name, this.#now());
     return { kind: 'person', id, name };
   }
 
@@ -369,13 +369,14 @@ export class Directory {
   }
 
   /** The Mac a secret belongs to, if it is still welcome, and whose it is. A Mac is linked to one canvas. */
-  async hostByToken(token: string): Promise<{ host: string; canvas: string; owner: Person } | undefined> {
+  async hostByToken(token: string): Promise<{ host: string; canvas: string; owner: Person; ownerEmail?: string } | undefined> {
     if (!token) return undefined;
-    const row = await this.#sql.first<{ id: string; canvas: string; person: string; name: string }>(
-      'select h.id, h.canvas, p.id as person, p.name from hosts h join people p on p.id = h.person where h.token_hash = ? and h.revoked_at is null', await hashSecret(token));
+    const row = await this.#sql.first<{ id: string; canvas: string; person: string; name: string; verified_email: string | null }>(
+      'select h.id, h.canvas, p.id as person, p.name, p.verified_email from hosts h join people p on p.id = h.person where h.token_hash = ? and h.revoked_at is null', await hashSecret(token));
     // Still a member? Someone taken off a canvas takes their Macs with them.
     if (!row || !(await this.role(row.canvas, row.person))) return undefined;
-    return { host: row.id, canvas: row.canvas, owner: { kind: 'person', id: row.person, name: row.name } };
+    // Its owner's checked email goes to this Mac alone: beside a name anyone can choose, it says who they are.
+    return { host: row.id, canvas: row.canvas, owner: { kind: 'person', id: row.person, name: row.name }, ...(row.verified_email ? { ownerEmail: row.verified_email } : {}) };
   }
 
   hostsOf(personId: string): Promise<{ id: string; name: string; canvas: string }[]> {

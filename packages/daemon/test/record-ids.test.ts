@@ -176,6 +176,7 @@ function setup() {
   const devices = new Devices(store, lanes, () => undefined);
   store.roomGate = devices.gate;
   const me = { owner: { id: 'p_jip', name: 'Jip' } };
+  store.setMeta('macOwner', 'p_jip'); // Its owner said so on its own page.
   assert.equal(lanes.knowRoom('cv_a', { host: 'host_mac', ...me }, 'p_local'), undefined);
   assert.equal(lanes.knowRoom('cv_b', { host: 'host_mac_b', ...me }, 'p_local'), undefined);
   devices.sharedOn = (canvas) => (canvas === 'cv_a' ? [L.id] : canvas === 'cv_b' ? [L3.id] : []);
@@ -460,25 +461,28 @@ test('a project moved from one canvas to another: what was made on it goes with 
 
 test('whose Mac this is changes only to the person its owner names, never to whoever welcomes it next, and the choice waits across a restart', () => {
   const t = setup();
-  // A room names Bea: refused, and the conflict is kept with both names.
-  assert.match(t.lanes.knowRoom('cv_c', { host: 'host_mac_c', owner: { id: 'p_bea', name: 'Bea' } }, 'p_local') ?? '', /someone else/);
-  assert.deepEqual(t.lanes.ownerConflictIn('cv_c')?.named, { id: 'p_bea', name: 'Bea' });
-  assert.equal(t.lanes.ownerConflictIn('cv_c')?.current.id, 'p_jip');
+  t.lanes.sharing = () => ['cv_a', 'cv_b', 'cv_c', 'cv_d'];
+  // A room names Bea: refused, and the conflict is kept with both names and her checked email.
+  assert.match(t.lanes.knowRoom('cv_c', { host: 'host_mac_c', owner: { id: 'p_bea', name: 'Bea', email: 'bea@example.com' } }, 'p_local') ?? '', /someone else/);
+  assert.deepEqual(t.lanes.ownerConflictIn('cv_c')?.named, { id: 'p_bea', name: 'Bea', email: 'bea@example.com' });
+  assert.equal(t.lanes.ownerConflictIn('cv_c')?.current?.id, 'p_jip');
   // Another room naming Mallory welcomes first: it does not win.
   assert.match(t.lanes.knowRoom('cv_d', { host: 'host_mac_d', owner: { id: 'p_mallory', name: 'M' } }, 'p_local') ?? '', /someone else/);
   assert.equal(t.lanes.macOwner(), 'p_jip');
   // A person no room named cannot be made the owner.
-  assert.deepEqual(t.lanes.makeOwner('p_nobody', 'p_local'), []);
+  assert.deepEqual(t.lanes.makeOwner('p_nobody', 'p_local'), { made: [], stopped: [] });
   assert.equal(t.lanes.macOwner(), 'p_jip');
-  // Its owner makes Bea the owner: exactly Bea.
-  assert.deepEqual(t.lanes.makeOwner('p_bea', 'p_local'), ['cv_c']);
+  // Its owner makes Bea the owner: exactly Bea. A and B were welcomed under Jip: they stop now, each waiting for Bea.
+  assert.deepEqual(t.lanes.makeOwner('p_bea', 'p_local'), { made: ['cv_c'], stopped: ['cv_a', 'cv_b'] });
   assert.equal(t.lanes.macOwner(), 'p_bea');
   assert.ok(t.lanes.here.owners!.has('p_bea') && !t.lanes.here.owners!.has('p_jip') && !t.lanes.here.owners!.has('p_mallory'));
   assert.equal(t.lanes.ownerConflictIn('cv_c'), undefined);
+  assert.deepEqual(t.lanes.ownerConflictIn('cv_a')?.current, { id: 'p_bea', name: 'Bea', email: 'bea@example.com' });
+  assert.equal(t.lanes.ownerConflictIn('cv_a')?.named.id, 'p_jip');
   assert.equal(t.lanes.knowRoom('cv_c', { host: 'host_mac_c', owner: { id: 'p_bea', name: 'Bea' } }, 'p_local'), undefined, 'her room is welcomed now');
   // Mallory's room still is not, and her conflict now says Bea is the owner.
   assert.match(t.lanes.knowRoom('cv_d', { host: 'host_mac_d', owner: { id: 'p_mallory', name: 'M' } }, 'p_local') ?? '', /someone else/);
-  assert.equal(t.lanes.ownerConflictIn('cv_d')?.current.id, 'p_bea');
+  assert.equal(t.lanes.ownerConflictIn('cv_d')?.current?.id, 'p_bea');
   // A restart: a new Lanes on the same log keeps the owner and the open choice.
   const again = new Lanes(t.store);
   assert.equal(again.macOwner(), 'p_bea');
@@ -486,4 +490,28 @@ test('whose Mac this is changes only to the person its owner names, never to who
   // Keeping the owner forgets that canvas's claim.
   again.keepOwner('cv_d');
   assert.equal(again.ownerConflictIn('cv_d'), undefined);
+});
+
+test('a fresh Mac has no owner until its owner says yes on its own page: the first room to welcome it does not make one', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'avec-first-'));
+  try {
+    const store = new Store(dir);
+    const lanes = new Lanes(store);
+    assert.match(lanes.knowRoom('cv_a', { host: 'host_a', owner: { id: 'p_bea', name: 'Bea', email: 'bea@example.com' } }, 'p_local') ?? '', /who owns it/);
+    assert.equal(lanes.macOwner(), undefined);
+    assert.equal(lanes.ownerConflictIn('cv_a')?.current, undefined);
+    assert.equal(lanes.ownerConflictIn('cv_a')?.named.email, 'bea@example.com');
+    // A second room naming someone else: also only a question, never an owner.
+    assert.match(lanes.knowRoom('cv_b', { host: 'host_b', owner: { id: 'p_mallory', name: 'Bea' } }, 'p_local') ?? '', /who owns it/);
+    assert.equal(lanes.macOwner(), undefined);
+    // After a restart the question is still there.
+    const again = new Lanes(store);
+    assert.equal(again.ownerConflictIn('cv_a')?.named.id, 'p_bea');
+    // Its owner says yes to Bea: Mallory's room now waits on Bea's choice.
+    assert.deepEqual(again.makeOwner('p_bea', 'p_local'), { made: ['cv_a'], stopped: [] });
+    assert.equal(again.macOwner(), 'p_bea');
+    assert.equal(again.ownerConflictIn('cv_b')?.current?.id, 'p_bea');
+    assert.equal(again.knowRoom('cv_a', { host: 'host_a', owner: { id: 'p_bea', name: 'Bea' } }, 'p_local'), undefined);
+    store.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

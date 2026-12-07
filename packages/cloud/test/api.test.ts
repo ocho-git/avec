@@ -11,7 +11,7 @@ const origin = 'https://avec.dev';
 /** The API over a real directory on SQLite, with a signing key of our own standing in for Google's. */
 async function world() {
   const db = new DatabaseSync(':memory:');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     first: async <T>(text: string, ...params: (string | number | null)[]) => { const row = db.prepare(text).get(...params); return row && ({ ...row } as T); },
@@ -111,6 +111,11 @@ test('linking a Mac through the API', async () => {
   assert.ok(linked.body.token.length >= 43);
   assert.equal((await mac('POST', '/api/link/collect', { device: link.device })).status, 410, 'collected once');
   assert.deepEqual((await w.deps.dir.hostByToken(linked.body.token))?.host, linked.body.host);
+  // Its owner's email, as Firebase checked it, goes with the Mac's link: a name alone can be anyone's.
+  assert.equal((await w.deps.dir.hostByToken(linked.body.token))?.ownerEmail, 'jip@example.com');
+  await w.deps.dir.signIn({ uid: 'uid-jip', email: 'someone@example.com', emailVerified: false });
+  assert.equal((await w.deps.dir.hostByToken(linked.body.token))?.ownerEmail, undefined, 'an email nobody checked is never shown');
+  await w.deps.dir.signIn({ uid: 'uid-jip', email: 'jip@example.com', emailVerified: true });
   assert.equal((await jip('GET', '/api/me')).body.hosts.length, 1);
   assert.equal((await jip('DELETE', `/api/hosts/${linked.body.host}`)).status, 200);
   assert.equal(await w.deps.dir.hostByToken(linked.body.token), undefined, 'unlinked');

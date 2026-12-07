@@ -86,7 +86,7 @@ export type ServerMessage =
    * To a host, `yours` is the number, in that host's own log, of its last entry the room already holds,
    * and `you` says which Mac the room takes it for and who its owner is, and who owns the canvas.
    */
-  | { t: 'welcome'; canvasId: string; head: number; logId?: string; yours?: number; workStatus?: boolean; /** This server answers the text `ping` with `pong`. A room always has; a daemon from before 0.5 does not. */ pong?: boolean; /** To a person: who the room takes them for, so a page keeps a log in the browser only for them. */ person?: string; /** From this Mac's daemon: the page is its owner's own (not the viewer beside a chat). */ owner?: true; you?: { host: string; owner: { id: string; name: string }; canvasOwner?: string } }
+  | { t: 'welcome'; canvasId: string; head: number; logId?: string; yours?: number; workStatus?: boolean; /** This server answers the text `ping` with `pong`. A room always has; a daemon from before 0.5 does not. */ pong?: boolean; /** To a person: who the room takes them for, so a page keeps a log in the browser only for them. */ person?: string; /** From this Mac's daemon: the page is its owner's own (not the viewer beside a chat). */ owner?: true; you?: { host: string; owner: { id: string; name: string; /** The email they signed in with, checked by Firebase. To their own Mac only. */ email?: string }; canvasOwner?: string } }
   /** Not part of the log: the Macs that are connected right now. A lane on a Mac that is not listed is offline. */
   | { t: 'hosts'; online: string[] }
   /**
@@ -223,8 +223,8 @@ export function parseServerMessage(raw: string): ServerMessage | null {
     return { t: 'conversationWatch', watchers };
   }
   if (o.t === 'welcome' && typeof o.canvasId === 'string' && Number.isInteger(o.head)) {
-    const you = o.you as { host?: unknown; owner?: { id?: unknown; name?: unknown }; canvasOwner?: unknown } | undefined;
-    const known = you && typeof you.host === 'string' && typeof you.owner?.id === 'string' && typeof you.owner.name === 'string' ? { you: { host: you.host, owner: { id: you.owner.id, name: you.owner.name }, ...(typeof you.canvasOwner === 'string' ? { canvasOwner: you.canvasOwner } : {}) } } : {};
+    const you = o.you as { host?: unknown; owner?: { id?: unknown; name?: unknown; email?: unknown }; canvasOwner?: unknown } | undefined;
+    const known = you && typeof you.host === 'string' && typeof you.owner?.id === 'string' && typeof you.owner.name === 'string' ? { you: { host: you.host, owner: { id: you.owner.id, name: you.owner.name, ...(typeof you.owner.email === 'string' && you.owner.email.length <= 200 ? { email: you.owner.email } : {}) }, ...(typeof you.canvasOwner === 'string' ? { canvasOwner: you.canvasOwner } : {}) } } : {};
     return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(o.workStatus === true ? { workStatus: true } : {}), ...(o.pong === true ? { pong: true } : {}), ...(typeof o.person === 'string' ? { person: o.person } : {}), ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}), ...(o.owner === true ? { owner: true as const } : {}), ...known };
   }
   if (o.t === 'chatStatus' && typeof o.laneId === 'string' && o.laneId.length <= 200 && (o.words === null || (Array.isArray(o.words) && o.words.length <= 8 && o.words.every((w) => typeof w === 'string' && w.length <= 80)))) return { t: 'chatStatus', laneId: o.laneId, words: o.words as string[] | null };

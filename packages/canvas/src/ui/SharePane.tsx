@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { withProject } from './account/share-flow.ts';
 
-type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current: { id: string; name: string }; named: { id: string; name: string } }; project?: string; commit?: string[] };
+type MacPerson = { id: string; name: string; email?: string };
+/** A name anyone can choose, with the email they signed in with, which they cannot. */
+const person = (p: MacPerson) => p.email ? `${p.name} (${p.email})` : `${p.name} (email not checked yet)`;
+const sameName = (a: MacPerson, b: MacPerson) => a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
+const OWNING = 'The owner can approve tool use and has full say on every project on this Mac.';
+
+type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; project?: string; commit?: string[] };
 
 export function SharePane({ base, laneId, name }: { base: string; laneId: string; name: string }) {
   const [state, setState] = useState<ShareState | null>(null);
@@ -77,14 +83,23 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       {state?.phase === 'shared' && <><p>{state.connected ? state.syncing ? `Sending this project… ${state.pictures ?? 0} screens sent. They appear on avec.dev as they arrive.` : 'Sharing is active. Updates sync in the background.' : 'Connecting… Your project will sync when the connection returns.'}</p><div className="share-actions"><a className="share-primary" href={state.url} target="_blank" rel="noopener noreferrer">Open shared project ↗</a><button type="button" className="text-button" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy link'}</button></div><p>Stopping sharing leaves already shared screens and comments on avec.dev.</p>{state.commit?.length ? <p>Commit {state.commit.map((f, i) => <span key={f}>{i ? ' and ' : ''}<code>{f}</code></span>)} together, so other checkouts of this repository join this canvas.</p> : null}</>}
       {state?.phase === 'other' && <p>{state.project} is already sharing from this local server. Open that project and stop sharing before connecting this one.</p>}
     </div>
-    {(error || state?.problem) && <p role="alert">{error || state?.problem}</p>}
-    {state?.ownerConflict && <>
-      <p>This Mac belongs to {state.ownerConflict.current.name}. This project’s canvas says it is {state.ownerConflict.named.name}’s.</p>
+    {(error || (state?.problem && !state.ownerConflict)) && <p role="alert">{error || state?.problem}</p>}
+    {state?.ownerConflict && (({ current, named }) => current ? <>
+      {sameName(current, named)
+        ? <p role="alert">Two different accounts are both called {current.name}. This Mac belongs to {person(current)}. This project’s canvas says it is {person(named)}’s.</p>
+        : <p role="alert">This Mac belongs to {person(current)}. This project’s canvas says it is {person(named)}’s.</p>}
+      <p>{OWNING}</p>
       <div className="share-actions">
-        <button type="button" className="share-primary" disabled={busy} onClick={() => void command('stop')}>Keep {state.ownerConflict.current.name} and stop sharing here</button>
-        <button type="button" className="text-button" disabled={busy} onClick={() => void makeOwner(state.ownerConflict!.named.id)}>Make {state.ownerConflict.named.name} the owner of this Mac</button>
+        <button type="button" className="share-primary" disabled={busy} onClick={() => void command('stop')}>Keep {current.name} and stop sharing here</button>
+        <button type="button" className="text-button" disabled={busy} onClick={() => void makeOwner(named.id)}>Make {sameName(current, named) ? person(named) : named.name} the owner of this Mac</button>
       </div>
-    </>}
+    </> : <>
+      <p>Avec will treat {person(named)} as the owner of this Mac. {OWNING}</p>
+      <div className="share-actions">
+        <button type="button" className="share-primary" disabled={busy} onClick={() => void makeOwner(named.id)}>Make {named.name} the owner and share</button>
+        <button type="button" className="text-button" disabled={busy} onClick={() => void command('stop')}>Stop sharing</button>
+      </div>
+    </>)(state.ownerConflict)}
     {state && ['idle', 'error'].includes(state.phase) && <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start')}>{busy ? 'Starting…' : state.resume ? 'Resume sharing' : 'Share on avec.dev'}</button>}
     {waiting && <button type="button" className="text-button" disabled={busy} onClick={() => void command('cancel')}>Cancel</button>}
     {state?.phase === 'shared' && !state.ownerConflict && <button type="button" className="text-button" disabled={busy} onClick={() => void command('stop')}>Stop sharing</button>}

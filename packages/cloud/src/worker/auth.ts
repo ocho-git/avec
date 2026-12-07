@@ -86,7 +86,7 @@ export async function identify(request: Request, env: Env, as: 'person' | 'host'
   const bearer = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '';
   if (as === 'host') {
     const linked = await deps.dir.hostByToken(bearer);
-    if (linked) return linked.canvas === canvasId ? { kind: 'host', host: linked.host, owner: linked.owner, role: (await deps.dir.role(canvasId, linked.owner.id)) ?? 'member' } : undefined;
+    if (linked) return linked.canvas === canvasId ? { kind: 'host', host: linked.host, owner: linked.owner, ...(linked.ownerEmail ? { ownerEmail: linked.ownerEmail } : {}), role: (await deps.dir.role(canvasId, linked.owner.id)) ?? 'member' } : undefined;
     if (env.DEV !== '1') return undefined;
     const host = request.headers.get('x-avec-host') ?? '', owner = devPerson(request.headers.get('x-avec-owner'));
     if (!env.DEV_HOST_SECRET || !same(bearer, env.DEV_HOST_SECRET) || !/^host_[A-Za-z0-9]{3,40}$/.test(host) || !owner) return undefined;

@@ -13,7 +13,7 @@ import type { Sharp } from 'sharp';
 import { WebSocket } from 'ws';
 import { forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
-import { OWNER_CONFLICT, type Lanes, type OwnerConflict } from './lanes.ts';
+import { ownerProblem, type Lanes, type OwnerConflict } from './lanes.ts';
 import type { Chats } from './chat.ts';
 import type { Conversations } from './conversations.ts';
 import type { Store } from './store.ts';
@@ -138,7 +138,8 @@ export class Share {
 
   start(): void {
     // Two accounts say this Mac is theirs, from before a restart: nothing dials until its owner chooses.
-    if (this.#conflict()) { this.#stopped = true; this.#problem = OWNER_CONFLICT; return; }
+    const conflict = this.#conflict();
+    if (conflict) { this.#stopped = true; this.#problem = ownerProblem(conflict); return; }
     for (const entry of this.#store.since(0)) this.#remember(entry);
     this.#unsubscribe.push(this.#store.subscribe(entry => { this.#remember(entry); void this.#pump(); }));
     this.#unsubscribe.push(this.#lanes.onListening((lanes) => this.#say({ t: 'listening', lanes: lanes.filter(id => this.includes(id)) })));
@@ -149,6 +150,16 @@ export class Share {
     } catch { /* None kept. */ }
     if (this.#stepAside.size) this.#later(this.pictureRetryMs, () => void this.#retryAside());
     this.#connect();
+  }
+
+  /** This Mac's owner changed and this canvas's room named someone else: stop now, until the owner chooses. */
+  holdForOwner(): void {
+    const conflict = this.#conflict();
+    if (!conflict || this.#stopped) return;
+    this.stop();
+    this.#welcomed = false;
+    this.#problem = ownerProblem(conflict);
+    this.onRefused?.(this.#problem);
   }
 
   stop(): void {

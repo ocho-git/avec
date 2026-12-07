@@ -20,6 +20,7 @@ function setup(t: { after: (f: () => void) => void }) {
   const lanes = new Lanes(store);
   const levels = new Levels(store, lanes);
   t.after(() => { levels.stop(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  store.setMeta('macOwner', 'p_jip');
   lanes.knowRoom('cv_a', { host: 'host_a', owner: { id: 'p_jip', name: 'Jip' } }, 'p_local');
   lanes.knowRoom('cv_b', { host: 'host_b', owner: { id: 'p_jip', name: 'Jip' } }, 'p_local');
   const seq: Record<string, number> = { cv_a: 0, cv_b: 0 };

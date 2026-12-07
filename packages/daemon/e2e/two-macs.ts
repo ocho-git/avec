@@ -268,6 +268,14 @@ async function lane(mac: Mac, page: Page, root: string): Promise<any> {
   return made;
 }
 let lastLinkUrl = '';
+/** The owner's click on the Mac's own page: ask, then the token back, both for the one person named. */
+async function confirmOwner(mac: Mac, person: string): Promise<void> {
+  const page = { origin: mac.base, cookie: `avec_owner=${mac.ownerKey}`, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
+  const ask = await fetch(`${mac.base}/owner/make/ask`, { method: 'POST', headers: page, body: JSON.stringify({ person }) });
+  const { token } = await ask.json() as { token: string };
+  const made = await fetch(`${mac.base}/owner/make`, { method: 'POST', headers: page, body: JSON.stringify({ person, token }) });
+  if (!made.ok) throw new Error(`${mac.name}: making ${person} the owner failed (${made.status})`);
+}
 /** Links a Mac's project to the canvas: the Mac asks, a signed-in person on the canvas approves its code. */
 async function share(mac: Mac, laneId: string, by: Person, canvas: string): Promise<any> {
   await owner(mac, 'POST', `/projects/${laneId}/share/start`, {});
@@ -276,6 +284,13 @@ async function share(mac: Mac, laneId: string, by: Person, canvas: string): Prom
   lastLinkUrl = waiting.url;
   const code = new URL(waiting.url).searchParams.get('code')!;
   await api(by, 'POST', '/api/link/approve', { user: code, canvas });
+  // A fresh Mac shares nothing until its owner says, on its own page, whom Avec treats as its owner.
+  const asked = await until(`${mac.name} asks or shares`, async () => { const s = await owner(mac, 'GET', `/projects/${laneId}/share`); return (s.ownerConflict || (s.phase === 'shared' && s.connected)) && s; }, 20_000);
+  if (asked.ownerConflict) {
+    const c = asked.ownerConflict;
+    check(`${mac.name}'s first share waits for a yes to the person who approved it, and to no one else`, !c.current && (by.id ? c.named.id === by.id : c.named.name === by.name) && !asked.connected, JSON.stringify(asked));
+    await confirmOwner(mac, c.named.id);
+  }
   await until(`${mac.name} shares`, async () => { const s = await owner(mac, 'GET', `/projects/${laneId}/share`); return s.phase === 'shared' && s.connected; }, 20_000);
   return JSON.parse(readFileSync(join(mac.avec, 'share.json'), 'utf8'));
 }

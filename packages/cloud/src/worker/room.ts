@@ -664,7 +664,7 @@ export class CanvasRoom extends DurableObject<Env> {
       const canvasOwner = (await directory(this.env).members(attached.canvasId).catch(() => [])).find((m) => m.role === 'owner')?.id;
       // From here to the last answer nothing waits, so no entry can come between the catch-up and being ready.
       ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attached), ready: true } satisfies Attached);
-      for (const answer of room.hostHello(who.host, message.have, who.owner, canvasOwner)) this.#send(ws, answer);
+      for (const answer of room.hostHello(who.host, message.have, who.owner, canvasOwner, who.ownerEmail)) this.#send(ws, answer);
       this.#tellOnline();
       // Back after a drop: what is being watched, and the history for each who is watching.
       this.#tellChatWatch(room);

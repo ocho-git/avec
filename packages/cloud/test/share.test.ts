@@ -107,6 +107,7 @@ before(async () => {
   config = { url: `http://127.0.0.1:${port}`, canvasId: 'c1', host: 'host_mac', dev: { secret, owner: { id: 'p_jip', name: 'Jip' } } };
   home = mkdtempSync(join(tmpdir(), 'avec-share-'));
   store = new Store(home);
+  store.setMeta('macOwner', 'p_jip'); // Its owner said so on its own page.
   lanes = new Lanes(store);
 });
 
@@ -397,5 +398,34 @@ test('a picture that stepped aside is still sent after the Mac restarts', async 
     await until(() => pictures.has(still.hash), 'sent after the restart');
   } finally {
     restarted.stop();
+  }
+});
+
+test('a share welcomed under the owner before stops the moment its owner names someone else, and waits for their choice after a restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'avec-share-owner-'));
+  const mine = new Store(dir);
+  mine.setMeta('macOwner', 'p_jip');
+  const lanes = new Lanes(mine);
+  lanes.sharing = () => ['c1'];
+  const share = new Share(mine, lanes, config);
+  share.start();
+  try {
+    await until(() => share.status.connected, 'welcomed under Jip');
+    // Another canvas's room named Bea, and the owner made her the owner on this Mac's page.
+    mine.setMeta('ownerConflict:c_other', JSON.stringify({ current: { id: 'p_jip', name: 'Jip' }, named: { id: 'p_bea', name: 'Bea', email: 'bea@example.com' }, at: 1 }));
+    const { stopped } = lanes.makeOwner('p_bea', 'p_local');
+    assert.deepEqual(stopped, ['c1']);
+    share.holdForOwner();
+    assert.ok(share.stopped && !share.status.connected);
+    assert.equal(share.status.ownerConflict?.named.id, 'p_jip', 'the new owner chooses for this share');
+    assert.equal(share.status.ownerConflict?.current?.email, 'bea@example.com');
+    // A restart: it does not dial.
+    const again = new Share(mine, new Lanes(mine), config);
+    again.start();
+    assert.ok(again.stopped && again.status.ownerConflict);
+  } finally {
+    share.stop();
+    mine.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
