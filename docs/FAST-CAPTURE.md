@@ -1,6 +1,6 @@
 # Avec: fast capture and device groups
 
-6 December 2026. The plan after six spikes (`docs/spikes/18` to `23`). It follows `docs/SEAMLESS.md` and replaces the plan's hot-reload step (InjectionNext with an annotation per view). Steps A to D are built, and the project-level hold is merged in: every hot-reload build, launch, reload, draw and Duo capture asks its one gate, again just before a build starts or a file's code goes in. See Built, below.
+6 December 2026. The plan after six spikes (`docs/spikes/18` to `23`). It follows `docs/SEAMLESS.md` and replaces the plan's hot-reload step (InjectionNext with an annotation per view). Steps A to D are built, and the project-level hold is merged in: every hot-reload build, launch, reload, draw and Duo capture asks its one gate, again just before a build starts or a file's code goes in, with what it decides on read off the event loop first, and a project is read only through Avec's own repository. See Built, below.
 
 Labels: **measured** (by a spike on a throwaway copy of zwaailicht, M4 Max), **estimate**.
 
@@ -96,31 +96,39 @@ Branch `jip/fast-capture-5f70de`, not pushed. Everything below was measured thro
 
 1. The daemon checks the change: a stored property added, removed or retyped, a new file, or a file with no kept compile command goes to today's build. The disk must equal the version's tree before the reload and after it, or nothing is drawn.
 2. The running preview host takes the change by hot reload. A reload is all or nothing: if one file of several does not compile, the host is stopped and started again on the code it was built with.
-3. Every changed state is drawn off screen in the host: the project's own size first, then the other iPhone sizes, light and dark, with element regions read in the app. These are size previews; the canvas marks them "Preview".
-4. Then, in the background, the exact still of each state at the project's own size: its preview with the status bar from one picture of the first screen on screen, kept only once the rest of that first screen matches the top of the preview. Where it does not, the preview stays, marked "Preview", and the log says why and by how much. Nothing is scrolled or stitched, so a tall screen costs what one that fits costs. Each replaces its preview as the same screen of the same version, without moving anything on the canvas. It stops when a newer change or a live view comes. A picture whose preview did not change keeps the exact still of the version before.
-5. The iPhone Duo, if someone has it on screen: closed and open of every state, in Avec's own Duo simulator, which starts on the code its app was built from and reloads the newer version into it.
+3. Every changed state is drawn off screen in the host, light and dark, with element regions read in the app: the project's own size always, and another iPhone size only when someone has it chosen now or chose it in the last 30 minutes (remembered per project). These are size previews; the canvas marks them "Preview".
+4. Then the exact still of each changed state at the project's own size, only for pictures someone has in view: its preview with the status bar from one picture of the first screen on screen, kept only once the rest of that first screen matches the top of the preview. Where it does not, the preview stays, marked "Preview", and the log says why and by how much. Nothing is scrolled or stitched, so a tall screen costs what one that fits costs. Each replaces its preview as the same screen of the same version, without moving anything on the canvas. With nobody watching live, this pass runs straight after the previews, before the app is built for the flows. It stops when a newer change or a live view comes. A picture whose preview did not change keeps the exact still of the version before. A picture not in view stays a preview until someone looks at it; then its exact still is taken for the same version.
+5. When someone picks a size that is not drawn for this version, the running host draws it then, what is in view first, and the canvas shows the previous version's picture of that size, dimmed, until it lands. A size the map has but nobody has drawn yet is offered all the same.
+6. The iPhone Duo, if someone has it on screen: closed and open of every state, in Avec's own Duo simulator, which starts on the code its app was built from and reloads the newer version into it.
 
 ### Measured
 
+Measured on 7 December, on the code merged with the hold's hardening (`codex/codex-integration`), with the 12 own-size pictures of IncidentDetail in view and no other size chosen:
+
 | From the save to | Seconds |
 | --- | --- |
-| The reload done | 1.5 to 1.8 |
-| The project's own size on the canvas, as previews | 6.1 to 6.5 |
-| All 60 previews (5 sizes × 6 states × light and dark) | 17.2 to 17.8 |
-| The exact stills, when the previews changed | 115 to 118 (the pass itself 58 to 63 s; before it, the IncidentDetail flow is walked again on today's path) |
-| The exact stills, when no preview changed (carried over) | 17.7 |
+| The reload done | 1.8 to 1.9 |
+| The project's own size on the canvas, as previews (all that is drawn) | 7.0 to 7.1 on the canvas; 6.2 to 6.4 inside the daemon |
+| The 12 exact stills | 45 to 50 (the pass itself 38 to 42.5 s, about 2.9 s a still; target 45) |
+| A size picked on the canvas, its 12 pictures | 3.3 to 4.5 after the pick (target 3) |
+| The exact stills, when no preview changed (carried over) | 17.7 (before) |
 
-| Every screen (`fontDesign` in the shared preview environment, 30 states) | Seconds |
+- Before this round the save to the exact stills was 115 to 118 s. It came down in three steps: no flow walked first (with nobody watching live the pass starts straight after the previews), the pass put in the simulator's queue in the same tick (a tick later it waited about 35 s behind the build for the flows), and each still waiting only for what the host's answer does not already say (4.3 s a still down to 2.9: no wait for a blank screen, 0.25 s to settle instead of 0.9, the host looked for once per pass).
+- Only pictures in view get an exact still. In the every-screen save below, 12 were taken in 36 s and 48 wait until someone looks at them.
+- The merge made each source check a raw-byte walk of the project: 52 to 71 ms a snapshot on the clone (154 files). The save to own previews moved by 0 to 0.2 s.
+
+| Every screen (`fontDesign` in the shared preview environment, 30 states, iPhone SE 3 chosen) | Seconds |
 | --- | --- |
-| Own size on the canvas, as previews | 18.1 |
-| All 300 previews | 75 |
-| The 60 exact stills | 358 (the pass 282 s, about 5 s a state) |
+| Own size on the canvas, as previews | 18.2 to 18.9 |
+| All 120 previews (own and SE 3) | 32.4 |
+| The 12 exact stills in view | 69 from the save (the pass 36 s); the other 48 wait until looked at |
+| Before: 300 previews, 60 exact stills | 75; 358 |
 
 - A save that changes nothing a picture shows logs nothing for the other sizes: a picture equal to the one already shown is not logged again.
 - **About 16 s** to the first previews only on a simulator made minutes before, still busy with its first boot, or while other work loads the Mac. Warming the host after it starts made no difference, so it is not done.
 - An exact still costs about 5 s on screen, tall or not (open, settle, one picture, compare). With stitching a tall one took 14 to 25 s, and two of eight came out 300 points short; the save to all 12 exact stills went from 175 to 179 s down to 115 to 118 s.
 - Matched screens were 0.00% apart from their previews (a pixel counts as different when a channel is more than 24 apart; more than 0.2% different is a mismatch).
-- **Still marked "Preview" after the pass:** on the IncidentDetail edit 1 of 12, every run: IncidentDetail live in light, 30.8% different. Its Look Around picture (MapKit, from the network) is in the preview and not on screen, where the space it takes is missing too. A second and third look 1.5 s apart did not change that, so they were taken out again. On the every-screen edit 4 of 60: NearbySheet list and withAlert, light and dark, 0.6 to 2.3% different; that screen has a map. Not looked into further.
+- **Still marked "Preview" after the pass:** with live content left out of the comparison, none of the 12 on the last eight IncidentDetail passes, and 1 of 12 once before that (ambulanceOnly, 0.5%). IncidentDetail live in light, 30.8% apart every run before, now matches: its Look Around view is live content. NearbySheet (a map, 4 of 60 before at 0.6 to 2.3%) was not in view in these runs, so it is not measured again.
 
 ### The log per save
 
@@ -131,12 +139,13 @@ What one save writes to the canvas log (`canvas.sqlite`), measured on the clone 
 | One screen (IncidentDetail: 6 states, 12 own pictures, 48 other sizes, 12 exact) | 75 | 259 KB | 60 entries, 210 KB |
 | Every screen (`fontDesign` in the shared preview environment: 30 states) | 343 | 685 KB | 300 entries, 639 KB |
 | Every screen, on today's build (`AppClock`, 30 states and 5 flows) | 92 | 233 KB | none |
-| One screen, now | 35 | 36.3 to 36.6 KB | 15 entries, 25.3 KB |
-| Every screen, now (estimate from the parts: 60 own, 300 other sizes in 19 entries, 60 exact) | about 140 | about 190 KB | |
+| One screen, before sizes on demand | 35 | 36.3 to 36.6 KB | 15 entries, 25.3 KB |
+| One screen, now (own size only, 12 exact in view, 6 flow stills) | 33 | 19.2 to 19.5 KB | 12 entries |
+| Every screen, now (60 own, 120 SE 3 in 4 entries, 12 exact in view) | 79 | 69.9 KB | |
 
 Now a still's regions and change boxes are kept beside the log as one small file named by the hash of its bytes (`images/<hash>.json`, the same place as the pictures); the entry carries the hash (`details`). This Mac fills frames back in as it reads them. The room keeps the file in R2 and checks it against its name; the canvas fetches it once per hash, only when it has a frame that names it. The other sizes go in up to sixteen at a time as one `frames.captured` entry, with what they share said once. A frame is now about 600 bytes alone and about 390 in a group.
 
-What is left on the one-screen save: 12 own previews (7.6 KB), 11 exact stills (6.8 KB), 6 flow stills (3.5 KB), 48 other sizes in 3 entries (17.7 KB). The target of 30 KB is not met. The other sizes are half of it; drawing them only for sizes someone has chosen would bring the save to about 19 KB and take about 11 s of drawing off every save, but a shared canvas does not pass on what its viewers have in view yet (see Open for Jip).
+The one-screen save is now under the 30 KB target: the other sizes are drawn only when chosen, which also takes about 11 s of drawing off every save (12 previews in 6.5 s instead of 60 in 17.5 s).
 
 - A size preview's entry is about 2 to 3.5 KB (regions included); the picture itself is in R2, not the log.
 - The every-screen save took 29 s to its own-size previews and 90 s to all 300; asking the hold's gate before each step cost nothing measurable (one-screen numbers unchanged: 6.1 s and 17.8 s).
@@ -154,7 +163,7 @@ What is left on the one-screen save: 12 own previews (7.6 KB), 11 exact stills (
 | Change a private helper function | reloaded | reloaded, 6.3 s |
 | Remove a modifier | not tried | reloaded, 6.2 s |
 | Change a function in a file with a lazily made `static let` (`AppClock.now`, every screen) | not tried | reloaded, 17.6 to 17.9 s to own previews (30 states), twice |
-| Then change a different file in the same host (IncidentDetail after AppClock) | not tried | the host stopped while redrawing, then a build |
+| Then change a different file in the same host (IncidentDetail after AppClock, or PreviewSheet after IncidentDetail) | not tried | the host stopped while redrawing, then a build; the same in a host started again for it (below) |
 
 Adding a modifier or a subview changes the concrete type behind `some View`. The reloaded body then returned a type its callers were not built for: the engine said "reloaded" and never finished, or the host stopped. Hot-reload builds now set `SWIFT_ENABLE_OPAQUE_TYPE_ERASURE`, Xcode's own setting for previews, which compiles `some View` as `AnyView`.
 
@@ -170,15 +179,21 @@ Adding a modifier or a subview changes the concrete type behind `some View`. The
 - **On Xcode 27 the Device Hub cuts a simulator's own touch and keyboard input on every boot.** Taps and swipes reach nothing, in any app, with or without hot reload, so tall screens were not stitched and flow taps failed, on today's path too. It is the OS, not a Mac permission. Before anything runs on a simulator, Avec now checks the flag the Device Hub sets (0.1 s) and, when it is set, clears it and restarts the input services (2 s, once per boot), then attaches serve-sim again. A whole preview is still never replaced by a one-screen exact still, in case a stitch fails.
 - **A scrolling screen is drawn whole off screen where its scroll view grows with the window.** In zwaailicht, 10 of 30 states draw whole: NearbySheet list and withAlert, IncidentDetail live, ambulanceOnly, large and cleared, Menu default and policeHidden, Neighbourhood figures, VehicleTiles all. The other 20 fit on one screen.
 - **A size preview has no status bar.** The exact still brings it.
-- **A system prompt over the app never ends up in a still.** Every picture on a simulator reads the accessibility tree before and after it is taken. A permission prompt shows there as the app's name in quotes asking for something (notifications, location, tracking, photos, contacts) with iOS's own buttons. It is answered with a tap and the picture taken again, up to three prompts; past that no picture is kept and the log says so. The answer is the one a person who said yes would give: Allow, Allow While Using App, Allow Full Access, OK. Measured on the clone: a reinstall showed the location prompt and a flow walk the notifications prompt; both were answered and the pictures were of the app. Nothing is set beforehand with `simctl privacy`: notifications cannot be set there and the screen map's own `launch.permissions` already grants what a project asks for. **Not covered:** alerts the app draws itself (they are part of its screens), prompts worded in another language than English, and a project that wants a prompt answered "Don't Allow".
-- **A host can stop on a later reload of a different file, and static properties are not the cause.** In five crash reports the host stopped while redrawing, always on the second or later reload in that host, always as the reloaded file changed (IncidentDetail then AppClock, IncidentDetail twice then PreviewSheet, PreviewSheet and AppClock twice then IncidentDetail), each time with a bad pointer in a SwiftUI body update. `AppClock.swift` with its lazily made `private static let` reloaded fine twice, first after PreviewSheet and then after itself; the same file reloaded again and again never stopped a host in about twenty runs. So a file with static properties does not go to a build. The daemon now notices a host that stops during a reload within 2 s instead of after 60 s, then builds as before (about 3 minutes to exact stills). Proposed, not built: when a change touches a file the host has not reloaded before, start the host again from its build and reload every file changed since then in one go (seconds, against a build).
+- **A host behind another app reads nothing.** iOS suspends it once the app is in front for the flows or the live view. With the exact pass moved before the flows, the next reload waited 60 s for an answer and went to a build, and a size picked then drew nothing for 23 s. The host is now marked behind when the app comes forward and brought to the front before a reload, an open or a draw (a `launch` of a running app, about 0.3 s), and once more when an open gets no answer in 2 s.
+- **A system prompt over the app never ends up in a still.** Every picture on a simulator reads the accessibility tree before and after it is taken. A prompt is found by its structure, in any language: the tree's root has no name (an app's root carries the app's name; with a system prompt up it is blank, measured), none of the app's own elements are there, and there are two to four buttons. It is answered by where its buttons are, as iOS lays them out: side by side, yes is on the right; two stacked, yes is the lower one; three or more stacked (location), yes is the second from the bottom and no the bottom one. Then the picture is taken again, up to three prompts; past that no picture is kept and the log says so. The answer is yes unless the screen map says no: `launch.deny` lists permissions to refuse. What `simctl privacy` can set (location, photos, contacts, calendar, camera, microphone and the like) is revoked before launch, so iOS asks nothing; notifications are refused by the side-by-side prompt and tracking by the two stacked one, which `simctl` cannot set. Measured on the clone: a reinstall showed the location prompt, it was found by the blank root and answered "Allow While Using App", and the picture was of the app. A prompt stays up over any app, the preview host too. **Not covered:** alerts the app draws itself (they are part of its screens, and they have the app's name at the root), and a stacked prompt of another permission while a different stacked one is denied (the answer is by shape, not by which permission).
+- **A host stops once two reloaded files are in it and one of them is IncidentDetail, and starting it over does not help.** In seven crash reports the host stopped while redrawing, each time with a bad pointer in SwiftUI's body update (`ViewBodyAccessor.updateBody`, address 0x3fe0000000000008: the bits of the number 0.5 plus 8, read as a pointer), always with two of InjectionLite's libraries loaded (`eval1` and `eval2`). IncidentDetail then AppClock, IncidentDetail then PreviewSheet and AppClock then IncidentDetail all stopped; PreviewSheet then AppClock, and any one file reloaded again and again (about twenty runs), never did. Starting the host again from its build and reloading every changed file in one go was built and measured: the two hosts started that way (PreviewSheet after IncidentDetail, IncidentDetail after AppClock) crashed in the same place, 8 s after they started. So it was taken out: a second file reloads into the running host as before, and a host that stops is noticed within 2 s and built again (about 3 minutes to exact stills).
+  - What it is not: the edits only changed a string or a number, so no type changed size (InjectionLite checks that and said nothing), and `some View` is erased, so the body's type did not change. Static properties are not it either (AppClock's reloads fine). InjectionLite's key-path hook is off for this app (only on with The Composable Architecture) and its generics hook only touches generic classes; the reloads replaced no classes.
+  - The likely cause, not proven: each library brings its own copy of its file's type metadata and protocol conformances, and InjectionLite only swaps functions, getters and setters, not metadata accessors or witness tables. With two libraries, SwiftUI can hold a view whose layout comes from one copy while its body comes from another. IncidentDetail is the one file with views that other files' previews build (the incident sheet) and with live content.
+  - The fix to try next: link every file changed since the build into one library, so there is never more than one copy (InjectionLite links one file per library today, `Recompiler.link`). Not built.
 - **A map is capped at 1,500 pictures per change** (states with a preview × sizes × appearances).
 - **Network images get no second pass yet.**
-- **What is in view is drawn first on this Mac's own canvas.** A shared canvas does not pass it on yet.
+- **What is in view, and the chosen size, come from every viewer.** The canvas says which pictures it has in view, and again every four minutes; on a shared canvas the room passes that on to the Mac as a hint (`inViewHint`). Comment level is enough to send it. It is bounded (at most 500 keys of 600 characters), at most one every half second per connection, only after hello, only for a project with a running host, and it can only say which sizes and screens to draw first: the Mac ignores what is not in the map, and drawing still needs the project's gates. A page's hint counts for ten minutes after its last word.
+- **Live content is not compared.** The host says where a map, Look Around, a web view or video is, both in the preview it draws and on screen. The exact pass leaves those parts out of the comparison and takes them from the screen, since a map or a picture from the network never matches pixel for pixel.
 
 ### Deploying
 
 - A size is part of a picture's subject (`@size` in `subjectKey`). A Worker or canvas from before this treats every size as the same picture, and the canvas would show a random size of a screen. **The Worker and the canvas deploy before any Mac sends sizes.**
+- A viewer's hints need a Worker that passes on `inView` as `inViewHint`. An older Worker drops it, and then a size a friend picks is drawn only when the owner picks it too.
 - The same order holds for the smaller log: an older Worker refuses `frames.captured` and has no `/details/<hash>`; an older canvas ignores `frames.captured` (it skips ops it does not know) and shows new frames without regions or change boxes. Old entries in the log still read as before.
 
 ### Nobody has seen yet
@@ -191,4 +206,3 @@ Adding a modifier or a subview changes the concrete type behind `some View`. The
 
 1. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.
 2. Is there an app that builds for iPad or Mac to test those groups with?
-3. **Other sizes only when chosen?** Drawing the other iPhone sizes only for a size someone has picked on the canvas would bring a one-screen save to about 19 KB of log (now 36 KB, the target 30) and take about 11 s off every save. The cost: the first look at another size waits a few seconds for it, and on a shared canvas nobody but the owner could ask until in-view keys are passed on.
