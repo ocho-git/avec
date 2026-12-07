@@ -13,7 +13,8 @@ export const DEFAULT_BRANCHES = ['main', 'master', 'trunk'];
  * A lane's own `createdAt` is its Mac's word, so it orders only lanes the room has not dated.
  */
 export function checkoutsOf(state: CanvasState, repo: string): Lane[] {
-  const seen = (l: Lane) => state.seenAt?.[l.id];
+  // A date counts only on a default branch: a lane held off it by the room keeps one, but is listed by its own.
+  const seen = (l: Lane) => (onDefaultBranch(l) ? state.seenAt?.[l.id] : undefined);
   return Object.values(state.lanes).filter((l) => l.repo === repo && !l.retiredAt).sort((a, b) => {
     const [x, y] = [seen(a), seen(b)];
     if (x !== undefined || y !== undefined) return x === undefined ? 1 : y === undefined ? -1 : x - y || (a.id < b.id ? -1 : 1);
@@ -29,6 +30,17 @@ export function baseLane(state: CanvasState, repo: string): Lane | undefined {
   // Where the room dates checkouts, only a dated one can be the base: an undated one is newer than any dated one.
   if (Object.keys(state.seenAt ?? {}).length) return checkoutsOf(state, repo).find((l) => onDefaultBranch(l) && state.seenAt?.[l.id] !== undefined);
   return checkoutsOf(state, repo).find((l) => DEFAULT_BRANCHES.includes(l.branch));
+}
+
+/** The commit the repository's base checkout is at, as its newest measured version says (`VersionBase.head`). */
+export function baseHeadOf(state: CanvasState, repo: string): string | undefined {
+  const base = baseLane(state, repo);
+  const ids = base ? state.laneVersions[base.id] ?? [] : [];
+  for (let i = ids.length - 1; i >= 0; i--) {
+    const head = state.versions[ids[i]!]?.base?.head;
+    if (head) return head;
+  }
+  return undefined;
 }
 
 /** The base's newest still of each subject. */

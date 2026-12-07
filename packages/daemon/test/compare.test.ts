@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { baseLane, differsFromBase, SAME_RATIO, type ElementRegion, type Frame, type Lane } from '@avec/protocol';
-import { Comparisons } from '../src/compare.ts';
+import { Comparisons, keep } from '../src/compare.ts';
 import { FROM_ROOM, roomCopy } from '../src/share.ts';
 import { Store } from '../src/store.ts';
 import type { Lanes } from '../src/lanes.ts';
@@ -297,4 +297,13 @@ test('a fault reading this Mac’s own picture is this Mac’s: the base picture
   await comparisons.idle();
   assert.equal(said(store, f)?.baseFrameId, hisShot.id, 'his picture is still compared');
   assert.equal(said(store, f)?.ratio, 0);
+});
+
+test('what is kept about pictures is trimmed, the oldest first', () => {
+  const marks = new Set(Array.from({ length: 503 }, (_, i) => `host_a/${i}`));
+  keep(marks, 500);
+  assert.deepEqual([marks.size, marks.has('host_a/2'), marks.has('host_a/3'), marks.has('host_a/502')], [500, false, true, true]);
+  const waits = new Map(Array.from({ length: 3 }, (_, i) => [`k${i}`, i] as const));
+  keep(waits, 1);
+  assert.deepEqual([...waits.keys()], ['k2']);
 });

@@ -38,8 +38,29 @@ const sha = (text: string) => createHash('sha1').update(text).digest('hex').slic
 const real = (path: string) => { try { return realpathSync.native(path); } catch { return path; } };
 /** The most a ref, HEAD, `commondir` or `gitdir` file holds: a commit id or a path. */
 const SMALL_FILE = 4096;
-/** The most `packed-refs` and a config file may be: many tags, still never the size of the disk. */
+/** The most a config file may be: never the size of the disk. */
 const LIST_FILE = 64_000_000;
+/** The most `packed-refs` may be: some 200,000 refs. A larger one is not read, and the refs only in it are not known. */
+const PACKED_REFS = 16_000_000;
+
+/** Each repository's `packed-refs`, read and parsed once for as long as its size and time stay the same. */
+const packedCache = new Map<string, { key: string; refs: Map<string, string> }>();
+function packedRefs(common: string): Map<string, string> {
+  const path = join(common, 'packed-refs');
+  let key: string;
+  try { const st = lstatSync(path); if (!st.isFile()) return new Map(); key = `${st.size}:${st.mtimeMs}:${st.ino}`; } catch { return new Map(); }
+  const kept = packedCache.get(common);
+  if (kept?.key === key) return kept.refs;
+  const refs = new Map<string, string>();
+  for (const line of (read(path, PACKED_REFS) ?? '').split('\n')) {
+    const [oid, name] = line.trim().split(' ');
+    if (name && oid && OID.test(oid) && !refs.has(name)) refs.set(name, oid);
+  }
+  packedCache.delete(common);
+  packedCache.set(common, { key, refs });
+  while (packedCache.size > 50) packedCache.delete(packedCache.keys().next().value!);
+  return refs;
+}
 /**
  * A file of the project's git folder as text, if it is a regular file no larger than `limit`: undefined for anything
  * else. A ref that is a FIFO would hang the daemon and one linked to `/dev/zero` would fill its memory, so the file is
@@ -218,11 +239,7 @@ function resolveRef(at: Located, ref: string, depth = 0): string | undefined {
     if (loose.startsWith('ref: ')) return resolveRef(at, loose.slice(5).trim(), depth + 1);
     if (OID.test(loose)) return loose;
   }
-  for (const line of (read(join(at.common, 'packed-refs'), LIST_FILE) ?? '').split('\n')) {
-    const [oid, name] = line.trim().split(' ');
-    if (name === ref && oid && OID.test(oid)) return oid;
-  }
-  return undefined;
+  return packedRefs(at.common).get(ref);
 }
 
 /** The checkout's HEAD: its branch (none when detached) and commit (none before the first). */
@@ -260,10 +277,7 @@ export function gitForCopy(root: string): { head: string; refs: Record<string, s
   const refs: Record<string, string> = {};
   if (branch && commit) refs[`refs/heads/${branch}`] = commit;
   if (!existsSync(join(at.common, 'reftable'))) {
-    for (const line of (read(join(at.common, 'packed-refs'), LIST_FILE) ?? '').split('\n')) {
-      const [oid, name] = line.trim().split(' ');
-      if (name?.startsWith('refs/tags/') && validRef(name) && oid && OID.test(oid)) refs[name] = oid;
-    }
+    for (const [name, oid] of packedRefs(at.common)) if (name.startsWith('refs/tags/') && validRef(name)) refs[name] = oid;
     const walkTags = (dir: string, prefix: string) => {
       let names: string[] = [];
       try { names = readdirSync(dir); } catch { return; }
@@ -1008,15 +1022,21 @@ export async function baseDistance(root: string, tree: string, room?: { branch: 
     if (!at || !head) return undefined;
     const git = (args: string[]) => avecGitAsync(root, args, { timeout: DISTANCE_TIMEOUT_MS, maxBuffer: 50_000_000 });
     const has = async (commit: string) => { try { return (await git(['cat-file', '-t', commit])).trim() === 'commit'; } catch { return false; } };
+    const keyOf = (a: { branch: string; commit: string; room?: true }) => `${head}>${a.room ? 'room' : 'own'}:${a.branch}:${a.commit}>${tree}`;
     let against: { branch: string; commit: string; room?: true } | undefined;
-    if (room && DEFAULT_BRANCHES.includes(room.branch) && OID.test(room.commit) && await has(room.commit)) against = { ...room, room: true };
+    if (room && DEFAULT_BRANCHES.includes(room.branch) && OID.test(room.commit)) {
+      // Measured against this commit before: no need to ask git whether it has it.
+      const kept = distances.get(keyOf({ ...room, room: true }));
+      if (kept) return kept;
+      if (await has(room.commit)) against = { ...room, room: true };
+    }
     for (const branch of DEFAULT_BRANCHES) {
       if (against) break;
       const commit = resolveRef(at, `refs/heads/${branch}`) ?? resolveRef(at, `refs/remotes/origin/${branch}`);
       if (commit) against = { branch, commit };
     }
     if (!against) return undefined;
-    const key = `${head}>${against.room ? 'room' : 'own'}:${against.branch}:${against.commit}>${tree}`;
+    const key = keyOf(against);
     const kept = distances.get(key);
     if (kept) return kept;
     const parted = (await git(['merge-base', head, against.commit])).trim();
