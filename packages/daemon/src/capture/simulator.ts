@@ -160,6 +160,8 @@ export class Simulator {
   #touches: Promise<void> = Promise.resolve();
   /** The screen's size in points, once it has been read. It does not change for a simulator. */
   screen: { width: number; height: number } | undefined;
+  /** The device's own scale (pixels per point), from the last still whose size was read; it does not change for a device. */
+  pixelScale: number | undefined;
   /** Which display a screenshot is of, on a device with two (the iPhone Duo: 1 outer, 3 inner). */
   display: number | undefined;
 
@@ -325,7 +327,9 @@ export class Simulator {
     // early reading does not fail the whole capture. Checked against the screenshot, as the device may have turned or
     // changed screens (the Duo's posture) since.
     const png = await this.screenshot();
-    const screen = reading.screen.width && reading.screen.height ? reading.screen : this.screen ? sizeFor(png, this.screen) : reading.screen;
+    const good = !!(reading.screen.width && reading.screen.height);
+    if (good) { const w = pngWidth(png); if (w) this.pixelScale = Math.round((w[0] / reading.screen.width) * 100) / 100; }
+    const screen = good ? reading.screen : this.screen ? sizeFor(png, this.screen, this.pixelScale) : reading.screen;
     return { png, screen, regions: reading.regions, elements: reading.elements, ...(reading.nameless ? { nameless: true } : {}) };
   }
 
@@ -464,17 +468,25 @@ export function simctlTimeout(args: readonly string[], limits = { short: 60_000,
   return args[0] === 'bootstatus' || args[0] === 'boot' || args[0] === 'install' ? limits.long : limits.short;
 }
 
-/**
- * The size in points of a screenshot, given the device's last good size: that size when the picture has its shape,
- * turned when the picture is turned, else the picture's own size at the same scale. A picture with no size: the last.
- */
-export function sizeFor(png: Buffer, last: { width: number; height: number }): { width: number; height: number } {
-  if (png.length < 24 || png.toString('ascii', 12, 16) !== 'IHDR') return last;
+/** A PNG's width and height in pixels, if it is one. */
+function pngWidth(png: Buffer): [number, number] | undefined {
+  if (png.length < 24 || png.toString('ascii', 12, 16) !== 'IHDR') return undefined;
   const w = png.readUInt32BE(16), h = png.readUInt32BE(20);
-  if (!w || !h) return last;
+  return w && h ? [w, h] : undefined;
+}
+
+/**
+ * The size in points of a screenshot, given the device's last good size and its own scale: that size when the picture
+ * has its shape, turned when the picture is turned, else the picture's size at the device's scale. Another shape and
+ * no known scale: 0 × 0, so the still is refused rather than mapped wrong. A picture with no size: the last.
+ */
+export function sizeFor(png: Buffer, last: { width: number; height: number }, scale?: number): { width: number; height: number } {
+  const size = pngWidth(png);
+  if (!size) return last;
+  const [w, h] = size;
   const near = (a: number, b: number) => Math.abs(a - b) < 0.01;
   if (near(w / h, last.width / last.height)) return last;
   if (near(w / h, last.height / last.width)) return { width: last.height, height: last.width };
-  const scale = Math.max(1, Math.round(Math.max(w, h) / Math.max(last.width, last.height)));
+  if (!scale) return { width: 0, height: 0 };
   return { width: Math.round(w / scale), height: Math.round(h / scale) };
 }

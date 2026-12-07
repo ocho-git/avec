@@ -68,11 +68,12 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
     for (const screen of read.map.screens) for (const state of screen.states) for (const appearance of captureAppearances(read.map)) {
       const key = webSubjectKey(screen.id, state.id, appearance), w = warm.pages.get(lane.id, key);
       if (!w || !state.web || !wanted(screen.id, state.id, appearance) || captured.has(key)) continue;
-      const drop = () => warm.pages.drop(lane.id, key, w);
+      const drop = () => warm.pages.drop(lane.id, key, w), hung = () => warm.pages.hung(lane.id, key, w);
       const sig = sigOf(state.web, appearance);
       waits.push((async () => {
-        const fresh = await bounded(CHECK_MS, drop, () => untrusted(w, sig)).then((why) => !why, () => false)
-          && await landed(w, lane.repoRoot, relevant(w, lane.repoRoot, await changedFiles(lane.repoRoot, w.tree, tree).catch(() => ['?'])));
+        // A diff that fails is not "nothing changed": undefined, and the page is taken cold.
+        const fresh = await bounded(CHECK_MS, hung, () => untrusted(w, sig)).then((why) => !why, () => false)
+          && await landed(w, lane.repoRoot, relevant(w, lane.repoRoot, await changedFiles(lane.repoRoot, w.tree, tree).catch(() => undefined)));
         if (fresh) ready.set(key, w); else drop();
       })());
     }
@@ -88,13 +89,16 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
       const key = webSubjectKey(screen.id, state.id, appearance);
       const hot = ready.get(key);
       // The same deadline as a cold page: a warm page whose script hangs is closed, and the capture goes on cold.
-      const dropHot = () => { if (hot) warm?.pages.drop(lane.id, key, hot); };
+      const dropHot = () => { if (hot) warm?.pages.hung(lane.id, key, hot); };
       if (hot && warm && tree && (warm.allowed?.() ?? true) && !(await bounded(CHECK_MS, dropHot, () => untrusted(hot, sigOf(recipe, appearance))).catch(() => 'it did not answer'))) {
         try {
           const { png, regions, truncated } = await bounded(recipe.timeoutMs ?? 30_000, dropHot, async () => {
             await hot.page.evaluate('document.fonts.ready');
             await waitForQuiet(hot.page, hot.requests);
-            return captureWebPage(hot.page, hot.requests);
+            const shot = await captureWebPage(hot.page, hot.requests);
+            // A full reload or a move while it was shot: the picture may be of neither version, so it is taken cold.
+            if (hot.page.isClosed() || hot.reloaded || hot.page.url() !== hot.url) throw new Error('it loaded again while shot');
+            return shot;
           });
           await assertCaptureTree(lane.repoRoot, tree);
           signal?.throwIfAborted();
@@ -111,7 +115,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
         }
       } else if (hot && warm) warm.pages.drop(lane.id, key, hot);
       // In view with hot reload on: opened in the warm browser and kept open for the next version.
-      const keep = !!warm?.keep.has(key);
+      const keep = !!warm?.keep.has(key) && warm.pages.mayKeep(lane.id, key);
       let kept = false;
       const context = await (keep ? await warm!.pages.browser() : browser).newContext({ viewport: recipe.viewport, deviceScaleFactor: WEB_CAPTURE_SCALE, reducedMotion: 'reduce', colorScheme: appearance });
       // A hung font, script or navigation must not block the rest of the catalog indefinitely.
