@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -21,5 +21,34 @@ test('the project file: written once on the first share, read only for this Macâ
     assert.equal(readProjectFile(root, 'https://avec.dev'), undefined);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the project file is never written through a link: not a linked folder, not a linked file, not a broken link', () => {
+  const root = mkdtempSync(join(tmpdir(), 'avec-project-file-'));
+  const outside = mkdtempSync(join(tmpdir(), 'avec-outside-'));
+  const file = { canvas: 'c_kitchen1', room: 'https://avec.dev' };
+  try {
+    // `.avec` itself a link to a folder outside the project.
+    symlinkSync(outside, join(root, '.avec'));
+    assert.equal(writeProjectFile(root, file), false);
+    assert.equal(existsSync(join(outside, 'project.json')), false, 'nothing created outside the project');
+    rmSync(join(root, '.avec'));
+    // The file a broken link pointing outside.
+    mkdirSync(join(root, '.avec'));
+    symlinkSync(join(outside, 'made.json'), join(root, '.avec/project.json'));
+    assert.equal(writeProjectFile(root, file), false);
+    assert.equal(existsSync(join(outside, 'made.json')), false, 'a broken link is not followed');
+    assert.equal(readProjectFile(root, 'https://avec.dev'), undefined);
+    // The file a link to a real one outside: read as no answer.
+    writeFileSync(join(outside, 'made.json'), JSON.stringify(file));
+    assert.equal(readProjectFile(root, 'https://avec.dev'), undefined, 'a linked file is no answer');
+    // `.avec` a plain file: nothing written.
+    rmSync(join(root, '.avec'), { recursive: true });
+    writeFileSync(join(root, '.avec'), 'x');
+    assert.equal(writeProjectFile(root, file), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });
