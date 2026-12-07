@@ -6775,7 +6775,8 @@ button:disabled {
 /* Under the title: the projects and, beside them from the same top line as the first card, the guide. */
 .home-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 560px;
+  /* The guide is a short card: it takes the room it needs, so two projects sit side by side at laptop widths. */
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
   gap: 32px;
   align-items: start;
 }
@@ -8834,4 +8835,30 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   font-size: 13px;
   line-height: 18px;
   color: var(--red);
+}
+
+/* The home page's own details, from the design pass. */
+.home-bar .rail-share {
+  background: transparent;
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+@media (hover: hover) {
+  .home-bar .rail-share:hover {
+    background: var(--card);
+    color: var(--text);
+  }
+}
+
+.home-bar .rail-share:active {
+  background: var(--stage);
+}
+
+.home .account-quiet code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--text);
+  font: 12px/1 ui-monospace, 'SF Mono', Menlo, monospace;
 }
