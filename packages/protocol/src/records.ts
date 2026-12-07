@@ -91,6 +91,11 @@ export interface VersionBase {
   ahead: number;
   behind: number;
   files: number;
+  /**
+   * Every file this version changed since it left the default branch reads the same in `commit`: its work is there,
+   * though its own commits are not (a squash or rebase merge). Its Mac checks it only for up to 2,000 changed files.
+   */
+  landed?: true;
 }
 
 /** The most a distance counts to (commits, files): enough for any real repository, and never a huge number. */

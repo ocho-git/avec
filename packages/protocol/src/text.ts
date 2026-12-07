@@ -47,9 +47,17 @@ export function capReply(text: string, limit: number = replyLimit): string {
  */
 const INVISIBLE = /[\u00AD\u034F\u061C\u115F\u1160\u180B-\u180F\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u3164\uFE00-\uFE0E\uFEFF\uFFF9-\uFFFB\u{1D173}-\u{1D17A}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]|(?<!\p{Extended_Pictographic}|[0-9#*])\uFE0F|(?<=[0-9#*])\uFE0F(?!\u20E3)|(?<!\p{Extended_Pictographic}[\uFE0F\u{1F3FB}-\u{1F3FF}]?)\u200D|\u200D(?!\p{Extended_Pictographic})/gu;
 
+/** A subdivision flag (England, Scotland, Wales): the black flag, tag letters, then the cancel tag. It stays whole. */
+const FLAG_TAGS = /\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}/u;
+const INVISIBLE_OR_FLAG = new RegExp(`(${FLAG_TAGS.source})|${INVISIBLE.source}`, 'gu');
+
 /** The text without invisible formatting characters, and how many were taken out. */
 export function withoutInvisible(text: string): { text: string; removed: number } {
   let removed = 0;
-  const out = text.replace(INVISIBLE, () => { removed++; return ''; });
+  const out = text.replace(INVISIBLE_OR_FLAG, (_found, flag?: string) => {
+    if (flag) return flag;
+    removed++;
+    return '';
+  });
   return { text: out, removed };
 }

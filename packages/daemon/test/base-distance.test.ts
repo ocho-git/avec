@@ -118,3 +118,21 @@ test('refs only in packed-refs are read, and read again once it changes', async 
   const at = (await baseDistance(root, snapshot(root)))!;
   assert.deepEqual([at.ahead, at.behind, at.commit], [1, 1, sh(root, 'rev-parse', 'main')]);
 });
+
+test('a branch squashed into main is still ahead, and landed: every file it changed reads the same there', async (t) => {
+  const root = repo(t);
+  sh(root, 'checkout', '-q', '-b', 'anna/port');
+  commit(root, 'B.swift', 'let b = 1\n');
+  commit(root, 'B.swift', 'let b = 2\n');
+  sh(root, 'checkout', '-q', 'main');
+  assert.equal((await baseDistance(root, snapshot(root), undefined))?.landed, undefined, 'main itself: nothing of its own');
+  sh(root, 'merge', '-q', '--squash', 'anna/port'); sh(root, 'commit', '-qm', 'Port (squashed)');
+  commit(root, 'D.swift', 'let d = 1\n'); // main moves on past the squash
+  sh(root, 'checkout', '-q', 'anna/port');
+  const at = (await baseDistance(root, snapshot(root)))!;
+  assert.deepEqual([at.ahead, at.files, at.landed], [2, 1, true]);
+  // A change of hers main does not have: not landed.
+  writeFileSync(join(root, 'B.swift'), 'let b = 3\n');
+  const edited = (await baseDistance(root, snapshot(root)))!;
+  assert.equal(edited.landed, undefined);
+});

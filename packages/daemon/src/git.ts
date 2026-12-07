@@ -1006,8 +1006,10 @@ export function mergeBase(root: string, a: string, b: string): string {
 }
 
 /** How far a version is from the base (protocol `VersionBase`), as `baseDistance` measures it. */
-export interface Distance { branch: string; commit: string; against?: 'room'; head: string; ahead: number; behind: number; files: number }
+export interface Distance { branch: string; commit: string; against?: 'room'; head: string; ahead: number; behind: number; files: number; landed?: true }
 
+/** A branch changing more files than this is never called merged by reading its files in main (`landed`). */
+const LANDED_MAX_FILES = 2_000;
 /** Each git command measuring a distance takes no longer than this: a branch far from main on a huge repository says nothing. */
 const DISTANCE_TIMEOUT_MS = 20_000;
 /** Distances already measured, by the version's HEAD, what it was measured against (whose, which branch, which commit) and its tree. */
@@ -1051,10 +1053,18 @@ export async function baseDistance(root: string, tree: string, room?: { branch: 
     const parted = (await git(['merge-base', head, against.commit])).trim();
     if (!OID.test(parted)) return undefined;
     const count = async (range: string) => Math.min(MAX_DISTANCE, Number((await git(['rev-list', '--count', range])).trim()));
-    const files = (await git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', `${parted}^{tree}`, tree])).split('\0').filter(Boolean).length;
+    const changed = (await git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', `${parted}^{tree}`, tree])).split('\0').filter(Boolean);
+    const files = changed.length;
     const [ahead, behind] = await Promise.all([count(`${against.commit}..${head}`), count(`${head}..${against.commit}`)]);
     if (!Number.isInteger(ahead) || !Number.isInteger(behind)) return undefined;
-    const found: Distance = { branch: against.branch, commit: against.commit, ...(against.room ? { against: 'room' as const } : {}), head, ahead, behind, files: Math.min(MAX_DISTANCE, files) };
+    // Squashed or rebased in: still ahead by its own commits, but every file it changed reads the same in the default
+    // branch's commit. Only for a branch with work, and a bounded one: a huge change is never called merged by this.
+    let landed = false;
+    if (ahead > 0 && files > 0 && files <= LANDED_MAX_FILES) {
+      const differs = new Set((await git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', `${against.commit}^{tree}`, tree])).split('\0').filter(Boolean));
+      landed = changed.every((path) => !differs.has(path));
+    }
+    const found: Distance = { branch: against.branch, commit: against.commit, ...(against.room ? { against: 'room' as const } : {}), head, ahead, behind, files: Math.min(MAX_DISTANCE, files), ...(landed ? { landed: true as const } : {}) };
     distances.set(key, found);
     if (distances.size > KEPT_DISTANCES) distances.delete(distances.keys().next().value!);
     return found;

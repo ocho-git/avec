@@ -151,3 +151,18 @@ test('measured again, a version keeps its own commit, not where the checkout has
   const v = newestOf(store, mine.id);
   assert.deepEqual([v.base?.commit, v.base?.head, v.base?.ahead], [second, own, 1]);
 });
+
+test('a checkout switched to another branch is registered again with it, before its next version', async (t) => {
+  const { store, lanes, mine, repo } = setup(t);
+  await lanes.measured();
+  assert.equal(store.state.lanes[mine.id]!.branch, 'feature');
+  sh(repo, 'checkout', '-q', 'main');
+  lanes.syncVersion(store.state.lanes[mine.id]!);
+  const now = store.state.lanes[mine.id]!;
+  assert.equal(now.branch, 'main');
+  assert.equal(now.repo, 'cv_k', 'everything else as it was');
+  // Asked again with nothing changed: nothing said.
+  const seq = store.state.seq;
+  lanes.syncBranch(now);
+  assert.equal(store.state.seq, seq);
+});

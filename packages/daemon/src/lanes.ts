@@ -380,6 +380,8 @@ export class Lanes {
     if (!project) prepareWeb(root);
     const platforms = platformsAt(root);
     if (existing) {
+      const moved = this.syncBranch(existing);
+      if (moved !== existing) { this.syncMap(moved); return moved; }
       if (JSON.stringify(existing.platforms) !== JSON.stringify(platforms)) {
         const updated = { ...existing, platform: platforms[0]!, platforms };
         this.store.append(system, { type: 'lane.registered', lane: updated });
@@ -499,7 +501,7 @@ export class Lanes {
     const found = await baseDistance(lane.repoRoot, tree, base && head ? { branch: base.branch, commit: head } : undefined, at);
     const version = this.store.state.versions[versionId];
     if (!found || !version) return;
-    const said: VersionBase = { branch: found.branch, commit: found.commit, ...(found.against ? { against: found.against } : {}), head: found.head, ahead: found.ahead, behind: found.behind, files: found.files };
+    const said: VersionBase = { branch: found.branch, commit: found.commit, ...(found.against ? { against: found.against } : {}), head: found.head, ahead: found.ahead, behind: found.behind, files: found.files, ...(found.landed ? { landed: true } : {}) };
     if (JSON.stringify(version.base) === JSON.stringify(said)) return; // Measured again, the same: nothing new to say.
     try { this.store.append(system, { type: 'version.measured', laneId: lane.id, versionId, base: said }); } catch { /* Closed meanwhile. */ }
   }
@@ -574,6 +576,8 @@ export class Lanes {
     // run, so it becomes a version now, and the turn's own version counts from there.
     const running = Object.values(state.turns).filter((t) => t.laneId === lane.id && t.endedAt === undefined && state.running[t.sessionId] === t.id);
     if (running.length && !midTurn) return undefined;
+    // A checkout switched to another branch says so first: which checkout is the base, and what folds, hang on it.
+    lane = this.syncBranch(lane);
     const versions = state.laneVersions[lane.id] ?? [];
     const last = own(state.versions, versions.at(-1) ?? '');
     const tree = this.snap(lane);
@@ -1077,8 +1081,24 @@ export class Lanes {
     return [...found.values()];
   }
 
+  /**
+   * The lane as its checkout is now: re-registered when its branch is no longer the one the log has, so the room dates
+   * it again (a checkout that leaves main is no longer the base) and its variants are judged by the branch they are on.
+   */
+  syncBranch(lane: Lane): Lane {
+    if (lane.retiredAt || !this.isLocal(lane)) return lane;
+    let branch: string;
+    try { branch = currentBranch(lane.repoRoot); } catch { return lane; }
+    const now = this.store.state.lanes[lane.id] ?? lane;
+    if (branch === now.branch) return now;
+    const updated = { ...now, branch };
+    this.store.append(system, { type: 'lane.registered', lane: updated });
+    return this.store.state.lanes[lane.id] ?? updated;
+  }
+
   /** Makes a version if the working copy changed during the turn. Returns its id. */
   #snapshotTurn(lane: Lane, sessionId: string, session: Session, summary: string): Id | undefined {
+    lane = this.syncBranch(lane);
     const state = this.store.state;
     const versions = state.laneVersions[lane.id] ?? [];
     const lastTree = own(state.versions, versions.at(-1) ?? '')?.tree;

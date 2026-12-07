@@ -229,3 +229,30 @@ test('random walks: every build started on an approved tree, read exactly as sho
   assert.ok(guarded > 5, `and some of it from approved copies (${guarded})`);
   assert.equal(checked, builds, 'every start was checked');
 });
+
+test("the owner's no reaches the thread a friend's words were asked on instead, not only the friend's own", async () => {
+  const w = await world();
+  try {
+    const lane = w.lane.P, anna = friends[0];
+    const claude: Actor = { kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's_me' };
+    const at = Date.now();
+    // Anna's thread, never handed to an agent here, and the owner's Ask mine instead copy of it, which was.
+    w.store.append(anna, { type: 'thread.opened', thread: { id: 'th_anna', anchor: { laneId: lane.id }, status: 'open', createdAt: at }, comment: { id: 'c_anna', threadId: 'th_anna', author: anna, text: '@claude make it pink', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: at } });
+    w.store.append(me, { type: 'thread.opened', thread: { id: 'th_mine', anchor: { laneId: lane.id }, status: 'open', createdAt: at, askedFrom: 'th_anna' }, comment: { id: 'c_mine', threadId: 'th_mine', author: me, text: '@claude make it pink', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: at } });
+    w.store.append(claude, { type: 'comment.delivered', commentId: 'c_mine', sessionId: 's_me' });
+    writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 1\n');
+    await w.runs.mayRunNow(lane);
+    await w.runs.idle();
+    const card = w.store.state.runs?.[lane.id];
+    assert.ok(card?.guarded, 'the asked-instead words guard the project');
+    w.store.append(me, { type: 'run.declined', laneId: lane.id, versionId: card.versionId });
+    await w.runs.answered();
+    await w.runs.idle();
+    const said = (threadId: string) => Object.values(w.store.state.comments).filter((c) => c.threadId === threadId && c.author.kind === 'agent').map((c) => c.text);
+    assert.deepEqual(said('th_mine'), ['Me said no to building this change, so it stays unbuilt.']);
+    assert.deepEqual(said('th_anna'), []);
+  } finally {
+    w.runs.close();
+    w.store.close();
+  }
+});
