@@ -4,7 +4,7 @@ import type { Route } from '../../route.ts';
 import { forgetKeptCanvases } from '../../store/logcache.ts';
 import { Home } from './Home.tsx';
 import { Landing } from './Landing.tsx';
-import { destination, quickApproval, suggestedProject } from './share-flow.ts';
+import { destination, quickApproval, suggestedCanvas, suggestedProject } from './share-flow.ts';
 import { SignIn, type SignedIn } from './SignIn.tsx';
 
 /** What a friend reads first, on the sign-in screen. */
@@ -172,9 +172,11 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
   const [host, setHost] = useState<{ name: string; createdAt?: number } | { problem: string } | null>(null);
   // The local canvas sends its project's name along: the destination is picked from it where that is clear.
   const [suggested] = useState(() => suggestedProject(location.search));
+  // The project's committed file names the canvas its repository shares to.
+  const [wanted] = useState(() => suggestedCanvas(location.search));
   // Where this page was opened from, read once: the one-click page is only for a link from this Mac's own canvas.
   const [cameFrom] = useState(() => document.referrer);
-  const first = destination(me?.canvases ?? [], suggested);
+  const first = destination(me?.canvases ?? [], suggested, wanted);
   const [pick, setPick] = useState<string>(first.pick);
   const [choose, setChoose] = useState(first.choose);
   const [name, setName] = useState(first.name);
@@ -184,7 +186,7 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
 
   useEffect(() => {
     if (!me) return;
-    const chosen = destination(me.canvases, suggested);
+    const chosen = destination(me.canvases, suggested, wanted);
     setPick(chosen.pick);
     setChoose(chosen.choose);
     setName((n) => n || chosen.name);
@@ -197,7 +199,7 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
       // A link someone else started, an old one, or one from anywhere but this Mac's canvas: the full page, with the choice.
       if (!answer.ok || !quickApproval({ referrer: cameFrom, search: location.search, ...(answer.value.createdAt ? { createdAt: answer.value.createdAt } : {}) })) setChoose(true);
     });
-  }, [api, code, me, suggested, cameFrom]);
+  }, [api, code, me, suggested, wanted, cameFrom]);
 
   if (!me) {
     return (
@@ -263,6 +265,7 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
             A Mac that calls itself “{host.name}” asked {host.createdAt ? ago(host.createdAt) : 'in the last few minutes'}. Once approved, it acts as you on {picked}: it posts and asks agents as you. If someone else sent you this link, do not approve it.
           </p>
           <p className="account-quiet">Everyone on that project sees what the Mac sends. You can unlink it later.</p>
+          {first.notOn && <p className="account-quiet">This project already shares to a project you’re not on. Ask whoever shared it for an invite, or choose one of yours.</p>}
           {!choose ? (
             pick === 'new' ? (
               <label className="account-label">

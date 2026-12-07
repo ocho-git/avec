@@ -482,6 +482,9 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
         run.firstAllowedAt = entry.at;
         break;
       }
+      // While a chat still works on the change, nothing of it builds: a yes, Build it after all or Back to normal would be
+      // for files it is still changing. The card is asked again once it stops; only the first build alone and a no meanwhile.
+      if (run.working) break;
       // An open card; or one said no to, which the owner may still build after all or take back to normal.
       if (op.back ? !runDeclined(run) : !runOpen(run) && !runDeclined(run)) break;
       if (op.back) run.back = true;

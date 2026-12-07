@@ -40,6 +40,7 @@ import { currentWebCapture, pendingWebSnapshots, webSnapshotSubjects, webSubject
 import { WebProjects } from './web.ts';
 import { readShareConfig, Share, type ShareConfig } from './share.ts';
 import { ShareLink, projectShare, saveShareConfig } from './share-link.ts';
+import { readProjectFile, writeProjectFile } from './project-file.ts';
 import { clearOldStills, convertStills, type Converted } from './keep.ts';
 import { rescaleHelper } from './rescale.ts';
 import { Broadcast } from './stream.ts';
@@ -854,7 +855,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           if (action === 'start') { if (!share) {
             const saved = projectShare(store.dir, laneId);
             if (saved) { const config = { ...saved, paused: false }; saveShareConfig(store.dir, config); activateShare(config); }
-            else link.start(laneId);
+            else link.start(laneId, readProjectFile(lane.repoRoot, rooms)?.canvas);
           } }
           else if (action === 'cancel') link.cancel();
           else { if (share) link.pause(share.config); else link.cancel(); activateShare(undefined); }
@@ -1487,10 +1488,22 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const live = configured.length === 1 ? liveSimulator(configured[0]) : undefined;
       return live && { laneId: live.lane.id, sim: live.sim };
     }) : undefined;
+    if (config) repositoryCanvas(config);
     share?.start(); broadcast?.start();
     if (broadcast) void rescaleHelper(store.dir);
   };
-  const link = new ShareLink(store.dir, options.rooms ?? process.env.AVEC_ROOMS ?? 'https://avec.dev', activateShare);
+  /**
+   * The shared project is a checkout of a repository whose canvas this is: its committed file says so for the next
+   * checkout (written once, for its owner to commit), and the project in the log says so for the page.
+   */
+  const repositoryCanvas = (config: ShareConfig) => {
+    const lane = own(store.state.lanes, config.laneId ?? '');
+    if (!lane || !lanes.isLocal(lane) || lane.retiredAt) return;
+    try { writeProjectFile(lane.repoRoot, { canvas: config.canvasId, room: config.url }); } catch (error) { console.error(`${new Date().toISOString()} ${lane.title}: could not write .avec/project.json: ${error instanceof Error ? error.message : error}`); }
+    if (lane.repo !== config.canvasId) store.append({ kind: 'system' }, { type: 'lane.registered', lane: { ...lane, repo: config.canvasId } });
+  };
+  const rooms = options.rooms ?? process.env.AVEC_ROOMS ?? 'https://avec.dev';
+  const link = new ShareLink(store.dir, rooms, activateShare);
   const savedShare = options.share ?? readShareConfig(store.dir);
   // Legacy all-project links must be scoped explicitly before they can resume.
   if (savedShare && !savedShare.paused && (savedShare.laneId || options.share)) activateShare(savedShare);

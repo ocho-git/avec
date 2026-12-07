@@ -68,6 +68,8 @@ interface World {
   pending?: Promise<{ errors?: string }>;
   /** An answer kept back. */
   kept?: Op;
+  /** Where in the log counting began. */
+  asked?: number;
   restart(): Promise<void>;
 }
 
@@ -298,6 +300,41 @@ const nestedWrite = (project: string, sid: string): Step => async (w) => {
   await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: w.lanes[project]!.repoRoot, tool_name: 'Bash', tool_input: { command: 'echo > vendor/lib/Lib.swift' } });
 };
 /** A file in the project git cannot read, or can again. */
+/**
+ * The chat `sid`, idle and listening (its Stop hook's long poll), is woken by `who`'s comment, which the owner
+ * allowed: the blocked Stop continues its turn, with no UserPromptSubmit.
+ */
+const wake = (project: string, sid: string, who: { kind: 'person'; id: string; name: string } | 'owner' = anna): Step => async (w) => {
+  const lane = w.lanes[project]!;
+  const by = who === 'owner' ? w.own.me as { kind: 'person'; id: string; name: string } : who;
+  await prompt(project, sid)(w);
+  await stop(project, sid)(w);
+  const waiter = fetch(`${w.at}/wait?session=${sid}`, { headers: agentHeaders(w) });
+  await sleep(30);
+  const id = `c${(++ids).toString().padStart(6, '0')}`;
+  w.own.store.append(by, { type: 'thread.opened', thread: { id: `th_${id}`, anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: `c_${id}`, threadId: `th_${id}`, author: by, text: '@claude what does this screen say?', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } });
+  // Allowed by the owner, as a comment from someone who may not prompt is. The owner's own needs no answer.
+  if (who !== 'owner') w.own.store.append(w.own.me, { type: 'comment.answered', commentId: `c_${id}`, answer: 'approved' });
+  const res = await waiter;
+  assert.equal(res.status, 200, 'the comment wakes the chat');
+  await res.text();
+  await sleep(50);
+};
+/** The chat reads, with a tool that changes nothing, its hooks before and after. */
+const read = (project: string, sid: string): Step => async (w) => {
+  const body = { session_id: sid, cwd: w.lanes[project]!.repoRoot, tool_name: 'Read', tool_use_id: `toolu_${++ids}`, tool_input: { file_path: join(w.lanes[project]!.repoRoot, 'A.swift') } };
+  await hook(w, { hook_event_name: 'PreToolUse', ...body });
+  await hook(w, { hook_event_name: 'PostToolUse', ...body, tool_response: {} });
+};
+/** A tool begun and never reported ended now counts as over (its chat died), and the periodic tick runs. */
+const toolExpires: Step = async (w) => { w.own.runs.openToolMs = 1; await sleep(5); await w.own.runs.tick(); w.own.runs.openToolMs = 600_000; };
+/** How many times the card on `project` was asked, counted from here: one card for one change. */
+const countAsks = (project: string): Step => (w) => { w.asked = w.own.store.state.seq; void project; };
+const askedSince = (project: string, most: number): Step => (w) => {
+  const laneId = w.lanes[project]!.id;
+  const n = w.own.store.since(w.asked ?? 0).filter((e) => e.op.type === 'run.waiting' && e.op.laneId === laneId).length;
+  assert.ok(n <= most, `asked ${n} times since, at most ${most}`);
+};
 const lock = (project: string): Step => (w) => { const f = join(w.lanes[project]!.repoRoot, 'Secret.swift'); writeFileSync(f, 'let s = 1\n'); chmodSync(f, 0o000); };
 const unlock = (project: string): Step => (w) => { chmodSync(join(w.lanes[project]!.repoRoot, 'Secret.swift'), 0o644); };
 /** A capture that would start the project's web preview, from the owner or from the chat. */
@@ -456,6 +493,63 @@ const fromOutside = (project: string, sid: string): Step => async (w) => {
 
 
 const rows: Row[] = [
+  {
+    name: 'a yes, then a comment wakes the chat before the build has run: its writes never ride in under that yes',
+    projects: [{ name: P, map: true }],
+    noRestart: 'a build waiting in a queue does not outlive a restart',
+    steps: [
+      ...asks(P),
+      ['it stops', stop(P, 's1'), {}],
+      ['the simulator is busy', holdSim, {}],
+      ['yes: its build starts and waits for the simulator', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+      ['Cy’s comment, allowed by the owner, wakes the chat', wake(P, 's1', cy), { mark: { p: 'Cy' } }],
+      ['it edits: Cy’s change is held, on a card of its own', edit(P, P, 's1'), { card: { p: 'Cy' }, mark: { p: 'Cy (wrote)' } }],
+      ['it stops', stop(P, 's1'), {}],
+      ['the simulator is free: the build that waited finds its files moved, and builds nothing', async (w) => {
+        w.openSim?.(); w.simGate = undefined;
+        await sleep(500);
+      }, {}],
+      ['the owner’s capture waits for his answer to Cy’s', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'a tool begun by a chat that then dies: the card says a chat works, a yes waits, and once the tool counts as ended it is asked again',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1 begins an edit, with no turn Avec knows of, and its process dies', tool(P, 's1', 'Edit'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['a yes while it says a chat works is not taken', yes(P), { card: { p: 'Anna' } }],
+      ['ten minutes on, the tick: the card is asked again, with nobody working', toolExpires, {}],
+      ['now a yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'Don’t build while a chat works: one card said no to, not one per version; nothing builds until it stops',
+    projects: [{ name: P }],
+    noRestart: 'counts the log across steps',
+    steps: [
+      ...asks(P),
+      ['no, while s1 works', no(P), { card: { p: 'no: Anna' }, mark: { p: 'no: Anna (wrote)' } }],
+      ['from here', countAsks(P), {}],
+      ['s1 edits again', edit(P, P, 's1'), {}],
+      ['and again', edit(P, P, 's1'), {}],
+      ['still the one card', askedSince(P, 0), { card: { p: 'no: Anna' } }],
+      ['Build it after all, while s1 works, is not taken', yes(P), { card: { p: 'no: Anna' } }],
+      ['nor Back to normal', back(P), { card: { p: 'no: Anna' } }],
+      ['s1 stops: asked again, still said no to', stop(P, 's1'), { card: { p: 'no: Anna' } }],
+      ['Build it after all now builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'a chat woken by a comment that only reads: its turn is vouched for like any, and leaves no card',
+    projects: [{ name: P }],
+    noRestart: 'a turn that spans a restart counts as written: its own row',
+    steps: [
+      ['Anna’s comment wakes the idle chat: its turn runs', wake(P, 's1'), { mark: { p: 'Anna' } }],
+      ['it reads', read(P, 's1'), {}],
+      ['it stops: nothing was written, so nothing is held', stop(P, 's1'), {}],
+    ],
+  },
   {
     name: 'no preview and no simulator: a held change asks and waits all the same',
     projects: [{ name: P, device: false }],
@@ -754,14 +848,14 @@ const rows: Row[] = [
     ],
   },
   {
-    name: 'I1: a yes given before the chat’s first write does not build what it writes after',
+    name: 'I1: a yes tried before the chat’s first write is not taken, and does not build what it writes after',
     projects: [{ name: P }, { name: W, inside: P }],
     steps: [
       ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna', w: 'Anna' } }],
       ['s1’s turn', prompt(P, 's1'), {}],
       ['it reads', tool(P, 's1', 'Read'), {}],
       ['a hand edit in the worktree makes the card', async (w) => { write(W)(w); await ownerCapture(W)(w); }, { refused: true, card: { p: 'Anna (+w)' } }],
-      ['yes, while s1 still works', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (yes waits)', w: 'Anna (yes waits)' } }],
+      ['yes, while s1 still works: not taken, the card waits for it to stop', yes(P), { card: { p: 'Anna (+w)' } }],
       ['s1 writes an ignored file by shell, only its before hook arriving: the yes no longer covers it', ignoredShell(P, 's1'), { card: { p: 'Anna (+w)' }, mark: { p: 'Anna (wrote)', w: 'Anna (wrote)' } }],
       ['it stops: nothing built', stop(P, 's1'), { built: 0, card: { p: 'Anna (+w)' } }],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],

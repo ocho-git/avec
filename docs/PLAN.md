@@ -160,6 +160,56 @@ Status: this comes from general knowledge of simulator builds and has not been t
 
 Hot reload and Xcode's shared build cache do not work together. Each lane chooses between instant edits and faster full builds.
 
+## Two people, one project
+
+Designed 7 December 2026, from what `e2e:two` (stage 10) measured when a friend clones the owner's project to her Mac and shares it to his canvas. Not built yet; the slices are at the end.
+
+### What happens today
+
+- **The canvas lives on each Mac, not in the project.** The canvas id is in the Mac's data folder (`share-<project>.json`), chosen when someone approves the link code. Nothing is committed, so a second person's checkout has no idea which canvas it belongs to.
+- **A Mac shares one project at a time.** A second one is refused until the first stops.
+- **Both checkouts do reach one room**, as two projects with the same title and branch, different ids and different Macs. Nothing in a project says which repository it is.
+- **Versions and stills are per checkout.** Hers are numbered from #1 again. When both are at the same commit, the commit (and, without local edits, the git tree) is the same, so a common base can be found.
+- **Comments route correctly.** One on her checkout goes to her Mac and her chat.
+- **The page breaks.** A room page with no `?project=` shows the first project in the log, there is no way to switch, and the two "Kitchen"s can't be told apart.
+
+### The design
+
+**One canvas per repository.** The first share writes `.avec/project.json` with the canvas's address (`{ "canvas": "c_…", "room": "https://avec.dev" }`) and asks its owner to commit it. Any checkout that has the file joins that canvas when its owner shares: one approval, as now, but the canvas is already chosen. Someone who is not a member is told whose canvas it is and to ask for an invite. A Mac can share several projects at once (one connection each). A project in the room carries `repo`, the canvas id from the file, so the page knows which projects are checkouts of the same repository.
+
+**Organised by screen.** For one repository the canvas has one row per screen and state, as the screen map names them. Each row shows:
+
+- **The base:** the still from the checkout on the default branch at its newest commit, whoever's Mac it is.
+- **A variant per checkout,** only where that checkout's still differs from the base.
+
+Whether it differs is decided by the Mac that took the still. It fetches the base still from the room (pictures go through the room already), compares the pictures with the same code that makes a version's before/after, and compares the element regions (the same identifiers in the same places). The answer goes up as `frame.compared` (the base still, the boxes, the share of pixels that changed, the regions that moved). A still that matches the base adds nothing to its row. When the base changes, every Mac compares again.
+
+**Compare a variant** beside the base or as a wipe over it (the wipe the canvas has, with the base as before).
+
+**A lane filter** at the top: All, by screen (the default for a shared repository), or one checkout, which gives today's view back exactly. The room page also gets a project switcher. Projects with the same title are named by their owner: "Kitchen · Anna".
+
+**Who is changing what.** Each variant shows its owner's face, the branch, and how far it is from the base: commits ahead and behind, and files changed. Each Mac works that out with git against its own copy of the default branch and sends it with each version (`base: { commit, ahead, behind, files }`). A row shows its variants' faces in one strip, so a glance says who is on that screen.
+
+**Folding into the base on merge.** When a branch's head becomes part of the default branch, its variants leave their rows. The base updates when the default branch's checkout captures the merged commit; until then the row says "Merged · base updating". A branch nobody has on the default branch yet keeps its variants.
+
+**Comments go to the alternative they're on.** A comment on a variant is a comment on that checkout: its Mac, its owner's chat, its owner's permissions, as today. A comment on the base goes to the default branch's checkout. On someone else's variant, Ask mine instead opens the same request on your own checkout of that screen, with a link back to the thread it came from. Nothing about the original thread changes, so an older Mac never acts on a request meant for another.
+
+**Pictures and state through the room; code only through git.** Stills, regions, comparisons, distances and comments go through the room. Code never does: no diffs or files beyond the names a version already lists. Trying someone's variant means fetching their pushed branch with git.
+
+**Old daemons and pages keep working.** Everything new is additive: `repo`, `base` and `frame.compared` are new fields and a new op. The room is deployed first. An old page shows the one-checkout view. An old daemon (0.4.1) shares one project and never sends comparisons, so its stills show as variants until compared, which a newer Mac on the same repository can do for it from the room's pictures.
+
+### Slices
+
+1. **The repository's canvas.** `.avec/project.json` written on first share and read on later ones, `repo` on a project, several shared projects per Mac. `e2e:two`: her clone joins his canvas without choosing one.
+2. **Find and name.** The room's project switcher, owner names on same-titled projects, and a sensible first project (the viewer's own, then the default branch's).
+3. **By screen, behind the filter.** `frame.compared` from the Mac, the base per row, variants only where different, and the lane filter. `e2e:two`: her changed screen shows as a variant, an unchanged one does not.
+4. **Who and how far.** Faces, branch and ahead/behind on variants and rows.
+5. **Compare.** Side by side and the wipe against the base.
+6. **Ask mine instead.**
+7. **Fold on merge.**
+
+Each slice renders its states to `docs/design/together/` as PNGs, and keeps `e2e:two` passing.
+
 ## Native iOS
 
 Rendering SwiftUI in a browser is not viable for a real app, so every native frame shows real pixels from a real simulator or device, at one of six levels of realism. Any frame can step up a level.

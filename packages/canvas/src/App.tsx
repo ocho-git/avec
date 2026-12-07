@@ -37,7 +37,7 @@ import type { CanvasStore } from './store/store.ts';
 import { CommentsPanel } from './ui/CommentsPanel.tsx';
 import { ChevronDown, CloseIcon, CommentsIcon, PeopleIcon, PhoneIcon, ShareIcon } from './ui/icons.tsx';
 import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
-import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
+import { grantsOn, heldChangeForMe, heldLine, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
 import { isSeen, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, type CanvasState, type RunWait } from '@avec/protocol';
@@ -923,6 +923,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     say('The files that pick changed are back as they were.');
   }, [shownPick, laneId, imageBase, say]);
   const running = useMemo(() => (source === 'daemon' ? othersRunning(state, viewer) : []), [state, rev, source, viewer]);
+  // Someone else's Mac holds this lane's change, with my request in it, for its owner's yes: the status, never the card.
+  const heldNow = source === 'fixture' ? null : heldChangeForMe(state, lane, viewer);
   // A Claude chat at work in this project that never reports to Avec: its plugin is missing or broken. This Mac says
   // so to its owner's own pages only; Fix installs or updates the plugin, and the chat is then restarted to load it.
   const notReporting = source === 'daemon' && laneId ? reporting?.[laneId] : undefined;
@@ -1668,7 +1670,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           )}
           <div className="rail-trail">
             <span className="bar-note" role="status">
-              {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : ''}
+              {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : heldNow ? heldLine(heldNow.owner, heldNow.answer) : ''}
             </span>
             {lane && source !== 'fixture' && (['claude', 'codex'] as const).map((agent) => (
               <AgentFace

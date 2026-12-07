@@ -355,3 +355,23 @@ test('Back to normal answers only a card said no to, by the Mac’s owner, and s
   assert.notEqual(signedText({ type: 'run.allowed', laneId: 'l', versionId: 'v', card: 1 }, 'c', 1), signedText({ type: 'run.allowed', laneId: 'l', versionId: 'v', card: 2 }, 'c', 1), 'the card is in what is signed');
   assert.notEqual(signedText({ type: 'run.allowed', laneId: 'l', versionId: 'v', card: 1, after: 3 }, 'c', 1), signedText({ type: 'run.allowed', laneId: 'l', versionId: 'v', card: 1 }, 'c', 1), 'and its no');
 });
+
+test('while a chat still works on a held change, nothing of it builds: a yes, Build it after all and Back to normal are refused, by admit and by the log', () => {
+  const { state, propose } = room();
+  const ask = (extra: object = {}) => apply(state, { seq: state.seq + 1, at: 5000 + state.seq, actor: { kind: 'system' }, op: { type: 'run.waiting', laneId: 'lane_zwaailicht', versionId: 'v_000001', by: { id: 'p_anna', name: 'Anna' }, working: true, firstBuild: true, ...extra }, origin: { host: 'host_mac', seq: state.seq + 1 } });
+  ask();
+  assert.match(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001' }) ?? '', /still working/);
+  // The log refuses it too, whoever wrote it there (an older page, the Mac's own entry).
+  apply(state, { seq: state.seq + 1, at: 9000, actor: jip, op: { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001' }, origin: { host: 'host_mac', seq: 50 } });
+  assert.equal(state.runs?.lane_zwaailicht?.allowedAt, undefined);
+  // The first build alone, and a no, are answers meanwhile.
+  apply(state, { seq: state.seq + 1, at: 9001, actor: jip, op: { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001', firstBuild: true }, origin: { host: 'host_mac', seq: 51 } });
+  assert.equal(state.runs?.lane_zwaailicht?.firstAllowedAt, 9001);
+  apply(state, { seq: state.seq + 1, at: 9002, actor: jip, op: { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_000001' }, origin: { host: 'host_mac', seq: 52 } });
+  assert.equal(state.runs?.lane_zwaailicht?.declinedAt, 9002);
+  for (const extra of [{}, { back: true as const }]) {
+    assert.match(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001', ...extra }) ?? '', /still working/);
+    apply(state, { seq: state.seq + 1, at: 9100, actor: jip, op: { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001', ...extra }, origin: { host: 'host_mac', seq: 60 } });
+    assert.equal(state.runs?.lane_zwaailicht?.allowedAt, undefined);
+  }
+});
