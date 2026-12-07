@@ -64,3 +64,37 @@ test('input cut by the Device Hub is repaired, and left alone when it is not cut
     rmSync(bin, { recursive: true, force: true });
   }
 });
+
+test('a prompt\'s shape is tapped only while iOS\'s own process is in front; a screen of the app\'s with the same shape is left alone', async () => {
+  const button = (label: string, x: number) => ({ kind: 'Button', label, frame: { x, y: 494, width: 140, height: 48 } });
+  const elements = [{ kind: 'StaticText', label: 'Welcome', frame: { x: 71, y: 366, width: 260, height: 42 } }, button('Later', 57), button('Start', 205)];
+  const reading = { screen: { width: 402, height: 874 }, regions: [], elements, nameless: true };
+  for (const [front, taps] of [['com.example.app', 0], ['com.apple.springboard', 1]] as const) {
+    const sim = new Simulator('fake-udid');
+    let tapped = 0, prompt = true;
+    Object.assign(sim, {
+      async tree() { return prompt ? reading : { ...reading, elements: [], nameless: false }; },
+      async screenshot() { return Buffer.alloc(0); },
+      async foreground() { return front; },
+      async tap() { tapped++; prompt = false; },
+    });
+    const shot = await sim.capture(0, 0);
+    assert.equal(tapped, taps, front);
+    assert.equal(shot.nameless, front === 'com.example.app' ? true : undefined);
+  }
+});
+
+test('a permission simctl does not know fails the app\'s launch', async () => {
+  const sim = new Simulator('fake-udid');
+  Object.assign(sim, {
+    async simctl(...args: string[]) {
+      if (args[0] === 'privacy' && args[2] === 'grant' && args[3] === 'camra') throw new Error('Unknown service');
+      return { stdout: '', stderr: '' };
+    },
+    async simctlWith() { return { stdout: '', stderr: '' }; },
+  });
+  await assert.rejects(sim.launch('com.example.app', { permissions: ['camra'] }), /Unknown service/);
+  await sim.launch('com.example.app', { permissions: ['photos'] });
+  // The preview host's own preset is not strict: a host draws whatever the map grants it can.
+  await sim.presetPrivacy('com.example.host', { permissions: ['camra'] });
+});

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ElementRegion } from '@avec/protocol';
-import { promptAnswers, systemAlert } from '../src/capture/alerts.ts';
+import { promptAnswers, systemAlert, systemInFront } from '../src/capture/alerts.ts';
 
 const button = (label: string, x: number, y: number, width = 140): ElementRegion => ({ kind: 'Button', label, frame: { x, y, width, height: 48 } });
 const text = (label: string, y: number): ElementRegion => ({ kind: 'StaticText', label, frame: { x: 71, y, width: 260, height: 42 } });
@@ -39,4 +39,11 @@ test('an app’s own alert, or any screen of the app, is not a system prompt: th
 test('what simctl can set is refused before launch; the rest is said by shape', () => {
   assert.deepEqual(promptAnswers(['location', 'notifications', 'camera; rm -rf']), { revoke: ['location'], shapes: new Set(['side by side']) });
   assert.deepEqual(promptAnswers(), { revoke: [], shapes: new Set() });
+});
+
+test('iOS\'s own process in front (SpringBoard while a prompt is up), not the app\'s', () => {
+  assert.equal(systemInFront('com.apple.springboard'), true, 'measured with the location prompt up');
+  assert.equal(systemInFront('com.ocho.zwaailicht'), false, 'measured once it was answered');
+  assert.equal(systemInFront(undefined), false, 'not known: not tapped');
+  assert.equal(systemInFront('com.apple.Maps', 'com.apple.Maps'), false, 'an app of Apple\'s own under test is the app');
 });

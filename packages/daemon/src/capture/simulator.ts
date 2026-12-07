@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { WebSocket } from 'ws';
 import type { ElementRegion, Rect } from '@avec/protocol';
-import { promptAnswers, systemAlert, type PromptShape } from './alerts.ts';
+import { promptAnswers, systemAlert, systemInFront, type PromptShape } from './alerts.ts';
 import { fingerprint, namedElements, regionsWithin, type AxNode } from './regions.ts';
 
 const run = promisify(execFile);
@@ -159,6 +159,18 @@ export class Simulator {
     return { screen, elements, regions: regionsWithin(elements, screen), nameless: !tree[0]?.AXLabel?.trim() };
   }
 
+  /** The app serve-sim says is in front, by bundle: iOS's own (SpringBoard) while one of its prompts is up. */
+  async foreground(): Promise<string | undefined> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.port}/helper/${this.udid}/foreground`, { signal: AbortSignal.timeout(5000) });
+      if (!res.ok) return undefined;
+      const said = (await res.json()) as { bundleId?: unknown };
+      return typeof said.bundleId === 'string' ? said.bundleId : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** The prompt shapes to say no to, from the screen map of what runs here now (`promptAnswers`). */
   denied = new Set<PromptShape>();
 
@@ -184,6 +196,8 @@ export class Simulator {
       const after = await this.tree();
       const alert = systemAlert(shot.elements, !!shot.nameless, this.denied) ?? systemAlert(after.elements, !!after.nameless, this.denied);
       if (!alert) return shot;
+      // The shape alone is never tapped: iOS's own process must be in front, or it is a screen of the app's (alerts.ts).
+      if (!systemInFront(await this.foreground())) return shot;
       if (answered === 3) throw new Error(`A system prompt stays over the app: “${alert.title}”. No still was kept.`);
       console.log(`${new Date().toISOString()} simulator ${this.udid}: answered a system prompt over the app (“${alert.title}”: ${alert.answer.label ?? alert.shape})`);
       await this.tap(alert.answer.frame, shot.screen);
@@ -313,17 +327,19 @@ export class Simulator {
    * What the screen map grants (`permissions`) and refuses (`deny`) is set before `bundleId` launches, where
    * `simctl privacy` can set it; prompts for the rest are answered by their shape (alerts.ts). Default: yes.
    */
-  async presetPrivacy(bundleId: string, options: { permissions?: string[]; deny?: string[] }): Promise<void> {
+  async presetPrivacy(bundleId: string, options: { permissions?: string[]; deny?: string[] }, strict = false): Promise<void> {
     const { revoke, shapes } = promptAnswers(options.deny);
     this.denied = shapes;
-    for (const permission of options.permissions ?? []) if (!revoke.includes(permission)) await this.simctl('privacy', this.udid, 'grant', permission, bundleId).catch(() => undefined);
+    // `launch` is strict: a permission simctl does not know fails it, as a typo in the map should.
+    const grant = (permission: string) => this.simctl('privacy', this.udid, 'grant', permission, bundleId);
+    for (const permission of options.permissions ?? []) if (!revoke.includes(permission)) await (strict ? grant(permission) : grant(permission).catch(() => undefined));
     for (const permission of revoke) await this.simctl('privacy', this.udid, 'revoke', permission, bundleId).catch(() => undefined);
   }
 
   /** Starts the app fresh, with the permissions and location the map asks for, so no system prompt gets in the way. */
   async launch(bundleId: string, options: { permissions?: string[]; deny?: string[]; location?: { latitude: number; longitude: number }; arguments?: string[]; env?: Record<string, string> } = {}): Promise<void> {
     await this.simctl('terminate', this.udid, bundleId).catch(() => undefined);
-    await this.presetPrivacy(bundleId, options);
+    await this.presetPrivacy(bundleId, options, true);
     if (options.location) await this.simctl('location', this.udid, 'set', `${options.location.latitude},${options.location.longitude}`);
     await this.simctlWith(options.env ?? {}, 'launch', this.udid, bundleId, ...(options.arguments ?? []));
   }

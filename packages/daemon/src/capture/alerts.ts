@@ -4,7 +4,10 @@
 // itself included, keeps the app's name there).
 //
 // It is found by that structure, not by its words, so a simulator in any language is covered, and answered by where
-// its buttons are: what lets the app go on as for a person who said yes, unless the screen map says no to it.
+// its buttons are: what lets the app go on as for a person who said yes, unless the screen map says no to it. The shape
+// alone is not enough to tap: a screen of the app's own could have it. iOS's own process must also be in front
+// (`systemInFront`), as serve-sim says: measured on iOS 27, SpringBoard while the location prompt was up, the app's own
+// bundle once it was answered.
 import type { ElementRegion } from '@avec/protocol';
 
 /** What a prompt asks for, as far as its shape tells: two buttons side by side, or two or more stacked. */
@@ -39,6 +42,11 @@ export function systemAlert(elements: readonly ElementRegion[], nameless: boolea
   const no = stack.length === 2 ? stack[0]! : stack.at(-1)!;
   const yes = stack.length === 2 ? stack[1]! : stack.at(-2)!;
   return { title, shape: 'stacked', answer: deny.has('stacked') ? no : yes };
+}
+
+/** Whether the process serve-sim says is in front is iOS's own, as when one of its prompts is over the app. */
+export function systemInFront(bundleId: string | undefined, app?: string): boolean {
+  return !!bundleId && bundleId !== app && bundleId.startsWith('com.apple.');
 }
 
 /** `simctl privacy` names: what can be granted or refused before launch, so no prompt comes up for it. */
