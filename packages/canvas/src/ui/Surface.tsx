@@ -17,6 +17,9 @@ import type { ViewportController } from '../viewport/controller.ts';
 import { attachInput, type PressHandler } from '../viewport/input.ts';
 import { contains, fitRect, intersects, sameViewport, toPage, toWorld, visibleRect, type Insets, type Point, type Size, type Viewport } from '../viewport/math.ts';
 import { FrameView } from './FrameView.tsx';
+import { Avatar } from './People.tsx';
+import { rowFaces, type Who } from '../model/together.ts';
+import type { ChangeMarks } from '../model/versions.ts';
 import { AgentCursors } from './AgentCursors.tsx';
 import { Cursors } from './Cursors.tsx';
 import type { PresenceHub } from '../store/presence.ts';
@@ -26,6 +29,11 @@ export interface Compare {
   frameId: Id;
   before: Frame;
   label: string;
+  /** Against the row's base (slice 5): the variant side's label, and where the two differ. */
+  after?: string | undefined;
+  marks?: ChangeMarks | undefined;
+  /** Said instead of boxes. */
+  note?: string | undefined;
 }
 
 /** What a click does: select, show what changed on every still (diff), leave a note, or draw. One is always on. */
@@ -33,6 +41,10 @@ export type Tool = 'select' | 'inspect' | 'diff' | 'note' | 'pen';
 
 interface SurfaceProps {
   localImages?: boolean;
+  /** A repository's rows: whose each variant is (none for the base's own stills), shown on it and as faces on its row. */
+  who?: ((frame: Frame) => Who | undefined) | undefined;
+  /** A repository's rows: a word on a row whose merged variant the base has not caught up with yet, by screen. */
+  foldNotes?: ReadonlyMap<string, string> | undefined;
   web?: WebControls | undefined;
   layout: Layout;
   /** Which layout and lane this is: the first look, and a saved place, are per view. */
@@ -714,8 +726,9 @@ export function Surface(props: SurfaceProps) {
     const groupTitles = new Map(layout.groups.map((g) => [g.id, g.title]));
     const screenTitle = (p: PlacedFrame) => map?.screens.find((s) => s.id === p.frame.subject.screenId)?.title ?? groupTitles.get(p.groupId) ?? '';
     const inFlow = layout.view === 'flows';
-    return new Map(layout.frames.map((p) => [p.key, frameLines(p.frame, map, state.versions[p.frame.versionId], screenTitle(p), inFlow)]));
-  }, [layout, map, state]);
+    const whoOf = props.who;
+    return new Map(layout.frames.map((p) => { const who = whoOf?.(p.frame); return [p.key, { ...frameLines(p.frame, map, state.versions[p.frame.versionId], screenTitle(p), inFlow), ...(who ? { who } : {}) }]; }));
+  }, [layout, map, state, props.who]);
 
   const visibleKeys = useMemo(() => new Set(visible.map((p) => p.key)), [visible]);
   const selectedPlaced = selection?.kind === 'frame' ? (selection.key ? byKey.get(selection.key) : undefined) ?? layout.frames.find((p) => p.frame.id === selection.frameId) : undefined;
@@ -872,6 +885,8 @@ export function Surface(props: SurfaceProps) {
               {!(first?.frame.web && props.web) && <div className="group-box" aria-hidden="true" />}
               <div className="group-title">
                 <span className="group-pill">{group.title}</span>
+                {props.who && <RowFaces faces={rowFaces(layout.frames.filter((p) => p.groupId === group.id).map((p) => lines.get(p.key)?.who))} />}
+                {first && props.foldNotes?.get(first.frame.subject.screenId) && <span className="group-fold">{props.foldNotes.get(first.frame.subject.screenId)}</span>}
                 {webRow && k >= 0.35 && (
                   <>
                     {!webLive && (
@@ -966,7 +981,7 @@ export function Surface(props: SurfaceProps) {
               imageBase={imageBase}
               rounded={platform === 'ios' && placed.frame.source !== 'web'}
               selected={selectedPlaced?.key === placed.key}
-              compareWith={comparing ? { frame: comparing.before, label: comparing.label } : undefined}
+              compareWith={comparing ? { frame: comparing.before, label: comparing.label, after: comparing.after, marks: comparing.marks, note: comparing.note } : undefined}
               scroll={tallFor(placed) ? scrolls.current.get(placed.key) ?? 0 : 0}
               bust={copy}
               behind={props.behind?.has(placed.frame.id)}
@@ -1084,3 +1099,15 @@ function SpeakingCursors({ speaking, ...props }: Omit<ComponentProps<typeof Curs
 }
 const noSubscribe = () => () => {};
 const noSpeaking = () => undefined;
+
+/** Who has a variant on a row: their faces in one strip beside its name, so a glance says who is on that screen. */
+function RowFaces({ faces }: { faces: Who[] }) {
+  if (!faces.length) return null;
+  const names = faces.map((f) => f.name).join(', ');
+  return (
+    <span className="group-faces" title={names} aria-label={`Variants by ${names}`}>
+      {faces.slice(0, 5).map((f) => <Avatar key={f.id} id={f.id} name={f.name} size={18} />)}
+      {faces.length > 5 && <span className="group-faces-more">+{faces.length - 5}</span>}
+    </span>
+  );
+}

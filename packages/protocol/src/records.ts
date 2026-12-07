@@ -74,7 +74,32 @@ export interface Version {
   /** First line of what the agent said, or the commit subject. */
   summary: string;
   createdAt: Time;
+  /** How far this version is from its Mac's own copy of the default branch, when it has one (`VersionBase`). */
+  base?: VersionBase;
 }
+
+/** Commits ahead of and behind the default branch, and files that differ from where they part. */
+export interface VersionBase {
+  /** `main`, `master` or `trunk`. */
+  branch: string;
+  /** The commit it was measured against: the room's base checkout's, or else its own copy of the default branch. */
+  commit: string;
+  /** `room`: measured against the commit of the base checkout the room picked; absent, its Mac's own default branch. */
+  against?: 'room';
+  /** This version's own HEAD commit: what other checkouts are measured against when this one is the base. */
+  head?: string;
+  ahead: number;
+  behind: number;
+  files: number;
+  /**
+   * Every file this version changed since it left the default branch reads the same in `commit`: its work is there,
+   * though its own commits are not (a squash or rebase merge). Its Mac checks it only for up to 2,000 changed files.
+   */
+  landed?: true;
+}
+
+/** The most a distance counts to (commits, files): enough for any real repository, and never a huge number. */
+export const MAX_DISTANCE = 10_000_000;
 
 export interface Rect {
   x: number;
@@ -247,6 +272,12 @@ export interface Thread {
    * The thread then points at the drawing, not at one element.
    */
   strokes?: Id[];
+  /**
+   * Ask mine instead (docs/PLAN.md "Two people, one project", slice 6): the thread on another checkout of the same
+   * repository this one repeats, on the asker's own checkout. A link back only: the original is not changed, and
+   * nothing here reaches the other checkout's Mac or agent.
+   */
+  askedFrom?: Id;
   createdAt: Time;
 }
 

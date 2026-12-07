@@ -2,7 +2,8 @@ import { own, DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf,
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { firstProject, projectId, projectLabel, projectStorage, projectUrl, roomProjects } from './model/projects.ts';
+import { askMineLane, checkoutFrames, foldNotes, CHECKOUT_FILTERS, compareWithBase, liveAmong, sharedCheckouts, whoOf, type CheckoutFilter } from './model/together.ts';
+import { barTitle, firstProject, projectId, projectStorage, projectUrl, switcherProjects } from './model/projects.ts';
 import { friendFirstLook, friendLevelChanged } from './model/friend.ts';
 import { LocalHome } from './ui/account/LocalHome.tsx';
 import { Logo } from './ui/Logo';
@@ -12,6 +13,7 @@ import { ConversationsPanel } from './ui/ConversationsPanel.tsx';
 import { macOf } from './model/agentpresence.ts';
 import { SharePane } from './ui/SharePane.tsx';
 import { ShortcutSheet } from './ui/ShortcutSheet.tsx';
+import { CompareSheet, type CompareMode } from './ui/CompareSheet.tsx';
 import { Takes } from './ui/Takes.tsx';
 import { iterationLine, iterationsOn, lastPicked, openIterations, pickedLine } from './model/takes.ts';
 import { useRailMotion } from './ui/rail-morph.ts';
@@ -43,7 +45,7 @@ import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, heldChangeForMe, heldLine, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
-import { isSeen, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, type CanvasState, type RunWait } from '@avec/protocol';
+import { askedAuthors, commentsOf, isSeen, leastTrusted, SOMEONE, wordsOf, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, type CanvasState, type RunWait } from '@avec/protocol';
 import { browserDevice, trustedHere, untrustedLine } from './store/device-key.ts';
 import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
@@ -286,15 +288,50 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const names = new Set([...stills.flatMap(f => { const n = sizeOf(f); return n ? [n] : []; }), ...(duo ? DUO_SIZES : []), ...offered]);
     return { sizes: SIZE_ORDER.filter(n => names.has(n)), ownSize: stills.map(f => f.subject.size ? undefined : sizeOf(f)).find(Boolean) };
   }, [state, revs.frames, laneId, picked, map]);
+  // A shared canvas: its room's API, for people and invites, and for saying why it would not open.
+  const room = source === 'room';
+  const roomApi = useMemo(() => new RoomApi(), []);
+  const canvasId = useMemo(() => whereIsLog(location).canvasId, []);
+
+  // Who is looking. On a shared canvas, the signed-in person (the room's /api/me) and nothing about any Mac; on a
+  // Mac's own page, its owner ('p_local', the daemon's name for them) and, while it shares, which Mac this is.
+  const [roomMe, setRoomMe] = useState<Me | null>(null);
+  const [members, setMembers] = useState<Member[]>([]);
+  const ready = status === 'ready';
+  useEffect(() => {
+    if (!room || !ready) return;
+    void roomApi.me().then((a) => a.ok && setRoomMe(a.value));
+  }, [room, ready, roomApi]);
+  // How each person shows up (name, username, picture), my own profile over mine so a save shows at once.
+  const directory = useMemo(() => directoryOf(members, roomMe?.profile ?? null), [members, roomMe]);
+  const profileSaved = useCallback((profile: Profile) => {
+    setRoomMe((m) => (m ? { ...m, profile, person: { ...m.person, name: profile.name } } : m));
+    setMembers((ms) => ms.map((x) => (x.id === profile.id ? { ...x, name: profile.name, username: profile.username, avatar: profile.avatar } : x)));
+  }, []);
+  const names = useMemo(() => new Map<string, string>([...directory].map(([id, d]) => [id, d.name])), [directory]);
+  // A repository with other checkouts here: by screen, every checkout, or this one (model/together.ts).
+  const checkouts = useMemo(() => sharedCheckouts(state, lane), [state, revs.lanes, lane]);
+  const [checkoutFilter, setCheckoutFilter] = useState<CheckoutFilter>(() => { const v = storage.getItem('checkouts'); return v === 'all' || v === 'one' ? v : 'screens'; });
+  // In a repository's rows: whose each variant is, its branch and how far from the base (model/together.ts).
+  const who = useMemo(() => (picked === null && checkouts.length > 1 && checkoutFilter !== 'one' ? (f: Frame) => whoOf(state, f, (id) => personName(state, id, names)) : undefined), [state, revs.lanes, revs.versions, picked, checkouts, checkoutFilter, names]);
+  // Fold on merge (slice 7): rows whose merged variant has left before the base caught up say so.
+  const foldNoteMap = useMemo(() => (who && checkoutFilter === 'screens' ? foldNotes(state, lane) : undefined), [who, checkoutFilter, state, lane, revs.versions, revs.frames, revs.lanes]);
+  // In a repository's rows, a variant is compared with its row's base (slice 5), not with its own version before.
+  const againstBase = useMemo(() => (who ? (f: Frame) => compareWithBase(state, f, (id) => personName(state, id, names)) : undefined), [who, state, revs.frames, names]);
+  // A variant shown beside its base, large, over the canvas; or as a wipe there.
+  const [sideBySide, setSideBySide] = useState<{ frameId: Id; mode: CompareMode } | null>(null);
   const frames = useMemo(() => {
     if (!laneId || !lane) return [];
-    let stills = framesAsOf(state, laneId, picked ?? undefined);
+    // Rows of a repository show its newest stills; an older version of this checkout is this checkout's alone.
+    const together = picked === null && checkouts.length > 1 ? checkoutFrames(state, lane, checkoutFilter) : undefined;
+    let stills = together ?? framesAsOf(state, laneId, picked ?? undefined);
     const reference = selection?.kind === 'thread' ? state.frames[state.threads[selection.threadId]?.anchor.web?.referenceFrameId ?? ''] : undefined;
     if (reference && reference.laneId === laneId) stills = stills.map(f => f.subject.screenId === reference.subject.screenId && f.subject.stateId === reference.subject.stateId && (f.subject.appearance ?? 'light') === (reference.subject.appearance ?? 'light') && !f.subject.flowId ? reference : f);
-    const all = liveWeb ? withWebFrames(stills, map, lane, versions[0]?.id ?? '') : stills;
+    // This checkout's live pages, where its own stills are; other checkouts' stills stay stills (model/together.ts).
+    const all = !liveWeb ? stills : !together ? withWebFrames(stills, map, lane, versions[0]?.id ?? '') : liveAmong(stills, laneId, withWebFrames(stills.filter((f) => f.laneId === laneId), map, lane, versions[0]?.id ?? ''));
     const sized = (f: Frame) => deviceSize === 'all' || (deviceSize === 'own' || !sizes.includes(deviceSize) ? !f.subject.size : (sizeOf(f) ?? deviceSize) === deviceSize);
     return all.filter(sized).filter(f => appearance === 'both' || (f.subject.appearance ?? 'light') === appearance).filter(f=>f.subject.flowId || !map?.screens.some(s=>s.id===f.subject.screenId && s.webTemplate) || shownScreens.has(f.subject.screenId)).map(f => f.web && webSizes[f.id] ? { ...f, viewport: webSizes[f.id]! } : f);
-  }, [state, revs.frames, revs.threads, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance, deviceSize, sizes]);
+  }, [state, revs.frames, revs.threads, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance, deviceSize, sizes, checkouts, checkoutFilter, names, revs.lanes]);
   const threads = useMemo(() => (laneId ? threadsOf(state, laneId) : []), [state, revs.threads, laneId]);
   // Since this viewer's last visit. Looking at a frame now clears its dot, not its place in this list.
   const changed = useMemo(() => changedSinceLook(state, frames, seen.atOpen), [state, revs.frames, frames, seen]);
@@ -440,16 +477,21 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
 
   const compares = useMemo(() => {
     const out = new Map<Id, Compare>();
-    // Diff: every still that changed, shown against the one before it. Otherwise only those turned on one by one.
-    const ids: Iterable<Id> = tool === 'diff' ? layout.frames.filter((p) => p.frame.change).map((p) => p.frame.id) : comparing;
+    // Diff: every still that changed, shown against the one before it, and in a repository's rows every variant
+    // against its base. Otherwise only those turned on one by one.
+    const ids: Iterable<Id> = tool === 'diff' ? layout.frames.filter((p) => p.frame.change || againstBase?.(p.frame)).map((p) => p.frame.id) : comparing;
     for (const id of ids) {
       const frame = state.frames[id];
-      const c = frame ? compareFor(state, frame) : null;
-      if (c) out.set(id, { frameId: id, ...c });
+      const base = frame ? againstBase?.(frame) : null;
+      if (base) out.set(id, { frameId: id, before: base.before, label: base.label, after: base.after, marks: base.marks, note: base.unknown ? 'Not compared yet' : undefined });
+      else {
+        const c = frame ? compareFor(state, frame) : null;
+        if (c) out.set(id, { frameId: id, ...c });
+      }
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [comparing, tool, layout, state, rev]);
+  }, [comparing, tool, layout, state, rev, againstBase]);
   const toggleCompare = useCallback((frameId: Id, on?: boolean) => {
     setComparing((now) => {
       const next = new Set(now);
@@ -862,29 +904,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (narrow) setSelection(null);
   }, [narrow, showSim]);
   const togglePeople = useCallback(() => toggleSide('people'), [toggleSide]);
-  // A shared canvas: its room's API, for people and invites, and for saying why it would not open.
-  const room = source === 'room';
-  const roomApi = useMemo(() => new RoomApi(), []);
-  const canvasId = useMemo(() => whereIsLog(location).canvasId, []);
-
   /* eslint-disable react-hooks/exhaustive-deps */
   const outline = useMemo(() => outlineOf(state, outlineMap, frames, threads), [state, rev, outlineMap, frames, threads]);
   // Whether an agent picks up a comment in a lane now. The state is changed in place: `rev` says when.
-  // Who is looking. On a shared canvas, the signed-in person (the room's /api/me) and nothing about any Mac; on a
-  // Mac's own page, its owner ('p_local', the daemon's name for them) and, while it shares, which Mac this is.
-  const [roomMe, setRoomMe] = useState<Me | null>(null);
-  const [members, setMembers] = useState<Member[]>([]);
-  const ready = status === 'ready';
-  useEffect(() => {
-    if (!room || !ready) return;
-    void roomApi.me().then((a) => a.ok && setRoomMe(a.value));
-  }, [room, ready, roomApi]);
-  // How each person shows up (name, username, picture), my own profile over mine so a save shows at once.
-  const directory = useMemo(() => directoryOf(members, roomMe?.profile ?? null), [members, roomMe]);
-  const profileSaved = useCallback((profile: Profile) => {
-    setRoomMe((m) => (m ? { ...m, profile, person: { ...m.person, name: profile.name } } : m));
-    setMembers((ms) => ms.map((x) => (x.id === profile.id ? { ...x, name: profile.name, username: profile.username, avatar: profile.avatar } : x)));
-  }, []);
   const viewer = useMemo<Viewer>(() => {
     const names = new Map<string, string>([...directory].map(([id, d]) => [id, d.name]));
     if (roomMe) names.set(roomMe.person.id, roomMe.profile?.name ?? roomMe.person.name);
@@ -899,9 +921,20 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       names,
     };
   }, [room, roomMe, directory, you, online, source]);
+  // Ask mine instead: on someone else's checkout, the viewer's own of the same project, the opened one first.
+  const me = viewer.me;
+  const askMine = selectedThread && me !== null ? askMineLane(state, selectedThread, (l) => ownsLane(l, me, viewer.here), lane?.id) : null;
+  // Whose words those are: if they may not start processes on that checkout, asking guards it, as their comment would.
+  // Every author back along the chain counts: the one with least say there is named.
+  // As the Mac judges it (`wordsOf`): a comment written in Claude's pane is the pane's, not its person's.
+  const askMineFirst = askMine && selectedThread ? commentsOf(state, selectedThread.id)[0] : undefined;
+  const askMineLeast = askMine && selectedThread ? leastTrusted(state, askMine, askMineFirst?.author.kind === 'person' ? wordsOf(state, askMineFirst) : [SOMEONE, ...askedAuthors(state, selectedThread.id)], viewer.here) : undefined;
+  const askMineGuardedBy = askMineLeast && askMineLeast.level < 3 ? (askMineLeast.id === SOMEONE.id ? 'Someone' : personName(state, askMineLeast.id, viewer.names)) : undefined;
   // A shared canvas's projects, every Mac's, named apart where two have the same title; and opening another.
-  const projects = useMemo(() => room ? roomProjects(state.lanes).map((l) => ({ value: l.id, label: projectLabel(l, state.lanes, (id) => personName(state, id, viewer.names)) })) : [], [room, state, rev, viewer]);
-  const title = lane ? (room ? projectLabel(lane, state.lanes, (id) => personName(state, id, viewer.names), false) : lane.title) : undefined;
+  // The demo (the fixture) lists its branches the same way, so each of them can be opened there too.
+  const switching = room || source === 'fixture';
+  const projects = useMemo(() => switching ? switcherProjects(state.lanes, (id) => personName(state, id, viewer.names)) : [], [switching, state, rev, viewer]);
+  const title = lane ? (switching ? barTitle(lane, state.lanes, (id) => personName(state, id, viewer.names)) : lane.title) : undefined;
   const openProject = useCallback((id: string) => {
     const url = new URL(location.href);
     url.searchParams.set('project', id);
@@ -1082,9 +1115,19 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       setOffers((b.devices ?? []).filter((d) => !d.trusted));
     }, () => undefined);
   }, [source, ready, you, imageBase, offeredCount]);
-  const trustDevice = useCallback(async (id: string) => {
-    const r = await fetch(`${imageBase}/devices/${id}/trust`, { method: 'POST' }).catch(() => undefined);
-    if (!r?.ok) return say('This browser could not be trusted. Try `avec devices` in a terminal.', 'error');
+  // Trusting takes two clicks on this page: the first asks this Mac for a one-time token and shows the browser's
+  // code, the second (the confirmation) sends the token back. The owner key alone cannot trust a browser.
+  const [confirming, setConfirming] = useState<{ id: string; token: string; code: string } | null>(null);
+  const askTrust = useCallback(async (id: string) => {
+    const r = await fetch(`${imageBase}/devices/${id}/trust/ask`, { method: 'POST' }).catch(() => undefined);
+    const b = r?.ok ? ((await r.json()) as { token?: string; device?: { code?: string } }) : undefined;
+    if (!b?.token || !b.device?.code) return say('This browser could not be trusted from here. Open the canvas with `avec open`.', 'error');
+    setConfirming({ id, token: b.token, code: b.device.code });
+  }, [imageBase, say]);
+  const trustDevice = useCallback(async (id: string, token: string) => {
+    setConfirming(null);
+    const r = await fetch(`${imageBase}/devices/${id}/trust`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) }).catch(() => undefined);
+    if (!r?.ok) return say('This browser was not trusted. The confirmation is good for a minute; try again.', 'error');
     setOffers((list) => list.filter((d) => d.id !== id));
     say('Trusted. Answers from that browser now count on this Mac.');
   }, [imageBase, say]);
@@ -1312,6 +1355,12 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       setSide(null);
     }
   }, [follow, narrow]);
+  // A thread on another checkout (Ask mine instead's links): that checkout opens, at the thread, as from a link to it.
+  const openThreadAnywhere = useCallback((threadId: Id, laneId?: Id) => {
+    const other = laneId ?? state.threads[threadId]?.anchor.laneId;
+    if (!other || other === lane?.id) return openThreadFromList(threadId);
+    location.hash = linkHash({ kind: 'thread', laneId: other, threadId });
+  }, [state, lane, openThreadFromList]);
 
   // Back from a jump to the still the thread is about.
   const backToThreadStill = useCallback(() => {
@@ -1395,11 +1444,19 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         case 'KeyF':
           switchView('flows');
           break;
-        case 'KeyC':
-          // Before and after on the selected still.
-          if (!selectedFrame?.frame.change) return;
+        case 'KeyC': {
+          // Before and after on the selected still; a variant in a repository's rows against its base. With Shift,
+          // a variant beside its base.
+          const variant = selectedFrame ? againstBase?.(selectedFrame.frame) : null;
+          if (e.shiftKey) {
+            if (!variant || !selectedFrame) return;
+            setSideBySide({ frameId: selectedFrame.frame.id, mode: 'side' });
+            break;
+          }
+          if (!selectedFrame || !(selectedFrame.frame.change || variant)) return;
           toggleCompare(selectedFrame.frame.id);
           break;
+        }
         case 'KeyD':
           setTool('diff');
           break;
@@ -1497,6 +1554,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             setHelpOpen(false);
             break;
           }
+          if (sideBySide) {
+            setSideBySide(null);
+            break;
+          }
           // The panel first (a thread closes and leaves its stills as they are), then before and after.
           if (draft) setDraft(null);
           else if (tool !== 'select') setTool('select');
@@ -1510,7 +1571,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim, helpOpen, hs, huddle, roomApi, canvasId, layout, select, rows, inboxFilter, showResolved, openThreadFromList, selectedThread, propose, panels, side, rightTab, mayChange, mayRemove]);
+  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, againstBase, sideBySide, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim, helpOpen, hs, huddle, roomApi, canvasId, layout, select, rows, inboxFilter, showResolved, openThreadFromList, selectedThread, propose, panels, side, rightTab, mayChange, mayRemove]);
 
 
   // What the open panel belongs to: it floats 20 px right of that (a still, a picture, a drawing, a spot), never
@@ -1716,6 +1777,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       style={{ '--dock-left': `${dock.left}px`, '--dock-right': `${dock.right}px`, '--dock-bottom': `${dock.bottom}px`, '--rail-w-right': `${railW}px` } as React.CSSProperties}
     >
       <Surface
+        who={who}
+        foldNotes={foldNoteMap}
         onVisible={sendInView}
         localImages={source === 'daemon'}
         web={(liveWeb || display === 'full' && source === 'daemon' && picked === null && tool !== 'diff') && map?.app.web ? { ...webRuntime, savedOnly: webSnapshots || picked !== null || tool === 'inspect', enableLive: () => { setWebSnapshots(false); if (tool === 'inspect') { setTool('select'); setWebMode('browse'); } }, examples:exampleGroups, chooseExample, mode: tool === 'inspect' ? 'inspect' : tool === 'note' ? 'comment' : webMode, browse: () => setWebMode('browse'), resize: (id, width, height) => { setWebSizes(s => { const next = { ...s, [id]: { width, height } }; storage.setItem('web-sizes', JSON.stringify(next)); return next; }); }, pick: (placed, region) => { select({ kind: 'frame', frameId: placed.frame.id, key: placed.key, region }); } } : undefined}
@@ -1765,7 +1828,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               {title ?? 'Avec'}
             </button>
           )}
-          {room && projects.length > 1 && lane && <Select compact label="Project" className="bar-project" value={lane.id} options={projects} onChange={openProject} />}
+          {switching && projects.length > 1 && lane && <Select compact label="Project" className="bar-project" value={lane.id} options={projects} onChange={openProject} />}
+          {checkouts.length > 1 && <Select label="Checkouts" className="bar-checkouts" value={checkoutFilter} options={CHECKOUT_FILTERS} onChange={(v) => { setCheckoutFilter(v); storage.setItem('checkouts', v); select(null); }} />}
           {lane && <span className="project-branch" title={lane.repoRoot}>{lane.branch}</span>}
           {shownVersion !== undefined && (
             <button type="button" className="bar-version" aria-expanded={leftOpen && panels.versions} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title="Versions  V">
@@ -1964,6 +2028,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               comparing={comparing}
               onCopyLink={copyLink}
               mayChange={mayChange(selectedThread.id)}
+              askMine={askMine}
+              askMineGuardedBy={askMineGuardedBy}
+              onOpenThread={openThreadAnywhere}
             />
           ) : <CommentsPanel rows={rows} needs={needs} needed={needed} filter={inboxFilter} onFilter={setInboxFilter} showResolved={showResolved} onShowResolved={setShowResolved} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
         )}
@@ -2039,6 +2106,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               onBack={selection?.kind === 'thread' && selection.beside ? backToThreadStill : undefined}
               onCopyLink={copyLink}
               mayChange={mayChange(selectedThread.id)}
+              askMine={askMine}
+              askMineGuardedBy={askMineGuardedBy}
+              onOpenThread={openThreadAnywhere}
             />
           ) : selectedMedia ? (
             <MediaPanel media={selectedMedia} now={now} onDelete={mayRemove(selectedMedia.author) ? () => void deleteMedia(selectedMedia.id) : undefined} onClose={() => setSelection(null)} />
@@ -2066,25 +2136,45 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               iterations={laneId ? iterationsOn(state, laneId, selectedFrame.frame.subject.screenId) : []}
               onAskTakes={lane && !selectedFrame.frame.web ? (prompt, count) => askTakes(selectedFrame.frame.subject.screenId, selectedFrame.frame.subject.stateId, prompt, count) : undefined}
               onOpenTakes={setTakesOpen}
+              against={againstBase?.(selectedFrame.frame) ? {
+                label: againstBase(selectedFrame.frame)!.label,
+                wipe: comparing.has(selectedFrame.frame.id),
+                onWipe: () => toggleCompare(selectedFrame.frame.id),
+                onSideBySide: () => setSideBySide({ frameId: selectedFrame.frame.id, mode: 'side' }),
+              } : undefined}
             />
           ) : null}
         </Anchored>
       )}
       {(raised || shownPick || running.length > 0 || huddleNotice || newerAvec || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0 || !!notReporting || simStopped) && (
         <div className="mac-notices" role="status">
-          {shownOffers.slice(0, 2).map((d) => (
-            <div key={d.id} className="mac-notice">
-              <span className="mac-notice-text">
-                {d.owner ? 'Your browser' : `${personName(state, d.personId, viewer.names)}’s browser`} “{d.name}” wants to approve for this Mac. Its code is {d.code}.
-              </span>
-              <button type="button" className="text-button" data-strong onClick={() => void trustDevice(d.id)}>
-                Trust this device
-              </button>
-              <button type="button" className="icon-button" onClick={() => setNotNow((s) => new Set([...s, d.id]))} aria-label="Not now">
-                <CloseIcon />
-              </button>
-            </div>
-          ))}
+          {shownOffers.slice(0, 2).map((d) => {
+            const sure = confirming?.id === d.id ? confirming : null;
+            return (
+              <div key={d.id} className="mac-notice">
+                <span className="mac-notice-text">
+                  {sure
+                    ? <>Trust it only if that browser shows the code {sure.code}.</>
+                    : <>{d.owner ? 'Your browser' : `${personName(state, d.personId, viewer.names)}’s browser`} “{d.name}” wants to approve for this Mac. Its code is {d.code}.</>}
+                </span>
+                {sure ? (
+                  <>
+                    <button type="button" className="text-button" onClick={() => setConfirming(null)}>Cancel</button>
+                    <button type="button" className="text-button" data-strong onClick={() => void trustDevice(d.id, sure.token)}>Trust</button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" className="text-button" data-strong onClick={() => void askTrust(d.id)}>
+                      Trust this device
+                    </button>
+                    <button type="button" className="icon-button" onClick={() => setNotNow((s) => new Set([...s, d.id]))} aria-label="Not now">
+                      <CloseIcon />
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })}
           {simStopped && (
             <div className="mac-notice">
               <span className="dot" data-kind="waiting" />
@@ -2201,6 +2291,29 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         <Takes state={state} iteration={state.iterations[takesOpen]} map={map} imageBase={imageBase} propose={propose} say={say} onClose={() => setTakesOpen(null)} />
       )}
       {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} room={room} />}
+      {(() => {
+        // A variant beside its base: only while it is still one (a still that comes to match its base closes it).
+        const frame = sideBySide ? state.frames[sideBySide.frameId] : undefined;
+        const against = frame ? againstBase?.(frame) : null;
+        const variantLane = frame ? state.lanes[frame.laneId] : undefined;
+        const baseOwner = against ? state.lanes[against.before.laneId]?.owner : undefined;
+        if (!sideBySide || !frame || !against || !variantLane || !baseOwner) return null;
+        const screen = map?.screens.find((s) => s.id === frame.subject.screenId)?.title ?? frame.title;
+        const lines = frameLines(frame, map, state.versions[frame.versionId], screen);
+        return (
+          <CompareSheet
+            frame={frame}
+            compare={against}
+            title={[screen, lines.title !== screen ? lines.title : '', lines.state].filter(Boolean).join(' · ')}
+            people={{ base: { id: baseOwner, name: personName(state, baseOwner, names) }, variant: { id: variantLane.owner, name: personName(state, variantLane.owner, names) } }}
+            distance={who?.(frame)?.line ?? variantLane.branch}
+            imageBase={imageBase}
+            mode={sideBySide.mode}
+            onMode={(mode) => setSideBySide({ frameId: frame.id, mode })}
+            onClose={() => setSideBySide(null)}
+          />
+        );
+      })()}
       {hs.status === 'joined' && huddleOptions.facesOnCursors && <LiveHuddle huddle={huddle}>{(hs) => <ScreenPips state={hs} onStop={() => void huddle.setSharing(false)} />}</LiveHuddle>}
       {hs.status === 'joined' && !huddleOptions.facesOnCursors && <LiveHuddle huddle={huddle}>{(hs) => <FaceCluster state={hs} tint={huddleOptions.tint} onReframe={() => huddle.reframe()} onStopSharing={() => void huddle.setSharing(false)} onMutePerson={(id, muted) => huddle.setPersonMuted(id, muted)} controls={{ muted: hs.muted, camera: hs.camera, sharing: hs.sharing, onMute: (m) => void huddle.setMuted(m), onCamera: (on) => void huddle.setCamera(on), onShare: (on) => void huddle.setSharing(on), onLeave: () => void huddle.leave(), state: hs, options: huddleOptions, onSameRoom: (on) => huddle.setSameRoom(on), onOptions: chooseHuddleOptions, onFloat: canFloat() ? () => void float() : undefined }} />}</LiveHuddle>}
       {hs.status === 'joined' && floatAt && <LiveHuddle huddle={huddle}>{(hs) => <FloatStrip target={floatAt} state={hs} onMute={(m) => void huddle.setMuted(m)} />}</LiveHuddle>}

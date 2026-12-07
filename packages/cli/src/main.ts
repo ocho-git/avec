@@ -37,10 +37,32 @@ const health = async (): Promise<Health | undefined> => {
     return undefined;
   }
 };
-const waitFor = async (up: boolean, tries: number): Promise<boolean> => {
-  for (let i = 0; i < tries; i++) {
+/**
+ * Waits for a daemon's process to be gone, not only its server: it holds `daemon.lock` until it exits, and a daemon
+ * started before then (launchd's, right after a stop) would find the lock held and leave.
+ */
+const exited = async (pid: number | undefined, ms = 10_000): Promise<boolean> => {
+  if (!pid) return true;
+  const until = Date.now() + ms;
+  for (;;) {
+    try { process.kill(pid, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true; }
+    if (Date.now() > until) return false;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+};
+/** How long a start waits for Avec to answer: it ends sooner when it does, or when the daemon started exits. */
+const START_WAIT_MS = 60_000;
+/**
+ * Waits until Avec answers (`up`) or stops answering, for at most `ms`, or until `gone` says there is nothing left to
+ * wait on (the daemon it started exited). A daemon from source on a busy Mac can take many seconds to start, so the
+ * limit is generous and the wait ends as soon as the answer is in.
+ */
+const waitFor = async (up: boolean, ms: number, gone: () => boolean = () => false): Promise<boolean> => {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
     await new Promise((r) => setTimeout(r, 100));
     if (!!(await health()) === up) return true;
+    if (gone()) return !!(await health()) === up;
   }
   return false;
 };
@@ -62,11 +84,13 @@ async function ensureDaemon(): Promise<boolean> {
   if (await health()) return false;
   mkdirSync(home, { recursive: true });
   // With the LaunchAgent installed, launchd runs the daemon, so a crash restarts it.
-  if (launchAgentServes(home, port) && loadLaunchAgent({ home, port }) && await waitFor(true, 60)) return true;
+  if (launchAgentServes(home, port) && loadLaunchAgent({ home, port }) && await waitFor(true, START_WAIT_MS)) return true;
   const log = openSync(join(home, 'daemon.log'), 'a');
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'daemon'], { detached: true, stdio: ['ignore', log, log], env: daemonEnv() });
   child.unref();
-  if (await waitFor(true, 40)) return true;
+  let exited = false;
+  child.once('exit', () => { exited = true; });
+  if (await waitFor(true, START_WAIT_MS, () => exited)) return true;
   throw new Error(`Avec did not start. See ${join(home, 'daemon.log')}.`);
 }
 
@@ -87,13 +111,13 @@ async function stopDaemon(forUpdate = false): Promise<'stopped' | 'not running'>
   }
   try {
     const res = await fetch(`${base}/stop`, { method: 'POST', headers: { ...ownerHeaders(), 'content-type': 'application/json' }, body: JSON.stringify(forUpdate ? { reason: 'update', now: true } : {}), signal: AbortSignal.timeout(5000) });
-    if (res.ok && await waitFor(false, 100)) { unload(); return 'stopped'; }
+    if (res.ok && await waitFor(false, 10_000) && await exited(running.pid)) { unload(); return 'stopped'; }
   } catch { /* Fall back to the pid. */ }
   let pid: number | undefined;
   try { pid = Number(readFileSync(pidFile, 'utf8').trim()) || undefined; } catch { pid = undefined; }
   if (pid && running.pid === pid) {
     try { process.kill(pid, 'SIGTERM'); } catch { /* Gone already. */ }
-    if (await waitFor(false, 100)) { unload(); return 'stopped'; }
+    if (await waitFor(false, 10_000) && await exited(pid)) { unload(); return 'stopped'; }
   }
   unload();
   if (!(await health())) return 'stopped';
@@ -251,7 +275,7 @@ const HELP: Record<string, string> = {
   share: 'avec share [address]\n  Link this Mac to a shared canvas; you agree in a signed-in browser.',
   unshare: 'avec unshare\n  Stop sharing from this Mac.',
   pull: 'avec pull [project]\n  Run another person\'s build of a project in a simulator here.',
-  devices: 'avec devices [--trust <id> | --remove <id>]\n  The browsers that may approve for you on this Mac.',
+  devices: 'avec devices [--remove <id>]\n  The browsers that may approve for you on this Mac. Trust one from the canvas (avec open).',
   doctor: 'avec doctor [--json | --report]\n  Check this project\'s setup, then check that the linked Claude chat answers.\n  --report writes one file to send when something is wrong: versions, the checks and the end of Avec\'s log, with no keys.',
   update: 'avec update [--check | --off | --on]\n  Install the newest version after checking the download. Avec also does this by itself when nothing is running.\n  --check only reports. --off stops the updates it makes by itself; --on starts them again.',
   rollback: 'avec rollback\n  Go back to the version installed before this one.',
@@ -505,20 +529,25 @@ try {
       break;
     }
     case 'devices': {
-      // avec devices [--trust <id> | --remove <id>]: browsers that may answer for you on this Mac from the shared canvas.
+      // avec devices [--remove <id>]: browsers that may answer for you on this Mac from the shared canvas.
       await ensureDaemon();
-      const flag = process.argv.indexOf('--remove') > 0 ? '--remove' : process.argv.indexOf('--trust') > 0 ? '--trust' : undefined;
+      // Trusting takes a click in the canvas on this Mac: a key in a terminal is not enough (trust-asks.ts).
+      if (process.argv.indexOf('--trust') > 0) {
+        console.log('Trust a browser from the canvas on this Mac: run `avec open` and choose Trust this device on its notice.');
+        break;
+      }
+      const flag = process.argv.indexOf('--remove') > 0 ? '--remove' : undefined;
       if (flag) {
         const id = process.argv[process.argv.indexOf(flag) + 1];
         if (!id) throw new Error(`Usage: avec devices ${flag} <id>`);
-        await api(`/devices/${encodeURIComponent(id)}/${flag === '--remove' ? 'remove' : 'trust'}`, {});
-        console.log(flag === '--remove' ? 'No longer trusted. Answers from that browser no longer count on this Mac.' : 'Trusted. Answers from that browser now count on this Mac.');
+        await api(`/devices/${encodeURIComponent(id)}/remove`, {});
+        console.log('No longer trusted. Answers from that browser no longer count on this Mac.');
         break;
       }
       const { devices } = (await api('/devices')) as { devices: { id: string; name: string; code: string; trusted: boolean; owner: boolean }[] };
       if (!devices.length) { console.log('No browser has offered itself yet. Open the shared canvas in your browser first.'); break; }
       for (const d of devices) console.log(`${d.trusted ? '✓' : '○'} ${d.name} · ${d.code}${d.owner ? '' : ' (someone else’s)'}  ${d.id}`);
-      if (devices.some((d) => !d.trusted)) console.log('Trust one whose code matches what that browser shows: avec devices --trust <id>, or from the canvas on this Mac (avec open).');
+      if (devices.some((d) => !d.trusted)) console.log('Trust one whose code matches what that browser shows from the canvas on this Mac (avec open).');
       break;
     }
     case 'unshare': {
@@ -662,7 +691,7 @@ async function update(checkOnly: boolean): Promise<void> {
         // Checked again right before the switch: Avec refuses to stop for an update while something is running.
         const stopped = await fetch(`${base}/stop`, { method: 'POST', headers: { ...ownerHeaders(), 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'update' }), signal: AbortSignal.timeout(5000) }).catch(() => undefined);
         if (stopped?.status === 409) { setAutoUpdate(home, { tried: undefined }); return; }
-        if (!stopped?.ok || !await waitFor(false, 100)) throw new Error('Avec did not stop for the update.');
+        if (!stopped?.ok || !await waitFor(false, 10_000)) throw new Error('Avec did not stop for the update.');
       } else await stopDaemon(true);
     }
     const installed = spawnSync('/bin/sh', [script, archive, prefix], { stdio: ['ignore', 'ignore', 'inherit'] });
@@ -673,7 +702,7 @@ async function update(checkOnly: boolean): Promise<void> {
     // The rest runs as the new version: its plugin, its daemon.
     const finish = spawnSync(join(prefix, 'bin', 'avec'), ['update', '--finish', '--from', install.version, ...(release.notes ? ['--notes', release.notes] : []), ...(running ? ['--start'] : [])], { stdio: auto ? 'ignore' : 'inherit', env: daemonEnv() });
     // A new version that does not answer within 20 s is rolled back from, by itself, and that is said.
-    if (running && !(await waitFor(true, 200))) {
+    if (running && !(await waitFor(true, 20_000))) {
       const { from: failedDir } = swapReleases(prefix);
       // The version that did not start is removed, so `avec rollback` can never land on it.
       rmSync(join(prefix, 'previous'), { force: true });

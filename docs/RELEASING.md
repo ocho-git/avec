@@ -35,6 +35,18 @@ until they update by hand (`avec update`).
 
 ## Each release
 
+Before it, with nothing of yours touched (each runs in a throwaway folder on its own port):
+
+```bash
+npm run e2e:claude
+```
+
+```bash
+npm run e2e:two
+```
+
+`e2e:claude` runs a few short turns of the real `claude` on your PATH, signed in as you, and checks what Avec assumes about Claude Code's hooks, tools and takes. `e2e:two` runs two Macs and a room on this one. Release only when both pass.
+
 ```bash
 npm run release
 ```

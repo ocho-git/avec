@@ -2,15 +2,15 @@
 // Run with `npm run demo -w @avec/canvas`. It needs nothing but this repo: no daemon, no testbed.
 //
 // It takes every screen of Coin, dark and light, at each version of three branches (capture.ts), keeps a still only where the
-// picture changed, and writes the log a real canvas would have: two made-up people, Mira and Teo, commenting on the
+// picture changed, and writes the log a real canvas would have: three people, Jip with two friends, Michel and Teo, commenting on the
 // screens, and Claude answering the comments it is tagged in with one line and a new version.
 //
-//   main            Coin as it stands: Freeze as a tile under the card (v2), the balance as the hero (v3)
-//   send-redesign   Teo's branch: recent people above the amount, quick amounts, keys as tiles
-//   activity-list   Mira's branch: each day in its own card with its total, and this week's spending as bars
+//   main            Coin as it stands: Freeze as a round button under the card (v2), the balance as the headline (v3)
+//   send-redesign   Teo's branch: recent people above the amount, quick amounts, a button that says who gets it
+//   activity-list   Michel's branch: each day in its own card with its total, and this week's spending as bars
 //
 // Writes public/demo/log.json, public/demo/images/<hash> (WebP stills named by the hash of their bytes), and
-// src/ui/account/demo-story.ts, the change the landing page shows. Everything in public/demo is replaced.
+// src/ui/account/demo-story.ts, the change the landing page shows and the drawn canvas in its window. Everything in public/demo is replaced.
 import { createHash } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -30,7 +30,8 @@ const STORY = join(HERE, '..', 'src', 'ui', 'account', 'demo-story.ts');
 /** The first entry's time: Monday 30 November 2026, 09:00 in Amsterdam. */
 const START = Date.UTC(2026, 10, 30, 8, 0);
 
-const MIRA: Actor = { kind: 'person', id: 'p_mira', name: 'Mira' };
+const MICHEL: Actor = { kind: 'person', id: 'p_michel', name: 'Michel' };
+const JIP: Actor = { kind: 'person', id: 'p_jip', name: 'Jip' };
 const TEO: Actor = { kind: 'person', id: 'p_teo', name: 'Teo' };
 
 /** Every still Coin has: its screen and state on the canvas, and how to open it in the app. */
@@ -51,12 +52,9 @@ const SCREENS: { screenId: string; stateId: string; screen: string; state: strin
   { screenId: 'Pots', stateId: 'pots', screen: 'pots', state: 'default', device: 'phone' },
   { screenId: 'Profile', stateId: 'profile', screen: 'profile', state: 'default', device: 'phone' },
 ];
-/** Coin is dark first; every screen is taken in light too. */
-const APPEARANCES = ['dark', 'light'] as const;
-type Appearance = (typeof APPEARANCES)[number];
+/** Coin is light first; every screen is taken in dark too. */
+const APPEARANCES = ['light', 'dark'] as const;
 const SUBJECTS = SCREENS.flatMap((s) => APPEARANCES.map((appearance) => ({ ...s, appearance })));
-/** Threads are on the dark stills, so opening one shows Coin as it is meant to look. */
-const DARK: Appearance = 'dark';
 
 const map: ScreenMap = {
   version: 1,
@@ -84,22 +82,22 @@ if (problems.length) throw new Error(`The demo map is not valid: ${problems.join
 /** The three branches, and the app's version behind each of their versions (see examples/coin/app.js). */
 const LANES: { lane: Lane; versions: { v: number; summary: string; turn: boolean }[] }[] = [
   {
-    lane: { id: 'lane_coin_main', title: 'Coin', platform: 'web', repoRoot: '~/Developer/coin', branch: 'main', owner: 'p_mira', agent: 'claude', createdAt: START },
+    lane: { id: 'lane_coin_main', title: 'Coin', platform: 'web', repoRoot: '~/Developer/coin', branch: 'main', owner: 'p_jip', agent: 'claude', createdAt: START },
     versions: [
       { v: 1, summary: 'Home, send, request, activity, card, pots and you', turn: false },
-      { v: 2, summary: 'Freeze as the first tile under the card', turn: true },
-      { v: 3, summary: 'Balance at 76pt as the hero, Send and Request right under it', turn: true },
+      { v: 2, summary: 'Freeze as the first round button under the card', turn: true },
+      { v: 3, summary: 'The balance as the headline, a month’s line under it, Send and Request right below', turn: true },
     ],
   },
   {
     lane: { id: 'lane_coin_send', title: 'Coin', platform: 'web', repoRoot: '~/Developer/coin-send-redesign', branch: 'send-redesign', owner: 'p_teo', agent: 'claude', createdAt: START, project: 'lane_coin_main' },
     versions: [
       { v: 1, summary: 'Branched from main', turn: false },
-      { v: 2, summary: 'Recent people above the amount, quick amounts, keys as tiles', turn: true },
+      { v: 2, summary: 'Recent people above the amount, quick amounts, a button that says who gets it', turn: true },
     ],
   },
   {
-    lane: { id: 'lane_coin_activity', title: 'Coin', platform: 'web', repoRoot: '~/Developer/coin-activity-list', branch: 'activity-list', owner: 'p_mira', agent: 'claude', createdAt: START, project: 'lane_coin_main' },
+    lane: { id: 'lane_coin_activity', title: 'Coin', platform: 'web', repoRoot: '~/Developer/coin-activity-list', branch: 'activity-list', owner: 'p_jip', agent: 'claude', createdAt: START, project: 'lane_coin_main' },
     versions: [
       { v: 1, summary: 'Branched from main', turn: false },
       { v: 2, summary: 'Each day in its own card with its total; this week as bars', turn: true },
@@ -215,24 +213,26 @@ function comment(threadId: string, author: Actor, text: string, reply?: Comment[
 /** Someone opens a thread on an element. */
 function open(threadId: string, author: Actor, laneId: string, screenId: string, stateId: string, element: string, text: string): Comment {
   const first = comment(threadId, author, text);
-  push(author, { type: 'thread.opened', thread: { id: threadId, anchor: { laneId, screenId, stateId, appearance: DARK, element }, status: 'open', versionId: [...versionIds.entries()].filter(([k]) => k.startsWith(`${laneId}/`)).at(-1)![1], createdAt: clock }, comment: first });
+  push(author, { type: 'thread.opened', thread: { id: threadId, anchor: { laneId, screenId, stateId, element }, status: 'open', versionId: [...versionIds.entries()].filter(([k]) => k.startsWith(`${laneId}/`)).at(-1)![1], createdAt: clock }, comment: first });
   return first;
 }
 
-function say(threadId: string, author: Actor, text: string) {
-  push(author, { type: 'comment.added', comment: comment(threadId, author, text) });
+function say(threadId: string, author: Actor, text: string): Comment {
+  const c = comment(threadId, author, text);
+  push(author, { type: 'comment.added', comment: c });
+  return c;
 }
 
 /** Claude reads the request, changes the app, and answers in one line with the new version attached. */
-async function claude(threadId: string, asked: Comment, laneId: string, versionIndex: number, text: string) {
+async function claude(threadId: string, asked: Comment | Comment[], laneId: string, versionIndex: number, text: string) {
   const session = `ses_${short(`${laneId}/${versionIndex}`)}`;
   const agent: Actor = { kind: 'agent', agent: 'claude', laneId, sessionId: session };
   at(0.4);
-  push({ kind: 'agent', agent: 'claude', laneId }, { type: 'comment.delivered', commentId: asked.id, sessionId: session });
+  push({ kind: 'agent', agent: 'claude', laneId }, { type: 'comment.delivered', commentId: [asked].flat().at(-1)!.id, sessionId: session });
   at(2.5);
   const versionId = await addVersion(laneId, versionIndex, session);
   at(0.2);
-  push(agent, { type: 'comment.added', comment: comment(threadId, agent, text, { status: 'done', commentIds: [asked.id], versionId }) });
+  push(agent, { type: 'comment.added', comment: comment(threadId, agent, text, { status: 'done', commentIds: [asked].flat().map((c) => c.id), versionId }) });
   return versionId;
 }
 
@@ -245,24 +245,27 @@ await addVersion(main.id, 0);
 at(41);
 const FREEZE = 'th_coinFreeze001';
 const freezeAsk = open(FREEZE, TEO, main.id, 'Card', 'card', 'Card.freeze', 'If I lose my card, Freeze shouldn’t be a switch at the bottom @claude');
-await claude(FREEZE, freezeAsk, main.id, 1, 'Freeze is now the first of three tiles under the card, beside Details and PIN; the switch is gone.');
+const freezeReply = 'Freeze is now the first of three round buttons under the card, beside Details and PIN; the switch is gone.';
+await claude(FREEZE, freezeAsk, main.id, 1, freezeReply);
 
 
-// Mira: the balance. The thread the landing page opens on.
+// Michel: the balance, and Jip hands it to Claude. The thread the landing page opens on.
 at(26);
 const BALANCE = 'th_coinBalance01';
-const balanceAsk = open(BALANCE, MIRA, main.id, 'Home', 'balance', 'Home.balance', 'The balance should be the first thing you see. Bigger, with the buttons right under it @claude');
-const balanceReply = 'Balance is now 76pt with the cents raised; Send and Request sit right under it, 58pt tall.';
-await claude(BALANCE, balanceAsk, main.id, 2, balanceReply);
+const balanceAsk = open(BALANCE, MICHEL, main.id, 'Home', 'balance', 'Home.balance', 'The balance should be the first thing you see. Bigger, with the buttons right under it');
+at(3);
+const balanceTag = say(BALANCE, JIP, '@claude please update');
+const balanceReply = 'The balance is now the headline, with this month’s line under it and Send and Request right below.';
+await claude(BALANCE, [balanceAsk, balanceTag], main.id, 2, balanceReply);
 
 // People talking to each other: no agent tagged.
 at(18);
 const DAYS = 'th_coinDays00001';
-open(DAYS, MIRA, main.id, 'Activity', 'all', 'Activity.day.today', 'Could each day show what it adds up to? I never know where a day went.');
+open(DAYS, MICHEL, main.id, 'Activity', 'all', 'Activity.day.today', 'Could each day show what it adds up to? I never know where a day went.');
 at(6);
 say(DAYS, TEO, 'Agreed. It’s a bigger change, so try it on its own branch?');
 at(2);
-say(DAYS, MIRA, 'On it: activity-list.');
+say(DAYS, MICHEL, 'On it: activity-list.');
 
 at(9);
 const PICK = 'th_coinPick00001';
@@ -274,17 +277,21 @@ push(SYSTEM, { type: 'lane.registered', lane: { ...send, createdAt: clock } });
 await addVersion(send.id, 0);
 at(7);
 const PEOPLE = 'th_coinPeople001';
-const peopleAsk = open(PEOPLE, TEO, send.id, 'Send', 'amount', 'Send.to', 'Put the people I pay most above the amount, and make the keys real targets @claude');
-await claude(PEOPLE, peopleAsk, send.id, 1, 'Recent people sit above the amount with Lena ticked, keys are 54pt tiles, and the button says who gets it.');
+const peopleAsk = open(PEOPLE, TEO, send.id, 'Send', 'amount', 'Send.to', 'Put the people I pay most above the amount, and say on the button who gets it @claude');
+const peopleReply = 'Recent people sit above the amount with Lena ticked, quick amounts below it, and the button says “Send €24 to Lena”.';
+await claude(PEOPLE, peopleAsk, send.id, 1, peopleReply);
 
-// Mira's branch.
+// Michel's branch.
 at(22);
 push(SYSTEM, { type: 'lane.registered', lane: { ...activity, createdAt: clock } });
 await addVersion(activity.id, 0);
 at(6);
 const CARDS = 'th_coinDayCards1';
-const cardsAsk = open(CARDS, MIRA, activity.id, 'Activity', 'all', 'Activity.day.today', 'Give each day its own card with its total, and show me what this week cost @claude');
-await claude(CARDS, cardsAsk, activity.id, 1, 'Each day is a card with its total; this week’s spending sits on top as bars, today lit.');
+const cardsAsk = open(CARDS, MICHEL, activity.id, 'Activity', 'all', 'Activity.day.today', 'Give each day its own card with its total, and show me what this week cost');
+at(2);
+const cardsTag = say(CARDS, JIP, '@claude please update');
+const cardsReply = 'Each day is a card with its total; this week’s spending sits on top as bars, today lit.';
+await claude(CARDS, [cardsAsk, cardsTag], activity.id, 1, cardsReply);
 
 // It must replay as a canvas.
 const state = replay(out);
@@ -300,24 +307,46 @@ for (const [hash, data] of images) {
 }
 console.log(`${images.size} images, ${(bytes / 1e6).toFixed(1)} MB, in ${OUT}`);
 
-// The change the landing page tells: the balance, before and after.
-const balanceFrames = Object.values(state.frames).filter((f) => f.laneId === main.id && subjectKey(f.subject) === 'dark:screen:Home/balance').sort((a, b) => a.capturedAt - b.capturedAt);
+// The change the landing page tells: Michel's day cards on activity-list, before and after (the pane opens on the balance).
+const framesOf = (laneId: string, key: string) => Object.values(state.frames).filter((f) => f.laneId === laneId && subjectKey(f.subject) === key).sort((a, b) => a.capturedAt - b.capturedAt);
+const dayFrames = framesOf(activity.id, 'screen:Activity/all');
+const src = (f: Frame) => `/demo/images/${f.image.hash}`;
+
+// The drawn canvas in the landing page's window: per branch, three screens in light, and the one thread asked there,
+// with its still before and after and where on the screen it was asked (a fraction of the still's width and height).
+const PANE_SCREENS = [['Home', 'screen:Home/balance'], ['Send', 'screen:Send/amount'], ['Activity', 'screen:Activity/all']] as const;
+const paneThread = (laneId: string, who: string, ask: Comment, tag: Comment | null, reply: string, screen: number, element: string) => {
+  const frames = framesOf(laneId, PANE_SCREENS[screen]![1]);
+  const box = frames[0]!.regions?.find((r) => r.identifier === element)?.frame;
+  if (!box) throw new Error(`No ${element} on the first still of ${PANE_SCREENS[screen]![0]}`);
+  const round = (n: number) => Math.round(n * 1000) / 1000;
+  return { id: ask.threadId, who, ask: ask.text, tag: tag && tag.author.kind === 'person' ? { who: tag.author.name, text: tag.text } : null, reply, screen, before: src(frames[0]!), after: src(frames.at(-1)!), pin: { x: round((box.x + box.width) / 390), y: round(box.y / 844) } };
+};
+const pane = [
+  { branch: 'main', laneId: main.id, thread: paneThread(main.id, 'Michel', balanceAsk, balanceTag, balanceReply, 0, 'Home.balance') },
+  { branch: 'send-redesign', laneId: send.id, thread: paneThread(send.id, 'Teo', peopleAsk, null, peopleReply, 1, 'Send.to') },
+  { branch: 'activity-list', laneId: activity.id, thread: paneThread(activity.id, 'Michel', cardsAsk, cardsTag, cardsReply, 2, 'Activity.day.today') },
+].map(({ branch, laneId, thread }) => ({ branch, screens: PANE_SCREENS.map(([title, key]) => ({ title, src: src(framesOf(laneId, key).at(-1)!) })), thread }));
 await writeFile(
   STORY,
   `// Written by fixtures/demo.ts: the change on the demo canvas that the landing page tells. Do not edit by hand.
 export const STORY = ${JSON.stringify(
     {
-      thread: BALANCE,
-      who: 'Mira',
-      screen: 'Home',
-      ask: balanceAsk.text,
-      reply: balanceReply,
-      before: `/demo/images/${balanceFrames[0]!.image.hash}`,
-      after: `/demo/images/${balanceFrames.at(-1)!.image.hash}`,
+      thread: CARDS,
+      who: 'Michel',
+      screen: 'Activity',
+      ask: cardsAsk.text,
+      tag: { who: 'Jip', text: cardsTag.text },
+      reply: cardsReply,
+      before: `/demo/images/${dayFrames[0]!.image.hash}`,
+      after: `/demo/images/${dayFrames.at(-1)!.image.hash}`,
     },
     null,
     2,
   )} as const;
+
+/** The drawn canvas in the landing page's window: each branch's screens and its one thread. */
+export const PANE = ${JSON.stringify(pane, null, 2)} as const;
 `,
 );
 console.log(`The landing page's change: ${STORY}`);

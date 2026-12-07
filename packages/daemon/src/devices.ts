@@ -170,6 +170,11 @@ export class Devices {
         return this.#local(op.laneId) ? 'Only this Mac says what its own agents do.' : entry;
       case 'version.created':
         return this.#local(op.version.laneId) ? 'Only this Mac says what its own agents do.' : entry;
+      // How this Mac's stills differ from their base is this Mac's own word.
+      case 'frame.compared':
+        return this.#local(op.laneId) ? 'Only this Mac says how its own stills compare.' : entry;
+      case 'version.measured':
+        return this.#local(op.laneId) ? 'Only this Mac says how far its own versions are.' : entry;
       case 'comment.delivered':
         return this.#local(own(state.threads, state.comments[op.commentId]?.threadId ?? '')?.anchor.laneId) ? 'Only this Mac says what its own agents do.' : entry;
       // What this Mac trusts is said by this Mac alone.

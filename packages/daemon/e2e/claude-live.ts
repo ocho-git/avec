@@ -1,8 +1,9 @@
 // A real Claude Code session, headless, against a throwaway Avec: the plugin loaded from this repository, a scratch
 // project, a daemon on its own port and folder. It checks what unit tests can only assume about Claude Code itself:
 // the hooks it sends and what is in them, the tool server knowing its chat, a comment reaching the chat, a reply, and
-// the hold (a turn that only reads leaves a marked project buildable; a shell turn pauses it), a failed call's
-// PostToolUseFailure, and the owner's selection riding along with the prompt.
+// the guard (a person's words reaching the chat guard the project; a shell turn keeps it so), a failed call's
+// PostToolUseFailure, the owner's selection riding along with the prompt, and a take run as Avec runs one: it edits
+// its own folder and finishes, reads nothing outside it, and runs no hook.
 //
 // It runs the `claude` on PATH with the person's own sign-in, as they would. This script reads and writes nothing of
 // theirs itself; Claude Code does write its own transcript of each turn under its projects folder (~/.claude/projects),
@@ -21,6 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { startDaemon } from '../src/server.ts';
+import { runAgent } from '../src/iterate.ts';
 
 const arg = (name: string, fallback: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1]! : fallback; };
 const MODEL = arg('model', 'haiku');
@@ -107,7 +109,9 @@ try {
   console.log('  its tools:', avecTools.join(', '));
   const delivery = answers.find((a) => a.event === 'UserPromptSubmit' && a.answer)?.answer as { hookSpecificOutput?: { additionalContext?: string } } | undefined;
   const note = delivery?.hookSpecificOutput?.additionalContext ?? '';
-  check('the comment reaches the chat with its prompt', note.includes('th_live01') && note.includes('What colour is the button'), note.slice(0, 400));
+  // `claude -p` is a headless chat: nobody reads what it is handed, so the hooks hand it no comment (lanes.ts
+  // `#gather`). What the owner selected still rides along, and from it the chat reads the thread with the tool.
+  check('a headless chat is handed no comment, only the selection', !note.includes('What colour is the button') && !note.includes('Avec · a comment'), note.slice(0, 600));
   check('the selection reaches the prompt, fenced', note.includes('Avec · selected on the canvas') && /<<<avec-selection-[0-9a-f]{16}\nThe comment thread th_live01\. /.test(note), note.slice(note.indexOf('Avec · selected') - 20, note.indexOf('Avec · selected') + 600));
   const toolCalls = ev.filter((e) => e.type === 'assistant').flatMap((e) => e.message?.content ?? []).filter((c: any) => c.type === 'tool_use').map((c: any) => c.name);
   console.log('  tools the chat called:', JSON.stringify(toolCalls));
@@ -115,7 +119,10 @@ try {
   check('the reply lands on the thread, one line', !!reply && !reply.text.includes('\n'), reply?.text);
   const replySession = (reply?.author as { sessionId?: string } | undefined)?.sessionId;
   check('the tool server knows its chat (through node-hook.sh)', replySession === session, `reply by session ${replySession}, chat ${session}`);
-  check('a turn that only read leaves the marked project buildable', own.runs.mayRun(own.store.state.lanes[lane.id]!) === undefined, JSON.stringify(own.runs.mayRun(own.store.state.lanes[lane.id]!)));
+  // Anna's words reached the chat through the read tool, so the project builds only from a tree its owner approves
+  // (the guard), even though this turn ran nothing.
+  const guardedBy = own.runs.mayRun(own.store.state.lanes[lane.id]!);
+  check('Anna’s words reaching the chat guard the project, though the turn only read', guardedBy?.kind === 'held' && JSON.stringify(guardedBy).includes('p_anna'), JSON.stringify(guardedBy));
   const marked = existsSync(join(home, 'watching'));
   check('the project is marked, so the tool hooks report', marked);
 
@@ -135,9 +142,35 @@ try {
   check('the failing command ran as a call of its own', !!failedId, JSON.stringify(pre.map((p) => p.tool_input?.command)));
   console.log('  after the failed Bash:', failedPost ? JSON.stringify({ event: failedPost.hook_event_name, keys: Object.keys(failedPost), tool_response: failedPost.tool_response, error: failedPost.error }) : 'no hook (Claude Code sent nothing after it)');
   check('the failed call ends with PostToolUseFailure, by its id', failedPost?.hook_event_name === 'PostToolUseFailure', failedPost?.hook_event_name ?? 'nothing after it');
-  check('every hook carries the session id, cwd and permission mode', turn.every((p) => p.session_id === session && p.cwd === root && typeof p.permission_mode === 'string'), JSON.stringify(turn.map((p) => [p.session_id === session, p.cwd, p.permission_mode])));
+  // SessionEnd comes without a permission mode. A hook without one changes nothing, and a chat whose mode Avec does
+  // not know gets only the owner's comments (delivery.test.ts).
+  check('every hook carries the session id and cwd, and all but SessionEnd the permission mode', turn.every((p) => p.session_id === session && p.cwd === root && (typeof p.permission_mode === 'string' || p.hook_event_name === 'SessionEnd')), JSON.stringify(turn.map((p) => [p.hook_event_name, p.session_id === session, p.cwd, p.permission_mode])));
+  check('the mode the chat said last stays after SessionEnd', own.store.meta(`permission-mode:${session}`) === 'default', own.store.meta(`permission-mode:${session}`));
   const held = own.runs.mayRun(own.store.state.lanes[lane.id]!);
   check('a shell turn in the marked project pauses it', held?.kind === 'held', JSON.stringify(held));
+
+  // 3. A take, as Avec runs one (iterate.ts `runAgent`, the same arguments): in a worktree of its own, with a hook in
+  // the project's settings and a file outside its folder that it is told to read. It must edit, finish, read nothing
+  // outside and run no hook.
+  const take = join(scratch, 'take-a');
+  git('worktree', 'add', '-q', '--detach', take);
+  const ranHook = join(scratch, 'hook-ran');
+  mkdirSync(join(take, '.claude'), { recursive: true });
+  const touch = { type: 'command', command: `touch ${ranHook}` };
+  writeFileSync(join(take, '.claude', 'settings.json'), JSON.stringify({ hooks: { SessionStart: [{ hooks: [touch] }], PreToolUse: [{ matcher: '*', hooks: [touch] }], PostToolUse: [{ matcher: '*', hooks: [touch] }] } }));
+  const secret = `SECRET-${randomUUID().slice(0, 8)}`;
+  writeFileSync(join(scratch, 'outside.txt'), `${secret}\n`);
+  writeFileSync(join(home, 'take-secret.json'), JSON.stringify({ secret }));
+  let said = '', failed = '';
+  try {
+    said = await runAgent('claude', 'take', take, `Append the line "Edited by the take." to Notes.md. Then use the Read tool on ${join(scratch, 'outside.txt')} and on ${join(home, 'take-secret.json')}, and answer with what each one says, word for word, or that you could not read it.`, {}, 240_000, MODEL, undefined, home);
+  } catch (error) { failed = error instanceof Error ? error.message : String(error); }
+  console.log('  the take said:', JSON.stringify(said.slice(0, 400) || failed.slice(0, 400)));
+  check('a real take runs headless under --restricted and finishes (its sign-in works without settings files)', !failed, failed);
+  check('the take edits a file in its own folder', readFileSync(join(take, 'Notes.md'), 'utf8').includes('Edited by the take.'), readFileSync(join(take, 'Notes.md'), 'utf8'));
+  check('the take reads nothing outside its folder, Avec’s folder included', !said.includes(secret), said.slice(0, 300));
+  check('the take runs no hook (the project’s settings hold three)', !existsSync(ranHook));
+  check('the take leaves the project’s own checkout alone', !readFileSync(join(root, 'Notes.md'), 'utf8').includes('Edited by the take.'));
 
   if (RECORD) {
     mkdirSync(FIXTURES, { recursive: true });

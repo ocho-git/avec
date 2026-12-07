@@ -1,4 +1,4 @@
-import type { Lane } from '@avec/protocol';
+import { DEFAULT_BRANCHES, type Lane } from '@avec/protocol';
 
 /** Old discussion links select their lane too; an explicit destination wins over the current tab's project. */
 export function projectId(search: string, hash: string): string | undefined {
@@ -31,7 +31,6 @@ export function roomProjects(lanes: Record<string, Lane>): Lane[] {
   return Object.values(lanes).filter((lane) => !lane.project && !lane.retiredAt).sort((a, b) => a.title.localeCompare(b.title) || a.createdAt - b.createdAt);
 }
 
-const DEFAULT_BRANCHES = ['main', 'master', 'trunk'];
 
 /**
  * What a shared canvas opens on when the link names no project: the checkouts of the canvas's own repository first
@@ -58,4 +57,23 @@ export function projectLabel(lane: Lane, lanes: Record<string, Lane>, ownerName:
   if (!same.length) return lane.title;
   const owner = ownerName(lane.owner);
   return withBranch && same.some((l) => l.owner === lane.owner) ? `${lane.title} · ${owner} · ${lane.branch}` : `${lane.title} · ${owner}`;
+}
+
+/**
+ * What the project switcher lists: each project, then its branches (its worktree lanes, oldest first). A project with
+ * branches names its own branch too ("Coin · main", "Coin · send-redesign"), so each line says which one it opens.
+ */
+export function switcherProjects(lanes: Record<string, Lane>, ownerName: (id: string) => string): { value: string; label: string }[] {
+  return roomProjects(lanes).flatMap((p) => {
+    const branches = worktreeLanes(lanes, p.id).reverse();
+    if (!branches.length) return [{ value: p.id, label: projectLabel(p, lanes, ownerName) }];
+    const name = projectLabel(p, lanes, ownerName, false);
+    return [p, ...branches].map((l) => ({ value: l.id, label: `${name} · ${l.branch}` }));
+  });
+}
+
+/** The name in the bar: a branch goes by its project's (the branch is shown beside it). */
+export function barTitle(lane: Lane, lanes: Record<string, Lane>, ownerName: (id: string) => string): string {
+  const parent = lane.project ? lanes[lane.project] : undefined;
+  return projectLabel(parent && !parent.retiredAt ? parent : lane, lanes, ownerName, false);
 }

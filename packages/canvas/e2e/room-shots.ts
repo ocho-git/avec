@@ -2,11 +2,11 @@
 // and a room socket answered here (a welcome, the log, two other people). For looking at the top-right bar and the
 // comment thread at pane widths without a room, a Mac or a sign-in. Build the canvas first (npm run build -w @avec/canvas).
 //
-//   node packages/canvas/e2e/room-shots.ts [--out docs/design/bar] [--only bar|thread|together] [--label before|after] [--status updating|failed]
+//   node packages/canvas/e2e/room-shots.ts [--out docs/design/bar] [--only bar|thread|together|rows] [--label before|after] [--status updating|failed]
 //
 // `together`: one repository's canvas with three checkouts (Jip's on main, Anna's on main and on a branch), as Jip, as
 // Anna and as Bo, with no project in the link, and with the project switcher open (docs/design/together).
-import { readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { chromium, type Page } from 'playwright';
 
@@ -45,7 +45,7 @@ const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/
 // Who the room says is looking (its /api/me), for the together shots.
 let viewer: { id: string; name: string } = { id: jip.id, name: 'Jip' };
 
-async function open(page: Page, people: string[], hash = '') {
+async function open(page: Page, people: string[], hash = '', at = `/c/${CANVAS}`) {
   if (process.argv.includes('--debug')) {
     page.on('console', (m) => console.log('console', m.type(), m.text().slice(0, 300)));
     page.on('pageerror', (e) => console.log('pageerror', e.message));
@@ -59,14 +59,14 @@ async function open(page: Page, people: string[], hash = '') {
       const body = path === '/api/me'
         ? { person: me, profile: me, canvases: [{ id: CANVAS, name: 'zwaailicht' }], hosts: [] }
         : path.endsWith('/members')
-          ? { members: [{ ...me, role: 'owner' }, ...['Anna', 'Bo'].map((name) => ({ id: `p_${name.toLowerCase()}`, name, role: 'member' }))] }
+          ? { members: [{ ...me, role: 'owner' }, ...['Anna', 'Bo', ...(only === 'rows' ? ['Teo'] : [])].map((name) => ({ id: `p_${name.toLowerCase()}`, name, role: 'member' }))] }
           : {};
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     }
     const images = `/c/${CANVAS}/images/`;
     if (path.startsWith(images)) path = join('/images', path.slice(images.length));
     const file = path.startsWith('/images/') ? join(demo, path) : join(dist, path);
-    if (path.startsWith(`/c/${CANVAS}`) || !existsSync(file) || path === '/') return route.fulfill({ status: 200, contentType: 'text/html', body: readFileSync(join(dist, 'index.html')) });
+    if (path.startsWith(`/c/${CANVAS}`) || !existsSync(file) || !statSync(file).isFile() || path === '/') return route.fulfill({ status: 200, contentType: 'text/html', body: readFileSync(join(dist, 'index.html')) });
     return route.fulfill({ status: 200, contentType: types[extname(file)] ?? 'image/png', body: readFileSync(file) });
   });
   await page.routeWebSocket(/\/sync/, (ws) => {
@@ -80,7 +80,7 @@ async function open(page: Page, people: string[], hash = '') {
       ws.send(JSON.stringify({ t: 'here', you: 'c_me', people: [{ conn: 'c_me', person: { id: jip.id, name: 'Jip' } }, ...people.map((name, i) => ({ conn: `c_${i}`, person: { id: `p_${name.toLowerCase()}`, name } }))] }));
     });
   });
-  await page.goto(`${ORIGIN}/c/${CANVAS}${hash}`);
+  await page.goto(`${ORIGIN}${at}${hash}`);
   await page.waitForSelector('.rail-head', { timeout: 15_000 });
   await page.waitForTimeout(1200);
 }
@@ -129,6 +129,107 @@ try {
       }
     }
   }
+    // By screen (slice 3): the demo's three branches as three checkouts of one repository, on Teo's and Jip's Macs,
+    // each still compared with main's as their Macs would say it. Rows show main's stills and only what differs.
+  if (only === 'rows') {
+    const out = join(docs, 'together');
+    mkdirSync(out, { recursive: true });
+    const lanes = log.filter((e) => e.op.type === 'lane.registered').map((e) => (e.op as { lane: Record<string, unknown> }).lane);
+    for (const l of lanes) { l.repo = CANVAS; delete l.project; l.host = l.id === lane.id ? 'h_shots' : `h_${String(l.owner)}`; }
+    const newest = new Map<string, { id: string; hash: string; laneId: string; key: string }>();
+    for (const e of log) {
+      if (e.op.type !== 'frame.captured') continue;
+      const f = e.op.frame as { id: string; laneId: string; image: { hash: string }; subject: Record<string, unknown> };
+      const key = JSON.stringify([f.subject.screenId, f.subject.stateId, f.subject.flowId, f.subject.stepIndex, f.subject.appearance, f.subject.size]);
+      newest.set(`${f.laneId} ${key}`, { id: f.id, hash: f.image.hash, laneId: f.laneId, key });
+    }
+    for (const f of newest.values()) {
+      if (f.laneId === lane.id) continue;
+      const base = newest.get(`${lane.id} ${f.key}`);
+      if (base) log.push(extra({ type: 'frame.compared', laneId: f.laneId, frameId: f.id, baseFrameId: base.id, ratio: base.hash === f.hash ? 0 : 0.18, boxes: base.hash === f.hash ? [] : [{ x: 24, y: 300, width: 354, height: 120 }], moved: [] }, { kind: 'system' }));
+    }
+    // Who and how far (slice 4): each other checkout's versions say how far it is from its Mac's main.
+    const distances = [{ ahead: 3, behind: 1, files: 4 }, { ahead: 1, behind: 0, files: 2 }, { ahead: 0, behind: 2, files: 0 }];
+    let d = 0;
+    const others = new Map<string, (typeof distances)[number]>();
+    for (const e of log) {
+      if (e.op.type !== 'version.created') continue;
+      const v = (e.op as { version: Record<string, unknown> }).version;
+      if (v.laneId === lane.id) { v.base = { branch: 'main', commit: 'a'.repeat(40), ahead: 0, behind: 0, files: 0 }; continue; }
+      if (!others.has(String(v.laneId))) others.set(String(v.laneId), distances[d++ % distances.length]!);
+      v.base = { branch: 'main', commit: 'a'.repeat(40), ...others.get(String(v.laneId))! };
+    }
+    // Fold on merge (slice 7), with --fold: Jip's activity-list had work of its own, then is merged into main, whose
+    // checkout has made the merge's version and not captured it yet.
+    const fold = process.argv.includes('--fold');
+    if (fold) {
+      const act = 'lane_coin_activity';
+      const versionId = [...log].reverse().map((e) => e.op).filter((op) => op.type === 'version.created').map((op) => (op as unknown as { version: { id: string; laneId: string } }).version).find((v) => v.laneId === act)!.id;
+      const sys = { kind: 'system' };
+      log.push(extra({ type: 'version.measured', laneId: act, versionId, base: { branch: 'main', commit: 'a'.repeat(40), against: 'room', head: 'd'.repeat(40), ahead: 1, behind: 0, files: 3 } }, sys));
+      log.push(extra({ type: 'version.created', version: { id: 'v_main_merge', laneId: lane.id, n: 99, kind: 'commit', tree: 't', files: [], summary: 'Merge activity-list', createdAt: at + 50_000, base: { branch: 'main', commit: 'c'.repeat(40), head: 'c'.repeat(40), ahead: 0, behind: 0, files: 0 } } }, sys));
+      log.push(extra({ type: 'version.measured', laneId: act, versionId, base: { branch: 'main', commit: 'c'.repeat(40), against: 'room', head: 'd'.repeat(40), ahead: 0, behind: 1, files: 0 } }, sys));
+    }
+    for (const [filter, file] of [['screens', 'by-screen'], ['all', 'all-checkouts']] as const) {
+      for (const width of [390, 1280]) {
+        const page = await browser.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });
+        await page.addInitScript((f) => { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i)!; if (k.startsWith('checkouts:')) localStorage.removeItem(k); } localStorage.setItem(`checkouts:/c/cv_shots:lane_coin_send`, f); }, filter);
+        await open(page, [], '?project=lane_coin_send');
+        await page.waitForTimeout(600);
+        console.log(`rows ${file} ${width}: ${JSON.stringify(await page.evaluate(() => ({ filter: document.querySelector('.bar-checkouts')?.textContent, frames: [...document.querySelectorAll('.frame-title, [data-frame-title]')].map((n) => n.textContent).slice(0, 12) })))}`);
+        await page.screenshot({ path: join(out, `${label}-rows-${fold ? 'fold-' : ''}${file}-${width}.png`) });
+        if (fold) console.log(`fold ${file} ${width}: ${JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('.group-fold')].map((n) => n.textContent)))}`);
+        if (width === 1280 && filter === 'screens') {
+          await page.locator('.bar-checkouts').click();
+          await page.waitForTimeout(400);
+          await page.screenshot({ path: join(out, `${label}-rows-filter-${width}.png`), clip: { x: 0, y: 0, width, height: 240 } });
+        }
+        if (width === 1280 && filter === 'screens') {
+          // Close in on the first row: the faces beside its name, and each variant's owner, branch and distance.
+          await page.keyboard.press('Escape');
+          // Closer, around the middle of the window, where the Send row's variants are.
+          for (let i = 0; i < 2; i++) { await page.locator('button[aria-label="Zoom in"]').click(); await page.waitForTimeout(300); }
+          await page.waitForTimeout(600);
+          console.log(`who ${width}: ${JSON.stringify(await page.evaluate(() => ({ faces: [...document.querySelectorAll('.group-faces')].map((n) => n.getAttribute('title')).slice(0, 4), lines: [...document.querySelectorAll('.frame-distance')].map((n) => n.textContent).slice(0, 6) })))}`);
+          await page.screenshot({ path: join(out, `${label}-who-${width}.png`) });
+        }
+        if (filter === 'screens') {
+          // Compare (slice 5): a variant selected, its wipe against the base on the canvas, then beside the base.
+          const variant = page.locator('.frame:has(.frame-who)').first();
+          // The surface takes the pointer: clicked where the still's title is drawn.
+          const titleAt = await variant.locator('.frame-title').boundingBox();
+          if (titleAt) await page.mouse.click(titleAt.x + 4, titleAt.y + titleAt.height / 2);
+          await page.waitForTimeout(400);
+          // The keys, with the screen's panel open: its comment box does not take them.
+          await page.keyboard.press('KeyC');
+          await page.waitForTimeout(300);
+          const box = await variant.locator('.frame-still').boundingBox();
+          if (box) { await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.5); await page.waitForTimeout(400); }
+          console.log(`compare wipe ${width}: ${JSON.stringify(await page.evaluate(() => ({ focus: document.activeElement?.tagName, labels: [...document.querySelectorAll('.frame[data-comparing] .wipe-labels span')].map((n) => n.textContent), panel: document.querySelector('.panel-compare')?.textContent })))}`);
+          await page.screenshot({ path: join(out, `${label}-compare-wipe-${width}.png`) });
+          await page.keyboard.press('Shift+KeyC');
+          await page.waitForTimeout(700);
+          console.log(`compare side ${width}: ${JSON.stringify(await page.evaluate(() => ({ title: document.querySelector('.compare-sheet h2')?.textContent, sides: [...document.querySelectorAll('.compare-side figcaption')].map((n) => n.textContent), boxes: document.querySelectorAll('.compare-boxes rect').length })))}`);
+          await page.screenshot({ path: join(out, `${label}-compare-side-${width}.png`) });
+          await page.locator('.compare-sheet [role="radio"]', { hasText: 'Wipe' }).click();
+          await page.waitForTimeout(500);
+          const sheet = await page.locator('.compare-sheet .takes-wipe').boundingBox();
+          if (sheet) { await page.mouse.move(sheet.x + sheet.width * 0.4, sheet.y + sheet.height * 0.5); await page.waitForTimeout(300); }
+          await page.screenshot({ path: join(out, `${label}-compare-sheet-wipe-${width}.png`) });
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(300);
+          console.log(`compare closed ${width}: ${await page.locator('.compare-sheet').count()}`);
+          // Return writes on the still: then C is a letter in the comment, never a compare.
+          const comparingBefore = await page.locator('.frame[data-comparing]').count();
+          await page.keyboard.press('Enter');
+          await page.keyboard.press('KeyC');
+          await page.waitForTimeout(200);
+          console.log(`compare typing ${width}: ${JSON.stringify(await page.evaluate(() => ({ focus: document.activeElement?.tagName, text: (document.activeElement as HTMLTextAreaElement | null)?.value })))} comparing ${comparingBefore} → ${await page.locator('.frame[data-comparing]').count()}`);
+        }
+        await page.close();
+      }
+    }
+  }
   if (only === 'together') {
     const out = join(docs, 'together');
     mkdirSync(out, { recursive: true });
@@ -162,6 +263,54 @@ try {
         }
         await page.close();
       }
+    }
+    // Ask mine instead (slice 6): the three as checkouts of one repository; as Anna, on Jip's thread about Send.
+    for (const e of log) if (e.op.type === 'lane.registered') (e.op as { lane: { repo?: string } }).lane.repo = CANVAS;
+    viewer = { id: anna.id, name: 'Anna' };
+    for (const width of [390, 1280]) {
+      const page = await browser.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });
+      await open(page, ['Bo'], '#lane=lane_coin_main&thread=th_coinPick00001');
+      const list = page.locator('.rail-right .bar-comments');
+      if (width === 1280 && (await list.getAttribute('aria-pressed')) !== 'true') await list.click();
+      await page.waitForTimeout(700);
+      console.log(`ask mine ${width}: ${JSON.stringify({ button: await page.locator('.ask-mine-open').count() })}`);
+      await page.screenshot({ path: join(out, `${label}-ask-mine-${width}.png`) });
+      if (await page.locator('.ask-mine-open').count()) {
+        await page.locator('.ask-mine-open').click();
+        await page.waitForTimeout(400);
+        console.log(`ask mine open ${width}: ${JSON.stringify(await page.evaluate(() => ({ head: document.querySelector('.ask-mine-head span')?.textContent, text: (document.querySelector('.ask-mine textarea') as HTMLTextAreaElement | null)?.value, hint: document.querySelector('.ask-mine .composer')?.textContent })))}`);
+        await page.screenshot({ path: join(out, `${label}-ask-mine-open-${width}.png`) });
+      }
+      await page.close();
+    }
+    // Once asked: hers links back, and the original lists it.
+    log.push(extra({ type: 'thread.opened', thread: { id: 'th_anna_asked', anchor: { laneId: 'lane_anna_port', screenId: 'Send' }, status: 'open', createdAt: at + 10_010, askedFrom: 'th_coinPick00001' }, comment: { id: 'cm_anna_asked', threadId: 'th_anna_asked', author: anna, text: 'Choosing who to pay is one tap too many. @claude', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: at + 10_010 } }, anna));
+    for (const [id, file, laneId] of [['th_anna_asked', 'asked', 'lane_anna_port'], ['th_coinPick00001', 'original', 'lane_coin_main']] as const) {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });
+      await open(page, ['Bo'], `#lane=${laneId}&thread=${id}`);
+      const list = page.locator('.rail-right .bar-comments');
+      if ((await list.getAttribute('aria-pressed')) !== 'true') await list.click();
+      await page.waitForTimeout(700);
+      console.log(`ask mine ${file}: ${JSON.stringify(await page.locator('.thread-links').allTextContents())}`);
+      await page.screenshot({ path: join(out, `${label}-ask-mine-${file}-1280.png`) });
+      await page.close();
+    }
+    viewer = { id: jip.id, name: 'Jip' };
+    // The demo on the front page (the fixture, no room): its three branches are opened from the same switcher.
+    for (const width of [390, 1280]) {
+      const page = await browser.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });
+      await open(page, [], '', '/demo');
+      await page.waitForTimeout(900);
+      const select = page.locator('.bar-project');
+      await select.click();
+      await page.waitForTimeout(400);
+      console.log(`together demo switcher ${width}: ${JSON.stringify(await page.locator('.select-option').allTextContents())}`);
+      await page.screenshot({ path: join(out, `${label}-demo-switcher-${width}.png`) });
+      await page.locator('.select-option').nth(1).click();
+      await page.waitForTimeout(900);
+      console.log(`together demo switched ${width}: ${JSON.stringify(await page.evaluate(() => ({ title: document.querySelector('.bar-title')?.textContent, branch: document.querySelector('.project-branch')?.textContent, project: new URL(location.href).searchParams.get('project'), frames: document.querySelectorAll('[data-frame-id]').length })))}`);
+      await page.screenshot({ path: join(out, `${label}-demo-switched-${width}.png`) });
+      await page.close();
     }
   }
 } finally {

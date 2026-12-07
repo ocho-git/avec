@@ -3,7 +3,7 @@
 // test run made xcodebuild hang for ten minutes).
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -90,19 +90,44 @@ export function forgetInstalls(bundleIds: ReadonlySet<string>): void {
 }
 
 /**
- * What an app runs, for comparing two copies of it: a digest of its executable and the libraries beside it (a Debug
- * build's code is in `<name>.debug.dylib`). Undefined when it cannot be read.
+ * What an app runs, for comparing two copies of it: a digest of its executable and every file of code it carries: the
+ * libraries beside it (a Debug build's code is in `<name>.debug.dylib`), everything in `Frameworks/` (Flutter's
+ * `App.framework` included) and `PlugIns/`, and any JavaScript bundle (`*.jsbundle`). Signatures are left out. Undefined
+ * when it cannot be read. `cache`: a build Avec made is hashed once per build, until its executable changes.
  */
-export async function appDigest(app: string): Promise<string | undefined> {
+export async function appDigest(app: string, cache = false): Promise<string | undefined> {
   try {
     const { stdout } = await run('/usr/bin/plutil', ['-extract', 'CFBundleExecutable', 'raw', join(app, 'Info.plist')]);
-    const names = [stdout.trim(), ...readdirSync(app).filter((n) => n.endsWith('.dylib')).sort()];
+    const executable = stdout.trim();
+    if (!executable || !existsSync(join(app, executable))) return undefined;
+    const stamp = (() => { const s = statSync(join(app, executable)); return `${s.size}:${s.mtimeMs}:${s.ino}`; })();
+    const kept = cache ? digests.get(app) : undefined;
+    if (kept?.stamp === stamp) return kept.digest;
+    const names = [executable, ...codeFiles(app)].filter((n, i, all) => all.indexOf(n) === i);
     const hash = createHash('sha256');
-    for (const name of names) { if (!name || !existsSync(join(app, name))) return undefined; hash.update(name).update('\0').update(readFileSync(join(app, name))); }
-    return hash.digest('hex');
+    for (const name of names) hash.update(name).update('\0').update(readFileSync(join(app, name))).update('\0');
+    const digest = hash.digest('hex');
+    if (cache) digests.set(app, { stamp, digest });
+    return digest;
   } catch {
     return undefined;
   }
+}
+const digests = new Map<string, { stamp: string; digest: string }>();
+
+/** The files of code in an app bundle, relative to it, sorted: what `appDigest` covers besides the executable. */
+export function codeFiles(app: string): string[] {
+  const out: string[] = [];
+  const walk = (rel: string, all: boolean) => {
+    for (const entry of readdirSync(join(app, rel), { withFileTypes: true })) {
+      if (entry.name === '_CodeSignature' || entry.isSymbolicLink()) continue;
+      const path = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(path, all || entry.name === 'Frameworks' || entry.name === 'PlugIns');
+      else if (entry.isFile() && (all || entry.name.endsWith('.dylib') || entry.name.endsWith('.jsbundle'))) out.push(path);
+    }
+  };
+  walk('', false);
+  return out.sort();
 }
 
 /**
@@ -178,7 +203,7 @@ export class Simulator {
 
   /** Makes sure the simulator runs `app` for `bundleId`: reinstalled from it when what is installed differs. */
   async #verify(udid: string, bundleId: string, app: string): Promise<void> {
-    const want = await appDigest(app);
+    const want = await appDigest(app, true);
     if (!want) throw new Error('The app built from the approved project cannot be read. It is built again first.');
     const container = (await this.xcrun(['get_app_container', udid, bundleId, 'app']).catch(() => ({ stdout: '' }))).stdout.trim();
     if (container && (await appDigest(container)) === want) return;

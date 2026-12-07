@@ -151,10 +151,15 @@ test("a person's own edits between turns are not credited to the agent", async (
 
 test('a session outside any lane is left alone', async () => {
   const elsewhere = temp('elsewhere');
+  // The tests before made versions, which are measured in the background (`version.measured`): settled first, so
+  // what comes after is this session's alone.
+  await daemon.lanes.measured();
   const seq = daemon.store.state.seq;
   assert.equal(await hook('UserPromptSubmit', 's-out', {}, elsewhere), undefined);
   await hook('Stop', 's-out', {}, elsewhere);
-  assert.equal(daemon.store.state.seq, seq, 'nothing was logged');
+  await daemon.lanes.measured();
+  const since = [...daemon.store.since(seq)];
+  assert.deepEqual(since.map((e) => e.op.type), [], 'nothing was logged');
   assert.equal((await fetch(`${base}/wait?session=s-out`, { headers: agent() })).status, 410, 'its waiter is told to stop asking');
 });
 
@@ -447,6 +452,7 @@ test('the log and what is waiting for the agent survive a restart', async () => 
   const c = await canvas();
   await c.propose(comment('@claude after the restart', 'th_restart01'));
   c.close();
+  await daemon.lanes.measured(); // Background measuring done, so nothing is appended between counting and closing.
   const seq = daemon.store.state.seq;
   const snapshot = JSON.parse(JSON.stringify(daemon.store.state));
   await daemon.close();
@@ -615,6 +621,8 @@ test('a turn that fails (out of usage, an API error) ends at once, keeping what 
   await hook('UserPromptSubmit', 's-fail');
   await hook('StopFailure', 's-fail', { error: 'rate_limit' });
   assert.equal(state.activity[lane.id]!.text, 'Stopped: rate_limit');
+  // The versions made above are measured in the background (lanes.ts `measure`): done before counting entries.
+  await daemon.lanes.measured();
   const seq = state.seq;
   await hook('StopFailure', 's-fail', { error: 'rate_limit' });
   assert.equal(daemon.store.state.seq, seq);
@@ -803,7 +811,24 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
   const publicKey: DeviceKey = { kty: 'EC', crv: 'P-256', x: jwk.x!, y: jwk.y! };
   const deviceId = deviceIdOf(publicKey);
   daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: jip, op: { type: 'device.offered', personId: 'p_jip', deviceId, publicKey, name: 'Safari on Mac' } });
-  assert.equal((await fetch(`${base}/devices/${deviceId}/trust`, { method: 'POST', headers: owner() })).status, 200);
+  // Trusting it takes the owner's browser and a fresh confirmation there: the owner key alone, the viewer cookie or
+  // the agent key cannot, and a token works once, for that browser only.
+  const trustAt = (path: string, headers: Record<string, string>, body?: unknown) => fetch(`${base}/devices/${deviceId}/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body ?? {}) });
+  const page = { origin: base, cookie: `avec_owner=${daemon.ownerKey}`, 'sec-fetch-site': 'same-origin' };
+  assert.equal((await trustAt('trust', owner())).status, 403, 'the owner key in a header');
+  assert.equal((await trustAt('trust/ask', owner())).status, 403, 'nor may it ask');
+  assert.equal((await trustAt('trust/ask', { ...agent(), origin: base })).status, 403, 'the agent key');
+  assert.equal((await trustAt('trust/ask', { origin: base, cookie: `avec_view=${daemon.viewKey}` })).status, 403, 'the viewer cookie');
+  assert.equal((await trustAt('trust/ask', { cookie: page.cookie })).status, 403, 'the owner cookie with no page behind it');
+  assert.equal((await trustAt('trust/ask', { ...page, 'sec-fetch-site': 'same-site' })).status, 403, 'another page on this Mac');
+  const asked = (await (await trustAt('trust/ask', page)).json()) as { token: string; device: { code: string } };
+  assert.match(asked.token, /^[A-Za-z0-9_-]{22}$/);
+  assert.ok(asked.device.code, 'the confirmation shows the browser’s code');
+  assert.equal((await trustAt('trust', page)).status, 403, 'no token: no trust');
+  assert.equal((await trustAt('trust', owner(), { token: asked.token })).status, 403, 'a token is no use without the browser');
+  assert.equal((await trustAt('trust', page, { token: 'x'.repeat(22) })).status, 403, 'nor one this Mac never gave');
+  assert.equal((await trustAt('trust', page, { token: asked.token })).status, 200);
+  assert.equal((await trustAt('trust', page, { token: asked.token })).status, 403, 'not replayable');
   const at = Date.now();
   const sig = sign('sha256', Buffer.from(signedText(grant, 'c_test', at)), { key: pair.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
   daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: jip, op: { ...grant, signed: { device: deviceId, at, sig } } });
@@ -877,6 +902,7 @@ test('a page is told where captures stand beside the log, when it says hello and
   for (let i = 0; i < 100 && !said.length; i++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(said.length >= 1, 'on hello');
   const laneId = Object.keys(daemon.store.state.lanes)[0]!;
+  await daemon.lanes.measured(); // Background measuring done before counting entries.
   const seq = daemon.store.state.seq;
   daemon.store.append({ kind: 'system' }, { type: 'capture.updated', laneId, versionId: 'v_progress1', phase: 'updating' });
   for (let i = 0; i < 100 && !said.at(-1)?.progress?.captures[laneId]; i++) await new Promise((r) => setTimeout(r, 10));

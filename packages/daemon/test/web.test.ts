@@ -10,7 +10,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import sharp from 'sharp';
 import { chromium } from 'playwright';
 import { validateMap, admit, emptyState, type Lane, type ScreenMap, type Op } from '@avec/protocol';
-import { WebProjects } from '../src/web.ts';
+import { strictPort, WebProjects } from '../src/web.ts';
 import { platformsAt, prepareWeb } from '../src/project.ts';
 import { captureWeb, captureWebPage, MAX_WEB_HEIGHT, webSnapshotFailures } from '../src/capture/web.ts';
 import { pendingWebSnapshots, webSubjectKey } from '../src/capture/web-budget.ts';
@@ -246,4 +246,71 @@ test('a preview’s server is not spawned when the gate says no as it starts (th
     assert.equal(up, false, 'nothing listens: the server was never started');
     assert.equal(runtime.status(lane).running, false);
   } finally { await runtime.close(); rmSync(root,{recursive:true,force:true}); rmSync(home,{recursive:true,force:true}); }
+});
+
+test('the preview never passes Avec’s cookies, headers or keys on to the project’s server, nor lets it set them', async () => {
+  const root = temp(), home = temp();
+  let got: Record<string, unknown> = {};
+  const server = createServer((req, res) => {
+    got = req.headers;
+    res.setHeader('set-cookie', ['session=app; Path=/', 'avec_owner=stolen; Path=/; Domain=127.0.0.1', 'AVEC_VIEW=x; Path=/']);
+    res.end('ok');
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  saveMap(root, mapFor(origin));
+  const lane: Lane = { id: 'lane_testcook', repoRoot: root, title: 'Web', branch: 'main', platform: 'web', owner: 'local', createdAt: 1 };
+  const runtime = new WebProjects(home, () => ['http://127.0.0.1:4747']);
+  const owner = 'k'.repeat(43), view = 'v'.repeat(43);
+  runtime.secrets = () => [owner, view];
+  try {
+    const status = await runtime.start(lane) as { origin: string };
+    const res = await fetch(status.origin + '/', { headers: { cookie: `avec_owner=${owner}; session=app; avec_view=${view}; theme=dark; copied=${owner}`, 'x-avec-owner': owner, 'x-avec-agent': 'a', authorization: `Bearer ${owner}`, 'x-app': 'kept' } });
+    assert.equal(res.status, 200);
+    assert.equal(got.cookie, 'session=app; theme=dark', 'the app’s own cookies, none of Avec’s');
+    assert.equal(got['x-avec-owner'], undefined);
+    assert.equal(got['x-avec-agent'], undefined);
+    assert.equal(got.authorization, undefined, 'an Authorization carrying Avec’s key');
+    assert.equal(got['x-app'], 'kept', 'the app’s own headers go as they came');
+    assert.ok(!JSON.stringify(got).includes(owner) && !JSON.stringify(got).includes(view), 'no key anywhere');
+    assert.deepEqual(res.headers.getSetCookie(), ['session=app; Path=/'], 'the project cannot set Avec’s cookies');
+    await fetch(status.origin + '/', { headers: { authorization: 'Bearer app-token' } });
+    assert.equal(got.authorization, 'Bearer app-token', 'the app’s own Authorization');
+  } finally { await runtime.close(); server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('what listens on the preview’s port must be the server Avec started: one that moved away, or was replaced, is refused', async () => {
+  const root = temp(), home = temp(), reserve = createServer();
+  reserve.listen(0, '127.0.0.1'); await once(reserve, 'listening');
+  const port = (reserve.address() as { port: number }).port; await new Promise<void>(ok => reserve.close(() => ok()));
+  // `moved`: the server leaves its port to another process (its own group) and listens elsewhere, as Vite does when its
+  // port is taken. Otherwise it serves, and on /swap hands its port to another process.
+  writeFileSync(join(root, 'server.mjs'), `import {createServer} from 'node:http';import {spawn} from 'node:child_process';import {writeFileSync} from 'node:fs';
+const squat=()=>{const c=spawn(process.execPath,['-e',"require('http').createServer((q,s)=>s.end('squatter')).listen(${port},'127.0.0.1')"],{detached:true,stdio:'ignore'});writeFileSync('squatter.pid',String(c.pid));c.unref();};
+if(process.argv[2]==='moved'){squat();createServer((q,s)=>s.end('mine')).listen(0,'127.0.0.1');}
+else{const srv=createServer((q,s)=>{if(q.url==='/swap'){s.end('ok');srv.close();srv.closeAllConnections();setTimeout(squat,50);}else s.end('mine');}).listen(${port},'127.0.0.1');}`);
+  const kill = () => { try { process.kill(Number(readFileSync(join(root, 'squatter.pid'), 'utf8'))); } catch { /* None. */ } };
+  const lane: Lane = { id: 'lane_listenweb', repoRoot: root, title: 'Listen', branch: 'main', platform: 'web', owner: 'local', createdAt: 1 };
+  const runtime = new WebProjects(home, () => ['http://127.0.0.1:4747']);
+  const map = (args: string[]) => { const m = mapFor(`http://127.0.0.1:${port}`); m.app.web!.command = [process.execPath, 'server.mjs', ...args]; saveMap(root, m); };
+  try {
+    map(['moved']);
+    await assert.rejects(runtime.start(lane), /Something other than the server Avec started/);
+    kill(); await new Promise((r) => setTimeout(r, 300));
+    map([]);
+    const status = await runtime.start(lane) as { origin: string };
+    assert.equal(await (await fetch(status.origin)).text(), 'mine');
+    await runtime.verify(lane.id);
+    await fetch(`http://127.0.0.1:${port}/swap`);
+    await new Promise((r) => setTimeout(r, 600));
+    await assert.rejects(runtime.verify(lane.id), /Something other than the server Avec started/, 'checked again before a capture');
+    assert.equal(runtime.status(lane).running, false, 'and the preview stopped');
+  } finally { kill(); await runtime.close(); rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('Vite is told to keep its port', () => {
+  assert.deepEqual(strictPort(['npx', 'vite', '--port', '5173']), ['npx', 'vite', '--port', '5173', '--strictPort']);
+  assert.deepEqual(strictPort(['/p/node_modules/.bin/vite']), ['/p/node_modules/.bin/vite', '--strictPort']);
+  assert.deepEqual(strictPort(['vite', '--strictPort']), ['vite', '--strictPort']);
+  assert.deepEqual(strictPort(['npm', 'run', 'dev']), ['npm', 'run', 'dev'], 'not knowable: the listener check covers it');
 });

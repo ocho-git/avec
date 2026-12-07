@@ -18,6 +18,7 @@ import { WebSocket } from 'ws';
 import { apply, emptyState } from '@avec/protocol';
 import { heldChange, heldLine, requestLine, requestState } from '../../canvas/src/model/asks.ts';
 import { firstProject, projectLabel } from '../../canvas/src/model/projects.ts';
+import { checkoutFrames, compareWithBase, distanceOf, foldOf, whoOf } from '../../canvas/src/model/together.ts';
 
 const REPO = new URL('../../../', import.meta.url).pathname;
 const CLI = join(REPO, 'packages/cli/src/main.ts');
@@ -386,7 +387,9 @@ try {
   // His first share wrote the repository's canvas into the project; he commits it, as he is asked to.
   const file = (() => { try { return JSON.parse(readFileSync(join(kitchen.root, '.avec/project.json'), 'utf8')); } catch { return undefined; } })();
   check('his first share wrote .avec/project.json naming the canvas', file?.canvas === canvas.id && file?.room === new URL(ROOM).origin, JSON.stringify(file));
-  execFileSync('git', ['add', '.avec/project.json'], { cwd: kitchen.root, stdio: 'ignore' });
+  const toCommit = (await owner(jipMac, 'GET', `/projects/${laneId}/share`)).commit;
+  check('his share asks him to commit the project file and Avec’s ignore file together', JSON.stringify(toCommit) === JSON.stringify(['.avec/project.json', '.avec/.gitignore']), JSON.stringify(toCommit));
+  execFileSync('git', ['add', '.avec/project.json', '.avec/.gitignore'], { cwd: kitchen.root, stdio: 'ignore' });
   execFileSync('git', ['commit', '-qm', 'Avec project'], { cwd: kitchen.root, env: { ...process.env, HOME: jipMac.home }, stdio: 'ignore' });
   const herRoot = join(annaMac.home, 'Kitchen');
   execFileSync('git', ['clone', '-q', kitchen.root, herRoot], { env: { ...process.env, HOME: annaMac.home }, stdio: 'ignore' });
@@ -421,6 +424,40 @@ try {
   fact(`her still taken before she shared ${herStillInRoom ? 'reaches' : 'does not reach'} the room within 20 s`);
   const frames = room10.ops('frame.captured').filter((e) => kitchens.some((k: any) => k.op.lane.id === e.op.frame.laneId));
   fact(`stills are per lane: ${frames.length} in the room for the two Kitchens, ${frames.filter((e) => e.op.frame.laneId === laneId).length} his`);
+  // By screen (slice 3): her Mac compares her still with the base's, his checkout on main, through the room's copy of
+  // his picture. Her clone's button still says what his said before his chat changed it, so hers is a variant.
+  const comparedIn = (frameOf: (e: any) => boolean, what: string) => room10.find(what, (e) => e.op.type === 'frame.compared' && e.op.laneId === herLaneInRoom && frameOf(e), 40_000).catch(() => undefined);
+  const firstCompared = await comparedIn(() => true, 'her Mac compares her still with his');
+  const rowsNow = (filter: 'screens' | 'all') => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return checkoutFrames(st, st.lanes[herLaneInRoom], filter) ?? []; };
+  check('her Mac compares her Kitchen with his through the room, and her changed screen is a variant beside his', !!firstCompared && firstCompared.op.ratio > 0 && rowsNow('screens').some((f) => f.laneId === herLaneInRoom), JSON.stringify(firstCompared?.op ?? annaMac.log().slice(-800)));
+  // Compare (slice 5): her variant opens against his base still, named by whose each side is, with where they differ.
+  const variantNow = (() => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); const f = rowsNow('screens').find((x) => x.laneId === herLaneInRoom); return f ? compareWithBase(st, f, (id) => (id === st.lanes[herLaneInRoom]!.owner ? 'Anna' : 'Jip')) : null; })();
+  check('her variant compares against his base still, Anna against Jip · main', !!variantNow && variantNow.before.laneId === laneId && variantNow.label === 'Jip · main' && variantNow.after.startsWith('Anna · '), JSON.stringify(variantNow && { before: variantNow.before.laneId, label: variantNow.label, after: variantNow.after, unknown: variantNow.unknown, boxes: variantNow.marks.boxes.length }));
+  // She brings her button to what his says: her next still matches his, and adds nothing to the row.
+  // What his still shows is what his preview serves (from the copy he approved), not his folder as it is now.
+  const served = await fetch(`http://127.0.0.1:${kitchen.webPort}/`).then((r) => r.text(), () => '');
+  const hisButton = /<button>([^<]*)<\/button>/.exec(served)?.[1] ?? readFileSync(join(kitchen.root, 'Button.txt'), 'utf8').trim();
+  fact(`his preview's button says "${hisButton}", his folder's "${readFileSync(join(kitchen.root, 'Button.txt'), 'utf8').trim()}"`);
+  writeFileSync(join(herRoot, 'Button.txt'), `${hisButton}\n`);
+  // A capture asked while the edit is still settling is turned down until the next quiet version: asked again.
+  await until('her capture after the edit', () => owner(annaMac, 'POST', '/capture', { cwd: herRoot }).then(() => true, () => sleep(500).then(() => false)), 30_000);
+  // Stills taken while the edit settled are compared too: what counts is her newest one, once it is compared.
+  const newest = () => room10.ops('frame.compared').filter((e) => e.op.laneId === herLaneInRoom && e.op.frameId !== firstCompared?.op.frameId).at(-1);
+  const matched = await until('her newest still compared and matching', () => { const m = newest(); return m && m.op.ratio === 0 ? m : false; }, 40_000).catch(() => newest());
+  const rows = rowsNow('screens');
+  check('an unchanged screen is not a variant: only his still is in its row', !!matched && matched.op.ratio === 0 && matched.op.moved.length === 0 && rows.length > 0 && rows.every((f) => f.laneId !== herLaneInRoom), JSON.stringify({ matched: matched?.op, rows: rows.map((f) => f.laneId) }));
+  check('every checkout\'s stills are one choice away (All checkouts)', rowsNow('all').some((f) => f.laneId === herLaneInRoom));
+  // Who and how far (slice 4): her versions carry how far her checkout is from her own main, and the page names her
+  // variants by it; his, the base, name nobody.
+  // Measured after each version is made (`version.measured`), against his base's commit when her Mac has it.
+  const measuredBase = () => { const s = emptyState(); for (const e of room10.entries()) apply(s, e); return distanceOf(s, herLaneInRoom); };
+  const herBase = await until('her version measured', () => measuredBase() ?? false, 20_000).catch(() => undefined);
+  fact(`her newest version says ${JSON.stringify(herBase)}`);
+  check('her versions say how far her checkout is from the base', herBase?.branch === 'main' && Number.isInteger(herBase.ahead) && Number.isInteger(herBase.behind) && Number.isInteger(herBase.files), JSON.stringify(herBase));
+  const st = emptyState(); for (const e of room10.entries()) apply(st, e);
+  const all = checkoutFrames(st, st.lanes[herLaneInRoom], 'all') ?? [];
+  const whose = all.map((f) => whoOf(st, f, (id) => (id === st.lanes[herLaneInRoom]!.owner ? 'Anna' : 'Jip')));
+  check('the page names her variants with her face and distance, and his base with none', all.some((f, i) => f.laneId === herLaneInRoom && whose[i]?.name === 'Anna' && whose[i]!.line.startsWith('main · ')) && all.every((f, i) => f.laneId !== laneId || !whose[i]), JSON.stringify(whose.filter(Boolean)));
   // What the page opens on with no ?project=, and what its switcher calls each Kitchen: the page's own rules
   // (canvas/src/model/projects.ts), on the room's log as it is now, for each of them as the room knows them.
   const roomState = (() => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return st; })();
@@ -438,6 +475,45 @@ try {
   check('a comment on her Kitchen goes to her Mac', onHerKitchen.t === 'ack' && reachedHer);
   const reachedHim = jipLocal.entries().some((e) => e.op.type === 'thread.opened' && e.op.comment.text === 'Which one is this?');
   fact(`his own Mac ${reachedHim ? 'also gets' : 'does not get'} that comment`);
+
+  // 11. Fold on merge (slice 7), across the two Macs: she works on a branch of her shared checkout, he merges it into
+  // his main, and her variants leave By screen once his checkout, the base, has stills of the merged commit.
+  const roomNow = () => { const s = emptyState(); for (const e of room10.entries()) apply(s, e); return s; };
+  const gitAs = (mac: Mac, cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, env: { ...process.env, HOME: mac.home }, encoding: 'utf8' }).trim();
+  // He commits what his folder has, so his checkout is clean on main: the base measured 0 ahead with nothing uncommitted.
+  gitAs(jipMac, kitchen.root, 'commit', '-qam', 'His button', '--allow-empty');
+  const hisHead = gitAs(jipMac, kitchen.root, 'rev-parse', 'HEAD');
+  const baseClean = await until('his base measured clean at his head', () => { const d = distanceOf(roomNow(), laneId); return d && d.commit === hisHead && d.head === hisHead && d.ahead === 0 && d.files === 0 ? d : false; }, 40_000).catch(() => distanceOf(roomNow(), laneId));
+  check('his checkout, the base, is measured clean at his newest commit', baseClean?.head === hisHead && baseClean?.ahead === 0 && baseClean?.files === 0, JSON.stringify(baseClean));
+  // She takes his main and starts a branch from it. Her port edit goes: committed work only, so the merge is clean. The
+  // preview she already runs keeps the port it was started on.
+  gitAs(annaMac, herRoot, 'fetch', '-q', 'origin');
+  gitAs(annaMac, herRoot, 'checkout', '-q', '--', '.');
+  gitAs(annaMac, herRoot, 'checkout', '-q', '-b', 'anna/today', 'origin/main');
+  writeFileSync(join(herRoot, 'Button.txt'), 'Order today\n');
+  gitAs(annaMac, herRoot, 'commit', '-qam', 'Order today');
+  const herHead = gitAs(annaMac, herRoot, 'rev-parse', 'HEAD');
+  const onBranch = await until('her branch in the room, worked on', () => { const s = roomNow(); const d = distanceOf(s, herLaneInRoom); return s.lanes[herLaneInRoom]?.branch === 'anna/today' && d?.head === herHead && d.ahead >= 1 && s.workedOn?.[herLaneInRoom] ? s : false; }, 60_000).catch(() => undefined);
+  const herNow = onBranch ?? roomNow();
+  check('her checkout on a branch, ahead of his base, is a variant and not folded', !!onBranch && foldOf(herNow, herNow.lanes[herLaneInRoom]!) === null, JSON.stringify({ branch: herNow.lanes[herLaneInRoom]?.branch, base: distanceOf(herNow, herLaneInRoom), workedOn: herNow.workedOn?.[herLaneInRoom] }));
+  // He merges her branch into his main: a fast-forward to her commit, as a pull from her would be.
+  gitAs(jipMac, kitchen.root, 'fetch', '-q', herRoot, 'anna/today');
+  gitAs(jipMac, kitchen.root, 'merge', '-q', '--ff-only', 'FETCH_HEAD');
+  // Her Mac measures her branch again against his new head: in the base, which is still updating until it has stills.
+  const merged = await until('her branch measured as merged', () => { const s = roomNow(); const d = distanceOf(s, herLaneInRoom); return d?.commit === herHead && d.ahead === 0 && d.files === 0 ? s : false; }, 60_000).catch(() => undefined);
+  const mergedNow = merged ?? roomNow();
+  const firstFold = foldOf(mergedNow, mergedNow.lanes[herLaneInRoom]!);
+  fact(`right after the merge her row says ${firstFold}`);
+  check('once he merges, her Mac measures her branch in his base and her row folds', !!merged && firstFold !== null, JSON.stringify({ base: distanceOf(mergedNow, herLaneInRoom), his: distanceOf(mergedNow, laneId), fold: firstFold }));
+  // His checkout builds the merged commit: a guarded project asks him first, on his page, as before.
+  const hisCard = await room10.find('a card for the merged commit, if his project asks', (e) => e.op.type === 'run.waiting' && e.op.laneId === laneId && !e.op.working && roomNow().versions[e.op.versionId]?.base?.head === herHead, 20_000).catch(() => undefined);
+  fact(`his project ${hisCard ? 'asked for his yes on the merged commit' : 'built the merged commit without asking'}`);
+  if (hisCard) await jipLocal.propose({ type: 'run.allowed', laneId, versionId: hisCard.op.versionId });
+  const inBase = await until('her row in the base', () => { const s = roomNow(); return foldOf(s, s.lanes[herLaneInRoom]!) === 'in-base' ? s : false; }, 90_000).catch(() => undefined);
+  const foldedNow = inBase ?? roomNow();
+  const foldedRows = checkoutFrames(foldedNow, foldedNow.lanes[herLaneInRoom], 'screens') ?? [];
+  check('with stills of the merged commit on his checkout, her variants leave By screen', !!inBase && foldedRows.length > 0 && foldedRows.every((f) => f.laneId !== herLaneInRoom), JSON.stringify({ fold: foldOf(foldedNow, foldedNow.lanes[herLaneInRoom]!), rows: foldedRows.map((f) => f.laneId), his: distanceOf(foldedNow, laneId) }));
+  check('and All checkouts still shows them', (checkoutFrames(foldedNow, foldedNow.lanes[herLaneInRoom], 'all') ?? []).some((f) => f.laneId === herLaneInRoom));
   for (const p of [jipLocal, jipRoom, annaRoom, annaLocal, again, old, room10]) p.close();
   listening.stop();
 } catch (error) {

@@ -14,8 +14,11 @@ const comment = { id: 'c_aaaaaaaa', threadId: 'th_aaaaaaaa', author: owner, text
 const every: Record<Op['type'], [Actor, Op]> = {
   'lane.registered': [sys, { type: 'lane.registered', lane }],
   'version.created': [sys, { type: 'version.created', version: { id: 'v_aaaaaaaa', laneId: lane.id, n: 1, kind: 'turn', tree: 't', files: [], summary: 's', createdAt: 1 } }],
+  'version.measured': [sys, { type: 'version.measured', laneId: lane.id, versionId: 'v_aaaaaaaa', base: { branch: 'main', commit: 'a'.repeat(40), ahead: 1, behind: 0, files: 2 } }],
   'map.updated': [sys, { type: 'map.updated', laneId: lane.id, map: { version: 1, app: { name: 'A' }, screens: [], transitions: [], flows: [] } }],
   'frame.captured': [sys, { type: 'frame.captured', frame }],
+  'lane.seen': [sys, { type: 'lane.seen', laneId: lane.id }],
+  'frame.compared': [sys, { type: 'frame.compared', laneId: frame.laneId, frameId: frame.id, baseFrameId: 'f_base', ratio: 0.2, boxes: [{ x: 1, y: 2, width: 3, height: 4 }], moved: ['order'] }],
   'frames.captured': [sys, { type: 'frames.captured', common: { ...frame, id: undefined }, frames: [{ id: 'f_bbbbbbbb' }] } as Op],
   'turn.started': [agent, { type: 'turn.started', turnId: 'turn_aaaaaaaa', laneId: lane.id, sessionId: 's1' }],
   'file.changed': [agent, { type: 'file.changed', laneId: lane.id, sessionId: 's1', path: 'a', tool: 'Edit' }],
@@ -71,5 +74,5 @@ test('every op kind changes only the parts of the state it says it touches', () 
       if (JSON.stringify(value) !== before[field]) assert.ok(allowed.has(field), `${type} changed ${field}, which it does not say it touches`);
     }
   }
-  assert.equal(Object.keys(every).length, 45);
+  assert.equal(Object.keys(every).length, 48);
 });

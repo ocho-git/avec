@@ -5,7 +5,7 @@ import type { ScreenMap } from './map.ts';
 import { framesOf, type LogEntry } from './ops.ts';
 import type { DeviceKey } from './signing.ts';
 import { levelOn, ownsLane } from './permissions.ts';
-import { subjectKey, type Comment, type Frame, type Id, type Iteration, type Lane, type Take, type Level, type Media, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
+import { subjectKey, type Comment, type Frame, type Id, type Iteration, type Lane, type Take, type Level, type Media, type Rect, type Stroke, type Thread, type Time, type Turn, type Version } from './records.ts';
 
 export interface CanvasState {
   work?: Record<string, { commentIds: Id[]; phase: 'sending' | 'queued' | 'received' | 'paused' | 'review' | 'replied'; at: Time }>;
@@ -21,6 +21,12 @@ export interface CanvasState {
   frames: Record<Id, Frame>;
   /** Per lane: subject key to the id of its newest frame. */
   current: Record<Id, Record<string, Id>>;
+  /** Per still: how it differs from its repository's base still (`frame.compared`), as its Mac said last. */
+  compared?: Record<Id, Comparison>;
+  /** Lanes whose Mac has measured one of their versions ahead of its base: work of their own, once (fold on merge). */
+  workedOn?: Record<Id, true>;
+  /** When the room first saw each shared lane (`lane.seen`): the order a repository's base is chosen by. */
+  seenAt?: Record<Id, Time>;
   threads: Record<Id, Thread>;
   comments: Record<Id, Comment>;
   /** Comment ids per thread, oldest first. */
@@ -180,6 +186,9 @@ export interface Wake {
   at?: Time;
 }
 
+/** What `frame.compared` says of a still. */
+export interface Comparison { baseFrameId: Id; ratio: number; boxes: Rect[]; /** Null when either still's regions were not known. */ moved: string[] | null; at: Time }
+
 export function emptyState(): CanvasState {
   return {
     seq: 0, lanes: {}, versions: {}, laneVersions: {}, maps: {}, frames: {}, current: {},
@@ -270,6 +279,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       if (state.versions[op.version.id]) break; // The first to name a version keeps it.
       state.versions[op.version.id] = op.version;
       (state.laneVersions[op.version.laneId] ??= []).push(op.version.id);
+      if ((op.version.base?.ahead ?? 0) > 0) (state.workedOn ??= {})[op.version.laneId] = true;
       break;
     case 'map.updated':
       state.maps[op.laneId] = op.map;
@@ -281,6 +291,26 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
         state.frames[frame.id] = repairFrameScale(frame, state.frames[frame.change?.fromFrameId ?? state.current[frame.laneId]?.[subjectKey(frame.subject)] ?? '']);
         (state.current[frame.laneId] ??= {})[subjectKey(frame.subject)] = frame.id;
       }
+      break;
+    case 'version.measured': {
+      // Its own Mac's word on its own version: never a person's, never about another lane's.
+      const version = state.versions[op.versionId];
+      if (entry.actor.kind !== 'system' || version?.laneId !== op.laneId) break;
+      state.versions[op.versionId] = { ...version, base: op.base };
+      if (op.base.ahead > 0) (state.workedOn ??= {})[op.laneId] = true;
+      break;
+    }
+    case 'frame.compared': {
+      // Its own Mac's word on its own still: never a person's, never about another lane's.
+      if (entry.actor.kind !== 'system' || state.frames[op.frameId]?.laneId !== op.laneId) break;
+      (state.compared ??= {})[op.frameId] = { baseFrameId: op.baseFrameId, ratio: op.ratio, boxes: op.boxes, moved: op.moved, at: entry.at };
+      break;
+    }
+    case 'lane.seen':
+      // The room's word alone, and the first time counts.
+      if (entry.actor.kind !== 'system' || entry.origin) break;
+      if (op.cleared) delete state.seenAt?.[op.laneId];
+      else (state.seenAt ??= {})[op.laneId] ??= entry.at;
       break;
     case 'thread.opened':
       state.threads[op.thread.id] = op.thread;

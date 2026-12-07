@@ -33,16 +33,42 @@ export class Store {
   #listeners = new Set<(entry: LogEntry) => void>();
   #outbox: LogEntry[] = [];
   #notifying = false;
-  #roomHead = 0;
+  /** The room's number of the last entry copied down, by canvas ('' for a log from before several canvases). */
+  #roomHeads = new Map<string, number>();
   /**
    * Looks at each entry the room sends down before it is copied: returns the entry to copy (maybe changed), or why it
    * is left out. Set by the daemon once it knows which canvas it shares (devices.ts).
    */
   roomGate: ((entry: LogEntry) => LogEntry | string) | undefined;
 
-  /** The room's number of the last entry copied down from it. */
+  /** The room's number of the last entry copied down from it: the one room, for a Mac that shares one canvas. */
   get roomHead(): number {
-    return this.#roomHead;
+    return this.roomHeadOf();
+  }
+
+  /**
+   * The room's number of the last entry copied down from a canvas's room. A canvas first asked for here takes over
+   * what this log kept before it counted by canvas, when that was this canvas (meta `canvasId`).
+   */
+  roomHeadOf(canvasId = ''): number {
+    const kept = this.#roomHeads.get(canvasId);
+    if (kept !== undefined) return kept;
+    const key = canvasId ? `roomHead:${canvasId}` : 'roomHead';
+    const own = this.meta(key);
+    let head: number;
+    if (own !== undefined) head = Number(own);
+    else if (canvasId && this.meta('canvasId') === canvasId) {
+      head = this.roomHeadOf('');
+      const logId = this.meta('roomLogId');
+      if (logId !== undefined) this.setMeta(`roomLogId:${canvasId}`, logId);
+      this.setMeta(key, String(head));
+    } else {
+      head = canvasId
+        ? ((this.#db.prepare('select max(room) as head from log where canvas = ?').get(canvasId) as { head: number | null }).head ?? 0)
+        : ((this.#db.prepare('select max(room) as head from log where canvas is null').get() as { head: number | null }).head ?? 0);
+    }
+    this.#roomHeads.set(canvasId, head);
+    return head;
   }
 
   constructor(dir: string = avecHome()) {
@@ -59,8 +85,8 @@ export class Store {
     this.#db.exec('create table if not exists devices (id text primary key, person text not null, name text not null, key text not null, trusted_at integer not null)');
     // `room`: set on entries that were born in a shared room and copied down, to the room's number for them.
     if (!(this.#db.prepare('pragma table_info(log)').all() as { name: string }[]).some((column) => column.name === 'room')) this.#db.exec('alter table log add column room integer');
-    const head = this.#db.prepare("select value from meta where key = 'roomHead'").get() as { value: string } | undefined;
-    this.#roomHead = head ? Number(head.value) : ((this.#db.prepare('select max(room) as head from log').get() as { head: number | null }).head ?? 0);
+    // `canvas`: on those, which canvas's room they came from. Null on entries copied down before it was kept.
+    if (!(this.#db.prepare('pragma table_info(log)').all() as { name: string }[]).some((column) => column.name === 'canvas')) this.#db.exec('alter table log add column canvas text');
     const known = this.#db.prepare("select value from meta where key = 'logId'").get() as { value: string } | undefined;
     this.logId = known?.value ?? randomUUID();
     if (!known) this.#db.prepare("insert into meta (key, value) values ('logId', ?)").run(this.logId);
@@ -115,15 +141,15 @@ export class Store {
    * Copies down an entry that was born in a shared room: someone else's comment, another Mac's lane.
    * It keeps its time and its author and gets this log's next number. One already copied is ignored.
    */
-  copyDown(entry: LogEntry): LogEntry | undefined {
-    if (entry.seq <= this.#roomHead) return undefined;
-    this.#setRoomHead(entry.seq);
+  copyDown(entry: LogEntry, canvasId = ''): LogEntry | undefined {
+    if (entry.seq <= this.roomHeadOf(canvasId)) return undefined;
+    this.#setRoomHead(entry.seq, canvasId);
     const kept = this.roomGate ? this.roomGate(entry) : entry;
     if (typeof kept === 'string') {
       console.log(`${new Date().toISOString()} left out room entry ${entry.seq} (${entry.op.type}): ${kept}`);
       return undefined;
     }
-    return this.#add({ seq: this.state.seq + 1, at: kept.at, actor: kept.actor, op: kept.op, room: entry.seq });
+    return this.#add({ seq: this.state.seq + 1, at: kept.at, actor: kept.actor, op: kept.op, room: entry.seq }, canvasId || undefined);
   }
 
   /** The browsers this Mac's owner trusts. */
@@ -164,9 +190,9 @@ export class Store {
     this.#db.prepare('insert into meta (key, value) values (?, ?) on conflict (key) do update set value = excluded.value').run(key, value);
   }
 
-  #setRoomHead(seq: number): void {
-    this.#roomHead = seq;
-    this.#db.prepare("insert into meta (key, value) values ('roomHead', ?) on conflict (key) do update set value = excluded.value").run(String(seq));
+  #setRoomHead(seq: number, canvasId = ''): void {
+    this.#roomHeads.set(canvasId, seq);
+    this.setMeta(canvasId ? `roomHead:${canvasId}` : 'roomHead', String(seq));
   }
 
   /**
@@ -174,18 +200,20 @@ export class Store {
    * last time starts from nothing: what was copied down from the other one stays here, and is not counted.
    * Returns true when the room is a different one.
    */
-  enterRoom(logId: string): boolean {
-    const known = this.#db.prepare("select value from meta where key = 'roomLogId'").get() as { value: string } | undefined;
-    if (known?.value === logId) return false;
-    this.#db.prepare("insert into meta (key, value) values ('roomLogId', ?) on conflict (key) do update set value = excluded.value").run(logId);
-    const moved = known !== undefined || this.#roomHead > 0;
-    if (moved) this.#setRoomHead(0);
+  enterRoom(logId: string, canvasId = ''): boolean {
+    const head = this.roomHeadOf(canvasId); // Takes over what was kept before counting by canvas, first.
+    const key = canvasId ? `roomLogId:${canvasId}` : 'roomLogId';
+    const known = this.meta(key);
+    if (known === logId) return false;
+    this.setMeta(key, logId);
+    const moved = known !== undefined || head > 0;
+    if (moved) this.#setRoomHead(0, canvasId);
     return moved;
   }
 
-  #add(entry: LogEntry): LogEntry {
+  #add(entry: LogEntry, canvasId?: string): LogEntry {
     const { at, actor, op } = entry;
-    this.#db.prepare('insert into log (seq, at, actor, op, room) values (?, ?, ?, ?, ?)').run(entry.seq, at, JSON.stringify(actor), JSON.stringify(op), entry.room ?? null);
+    this.#db.prepare('insert into log (seq, at, actor, op, room, canvas) values (?, ?, ?, ?, ?, ?)').run(entry.seq, at, JSON.stringify(actor), JSON.stringify(op), entry.room ?? null, canvasId ?? null);
     // The state keeps and later edits objects from the op, so it gets its own copy.
     apply(this.state, structuredClone(entry));
     this.#fill(op);

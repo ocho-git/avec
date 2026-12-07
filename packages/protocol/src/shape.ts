@@ -10,6 +10,8 @@
 // heard of yet, and must not be refused for it. What `apply` repairs (a still's scale written as null by old
 // captures) is accepted as it is.
 import { framesOf, type Op } from './ops.ts';
+import { MAX_DISTANCE } from './records.ts';
+import { DEFAULT_BRANCHES } from './together.ts';
 
 type Check = (value: unknown) => boolean;
 
@@ -23,6 +25,9 @@ const str: Check = text(10_000);
  */
 export const ID_PATTERN = /^[a-z]{1,8}_[A-Za-z0-9]{6,40}$/;
 const id: Check = (v) => typeof v === 'string' && ID_PATTERN.test(v);
+/** A person's id, as sign-in makes them (`p_` and letters and digits). `someone` (`SOMEONE`) is nobody's. */
+export const PERSON_ID_PATTERN = /^p_[A-Za-z0-9]{3,40}$/;
+const personId: Check = (v) => typeof v === 'string' && PERSON_ID_PATTERN.test(v) && v !== 'someone';
 const num: Check = (v) => typeof v === 'number' && Number.isFinite(v);
 const bool: Check = (v) => typeof v === 'boolean';
 const nul: Check = (v) => v === null;
@@ -44,7 +49,7 @@ const size = obj({ width: num, height: num });
 const rect = obj({ x: num, y: num, width: num, height: num });
 const image = obj({ hash: str, width: num, height: num, scale: num });
 /** A still's picture: old captures wrote an infinite scale as null, and `apply` repairs any scale that is not usable. */
-const stillImage = obj({ hash: str, width: num, height: num, scale: either(num, nul) });
+const stillImage = obj({ hash: (v) => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v), width: num, height: num, scale: either(num, nul) });
 const place = obj({ view: str, x: num, y: num });
 const signed = isObject;
 // As `admit` holds a browser's anchor: a screen or state of at most 200 characters, an element of 500, a path of 2048.
@@ -54,11 +59,18 @@ const comment = obj({
   id: id, threadId: id, author: actor, text: text(4000), mentions: arr(obj({ kind: str })), createdAt: num,
   'reply?': obj({ status: str, 'commentIds?': arr(id), 'readReceipt?': id, 'turnId?': id, 'versionId?': id, 'commit?': str }),
 });
-const thread = obj({ id: id, anchor, status: (v) => v === 'open' || v === 'resolved', createdAt: num, 'versionId?': id, 'reopenedAt?': num, 'statusAt?': num, 'releasedAt?': num, 'agentReleased?': bool, 'strokes?': arr(id) });
+const thread = obj({ id: id, anchor, status: (v) => v === 'open' || v === 'resolved', createdAt: num, 'versionId?': id, 'reopenedAt?': num, 'statusAt?': num, 'releasedAt?': num, 'agentReleased?': bool, 'strokes?': arr(id), 'askedFrom?': id });
 const lane = obj({ id: id, title: text(200), platform: text(10), 'platforms?': arr(text(10)), repoRoot: text(1000), branch: text(300), 'owner?': str, 'host?': str, 'agent?': str, createdAt: num, 'project?': id, 'retiredAt?': num, 'repo?': text(64) });
+/** A whole number, zero or more. */
+const count: Check = (v) => Number.isInteger(v) && (v as number) >= 0;
+/** How far a version is from the base: a default branch's name, commits, and counts that stay small. */
+const distance: Check = (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= MAX_DISTANCE;
+const oid: Check = (v) => typeof v === 'string' && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(v);
+const versionBase = obj({ branch: (v) => typeof v === 'string' && DEFAULT_BRANCHES.includes(v), commit: oid, 'against?': (v) => v === 'room', 'head?': oid, ahead: distance, behind: distance, files: distance, 'landed?': (v) => v === true });
 const version = obj({
   id: id, laneId: id, n: num, kind: str, tree: str, 'ref?': str, 'commit?': str, 'sessionId?': str, 'turnId?': id,
   files: arr(obj({ path: str, status: str, source: str })), summary: str, createdAt: num,
+  'base?': versionBase,
 });
 const region = obj({ kind: str, frame: rect, 'identifier?': str, 'label?': str, 'value?': str, 'parent?': str, 'component?': str, 'source?': str, 'classes?': str });
 const frame = obj({
@@ -73,6 +85,10 @@ const frame = obj({
 });
 /** At most this many regions and change boxes in a still's details, and this long each of a region's texts. */
 export const MAX_DETAIL_REGIONS = 5000, MAX_DETAIL_BOXES = 2000, MAX_REGION_TEXT = 2000;
+/** The largest picture the room keeps (the Worker refuses more): what a Mac may read back. */
+export const MAX_ROOM_PICTURE_BYTES = 12_000_000;
+/** At most this many boxes, and moved regions, in one `frame.compared`: what a Mac sends (compare.ts). */
+export const MAX_COMPARED_MOVED = 200;
 const regionTexts = ['label', 'value', 'identifier', 'parent', 'component', 'source', 'classes'] as const;
 
 /**
@@ -135,6 +151,7 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'work.updated': { laneId: id, agent: str, commentIds: arr(id), phase: str },
   'capture.updated': { laneId: id, versionId: id, phase: str, 'note?': str },
   'lane.registered': { lane },
+  'lane.seen': { laneId: id, 'cleared?': (v) => v === true },
   'turn.started': { turnId: id, laneId: id, sessionId: str },
   'file.changed': { laneId: id, sessionId: str, path: str, tool: str, 'stills?': arr(str) },
   'agent.message': { laneId: id, sessionId: str, text: str },
@@ -142,6 +159,7 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'approval.answered': { requestId: id, answer: str, 'signed?': signed },
   'turn.ended': { laneId: id, sessionId: str, 'versionId?': id, summary: str },
   'version.created': { version },
+  'version.measured': { laneId: id, versionId: id, base: versionBase },
   'map.updated': { laneId: id, 'versionId?': id, map },
   'frame.captured': { frame },
   // Each part laid over `common` must be a whole frame.
@@ -149,6 +167,7 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
     common: isObject,
     frames: (v) => Array.isArray(v) && v.length > 0 && v.length <= MAX_FRAMES_AT_ONCE && v.every(isObject),
   },
+  'frame.compared': { laneId: id, frameId: id, baseFrameId: id, ratio: (v) => num(v) && (v as number) >= 0 && (v as number) <= 1, boxes: (v) => Array.isArray(v) && v.length <= MAX_COMPARED_MOVED && v.every(rect), moved: (v) => v === null || Array.isArray(v) && v.length <= MAX_COMPARED_MOVED && v.every((m) => typeof m === 'string' && m.length <= MAX_REGION_TEXT) },
   'build.published': { laneId: id, versionId: id, bundleId: str, bytes: num, 'sha256?': str },
   'thread.opened': { thread, comment },
   'comment.added': { comment },
@@ -156,8 +175,8 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'thread.resolved': { threadId: id },
   'thread.reopened': { threadId: id },
   'thread.released': { threadId: id, released: bool },
-  'grant.changed': { host: str, person: str, level: (v) => v === 1 || v === 2 || v === 3, 'signed?': signed },
-  'member.removed': { personId: str },
+  'grant.changed': { host: str, person: personId, level: (v) => v === 1 || v === 2 || v === 3, 'signed?': signed },
+  'member.removed': { personId: personId },
   'delivery.held': { laneId: id, agent: str, commentIds: arr(id), 'note?': str },
   'comment.answered': { commentId: id, answer: str },
   'thread.seen': { threadId: id },

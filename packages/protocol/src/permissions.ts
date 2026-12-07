@@ -153,3 +153,65 @@ export function asksIn(state: CanvasState, threadId: Id, here: Here = {}): Ask[]
   }
   return out.sort((a, b) => a.order - b.order).map((o) => o.ask);
 }
+
+/** Someone whose words cannot be traced (a missing link, an over-long chain, a thread not opened by a person). */
+export const SOMEONE = { id: 'someone', name: 'Someone' } as const;
+/** How far back an Ask mine instead chain is followed; past it, the rest counts as someone restricted. */
+export const MAX_ASK_CHAIN = 20;
+
+/**
+ * Every author whose words a thread asked instead of another (Ask mine instead) repeats: the first comment's author of
+ * each thread back along `askedFrom` to the first, in that order. A missing thread, one not opened by a person, or a
+ * chain longer than `MAX_ASK_CHAIN` adds `SOMEONE`, who is nobody's id and so never trusted. Empty for a thread not
+ * asked instead of another.
+ */
+export function askedAuthors(state: CanvasState, threadId: Id): { id: Id; name: string }[] {
+  const out: { id: Id; name: string }[] = [];
+  const seen = new Set<Id>([threadId]);
+  let from = state.threads[threadId]?.askedFrom;
+  for (let hops = 0; from !== undefined; hops++) {
+    const original = state.threads[from];
+    if (hops >= MAX_ASK_CHAIN || seen.has(from) || !original) { out.push({ ...SOMEONE }); break; }
+    seen.add(from);
+    const first = commentsOf(state, from)[0]?.author;
+    out.push(first?.kind === 'person' ? { id: judgedAs(first)!, name: first.name } : { ...SOMEONE });
+    from = original.askedFrom;
+  }
+  return out;
+}
+
+/** Of these authors, the one with least say on the lane (an owner has the most, `SOMEONE` none); undefined for none. */
+export function leastTrusted(state: CanvasState, lane: Lane | undefined, authors: readonly { id: Id; name: string }[], here: Here = {}): { id: Id; name: string; level: number } | undefined {
+  let least: { id: Id; name: string; level: number } | undefined;
+  for (const a of authors) {
+    const level = a.id === SOMEONE.id ? 0 : ownsLane(lane, a.id, here) ? 4 : levelOn(state, lane, a.id, here);
+    if (!least || level < least.level) least = { ...a, level };
+  }
+  return least;
+}
+
+/**
+ * Whose words a comment carries: its author's, and for a thread asked instead of another every first author back
+ * along the chain (`askedAuthors`). None for an agent's or Avec's own comment.
+ */
+export function wordsOf(state: CanvasState, comment: Comment): { id: Id; name: string }[] {
+  if (comment.author.kind !== 'person') return [];
+  return [{ id: judgedAs(comment.author)!, name: comment.author.name }, ...askedAuthors(state, comment.threadId)];
+}
+
+/** The lane a comment's thread is on. */
+const laneOfComment = (state: CanvasState, comment: Comment): Lane | undefined => state.lanes[state.threads[comment.threadId]?.anchor.laneId ?? ''];
+
+/**
+ * The one definition of "the owner's own words": a comment whose every writer, back along an Ask mine instead chain,
+ * owns the lane its thread is on. An agent's or Avec's comment counts as the owner's, as it always has.
+ */
+export function ownersOwnWords(state: CanvasState, comment: Comment, here: Here = {}): boolean {
+  const lane = laneOfComment(state, comment);
+  return wordsOf(state, comment).every((w) => ownsLane(lane, w.id, here));
+}
+
+/** The writers of a comment (as `wordsOf`) who may not start processes on its lane's Mac: neither its owner nor level 3. */
+export function restrictedWordsOf(state: CanvasState, comment: Comment, here: Here = {}, lane: Lane | undefined = laneOfComment(state, comment)): { id: Id; name: string }[] {
+  return wordsOf(state, comment).filter((w) => !ownsLane(lane, w.id, here) && levelOn(state, lane, w.id, here) < 3);
+}

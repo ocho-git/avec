@@ -147,9 +147,12 @@ test('a log as a real Mac writes it goes through the room’s rules without one 
   const old = await oldRules();
   if (!old) return void t.skip('d2e53cf is not in this checkout');
   const before = old.emptyState();
-  const takenBefore: string[] = [], takenNow = [...store.since(0)].filter((e) => forShare(e)).map((e) => `${e.seq} ${e.op.type}`);
+  // Ops added since then, which those rules never heard of.
+  const newer = new Set(['version.measured']);
+  const takenBefore: string[] = [], takenNow = [...store.since(0)].filter((e) => forShare(e) && !newer.has(e.op.type)).map((e) => `${e.seq} ${e.op.type}`);
   let n = 0;
   for (const entry of store.since(0)) {
+    if (newer.has(entry.op.type)) continue;
     const shared = forShare(entry);
     if (!shared) continue;
     const taken = old.fromHost(shared, before, 'host_mac0001', owner);

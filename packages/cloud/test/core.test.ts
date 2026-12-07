@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { comparable, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
+import { baseLane, checkoutsOf, comparable, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
 import { REDUCER_VERSION, Room, SNAPSHOT_EVERY, closes, splitParts, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
 
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
@@ -324,4 +324,159 @@ test('a Mac catching up sees what changed on its owner’s other Mac by name, an
   assert.ok(waiting(room.hostHello('host_laptop', 0)) === undefined, 'its own entries are not sent back');
   assert.deepEqual(waiting(room.hostHello('host_desk', 0, jip))?.changed, ['A.swift'], 'the same owner’s other Mac');
   assert.equal(waiting(room.hostHello('host_anna', 0, anna))?.changed, undefined, 'another person’s Mac');
+});
+
+test('the room dates a checkout of its repository when it first sees it; a Mac cannot date one itself', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  const checkout = { ...lane, repo: 'c1' };
+  const first = room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: checkout })], 5000);
+  assert.deepEqual(first.appended.map((e) => e.op.type), ['lane.registered', 'lane.seen']);
+  assert.equal(first.appended[1]!.origin, undefined, 'the room’s own entry, so the Mac that sent the lane gets it too');
+  assert.equal(room.deliver({ kind: 'host', host: 'host_mac', owner: jip }, first.appended)?.t, 'entries');
+  assert.equal(room.state.seenAt?.[checkout.id], 5000, 'at the room’s time, not the lane’s createdAt of 0');
+  assert.equal(room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: { ...checkout, title: 'again' } })], 9000).appended.length, 1, 'once');
+  let other = 0;
+  const theirs = (op: Op): LogEntry => ({ seq: ++other, at: 1, actor: { kind: 'system' }, op });
+  const eve = room.forward('host_eve', anna, [theirs({ type: 'lane.registered', lane: { ...checkout, id: 'lane_evemain', createdAt: -1 } }), theirs({ type: 'lane.seen', laneId: 'lane_evemain' })], 7000);
+  assert.deepEqual(eve.refused.map((r) => r.seq), [2], 'only the room says when it saw a lane');
+  assert.equal(room.state.seenAt?.['lane_evemain'], 7000);
+});
+
+test('a checkout is dated only while it is on a default branch; leaving or retiring takes the date away', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  const base = { ...lane, id: 'lane_jipmain', repo: 'c1', branch: 'main' };
+  let eveSeq = 0;
+  const eve = (op: Op): LogEntry => ({ seq: ++eveSeq, at: 1, actor: { kind: 'system' }, op });
+  const early = { ...lane, id: 'lane_evexxxx', repo: 'c1', branch: 'feature', createdAt: -1 };
+  // Eve registers early on a feature branch: no date.
+  assert.deepEqual(room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: early })], 1000).appended.map((e) => e.op.type), ['lane.registered']);
+  assert.equal(room.state.seenAt?.[early.id], undefined);
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: base })], 2000);
+  assert.equal(room.state.seenAt?.[base.id], 2000);
+  // Then moves it to main: dated now, after the real base.
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: { ...early, branch: 'main' } })], 3000);
+  assert.equal(room.state.seenAt?.[early.id], 3000);
+  assert.equal(baseLane(room.state, 'c1')?.id, base.id, 'switching to main later does not make it the base');
+  // The base retires and comes back: its date goes, and it comes back newer than Eve's.
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: { ...base, retiredAt: 3500 } })], 4000);
+  assert.equal(room.state.seenAt?.[base.id], undefined);
+  assert.equal(baseLane(room.state, 'c1')?.id, early.id);
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: base })], 5000);
+  assert.equal(room.state.seenAt?.[base.id], 5000, 'un-retired: dated anew');
+  assert.equal(baseLane(room.state, 'c1')?.id, early.id);
+  // Eve leaves main and comes back: dated anew too, after the base.
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: { ...early, branch: 'feature' } }), eve({ type: 'lane.registered', lane: { ...early, branch: 'main' } })], 6000);
+  assert.equal(room.state.seenAt?.[early.id], 6000);
+  assert.equal(baseLane(room.state, 'c1')?.id, base.id);
+});
+
+test('a room from before dates its checkouts when it wakes, in the order the log had them on main', () => {
+  // Stored by a room that did not date lanes: Jip's main first; Eve's lane made on a branch, dated 0, moved to main later.
+  const at = (n: number, host: string, l: Lane): LogEntry => ({ seq: n, at: n * 10, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { ...l, host } }, origin: { host, seq: n } });
+  const jipMain = { ...lane, id: 'lane_jipmain', repo: 'c1', branch: 'main', createdAt: 50 };
+  const eveLane = { ...lane, id: 'lane_evexxxx', repo: 'c1', branch: 'feature', createdAt: 0 };
+  const annaMain = { ...lane, id: 'lane_annamain', repo: 'c1', branch: 'main', createdAt: 10 };
+  const old = [at(1, 'host_eve', eveLane), at(2, 'host_mac', jipMain), at(3, 'host_eve', { ...eveLane, branch: 'main' }), at(4, 'host_anna', annaMain)];
+  const kept = storage(old);
+  const room = new Room('c1', kept);
+  const dates = room.state.seenAt ?? {};
+  assert.ok(dates[jipMain.id]! < dates[eveLane.id]! && dates[eveLane.id]! < dates[annaMain.id]!, JSON.stringify(dates));
+  assert.equal(baseLane(room.state, 'c1')?.id, jipMain.id);
+  assert.equal(kept.kept.length, 7, 'the dates are in the log, so every Mac gets them');
+  // And a newcomer after that is dated later still.
+  room.forward('host_new', anna, [{ seq: 1, at: 0, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { ...lane, id: 'lane_newmain', repo: 'c1', branch: 'main', createdAt: -5 } } }]);
+  assert.equal(baseLane(room.state, 'c1')?.id, jipMain.id);
+  // Woken again: nothing more to date.
+  assert.equal(new Room('c1', storage(kept.kept)).head, kept.kept.length);
+});
+
+test('a date the room could not store is put right when it wakes', () => {
+  seq = 0;
+  const kept: LogEntry[] = [];
+  let failNext = false;
+  const room = new Room('c1', { load: () => kept, append: (entry) => { if (failNext && entry.op.type === 'lane.seen') throw new Error('disk full'); kept.push(entry); }, logId: () => 'log-1' });
+  failNext = true;
+  const result = room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: { ...lane, repo: 'c1' } })], 1000);
+  assert.deepEqual(result.appended.map((e) => e.op.type), ['lane.registered'], 'the lane is kept; its date is not');
+  assert.equal(room.state.seenAt?.[lane.id], undefined);
+  failNext = false;
+  const woke = new Room('c1', { load: () => kept, append: (entry) => void kept.push(entry), logId: () => 'log-1' });
+  assert.ok(woke.state.seenAt?.[lane.id]);
+});
+
+test('a lane that drops its repository loses its date; one that flaps is held back; dates never tie', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  let eveSeq = 0;
+  const eve = (op: Op): LogEntry => ({ seq: ++eveSeq, at: 1, actor: { kind: 'system' }, op });
+  const early = { ...lane, id: 'lane_evexxxx', repo: 'c1', branch: 'main' };
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: early })], 1000);
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: { ...lane, id: 'lane_jipmain', repo: 'c1' } })], 1000);
+  assert.deepEqual([room.state.seenAt?.[early.id], room.state.seenAt?.['lane_jipmain']], [1000, 1001], 'the same millisecond: in the order the room took them');
+  // Eve drops the repository: her date goes, so coming back with it is dated anew, after Jip's.
+  const { repo: _, ...bare } = early;
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: bare })], 2000);
+  assert.equal(room.state.seenAt?.[early.id], undefined);
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: early })], 3000);
+  assert.equal(baseLane(room.state, 'c1')?.id, 'lane_jipmain');
+  // She flips between main and a branch: after three dates in ten minutes she keeps the one she has, off main too.
+  for (let i = 0; i < 4; i++) room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: { ...early, branch: 'x' } }), eve({ type: 'lane.registered', lane: early })], 4000 + i);
+  const held = room.state.seenAt?.[early.id];
+  assert.ok(held !== undefined, 'held: she keeps a date');
+  const before = room.head;
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: { ...early, branch: 'x' } })], 5000);
+  assert.equal(room.state.seenAt?.[early.id], held, 'away while held: the date stays');
+  assert.notEqual(baseLane(room.state, 'c1')?.id, early.id, 'off main she is no base');
+  // A newcomer on main while she is away is dated after her, so coming back she has her place, never an earlier one.
+  room.forward('host_new', anna, [{ seq: 1, at: 0, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { ...lane, id: 'lane_newmain', repo: 'c1', branch: 'main' } } }], 5001);
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: early })], 5002);
+  assert.equal(room.state.seenAt?.[early.id], held);
+  assert.ok(held! < room.state.seenAt!["lane_newmain"]!, JSON.stringify(room.state.seenAt));
+  assert.equal(room.head - before, 4, 'flips while held add only their own entries (and the newcomer its own and its date)');
+  // Settled: leaving takes the date as usual, and the next return dates it anew.
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: { ...early, branch: 'x' } })], 4000 + 11 * 60_000);
+  assert.equal(room.state.seenAt?.[early.id], undefined);
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: early })], 4001 + 11 * 60_000);
+  assert.ok(room.state.seenAt![early.id]! > room.state.seenAt!['lane_newmain']!);
+});
+
+test('a date that could not be stored does not count toward the limit', () => {
+  seq = 0;
+  const kept: LogEntry[] = [];
+  let fail = false;
+  const room = new Room('c1', { load: () => kept, append: (entry) => { if (fail && entry.op.type === 'lane.seen') throw new Error('disk full'); kept.push(entry); }, logId: () => 'log-1' });
+  const main = { ...lane, repo: 'c1', branch: 'main' };
+  fail = true;
+  for (let i = 0; i < 5; i++) room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: { ...main, branch: 'x' } }), own({ type: 'lane.registered', lane: main })], 1000 + i);
+  fail = false;
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: main })], 2000);
+  assert.ok(room.state.seenAt?.[lane.id], 'none of the failed dates counted, so it is dated now');
+});
+
+test('a kept date is honoured only for a return within the window: in a quiet room, coming back later is dated anew', () => {
+  for (const away of ['branch', 'retired'] as const) {
+    seq = 0;
+    const room = new Room('c1', storage());
+    let eveSeq = 0;
+    const eve = (op: Op): LogEntry => ({ seq: ++eveSeq, at: 1, actor: { kind: 'system' }, op });
+    const early = { ...lane, id: 'lane_evexxxx', repo: 'c1', branch: 'main' };
+    const gone = away === 'branch' ? { ...early, branch: 'x' } : { ...early, retiredAt: 1 };
+    room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: early })], 1000);
+    // Flapping until held back: she keeps her date while away.
+    for (let i = 0; i < 4; i++) room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: gone }), eve({ type: 'lane.registered', lane: early })], 2000 + i);
+    room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: gone })], 3000);
+    const held = room.state.seenAt?.[early.id];
+    assert.ok(held !== undefined, `${away}: held`);
+    // Someone else's main is dated while she is away; then nothing at all happens for a day.
+    room.forward('host_new', anna, [{ seq: 1, at: 0, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { ...lane, id: 'lane_newmain', repo: 'c1', branch: 'main' } } }], 3001);
+    // Listed by her own date only while she is on a default branch: away, she comes after the lane on main.
+    if (away === 'branch') assert.deepEqual(checkoutsOf(room.state, 'c1').map((l) => l.id), ['lane_newmain', early.id]);
+    const day = 3000 + 24 * 3600_000;
+    room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: early })], day);
+    const now = room.state.seenAt?.[early.id];
+    assert.ok(now !== undefined && now > room.state.seenAt!['lane_newmain']!, `${away}: dated anew, after the lane dated while she was away (${held} → ${now})`);
+    assert.equal(baseLane(room.state, 'c1')?.id, 'lane_newmain');
+  }
 });

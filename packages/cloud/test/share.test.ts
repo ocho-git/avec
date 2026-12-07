@@ -138,7 +138,7 @@ test('the Mac\'s log goes up with its pictures first, and a comment made in the 
   person(comment('anna001', '@claude the title is cramped'));
   await until(() => store.state.comments['c_anna001'] !== undefined, 'the comment comes down');
   assert.deepEqual(store.state.comments['c_anna001']!.author, anna);
-  assert.equal(store.roomHead, 4);
+  assert.equal(store.roomHeadOf('c1'), 4);
   assert.equal(room.head, 4, 'it is not sent back up');
   // Anna may not prompt this Mac's agents, so her comment is held. The owner's own, made in the room, is not:
   // the room told this Mac who its owner is there.
@@ -175,12 +175,12 @@ test('after time apart both sides catch up, and nothing arrives twice', async ()
 
 test('a Mac that moves to another room starts from nothing there', async () => {
   const fresh = new Store(home);
-  assert.equal(fresh.roomHead, 6, 'what it had of the first room');
-  assert.equal(fresh.enterRoom('log-1'), false, 'the same room: carry on');
-  assert.equal(fresh.enterRoom('log-2'), true);
-  assert.equal(fresh.roomHead, 0);
-  assert.equal(new Store(home).roomHead, 0, 'and that is remembered');
-  assert.ok(fresh.copyDown({ seq: 1, at: 1, actor: anna, op: { type: 'thread.resolved', threadId: 'th_anna001' } }), 'the new room\'s first entry is taken');
+  assert.equal(fresh.roomHeadOf('c1'), 6, 'what it had of the first room');
+  assert.equal(fresh.enterRoom('log-1', 'c1'), false, 'the same room: carry on');
+  assert.equal(fresh.enterRoom('log-2', 'c1'), true);
+  assert.equal(fresh.roomHeadOf('c1'), 0);
+  assert.equal(new Store(home).roomHeadOf('c1'), 0, 'and that is remembered');
+  assert.ok(fresh.copyDown({ seq: 1, at: 1, actor: anna, op: { type: 'thread.resolved', threadId: 'th_anna001' } }, 'c1'), 'the new room\'s first entry is taken');
 });
 
 test('a build is published once and comes back whole on another Mac', async () => {
@@ -241,7 +241,7 @@ test('a Mac is told when the room refuses one of its entries, and says why in it
 
 test('an entry that overtakes the welcome does not move the Mac past its catch-up', async () => {
   const mine = new Store(home);
-  const have = mine.roomHead;
+  const have = mine.roomHeadOf('c1');
   // Two comments in the room while the Mac is away; the newer one is broadcast ahead of the welcome.
   const first = room.propose(anna, 'p', comment('anna0071', 'one'), () => false).entry!;
   const second = room.propose(anna, 'p', comment('anna0072', 'two'), () => false).entry!;
@@ -249,7 +249,7 @@ test('an entry that overtakes the welcome does not move the Mac past its catch-u
   const share = new Share(mine, new Lanes(mine), config);
   share.start();
   try {
-    await until(() => mine.roomHead === second.seq, 'caught up');
+    await until(() => mine.roomHeadOf('c1') === second.seq, 'caught up');
     assert.ok(have < first.seq);
     assert.ok(mine.state.comments['c_anna0071'], 'the older comment is not skipped');
     assert.ok(mine.state.comments['c_anna0072']);

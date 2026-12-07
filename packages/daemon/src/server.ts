@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from 'node:stream';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
-import { GIT, PickRefused, avecGitBytes, listPicks, pickUndoable, restorePick, useGitHome } from './git.ts';
+import { GIT, PickRefused, avecGitBytes, listPicks, notCommitted, pickUndoable, restorePick, useGitHome } from './git.ts';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -15,7 +15,7 @@ import {
   admit, own, parseClientMessage, subjectKey,
   type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type ServerMessage, type Take,
 } from '@avec/protocol';
-import { buildAndInstall, builtFromCopy, guardedDerived, stopBuilds, type Exec } from './capture/build.ts';
+import { buildAndInstall, builtFromCopy, guardedDerived, guardedLaunch, stopBuilds, type Exec } from './capture/build.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
@@ -43,6 +43,9 @@ import { routeInventory } from './routes.ts';
 import { currentWebCapture, pendingWebSnapshots, webSnapshotSubjects, webSubjectKey } from './capture/web-budget.ts';
 import { WebProjects } from './web.ts';
 import { readShareConfig, Share, type ShareConfig } from './share.ts';
+/** What the owner of a shared project commits, together. */
+const PROJECT_FILES = ['.avec/project.json', '.avec/.gitignore'];
+import { Comparisons } from './compare.ts';
 import { ShareLink, projectShare, saveShareConfig } from './share-link.ts';
 import { readProjectFile, writeProjectFile } from './project-file.ts';
 import { clearOldStills, convertStills, type Converted } from './keep.ts';
@@ -55,6 +58,7 @@ import { OpenCodes, OWNER_ONLY, PANE_ACTOR, viewerMay, VIEWER_OPS, VIEW_COOKIE, 
 import { AGENT_HEADER, agentKey, cookie, OWNER_COOKIE, OWNER_HEADER, ownerKey, sameKey } from './key.ts';
 import { guarded } from './guard.ts';
 import { launchLabel } from './launch-label.ts';
+import { ownerBrowser, TrustAsks } from './trust-asks.ts';
 
 export { admit } from '@avec/protocol';
 
@@ -220,6 +224,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     }
   })();
   lanes.here = known ? { host: known.host, owners: new Set([me.id, known.owner.id]) } : { owners: new Set([me.id]) };
+  // Versions measured before a restart against a base head that has moved since.
+  lanes.remeasureStale();
   const simulators = new Map<string, Simulator>();
   const deviceJobs = new Map<string, Queue>();
   const deviceQueue = (udid: string) => {
@@ -248,20 +254,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
    * Every other project's apps, on a shared simulator or the Duo, start as ever; Apple's own too. Says the app it must
    * be, for the simulator to check against what it holds (`Simulator.#verify`).
    */
-  const mayLaunch = (udid: string, bundleId: string | null, app: string | undefined): string | undefined => {
-    if (bundleId?.startsWith('com.apple.')) return undefined;
-    const guarded = Object.values(store.state.lanes).filter((lane) => lanes.isLocal(lane) && !lane.retiredAt && runs.guarded(lane));
-    if (!guarded.length) return undefined;
-    if (bundleId === null) {
-      const mine = guarded.find((lane) => settings.devices[lane.id] === udid);
-      if (mine) throw new Error(`${mine.title} is guarded: Avec opens no links on its simulator.`);
-      return undefined;
-    }
-    const owners = guarded.filter((lane) => bundlesOf(lane).has(bundleId));
-    if (!owners.length) return undefined;
-    if (app && owners.some((lane) => app.startsWith(guardedDerived(store.dir, lane.id) + '/'))) return app;
-    throw new Error(`${owners[0]!.title} is guarded, and what is installed on the simulator was not built from its approved copy. It is built again first.`);
-  };
+  const mayLaunch = (udid: string, bundleId: string | null, app: string | undefined): string | undefined => guardedLaunch({
+    bundleId, app, home: store.dir, bundles: bundlesOf, duo: duo.owns(udid),
+    guarded: Object.values(store.state.lanes).filter((lane) => lanes.isLocal(lane) && !lane.retiredAt && runs.guarded(lane)),
+    // The lanes this simulator is for: its own (settings.devices), or those looking at the Duo when it is the Duo.
+    on: (lane) => settings.devices[lane.id] === udid || (duo.owns(udid) && duo.wanted(lane.id)),
+  });
   const canvasDir = options.canvasDir ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'canvas', 'dist');
 
   // Which simulator each lane captures in, remembered across restarts.
@@ -343,6 +341,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating' });
       try {
         lanes.syncMap(lane);
+        // What the preview shows is still the server Avec started (web.ts `verify`); else it is stopped, not captured.
+        if (!udid) await web.verify(lane.id);
         const preview = web.status(lane);
         if (!udid && !preview.origin) throw Error('The web preview stopped. Start it before taking snapshots.');
         const abort = new AbortController();
@@ -531,6 +531,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   web.exec = (lane, start) => runs.exec(lane, start);
   web.checkCommand = (lane, root, argv) => runs.checkCommand(lane, root, argv);
   web.guarded = (lane) => runs.guarded(lane);
+  web.secrets = () => [key, viewSecret, agentSecret];
   const runs = new Runs(store, lanes, {
     stopPreview: (lane) => {
       // A build of it already running stops too, and so does a capture of its web preview, and a host with hot reload:
@@ -916,6 +917,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   };
   /** The canvas in a pane Claude can drive (`/avec`): it reads and comments, and answers nothing for the owner. */
   const viewSecret = viewToken(key);
+  const trustAsks = new TrustAsks();
   const isViewer = (req: IncomingMessage): boolean => sameKey(cookie(req.headers.cookie, VIEW_COOKIE), viewSecret);
   /** Agent routes: what hooks and tools call. They never act as the owner, and a browser page may not call them. */
   const agentCaller = (req: IncomingMessage): boolean => req.headers.origin === undefined || ownOrigins().includes(req.headers.origin);
@@ -1007,7 +1009,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const other = (share && share.config.laneId !== laneId) || (['starting', 'waiting'].includes(link.state.phase) && link.laneId !== laneId);
         if (req.method === 'GET' && !action) return json(res, 200, other
           ? { phase: 'other', project: own(store.state.lanes, share?.config.laneId ?? link.laneId ?? '')?.title ?? 'another project' }
-          : share ? { phase: 'shared', url: `${share.config.url}/c/${encodeURIComponent(share.config.canvasId)}`, ...share.status }
+          : share ? { phase: 'shared', url: `${share.config.url}/c/${encodeURIComponent(share.config.canvasId)}`, ...share.status, ...(() => {
+            // The files that make other checkouts of the repository join this canvas, and keep Avec's ignore file out
+            // of every checkout's uncommitted count: one commit, by the owner, when they choose.
+            const commit = lane ? notCommitted(lane.repoRoot, PROJECT_FILES) : [];
+            return commit.length ? { commit } : {};
+          })() }
           : { ...(link.laneId === laneId ? link.state : { phase: 'idle' }), resume: !!projectShare(store.dir, laneId) });
         if (req.method === 'POST' && action) {
           if (other) return json(res, 409, { error: 'Stop the other project’s sharing before linking this project.' });
@@ -1130,8 +1137,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // Browsers that may answer for this Mac's owner from the shared canvas. Trusted here only, by the owner.
       if (req.method === 'GET' && url.pathname === '/devices') return json(res, 200, { devices: devices.list() });
       const deviceRoute = /^\/devices\/(dv_[0-9a-f]{24})\/(trust|remove)$/.exec(url.pathname);
+      // Trusting takes the owner's own browser and a fresh click there (trust-asks.ts); removing does not.
+      const trustAsk = /^\/devices\/(dv_[0-9a-f]{24})\/trust\/ask$/.exec(url.pathname);
+      if (req.method === 'POST' && (trustAsk || deviceRoute?.[2] === 'trust')) {
+        if (!ownerBrowser(req, { ownOrigins: ownOrigins(), devOrigins, hasOwnerCookie: sameKey(cookie(req.headers.cookie, OWNER_COOKIE), key) })) {
+          return json(res, 403, { error: 'Trust a browser from the canvas on this Mac: open it with `avec open`.' });
+        }
+        const id = (trustAsk ?? deviceRoute)![1]!;
+        if (!devices.list().some((d) => d.id === id)) return json(res, 404, { error: 'No browser with that id was offered.' });
+        if (trustAsk) return json(res, 200, { token: trustAsks.ask(id), device: devices.list().find((d) => d.id === id) });
+        const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
+        if (!trustAsks.take(body.token, id)) return json(res, 403, { error: 'That confirmation was used or is more than a minute old. Ask again.' });
+        return json(res, 200, { device: devices.trust(id) });
+      }
       if (req.method === 'POST' && deviceRoute) {
-        if (deviceRoute[2] === 'trust') return json(res, 200, { device: devices.trust(deviceRoute[1]!) });
         return devices.remove(deviceRoute[1]!) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'That browser was not trusted on this Mac.' });
       }
 
@@ -1703,6 +1722,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // A shared canvas: follow the local log up to its room, and bring others' entries down.
   let share: Share | undefined;
   let broadcast: Broadcast | undefined;
+  // This Mac's stills against its repository's base, through the room's pictures (compare.ts).
+  const comparisons = new Comparisons(store, lanes, () => share);
+  store.subscribe(comparisons.saw);
   const activateShare = (config: ShareConfig | undefined) => {
     share?.stop(); broadcast?.stop();
     share = config ? new Share(store, lanes, config, me.id, chats, conversations) : undefined;
@@ -1716,6 +1738,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     }) : undefined;
     if (config) repositoryCanvas(config);
     share?.start(); broadcast?.start();
+    if (share) comparisons.sweep();
     if (broadcast) void rescaleHelper(store.dir);
   };
   /**
@@ -1767,6 +1790,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       chats.stop();
       approvals.stop();
       share?.stop();
+      comparisons.stop();
       broadcast?.stop();
       for (const ws of [...sockets.clients, ...touches.clients]) ws.terminate();
       sockets.close();
