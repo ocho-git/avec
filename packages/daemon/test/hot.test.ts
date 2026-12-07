@@ -626,6 +626,24 @@ test('an exact pass is in the simulator’s queue before what is asked after it,
   assert.deepEqual(order, ['exact', 'exact', 'build']);
 });
 
+test('an exact still waits for nothing the host’s answer already says: no blank-screen wait, no check of the host per state', async () => {
+  const s = setup();
+  await running(s);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const own = ownSize({ width: 402, height: 874 })!;
+  await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, versionId, [own], own);
+  let trees = 0;
+  const sim = onScreen(s.sim);
+  const tree = (sim as unknown as { tree: () => Promise<unknown> }).tree;
+  Object.assign(sim, { async tree() { trees++; return tree(); } });
+  const listed = () => s.sim.calls.filter((c) => c[0] === 'spawn').length;
+  const before = listed();
+  seeAll(s);
+  await exactStills(s.hot, s.store, s.lane, oneState, sim, versionId, s.hot.generation(s.lane.id));
+  assert.equal(listed() - before, 1, 'the host is looked for once, at the end of the pass');
+  assert.equal(trees, 0, 'the tree is read only by the capture itself');
+});
+
 test('exact stills stop between two states when something newer comes, and are not started for a version that is not the newest', async () => {
   const s = setup();
   await running(s);

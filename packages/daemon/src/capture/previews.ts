@@ -64,17 +64,19 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
           else await sim.simctlWith(counters?.env ?? {}, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', state.preview.file, '-previewName', state.preview.name, '-avecNow', now);
           // A newly installed app can take seconds to draw its first screen, and a blank screen holds still just
           // as well as a finished one. So wait until something with a name is on it.
+          // The host answers an open once it has drawn the state, so an exact still does not wait for it again.
           const drawn = Date.now() + 10_000;
-          let empty = !(await sim.tree()).regions.length;
+          let empty = hot?.join ? false : !(await sim.tree()).regions.length;
           while (empty && Date.now() < drawn) {
             await new Promise((resolve) => setTimeout(resolve, 300));
             empty = !(await sim.tree()).regions.length;
           }
           // The whole screen, scrolled and stitched when its content goes on below the fold; with `join`, one picture
           // of the first screen, which `join` makes the exact still from (exact.ts).
-          let shot = hot?.join ? await sim.capture(900) : await captureTall(sim, 900);
+          let shot = hot?.join ? await sim.capture(250) : await captureTall(sim, 900);
           // A host that crashed while drawing leaves the home screen: that is no still of this state.
-          if (await hostGone(sim, host.bundleId)) {
+          // For an exact still the pass checks the host once at its end: a home screen never matches a preview.
+          if (!hot?.join && await hostGone(sim, host.bundleId)) {
             coverage?.records.drop(key);
             problems.push(`${screen.id}/${state.id}: the preview host stopped while drawing this state. No still was kept.`);
             continue;
