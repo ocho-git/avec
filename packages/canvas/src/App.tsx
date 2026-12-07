@@ -992,14 +992,15 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   }, [imageBase, say]);
   const shownOffers = offers.filter((d) => !notNow.has(d.id));
   // On this Mac's own page: a newer Avec, until its owner dismisses that version.
-  const [newerAvec, setNewerAvec] = useState<{ latest: string; notes?: string } | null>(null);
+  const [newerAvec, setNewerAvec] = useState<{ latest: string; notes?: string; notHere?: string } | null>(null);
   useEffect(() => {
     if (source !== 'daemon' || !ready) return;
-    const look = () => void fetch(`${imageBase}/update`).then((r) => (r.ok ? r.json() : undefined)).then((u?: { available?: boolean; latest?: string; notes?: string }) => {
-      if (!u?.available || !u.latest) return setNewerAvec(null);
+    const look = () => void fetch(`${imageBase}/update`).then((r) => (r.ok ? r.json() : undefined)).then((u?: { available?: boolean; latest?: string; notes?: string; notHere?: boolean; arch?: string }) => {
+      // Out, but not yet for this kind of Mac: said plainly, with nothing to run.
+      if (!u?.latest || !(u.available || u.notHere)) return setNewerAvec(null);
       let dismissed: string | null = null;
       try { dismissed = localStorage.getItem(UPDATE_DISMISSED); } catch { /* Shown again next time. */ }
-      setNewerAvec(dismissed === u.latest ? null : { latest: u.latest, ...(u.notes ? { notes: u.notes } : {}) });
+      setNewerAvec(dismissed === u.latest ? null : { latest: u.latest, ...(u.notes ? { notes: u.notes } : {}), ...(!u.available && u.notHere ? { notHere: u.arch === 'x64' ? 'Intel Macs' : 'this Mac' } : {}) });
     }, () => undefined);
     look();
     const hourly = setInterval(look, 3_600_000);
@@ -2043,7 +2044,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           {newerAvec && (
             <div className="mac-notice" data-quiet>
               <span className="mac-notice-text">
-                Avec {newerAvec.latest} is available. Run <code>avec update</code>.
+                {newerAvec.notHere ? <>Avec {newerAvec.latest} is out, but not yet for {newerAvec.notHere}.</> : <>Avec {newerAvec.latest} is available. Run <code>avec update</code>.</>}
               </span>
               {newerAvec.notes && (
                 <a className="text-button" href={newerAvec.notes} target="_blank" rel="noreferrer">

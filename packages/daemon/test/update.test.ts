@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { downloadAllowed, downloadRelease, newer, readRelease, startDaemon, tagVersion, thisInstall, UpdateChecker, type Fetch, type Install } from '../src/index.ts';
+import { downloadAllowed, downloadRelease, freshUpdateLine, newer, notHereLine, readRelease, releaseLine, startDaemon, tagVersion, thisInstall, UpdateChecker, type Fetch, type Install } from '../src/index.ts';
 
 const dirs: string[] = [];
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'avec-update-')); dirs.push(dir); return dir; };
@@ -106,7 +106,7 @@ test('a download that does not match its checksum is refused, and nothing is kep
   assert.equal(readFileSync(`${path}.sha256`, 'utf8'), `${good}  avec-0.4.1-darwin-arm64.tar.gz\n`);
 });
 
-test('the answer is kept for a day, across restarts, and asks with a generic user agent', async () => {
+test('the answer is kept for an hour, across restarts, and asks with a generic user agent', async () => {
   const dir = temp();
   let now = 1_000_000;
   const { fetcher, calls } = github(release());
@@ -115,13 +115,13 @@ test('the answer is kept for a day, across restarts, and asks with a generic use
   assert.deepEqual(status, { current: '0.4.0', latest: '0.4.1', available: true, notes: 'https://github.com/ocho-git/avec/releases/tag/v0.4.1', checkedAt: 1_000_000, kind: 'release' });
   assert.equal(calls[0]!.url, 'https://api.github.com/repos/ocho-git/avec/releases/latest');
   assert.equal(calls[0]!.agent, 'avec-update-check');
-  // A restart an hour later reads the saved answer.
-  now += 3_600_000;
+  // A restart half an hour later reads the saved answer.
+  now += 1_800_000;
   const again = new UpdateChecker({ dir, install: installed, fetch: fetcher, now: () => now, env: {}, arch: 'arm64' });
   assert.equal((await again.check())?.latest, '0.4.1');
   assert.equal(calls.length, 1);
-  // A day on, it asks again.
-  now += 86_400_000;
+  // An hour after the last ask, it asks again: other Macs notice a new release within the hour.
+  now += 1_800_000;
   await again.check();
   assert.equal(calls.length, 2);
   // An error is quiet: logged once, the last answer kept.
@@ -130,6 +130,57 @@ test('the answer is kept for a day, across restarts, and asks with a generic use
   assert.equal(await failing.check(), undefined);
   await failing.check();
   assert.equal(lines.length, 1);
+});
+
+test('a failed ask an hour on keeps the answer from before', async () => {
+  const dir = temp();
+  let now = 1_000_000;
+  let up = true;
+  const { fetcher } = github(release());
+  const flaky = (async (url: string, init?: RequestInit) => (up ? fetcher(url, init) : Promise.reject(new Error('offline')))) as unknown as Fetch;
+  const checker = new UpdateChecker({ dir, install: installed, fetch: flaky, now: () => now, env: {}, arch: 'arm64', log: () => undefined });
+  assert.equal((await checker.check())?.latest, '0.4.1');
+  up = false;
+  now += 3_600_000;
+  const status = await checker.check();
+  assert.equal(status?.latest, '0.4.1');
+  assert.equal(status?.available, true);
+  assert.equal(status?.checkedAt, 1_000_000, 'still the answer it had');
+});
+
+test('an Intel Mac told of a version with no download for it yet says so plainly, once in the log', async () => {
+  const armOnly = release('v0.5.1', { assets: [asset('avec-0.5.1-darwin-arm64.tar.gz'), asset('avec-0.5.1-darwin-arm64.tar.gz.sha256')] });
+  const lines: string[] = [];
+  const checker = new UpdateChecker({ dir: temp(), install: installed, fetch: github(armOnly).fetcher, env: {}, arch: 'x64', log: (line) => lines.push(line) });
+  const status = await checker.check();
+  assert.equal(status?.available, false);
+  assert.equal(status?.notHere, true);
+  assert.equal(status?.arch, 'x64');
+  await checker.check();
+  assert.equal(lines.filter((l) => l.includes('0.5.1 is out, but not yet for Intel Macs')).length, 1);
+  assert.equal(notHereLine('0.5.1', 'x64'), 'Avec 0.5.1 is out, but not yet for Intel Macs.');
+  assert.equal(releaseLine(readRelease(armOnly, 'x64'), installed, 'x64'), 'Avec 0.5.1 is out, but not yet for Intel Macs.');
+  assert.equal(releaseLine(readRelease(armOnly, 'arm64'), installed, 'arm64'), 'Avec 0.5.1 is available: run `avec update`.');
+  // A git checkout updates by pulling: it is told either way.
+  assert.equal(releaseLine(readRelease(armOnly, 'x64'), { version: '0.4.0', kind: 'source' }, 'x64'), 'Avec 0.5.1 is available: run `avec update`.');
+  // The same version on an Apple silicon Mac is simply available.
+  const arm = new UpdateChecker({ dir: temp(), install: installed, fetch: github(armOnly).fetcher, env: {}, arch: 'arm64' });
+  assert.equal((await arm.check())?.notHere, undefined);
+});
+
+test('status and doctor ask GitHub afresh, and fall back to the daemon’s answer offline or when turned off', async () => {
+  const { fetcher, calls } = github(release('v0.5.1'));
+  assert.equal(await freshUpdateLine(undefined, { install: installed, fetch: fetcher, arch: 'arm64', env: {} }), 'Avec 0.5.1 is available: run `avec update`.');
+  assert.equal(calls.length, 1, 'asked afresh, not the cached answer');
+  assert.equal(await freshUpdateLine('Avec 0.4.1 is available: run `avec update`.', { install: { version: '0.5.1', kind: 'release' }, fetch: fetcher, arch: 'arm64', env: {} }), undefined, 'up to date now, whatever the daemon last heard');
+  const offline = (async () => { throw new Error('offline'); }) as unknown as Fetch;
+  assert.equal(await freshUpdateLine('cached line', { install: installed, fetch: offline, env: {} }), 'cached line');
+  // Slow: the short timeout gives up and the cached answer is said.
+  const slow = (async (_url: string, init?: RequestInit) => new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('timeout'))))) as unknown as Fetch;
+  const started = Date.now();
+  assert.equal(await freshUpdateLine('cached line', { install: installed, fetch: slow, env: {}, timeoutMs: 50 }), 'cached line');
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(await freshUpdateLine('cached line', { install: installed, fetch: fetcher, env: { AVEC_NO_UPDATE_CHECK: '1' } }), 'cached line');
 });
 
 test('AVEC_NO_UPDATE_CHECK=1 turns the check off', async () => {

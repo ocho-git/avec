@@ -1,4 +1,6 @@
-// Is there a newer Avec? Asks GitHub's latest release once a day and sends nothing about this Mac. An installed
+// Is there a newer Avec? Asks GitHub's latest release once an hour and sends nothing about this Mac (one plain
+// unauthenticated request, far under GitHub's limit of 60 an hour). The CLI's status, doctor and update --check ask
+// afresh themselves, falling back to the daemon's answer when GitHub does not answer quickly. An installed
 // release updates itself at an idle moment (no turn, no capture), keeping the one before for `avec rollback`;
 // `avec update --off` stops that. A source checkout is only told to pull. The CLI downloads and checks a release
 // with the same code.
@@ -15,7 +17,7 @@ import { guarded } from './guard.ts';
 /** Where releases come from. A fork changes this one line. */
 export const REPO = 'ocho-git/avec';
 
-const DAY = 86_400_000;
+const HOUR = 3_600_000;
 const CACHE = 'update.json';
 /** `{ on: boolean, tried?: version }`: whether updates install themselves, and the last version that was tried. */
 export const AUTO_FILE = 'auto-update.json';
@@ -120,10 +122,10 @@ export function readRelease(body: any, arch = macArch(), repo = REPO): Release |
 export type Fetch = typeof fetch;
 
 /** The newest release. Throws when GitHub does not answer. */
-export async function latestRelease(fetcher: Fetch = fetch, arch = macArch(), repo = REPO): Promise<Release | undefined> {
+export async function latestRelease(fetcher: Fetch = fetch, arch = macArch(), repo = REPO, timeoutMs = 10_000): Promise<Release | undefined> {
   const res = await fetcher(`${releasesBase() ?? 'https://api.github.com'}/repos/${repo}/releases/latest`, {
     headers: { accept: 'application/vnd.github+json', 'user-agent': 'avec-update-check' },
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (res.status === 404) return undefined;
   if (!res.ok) throw new Error(`GitHub answered ${res.status}.`);
@@ -139,6 +141,10 @@ export interface UpdateStatus {
   kind: 'release' | 'source';
   /** A version that did not start after an update; Avec went back to the one before. */
   failed?: string;
+  /** A newer release is out, but has no download for this kind of Mac yet (an Intel Mac, so far). */
+  notHere?: true;
+  /** This Mac's kind: `x64` is an Intel Mac. */
+  arch?: string;
 }
 
 export interface CheckerOptions {
@@ -180,10 +186,10 @@ export class UpdateChecker {
 
   #now = () => (this.#options.now ?? Date.now)();
 
-  /** Asks GitHub, unless the last answer is less than a day old. */
+  /** Asks GitHub, unless the last answer is less than an hour old. A failed ask keeps the answer before. */
   async check(): Promise<UpdateStatus | undefined> {
     if (this.off) return undefined;
-    if (this.#found && this.#now() - this.#found.checkedAt < DAY) { this.maybeInstall(); return this.status(); }
+    if (this.#found && this.#now() - this.#found.checkedAt < HOUR) { this.maybeInstall(); return this.status(); }
     try {
       const release = await latestRelease(this.#options.fetch ?? fetch, this.#options.arch ?? macArch());
       this.#found = { checkedAt: this.#now(), ...(release ? { release } : {}) };
@@ -194,8 +200,14 @@ export class UpdateChecker {
       this.#logged = true;
     }
     this.maybeInstall();
-    return this.status();
+    const now = this.status();
+    if (now?.notHere && now.latest && this.#toldNotHere !== now.latest) {
+      this.#toldNotHere = now.latest;
+      (this.#options.log ?? console.log)(`${new Date().toISOString()} ${notHereLine(now.latest, now.arch)}`);
+    }
+    return now;
   }
+  #toldNotHere: string | undefined;
 
   /**
    * An installed release with a newer one waiting installs it now if Avec is idle and the owner has not turned this
@@ -227,12 +239,11 @@ export class UpdateChecker {
     child.unref();
   }
 
-  /** At start, then once the last answer is a day old: looked at hourly, asked daily. */
+  /** At start, then hourly: GitHub is asked once the last answer is an hour old, and an update waiting for an idle moment is looked at. */
   start(): void {
     if (this.off || this.#timer) return;
     void this.check();
-    // Hourly: the check itself asks GitHub once a day; an update waiting for an idle moment is looked at each time.
-    this.#timer = setInterval(guarded('the update check', () => this.check()), DAY / 24);
+    this.#timer = setInterval(guarded('the update check', () => this.check()), HOUR);
     this.#timer.unref();
   }
 
@@ -247,8 +258,10 @@ export class UpdateChecker {
     const release = this.#found.release, current = this.install.version;
     // An installed release can only move to a release with this Mac's archive.
     const available = !!release && newer(release.version, current) && (this.install.kind === 'source' || !!release.archive);
+    const notHere = !!release && newer(release.version, current) && !available;
     const failed = autoUpdate(this.#options.dir).failed;
-    return { current, ...(release ? { latest: release.version } : {}), available, ...(failed ? { failed } : {}), ...(release?.notes ? { notes: release.notes } : {}), checkedAt: this.#found.checkedAt, kind: this.install.kind };
+    const arch = this.#options.arch ?? macArch();
+    return { current, ...(release ? { latest: release.version } : {}), available, ...(notHere ? { notHere: true as const, arch } : {}), ...(failed ? { failed } : {}), ...(release?.notes ? { notes: release.notes } : {}), checkedAt: this.#found.checkedAt, kind: this.install.kind };
   }
 }
 
@@ -308,3 +321,27 @@ export const sourceAdvice = (root: string): string =>
 
 /** The one line for status, open and doctor. */
 export const updateLine = (latest: string): string => `Avec ${latest} is available: run \`avec update\`.`;
+
+/** A newer release with no download for this kind of Mac yet, said plainly instead of nothing. */
+export const notHereLine = (latest: string, arch: string = macArch()): string => `Avec ${latest} is out, but not yet for ${arch === 'x64' ? 'Intel Macs' : 'this Mac'}.`;
+
+/** The line a newer release calls for on this install, if any. */
+export function releaseLine(release: Release | undefined, install: Pick<Install, 'version' | 'kind'>, arch = macArch()): string | undefined {
+  if (!release || !newer(release.version, install.version)) return undefined;
+  return install.kind === 'source' || release.archive ? updateLine(release.version) : notHereLine(release.version, arch);
+}
+
+/**
+ * What `avec status` and `avec doctor` say about updates: GitHub asked afresh, with a short timeout, so a version
+ * published a minute ago shows; offline or slow, the daemon's last answer (`cached`) instead. Nothing when the
+ * check is turned off.
+ */
+export async function freshUpdateLine(cached: string | undefined, options: { install?: Pick<Install, 'version' | 'kind'>; fetch?: Fetch; arch?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<string | undefined> {
+  if ((options.env ?? process.env).AVEC_NO_UPDATE_CHECK === '1') return cached;
+  const arch = options.arch ?? macArch();
+  try {
+    return releaseLine(await latestRelease(options.fetch ?? fetch, arch, REPO, options.timeoutMs ?? 3000), options.install ?? thisInstall(), arch);
+  } catch {
+    return cached;
+  }
+}

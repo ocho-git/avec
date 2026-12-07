@@ -8,7 +8,7 @@ import { logEvents, redactReport } from './report.ts';
 import { dirname, join, resolve } from 'node:path';
 import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { avecHome, defaultPort, downloadRelease, latestRelease, newer, OWNER_HEADER, readOwnerKey, sourceAdvice, startDaemon, thisInstall, updateLine } from '@avec/daemon';
+import { avecHome, defaultPort, downloadRelease, freshUpdateLine, latestRelease, newer, notHereLine, OWNER_HEADER, readOwnerKey, sourceAdvice, startDaemon, thisInstall, updateLine } from '@avec/daemon';
 import type { Lane } from '@avec/protocol';
 import { CODEX_VERSION } from '../../daemon/src/codex/rpc.ts';
 import { claudePluginInstalled, claudePluginVersion, codexPluginInstalled, installedPluginCopies, pinPluginNode, stableNode } from './plugin-node.ts';
@@ -28,7 +28,7 @@ const pidFile = join(home, 'daemon.pid');
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginDir = join(here, '..', '..', 'plugin');
 
-type Health = { seq: number; lanes: number; listening?: number; pid?: number; keptAlive?: boolean; update?: { available?: boolean; latest?: string } };
+type Health = { seq: number; lanes: number; listening?: number; pid?: number; keptAlive?: boolean; update?: { available?: boolean; latest?: string; notHere?: boolean; arch?: string } };
 const health = async (): Promise<Health | undefined> => {
   try {
     const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(1500) });
@@ -171,9 +171,14 @@ async function chosenSimulator(): Promise<string> {
   return booted.udid;
 }
 
-/** One line when the daemon has seen a newer Avec. */
-const newerAvec = (state: Health | undefined): string | undefined =>
-  state?.update?.available && typeof state.update.latest === 'string' ? updateLine(state.update.latest) : undefined;
+/** One line when the daemon has seen a newer Avec (or one not out for this kind of Mac yet). */
+const cachedNewer = (state: Health | undefined): string | undefined =>
+  typeof state?.update?.latest !== 'string' ? undefined
+    : state.update.available ? updateLine(state.update.latest)
+    : state.update.notHere ? notHereLine(state.update.latest, state.update.arch)
+    : undefined;
+/** The same, asked of GitHub afresh (a few seconds at most), the daemon's answer when it does not answer. */
+const newerAvec = (state: Health | undefined): Promise<string | undefined> => freshUpdateLine(cachedNewer(state));
 /**
  * The last check of `avec doctor`: Avec pings this checkout's linked Claude chat down its open stream and waits for
  * the answer. Undefined where the daemon is older or the folder is no lane.
@@ -199,7 +204,7 @@ async function showReadiness(roundTrip = false): Promise<void> {
       : '○ Claude chat: no linked chat answered within 10 s. Open a Claude chat in this project and type /avec.');
   }
   // A warning, never a failure.
-  const update = newerAvec(await health());
+  const update = await newerAvec(await health());
   if (update) console.log(`○ ${update}`);
   const answered = typeof chat === 'object' && chat.answered;
   if (report.ready && (answered || !roundTrip)) console.log(roundTrip ? 'Working: the canvas and the linked Claude chat reach each other.' : 'Project checks passed.');
@@ -292,7 +297,7 @@ try {
       if (!process.argv.includes('--no-browser')) spawn('open', [url], { stdio: 'ignore' }).on('error', () => {});
       console.log(claudePluginInstalled() ? 'Claude Code: the Avec plugin is installed. A chat in this project links by itself.' : `Claude Code: run avec setup claude, or start it here with  claude --plugin-dir "${pluginDir}"`);
       console.log('Codex: use its circle in the canvas to link your Codex app chat. Install the plugin with avec setup codex.');
-      const update = newerAvec(await health());
+      const update = await newerAvec(await health());
       if (update) console.log(update);
       break;
     }
@@ -527,7 +532,7 @@ try {
         : state ? `Not kept running${agent ? ': launchd is set up but this Avec was started by hand' : ''}. avec start hands it to launchd.`
         : agent ? `launchd is set to keep it running; if it is not back within a minute, see ${join(home, 'daemon.log')}.`
         : 'Not kept running. avec start runs it and has launchd keep it running.');
-      const update = newerAvec(state);
+      const update = await newerAvec(state);
       if (update) console.log(update);
       const stills = state ? ((await fetch(`${base}/stills`, { headers: ownerHeaders(), signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.json() : undefined), () => undefined)) as { stills: number; tiles: number; bytes: number; files: number; keepDays: number | null; old: { stills: number; bytes: number }; git?: { bytes: number; repos: number } } | undefined) : undefined;
       if (stills) {
@@ -613,9 +618,19 @@ async function update(checkOnly: boolean): Promise<void> {
   const say = (line: string) => { if (!auto) console.log(line); };
   const install = thisInstall();
   if (install.kind === 'source' && !checkOnly) { say(sourceAdvice(install.root)); return; }
-  const release = await latestRelease();
+  let release: Awaited<ReturnType<typeof latestRelease>>;
+  try {
+    release = await latestRelease(undefined, undefined, undefined, auto ? 10_000 : 5000);
+  } catch (error) {
+    // Offline: what the daemon last heard, said as that.
+    const cached = checkOnly ? cachedNewer(await health()) : undefined;
+    if (cached) { console.log(`GitHub did not answer, so this is what Avec last heard: ${cached}`); return; }
+    throw new Error(`GitHub did not answer (${error instanceof Error ? error.message : error}). Try again when online.`);
+  }
   if (!release || !newer(release.version, install.version)) { say(`Avec ${install.version} is the newest version.`); return; }
   if (to && release.version !== to) return; // Asked for one version; the newest is another: the next check decides.
+  // Out, but with no download for this kind of Mac yet: said plainly, and nothing to install.
+  if (install.kind === 'release' && !release.archive) { say(notHereLine(release.version)); return; }
   const notes = release.notes ? ` Notes: ${release.notes}` : '';
   if (checkOnly || install.kind === 'source') {
     console.log(`Avec ${release.version} is available (this is ${install.version}).${notes}`);
