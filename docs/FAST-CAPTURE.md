@@ -316,6 +316,19 @@ Estimated or chosen, not measured:
 
 **Measured first** (scratch Vite + React app, four pages: two routes in light and dark, an edit to the title, three rounds): cold, 3.6 to 3.8 s for the four stills; warm, 1.8 to 1.9 s from the save, every title right, every page took the update without a reload. On a heavier app the gap should be wider, since load, fonts and data are what the warm path skips; not measured yet.
 
+**Built** (4318c89, `capture/web-warm.ts`): behind the project's hot reload setting, off by default. The pages the owner's page says are in view (the `interest` list, up to 12) are kept open; any other page is taken cold as before. Tests: a page kept open takes the update without loading again and its still shows it; a page that reloaded itself or shows the error overlay is taken cold; at most 12 pages per project, oldest closed first; the wait for the HMR line ends on the line or after the time given.
+
+**Measured through the daemon** (the same app behind Avec's proxy, the four pages in view, a turn per edit of the title, four turns each way):
+
+| From the save to all four stills of the version | Seconds |
+| --- | --- |
+| Hot reload off (cold pages) | 4.8 to 4.9 |
+| Hot reload on (warm pages) | 2.5 to 6.0: 2.5 and 3.1 twice, 4.8 and 6.0 once each |
+
+- Every version's four stills differ from the version before (new picture, a change above 0), so no warm page was shot before its update.
+- The two slow turns look like the 3 s wait for an HMR line that did not come in time; not looked into. The first still arrives 1.1 to 1.4 s after the save either way: making the version and the queue, not the page.
+- On this small app the gain is about 2 s a turn for four pages. A heavier app (fonts, data, a long load) should gain more; not measured.
+
 ## Open for Jip
 
 1. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.
