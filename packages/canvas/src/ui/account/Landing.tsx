@@ -1,8 +1,9 @@
 // avec.dev for someone not signed in: what Avec is and why you would want it, a prompt that sets it up from inside
-// Claude Code, a real canvas to look around in, one change from comment to new version, and a way to sign in.
+// Claude Code, a sample canvas to look around in, one change from comment to new version, and a way to sign in.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RoomApi } from '../../auth/api.ts';
 import { releaseNotes, VERSION } from '../../release.ts';
+import { STORY } from './demo-story.ts';
 import { isEmailSignInLink } from '../../route.ts';
 import { CheckIcon, CloseIcon } from '../icons.tsx';
 import { Logo } from '../Logo.tsx';
@@ -22,13 +23,13 @@ export const PROMPT = `Set up Avec for this app.
 3. Make this app canvas-ready by following the canvas-ready skill that came with the Avec plugin.
 4. Tell me to click Share in the project's canvas when I want others to see it.`;
 
-/** One real change on the demo canvas: zwaailicht's AMBER alert, before and after Claude. */
-/** The demo opens on a real thread: Jip and Claude going back and forth over one screen, five versions long. */
-const DEMO = '/demo#thread=th_ZbAFpih5sunWOj74';
+/**
+ * The demo is Kova, a made-up money app (examples/demo-app), on a canvas built by fixtures/demo.ts. It opens on the
+ * thread the landing page tells: Mira asking for a bigger balance, and Claude's change.
+ */
+const DEMO = `/demo#thread=${STORY.thread}`;
 /** On a narrower page the frame is too small for a thread beside the screens: it opens on all of them instead. */
 const DEMO_WIDE = '(min-width: 1100px)';
-const BEFORE = '/demo/images/c1e5d19040456b8fa9717e28a9189637';
-const AFTER = '/demo/images/9d85b9bdc56db20a10560bbe61d8217d';
 
 export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void }) {
   // Back from a sign-in link sent by email: the sheet opens by itself, so the sign-in can finish.
@@ -71,15 +72,15 @@ export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void 
           <h2 id="change-title" className="landing-h2">
             One change, start to finish
           </h2>
-          <p className="landing-sub">From the same canvas. Jip asked on the screen itself; Claude changed the code on his Mac and took the screen again.</p>
+          <p className="landing-sub">From the same canvas. {STORY.who} asked on the screen itself; Claude changed the code on the Mac that runs the branch and took the screen again.</p>
           <div className="landing-steps">
-            <Shot src={BEFORE} label="Before" />
+            <Shot src={STORY.before} label="Before" />
             <div className="landing-thread">
-              <Bubble who="Jip" text="Make the background full color with the text white @claude" />
-              <Bubble who="Claude" agent text="Changed background to full orange and all text to white (title bold, description at 85% opacity)." />
+              <Bubble who={STORY.who} text={STORY.ask} />
+              <Bubble who="Claude" agent text={STORY.reply} />
               <p className="landing-thread-note">The reply is one line, with the before and after attached.</p>
             </div>
-            <Shot src={AFTER} label="After" />
+            <Shot src={STORY.after} label="After" />
           </div>
         </section>
 
@@ -162,7 +163,7 @@ function Prompt() {
 
 /**
  * Avec inside the Claude app, drawn to its proportions: the conversation on the left, the canvas in a browser tab on
- * the right. The conversation is Jip's own (a real thread on the canvas, and Claude's real reply); the canvas is live.
+ * the right. The conversation is the demo canvas's own thread (Mira's ask and Claude's reply); the canvas is live.
  * It takes the pointer only once asked, so the page still scrolls past it; on a phone it opens on its own page.
  */
 function Demo() {
@@ -188,7 +189,7 @@ function Demo() {
                 <Ico d={BACK} />
                 <Ico d={FORWARD} dim />
               </span>
-              <span className="lw-title">Set up Avec for zwaailicht</span>
+              <span className="lw-title">Set up Avec for kova</span>
               <Ico d={CHEVRON} small />
               <span className="lw-grow" />
               <span className="lw-ico">
@@ -203,13 +204,15 @@ function Demo() {
                 Ran 2 commands <Ico d={CHEVRON_RIGHT} small />
               </p>
               <p className="lw-you">
-                <span className="lw-who">Jip, on Incident</span>
-                this feels cramped @claude
+                <span className="lw-who">
+                  {STORY.who}, on {STORY.screen}
+                </span>
+                {STORY.ask}
               </p>
               <p className="lw-tool">
-                Edited IncidentDetail.swift <Ico d={CHEVRON_RIGHT} small />
+                Edited app.js and styles.css <Ico d={CHEVRON_RIGHT} small />
               </p>
-              <p className="lw-claude">Increased vertical padding from m to l so the strip has more breathing room.</p>
+              <p className="lw-claude">{STORY.reply}</p>
             </div>
             <div className="lw-compose" aria-hidden="true">
               <Ico d={PLUS} />
@@ -252,7 +255,7 @@ function Demo() {
               </span>
             </div>
             <div className="landing-window" data-live={live || undefined}>
-              <iframe src={src} title="A real canvas: zwaailicht" loading="lazy" tabIndex={live ? 0 : -1} />
+              <iframe src={src} title="A sample canvas: Kova, a made-up money app" loading="lazy" tabIndex={live ? 0 : -1} />
               {!live && (
                 <button type="button" className="landing-window-cover" onClick={open}>
                   <span className="landing-window-cta">Look around</span>
@@ -297,7 +300,7 @@ function Shot({ src, label }: { src: string; label: string }) {
   return (
     <figure className="landing-shot">
       <div className="landing-phone">
-        <img src={src} alt={`zwaailicht, ${label.toLowerCase()}`} loading="lazy" decoding="async" draggable={false} />
+        <img src={src} alt={`Kova's home screen, ${label.toLowerCase()}`} loading="lazy" decoding="async" draggable={false} />
       </div>
       <figcaption>{label}</figcaption>
     </figure>
