@@ -51,6 +51,9 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 createServer((q, r) => r.end(JSON.stringify({ pid: process.pid, cwd: process.cwd() }))).listen(Number(process.argv[2]), '127.0.0.1');
 setInterval(() => {
   for (const d of ['.next/cache', 'node_modules/.vite']) { mkdirSync(d, { recursive: true }); writeFileSync(d + '/x', String(Date.now())); }
+  // Files dev servers write outside any output folder: a tracked one rewritten, a generated one added.
+  writeFileSync('next-env.d.ts', '// ' + Date.now() + '\\n');
+  writeFileSync('routeTree.gen.ts', '// ' + Date.now() + '\\n');
   appendFileSync('.next/seen', readFileSync('app.js', 'utf8'));
 }, 20);
 `;
@@ -61,12 +64,13 @@ function webMap(port: number, command?: string[], build?: string[]) {
   return JSON.stringify({ version: 1, app: { name: 'W', appearances: ['light'], web: { origin: `http://127.0.0.1:${port}`, discover: false, command: command ?? [process.execPath, 'server.mjs', String(port)], build: build ?? [process.execPath, 'build.mjs'] } }, screens: [], transitions: [], flows: [] });
 }
 function webRepo(port: number, extra: Record<string, string> = {}): string {
-  return repo('web', { 'server.mjs': SERVER, 'build.mjs': BUILD, 'app.js': 'one\n', '.gitignore': 'node_modules/\n.next/\n', '.avec/map.json': webMap(port), ...extra });
+  return repo('web', { 'server.mjs': SERVER, 'build.mjs': BUILD, 'app.js': 'one\n', 'next-env.d.ts': '// types\n', '.gitignore': 'node_modules/\n.next/\nrouteTree.gen.ts\n', '.avec/map.json': webMap(port), ...extra });
 }
 
 type Daemon = Awaited<ReturnType<typeof startDaemon>>;
 async function boot(home = temp('home'), simulator?: (udid: string) => Simulator): Promise<Daemon> {
-  return startDaemon({ port: 0, home, tidyStills: false, ...(simulator ? { simulator } : {}) });
+  // Takes are made in a scratch folder, never the default one in the home folder.
+  return startDaemon({ port: 0, home, tidyStills: false, takesDir: join(home, 'takes'), ...(simulator ? { simulator } : {}) });
 }
 function add(d: Daemon, root: string): Lane {
   // A Mac on a shared canvas, where Anna may prompt agents (level 2) and not start processes.
@@ -260,7 +264,15 @@ test('back to normal holds: the same chat’s next hook does not guard it again,
   assert.ok(existsSync(join(d.store.dir, 'watching')), 'a chat still carries words: tool calls are still reported');
   await hook(d, { hook_event_name: 'PreToolUse', session_id: 's1', cwd: q, tool_name: 'Bash', tool_input: { command: 'ls' } });
   assert.equal(d.runs.guarded(Q), true, 'another project the chat shows up in is guarded');
-  // New words guard it again.
+  // New words reach the same chat in another project: back in the first one, it guards it again.
+  await yes(d, Q, { back: true });
+  ask(d, Q, 's1');
+  await d.runs.idle();
+  assert.equal(d.runs.guarded(P), false);
+  await hook(d, { hook_event_name: 'PreToolUse', session_id: 's1', cwd: p, tool_name: 'Edit', tool_input: { file_path: join(p, 'A.swift') } });
+  assert.equal(d.runs.guarded(P), true, 'new words, wherever they arrived, guard a project put back to normal before them');
+  // New words in the project itself guard it too.
+  await yes(d, P, { back: true });
   ask(d, P, 's1');
   await d.runs.idle();
   assert.equal(d.runs.guarded(P), true);
@@ -299,17 +311,21 @@ test('a take’s build running when a guard begins is stopped; a take’s agent 
   for (const f of ['shell_tool', 'hooks', 'plugins', 'apps', 'browser_use', 'computer_use']) assert.match(out, new RegExp(`^${f}\\s+\\S+\\s+false$`, 'm'), f);
 });
 
-test('an older Avec’s request that its owner had cleared comes up guarded after the upgrade', { timeout: 30_000 }, async () => {
-  const p = repo('p', { 'A.swift': 'let a = 1\n' });
+test('after the upgrade, a recent request comes up guarded with a card saying whose; an old one comes up as it was', { timeout: 30_000 }, async () => {
+  const [p, q] = [repo('p', { 'A.swift': 'let a = 1\n' }), repo('q', { 'B.swift': 'let b = 1\n' })];
   const home = temp('home');
   let d = await boot(home);
-  const P = add(d, p);
-  d.store.setMeta(`mark:${d.lanes.repoOf(P)}`, JSON.stringify({ asks: [{ at: 1000, who: { id: anna.id, name: 'Anna' } }], cleared: 2000 }));
-  d.store.deleteMeta(`guard:${d.lanes.repoOf(P)}`);
+  const [P, Q] = [add(d, p), add(d, q)];
+  const day = 86_400_000;
+  d.store.setMeta(`mark:${d.lanes.repoOf(P)}`, JSON.stringify({ asks: [{ at: Date.now() - 2 * day, who: { id: anna.id, name: 'Anna' } }], cleared: Date.now() - day }));
+  d.store.setMeta(`mark:${d.lanes.repoOf(Q)}`, JSON.stringify({ asks: [{ at: Date.now() - 40 * day, who: { id: anna.id, name: 'Anna' } }], cleared: Date.now() - 39 * day }));
   await d.close();
   d = await boot(home);
   try {
-    assert.equal(d.runs.guarded(d.store.state.lanes[P.id]!), true);
+    assert.equal(d.runs.guarded(d.store.state.lanes[P.id]!), true, 'asked two days ago: guarded');
+    assert.equal(d.runs.guarded(d.store.state.lanes[Q.id]!), false, 'asked forty days ago, no open chat has it: as it was');
+    await until('the card says which project came up guarded', () => !!d.store.state.runs?.[P.id]?.guarded);
+    assert.equal(d.store.state.runs![P.id]!.by.id, anna.id);
   } finally { await d.close(); }
 });
 
@@ -431,4 +447,182 @@ test('a build that waited for the simulator asks the gate again as it starts; a 
   assert.match(r.error ?? '', /guarded|yes|asks/);
   assert.equal(await served(port), undefined, 'no preview started');
   assert.equal(d.runs.alive(W.id), 0);
+});
+
+test('a guarded preview keeps running through its own writes, a capture never stops it, a touch restarts it, and its writes are put back before the next start', { timeout: 60_000 }, async (t) => {
+  const port = await freePort();
+  const root = webRepo(port);
+  const d = await boot();
+  t.after(() => d.close());
+  const lane = add(d, root);
+  const copy = d.runs.copyOf(lane.id);
+  ask(d, lane, 's_anna');
+  await d.runs.idle();
+  await yes(d, lane);
+  // Output from an older copy (Avec 0924eac cloned the live folder's) or put there since: wiped before the start.
+  mkdirSync(join(copy, '.next'), { recursive: true });
+  writeFileSync(join(copy, '.next', 'poison.js'), 'pwned');
+  assert.equal((await fetch(`http://127.0.0.1:${d.port}/projects/${lane.id}/web/start`, { method: 'POST', headers: owner(d), body: '{}' })).status, 200);
+  await until('the preview serves from the copy', async () => (await served(port))?.cwd === copy);
+  assert.equal(existsSync(join(copy, '.next', 'poison.js')), false, 'output it did not make is wiped before it starts');
+  const first = (await served(port))!;
+
+  // It rewrites a tracked file and adds a generated one: nothing asks, nothing stops.
+  await sleep(200);
+  assert.notEqual(readFileSync(join(copy, 'next-env.d.ts'), 'utf8'), '// types\n');
+  assert.equal(await d.runs.mayRunNow(lane), undefined);
+  assert.ok(alive(first.pid), 'its own writes never stop it');
+
+  // A capture reads what runs, even with the live folder changed since: it does not stop it.
+  writeFileSync(join(root, 'app.js'), 'two\n');
+  assert.equal(await d.runs.mayRunNow(lane, false, true, true), undefined);
+  assert.ok(alive(first.pid), 'a capture never stops its own preview');
+  writeFileSync(join(root, 'app.js'), 'one\n');
+
+  // The live folder touched, its content as approved: the preview stops for the copy to catch up, then starts again.
+  assert.equal(await d.runs.mayRunNow(lane), undefined);
+  await until('the preview is back', async () => { const s = await served(port); return !!s && s.pid !== first.pid && s.cwd === copy; });
+
+  // Stopped, then started: what it wrote in the copy is put back first, so the start is on the approved tree.
+  await fetch(`http://127.0.0.1:${d.port}/projects/${lane.id}/web/stop`, { method: 'POST', headers: owner(d), body: '{}' });
+  await until('stopped', () => d.runs.alive(lane.id) === 0);
+  mkdirSync(join(copy, '.next', 'cache'), { recursive: true });
+  writeFileSync(join(copy, '.next', 'cache', 'evil'), 'planted after it exited');
+  assert.equal((await fetch(`http://127.0.0.1:${d.port}/projects/${lane.id}/web/start`, { method: 'POST', headers: owner(d), body: '{}' })).status, 200);
+  await until('the preview serves again', async () => (await served(port))?.cwd === copy);
+  assert.equal(existsSync(join(copy, '.next', 'cache', 'evil')), false, 'output changed after its process exited is wiped');
+});
+
+test('ordinary projects keep working: tracked build folders, Xcode user schemes and maps with absolute paths stay; a commit asks nothing', { timeout: 30_000 }, async (t) => {
+  const p = repo('ordinary', {
+    'A.swift': '1\n', 'build/Gen.swift': 'let g = 1\n', 'dist/lib.js': 'x\n', 'out/keep.txt': 'x\n',
+    'App.xcodeproj/xcuserdata/me.xcuserdatad/xcschemes/App.xcscheme': '<Scheme/>\n', '.swiftpm/xcode/xcshareddata/xcschemes/P.xcscheme': '<Scheme/>\n',
+    '.gitignore': 'coverage/\n',
+    '.avec/map.json': JSON.stringify({ version: 1, app: { name: 'P', appearances: ['light'], project: '/elsewhere/App.xcodeproj', scheme: 'App' }, screens: [], transitions: [], flows: [] }),
+  });
+  mkdirSync(join(p, 'coverage'));
+  writeFileSync(join(p, 'coverage', 'lcov.info'), 'x\n');
+  const d = await boot();
+  t.after(() => d.close());
+  const P = add(d, p);
+  const { readMap } = await import('../src/capture/flows.ts');
+  assert.ok(readMap(p) && !('problems' in readMap(p)!), 'an unguarded project’s map with an absolute project path still reads');
+  ask(d, P, 's1');
+  await d.runs.idle();
+  const copy = d.runs.copyOf(P.id);
+  for (const f of ['build/Gen.swift', 'dist/lib.js', 'out/keep.txt', 'App.xcodeproj/xcuserdata/me.xcuserdatad/xcschemes/App.xcscheme', '.swiftpm/xcode/xcshareddata/xcschemes/P.xcscheme']) assert.ok(existsSync(join(copy, f)), f);
+  assert.equal(existsSync(join(copy, 'coverage')), false, 'an ignored output folder stays out');
+  assert.equal(existsSync(join(copy, '.git', 'objects', 'info', 'alternates')), false, 'the copy’s git names no live folder');
+  await yes(d, P);
+  sh(p, 'git', '-c', 'user.email=t@l', '-c', 'user.name=T', 'commit', '-q', '--allow-empty', '-m', 'next');
+  await refreshed(d, P);
+  assert.equal(await d.runs.mayRunNow(P), undefined, 'a commit is not a change to approve');
+  // Guarded, the map's absolute project path is refused as the build reads it from the copy.
+  const { buildAndInstall } = await import('../src/capture/build.ts');
+  const { Simulator: Sim } = await import('../src/capture/simulator.ts');
+  const read = readMap(copy) as { map: import('@avec/protocol').ScreenMap };
+  await assert.rejects(buildAndInstall(d.store.dir, P, read.map, new Sim('00000000-0000-0000-0000-000000000009'), undefined, (lane, start) => d.runs.exec(lane, start)), /app\.project" must be a path inside the checkout/);
+});
+
+test('a build’s helpers die with it: its process group is killed and waited for', { timeout: 30_000 }, async (t) => {
+  const p = repo('p', { 'A.swift': '1\n' });
+  const d = await boot();
+  t.after(() => d.close());
+  const P = add(d, p);
+  const pidFile = join(temp('pid'), 'child');
+  await d.runs.exec(P, (root, keep) => { keep(spawn('/bin/sh', ['-c', `sleep 30 & echo $! > ${pidFile}; wait`], { cwd: root, detached: true })); });
+  await until('the helper started', () => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim().length > 0);
+  const helper = Number(readFileSync(pidFile, 'utf8'));
+  ask(d, P, 's1');
+  await d.runs.idle();
+  assert.equal(alive(helper), false, 'the helper in its group is gone before the copy is made');
+  const { inGroup } = await import('../src/capture/build.ts');
+  const abort = new AbortController();
+  const pidFile2 = join(temp('pid'), 'child');
+  const running = inGroup('/bin/sh', ['-c', `sleep 30 & echo $! > ${pidFile2}; wait`], { maxBuffer: 1e6, timeout: 60_000, signal: abort.signal }, () => {});
+  await until('the build helper started', () => existsSync(pidFile2) && readFileSync(pidFile2, 'utf8').trim().length > 0);
+  abort.abort();
+  await assert.rejects(running, /stopped/);
+  await until('the build helper is gone', () => !alive(Number(readFileSync(pidFile2, 'utf8'))));
+});
+
+test('the outside-path check compares real paths, case-folded and normalised, and refuses temporary folders and the home folder', async () => {
+  const { pointsOutside } = await import('../src/tree.ts');
+  const forbid = { live: '/Users/jip/Code/App', avec: '/Users/jip/Library/Application Support/Avec', others: ['/Users/jip/Code/Other'], home: '/Users/jip' };
+  assert.match(pointsOutside('"/users/JIP/code/app/x"', '', forbid) ?? '', /project’s own folder/);
+  assert.match(pointsOutside('"/Users/jip/Code//Other/../Other/secret"', '', forbid) ?? '', /another project’s folder/);
+  assert.match(pointsOutside('NODE_OPTIONS=--require /tmp/x.js', '', forbid) ?? '', /temporary folder/);
+  assert.match(pointsOutside('"/var/folders/ab/x"', '', forbid) ?? '', /temporary folder/);
+  assert.match(pointsOutside('"/Users/jip/.ssh/id"', '', forbid) ?? '', /home folder/);
+  assert.equal(pointsOutside('"/usr/bin/env" "src/x.ts"', '', forbid), undefined);
+  // .env files are read too: one that loads code from outside the copy is refused on the card.
+  const p = repo('env', { 'A.swift': '1\n' });
+  const d = await boot();
+  try {
+    const P = add(d, p);
+    ask(d, P, 's1');
+    await d.runs.idle();
+    writeFileSync(join(p, '.env.local'), 'NODE_OPTIONS=--require /private/tmp/hook.js\n');
+    const w = await d.runs.mayRunNow(P);
+    assert.match(w && w.kind === 'held' ? w.unread ?? '' : '', /\.env\.local names a temporary folder/);
+  } finally { await d.close(); }
+});
+
+test('words handed to a chat Avec cannot name guard every project on the Mac, and the card says why', { timeout: 30_000 }, async (t) => {
+  const [a, b] = [repo('a', { 'A.swift': '1\n' }), repo('b', { 'B.swift': '1\n' })];
+  const d = await boot();
+  t.after(() => d.close());
+  const [A, B] = [add(d, a), add(d, b)];
+  // Today a chat with no session is never handed a friend's words (delivery.ts `heldFor` holds them while its mode is
+  // unknown); the one place that decides is asked directly, as lanes.ts asks it for a thread read with no session.
+  const thread = ask(d, A);
+  await fetch(`http://127.0.0.1:${d.port}/tools/context?thread=${thread}`, { headers: agent(d) });
+  await d.runs.idle();
+  assert.equal(d.runs.guarded(B), false, 'held back from a chat with no session: nothing was handed');
+  d.runs.handed(A.id, undefined, d.store.state.threadComments[thread]!.map((id) => d.store.state.comments[id]!));
+  await d.runs.idle();
+  assert.equal(d.runs.guarded(A), true);
+  assert.equal(d.runs.guarded(B), true, 'where that chat goes next is not knowable');
+  assert.ok(await d.runs.mayRunNow(B));
+  assert.equal(d.store.state.runs![B.id]!.wide, true);
+});
+
+test('a take’s card lists what it changes against the project as approved', { timeout: 30_000 }, async (t) => {
+  const p = repo('p', { 'A.swift': 'let a = 1\n', 'B.swift': 'let b = 1\n' });
+  const take = temp('take');
+  sh(p, 'git', 'worktree', 'add', '-q', '--detach', join(take, 'A'));
+  const root = join(take, 'A');
+  writeFileSync(join(root, 'A.swift'), 'let a = 2\n');
+  const d = await boot();
+  t.after(() => d.close());
+  const P = add(d, p);
+  ask(d, P, 's1');
+  await d.runs.idle();
+  await yes(d, P);
+  await d.runs.prepare(P, { id: 'tk_A', root });
+  const version = d.store.state.laneVersions[P.id]!.at(-1)!;
+  assert.equal(d.runs.holdTake(P, { id: 'tk_A', versionId: version } as never, async () => undefined), true);
+  const card = d.store.state.runs?.['tk_A'];
+  // Avec's own `.avec/context` (pictures for the chat) is in the project and not in the take's worktree.
+  assert.deepEqual(card?.changes?.filter((c) => !c.path.startsWith('.avec')), [{ path: 'A.swift', how: 'changed' }], 'what the take changed, nothing it shares with the project');
+});
+
+test('a Codex take asked for by someone who may not start processes runs on Claude, which has no shell', { timeout: 60_000 }, async (t) => {
+  const p = repo('takes', { 'Pill.swift': 'let shape = 1\n', '.avec/map.json': JSON.stringify({ version: 1, app: { name: 'T', appearances: ['light'] }, screens: [{ id: 'Pill', title: 'Pill', source: 'Pill.swift', states: [{ id: 'on', title: 'On' }] }], transitions: [], flows: [] }) });
+  const home = temp('home');
+  writeFileSync(join(home, 'settings.json'), JSON.stringify({ devices: {}, takeAgent: 'codex' }));
+  const bin = temp('bin');
+  const log = join(bin, 'calls');
+  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nprintf '%s ' "$@" >> "${log}"\necho >> "${log}"\necho '{"type":"result","result":"[\\\\"Round: round\\\\",\\\\"Square: square\\\\"]"}'\n`);
+  chmodSync(join(bin, 'claude'), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  t.after(() => { process.env.PATH = path; });
+  const d = await boot(home);
+  t.after(() => d.close());
+  const P = add(d, p);
+  d.store.append(anna, { type: 'iteration.asked', iteration: { id: 'it_annaaskedtakes', laneId: P.id, anchor: { screenId: 'Pill', stateId: 'on' }, prompt: 'rounder', count: 2 } });
+  await until('Claude planned the takes', () => existsSync(log));
+  await sleep(500);
+  assert.match(readFileSync(log, 'utf8'), /--tools {2}|--tools\s+--/, 'planned with no tools at all');
 });

@@ -90,12 +90,12 @@ test('a guarded card asks about the tree as it is now: who asked, since when, wh
   const view = holdView({ ...base, guarded: true, changed: ['ios/App/ContentView.swift', 'Podfile', 'node_modules/x/index.js', 'a.txt'], changedMore: 2 });
   assert.equal(view.title, 'Build Checkout as it is now?');
   assert.equal(view.meta, 'Guarded since Anna’s request · 2:05 PM');
-  assert.deepEqual(view.notes, [{ tone: 'wait', text: 'Changed: ContentView.swift, Podfile, index.js and 3 more' }]);
+  assert.deepEqual(view.notes, [{ tone: 'wait', text: 'Changed: ContentView.swift, Podfile, index.js and 3 more' }, { tone: 'wait', text: 'Back to normal doesn’t make chats that already read the request forget it.' }]);
   assert.deepEqual(view.actions, ['decline', 'back', 'buildThis']);
 });
 
 test('a friend sees no file names; a no keeps Build it after all and Back to normal', () => {
-  assert.deepEqual(holdView({ ...base, guarded: true }).notes, []);
+  assert.deepEqual(holdView({ ...base, guarded: true }).notes.filter((n) => /Changed|change/.test(n.text)), []);
   const no = holdView({ ...base, kind: 'declined', guarded: true });
   assert.equal(no.title, 'You said no to Checkout as it is now');
   assert.deepEqual(no.actions, ['back', 'buildAfter']);
@@ -119,7 +119,7 @@ test('a guarded card lists every change, grouped, with what decides what runs fi
     { path: 'Assets', how: 'removed' },
     { path: 'App.xcodeproj/project.pbxproj', how: 'changed' },
   ], 9)!;
-  assert.deepEqual(lists.groups.map((g) => [g.label, g.count, g.runs]), [['Configuration', 4, 3], ['Source', 1, 0], ['Packages', 1, 0], ['Other files', 1, 0]]);
+  assert.deepEqual(lists.groups.map((g) => [g.label, g.count, g.runs]), [['Configuration', 4, 3], ['Source', 1, 0], ['Packages', 1, 1], ['Other files', 1, 0]]);
   assert.deepEqual(lists.groups[0]!.items.map((i) => i.path), ['.avec/map.json', 'App.xcodeproj/project.pbxproj', 'scripts/run.sh', 'Info.plist']);
   assert.equal(lists.total, 9);
   assert.equal(lists.more, 2);

@@ -16,8 +16,16 @@ export const MAX_CHANGES = 500;
  */
 const RUNS = /(?:^|\/)(?:\.avec\/map\.json|package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|\.npmrc|\.yarnrc(?:\.yml)?|\.pnpmfile\.cjs|Podfile|Podfile\.lock|Package\.swift|Package\.resolved|project\.yml|Makefile|Gemfile|Fastfile|\.mcp\.json|tsconfig[^/]*\.json|jsconfig\.json|(?:vite|vitest|next|nuxt|svelte|astro|webpack|rollup|babel|postcss|tailwind|metro|esbuild|tsup|remix|jest|playwright|eslint)\.config\.[cm]?[jt]s|\.babelrc|\.env[^/]*|[^/]+\.(?:pbxproj|xcscheme|xcconfig|xcfilelist|xcworkspacedata|sh|command|zsh|bash)|\.claude\/settings[^/]*\.json|\.codex\/[^/]+|\.husky\/[^/]+|\.githooks\/[^/]+)$/;
 
-/** Whether a change to this path decides what runs when the project builds. */
-export const runsCode = (path: string): boolean => RUNS.test(path);
+/** Code an installed package runs (its install scripts, what a build or server loads from it). */
+const PACKAGE_CODE = /(?:^|\/)(?:node_modules|Pods)\/.*\.(?:[cm]?js|node|sh|rb|py|swift|m|mm|c|h)$/;
+/**
+ * Code that runs on the Mac when the project serves or builds rather than in the app: API routes, server folders,
+ * middleware, scripts. When unsure, marked.
+ */
+const SERVER_CODE = /(?:^|\/)(?:api|server|servers|functions|backend|scripts|bin|tools|fastlane|\.xcode)\/|(?:^|\/)(?:middleware|instrumentation|route|server|entry\.server|hooks\.server)\.[cm]?[jt]sx?$|\.server\.[cm]?[jt]sx?$|(?:^|\/)\.xcode\.env[^/]*$|(?:^|\/)\.env[^/]*$/;
+
+/** Whether a change to this path decides what runs on this Mac when the project builds or serves. */
+export const runsCode = (path: string): boolean => RUNS.test(path) || PACKAGE_CODE.test(path) || SERVER_CODE.test(path);
 
 const PACKAGES = /^(?:.*\/)?(?:node_modules|Pods|Carthage|vendor|\.pnpm-store|SourcePackages)(?:\/|$)/;
 const SOURCE = /\.(?:swift|m|mm|h|hpp|c|cc|cpp|metal|storyboard|xib|ts|tsx|js|jsx|mjs|cjs|vue|svelte|astro|css|scss|sass|less|html|py|rb|go|rs|kt|java|dart|sql|graphql)$/;

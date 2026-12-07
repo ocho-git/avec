@@ -34,6 +34,12 @@ export interface IterationsOptions {
   takesDir?: string;
   agent?: () => TakeAgent;
   /**
+   * Whether the person who asked for an iteration may start processes on this Mac (level 3, or its owner). A Codex take
+   * for anyone else runs on Claude instead: Claude's takes have no shell tool (`--tools`), while whether Codex 0.169.1
+   * still offers one through `unified_exec` with `shell_tool` off is not proven (docs/OPEN.md).
+   */
+  mayRunCommands?: (laneId: Id, personId: Id) => boolean;
+  /**
    * The model for `claude` and `codex` runs (`takeModel` in `settings.json`). Without it, Claude takes run on the
    * model the lane's own agent last used, or Opus 5.5; never on the person's default from their own Claude settings.
    */
@@ -168,7 +174,7 @@ export class Iterations {
       `Answer with only a JSON array of ${it.count} strings.`,
       ...(source ? ['', 'The screen’s source:', '```', source, '```'] : []),
     ].join('\n');
-    const answer = await this.#run(it.laneId, 'plan', cwd, prompt, {}, 4 * 60_000, this.#signal(it.id));
+    const answer = await this.#run(it.laneId, 'plan', cwd, prompt, {}, 4 * 60_000, this.#signal(it.id), it.id);
     const list = parseDirections(answer, it.count);
     if (!list) throw new Error(`The agent did not answer with ${it.count} directions.`);
     return list;
@@ -201,7 +207,7 @@ export class Iterations {
         '',
         'When you are done, answer with one line of at most 100 characters saying what you did.',
       ].join('\n');
-      const said = oneLine(await this.#run(lane.id, 'take', dir, prompt, { AVEC_TAKE_LETTER: me.letter, AVEC_TAKE_DIRECTION: me.direction }, 20 * 60_000, this.#signal(id)), 140);
+      const said = oneLine(await this.#run(lane.id, 'take', dir, prompt, { AVEC_TAKE_LETTER: me.letter, AVEC_TAKE_DIRECTION: me.direction }, 20 * 60_000, this.#signal(id), id), 140);
       const tree = snapshot(dir);
       if (tree === fromTree) return void update('failed', { note: said ? `Nothing changed. ${said}` : 'The agent changed nothing.' });
       const files = diffTrees(dir, fromTree, tree).map((f) => ({ ...f, source: 'git' as const }));
@@ -244,8 +250,11 @@ export class Iterations {
     return controller.signal;
   }
 
-  async #run(laneId: Id, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number, signal?: AbortSignal): Promise<string> {
-    const agent = this.#agent();
+  async #run(laneId: Id, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number, signal?: AbortSignal, iterationId?: Id): Promise<string> {
+    const author = iterationId ? this.store.state.iterations[iterationId]?.author : undefined;
+    const asker = author?.kind === 'person' ? author.id : undefined;
+    const set = this.#agent();
+    const agent = set === 'codex' && asker && this.#options.mayRunCommands && !this.#options.mayRunCommands(laneId, asker) ? 'claude' : set;
     const named = this.#options.model?.();
     if (agent !== 'claude') return runAgent(agent, step, cwd, prompt, env, timeout, named, signal);
     const model = named ?? this.lanes.agentModel(laneId) ?? DEFAULT_CLAUDE_MODEL;

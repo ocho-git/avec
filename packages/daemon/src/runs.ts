@@ -26,12 +26,13 @@ import { MAX_CHANGES, own, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined,
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { gitForCopy } from './git.ts';
+import { avecGitAsync, gitForCopy } from './git.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
-import { CopyRefused, changedPaths, ensurePrivateDir, hashTree, pointsOutside, syncCopy, under, walk, writeGit, type Forbidden } from './tree.ts';
+import { CopyRefused, outputsHash, outputsIn, restoreCopy, wipeOutputs, changedPaths, ensurePrivateDir, hashTree, pointsOutside, syncCopy, under, walk, writeGit, type Forbidden } from './tree.ts';
 
 const system = { kind: 'system' } as const;
 
@@ -92,7 +93,8 @@ export function definesAvecServer(root: string): boolean {
 }
 
 /** A guarded project, as kept in `guard:<repo>`: since when, whose words, and the folders of its worktrees. */
-interface Guard { since: number; people: Who[]; roots: string[] }
+/** `wide`: words reached a chat Avec could not name, so every project on this Mac is guarded with this one. */
+interface Guard { since: number; people: Who[]; roots: string[]; wide?: true }
 
 /** A chat that was handed such words: whose, and the repositories it has been seen working in. Wording and reach only. */
 /**
@@ -153,6 +155,11 @@ export class Runs {
     // A lane never leaves a guarded repository because where its git folder points changed (lanes.ts `repoOf`).
     lanes.keepsRepo = (key) => this.store.meta(`guard:${key}`) !== undefined;
     this.#migrate();
+    // Copies made before output folders were left out may hold the live folder's caches: wiped before their next use.
+    if (this.store.meta('copies-outputs') !== '1') {
+      for (const lane of this.#lanes()) this.#wipe.add(lane.id);
+      this.store.setMeta('copies-outputs', '1');
+    }
     store.subscribe((entry) => this.#onEntry(entry));
     lanes.onSeen = (sessionId, lane) => this.see(sessionId, lane);
     lanes.onTool = (sessionId, tool, where) => this.tool(sessionId, tool, where);
@@ -167,6 +174,8 @@ export class Runs {
     rmSync(join(this.store.dir, 'watching'), { force: true });
     this.#syncWatch();
     lanes.onHanded = (laneId, sessionId, comments) => this.handed(laneId, sessionId, comments);
+    // The owner is told which projects came up guarded after the update, and why, with Back to normal on each card.
+    if (this.#migrated.length) setImmediate(() => { for (const lane of this.#migrated.splice(0)) void this.#refresh(lane).then(() => { if (!this.#closed) this.ask(lane, true); }); });
   }
 
   #closed = false;
@@ -242,12 +251,12 @@ export class Runs {
    * Someone's words are handed to an agent on this project: from now on it is guarded, in their name too. Whatever
    * runs its code now stops; each worktree's copy is made, so the card can say what changes from here.
    */
-  #guard(lane: Lane, people: Who[]): void {
+  #guard(lane: Lane, people: Who[], wide = false): void {
     const repo = this.lanes.repoOf(lane);
     const kept = read<Guard>(this.store.meta(`guard:${repo}`));
     const roots = [...new Set([...(kept?.roots ?? []), ...this.#roots(repo, undefined), lane.repoRoot])];
-    const g: Guard = { since: kept?.since ?? Date.now(), people: unique([...(kept?.people ?? []), ...people]), roots };
-    const same = kept && g.people.length === kept.people.length && roots.length === kept.roots.length;
+    const g: Guard = { since: kept?.since ?? Date.now(), people: unique([...(kept?.people ?? []), ...people]), roots, ...(wide || kept?.wide ? { wide: true as const } : {}) };
+    const same = kept && g.people.length === kept.people.length && roots.length === kept.roots.length && !!g.wide === !!kept.wide;
     if (same) return;
     this.store.setMeta(`guard:${repo}`, JSON.stringify(g));
     this.#syncWatch();
@@ -260,6 +269,7 @@ export class Runs {
     // this same turn: nothing started from the live folder keeps running once someone's words reach it. The copy is
     // brought up to date only once they are gone (`prepare`).
     const ids = new Set(covered.map((l) => l.id));
+    for (const id of ids) this.#wipe.add(id);
     for (const [id, owner] of this.#ownerOf) {
       if (!ids.has(owner)) continue;
       if (id !== owner) this.#options.stopTake?.(id);
@@ -302,6 +312,8 @@ export class Runs {
    * Holds kept by the Avecs before this one, read once: a repository whose requests still waited, or a lane held by
    * an older key, is guarded from when it began. Never weaker than what was kept.
    */
+  /** Projects that came up guarded from an older Avec's records: each gets its card once Avec is up, saying whose request. */
+  #migrated: Lane[] = [];
   #migrate(): void {
     for (const lane of this.#lanes()) {
       const repo = this.lanes.repoOf(lane);
@@ -309,8 +321,10 @@ export class Runs {
       const people: Who[] = [];
       let since = Date.now();
       const mark = read<{ asks?: { at: number; who: Who }[]; cleared?: number }>(this.store.meta(`mark:${repo}`));
-      // Under this Avec's rule words once handed stay in the chat: a mark cleared since still guards.
-      for (const a of mark?.asks ?? []) { people.push(a.who); since = Math.min(since, a.at); }
+      // Under this Avec's rule words once handed stay in the chat, so a mark cleared since can still guard: one asked in
+      // the last week, or one a chat that is still open received. Older ones come up as they were (the card says which
+      // came up guarded, and why).
+      for (const a of mark?.asks ?? []) if (this.#stillCarried(repo, a)) { people.push(a.who); since = Math.min(since, a.at); }
       const raw = this.store.meta(`run-hold:${lane.id}`);
       const old = read<{ by?: Who; also?: Who[]; since?: number }>(raw);
       if (old?.by) { people.push(old.by, ...(old.also ?? [])); since = Math.min(since, old.since ?? since); }
@@ -320,7 +334,23 @@ export class Runs {
       const unreadable = raw !== undefined && raw !== 'null' && !old;
       if (!people.length && !unreadable) continue;
       this.store.setMeta(`guard:${repo}`, JSON.stringify({ since, people: unique(people), roots: [lane.repoRoot] } satisfies Guard));
+      this.#migrated.push(lane);
     }
+  }
+
+  /** An older Avec's request on a repository that still matters after the update: recent, or held by an open chat. */
+  #stillCarried(repo: string, ask: { at: number; who: Who }): boolean {
+    if (Date.now() - ask.at < 7 * 86_400_000) return true;
+    const state = this.store.state;
+    for (const [commentId, d] of Object.entries(state.delivered)) {
+      const comment = own(state.comments, commentId);
+      if (!comment || comment.author.kind !== 'person' || judgedAs(comment.author) !== ask.who.id) continue;
+      const lane = own(state.lanes, own(state.threads, comment.threadId)?.anchor.laneId ?? '');
+      if (!lane || this.lanes.repoOf(lane) !== repo) continue;
+      // Open: never said it ended, and handed the words in the last month (a chat idle longer is taken as closed).
+      if (this.store.meta(`chat-ended:${d.sessionId}`) === undefined && Date.now() - d.at < 30 * 86_400_000) return true;
+    }
+    return false;
   }
 
   /**
@@ -334,10 +364,9 @@ export class Runs {
     if (sessionId) {
       const known = this.#source(sessionId);
       const repo = this.lanes.repoOf(lane);
-      // New words: the project is guarded again even if the owner had put it back to normal.
-      const cleared = { ...known?.cleared };
-      delete cleared[repo];
-      this.store.setMeta(`held-source:${sessionId}`, JSON.stringify({ people: unique([...(known?.people ?? []), ...people]), repos: { ...known?.repos, [repo]: known?.repos[repo] ?? Date.now() }, cleared } satisfies Source));
+      // New words, wherever they arrive: every project the owner put back to normal is guarded again once the chat is
+      // seen there, since the owner looked at the project before these words reached it.
+      this.store.setMeta(`held-source:${sessionId}`, JSON.stringify({ people: unique([...(known?.people ?? []), ...people]), repos: { ...known?.repos, [repo]: known?.repos[repo] ?? Date.now() }, cleared: {} } satisfies Source));
     }
     this.#guard(lane, people);
   }
@@ -350,7 +379,12 @@ export class Runs {
     const lane = this.#local(laneId);
     if (!lane) return;
     const by = this.restrictedAuthors(lane, comments);
-    if (by.length) this.hold(lane.id, by, sessionId || undefined);
+    if (!by.length) return;
+    if (sessionId) return this.hold(lane.id, by, sessionId);
+    // Handed to a chat Avec cannot name (a linked app's chat, a thread read without a session): where it goes next is
+    // not knowable, so every project on this Mac is guarded, and its card says why.
+    this.#guard(lane, by);
+    for (const each of this.#lanes()) if (this.#local(each.id)) this.#guard(each, by, true);
   }
 
   #source(sessionId: string | undefined): Source | undefined {
@@ -388,7 +422,7 @@ export class Runs {
   #dir(): string { return join(this.store.dir, 'copies'); }
   /** The lane's (or take's) private copy: one stable path, so build caches keyed on it stay warm. */
   copyOf(id: Id): string { return join(this.#dir(), safe(id)); }
-  #file(id: Id, what: 'copy' | 'hash' | 'approved' | 'base'): string { return join(this.#dir(), `${safe(id)}.${what}.json`); }
+  #file(id: Id, what: 'copy' | 'hash' | 'approved' | 'base' | 'outputs' | 'outputs-hash'): string { return join(this.#dir(), `${safe(id)}.${what}.json`); }
 
   /** One thing at a time on a copy. */
   #lock<T>(id: Id, fn: () => Promise<T>): Promise<T> {
@@ -409,10 +443,11 @@ export class Runs {
    * Brings the lane's (or take's) copy up to its live folder and hashes it, when the project is guarded: what the next
    * decision reads. What serves the copy stops first, if anything in it changes. Off the event loop.
    */
-  async prepare(lane: Lane, take?: { id: Id; root: string }): Promise<void> {
+  async prepare(lane: Lane, take?: { id: Id; root: string }, keepRunning = false): Promise<void> {
     if (this.#closed || !this.#guardOf(lane)) return;
     const id = take?.id ?? lane.id;
     const live = take?.root ?? lane.repoRoot;
+    let stopped = false;
     await this.#lock(id, async () => {
       if (this.#closed) return;
       const copy = this.copyOf(id);
@@ -420,18 +455,27 @@ export class Runs {
         await ensurePrivateDir(this.#dir());
         // Nothing started from the live folder runs on while its copy is made (a guard that just began killed them).
         if ([...this.#alive.get(id) ?? []].some((c) => this.#startedIn.get(c) !== copy)) { this.#kill(id); await this.#gone(id); }
-        // Nothing started from the copy sees it change: it is stopped, and gone, before the first file does.
-        const before = async () => { if (!take) this.#stop(lane); this.#kill(id); await this.#gone(id); };
-        const synced = await syncCopy(live, copy, this.#file(id, 'copy'), { git: 'all', folders: this.#nested(live), outputs: true }, before, this.#forbid(lane, id));
+        const busy = this.alive(id) > 0;
+        const ran = this.#ran.get(id);
+        // A capture of what runs never stops it: the tree it reads is the one that started, which the owner approved.
+        if (busy && keepRunning && ran) { this.#current.set(id, ran); return; }
+        const outputs = await this.#outputsFor(id, live);
+        // When the guard begins (and once after an update), output a copy may hold from before is wiped: a guarded build
+        // starts from caches of its own (Avec 0924eac cloned the live folder's).
+        if (this.#wipe.has(id) && !busy) { await wipeOutputs(copy, outputs); this.#wipe.delete(id); this.#forgetOutputs(id); }
+        // Nothing started from the copy sees it change: it is stopped, and gone, before the first file does. While it
+        // runs, only a change in the live folder stops it, never what it wrote itself.
+        const before = async () => { stopped = true; if (!take) this.#stop(lane); this.#kill(id); await this.#gone(id); };
+        const synced = await syncCopy(live, copy, this.#file(id, 'copy'), { git: 'all', folders: this.#nested(live), outputs }, before, this.#forbid(lane, id), busy);
+        if (synced.untouched && ran) { this.#current.set(id, ran); return; }
         let git: ReturnType<typeof gitForCopy>;
         try { git = gitForCopy(live); } catch { git = undefined; }
         await writeGit(copy, git);
-        // The copy as the update left it, with its own `.git` read again: one walk fewer.
-        const entries = new Map(synced.entries);
-        for (const [rel, e] of await walk(copy, { git: 'none', only: '.git' })) entries.set(rel, e);
-        const hashed = await hashTree(copy, this.#file(id, 'hash'), { git: 'none', outputs: true }, entries);
+        // Avec's own `.git` in the copy is never part of the tree: a commit is not a change to approve.
+        const hashed = await hashTree(copy, this.#file(id, 'hash'), { git: 'root', outputs }, synced.entries);
         this.#current.set(id, { hash: hashed.hash, files: hashed.files });
-        if (!existsSync(this.#file(id, 'approved')) && !existsSync(this.#file(id, 'base'))) await saveJson(this.#file(id, 'base'), Object.fromEntries(hashed.files));
+        // A take's changes are shown against its project's (`holdTake`): it has no base of its own.
+        if (!take && !existsSync(this.#file(id, 'approved')) && !existsSync(this.#file(id, 'base'))) await saveJson(this.#file(id, 'base'), Object.fromEntries(hashed.files));
       } catch (error) {
         const raw = error instanceof Error ? error.message : String(error);
         const unread = error instanceof CopyRefused ? raw : whyUnread(raw, live);
@@ -439,7 +483,30 @@ export class Runs {
         this.#current.set(id, { unread });
       }
     });
+    // A preview stopped only because the live folder was touched (the tree is still one the owner approved) starts again.
+    const cur = this.#current.get(id);
+    if (stopped && !take && !this.#closed && cur?.hash && this.#approved(id).includes(cur.hash)) this.#run(lane);
   }
+
+  /** Which folders are output in this project (`tree.ts` `outputsIn`), read from git there and kept for the copy. */
+  async #outputsFor(id: Id, live: string): Promise<(rel: string, name: string) => boolean> {
+    let ignored: string[] | undefined;
+    try { ignored = (await avecGitAsync(live, ['ls-files', '-z', '-o', '-i', '--exclude-standard', '--directory'], { work: true, maxBuffer: 64_000_000 })).split('\0').filter(Boolean); } catch { /* Not git: nothing is output. */ }
+    if (ignored) await saveJson(this.#file(id, 'outputs'), ignored).catch(() => undefined);
+    return outputsIn(ignored ?? []);
+  }
+  /** The same, as last read: what the copy's hash right before a start leaves out. */
+  #outputsKept(id: Id): (rel: string, name: string) => boolean {
+    return outputsIn(read<string[]>(readText(this.#file(id, 'outputs'))) ?? []);
+  }
+  /** Copies whose output folders are wiped before their next update: the guard just began, or Avec was updated. */
+  #wipe = new Set<Id>();
+  /** The tree that last started from each copy, with its files: what runs there until it exits. */
+  #ran = new Map<Id, Current>();
+  /** What the output folders of each copy held when its last process exited (`outputsHash`): checked before the next start. */
+  #outputsAt(id: Id): string | undefined { return readText(this.#file(id, 'outputs-hash'))?.trim() || undefined; }
+  #forgetOutputs(id: Id): void { rmSync(this.#file(id, 'outputs-hash'), { force: true }); }
+  #outputsSaving = new Map<Id, Promise<void>>();
 
   /** The same, then the card, for whatever just changed (a version, a turn's end, the guard itself). */
   async #refresh(lane: Lane): Promise<void> {
@@ -480,8 +547,8 @@ export class Runs {
   // The gate
 
   /** The same as `mayRun`, with a guarded project's copy brought up to date first (off the event loop): what every route asks. */
-  async mayRunNow(lane: Lane, serve = false, starting = false): Promise<Wait | undefined> {
-    await this.prepare(lane);
+  async mayRunNow(lane: Lane, serve = false, starting = false, keepRunning = false): Promise<Wait | undefined> {
+    await this.prepare(lane, undefined, keepRunning);
     if (this.#closed) throw new Error('Avec is stopping.');
     return this.mayRun(lane, serve, starting);
   }
@@ -522,9 +589,21 @@ export class Runs {
     }
     return this.#lock(id, async () => {
       const copy = this.copyOf(id);
+      const live = take?.root ?? lane.repoRoot;
+      const outputs = this.#outputsKept(id);
       let hashed: Awaited<ReturnType<typeof hashTree>>;
       try {
-        hashed = await hashTree(copy, this.#file(id, 'hash'), { git: 'none', outputs: true });
+        if (this.alive(id) === 0) {
+          // What the last process wrote in the copy is put back as approved, and its output folders are checked: changed
+          // since it exited (by anything but it) means wiped, so a build never starts on output it did not make.
+          const keep = new Set((this.#current.get(id)?.files ?? new Map(Object.entries(this.#baseline(id)))).keys());
+          await restoreCopy(live, copy, this.#file(id, 'copy'), { outputs }, keep);
+          await this.#outputsSaving.get(id);
+          const was = this.#outputsAt(id);
+          const now = await outputsHash(copy, outputs);
+          if (now.roots.length && now.hash !== was) await wipeOutputs(copy, outputs);
+        }
+        hashed = await hashTree(copy, this.#file(id, 'hash'), { git: 'root', outputs });
       } catch {
         throw new Error('Avec’s copy of this project is not ready. Build again.');
       }
@@ -535,6 +614,8 @@ export class Runs {
         throw new Error('This project changed since its tree was approved, so it asks again on the canvas.');
       }
       this.#options.executed?.(id, copy, tree);
+      this.#ran.set(id, { hash: tree, files: hashed.files });
+      this.#current.set(id, { hash: tree, files: hashed.files });
       // What it says back names the project, never the copy: the agent reads it.
       try {
         return scrubbed(await start(copy, this.#keep(id, lane.id, copy)), copy);
@@ -561,7 +642,7 @@ export class Runs {
   #forbid(lane: Lane, id: Id): Omit<Forbidden, 'live'> {
     const own = this.copyOf(id);
     const others = this.#lanes().filter((l) => l.id !== lane.id && !nests(l.repoRoot, lane.repoRoot) && !nests(lane.repoRoot, l.repoRoot)).map((l) => realOf(l.repoRoot));
-    return { avec: realOf(this.store.dir), others: [...others, ...this.#copies().filter((c) => c !== own)] };
+    return { avec: realOf(this.store.dir), others: [...others, ...this.#copies().filter((c) => c !== own)], home: realOf(homedir()) };
   }
   #copies(): string[] {
     return [...this.#ownerOf.keys(), ...this.#lanes().map((l) => l.id)].map((id) => this.copyOf(id));
@@ -572,6 +653,8 @@ export class Runs {
   #startedIn = new WeakMap<ChildProcess, string>();
   /** The lane a take (or lane) id belongs to. */
   #ownerOf = new Map<Id, Id>();
+  /** Process groups started from each copy or folder, by their leader's pid: a build's helpers outlive the leader. */
+  #groups = new Map<number, Id>();
   #keep(id: Id, laneId: Id, root: string): (child: ChildProcess) => void {
     return (child) => {
       if (child.exitCode !== null || child.signalCode !== null) return;
@@ -579,7 +662,19 @@ export class Runs {
       const set = this.#alive.get(id) ?? new Set();
       this.#alive.set(id, set.add(child));
       this.#startedIn.set(child, root);
-      const done = () => { set.delete(child); if (!set.size && this.#alive.get(id) === set) { this.#alive.delete(id); this.#ownerOf.delete(id); } };
+      if (child.pid) this.#groups.set(child.pid, id);
+      const done = () => {
+        set.delete(child);
+        if (set.size || this.#alive.get(id) !== set) return;
+        this.#alive.delete(id);
+        this.#ownerOf.delete(id);
+        // The last process from the copy is gone: what its output folders hold now is what it left.
+        if (root === this.copyOf(id)) {
+          const saving = outputsHash(root, this.#outputsKept(id)).then((h) => writeFile(this.#file(id, 'outputs-hash'), h.hash, { mode: 0o600 })).catch(() => undefined);
+          this.#outputsSaving.set(id, saving);
+          void saving.finally(() => { if (this.#outputsSaving.get(id) === saving) this.#outputsSaving.delete(id); });
+        }
+      };
       child.once('exit', done);
       child.once('error', done);
     };
@@ -591,10 +686,15 @@ export class Runs {
       try { child.kill('SIGKILL'); } catch { /* gone */ }
     }
   }
-  /** Resolves once none of them is alive; refuses to go on after 15 s. */
+  /** Resolves once none of them is alive, nor anything in their process groups; refuses to go on after 15 s. */
   async #gone(id: Id): Promise<void> {
     const deadline = Date.now() + 15_000;
-    while (this.#alive.get(id)?.size) {
+    const groupAlive = () => [...this.#groups].some(([pid, of]) => {
+      if (of !== id) return false;
+      try { process.kill(-pid, 0); return true; } catch { this.#groups.delete(pid); return false; }
+    });
+    while (this.#alive.get(id)?.size || groupAlive()) {
+      for (const [pid, of] of this.#groups) if (of === id) { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }
       if (Date.now() > deadline) throw new CopyRefused('A process started from this project is still running, so Avec does not change its copy under it.');
       await new Promise((r) => setTimeout(r, 25));
     }
@@ -649,9 +749,9 @@ export class Runs {
     if (!versionId) return;
     const first = this.lanes.newCheckout(lane.id) !== undefined;
     const no = this.store.meta(`guard-no:${lane.id}`);
-    if (card?.guarded && card.tree === cur.hash && card.unread === cur.unread && names(card, guard.people) && card.since === guard.since && !!card.firstBuild === first && (no ? runDeclined(card) : runOpen(card))) return;
+    if (card?.guarded && card.tree === cur.hash && card.unread === cur.unread && names(card, guard.people) && card.since === guard.since && !!card.wide === !!guard.wide && !!card.firstBuild === first && (no ? runDeclined(card) : runOpen(card))) return;
     this.store.append(system, {
-      type: 'run.waiting', laneId: lane.id, versionId, ...named(guard.people), since: guard.since, guarded: true,
+      type: 'run.waiting', laneId: lane.id, versionId, ...named(guard.people), since: guard.since, guarded: true, ...(guard.wide ? { wide: true as const } : {}),
       // Every change for the owner's yes (`changes`, grouped on the card); `changed` for canvases before it.
       ...(cur.hash ? { tree: cur.hash } : {}), ...(changed.length ? { changed: changed.slice(0, 30).map((c) => c.path), ...(changed.length > 30 ? { changedMore: changed.length - 30 } : {}), changes: changed.slice(0, MAX_CHANGES), changeCount: changed.length } : {}),
       ...(first ? { firstBuild: true as const } : {}), ...(no ? { declined: no } : {}), ...(cur.unread ? { unread: cur.unread } : {}), closes: true,
@@ -695,7 +795,10 @@ export class Runs {
     this.#takes.set(take.id, { build });
     const card = state.runs?.[take.id];
     if (runOpen(card) && card.tree === cur?.hash && names(card, unique(people))) return true;
-    this.store.append(system, { type: 'run.waiting', laneId: take.id, versionId, ...named(people.length ? unique(people) : [{ id: NEW_CHECKOUT_BY, name: lane.title }]), ...(first ? { firstBuild: true as const } : {}), ...(guard ? { guarded: true as const, since: guard.since, ...(cur?.hash ? { tree: cur.hash } : {}), ...(cur?.unread ? { unread: cur.unread } : {}) } : {}) });
+    // What the take changes, against the project as its owner last approved it (or as it was when the guard began).
+    const changed = cur?.files ? changedPaths(this.#baseline(lane.id), cur.files) : [];
+    const changes = changed.length ? { changed: changed.slice(0, 30).map((c) => c.path), ...(changed.length > 30 ? { changedMore: changed.length - 30 } : {}), changes: changed.slice(0, MAX_CHANGES), changeCount: changed.length } : {};
+    this.store.append(system, { type: 'run.waiting', laneId: take.id, versionId, ...named(people.length ? unique(people) : [{ id: NEW_CHECKOUT_BY, name: lane.title }]), ...(first ? { firstBuild: true as const } : {}), ...(guard ? { guarded: true as const, since: guard.since, ...(cur?.hash ? { tree: cur.hash } : {}), ...(cur?.unread ? { unread: cur.unread } : {}), ...changes } : {}) });
     return true;
   }
 

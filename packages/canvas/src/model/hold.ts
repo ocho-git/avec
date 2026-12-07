@@ -54,6 +54,8 @@ export interface HoldInput {
   /** Every change (up to MAX_CHANGES) and how many there were: the owner's alone, listed in full on the card. */
   changes?: readonly Change[];
   changeCount?: number;
+  /** Someone's words reached a chat Avec could not name: every project on this Mac is guarded with this one. */
+  wide?: boolean;
 }
 
 /** One group of a guarded card's changes: Source, Configuration, Packages, Other files. */
@@ -200,6 +202,9 @@ export function changeLists(changes: readonly Change[], count = changes.length):
 function guardedView(input: HoldInput, before: HoldNote[], answers: boolean): HoldView {
   const notes = [...before];
   const changes = input.changes?.length ? changeLists(input.changes, input.changeCount) : undefined;
+  // Said once, beside Back to normal: going back does not take the request out of a chat that already read it.
+  if (answers) notes.push({ tone: 'wait', text: 'Back to normal doesn’t make chats that already read the request forget it.' });
+  if (input.wide) notes.unshift({ tone: 'warn', text: 'The request reached a chat Avec couldn’t name, so every project on this Mac is guarded.' });
   if (changes?.runs) notes.unshift({ tone: 'warn', text: `${changes.runs} of the changes decide what runs when it builds.` });
   if (changes) notes.unshift({ tone: 'wait', text: `${changes.total} change${changes.total === 1 ? '' : 's'} since your last yes.` });
   else if (input.changed?.length) notes.unshift({ tone: 'wait', text: `Changed: ${changedLine(input.changed, input.changedMore)}` });

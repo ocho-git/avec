@@ -7,7 +7,7 @@ import { join, resolve, relative } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createConnection } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { Lane } from '@avec/protocol';
+import { mapPathProblems, type Lane } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
 import { discoverWebPages, type DiscoveryResult } from './web-catalog.ts';
 import { syncWebRoutes } from './routes.ts';
@@ -63,6 +63,9 @@ export class WebProjects {
   #mapIn(lane: Lane, root: string, live: ReturnType<typeof readMap>) {
     const read = root === lane.repoRoot ? live : readMap(root);
     if (!read || 'problems' in read || !read.map.app.web) throw Error(read && 'problems' in read ? read.problems.join(' ') : 'Configure app.web in .avec/map.json first.');
+    // From Avec's copy (a guarded project): every path the map names stays in it.
+    const paths = root === lane.repoRoot ? [] : mapPathProblems(read.map);
+    if (paths.length) throw Error(paths.join(' '));
     return read.map.app.web;
   }
   start(lane: Lane): Promise<object> {
@@ -188,7 +191,7 @@ export class WebProjects {
     if (!read || 'problems' in read || !read.map.app.web?.build) return { ok: false, errors: 'Set app.web.build to the project’s build command in .avec/map.json.' };
     const started = Date.now();
     const stops = this.#stops.get(lane.id) ?? 0;
-    return this.exec(lane, (root) => new Promise<{ ok: boolean; seconds: number; errors?: string }>(resolveResult => {
+    return this.exec(lane, (root, keep) => new Promise<{ ok: boolean; seconds: number; errors?: string }>(resolveResult => {
       if ((this.#stops.get(lane.id) ?? 0) !== stops) return resolveResult({ ok: false, seconds: 0, errors: 'The build was stopped: the project is guarded.' });
       // The command and its folder from the folder the gate handed over (the approved copy, while guarded).
       const config = this.#mapIn(lane, root, read), args = config.build;
@@ -197,6 +200,7 @@ export class WebProjects {
       if (relative(root, at).startsWith('..')) return resolveResult({ ok: false, seconds: 0, errors: 'Web working directory must stay in the project.' });
       this.checkCommand(lane, root, args);
       const child = spawn(args[0]!, args.slice(1), { cwd: at, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      keep(child);
       const builds = this.#builds.get(lane.id) ?? new Set();
       this.#builds.set(lane.id, builds.add(child));
       child.once('exit', () => builds.delete(child)); child.once('error', () => builds.delete(child));

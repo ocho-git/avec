@@ -283,8 +283,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   function capture(lane: Lane, udid: string | undefined, files?: ChangedFile[], subjects?: ReadonlySet<string>): Promise<{ frames: number; problems: string[]; buildSeconds?: number; seconds: number }> {
     return lanes.serial(lane.id, async () => {
       lanes.syncMap(lane);
-      // The one gate (runs.ts): every capture builds or snapshots the project's code, whoever asked for it.
-      const wait = await runs.mayRunNow(lane, false, true);
+      // The one gate (runs.ts): every capture builds or snapshots the project's code, whoever asked for it. A web
+      // capture reads the preview that runs, so it never stops it: it reads the tree that started, which was approved.
+      const wait = await runs.mayRunNow(lane, false, true, !udid);
       if (wait) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
       const versionId = store.state.laneVersions[lane.id]?.at(-1);
       if (!versionId) throw new Error('No version to capture.');
@@ -486,6 +487,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     picking: (lane, person, takeId) => runs.picking(lane, person, takeId),
     picked: (lane, iterationId, time) => { lastPicks[lane.id] = { iterationId, time }; keepLastPicks(); },
     agent: () => settings.takeAgent ?? 'claude',
+    mayRunCommands: (laneId, person) => { const lane = own(store.state.lanes, laneId); return !lane || !runs.restricted(lane, person); },
     model: () => settings.takeModel,
     derivedDir: join(store.dir, 'derived'),
     ...(options.takesDir ? { takesDir: options.takesDir } : {}),

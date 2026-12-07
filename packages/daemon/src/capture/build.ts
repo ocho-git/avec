@@ -1,9 +1,9 @@
 // Builds the lane's app for the simulator and installs it, so flows are walked on what the code is now.
-import { execFile, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { Lane, ScreenMap } from '@avec/protocol';
+import { mapPathProblems, type Lane, type ScreenMap } from '@avec/protocol';
 import { readMap } from './flows.ts';
 import { coverageSettings } from './coverage.ts';
 import type { Simulator } from './simulator.ts';
@@ -52,14 +52,14 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
         derived = join(home, 'derived', `${lane.id}-guarded`);
         const read = readMap(at);
         if (!read || 'problems' in read) throw new Error('The screen map in the approved project is missing or broken, and it names the app to build.');
+        const paths = mapPathProblems(read.map);
+        if (paths.length) throw new Error(paths.join(' '));
         const inner = target === map.app ? read.map.app : read.map.app.previewHost;
         if (!read.map.app.project || !inner?.scheme) throw new Error('The screen map in the approved project names no project and scheme to build.');
         build = { project: read.map.app.project, scheme: inner.scheme };
         wanted = inner.bundleId;
       }
-      const started = run('xcodebuild', ['build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal });
-      keep(started.child);
-      return started;
+      return inGroup('xcodebuild', ['build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, keep);
     });
   } catch (error) {
     if (abort.signal.aborted) throw new Error('The build was stopped: the project is guarded.');
@@ -81,4 +81,38 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
   if (!app) throw new Error(`The build finished but no app${wanted ? ` with bundle id ${wanted}` : ''} was found.`);
   await sim.install(app);
   return { seconds: Math.round((Date.now() - started) / 1000), app, root };
+}
+
+/**
+ * Runs a command in a process group of its own, as `execFile` would (its output, an error with `stdout` and `stderr`
+ * when it fails), so that stopping it stops everything it started: xcodebuild's build service and script phases
+ * outlive xcodebuild itself otherwise. `keep` is handed the leader (runs.ts waits for its whole group).
+ */
+export function inGroup(command: string, args: string[], options: { maxBuffer: number; timeout: number; signal: AbortSignal }, keep: (child: ChildProcess) => void): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    keep(child);
+    let stdout = '', stderr = '', size = 0, why: string | undefined;
+    const killGroup = (reason: string) => { why ??= reason; try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
+    const add = (into: 'out' | 'err') => (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > options.maxBuffer) return killGroup('maxBuffer exceeded');
+      if (into === 'out') stdout += chunk; else stderr += chunk;
+    };
+    child.stdout!.on('data', add('out'));
+    child.stderr!.on('data', add('err'));
+    const timer = setTimeout(() => killGroup('timed out'), options.timeout);
+    const onAbort = () => killGroup('stopped');
+    options.signal.addEventListener('abort', onAbort, { once: true });
+    if (options.signal.aborted) onAbort();
+    child.once('error', (error) => { clearTimeout(timer); reject(Object.assign(error, { stdout, stderr })); });
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
+      options.signal.removeEventListener('abort', onAbort);
+      // Whatever it left running in its group goes with it.
+      try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* the group is gone */ }
+      if (code === 0 && !why) resolve({ stdout, stderr });
+      else reject(Object.assign(new Error(`${command} ${why ?? (signal ? `was killed (${signal})` : `failed (${code})`)}`), { stdout, stderr }));
+    });
+  });
 }

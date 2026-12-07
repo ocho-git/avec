@@ -190,7 +190,7 @@ async function walk(seed: number, steps: number): Promise<{ builds: number; chec
           if (kind === 'yes' && card.tree) {
             // What the owner is shown: the copy as it is, which must be the card's tree.
             const copy = w.runs.copyOf(lane.id);
-            if ((await hashTree(copy, undefined, { git: 'none' })).hash !== card.tree) break;
+            if ((await hashTree(copy, undefined, { git: 'root' })).hash !== card.tree) break;
             w.shown.set(card.tree, readAll(copy));
           }
           w.store.append(me, { type: kind === 'no' ? 'run.declined' : 'run.allowed', laneId: lane.id, versionId: card.versionId, ...(kind === 'back' ? { back: true } : {}) });

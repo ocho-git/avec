@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createReadStream, type BigIntStats } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, normalize, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, normalize, posix, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 
 export type Kind = 'dir' | 'file' | 'link';
@@ -32,8 +32,12 @@ const kindOf = (s: BigIntStats): Kind | undefined => (s.isDirectory() ? 'dir' : 
  */
 export interface Skip {
   git?: 'all' | 'root' | 'none'; folders?: readonly string[]; /** Only this entry at the root. */ only?: string;
-  /** Leave out what builds and servers write (`isOutput`): never copied from the live folder, never hashed, kept in the copy. */
-  outputs?: boolean;
+  /**
+   * Leave out what builds and servers write (`outputsIn`): never copied from the live folder, never hashed, never
+   * removed from the copy by a sync. `found`: each such folder met, relative to the root.
+   */
+  outputs?: (rel: string, name: string) => boolean;
+  found?: string[];
 }
 
 /**
@@ -41,18 +45,31 @@ export interface Skip {
  * the copy, never from the live folder's (which a chat could have poisoned), and what it writes there is never part of
  * the tree the owner approves, so a running server does not change what it is checked against.
  */
-const OUTPUT_ANYWHERE = new Set(['.next', '.turbo', '.svelte-kit', '.nuxt', '.output', '.parcel-cache', '.angular', '.expo', '.vercel', '.netlify', 'DerivedData', '.build', '.swiftpm', 'xcuserdata']);
+const OUTPUT_ANYWHERE = new Set(['.next', '.turbo', '.svelte-kit', '.nuxt', '.output', '.parcel-cache', '.angular', '.expo', '.vercel', '.netlify', '.wrangler', '.astro', '.cache', 'DerivedData', '.build']);
 const OUTPUT_OUTSIDE_PACKAGES = new Set(['dist', 'build', 'out', 'coverage']);
 export function isOutput(rel: string, name: string): boolean {
   if (OUTPUT_ANYWHERE.has(name)) return true;
-  if (/(?:^|\/)node_modules\/\.(?:vite|cache|vitest)$/.test(rel)) return true;
+  if (/(?:^|\/)node_modules\/\.(?:vite|vite-temp|cache|vitest)$/.test(rel)) return true;
   if (!OUTPUT_OUTSIDE_PACKAGES.has(name)) return false;
   const parts = rel.split('/');
   return !parts.includes('node_modules') && !parts.includes('Pods');
 }
+/**
+ * Which folders are output in a project: a known output name that git ignores there (`ignored`: the project's ignored
+ * paths, as `git ls-files -o -i --directory` lists them). A tracked folder, or one git would add, is never output: a
+ * `build/` of source is the project's own.
+ */
+export function outputsIn(ignored: readonly string[]): (rel: string, name: string) => boolean {
+  const set = new Set(ignored.map((p) => p.replace(/\/+$/, '')));
+  return (rel, name) => {
+    if (!isOutput(rel, name)) return false;
+    for (let p = rel; p; p = parentOf(p)) if (set.has(p)) return true;
+    return false;
+  };
+}
 function skipped(rel: string, name: string, skip: Skip): boolean {
   if (skip.only !== undefined && !rel.includes('/') && rel !== skip.only) return true;
-  if (skip.outputs && isOutput(rel, name)) return true;
+  if (skip.outputs?.(rel, name)) { skip.found?.push(rel); return true; }
   if (name === '.git' && (skip.git ?? 'all') !== 'none' && (skip.git !== 'root' || rel === '.git')) return true;
   return !!skip.folders?.includes(rel);
 }
@@ -186,21 +203,43 @@ export class CopyRefused extends Error {}
  * Files that tell a build or a server where to read: project files, package and tool configuration, Avec's own map.
  * One that names a place outside the copy would have a build from the copy read (or run) it.
  */
-export const NAMES_PATHS = /(?:\.pbxproj|\.xcworkspacedata|\.xcscheme|\.xcconfig|\.xcfilelist|(?:^|\/)Package\.swift|(?:^|\/)Podfile|(?:^|\/)package\.json|(?:^|\/)project\.yml|(?:^|\/)\.avec\/map\.json|(?:^|\/)tsconfig[^/]*\.json|(?:^|\/)jsconfig\.json|(?:^|\/)(?:vite|vitest|next|nuxt|svelte|astro|webpack|rollup|babel|postcss|tailwind|metro|esbuild|tsup|remix)\.config\.[cm]?[jt]s|(?:^|\/)\.npmrc|(?:^|\/)\.yarnrc(?:\.yml)?|(?:^|\/)Makefile)$/;
+export const NAMES_PATHS = /(?:\.pbxproj|\.xcworkspacedata|\.xcscheme|\.xcconfig|\.xcfilelist|(?:^|\/)Package\.swift|(?:^|\/)Podfile|(?:^|\/)package\.json|(?:^|\/)project\.yml|(?:^|\/)\.avec\/map\.json|(?:^|\/)tsconfig[^/]*\.json|(?:^|\/)jsconfig\.json|(?:^|\/)(?:vite|vitest|next|nuxt|svelte|astro|webpack|rollup|babel|postcss|tailwind|metro|esbuild|tsup|remix)\.config\.[cm]?[jt]s|(?:^|\/)\.npmrc|(?:^|\/)\.yarnrc(?:\.yml)?|(?:^|\/)Makefile|(?:^|\/)\.env[^/]*|(?:^|\/)\.babelrc(?:\.[cm]?[jt]s|\.json)?|(?:^|\/)\.swcrc|(?:^|\/)bunfig\.toml|(?:^|\/)WorkspaceSettings\.xcsettings|(?:^|\/)\.xcode\.env[^/]*|(?:^|\/)\.?mise(?:\.[^/]+)?\.toml|(?:^|\/)\.mise\/config\.toml|(?:^|\/)\.tool-versions)$/;
 
 /** Places a build from a copy must never be pointed at, beside the climbs and home-relative paths found in the text. */
-export interface Forbidden { live: string; /** Avec's own folder (the copies among it). */ avec: string; /** Other projects on this Mac. */ others: readonly string[] }
+export interface Forbidden {
+  live: string; /** Avec's own folder (the copies among it). */ avec: string; /** Other projects on this Mac. */ others: readonly string[];
+  /** The home folder, refused as a whole. */ home?: string;
+}
+
+/** A path as macOS resolves it for comparing: `//` and `..` folded, `/var`, `/tmp` and `/etc` under `/private`, lower case. */
+function canonical(path: string): string {
+  let p = posix.normalize(path.replace(/\/{2,}/g, '/')).replace(/\/+$/, '') || '/';
+  p = p.replace(/^\/(var|tmp|etc)(?=\/|$)/, '/private/$1');
+  return p.toLowerCase();
+}
+const TEMP = ['/private/tmp', '/private/var/folders', '/private/var/tmp'];
 
 /**
- * Whether text a build reads (a project file, a command's arguments) points outside the copy: the live folder or
- * Avec's own by full path, another project's folder, a path built from the home folder, or a relative path that climbs
- * above the copy (`from`: the file's folder in the copy, relative to its root). Says which, in plain words.
+ * Whether text a build reads (a project file, a command's arguments) points outside the copy: the live folder,
+ * Avec's own, another project's by full path (compared on real paths, case-folded, `..` and `//` folded), a temporary
+ * folder or anywhere in the home folder, a path built from the home folder, or a relative path that climbs above the
+ * copy (`from`: the file's folder in the copy, relative to its root). Says which, in plain words. A backstop: a build
+ * can still find a way out (an environment variable, a script that builds a path), so the guarantee is that nothing
+ * unapproved runs, not this.
  */
 export function pointsOutside(text: string, from: string, forbid: Forbidden): string | undefined {
-  for (const [place, name] of [[forbid.live, 'the project’s own folder'], [forbid.avec, 'Avec’s folder'], ...forbid.others.map((o) => [o, 'another project’s folder'] as const)] as const) {
-    if (place && (text.includes(`${place}/`) || text.includes(`${place}"`) || text.includes(`${place}'`) || text.endsWith(place) || new RegExp(`${place.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[\\s;,)\]]|$)`).test(text))) return `names ${name} by its full path`;
+  const pair = (p: string, n: string): [string, string] => [canonical(p), n];
+  // The project's own, Avec's and other projects' folders, by name; then temporary folders and the home folder as a whole.
+  const named: [string, string][] = [pair(forbid.live, 'the project’s own folder'), pair(forbid.avec, 'Avec’s folder'), ...forbid.others.map((o) => pair(o, 'another project’s folder'))].filter(([p]) => p !== '/' && p !== '.');
+  const broad: [string, string][] = [...TEMP.map((t) => pair(t, 'a temporary folder')), ...(forbid.home ? [pair(forbid.home, 'a place in the home folder')] : [])];
+  const paths = [...text.matchAll(/(?:^|[\s"'=:(,`[{<>])((?:file:\/\/)?\/[^\s"'`;,)\]}<>]*)/g)].map((m) => canonical(m[1]!.replace(/^file:\/\//, '')));
+  for (const [place, name] of [...named, ...broad]) {
+    for (const p of paths) if (p === place || p.startsWith(`${place}/`)) return `names ${name} by its full path`;
   }
-  if (/\$\{?HOME\b|(?:^|[\s"'=:(,])~\/|\bhomedir\s*\(|process\.env\.HOME\b|\$\(HOME\)/.test(text)) return 'builds a path from the home folder';
+  // Inside a longer string (a path joined to something else): the plain text, case-folded.
+  const low = text.toLowerCase();
+  for (const [place, name] of named) if (low.includes(place) || low.includes(place.replace(/^\/private(?=\/)/, ''))) return `names ${name} by its full path`;
+  if (/\$\{?HOME\b|(?:^|[\s"'=:(,])~\/|\bhomedir\s*\(|process\.env\.HOME\b|\$\(HOME\)|\bos\.homedir\b/.test(text)) return 'builds a path from the home folder';
   for (const m of text.matchAll(/(?:^|[\s"'=:(,`])((?:\.\.\/)+[^\s"',)`;]*)/g)) {
     const to = normalize(join(from || '.', m[1]!));
     if (to === '..' || to.startsWith(`..${sep}`)) return `climbs out of the project (${m[1]!.slice(0, 80)})`;
@@ -218,7 +257,7 @@ interface CopyState { v: 1; files: Record<string, { live: string; copy: string }
  * Refuses, with a plain line: a link that leads out of the copy (an absolute one, or one that climbs above it), and a
  * project file that names the live folder by its full path.
  */
-export async function syncCopy(live: string, copy: string, statePath: string, skip: Skip, before?: () => Promise<void> | void, forbid?: Omit<Forbidden, 'live'>): Promise<{ changed: number; removed: number; entries: Map<string, Entry> }> {
+export async function syncCopy(live: string, copy: string, statePath: string, skip: Skip, before?: () => Promise<void> | void, forbid?: Omit<Forbidden, 'live'>, busy = false): Promise<{ changed: number; removed: number; entries: Map<string, Entry>; untouched?: true }> {
   await ensurePrivateDir(dirname(copy));
   await ensurePrivateDir(copy);
   let state: CopyState;
@@ -244,6 +283,9 @@ export async function syncCopy(live: string, copy: string, statePath: string, sk
     if (!kept || kept.live !== w.key || kept.copy !== e.key || (w.kind === 'file' && e.perm !== w.perm)) make.add(rel);
   }
   if (!remove.size && !make.size) return { changed: 0, removed: 0, entries: have };
+  // While something started from the copy runs (`busy`), what it wrote there is its own: only a change on the live
+  // side (against what was cloned) stops it. Its writes are put back before anything starts again (`restoreCopy`).
+  if (busy && !liveChanged(want, state)) return { changed: 0, removed: 0, entries: have, untouched: true };
   await before?.();
   // Deepest first, so a folder goes after what was in it.
   for (const rel of [...remove].sort((a, b) => b.length - a.length)) {
@@ -302,7 +344,7 @@ export async function syncCopy(live: string, copy: string, statePath: string, sk
       // Inside installed packages only the full path counts: their own files climb about among themselves.
       const why = rel.split('/').includes('node_modules') || rel.startsWith('Pods/')
         ? (text.includes(realLive) || text.includes(live) ? 'names the project’s own folder by its full path' : undefined)
-        : pointsOutside(text, readFrom(rel), { live: realLive, avec: forbid?.avec ?? '', others: forbid?.others ?? [] }) ?? (text.includes(live) ? 'names the project’s own folder by its full path' : undefined);
+        : pointsOutside(text, readFrom(rel), { live: realLive, avec: forbid?.avec ?? '', others: forbid?.others ?? [], ...(forbid?.home ? { home: forbid.home } : {}) }) ?? (text.includes(live) ? 'names the project’s own folder by its full path' : undefined);
       for (const a of [...abs]) if (a.split('\0')[0] === rel) abs.delete(a);
       if (why) abs.add(`${rel}\0${why}`);
     }
@@ -325,6 +367,74 @@ function readFrom(rel: string): string {
   const at = parts.findIndex((p) => /\.(?:xcodeproj|xcworkspace)$/.test(p));
   return at >= 0 ? parts.slice(0, at).join('/') : parentOf(rel);
 }
+/** Whether the live folder differs from what was last cloned from it: a file added, removed, or changed there. */
+function liveChanged(want: Map<string, Entry>, state: CopyState): boolean {
+  for (const [rel, w] of want) {
+    if (w.kind === 'dir') continue;
+    const kept = state.files[rel];
+    if (!kept || kept.live !== w.key) return true;
+  }
+  for (const rel of Object.keys(state.files)) if (!want.has(rel)) return true;
+  return false;
+}
+
+/**
+ * Puts the copy back as it was cloned, before anything starts from it again: a file a process changed there is cloned
+ * again from the live folder if the live one is still the one cloned, and whatever it added is removed. Output folders
+ * (`skip.outputs`) are left as they are. What cannot be put back (the live file changed too) is left, and the hash
+ * right after says so. Says how many entries it changed.
+ */
+export async function restoreCopy(live: string, copy: string, statePath: string, skip: Skip, keep: ReadonlySet<string>): Promise<number> {
+  let state: CopyState;
+  try { state = JSON.parse(await readFile(statePath, 'utf8')) as CopyState; if (state.v !== 1 || !state.files) return 0; } catch { return 0; }
+  const have = await walk(copy, { git: 'root', ...(skip.outputs ? { outputs: skip.outputs } : {}) });
+  let n = 0;
+  // Added: anything not in the tree that last started (`keep`), outermost first.
+  const gone: string[] = [];
+  for (const rel of [...have.keys()].sort()) {
+    if (keep.has(rel) || gone.some((g) => rel.startsWith(`${g}/`))) continue;
+    await rm(join(copy, rel), { recursive: true, force: true });
+    gone.push(rel);
+    n++;
+  }
+  // Changed or gone: cloned again where the live file is still the one cloned.
+  for (const [rel, kept] of Object.entries(state.files)) {
+    const e = have.get(rel);
+    if (e && e.key === kept.copy) continue;
+    let liveKey: string | undefined;
+    try { liveKey = keyOf(await lstat(join(live, rel), { bigint: true })); } catch { continue; }
+    if (liveKey !== kept.live) continue;
+    await rm(join(copy, rel), { recursive: true, force: true });
+    await mkdir(dirname(join(copy, rel)), { recursive: true });
+    const st = await lstat(join(live, rel));
+    if (st.isSymbolicLink()) await symlink(await readlink(join(live, rel)), join(copy, rel));
+    else await clone([join(live, rel), dirname(join(copy, rel))]);
+    kept.copy = keyOf(await lstat(join(copy, rel), { bigint: true }));
+    n++;
+  }
+  if (n) await writeState(statePath, state);
+  return n;
+}
+
+/** Every output folder in `root` (`outputs`), and the hash of what is in them: what a process left there. */
+export async function outputsHash(root: string, outputs: (rel: string, name: string) => boolean): Promise<{ roots: string[]; hash: string }> {
+  const found: string[] = [];
+  await walk(root, { git: 'root', outputs, found });
+  const hash = createHash('sha256');
+  for (const rel of found.sort()) {
+    hash.update(`${rel}\0`);
+    try { hash.update((await hashTree(join(root, rel))).hash); } catch { hash.update('unreadable'); }
+  }
+  return { roots: found, hash: hash.digest('hex') };
+}
+
+/** Removes every output folder in `root` (`outputs`): a build there starts from clean caches. */
+export async function wipeOutputs(root: string, outputs: (rel: string, name: string) => boolean): Promise<void> {
+  const found: string[] = [];
+  await walk(root, { git: 'root', outputs, found }).catch(() => undefined);
+  for (const rel of found) await rm(join(root, rel), { recursive: true, force: true });
+}
+
 const parentOf = (rel: string) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
 
 /**
@@ -380,7 +490,6 @@ export async function writeGit(copy: string, git: { head: string; refs: Record<s
   const files: Record<string, string> = {
     HEAD: `${git.head}\n`,
     config: `[core]\n\trepositoryformatversion = ${git.sha256 ? 1 : 0}\n\tfilemode = true\n\tbare = false\n${git.sha256 ? '[extensions]\n\tobjectformat = sha256\n' : ''}`,
-    'objects/info/alternates': `${git.objects}\n`,
     'packed-refs': `# pack-refs with: peeled fully-peeled sorted \n${Object.entries(git.refs).sort(([a], [b]) => (a < b ? -1 : 1)).map(([ref, oid]) => `${oid} ${ref}`).join('\n')}\n`,
   };
   const have = await walk(dir, { git: 'none' }).catch(() => new Map<string, Entry>());
