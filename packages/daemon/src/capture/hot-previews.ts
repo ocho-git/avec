@@ -59,12 +59,20 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
     const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, { open: (preview) => hot.open(lane, sim, preview) });
     if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) return crashed(hot, lane);
     const exact = Date.now();
-    const sized = hot.drawsSizes(lane) ? await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, otherSizes(sim.screen, mapSizes(map)))) : { frames: [], problems: [] };
+    const chosen = hot.chosen(lane.id);
+    const others = otherSizes(sim.screen, mapSizes(map)).filter((s) => chosen.has(s.name));
+    const sized = hot.drawsSizes(lane) && others.length ? await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, others)) : { frames: [], problems: [] };
+    hot.drew(lane.id, { versionId, map, tree, sizes: new Set(others.map((s) => s.name)) });
     console.log(`${new Date().toISOString()} ${lane.title}: ${reloaded}, ${shot.frames.length} stills in ${exact - started} ms, ${sized.frames.length} size previews in ${Date.now() - exact} ms`);
     return { frames: [...shot.frames, ...sized.frames], problems: [...shot.problems, ...sized.problems.map((p) => `Other sizes: ${p}`)] };
   }
   const drawing = Date.now();
-  const drawn = await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, [own, ...otherSizes(own, mapSizes(map))], own));
+  // The project's own size always; another only when someone has chosen it in the last half hour (the rest are drawn
+  // when chosen, `catchUp`).
+  const chosen = hot.chosen(lane.id);
+  const others = otherSizes(own, mapSizes(map)).filter((s) => chosen.has(s.name));
+  const drawn = await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, [own, ...others], own));
+  hot.drew(lane.id, { versionId, map, tree, sizes: new Set(others.map((s) => s.name)) });
   if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) return crashed(hot, lane);
   const kinds = (kind: TallKind) => [...drawn.tall].filter(([, k]) => k === kind).map(([state]) => state);
   const tall = [kinds('whole').length ? `whole: ${kinds('whole').join(', ')}` : '', kinds('first').length ? `first screen only: ${kinds('first').join(', ')}` : ''].filter(Boolean).join('; ');
@@ -72,8 +80,45 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
   return {
     frames: drawn.frames, problems: drawn.problems.map((p) => `Previews: ${p}`),
     // The count is read when the pass starts, after the capture has put back what someone looked at live.
-    exact: () => exactStills(hot, store, lane, map, sim, versionId, hot.generation(lane.id)),
+    exact: () => exactSoon(hot, store, lane, map, sim, versionId),
   };
+}
+
+/** One exact pass per project at a time; another asked for meanwhile runs after it, for what is still wanted then. */
+const passes = new Map<string, Promise<void>>();
+export function exactSoon(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, versionId: Id): Promise<void> {
+  const generation = hot.generation(lane.id);
+  const next = (passes.get(lane.id) ?? Promise.resolve()).then(() => exactStills(hot, store, lane, map, sim, versionId, generation));
+  passes.set(lane.id, next);
+  void next.finally(() => { if (passes.get(lane.id) === next) passes.delete(lane.id); });
+  return next;
+}
+
+/**
+ * Someone chose a size or has new pictures in view: what the last redraw did not draw is drawn now, for the same
+ * version, in the running host. Other sizes chosen in the last half hour first, what is in view of them first; then
+ * the exact stills of what is in view at the project's own size. Nothing when the host has moved on or a gate waits.
+ */
+export async function catchUp(hot: HotHosts, store: Store, lane: Lane, sim: Simulator): Promise<void> {
+  const drawn = hot.drawnFor(lane.id);
+  const current = () => !!drawn && hot.running(lane.id) === drawn.tree && store.state.laneVersions[lane.id]?.at(-1) === drawn.versionId && hot.mayRun(lane);
+  if (!drawn || !current() || !hot.drawsSizes(lane)) return;
+  const own = ownSize(sim.screen);
+  if (!own) return;
+  const chosen = hot.chosen(lane.id);
+  const sizes = otherSizes(own, mapSizes(drawn.map)).filter((s) => chosen.has(s.name) && !drawn.sizes.has(s.name));
+  if (sizes.length) {
+    for (const size of sizes) drawn.sizes.add(size.name);
+    const started = Date.now();
+    const shot = await sim.queue.run(async () => (current() ? await drawSizes(hot, store, lane, drawn.map, sim, drawn.versionId, sizes) : undefined));
+    if (shot) console.log(`${new Date().toISOString()} ${lane.title}: ${sizes.map((s) => s.name).join(', ')} chosen: ${shot.frames.length} previews in ${Date.now() - started} ms${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}`);
+  }
+  if (current()) await exactSoon(hot, store, lane, drawn.map, sim, drawn.versionId);
+}
+
+/** The pictures at the project's own size someone has in view, by subject key. */
+function ownInView(hot: HotHosts, lane: Lane): Set<string> {
+  return new Set([...hot.inView(lane.id)].filter((key) => !key.includes('@') && !key.includes('flow:')));
 }
 
 /**
@@ -86,8 +131,12 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
   if (stale()) return;
   const started = Date.now();
   try {
-    const { take, carried } = carryExact(store, lane, map, versionId);
-    if (!take.size) return void console.log(`${new Date().toISOString()} ${lane.title}: no preview changed; ${carried} exact still${carried === 1 ? '' : 's'} carried over`);
+    const { take: changed, carried } = carryExact(store, lane, map, versionId);
+    if (!changed.size) return void console.log(`${new Date().toISOString()} ${lane.title}: no preview changed; ${carried} exact still${carried === 1 ? '' : 's'} carried over`);
+    // Only what someone has in view: the rest stay previews until they are looked at (`catchUp`).
+    const shown = ownInView(hot, lane);
+    const take = new Set([...changed].filter((key) => shown.has(key)));
+    if (!take.size) return void console.log(`${new Date().toISOString()} ${lane.title}: ${changed.size} exact still${changed.size === 1 ? '' : 's'} wait until someone has them in view${carried ? `; ${carried} carried over unchanged` : ''}`);
     // The largest share of a screen that differed from its preview where they were still taken to match.
     let matched = 0;
     const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, {
@@ -96,7 +145,7 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
     });
     const alive = await sim.queue.run(() => hot.alive(lane.id, sim));
     if (!alive) hot.forget(lane.id);
-    console.log(`${new Date().toISOString()} ${lane.title}: ${shot.frames.length} exact still${shot.frames.length === 1 ? '' : 's'} in ${Date.now() - started} ms (at most ${(matched * 100).toFixed(2)}% of a screen apart from its preview)${carried ? `, ${carried} carried over unchanged` : ''}${shot.dropped ? ', then stopped: something newer came' : ''}${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}${alive ? '' : '; the preview host stopped'}`);
+    console.log(`${new Date().toISOString()} ${lane.title}: ${shot.frames.length} exact still${shot.frames.length === 1 ? '' : 's'} in ${Date.now() - started} ms${changed.size > take.size ? ` (${changed.size - take.size} not in view wait)` : ''} (at most ${(matched * 100).toFixed(2)}% of a screen apart from its preview)${carried ? `, ${carried} carried over unchanged` : ''}${shot.dropped ? ', then stopped: something newer came' : ''}${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}${alive ? '' : '; the preview host stopped'}`);
   } catch (error) {
     console.error(`${new Date().toISOString()} ${lane.title}: the exact stills were not taken: ${error instanceof Error ? error.message : error}`);
   }
@@ -136,6 +185,8 @@ export function carryExact(store: Store, lane: Lane, map: ScreenMap, versionId: 
     if (!st.preview) continue;
     const key = subjectKey({ screenId: screen.id, stateId: st.id, appearance });
     const preview = state.frames[current[key] ?? ''];
+    // Taken already, or not drawn for this version: nothing to do here.
+    if (!preview?.sizePreview || preview.versionId !== versionId) continue;
     const before = preview && preview.versionId === versionId && preview.sizePreview && !preview.change ? previousFrame(state, preview) : undefined;
     const exact = before?.sizePreview && before.image.hash === preview!.image.hash
       ? Object.values(state.frames)

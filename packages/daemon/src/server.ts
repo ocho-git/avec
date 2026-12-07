@@ -19,7 +19,7 @@ import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { HotHosts, theGate } from './capture/hot.ts';
-import { buildPreviews, launchHot, reloadPreviews } from './capture/hot-previews.ts';
+import { buildPreviews, catchUp, launchHot, reloadPreviews } from './capture/hot-previews.ts';
 import { DUO_POSTURES, DuoGroup, hasDuo, macDuo } from './capture/duo.ts';
 import { serveSim, Simulator, Queue } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
@@ -329,7 +329,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (built && share && versionId && read.map.app.bundleId) await share.publishBuild(lane.id, versionId, built.app, read.map.app.bundleId).catch((error) => console.error(`${new Date().toISOString()} the build was not published: ${error instanceof Error ? error.message : error}`));
     }
     // The host just built, launched with hot reload for the next change.
-    if (hotReady && capturedTree) await launchHot(hot, lane, read.map, sim, capturedTree);
+    if (hotReady && capturedTree) {
+      await launchHot(hot, lane, read.map, sim, capturedTree);
+      // Built, so no size but its own was drawn: the sizes someone chose follow in the host now running.
+      if (capturedVersion) { hot.drew(lane.id, { versionId: capturedVersion, map: read.map, tree: capturedTree, sizes: new Set() }); wanted(lane.id); }
+    }
     // The iPhone Duo, in its own simulator, when someone has it on screen (capture/duo.ts).
     if (hotApp && capturedTree) duo.built(lane.id, hotApp, capturedTree);
     if (capturedTree && capturedVersion && hasDuo(read.map)) void duo.capture(store, lane, read.map, capturedTree, capturedVersion).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: iPhone Duo: ${error instanceof Error ? error.message : error}`));
@@ -453,6 +457,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     ...(options.hotLibrary ? { library: options.hotLibrary } : {}),
     mayRun: theGate(runs),
   });
+  // Someone chose a size or scrolled to new pictures: what the last redraw left out is drawn now (capture/hot-previews.ts).
+  const catchUps = new Map<string, ReturnType<typeof setTimeout>>();
+  const wanted = (laneId: string) => {
+    clearTimeout(catchUps.get(laneId));
+    catchUps.set(laneId, setTimeout(() => {
+      catchUps.delete(laneId);
+      const lane = store.state.lanes[laneId];
+      const udid = hot.udidOf(laneId);
+      const sim = udid ? simulators.get(udid) : undefined;
+      if (lane && sim) void catchUp(hot, store, lane, sim).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: drawing what was asked for failed: ${error instanceof Error ? error.message : error}`));
+    }, 150));
+  };
   const duo = new DuoGroup({ hot, mayRun: theGate(runs), devices: macDuo((udid) => { const sim = simulators.get(udid) ?? makeSimulator(udid); simulators.set(udid, sim); return sim; }, serveSim) });
   const duoIdle = setInterval(() => void duo.idle().catch(() => undefined), 60_000);
   duoIdle.unref();
@@ -1240,6 +1256,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let unchat: (() => void) | undefined;
     let conversationStops: (() => void)[] = [];
     const duoOn = new Set<string>();
+    // This page's own name for what it has in view, beside other pages' and the room's.
+    const page = `here:${Math.random().toString(36).slice(2, 10)}`;
+    const viewing = new Set<string>();
     ws.on('message', (raw) => {
       // A page checking its line is alive, as the room answers it.
       if (String(raw) === 'ping') return void (ws.readyState === ws.OPEN && ws.send('pong'));
@@ -1260,7 +1279,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         // The owner's own pages only, for a project on this Mac: it orders the owner's drawing and can boot the Duo.
         if (viewer || !store.state.lanes[message.laneId]) return;
         const keys = message.keys.slice(0, 500).filter((k) => k.length <= 300);
-        hot.inView(message.laneId, keys);
+        hot.inView(message.laneId, keys, page);
+        viewing.add(message.laneId);
+        wanted(message.laneId);
         const on = keys.some((k) => DUO_POSTURES.some((p) => k.endsWith(`@${p.size}`)));
         if (on !== duoOn.has(message.laneId)) { lookDuo(message.laneId, on); if (on) duoOn.add(message.laneId); else duoOn.delete(message.laneId); }
         return;
@@ -1309,6 +1330,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     });
     ws.on('close', () => {
       for (const laneId of duoOn) lookDuo(laneId, false);
+      for (const laneId of viewing) hot.leftView(laneId, page);
       unsubscribe?.();
       unlisten?.();
       unprogress?.();
@@ -1343,6 +1365,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const activateShare = (config: ShareConfig | undefined) => {
     share?.stop(); broadcast?.stop();
     share = config ? new Share(store, lanes, config, me.id, chats, conversations) : undefined;
+    // Someone on the shared canvas: what they have in view, and the sizes they chose. Only an order and a wish for this
+    // Mac's own drawing; the Duo is never booted for it.
+    if (share) share.onInView = (laneId, from, keys) => { hot.inView(laneId, keys.filter((k) => k.length <= 300), `room:${from}`); wanted(laneId); };
     broadcast = config ? new Broadcast(store, lanes, config, () => {
       const configured = Object.keys(settings.devices).filter(id => (!config.laneId || config.laneId === id) && store.state.lanes[id] && !store.state.lanes[id]!.host);
       const live = configured.length === 1 ? liveSimulator(configured[0]) : undefined;

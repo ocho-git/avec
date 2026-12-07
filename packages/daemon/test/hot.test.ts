@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
-import { HOT_SETTINGS, HotHosts, restartLimits, theGate } from '../src/capture/hot.ts';
-import { buildPreviews, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
+import { CHOSEN_MS, HOT_SETTINGS, HotHosts, IN_VIEW_MS, restartLimits, theGate } from '../src/capture/hot.ts';
+import { buildPreviews, catchUp, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
 import { Queue } from '../src/capture/simulator.ts';
@@ -552,6 +552,11 @@ const oneState = { ...withPreviews, screens: [{ ...withPreviews.screens[0]!, sta
 const statusBar = await sharp({ create: { width: 402, height: 62, channels: 3, background: '#808080' } }).png().toBuffer();
 const withStatusBar = (dark: boolean) => sharp(picture(402, 874, dark)).composite([{ input: statusBar, left: 0, top: 0 }]).png().toBuffer();
 
+/** Someone has every picture of the lane at the project's own size in view: exact stills are taken only for those. */
+function seeAll(s: { hot: HotHosts; store: Store; lane: Lane }) {
+  s.hot.inView(s.lane.id, Object.keys(s.store.state.current[s.lane.id] ?? {}).filter((k) => !k.includes('@')), 'test');
+}
+
 /** The fake simulator, able to take exact stills: a screen, a queue, and what is on screen in the appearance last set. */
 function onScreen(sim: ReturnType<typeof fakeSimulator>, captured: () => void = () => undefined) {
   const region = { kind: 'button', identifier: 'Home.menuButton', label: 'Menu', frame: { x: 16, y: 70, width: 44, height: 44 } };
@@ -592,6 +597,7 @@ test('the exact still replaces its preview quietly: the same screen of the same 
   const key = subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' });
   const preview = s.store.state.frames[s.store.state.current[s.lane.id]![key]!]!;
   assert.equal(preview.sizePreview, true);
+  seeAll(s);
   await exactStills(s.hot, s.store, s.lane, oneState, sim, versionId, s.hot.generation(s.lane.id));
   const exact = s.store.state.frames[s.store.state.current[s.lane.id]![key]!]!;
   assert.notEqual(exact.id, preview.id, 'replaced');
@@ -616,6 +622,7 @@ test('exact stills stop between two states when something newer comes, and are n
   await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, versionId, [own], own);
   let shots = 0;
   const sim = onScreen(s.sim, () => { if (++shots === 1) s.hot.supersede(s.lane.id); });
+  seeAll(s);
   await exactStills(s.hot, s.store, s.lane, oneState, sim, versionId, s.hot.generation(s.lane.id));
   const current = s.store.state.current[s.lane.id]!;
   const kind = (appearance: 'light' | 'dark') => s.store.state.frames[current[subjectKey({ screenId: 'Home', stateId: 'list', appearance })]!]!.sizePreview;
@@ -623,6 +630,7 @@ test('exact stills stop between two states when something newer comes, and are n
 
   s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_newer', laneId: s.lane.id, n: 9, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
   shots = 5;
+  seeAll(s);
   await exactStills(s.hot, s.store, s.lane, oneState, sim, versionId, s.hot.generation(s.lane.id));
   assert.equal(shots, 5, 'nothing taken for an older version');
 });
@@ -635,6 +643,7 @@ test('a state whose previews did not change keeps its exact stills from the vers
   const sim = onScreen(s.sim, () => { shots++; });
   const first = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
   await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, first, [own], own);
+  seeAll(s);
   await exactStills(s.hot, s.store, s.lane, oneState, sim, first, s.hot.generation(s.lane.id));
   assert.equal(shots, 2, 'the first version has no exact stills to keep');
   const key = subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' });
@@ -642,6 +651,7 @@ test('a state whose previews did not change keeps its exact stills from the vers
 
   s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_same', laneId: s.lane.id, n: 9, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
   await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, 'v_same', [own], own);
+  seeAll(s);
   await exactStills(s.hot, s.store, s.lane, oneState, sim, 'v_same', s.hot.generation(s.lane.id));
   assert.equal(shots, 2, 'nothing taken again');
   const now = s.store.state.frames[s.store.state.current[s.lane.id]![key]!]!;
@@ -660,6 +670,7 @@ test('exact stills are kept per picture: light unchanged and dark changed, only 
   s.sim.simctl = async (...args: string[]) => { if (args[0] === 'ui' && args.length === 4) appearance = args[3]!; return ui(...args); };
   const first = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
   await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, first, [own], own);
+  seeAll(s);
   await exactStills(s.hot, s.store, s.lane, oneState, sim, first, s.hot.generation(s.lane.id));
   taken.length = 0;
 
@@ -668,6 +679,7 @@ test('exact stills are kept per picture: light unchanged and dark changed, only 
   pictures.set('402x874:true', await sharp({ create: { width: 402, height: 874, channels: 3, background: '#333' } }).png().toBuffer());
   try {
     await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, 'v_dark', [own], own);
+    seeAll(s);
     await exactStills(s.hot, s.store, s.lane, oneState, sim, 'v_dark', s.hot.generation(s.lane.id));
   } finally { pictures.set('402x874:true', dark); }
   assert.deepEqual(taken, ['dark'], 'only the changed picture');
@@ -755,10 +767,12 @@ test('an exact still is not carried where the preview shows less than it: a stit
   (sim as unknown as { capture: () => Promise<unknown> }).capture = async () => ({ ...(await capture()), pinned: { top: 0, bottom: 0 } });
   const first = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
   await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, first, [own], own);
+  seeAll(s);
   await exactStills(s.hot, s.store, s.lane, oneState, sim, first, s.hot.generation(s.lane.id));
   s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_tall', laneId: s.lane.id, n: 9, kind: 'turn', tree: treeOf(s.root), files: [], summary: 'x', createdAt: Date.now() } });
   await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, 'v_tall', [own], own);
   shots = 0;
+  seeAll(s);
   await exactStills(s.hot, s.store, s.lane, oneState, sim, 'v_tall', s.hot.generation(s.lane.id));
   assert.equal(shots, 2, 'taken again on screen');
 });
@@ -812,6 +826,7 @@ test('a tall state’s exact still is its whole preview with the status bar from
   const key = subjectKey({ screenId: 'Home', stateId: 'tall', appearance: 'light' });
   const preview = s.store.state.frames[s.store.state.current[s.lane.id]![key]!]!;
   assert.ok(preview.sizePreview && preview.pinned, 'drawn whole');
+  seeAll(s);
   await exactStills(s.hot, s.store, s.lane, tall, onScreen(s.sim), versionId, s.hot.generation(s.lane.id));
   const shown = s.store.state.frames[s.store.state.current[s.lane.id]![key]!]!;
   assert.equal(shown.sizePreview, undefined, 'exact');
@@ -832,6 +847,7 @@ test('a screen that does not show what its preview shows leaves the preview, mar
   const said: string[] = [];
   const log = console.log;
   console.log = (line: string) => void said.push(line);
+  seeAll(s);
   try { await exactStills(s.hot, s.store, s.lane, oneState, sim, versionId, s.hot.generation(s.lane.id)); } finally { console.log = log; }
   const shown = s.store.state.frames[s.store.state.current[s.lane.id]![subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' })]!]!;
   assert.equal(shown.sizePreview, true, 'the preview stays');
@@ -840,4 +856,56 @@ test('a screen that does not show what its preview shows leaves the preview, mar
 
 test('hot-reload builds erase `some View` to AnyView, so a new modifier or subview reloads', () => {
   assert.ok(HOT_SETTINGS.includes('SWIFT_ENABLE_OPAQUE_TYPE_ERASURE=YES'));
+});
+
+test('what is in view is kept per page for ten minutes, and a size someone chose for half an hour', () => {
+  const s = setup();
+  s.hot.inView(s.lane.id, ['screen:Home/list', 'screen:Home/list@iPhone SE 3'], 'here:a', 0);
+  s.hot.inView(s.lane.id, ['dark:screen:Home/list@iPhone Air'], 'room:b', 1000);
+  assert.deepEqual([...s.hot.inView(s.lane.id, undefined, 'x', 2000)].sort(), ['dark:screen:Home/list@iPhone Air', 'screen:Home/list', 'screen:Home/list@iPhone SE 3'], 'both pages count');
+  assert.deepEqual([...s.hot.chosen(s.lane.id, 2000)].sort(), ['iPhone Air', 'iPhone SE 3']);
+  s.hot.leftView(s.lane.id, 'here:a');
+  assert.deepEqual([...s.hot.inView(s.lane.id, undefined, 'x', 2000)], ['dark:screen:Home/list@iPhone Air'], 'a page that closed no longer counts');
+  assert.deepEqual([...s.hot.inView(s.lane.id, undefined, 'x', 1001 + IN_VIEW_MS)], [], 'quiet for ten minutes: gone');
+  assert.deepEqual([...s.hot.chosen(s.lane.id, 1000 + IN_VIEW_MS)].sort(), ['iPhone Air', 'iPhone SE 3'], 'the sizes stay');
+  assert.deepEqual([...s.hot.chosen(s.lane.id, 1 + CHOSEN_MS)], ['iPhone Air'], 'half an hour on, only the later one');
+});
+
+test('after a reload only the project’s own size is drawn; a size someone picks is drawn then, and after every change for half an hour', async () => {
+  const s = setup();
+  writeFileSync(join(s.root, '.avec', 'host', 'PreviewHostApp.swift'), '// host\nINJECTION_BUNDLE_NOTIFICATION AvecSizes\n');
+  await running(s);
+  const sim = onScreen(s.sim);
+  const version = (tree: string, n: number) => {
+    const id = `v_turn${n}`;
+    s.store.append({ kind: 'system' }, { type: 'version.created', version: { id, laneId: s.lane.id, n: 10 + n, kind: 'turn', tree, files: [], summary: 'x', createdAt: Date.now() } });
+    return id;
+  };
+  const tree = edit(s.root);
+  const versionId = version(tree, 1);
+  const said: string[] = [];
+  const log = console.log;
+  console.log = (line: string) => void said.push(line);
+  try {
+    const first = await reloadPreviews(s.hot, s.store, s.lane, oneState, sim, tree, versionId, () => undefined);
+    assert.ok(first);
+    const drawn = first.frames.map((id) => s.store.state.frames[id]!);
+    assert.deepEqual(drawn.map((f) => f.subject.size), [undefined, undefined], 'its own size, light and dark, nothing else');
+    await first.exact!();
+    assert.match(said.join('\n'), /2 exact stills wait until someone has them in view/);
+    // Someone on the shared canvas picks the iPhone SE 3, with the light picture in view.
+    s.hot.inView(s.lane.id, ['screen:Home/list@iPhone SE 3', 'screen:Home/list'], 'room:anna');
+    await catchUp(s.hot, s.store, s.lane, sim);
+    const se = Object.values(s.store.state.frames).filter((f) => f.subject.size === 'iPhone SE 3' && f.versionId === versionId);
+    assert.equal(se.length, 2, 'that size, light and dark, for the same version');
+    const light = s.store.state.frames[s.store.state.current[s.lane.id]![subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' })]!]!;
+    const dark = s.store.state.frames[s.store.state.current[s.lane.id]![subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'dark' })]!]!;
+    assert.deepEqual([light.sizePreview, dark.sizePreview], [undefined, true], 'the exact still of what is in view only');
+    await catchUp(s.hot, s.store, s.lane, sim);
+    assert.equal(Object.values(s.store.state.frames).filter((f) => f.subject.size === 'iPhone SE 3').length, 2, 'asked again: nothing drawn twice');
+    const nextTree = edit(s.root, 'title + "?"');
+    assert.ok(await reloadPreviews(s.hot, s.store, s.lane, oneState, sim, nextTree, version(nextTree, 2), () => undefined));
+    const again = s.hot.drawnFor(s.lane.id)!;
+    assert.deepEqual([again.versionId, [...again.sizes]], ['v_turn2', ['iPhone SE 3']], 'chosen in the last half hour: drawn with the change');
+  } finally { console.log = log; }
 });

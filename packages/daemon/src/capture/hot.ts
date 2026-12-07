@@ -41,6 +41,9 @@ export const HOT_SETTINGS = [
 /** Past this many files changed since the build, or a start again slower than this, a change builds instead. */
 export const restartLimits = { files: 8, ms: 20_000 };
 
+/** How long what a page has in view counts without a word from it, and how long a chosen size is remembered. */
+export const IN_VIEW_MS = 10 * 60_000, CHOSEN_MS = 30 * 60_000;
+
 /** How often a reload that has not finished checks that the host still runs. */
 export const GONE_EVERY_MS = 2000;
 export const RELOAD_HOOK = 'INJECTION_BUNDLE_NOTIFICATION';
@@ -90,6 +93,14 @@ interface Host {
   restartMs?: number;
 }
 
+/** What a redraw drew. `sizes`: the other sizes drawn, by name; the project's own is always drawn. */
+export interface Drawn {
+  versionId: string;
+  map: ScreenMap;
+  tree: string;
+  sizes: Set<string>;
+}
+
 export interface HotOptions {
   home: string;
   /** Both gates, checked before every launch and every reload. Says false (and raises the card) when either waits. */
@@ -116,7 +127,10 @@ type Sim = Pick<Simulator, 'udid' | 'simctl' | 'simctlWith' | 'install'>;
 export class HotHosts {
   #options: HotOptions;
   #hosts = new Map<string, Host>();
-  #inView = new Map<string, Set<string>>();
+  #inView = new Map<string, Map<string, { keys: string[]; at: number }>>();
+  #chosen = new Map<string, Map<string, number>>();
+  /** What the last redraw of each lane drew: its version, the states, the code, and the other sizes drawn. */
+  #drawn = new Map<string, Drawn>();
   /** Hosts known to be in front since their last reload or launch: no need to bring them forward again. */
   #front = new Set<string>();
   /** Counts what makes a lane's pictures in the background out of date: a newer change, someone opening a state live. */
@@ -346,10 +360,56 @@ export class HotHosts {
     return { files };
   }
 
-  /** What someone has on screen of a lane, by subject key: only an order for drawing, never a reason to draw. */
-  inView(laneId: string, keys?: string[]): Set<string> {
-    if (keys) this.#inView.set(laneId, new Set(keys));
-    return this.#inView.get(laneId) ?? new Set();
+  /**
+   * What people have on screen of a lane, by subject key, from every page that said (`from`: this Mac's own page, or
+   * someone's connection through the room). Each page's last word counts for ten minutes. Never more than an order
+   * for drawing, and which pictures and sizes are wanted: what is drawn is still only what the map and gates allow.
+   */
+  inView(laneId: string, keys?: string[], from = 'here', now = Date.now()): Set<string> {
+    const pages = this.#inView.get(laneId) ?? new Map<string, { keys: string[]; at: number }>();
+    if (keys) {
+      pages.set(from, { keys, at: now });
+      this.#inView.set(laneId, pages);
+      // A size someone chose, or has a picture of in view, is drawn after every change for half an hour.
+      const chosen = this.#chosen.get(laneId) ?? new Map<string, number>();
+      for (const key of keys) {
+        const size = /@([^@/]+)$/.exec(key)?.[1];
+        if (size) chosen.set(size, now);
+      }
+      this.#chosen.set(laneId, chosen);
+    }
+    const out = new Set<string>();
+    for (const [page, said] of pages) {
+      if (said.at < now - IN_VIEW_MS) pages.delete(page);
+      else for (const key of said.keys) out.add(key);
+    }
+    return out;
+  }
+
+  /** The sizes someone chose for a lane in the last half hour, by name. */
+  chosen(laneId: string, now = Date.now()): Set<string> {
+    const chosen = this.#chosen.get(laneId);
+    return new Set([...(chosen ?? [])].filter(([, at]) => at >= now - CHOSEN_MS).map(([size]) => size));
+  }
+
+  /** The last redraw of a lane, for drawing more of the same version when someone wants it (`catchUp`). */
+  drew(laneId: string, drawn: Drawn | undefined): void {
+    if (drawn) this.#drawn.set(laneId, drawn);
+    else this.#drawn.delete(laneId);
+  }
+
+  drawnFor(laneId: string): Drawn | undefined {
+    return this.#drawn.get(laneId);
+  }
+
+  /** The simulator the lane's host runs in, when one runs. */
+  udidOf(laneId: string): string | undefined {
+    return this.#hosts.get(laneId)?.udid;
+  }
+
+  /** A page closed: what it had in view no longer counts. The sizes it chose are kept for their half hour. */
+  leftView(laneId: string, from = 'here'): void {
+    this.#inView.get(laneId)?.delete(from);
   }
 
   /** The lane's count, as `supersede` moves it. Work started under an older count stops. */

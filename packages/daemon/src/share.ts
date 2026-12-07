@@ -97,6 +97,8 @@ export class Share {
   }
   /** Lanes' conversations, for people on the shared canvas who may see them. */
   #chats: Chats | undefined;
+  /** Someone on the canvas has these pictures of a lane in view (`from`: their connection). */
+  onInView?: (laneId: string, from: string, keys: string[]) => void;
   #chatStops = new Map<string, () => void>();
   #conversations?: Conversations;
   #conversationStops: (() => void)[] = [];
@@ -222,6 +224,11 @@ export class Share {
       } else if (message.t === 'conversationCommand') {
         if (!this.includes(message.command.target.laneId)) return;
         void this.#conversations?.command(message.command, message.person).then((result) => this.#say({ t: 'conversationResult', result, to: message.to }));
+      } else if (message.t === 'inViewHint') {
+        // What someone on the canvas has in view: a hint for this Mac's drawing, nothing more. The room checked they
+        // may comment; what is drawn is still only what the map and the gates allow.
+        if (!this.includes(message.laneId)) return;
+        this.onInView?.(message.laneId, message.from, message.keys.slice(0, 500));
       } else if (message.t === 'chatWant') {
         if (!this.includes(message.laneId)) return;
         // Someone opened a lane's conversation. The room checked who may; this Mac checks again before any of it leaves.
