@@ -1,4 +1,4 @@
-// Takes stills of Kova: serves this folder on a local port, opens each asked-for screen in a headless browser at its
+// Takes stills of Coin: serves this folder on a local port, opens each asked-for screen in a headless browser at its
 // device's size, and returns the picture with the box of every element marked `data-id` (what comments pin to).
 // Used by packages/canvas/fixtures/demo.ts, which turns them into the demo canvas.
 import { createServer } from 'node:http';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
-const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.woff2': 'font/woff2' };
 
 export const DEVICES = {
   /** A 6.1-inch phone, in points, at two pixels a point. */
