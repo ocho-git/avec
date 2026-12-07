@@ -15,7 +15,7 @@ import {
   admit, own, parseClientMessage, subjectKey,
   type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type ServerMessage, type Take,
 } from '@avec/protocol';
-import { buildAndInstall, builtFromCopy, guardedDerived, stopBuilds, type Exec } from './capture/build.ts';
+import { buildAndInstall, builtFromCopy, guardedDerived, guardedLaunch, stopBuilds, type Exec } from './capture/build.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
@@ -246,20 +246,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
    * Every other project's apps, on a shared simulator or the Duo, start as ever; Apple's own too. Says the app it must
    * be, for the simulator to check against what it holds (`Simulator.#verify`).
    */
-  const mayLaunch = (udid: string, bundleId: string | null, app: string | undefined): string | undefined => {
-    if (bundleId?.startsWith('com.apple.')) return undefined;
-    const guarded = Object.values(store.state.lanes).filter((lane) => lanes.isLocal(lane) && !lane.retiredAt && runs.guarded(lane));
-    if (!guarded.length) return undefined;
-    if (bundleId === null) {
-      const mine = guarded.find((lane) => settings.devices[lane.id] === udid);
-      if (mine) throw new Error(`${mine.title} is guarded: Avec opens no links on its simulator.`);
-      return undefined;
-    }
-    const owners = guarded.filter((lane) => bundlesOf(lane).has(bundleId));
-    if (!owners.length) return undefined;
-    if (app && owners.some((lane) => app.startsWith(guardedDerived(store.dir, lane.id) + '/'))) return app;
-    throw new Error(`${owners[0]!.title} is guarded, and what is installed on the simulator was not built from its approved copy. It is built again first.`);
-  };
+  const mayLaunch = (udid: string, bundleId: string | null, app: string | undefined): string | undefined => guardedLaunch({
+    bundleId, app, home: store.dir, bundles: bundlesOf, duo: duo.owns(udid),
+    guarded: Object.values(store.state.lanes).filter((lane) => lanes.isLocal(lane) && !lane.retiredAt && runs.guarded(lane)),
+    // The lanes this simulator is for: its own (settings.devices), or those looking at the Duo when it is the Duo.
+    on: (lane) => settings.devices[lane.id] === udid || (duo.owns(udid) && duo.wanted(lane.id)),
+  });
   const canvasDir = options.canvasDir ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'canvas', 'dist');
 
   // Which simulator each lane captures in, remembered across restarts.
@@ -341,6 +333,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating' });
       try {
         lanes.syncMap(lane);
+        // What the preview shows is still the server Avec started (web.ts `verify`); else it is stopped, not captured.
+        if (!udid) await web.verify(lane.id);
         const preview = web.status(lane);
         if (!udid && !preview.origin) throw Error('The web preview stopped. Start it before taking snapshots.');
         const abort = new AbortController();
@@ -525,6 +519,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   web.exec = (lane, start) => runs.exec(lane, start);
   web.checkCommand = (lane, root, argv) => runs.checkCommand(lane, root, argv);
   web.guarded = (lane) => runs.guarded(lane);
+  web.secrets = () => [key, viewSecret, agentSecret];
   const runs = new Runs(store, lanes, {
     stopPreview: (lane) => {
       // A build of it already running stops too, and so does a capture of its web preview, and a host with hot reload:

@@ -1,7 +1,9 @@
 const appearanceScript = readFileSync(new URL('./web-appearance.js', import.meta.url), 'utf8');
 // One origin per local project. The preview owns no daemon API and only proxies a configured loopback server.
 import { createServer, request, type Server } from 'node:http';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { basename } from 'node:path';
+import { promisify } from 'node:util';
 import { readFileSync, openSync, closeSync, mkdirSync } from 'node:fs';
 import { join, resolve, relative } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -11,6 +13,78 @@ import { mapPathProblems, type Lane } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
 import { discoverWebPages, type DiscoveryResult } from './web-catalog.ts';
 import { syncWebRoutes } from './routes.ts';
+import type { IncomingHttpHeaders } from 'node:http';
+
+/**
+ * What of a browser's request reaches the project's server through the preview. The canvas and the preview are both
+ * on 127.0.0.1, and a browser sends a host's cookies to every port, so Avec's own (its owner key, the pane's key) would
+ * reach whatever is proxied: the project's code, a friend's change, or anything listening on that port. Avec's cookies
+ * and headers are taken out; an Authorization header goes only if it is not one of Avec's keys. Everything else the
+ * app's own pages send (its cookies, its own headers) goes as it came.
+ */
+export function forwardedHeaders(headers: IncomingHttpHeaders, target: URL, secrets: readonly string[] = []): IncomingHttpHeaders {
+  const out: IncomingHttpHeaders = {};
+  const avec = (value: string) => secrets.some((s) => s && value.includes(s));
+  for (const [name, value] of Object.entries(headers)) {
+    const n = name.toLowerCase();
+    if (value === undefined || n.startsWith('x-avec-') || n === 'content-length' || n === 'host') continue;
+    if (n === 'cookie') {
+      const kept = String(value).split(';').map((c) => c.trim()).filter((c) => c && !isAvecCookie(c.split('=')[0]!.trim()) && !avec(c));
+      if (kept.length) out.cookie = kept.join('; ');
+      continue;
+    }
+    if ((n === 'authorization' || n === 'proxy-authorization') && avec(String(value))) continue;
+    out[n] = value;
+  }
+  out.host = target.host;
+  out['accept-encoding'] = 'identity';
+  if (out.origin) out.origin = target.origin;
+  return out;
+}
+
+const run = promisify(execFile);
+
+/**
+ * The processes listening on a local TCP port, each with its process group (lsof and ps, which ship with macOS). One
+ * this user cannot see (another user's) is not listed, so it never counts as Avec's.
+ */
+export async function listenersOn(port: number): Promise<{ pid: number; pgid: number }[]> {
+  let pids: number[];
+  try {
+    const { stdout } = await run('/usr/sbin/lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fp'], { timeout: 5000 });
+    pids = [...new Set(stdout.split('\n').filter((l) => l.startsWith('p')).map((l) => Number(l.slice(1))).filter((n) => n > 0))];
+  } catch { return []; } // lsof exits 1 when nothing listens.
+  if (!pids.length) return [];
+  try {
+    const { stdout } = await run('/bin/ps', ['-o', 'pid=,pgid=', '-p', pids.join(',')], { timeout: 5000 });
+    return stdout.split('\n').map((l) => l.trim().split(/\s+/).map(Number)).filter(([pid, pgid]) => pid! > 0 && pgid! > 0).map(([pid, pgid]) => ({ pid: pid!, pgid: pgid! }));
+  } catch { return []; }
+}
+
+/** Whether what listens on the port is the server Avec started, in that server's own process group, and nothing else. */
+export async function listensAsStarted(child: ChildProcess, port: number): Promise<boolean> {
+  if (!child.pid || child.exitCode !== null) return false;
+  const listeners = await listenersOn(port);
+  return listeners.length > 0 && listeners.every((l) => l.pgid === child.pid);
+}
+
+/** Vite moves to the next free port when its own is taken; told `--strictPort`, it stops instead. */
+export function strictPort(argv: readonly string[]): string[] {
+  const vite = argv.slice(0, 4).some((a) => /^vite(\.js|\.mjs)?$/.test(basename(a)));
+  return vite && !argv.some((a) => /^--strict-?port\b/i.test(a)) ? [...argv, '--strictPort'] : [...argv];
+}
+
+const NOT_OURS = (target: URL) => `Something other than the server Avec started is listening on port ${target.port || '80'}, so the preview was stopped. Stop that process, or have the project's server keep its port (for Vite, --strictPort), then start the preview again.`;
+
+/** Avec's own cookie names: never sent to a project, never set by one. */
+export function isAvecCookie(name: string): boolean {
+  return /^avec[_-]/i.test(name.trim());
+}
+
+/** A project's cookies as the preview passes them on: one named like Avec's is dropped (it would replace the owner's). */
+export function previewCookies(setCookie: readonly string[]): string[] {
+  return setCookie.filter((c) => !isAvecCookie(c.split('=')[0] ?? '')).map((c) => c.replace(/;\s*Domain=[^;]+/ig, ''));
+}
 const bridge = readFileSync(new URL('./web-bridge.js', import.meta.url), 'utf8');
 /** A guarded project whose copy's map has no command: its server would be the owner's own, not one from the copy (runs.ts `OWN_SERVER_LINE`). */
 export const OWN_SERVER_GUARDED = 'This project uses your own dev server. While guarded Avec does not show it.';
@@ -66,6 +140,8 @@ export class WebProjects {
    * origin the copy's map names; the owner's own dev server, or anything already listening there, never is.
    */
   guarded: (lane: Lane) => boolean = () => false;
+  /** Avec's own keys (the owner's, the pane's, the agents'): never passed on to a project's server. */
+  secrets: () => readonly string[] = () => [];
   /** The map that decides what runs in `root`: the live one when it is the project's own folder, else the copy's. */
   #mapIn(lane: Lane, root: string, live: ReturnType<typeof readMap>) {
     const read = root === lane.repoRoot ? live : readMap(root);
@@ -124,7 +200,8 @@ export class WebProjects {
           const at = resolve(root, inner.cwd ?? '.');
           if (relative(root, at).startsWith('..')) throw Error('Web working directory must stay in the project.');
           this.checkCommand(lane, root, inner.command);
-          const started = spawn(inner.command[0]!, inner.command.slice(1), { cwd: at, stdio: ['ignore', log, log], detached: true, env: { ...process.env, HOST: '127.0.0.1' } });
+          const argv = strictPort(inner.command);
+          const started = spawn(argv[0]!, argv.slice(1), { cwd: at, stdio: ['ignore', log, log], detached: true, env: { ...process.env, HOST: '127.0.0.1' } });
           keep(started);
           config = inner;
           target = new URL(inner.origin);
@@ -137,6 +214,9 @@ export class WebProjects {
         if (failed || child.exitCode !== null || child.signalCode !== null || Date.now() > deadline) { this.#kill(child); throw Error(failed?.message ?? `The web server did not become ready. See web/${lane.id}.log in the Avec data folder.`); }
         await new Promise(r => setTimeout(r, 200));
       }
+      // What answers must be what Avec started: a server that moved to another port while something else holds this
+      // one would have that something shown (and captured) as the project.
+      if (!(await listensAsStarted(child, Number(target.port) || 80))) { this.#kill(child); throw Error(NOT_OURS(target)); }
     }
     const parents = this.parents();
     const sockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
@@ -147,14 +227,12 @@ export class WebProjects {
       if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}` && !parents.includes(req.headers.origin)) { res.writeHead(403).end(); return; }
       if (req.url === '/__avec_appearance.js') { res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }).end(appearanceScript); return; }
       if (req.url === '/__avec_bridge.js') { res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }).end(bridge); return; }
-      const headers = { ...req.headers, host: target.host, 'accept-encoding': 'identity' };
-      if (headers.origin) headers.origin = target.origin;
-      delete headers['content-length'];
+      const headers = forwardedHeaders(req.headers, target, this.secrets());
       const upstream = request(target, { path: req.url, method: req.method, headers }, incoming => {
         const h = { ...incoming.headers };
         delete h['x-frame-options']; delete h['content-length'];
         if (h.location?.startsWith(target.origin)) h.location = h.location.slice(target.origin.length) || '/';
-        if (h['set-cookie']) h['set-cookie'] = h['set-cookie'].map(c => c.replace(/;\s*Domain=[^;]+/ig, ''));
+        if (h['set-cookie']) h['set-cookie'] = previewCookies(h['set-cookie']);
         const html = String(h['content-type']).includes('text/html');
         const policy = typeof h['content-security-policy'] === 'string' ? h['content-security-policy'] : '';
         const directives = policy.split(';');
@@ -228,6 +306,19 @@ export class WebProjects {
       child.once('exit', code => { clearTimeout(timer); resolveResult({ ok: code === 0, seconds: (Date.now() - started) / 1000, ...(code !== 0 ? { errors: output || 'Build stopped.' } : {}) }); });
     })).catch((error: unknown) => ({ ok: false, seconds: 0, errors: error instanceof Error ? error.message : String(error) }));
   }
+  /**
+   * Before a capture: the preview Avec started is still what listens on its port. If not, it is stopped and the capture
+   * refused. A preview of the owner's own server (no command, not guarded) has nothing of Avec's to check.
+   */
+  async verify(laneId: string): Promise<void> {
+    const p = this.#running.get(laneId);
+    if (!p?.child) return;
+    const target = new URL(p.target);
+    if (await listensAsStarted(p.child, Number(target.port) || 80)) return;
+    await this.stop(laneId);
+    throw Error(NOT_OURS(target));
+  }
+
   async stop(laneId: string) {
     const pending = this.#starting.get(laneId); if (pending) await pending.catch(() => {});
     const p = this.#running.get(laneId); if (!p) return;

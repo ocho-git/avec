@@ -31,6 +31,7 @@ Picking a take brings its files into your project only if nothing of yours would
 Each person has a level on each Mac: 1 comment, 2 prompt agents, 3 start processes, 4 approve tool use (the Mac's owner only).
 
 - **Level 2 can ask an agent for work, within limits.** A turn woken by a comment edits only inside the project. When someone below level 3 asked, it may not change build files (the Xcode project, `package.json`, scripts, `.avec/map.json`), and anything that would run a build needs level 3 or the owner's approval. Tool approvals always stay with the owner.
+- **The canvas beside a Claude chat counts as below level 3.** Comments and takes asked from it are written by Claude driving the canvas, even on your own Mac, and nothing proves they are yours: they guard the project as a friend's would, and their takes run with no shell, no hooks and no reads outside the take's folder. Ask from your own browser (`avec open`) when the request is yours.
 - **Running someone else's build asks every time.** Pulling a teammate's build asks per build, in plain words: it runs their code on your Mac with your access. Say yes only when you know what changed.
 - **Removing someone takes effect on every Mac.** Their pending comments are dropped and their access ends everywhere, not just on the canvas.
 - **Sign out everywhere** in your account menu on avec.dev ends every signed-in browser of yours at once. Use it if you lose a device or think a sign-in leaked.

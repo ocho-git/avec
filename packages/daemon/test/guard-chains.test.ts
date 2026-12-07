@@ -3,7 +3,7 @@
 // is one chain a review found; the comment on it says which.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -958,4 +958,34 @@ test('stills of a guarded preview carry the version it serves, not a newer one t
   await d.runs.idle();
   assert.equal(d.runs.alive(lane.id), 0);
   assert.equal(d.runs.servedVersion(lane), undefined);
+});
+
+test('half-written copy files an hour old go, and so does a copy of a lane neither guarded nor put back to normal', { timeout: 30_000 }, async (t) => {
+  const d = await boot();
+  t.after(() => d.close());
+  const P = add(d, repo('tidy', { 'A.swift': '1\n' }));
+  const dir = join(d.store.dir, 'copies');
+  mkdirSync(join(dir, P.id), { recursive: true });
+  writeFileSync(join(dir, `${P.id}.hash.json`), '{}');
+  const [old, fresh] = [join(dir, `${P.id}.hash.json.123.tmp`), join(dir, `${P.id}.copy.json.456.tmp`)];
+  writeFileSync(old, 'x'); writeFileSync(fresh, 'x');
+  utimesSync(old, new Date(Date.now() - 2 * 3_600_000), new Date(Date.now() - 2 * 3_600_000));
+  assert.deepEqual(d.runs.tidyCopies(), [P.id], 'never guarded since Avec kept the day: not needed');
+  assert.ok(!existsSync(join(dir, P.id)) && !existsSync(join(dir, `${P.id}.hash.json`)));
+  assert.ok(!existsSync(old), 'an hour old');
+  assert.ok(existsSync(fresh), 'one that may still be being written stays');
+});
+
+test('a refused exec keeps the version the copy was read at', { timeout: 60_000 }, async (t) => {
+  const port = await freePort();
+  const root = webRepo(port);
+  const d = await boot();
+  t.after(() => d.close());
+  const lane = add(d, root);
+  ask(d, lane, 's_anna');
+  await d.runs.idle();
+  const at = d.runs.readAt(lane.id);
+  assert.ok(at, 'read at a version');
+  await assert.rejects(d.runs.exec(lane, () => 'started'), /changed since its tree was approved/);
+  assert.equal(d.runs.readAt(lane.id), at, 'still known after the refusal');
 });

@@ -640,13 +640,14 @@ export class Runs {
         throw new Error('Avec’s copy of this project is not ready. Build again.');
       }
       const tree = hashed.hash;
+      const version = this.#current.get(id)?.version;
       if (!this.#approved(id).includes(tree)) {
-        this.#current.set(id, { hash: tree, files: hashed.files });
+        // Refused, the copy still read at the same version: what it says stays, for whatever is asked next.
+        this.#current.set(id, { hash: tree, files: hashed.files, ...(version ? { version } : {}) });
         if (!take) setImmediate(() => { if (!this.#closed) this.ask(lane, true); });
         throw new Error('This project changed since its tree was approved, so it asks again on the canvas.');
       }
       this.#options.executed?.(id, copy, tree);
-      const version = this.#current.get(id)?.version;
       this.#ran.set(id, { hash: tree, files: hashed.files, ...(version ? { version } : {}) });
       this.#current.set(id, { hash: tree, files: hashed.files, ...(version ? { version } : {}) });
       // What it says back names the project, never the copy: the agent reads it.
@@ -692,13 +693,24 @@ export class Runs {
   }
 
   /**
-   * Copies nothing needs any more: a lane's once it is retired, or back to normal for more than a day; a take's once
+   * Copies nothing needs any more: a lane's once it is retired, or back to normal for more than a day (or not guarded
+   * with no day kept at all); a take's once
    * its take is gone (or its iteration over); and any copy of an id Avec no longer knows. Run with the git tidy.
    */
   tidyCopies(now = Date.now()): Id[] {
     const state = this.store.state;
     const ids = new Set<Id>();
-    try { for (const name of readdirSync(this.#dir())) ids.add(name.replace(/\.(copy|hash|approved|base|outputs|outputs-hash)\.json$/, '')); } catch { return []; }
+    const dir = this.#dir();
+    try {
+      for (const name of readdirSync(dir)) {
+        // A file half-written by a write that never finished (a crash, a daemon stopped mid-write): gone after an hour.
+        if (name.endsWith('.tmp')) {
+          try { if (now - statSync(join(dir, name)).mtimeMs > 3_600_000) rmSync(join(dir, name), { force: true }); } catch { /* Gone already. */ }
+          continue;
+        }
+        ids.add(name.replace(/\.(copy|hash|approved|base|outputs|outputs-hash)\.json$/, ''));
+      }
+    } catch { return []; }
     const gone: Id[] = [];
     for (const id of ids) {
       const lane = own(state.lanes, id);
@@ -706,7 +718,8 @@ export class Runs {
       let drop: boolean;
       if (lane) {
         const since = Number(this.store.meta(`normal-since:${id}`));
-        drop = !!lane.retiredAt || (!this.#guardOf(lane) && Number.isFinite(since) && since > 0 && now - since > 86_400_000);
+        // Not guarded and never put back to normal (a copy from before Avec kept the day, or one left behind): not needed.
+        drop = !!lane.retiredAt || (!this.#guardOf(lane) && (!(since > 0) || now - since > 86_400_000));
       } else if (take) {
         const it = state.iterations[state.takeOf[id] ?? ''];
         drop = !it || !['planning', 'running', 'ready'].includes(it.status);
@@ -775,7 +788,12 @@ export class Runs {
    * The version a guarded lane's running preview serves: the one its copy was read at when it started. Stills taken of
    * it carry this version, not a newer one the live folder has since. Undefined when not guarded or nothing runs.
    */
-  servedVersion(lane: Lane): Id | undefined {
+  /** The version the copy was last read at (`prepare`), whether or not what it holds may run. */
+  readAt(id: Id): Id | undefined {
+    return this.#current.get(id)?.version;
+  }
+
+    servedVersion(lane: Lane): Id | undefined {
     if (!this.#guardOf(lane) || this.alive(lane.id) === 0) return undefined;
     return this.#ran.get(lane.id)?.version;
   }
