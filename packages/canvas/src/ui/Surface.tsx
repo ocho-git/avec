@@ -19,6 +19,7 @@ import { contains, fitRect, intersects, sameViewport, toPage, toWorld, visibleRe
 import { FrameView } from './FrameView.tsx';
 import { Avatar } from './People.tsx';
 import { rowFaces, type Who } from '../model/together.ts';
+import type { ChangeMarks } from '../model/versions.ts';
 import { AgentCursors } from './AgentCursors.tsx';
 import { Cursors } from './Cursors.tsx';
 import type { PresenceHub } from '../store/presence.ts';
@@ -28,6 +29,11 @@ export interface Compare {
   frameId: Id;
   before: Frame;
   label: string;
+  /** Against the row's base (slice 5): the variant side's label, and where the two differ. */
+  after?: string | undefined;
+  marks?: ChangeMarks | undefined;
+  /** Said instead of boxes. */
+  note?: string | undefined;
 }
 
 /** What a click does: select, show what changed on every still (diff), leave a note, or draw. One is always on. */
@@ -972,7 +978,7 @@ export function Surface(props: SurfaceProps) {
               imageBase={imageBase}
               rounded={platform === 'ios' && placed.frame.source !== 'web'}
               selected={selectedPlaced?.key === placed.key}
-              compareWith={comparing ? { frame: comparing.before, label: comparing.label } : undefined}
+              compareWith={comparing ? { frame: comparing.before, label: comparing.label, after: comparing.after, marks: comparing.marks, note: comparing.note } : undefined}
               scroll={tallFor(placed) ? scrolls.current.get(placed.key) ?? 0 : 0}
               bust={copy}
               behind={props.behind?.has(placed.frame.id)}

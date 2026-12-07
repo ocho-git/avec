@@ -9,7 +9,7 @@ import type { PlacedFrame } from '../layout/index.ts';
 import { frameSize } from '../layout/types.ts';
 import { cornerRadius } from '../model/corner.ts';
 import { tallOf, type Tall } from '../model/tall.ts';
-import { changeMarks } from '../model/versions.ts';
+import { changeMarks, type ChangeMarks } from '../model/versions.ts';
 import { WipeLayers } from './Wipe.tsx';
 
 interface FrameViewProps {
@@ -22,8 +22,11 @@ interface FrameViewProps {
   imageBase: string;
   rounded: boolean;
   selected: boolean;
-  /** Shown as a wipe against this frame (the same subject, the version before). */
-  compareWith?: { frame: Frame; label: string } | undefined;
+  /**
+   * Shown as a wipe against this frame: the same subject in the version before, or the row's base still. A compare
+   * against the base brings its own labels and boxes (the still's own `change` is against its version before).
+   */
+  compareWith?: { frame: Frame; label: string; after?: string | undefined; marks?: ChangeMarks | undefined; note?: string | undefined } | undefined;
   /** How far a tall still's content is scrolled, in points. */
   scroll?: number;
   /** Makes each copy its own download, so the speed check does not share one decoded image. */
@@ -54,7 +57,8 @@ export const FrameView = memo(function FrameView({ tileController, placed, lines
   const frame = useSettled(placed.frame, srcFor(placed.frame, imageBase, devicePixels, bust));
   const host = useRef<HTMLDivElement>(null);
   const src = srcFor(frame, imageBase, devicePixels, bust);
-  const marks = useMemo(() => changeMarks(frame), [frame]);
+  const ownMarks = useMemo(() => changeMarks(frame), [frame]);
+  const marks = compareWith?.marks ?? ownMarks;
   const comparing = compareWith !== undefined;
   // The screen's own corners: the device's radius, in points, so they scale with the still.
   const corner = useMemo(() => {
@@ -99,8 +103,8 @@ export const FrameView = memo(function FrameView({ tileController, placed, lines
             after={tall ? <TallLayers src={src} tall={tall} boxes={marks.boxes} /> : src}
             boxes={tall ? [] : marks.boxes}
             size={placed}
-            labels={{ before: compareWith.label, after: lines.version || 'Now' }}
-            note={tall && !beforeTall ? `${compareWith.label} was one screen` : marks.most ? 'Most of the screen moved' : undefined}
+            labels={{ before: compareWith.label, after: compareWith.after ?? (lines.version || 'Now') }}
+            note={tall && !beforeTall ? `${compareWith.label} was one screen` : marks.most ? 'Most of the screen moved' : compareWith.note}
           />
         </div>
       ) : placed.fullPage && tileController ? (

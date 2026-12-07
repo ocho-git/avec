@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { apply, emptyState, type Actor, type Frame, type Lane, type Op } from '@avec/protocol';
-import { checkoutFrames, distanceLine, distanceOf, liveAmong, rowFaces, sharedCheckouts, whoOf } from '../src/model/together.ts';
+import { checkoutFrames, compareWithBase, distanceLine, distanceOf, liveAmong, rowFaces, sharedCheckouts, whoOf } from '../src/model/together.ts';
 
 const sys: Actor = { kind: 'system' };
 function canvas() {
@@ -100,4 +100,29 @@ test('a distance said afterwards (version.measured) counts; one from a stale own
   log({ type: 'version.measured', laneId: port.id, versionId: `v_${his.id}_1`, base: { branch: 'main', commit: head, ahead: 9, behind: 9, files: 9 } });
   assert.equal(distanceOf(state, port.id)?.ahead, 1);
   assert.equal(distanceOf(state, his.id)?.ahead, 0);
+});
+
+test('compare: a variant against its row’s base, with where its Mac found them different; the base and a match have none', () => {
+  const { state, log, lane, still } = canvas();
+  const his = lane('lane_his', 'p_jip', 'main');
+  const port = lane('lane_port', 'p_anna', 'anna/port');
+  const home = still(his.id, 'Home', 'a');
+  const portHome = still(port.id, 'Home', 'b');
+  assert.equal(compareWithBase(state, home, names), null, 'the base is the row itself');
+  // Not compared yet: shown against the base, with no boxes, and said.
+  const before = compareWithBase(state, portHome, names)!;
+  assert.equal(before.before.id, home.id);
+  assert.deepEqual([before.label, before.after, before.unknown, before.marks.boxes], ['Jip · main', 'Anna · anna/port', true, []]);
+  // Compared: its boxes, merged as a version's are.
+  log({ type: 'frame.compared', laneId: port.id, frameId: portHome.id, baseFrameId: home.id, ratio: 0.1, boxes: [{ x: 0, y: 0, width: 0.2, height: 0.2 }], moved: [] });
+  const after = compareWithBase(state, portHome, names)!;
+  assert.equal(after.unknown, false);
+  assert.equal(after.marks.boxes.length, 1);
+  // Compared and the same: no variant, nothing to compare.
+  log({ type: 'frame.compared', laneId: port.id, frameId: portHome.id, baseFrameId: home.id, ratio: 0, boxes: [], moved: [] });
+  assert.equal(compareWithBase(state, portHome, names), null);
+  // The base moved on: compared against an older still, so it is unknown again.
+  const newer = still(his.id, 'Home', 'c');
+  const again = compareWithBase(state, portHome, names)!;
+  assert.deepEqual([again.before.id, again.unknown], [newer.id, true]);
 });

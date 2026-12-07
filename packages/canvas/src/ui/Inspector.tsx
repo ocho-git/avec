@@ -36,6 +36,8 @@ interface InspectorProps {
   /** Asks for this screen to be tried a few ways. Resolves with why not, or null. */
   onAskTakes?: ((prompt: string, count: number) => Promise<string | null>) | undefined;
   onOpenTakes?: (iterationId: string) => void;
+  /** A variant in a repository's rows: compared with its row's base, as a wipe on the canvas or side by side. */
+  against?: { label: string; wipe: boolean; onWipe(): void; onSideBySide(): void } | undefined;
 }
 
 /**
@@ -43,7 +45,7 @@ interface InspectorProps {
  * element is (kind, identifier, label, frame) is folded away under Details.
  */
 export function Inspector(props: InspectorProps) {
-  const { state, lane, placed, region, screenTitle, lines, threads, onOpenThread, propose, onClose, onCopyLink, onOpenLive, iterations = [], onAskTakes, onOpenTakes } = props;
+  const { state, lane, placed, region, screenTitle, lines, threads, onOpenThread, propose, onClose, onCopyLink, onOpenLive, iterations = [], onAskTakes, onOpenTakes, against } = props;
   const [asking, setAsking] = useState(false);
   const where = [screenTitle, lines.title !== screenTitle ? lines.title : '', lines.state].filter(Boolean).join(' · ');
   const change = changeLabel(placed.frame);
@@ -113,6 +115,18 @@ export function Inspector(props: InspectorProps) {
           <CloseIcon />
         </button>
       </header>
+
+      {against && !region && (
+        <div className="panel-compare">
+          <span className="panel-compare-label">Against {against.label}</span>
+          <button type="button" className="text-button" data-on={against.wipe || undefined} aria-pressed={against.wipe} onClick={against.onWipe} title="Wipe against the base on the canvas (C)">
+            Wipe
+          </button>
+          <button type="button" className="text-button" onClick={against.onSideBySide} title="Side by side with the base (Shift C)">
+            Side by side
+          </button>
+        </div>
+      )}
 
       {threads.length > 0 && (
         <ul className="thread-list">

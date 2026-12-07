@@ -1,8 +1,8 @@
 // A repository with several checkouts on the canvas, by screen (docs/PLAN.md "Two people, one project", slice 3):
 // each screen's base still, from the default branch's checkout, with a variant beside it from each checkout whose still
 // differs. The lane filter picks this, every checkout's stills, or one checkout as it was before.
-import { baseLane, checkoutsOf, differsFromBase, subjectKey, type CanvasState, type Frame, type Lane, type VersionBase } from '@avec/protocol';
-import { framesAsOf } from './versions.ts';
+import { baseFrameOf, baseLane, checkoutsOf, differsFromBase, subjectKey, type CanvasState, type Frame, type Lane, type VersionBase } from '@avec/protocol';
+import { framesAsOf, mergeBoxes, type ChangeMarks } from './versions.ts';
 
 /** `screens`: the base and what differs from it; `all`: every checkout's stills; `one`: the opened checkout alone. */
 export type CheckoutFilter = 'screens' | 'all' | 'one';
@@ -101,4 +101,35 @@ export function whoOf(state: CanvasState, frame: Frame, ownerName: (id: string) 
 export function rowFaces(who: (Who | undefined)[]): Who[] {
   const seen = new Set<string>();
   return who.filter((w): w is Who => !!w && !seen.has(w.id) && !!seen.add(w.id));
+}
+
+/** A variant against its row's base (slice 5): the base's still, who each side is, and where they differ. */
+export interface BaseCompare {
+  before: Frame;
+  /** The base side: "Jip · main". */
+  label: string;
+  /** The variant side: "Anna · anna/port". */
+  after: string;
+  /** Where its Mac found them different, merged as a version's before and after are; none until it has compared. */
+  marks: ChangeMarks;
+  /** Its Mac has not compared it with this base still yet: no boxes, said instead. */
+  unknown: boolean;
+}
+
+/** A variant in a repository's rows against the base still of its screen; null for the base's own stills or a match. */
+export function compareWithBase(state: CanvasState, frame: Frame, ownerName: (id: string) => string): BaseCompare | null {
+  const lane = state.lanes[frame.laneId];
+  const base = lane?.repo ? baseLane(state, lane.repo) : undefined;
+  const before = baseFrameOf(state, frame);
+  if (!lane || !base || !before || !differsFromBase(state, frame)) return null;
+  const said = state.compared?.[frame.id];
+  const known = said?.baseFrameId === before.id;
+  const size = { width: frame.image.width / (frame.image.scale || 1), height: frame.image.height / (frame.image.scale || 1) };
+  return {
+    before,
+    label: `${ownerName(base.owner)} · ${base.branch}`,
+    after: `${ownerName(lane.owner)} · ${lane.branch}`,
+    marks: known ? mergeBoxes(said.boxes, size) : { boxes: [], most: false },
+    unknown: !known,
+  };
 }
