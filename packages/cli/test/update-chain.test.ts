@@ -3,6 +3,7 @@
 // hand, and the update that does not start, gone back from by itself. Nothing here touches the real home.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer as netServer } from 'node:net';
 import { createServer } from 'node:http';
@@ -17,8 +18,16 @@ const root = fileURLToPath(new URL('../../..', import.meta.url));
 const arch = process.arch === 'x64' ? 'x64' : 'arm64';
 const freePort = () => new Promise<number>((r) => { const s = netServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address() as { port: number }; s.close(() => r(port)); }); });
 
-/** A version made from this checkout, as a release archive: its own packages, this checkout's dependencies. */
-function makeVersion(dir: string, version: string, broken = false): string {
+// The key these versions trust and sign with: a test key, written into each version's own copy of release-key.ts, so
+// the chain runs the same whichever key this checkout holds. `theirs` signs a version Avec did not make.
+const ours = generateKeyPairSync('ec', { namedCurve: 'P-256' }), theirs = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const trusted = ours.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+
+/**
+ * A version made from this checkout, as a release archive: its own packages, this checkout's dependencies, trusting
+ * the test key. Its checksum is signed by `signer`, or left unsigned (null).
+ */
+function makeVersion(dir: string, version: string, broken = false, signer: KeyObject | null = ours.privateKey): string {
   const stage = join(dir, `stage-${version}`), avec = join(stage, 'avec');
   mkdirSync(join(avec, 'bin'), { recursive: true });
   cpSync(join(root, 'package.json'), join(avec, 'package.json'));
@@ -27,6 +36,10 @@ function makeVersion(dir: string, version: string, broken = false): string {
     cpSync(join(root, 'packages', pkg, 'package.json'), join(avec, 'packages', pkg, 'package.json'));
   }
   cpSync(join(root, 'packages', 'plugin'), join(avec, 'packages', 'plugin'), { recursive: true });
+  const keyFile = join(avec, 'packages/daemon/src/release-key.ts');
+  const keyed = readFileSync(keyFile, 'utf8').replace(/^export const RELEASE_PUBLIC_KEY: string \| undefined = .*;$/m, `export const RELEASE_PUBLIC_KEY: string | undefined = ${JSON.stringify(trusted)};`);
+  assert.ok(keyed.includes(JSON.stringify(trusted)));
+  writeFileSync(keyFile, keyed);
   const manifest = join(avec, 'packages/plugin/.claude-plugin/plugin.json');
   writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')), version }, null, 2));
   mkdirSync(join(avec, 'scripts'));
@@ -43,6 +56,7 @@ function makeVersion(dir: string, version: string, broken = false): string {
   const name = `avec-${version}-darwin-${arch}.tar.gz`;
   execFileSync('tar', ['-czf', join(dir, name), '-C', stage, 'avec']);
   execFileSync('/bin/sh', ['-c', `cd "${dir}" && shasum -a 256 "${name}" > "${name}.sha256"`]);
+  if (signer) writeFileSync(join(dir, `${name}.sha256.sig`), sign('sha256', readFileSync(join(dir, `${name}.sha256`)), signer).toString('base64') + '\n');
   return name;
 }
 
@@ -54,13 +68,13 @@ test('install, start, update, roll back, and go back by itself from a version th
   writeFileSync(join(home, 'claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'avec@avec': [] } }));
   writeFileSync(join(bin, 'claude'), `#!/bin/sh\necho "$@" >> "${join(dir, 'claude.log')}"\nexit 0\n`);
   chmodSync(join(bin, 'claude'), 0o755);
-  const versions = { '1.0.0': makeVersion(dir, '1.0.0'), '2.0.0': makeVersion(dir, '2.0.0'), '3.0.0': makeVersion(dir, '3.0.0', true) };
+  const versions = { '1.0.0': makeVersion(dir, '1.0.0'), '2.0.0': makeVersion(dir, '2.0.0'), '3.0.0': makeVersion(dir, '3.0.0', true), '4.0.0': makeVersion(dir, '4.0.0', false, null), '5.0.0': makeVersion(dir, '5.0.0', false, theirs.privateKey) };
   let latest: keyof typeof versions = '2.0.0';
   const github = createServer((req, res) => {
     const at = `http://127.0.0.1:${(github.address() as { port: number }).port}`;
     if (req.url === '/repos/ocho-git/avec/releases/latest') {
       const name = versions[latest];
-      return void res.end(JSON.stringify({ tag_name: `v${latest}`, assets: [name, `${name}.sha256`].map((n) => ({ name: n, browser_download_url: `${at}/download/${n}` })) }));
+      return void res.end(JSON.stringify({ tag_name: `v${latest}`, assets: [name, `${name}.sha256`, `${name}.sha256.sig`].filter((n) => existsSync(join(dir, n))).map((n) => ({ name: n, browser_download_url: `${at}/download/${n}` })) }));
     }
     const file = join(dir, decodeURIComponent((req.url ?? '').replace('/download/', '')));
     if (req.url?.startsWith('/download/') && existsSync(file)) return void res.end(readFileSync(file));
@@ -103,7 +117,7 @@ test('install, start, update, roll back, and go back by itself from a version th
   const updated = await avec('update');
   assert.equal(updated.status, 0, updated.stderr);
   assert.match(updated.stdout, /Updated Avec 1\.0\.0 to 2\.0\.0\./);
-  assert.match(updated.stdout, /Installing on the checksum alone: Avec has no release key yet/, 'said plainly while there is no key');
+  assert.doesNotMatch(updated.stdout, /checksum alone/, 'a trusted key: the signature was checked');
   assert.match(current(), /avec-2\.0\.0-/);
   assert.match(readlinkSync(join(prefix, 'previous')), /avec-1\.0\.0-/);
   assert.equal(await health(), true, 'the new version runs');
@@ -125,5 +139,17 @@ test('install, start, update, roll back, and go back by itself from a version th
   assert.equal(await health(), true, 'the version before runs again');
   assert.equal(JSON.parse(readFileSync(join(avecHome, 'auto-update.json'), 'utf8')).failed, '3.0.0');
   assert.equal(existsSync(join(prefix, 'previous')), false, 'and rollback cannot land on the version that failed');
+  // A version with no signature, and one signed by another key, are refused before anything is installed.
+  latest = '4.0.0';
+  const unsigned = await avec('update');
+  assert.notEqual(unsigned.status, 0);
+  assert.match(unsigned.stderr, /This version is not signed\. Nothing was installed\./);
+  latest = '5.0.0';
+  const forged = await avec('update');
+  assert.notEqual(forged.status, 0);
+  assert.match(forged.stderr, /This download is not signed by Avec\. Nothing was installed\./);
+  assert.match(current(), /avec-2\.0\.0-/);
+  assert.ok(!readdirSync(join(prefix, 'releases')).some((n) => /avec-[45]\.0\.0-/.test(n)), 'neither was unpacked');
+  assert.equal(await health(), true, 'and Avec runs on');
   assert.ok(launchd.calls().every((c) => !c.split(' ').some((a) => a.endsWith(`/${DEFAULT_LABEL}`))), 'never Avec\'s own label');
 });

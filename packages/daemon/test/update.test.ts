@@ -1,6 +1,6 @@
 // The update check, against a stand-in GitHub: nothing here reaches the network.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -85,9 +85,23 @@ test('a download that does not match its checksum is refused, and nothing is kep
   const serve = (sum: string) => (async (url: string) => new Response(String(url).endsWith('.sha256') ? `${sum}  avec-0.4.1-darwin-arm64.tar.gz\n` : body)) as unknown as Fetch;
   const found = readRelease(release(), 'arm64')!;
   const dir = temp();
-  await assert.rejects(downloadRelease(found, dir, serve('0'.repeat(64))), /does not match its checksum/);
+  // The checksum alone, whichever key this checkout holds: the key is passed, never read from release-key.ts here.
+  const noKey = { publicKey: undefined };
+  await assert.rejects(downloadRelease(found, dir, serve('0'.repeat(64)), undefined, noKey), /does not match its checksum/);
   assert.deepEqual(readdirSync(dir), []);
-  const path = await downloadRelease(found, dir, serve(good));
+  // With a trusted key, a signed checksum that does not match is refused just the same.
+  const key = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const signedRelease = readRelease(release('v0.4.1', { assets: ['avec-0.4.1-darwin-arm64.tar.gz', 'avec-0.4.1-darwin-arm64.tar.gz.sha256', 'avec-0.4.1-darwin-arm64.tar.gz.sha256.sig'].map(asset) }), 'arm64')!;
+  const signedServe = (sum: string) => (async (url: string) => {
+    const sums = `${sum}  avec-0.4.1-darwin-arm64.tar.gz\n`;
+    if (String(url).endsWith('.sig')) return new Response(sign('sha256', Buffer.from(sums), key.privateKey).toString('base64'));
+    return new Response(String(url).endsWith('.sha256') ? sums : body);
+  }) as unknown as Fetch;
+  const trusted = { publicKey: key.publicKey.export({ type: 'spki', format: 'pem' }).toString() };
+  await assert.rejects(downloadRelease(signedRelease, dir, signedServe('0'.repeat(64)), undefined, trusted), /does not match its checksum/);
+  assert.deepEqual(readdirSync(dir), []);
+  assert.ok(await downloadRelease(signedRelease, temp(), signedServe(good), undefined, trusted));
+  const path = await downloadRelease(found, dir, serve(good), undefined, noKey);
   assert.deepEqual(readFileSync(path), body);
   assert.equal(readFileSync(`${path}.sha256`, 'utf8'), `${good}  avec-0.4.1-darwin-arm64.tar.gz\n`);
 });
