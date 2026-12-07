@@ -73,6 +73,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
       let line: Liveness | undefined;
       /** The server said it answers `ping` with `pong`. */
       let pongs = false;
+      /** Welcomed as this Mac's owner's own page. */
+      let ownerPage = false;
       let live = false;
       /** The log our entries came from, as named in its first welcome, or as kept in the browser from before. */
       let logId: string | undefined = sink.knownLogId?.();
@@ -173,6 +175,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             everWelcomed = true;
             live = true;
             pongs = message.pong === true;
+            ownerPage = message.owner === true;
             again.worked();
             clearTimeout(timer);
             catchupHead = message.head;
@@ -275,7 +278,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           }
         },
         sendSelected(laneId: string, pick: SelectedPick | null): boolean {
-          if (!live || !socket) return false;
+          // The owner's own page only: the viewer beside a chat never sends one (its daemon ignores it too).
+          if (!live || !socket || !ownerPage) return false;
           try { socket.send(JSON.stringify({ t: 'selected', laneId, pick } satisfies ClientMessage)); return true; } catch { return false; }
         },
         sendPresence(presence: Presence): boolean {

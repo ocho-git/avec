@@ -3,7 +3,7 @@
 // whose edits), at most one note when something stands in the way, and the answers. Pure, so every state can be
 // rendered and tested from plain input.
 
-export type HoldAction = 'firstBuild' | 'decline' | 'build' | 'back' | 'buildAfter';
+export type HoldAction = 'firstBuild' | 'decline' | 'build' | 'back' | 'buildAfter' | 'recheck';
 
 export interface HoldInput {
   /** Waiting for an answer, said no to, a yes the Mac has not taken, or a yes waiting for a chat to finish. */
@@ -32,6 +32,8 @@ export interface HoldInput {
   working?: boolean;
   /** The project's own dev server keeps reloading these edits: Avec did not start it, so cannot stop it. */
   ownServer?: boolean;
+  /** This page can ask its Mac to read the change again (its own page, not the shared canvas). */
+  mayRecheck?: boolean;
   /** This browser cannot answer for that Mac: the line that says so, instead of the answers. */
   untrusted?: string | null;
   /** Who said no: "You", "Bo". */
@@ -62,6 +64,7 @@ export const HOLD_LABEL: Record<HoldAction, string> = {
   build: 'Build and run',
   back: 'Back to normal',
   buildAfter: 'Build it after all',
+  recheck: 'Try again',
 };
 
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -110,7 +113,8 @@ export function holdView(input: HoldInput): HoldView {
       title: `${input.declinedBy ?? 'You'} said no to ${input.whose} ${what}`,
       meta: [`In ${input.where}`, ...facts.slice(1)].filter(Boolean).join(' · '),
       notes: [{ tone: 'wait', text: 'Nothing in it builds. Build it after all, or go back to normal once you’ve fixed it by hand.' }, ...notes],
-      actions: answers ? [...(input.firstBuild ? ['firstBuild' as const] : []), 'back', 'buildAfter'] : [],
+      // Unreadable: nothing would build, so no Build it after all; Try again reads it again.
+      actions: answers ? [...(input.firstBuild && !input.unread ? ['firstBuild' as const] : []), 'back', ...(input.unread ? (input.mayRecheck ? ['recheck' as const] : []) : ['buildAfter' as const])] : [],
     };
   }
 
@@ -130,6 +134,7 @@ export function holdView(input: HoldInput): HoldView {
     title: `${input.whose} ${what} is ready in ${input.where}`,
     meta: facts.filter(Boolean).join(' · ') || undefined,
     notes,
-    actions: answers ? [...(input.firstBuild ? ['firstBuild' as const] : []), ...(input.take ? [] : ['decline' as const]), 'build'] : [],
+    // Unreadable: nothing would build, so the main answer is not offered; Try again reads it again.
+    actions: answers ? (input.unread ? [...(input.take ? [] : ['decline' as const]), ...(input.mayRecheck ? ['recheck' as const] : [])] : [...(input.firstBuild ? ['firstBuild' as const] : []), ...(input.take ? [] : ['decline' as const]), 'build']) : [],
   };
 }

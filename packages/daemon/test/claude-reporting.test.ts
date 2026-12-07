@@ -64,3 +64,24 @@ test('a chat that never reports is told to the owner, fixed, and asked to restar
   assert.deepEqual(owner.at(-1), { laneId: lane.id, state: null });
   assert.deepEqual(viewer, []);
 });
+
+test('Try again on an unreadable card is the owner’s, reads again, and never builds', async (t) => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'avec-recheck-')));
+  const root = join(scratch, 'project');
+  mkdirSync(root);
+  execFileSync('git', ['init', '-q', '-b', 'main', root]);
+  writeFileSync(join(root, 'A.swift'), 'let a = 1\n');
+  const own = await startDaemon({ port: 0, home: join(scratch, 'home'), tidyStills: false });
+  t.after(async () => { await own.close(); rmSync(scratch, { recursive: true, force: true }); });
+  const at = `http://127.0.0.1:${own.port}`;
+  const lane = own.lanes.register(root, own.me.id);
+  const post = (headers: Record<string, string>) => fetch(`${at}/runs/recheck`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ laneId: lane.id }) });
+  assert.equal((await post({ 'x-avec-agent': own.agentKey })).status, 403, 'not an agent');
+  const code = ((await (await fetch(`${at}/open/code`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ role: 'viewer' }) })).json()) as { code: string }).code;
+  const cookie = ((await fetch(`${at}/open?code=${code}`, { redirect: 'manual' })).headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ');
+  assert.equal((await post({ cookie })).status, 403, 'not the viewer');
+  const allowedBefore = Object.values(own.store.state.runs ?? {}).filter((r) => r.allowedAt !== undefined).length;
+  const ok = await post({ 'x-avec-owner': own.ownerKey });
+  assert.equal(ok.status, 200, await ok.clone().text());
+  assert.equal(Object.values(own.store.state.runs ?? {}).filter((r) => r.allowedAt !== undefined).length, allowedBefore, 'no yes');
+});

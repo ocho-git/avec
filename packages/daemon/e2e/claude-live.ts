@@ -3,7 +3,9 @@
 // the hooks it sends and what is in them, the tool server knowing its chat, a comment reaching the chat, a reply, and
 // the hold (a turn that only reads leaves a marked project buildable; a shell turn pauses it).
 //
-// It runs the `claude` on PATH with the person's own sign-in, as they would; it reads and writes nothing of theirs.
+// It runs the `claude` on PATH with the person's own sign-in, as they would. This script reads and writes nothing of
+// theirs itself; Claude Code does write its own transcript of each turn under its projects folder (~/.claude/projects),
+// as for any chat, in a folder named after the throwaway project.
 // Their own settings (and with them every plugin they installed) are left out with `--setting-sources project`, so no
 // hook of theirs reaches their own Avec. The plugin copy it loads names this daemon's folder and port on every command,
 // as the plugin's tests do. A few short turns on the cheapest model.
@@ -70,7 +72,9 @@ function claude(prompt: string, allowed: string[]): Promise<{ code: number | nul
     let out = '', err = '';
     child.stdout.on('data', (b) => (out += b));
     child.stderr.on('data', (b) => (err += b));
-    child.on('exit', (code) => done({ code, out, err }));
+    // A turn that hangs (a prompt for input, a stuck tool) ends the check instead of waiting for ever.
+    const timer = setTimeout(() => { err += '\n(stopped after 4 minutes)'; child.kill('SIGTERM'); }, 240_000);
+    child.on('exit', (code) => { clearTimeout(timer); done({ code, out, err }); });
   });
 }
 const events = (out: string) => out.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });

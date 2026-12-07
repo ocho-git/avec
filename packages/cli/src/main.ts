@@ -4,6 +4,7 @@ import './node-version.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
+import { redactLogLine, redactReport } from './report.ts';
 import { dirname, join, resolve } from 'node:path';
 import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -208,7 +209,7 @@ async function writeReport(): Promise<string> {
   let checks = 'Avec is not running.';
   if (running) try { checks = JSON.stringify(await api(`/setup?cwd=${encodeURIComponent(process.cwd())}`), null, 2); } catch (error) { checks = `The checks did not answer: ${error instanceof Error ? error.message : error}`; }
   let log = '';
-  try { log = readFileSync(join(home, 'daemon.log'), 'utf8').split('\n').slice(-300).join('\n'); } catch { log = '(no daemon.log)'; }
+  try { log = readFileSync(join(home, 'daemon.log'), 'utf8').split('\n').slice(-300).map(redactLogLine).join('\n'); } catch { log = '(no daemon.log)'; }
   const text = [
     `Avec report, ${new Date().toISOString()}`,
     `Avec: ${thisInstall().version ?? 'from source'} · running: ${running ? `yes, pid ${running.pid ?? '?'}, ${running.lanes} projects` : 'no'}`,
@@ -218,12 +219,9 @@ async function writeReport(): Promise<string> {
     '', '## Project checks', checks,
     '', '## The end of Avec\'s log', log,
   ].join('\n');
-  const clean = text
-    .replaceAll(homedir(), '~')
-    .replace(/\b[A-Za-z0-9_-]{43}\b/g, '[key]')
-    .replace(/([?&](?:code|token|key)=)[^&\s"]+/gi, '$1[hidden]')
-    .replace(/(x-avec-[a-z]+["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1[hidden]');
-  const file = join(process.cwd(), `avec-report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.txt`);
+  const clean = redactReport(text, homedir());
+  // Outside the project, so it is never committed by mistake: a folder of its own in the temporary folder.
+  const file = join(mkdtempSync(join(tmpdir(), 'avec-report-')), `avec-report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.txt`);
   writeFileSync(file, clean + '\n', { mode: 0o600 });
   return file;
 }
@@ -351,7 +349,7 @@ try {
       break;
     }
     case 'doctor': {
-      if (process.argv.includes('--report')) { console.log(`Wrote ${await writeReport()}. Send it to whoever helps you; it holds no keys, and your home folder is written as ~.`); break; }
+      if (process.argv.includes('--report')) { console.log(`Wrote ${await writeReport()}. Send it to whoever helps you; it holds no keys or tokens, log lines have quoted text taken out, and your home folder is written as ~.`); break; }
       if (!process.argv.includes('--json')) console.log(`Avec Codex runtime: ${CODEX_VERSION} (pinned)`);
       if (!await health()) throw new Error('Avec is not running. Run avec start.');
       await showReadiness(true);

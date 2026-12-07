@@ -1043,6 +1043,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return json(res, 200, await buildForAgent(lane, body.runtime === 'web' ? 'web' : body.runtime === 'ios' ? 'ios' : undefined));
       }
 
+      // Try again on a card Avec could not read, from the owner's own page (the owner check above): read again, never built.
+      if (req.method === 'POST' && url.pathname === '/runs/recheck') {
+        const body = await readJson(req);
+        const lane = store.state.lanes[String(body.laneId ?? '')];
+        if (!lane || !localLanes().some((l) => l.id === lane.id)) return json(res, 404, { error: 'No such project on this Mac.' });
+        runs.recheck(lane);
+        await runs.answered();
+        return json(res, 200, { ok: true, unread: store.state.runs?.[lane.id]?.unread ?? null });
+      }
       // "Claude is not reporting" → Fix, from the owner's own page (the owner check above): the plugin installed or
       // updated for this Mac; the chat then has to be restarted to load it.
       if (req.method === 'POST' && url.pathname === '/claude/fix') {
@@ -1062,14 +1071,22 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const asker = typeof body.session === 'string' ? body.session : '';
         const lane = store.state.lanes[lanes.sessionLane(asker) ?? ''] ?? lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
+        // The calling chat's own project only, as builds are.
+        if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A chat shows only its own project.' });
         const threadId = typeof body.thread === 'string' && body.thread ? body.thread : undefined;
         const screen = typeof body.screen === 'string' && body.screen ? body.screen : undefined;
         if (threadId && store.state.threads[threadId]?.anchor.laneId !== lane.id) return json(res, 404, { error: 'No such thread on this lane.' });
         const screens = store.state.maps[lane.id]?.screens ?? [];
         const found = screen ? screens.find((s) => s.id === screen) ?? screens.find((s) => s.title?.toLowerCase() === screen.toLowerCase()) : undefined;
-        if (screen && !found) return json(res, 404, { error: `No screen ${screen} in this lane's map. Screens: ${screens.slice(0, 30).map((s) => s.id).join(', ')}.` });
+        if (screen && !found) return json(res, 404, { error: `No screen ${screen.slice(0, 80)} in this lane's map. Screens: ${screens.slice(0, 30).map((s) => s.id).join(', ')}.` });
         if (!threadId && !found) return json(res, 400, { error: 'Name a screen or a thread.' });
-        const stateId = typeof body.state === 'string' && body.state ? body.state : undefined;
+        const asked = typeof body.state === 'string' && body.state ? body.state : undefined;
+        const state = asked && found ? found.states.find((s) => s.id === asked) ?? found.states.find((s) => s.title?.toLowerCase() === asked.toLowerCase()) : undefined;
+        if (asked && found && !state) return json(res, 404, { error: `No state ${asked.slice(0, 80)} on ${found.id}. States: ${found.states.slice(0, 30).map((s) => s.id).join(', ')}.` });
+        const stateId = state?.id;
+        // One a second per project: a loop cannot keep pulling the owner's canvas around.
+        if (Date.now() - (lastShow.get(lane.id) ?? 0) < 1000) return json(res, 429, { error: 'One show a second. Try again in a moment.' });
+        lastShow.set(lane.id, Date.now());
         const message = { t: 'show' as const, laneId: lane.id, ...(threadId ? { threadId } : { screenId: found!.id, ...(stateId ? { stateId } : {}) }) };
         let pages = 0;
         for (const show of shows) pages += show(message) ? 1 : 0;
@@ -1268,6 +1285,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const sockets = new WebSocketServer({ noServer: true });
   /** The open pages of this Mac's canvas, for `show_on_canvas`. */
   const shows = new Set<(message: ServerMessage) => boolean>();
+  /** When each project's canvas was last shown something (`/tools/show`). */
+  const lastShow = new Map<string, number>();
   http.on('upgrade', (req, socket, head) => {
     const url = parseAddress(req.url, port);
     if (!url) return void socket.end('HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n');
@@ -1356,7 +1375,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         } catch {
           you = undefined;
         }
-        send({ t: 'welcome', canvasId: 'local', head: store.state.seq, logId: store.logId, pong: true, ...(you && share ? { you } : {}) });
+        send({ t: 'welcome', canvasId: 'local', head: store.state.seq, logId: store.logId, pong: true, ...(viewer ? {} : { owner: true as const }), ...(you && share ? { you } : {}) });
         const missed = store.since(message.since);
         if (missed.length) send({ t: 'entries', entries: missed });
         unsubscribe = store.subscribe((entry: LogEntry) => send({ t: 'entries', entries: [entry] }));

@@ -65,3 +65,11 @@ test('asked again after a yes says so, before anything else', () => {
   assert.deepEqual(view.notes.map((n) => n.text), ['Changed since you said yes, so it asks again.', 'A chat is still working in this project. This asks again when it stops.']);
   assert.deepEqual(view.actions, ['decline', 'build']);
 });
+
+test('a change Avec cannot read offers no build: Don’t build and Try again (on the Mac’s own page)', () => {
+  const unread = { ...base, unread: 'Checkout: The project’s git folder is damaged.' };
+  assert.deepEqual(holdView({ ...unread, mayRecheck: true }).actions, ['decline', 'recheck']);
+  assert.deepEqual(holdView(unread).actions, ['decline'], 'the shared canvas cannot ask a Mac to read again');
+  assert.deepEqual(holdView({ ...unread, mayRecheck: true, firstBuild: true }).actions, ['decline', 'recheck']);
+  assert.deepEqual(holdView({ ...unread, mayRecheck: true, kind: 'declined' }).actions, ['back', 'recheck']);
+});

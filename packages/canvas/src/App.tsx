@@ -930,6 +930,13 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (!result.ok) say(result.reason, 'error');
     else answered.current.add(cardKey(run));
   }, [propose, say]);
+  // Try again on a card Avec could not read: its Mac reads the change again. Never a yes.
+  const recheckRun = useCallback(async (run: RunWait) => {
+    const r = await fetch(`${imageBase}/runs/recheck`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ laneId: run.laneId }) }).catch(() => undefined);
+    const body = (await r?.json().catch(() => ({}))) as { unread?: string | null; error?: string } | undefined;
+    if (!r?.ok) say(body?.error ?? 'Avec did not answer. Try again in a moment.', 'error');
+    else if (body?.unread) say('Avec still can’t read the change.');
+  }, [imageBase, say]);
   // No: the change stays unbuilt, and whoever asked is told in their thread.
   const declineRun = useCallback(async (run: RunWait) => {
     const result = await propose({ type: 'run.declined', laneId: run.laneId, versionId: run.versionId, card: run.at });
@@ -1847,6 +1854,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               ...(run.since !== undefined ? { asked: when(run.since) } : {}),
               ...(run.again ? { again: true } : {}),
               ...(run.unread ? { unread: run.unread } : {}),
+              ...(source === 'daemon' ? { mayRecheck: true } : {}),
               ...(run.working && runOpen(run) ? { working: true } : {}),
               ...(web && !web.command?.length ? { ownServer: true } : {}),
               untrusted: room && !trustedHere(state, lane.host) ? untrustedLine(mine ? 'your Mac' : mac) : null,
@@ -1857,7 +1865,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               <HoldCard
                 key={run.laneId}
                 view={view}
-                onAction={(action) => void (action === 'firstBuild' ? allowFirstBuild(run) : action === 'decline' ? declineRun(run) : action === 'back' ? backToNormal(run) : allowRun(run))}
+                onAction={(action) => void (action === 'firstBuild' ? allowFirstBuild(run) : action === 'decline' ? declineRun(run) : action === 'back' ? backToNormal(run) : action === 'recheck' ? recheckRun(run) : allowRun(run))}
               />
             );
           })}

@@ -14,7 +14,7 @@ import { sameBuildInputs } from './build-inputs.ts';
 import { useKnownCheckouts, avecGitHome, avecRepoFor, commonDir, currentBranch, diffTrees, dropOldRefs, dropRefs, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync, tidyAvecRepo } from './git.ts';
 import { newId } from './ids.ts';
 import { STALE_MS } from './native.ts';
-import { describeAnchor, fenceFor, heldFor, renderDelivery, type Delivery } from './delivery.ts';
+import { describeAnchor, fenceFor, heldFor, quote, renderDelivery, type Delivery } from './delivery.ts';
 import type { Store } from './store.ts';
 import { WorkQueue, type WorkBatch } from './work.ts';
 import { platformsAt, prepareWeb } from './project.ts';
@@ -730,9 +730,15 @@ export class Lanes {
       return [plain(screen?.title) ?? plain(screenId), st && screen && screen.states.length > 1 ? plain(st.title) : undefined].filter(Boolean).join(' · ') + ` (screen ${plain(screenId, 80)}${stateId ? `, state ${plain(stateId, 80)}` : ''})`;
     };
     if ('threadId' in pick) {
+      // Nothing a person wrote in it: not its text, not its anchor (an element, a page label or a screen id are the
+      // opener's to set). Its screen only as the map names it, and who opened it; the agent reads the thread through
+      // read_comment_context, which fences and marks it as always.
       const thread = state.threads[pick.threadId];
       if (!thread || thread.anchor.laneId !== laneId) return undefined;
-      return [`Comment thread ${thread.id}`, `Screen: ${screenWords(thread.anchor.screenId, thread.anchor.stateId)}`, ...(thread.anchor.element ? [`Element: ${plain(thread.anchor.element)}`] : [])];
+      const screen = map?.screens.find((s) => s.id === thread.anchor.screenId);
+      const opener = Object.values(state.comments).filter((c) => c.threadId === thread.id).sort((a, b) => a.createdAt - b.createdAt)[0]?.author;
+      const name = opener && opener.kind === 'person' ? quote(opener.name, 40) : opener ? (opener.kind === 'agent' ? opener.agent : undefined) : undefined;
+      return [`The comment thread ${thread.id}${screen ? ` on ${plain(screen.title) ?? screen.id}` : ''}${name ? `, opened by ${name}` : ''}. Read it with read_comment_context.`];
     }
     const frame = state.frames[pick.frameId];
     if (!frame || frame.laneId !== laneId) return undefined;

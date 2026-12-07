@@ -1118,6 +1118,14 @@ export class Runs {
     for (const each of run) this.#run(each);
   }
 
+  /**
+   * The owner's Try again on a card Avec could not read: the worktrees are read again (off the event loop) and the card
+   * asked for what is there now. Never a yes: nothing builds from it.
+   */
+  recheck(lane: Lane): void {
+    this.#answer(lane, () => { this.#syncRepo(lane); this.ask(lane, true); });
+  }
+
   /** A yes's pinned versions in the repository are spent or void. */
   #unpin(lane: Lane): void {
     for (const each of this.#repo(lane)) { this.#yesBuilds.delete(each.id); this.#yesNested.delete(each.id); this.#yesSpent.delete(each.id); }
