@@ -51,10 +51,11 @@ const treeOf = (root: string) => { const index = join(root, '.git', 'avec-test-i
 function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsRebuild' | 'crash' | 'dies' = () => 'reloaded') {
   const calls: string[][] = [];
   const opened: string[] = [];
-  let alive = false, env: Record<string, string> = {};
+  // `behind`: another app is in front, and iOS has suspended the host: it reads nothing until brought forward.
+  let alive = false, behind = false, env: Record<string, string> = {};
   const timer = setInterval(() => {
     const requests = env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS, log = env.SIMCTL_CHILD_AVEC_RELOAD_LOG;
-    if (!alive || !requests || !existsSync(requests)) return;
+    if (!alive || behind || !requests || !existsSync(requests)) return;
     for (const name of readdirSync(requests).filter((n) => n.endsWith('.open'))) {
       const link = readFileSync(join(requests, name), 'utf8');
       opened.push(link);
@@ -102,8 +103,10 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
     opened,
     get alive() { return alive; },
     kill() { alive = false; },
+    away() { behind = true; },
     async simctl(...args: string[]) {
       calls.push(args);
+      if (args[0] === 'launch') behind = false;
       if (args[0] === 'ui' && args.length === 3) return { stdout: 'light', stderr: '' };
       if (args[0] === 'spawn') return { stdout: alive ? 'UIKitApplication:com.example.host[1234]' : 'UIKitApplication:com.apple.springboard', stderr: '' };
       if (args[0] === 'terminate') alive = false;
@@ -112,7 +115,7 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
     async simctlWith(e: Record<string, string>, ...args: string[]) {
       calls.push(args);
       env = e;
-      if (args[0] === 'launch') { alive = true; appendFileSync(e.SIMCTL_CHILD_AVEC_RELOAD_LOG!, JSON.stringify({ t: Date.now() / 1000, event: 'started' }) + '\n'); }
+      if (args[0] === 'launch') { alive = true; behind = false; appendFileSync(e.SIMCTL_CHILD_AVEC_RELOAD_LOG!, JSON.stringify({ t: Date.now() / 1000, event: 'started' }) + '\n'); }
       return { stdout: '', stderr: '' };
     },
     async install() { calls.push(['install']); },
@@ -424,6 +427,21 @@ test('a state is opened through the host’s request folder, never a link iOS ma
   assert.ok(!s.sim.calls.some((c) => c[0] === 'openurl'));
   await s.hot.open(s.lane, s.sim, { file: 'App/Home.swift', name: 'Other' });
   assert.equal(s.sim.calls.filter((c) => c[0] === 'launch' && c.length === 3).length, 1, 'brought to the front once, without a relaunch');
+});
+
+test('a host behind another app is brought forward: a reload and a state opened after the flows were walked both reach it', async () => {
+  const s = setup();
+  writeFileSync(join(s.root, '.avec', 'host', 'PreviewHostApp.swift'), '// host\nINJECTION_BUNDLE_NOTIFICATION AvecSizes\n');
+  await running(s);
+  await s.hot.open(s.lane, s.sim, { file: 'App/Home.swift', name: 'List' });
+  // The app is launched for the flows: the host is suspended behind it, and Avec was not told.
+  s.sim.away();
+  const started = Date.now();
+  await s.hot.open(s.lane, s.sim, { file: 'App/Home.swift', name: 'Other' });
+  assert.ok(Date.now() - started < 4500, 'opened after one nudge, not after the deadline');
+  s.sim.away();
+  const result = await s.hot.reload(s.lane, s.sim, edit(s.root));
+  assert.equal(result.kind, 'reloaded');
 });
 
 test('a held change draws no sizes, and a host that is not running draws none', async () => {

@@ -229,16 +229,18 @@ export class HotHosts {
     // A host file from before this asks through a link. iOS asks whether to open one when the host is not in front.
     if (!host || !this.drawsSizes(lane)) { await sim.simctl('openurl', sim.udid, url); return []; }
     // In front first, once per redraw: a `launch` of a running app brings it forward without starting it again.
-    if (!this.#front.has(key)) {
-      await sim.simctl('launch', sim.udid, host.bundleId).catch(() => undefined);
-      this.#front.add(key);
-    }
+    const brought = !this.#front.has(key);
+    if (brought) await this.#toFront(host, key, sim);
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const ask = join(host.requests, `${id}.open`);
     writeFileSync(`${ask}.part`, url);
     renameSync(`${ask}.part`, ask);
-    const deadline = Date.now() + 5000;
+    // Something else may have come to the front since (the app for flows, the live view): iOS suspends a host behind
+    // it and it reads nothing. No answer soon, then it is brought forward once and given the rest of the time.
+    let nudge = brought ? Infinity : Date.now() + 2000;
+    let deadline = Date.now() + 5000;
     while (!existsSync(join(host.requests, `${id}.opened`))) {
+      if (Date.now() > nudge) { nudge = Infinity; await this.#toFront(host, key, sim); deadline = Date.now() + 5000; }
       if (Date.now() > deadline) throw new Error('the preview host did not open this state');
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
@@ -311,6 +313,8 @@ export class HotHosts {
       checked = all;
       restarted = true;
     }
+    // A host behind another app is suspended by iOS and reads no request (seen after the flows were walked).
+    await this.#toFront(host, key, sim);
     const errors: string[] = [];
     let loaded = 0;
     // All or nothing: a host left with some files new and some old would show code of no version.
@@ -362,6 +366,12 @@ export class HotHosts {
       host.restartMs = Date.now() - started;
     } else for (const file of checked.files) host.reloaded.add(file);
     return { kind: 'reloaded', ms: Date.now() - started, files: checked.files.map((f) => relative(lane, f)), ...(restarted ? { restarted: true as const } : {}) };
+  }
+
+  /** Brings the running host in front: a `launch` of a running app brings it forward without starting it again. */
+  async #toFront(host: Host, key: string, sim: Sim): Promise<void> {
+    await sim.simctl('launch', sim.udid, host.bundleId).catch(() => undefined);
+    this.#front.add(key);
   }
 
   /** Starts the host again on the code it was built with, as it was launched. */
