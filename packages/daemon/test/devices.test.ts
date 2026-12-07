@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { signedText, type Actor, type DeviceKey, type Lane, type LogEntry, type Op, type SignedOp } from '@avec/protocol';
+import { deviceIdFor, signedText, type Actor, type DeviceKey, type Lane, type LogEntry, type Op, type SignedOp } from '@avec/protocol';
 import { Approvals } from '../src/approvals.ts';
 import { Devices, deviceIdOf } from '../src/devices.ts';
 import { Lanes } from '../src/lanes.ts';
@@ -230,4 +230,28 @@ test('one canvas’s room cannot speak for another canvas’s projects, for a pr
   // A signature made for B is not one for A.
   const replay = { ...own, level: 3 } as const;
   assert.equal(from('cv_a', jip, { ...replay, signed: signOp(replay, b, Date.now() + 1, 'cv_b') }), undefined, 'signed for another canvas');
+});
+
+test('a browser’s id comes out the same in the room as on the Mac, for the same person and key', () => {
+  for (let i = 0; i < 20; i++) {
+    const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const jwk = publicKey.export({ format: 'jwk' }) as DeviceKey;
+    const key = { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y } as DeviceKey;
+    for (const person of ['p_jip', `p_${i}_é中🙂`]) assert.equal(deviceIdFor(key, person), deviceIdOf(key, person));
+  }
+});
+
+test('a browser trusted before its id was its person’s is labelled to trust again and signs nothing', async () => {
+  const t = setup();
+  const b = browser();
+  const oldId = 'dv_000000000000000000000000';
+  t.store.trustDevice({ id: oldId, personId: 'p_jip', name: 'Old', publicKey: b.key });
+  assert.equal(t.devices.list().find((d) => d.id === oldId)?.trustAgain, true);
+  const id = t.approvals.ask(t.lane.id, 's1', 'Bash', { command: 'make' });
+  const op = { type: 'approval.answered', requestId: id, answer: 'allow' } as const;
+  assert.equal(t.fromRoom(jip, { ...op, signed: signOp(op, { id: oldId, privateKey: b.privateKey }) }), undefined);
+  assert.equal(await t.approvals.answer(id, 20), undefined);
+  // Its new id, offered and trusted, works.
+  const fresh = offerAndTrust(t, jip);
+  assert.equal(t.devices.list().find((d) => d.id === fresh.id)?.trustAgain, undefined);
 });

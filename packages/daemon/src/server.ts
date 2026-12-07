@@ -1019,7 +1019,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
             else link.start(laneId, readProjectFile(lane.repoRoot, rooms)?.canvas);
           } }
           else if (action === 'cancel') link.cancel();
-          else { if (link.laneId === laneId) link.cancel(); if (share) { saveShareConfig(store.dir, { ...share.config, paused: true }); deactivateShare(laneId); } }
+          else { if (link.laneId === laneId) link.cancel(); if (share) { lanes.keepOwner(share.config.canvasId); saveShareConfig(store.dir, { ...share.config, paused: true }); deactivateShare(laneId); } }
           return json(res, 200, { ok: true });
         }
       }
@@ -1143,17 +1143,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!trustAsks.take(body.token, id)) return json(res, 403, { error: 'That confirmation was used or is more than a minute old. Ask again.' });
         return json(res, 200, { device: devices.trust(id) });
       }
-      // Whose Mac this is, said again: the next room's welcome decides it. As strong as trusting a browser: the owner's
-      // own browser, and a fresh click there (ask, then the token back). Shares that stopped for it start again.
-      if (req.method === 'POST' && (url.pathname === '/owner/reset/ask' || url.pathname === '/owner/reset')) {
+      // Whose Mac this is, when a room named someone else: the owner names the person, in their own browser on this
+      // Mac, with a fresh click (ask, then the token back, bound to that person). Never whoever welcomes it next.
+      if (req.method === 'POST' && (url.pathname === '/owner/make/ask' || url.pathname === '/owner/make')) {
         if (!ownerBrowser(req, { ownOrigins: ownOrigins(), devOrigins, hasOwnerCookie: sameKey(cookie(req.headers.cookie, OWNER_COOKIE), key) })) {
-          return json(res, 403, { error: 'Say this Mac is yours from the canvas on this Mac: open it with `avec open`.' });
+          return json(res, 403, { error: 'Choose this Mac’s owner from the canvas on this Mac: open it with `avec open`.' });
         }
-        if (url.pathname === '/owner/reset/ask') return json(res, 200, { token: trustAsks.ask('owner') });
         const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
-        if (!trustAsks.take(body.token, 'owner')) return json(res, 403, { error: 'That confirmation was used or is more than a minute old. Ask again.' });
-        lanes.resetOwner(me.id);
-        for (const { share } of [...shares.values()]) if (share.stopped && share.status.ownerConflict) activateShare(share.config);
+        const person = typeof body.person === 'string' ? body.person : '';
+        const named = store.metaPrefixed('ownerConflict:').some(([k]) => lanes.ownerConflictIn(k.slice('ownerConflict:'.length))?.named.id === person);
+        if (!named) return json(res, 404, { error: 'No canvas names that person as this Mac’s owner.' });
+        if (url.pathname === '/owner/make/ask') return json(res, 200, { token: trustAsks.ask(`owner:${person}`) });
+        if (!trustAsks.take(body.token, `owner:${person}`)) return json(res, 403, { error: 'That confirmation was used or is more than a minute old. Ask again.' });
+        const canvases = lanes.makeOwner(person, me.id);
+        for (const { share } of [...shares.values()]) if (share.stopped && canvases.includes(share.config.canvasId)) activateShare(share.config);
         return json(res, 200, { ok: true });
       }
       if (req.method === 'POST' && deviceRoute) {

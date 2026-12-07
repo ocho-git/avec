@@ -47,7 +47,7 @@ export function touches(op: Op): readonly Slice[] {
 /** Which state fields belong to each slice. The test checks that an op changes no field outside its slices. */
 export const SLICE_FIELDS: Record<Slice, readonly string[]> = {
   lanes: ['lanes', 'seenAt'], versions: ['versions', 'laneVersions', 'workedOn'], frames: ['frames', 'current', 'compared'], maps: ['maps'],
-  threads: ['threads', 'comments', 'threadComments'], strokes: ['strokes'], media: ['media'], turns: ['turns', 'running'],
+  threads: ['threads', 'comments', 'threadComments'], strokes: ['strokes'], media: ['media'], turns: ['turns', 'running', 'sessions'],
   activity: ['activity'], approvals: ['approvals'], grants: ['grants', 'removed'], answers: ['answers'], seen: ['seen'],
   delivery: ['delivered', 'deliveredByAgent', 'held'], progress: ['work', 'captures'], builds: ['builds'],
   iterations: ['iterations', 'takeOf'], wakes: ['wakes', 'chatShared'], devices: ['devices'], runs: ['runs'],

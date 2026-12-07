@@ -46,6 +46,8 @@ export interface DeviceView {
   trustedAt?: number;
   /** Whether it is a browser of this Mac's owner. */
   owner: boolean;
+  /** Trusted before a browser's id was its person's too: it signs nothing now, and must be trusted again. */
+  trustAgain?: true;
 }
 
 export class Devices {
@@ -76,6 +78,10 @@ export class Devices {
     });
     // Trusted here, though the room no longer lists it (another canvas, or a new room).
     for (const t of trusted.values()) if (!views.some((v) => v.id === t.id)) views.push({ id: t.id, personId: t.personId, name: t.name, code: deviceCode(t.id), trusted: true, trustedAt: t.trustedAt, owner: owners.has(t.personId) });
+    for (const v of views) {
+      const t = trusted.get(v.id);
+      if (t && deviceIdOf(t.publicKey, t.personId) !== t.id) v.trustAgain = true;
+    }
     return views.sort((a, b) => Number(b.owner) - Number(a.owner) || a.name.localeCompare(b.name));
   }
 
@@ -109,6 +115,7 @@ export class Devices {
     if (!signed) return 'Not signed by a browser this Mac trusts.';
     const device: TrustedDevice | undefined = this.store.trustedDevice(signed.device);
     if (!device || device.personId !== person) return 'Signed by a browser this Mac does not trust.';
+    if (deviceIdOf(device.publicKey, device.personId) !== device.id) return 'That browser was trusted before its id was its person’s. Trust it again.';
     const age = this.#now() - signed.at;
     if (age > SIGNATURE_MAX_AGE_MS || age < -60_000) return 'The signature is too old.';
     const canvasId = canvas;

@@ -13,7 +13,7 @@ import type { Sharp } from 'sharp';
 import { WebSocket } from 'ws';
 import { forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
-import { OWNER_CONFLICT, type Lanes } from './lanes.ts';
+import { OWNER_CONFLICT, type Lanes, type OwnerConflict } from './lanes.ts';
 import type { Chats } from './chat.ts';
 import type { Conversations } from './conversations.ts';
 import type { Store } from './store.ts';
@@ -59,7 +59,7 @@ export interface ShareStatus {
   syncing: boolean;
   problem?: string;
   /** The room named another owner for this Mac than the first room did: its owner may say it is theirs (`/owner/reset`). */
-  ownerConflict?: true;
+  ownerConflict?: OwnerConflict;
   /** The last entry of this Mac's log the room turned down, and why. */
   refused?: { seq: number; reason: string; at: number };
 }
@@ -87,7 +87,6 @@ export class Share {
   #uploaded = new Set<string>();
   #pictures = 0;
   #problem: string | undefined;
-  #ownerConflict = false;
   #refused: { seq: number; reason: string; at: number } | undefined;
   #unsubscribe: (() => void)[] = [];
   /** How many of this log's entries go up in one message. */
@@ -129,10 +128,17 @@ export class Share {
   }
 
   get status(): ShareStatus {
-    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#ownerConflict ? { ownerConflict: true } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
+    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#conflict() ? { ownerConflict: this.#conflict() } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
+  }
+
+  /** Who says this Mac is theirs, while its owner has not chosen: this share waits for that choice. */
+  #conflict(): OwnerConflict | undefined {
+    return this.#lanes.ownerConflictIn(this.config.canvasId);
   }
 
   start(): void {
+    // Two accounts say this Mac is theirs, from before a restart: nothing dials until its owner chooses.
+    if (this.#conflict()) { this.#stopped = true; this.#problem = OWNER_CONFLICT; return; }
     for (const entry of this.#store.since(0)) this.#remember(entry);
     this.#unsubscribe.push(this.#store.subscribe(entry => { this.#remember(entry); void this.#pump(); }));
     this.#unsubscribe.push(this.#lanes.onListening((lanes) => this.#say({ t: 'listening', lanes: lanes.filter(id => this.includes(id)) })));
@@ -242,7 +248,6 @@ export class Share {
           this.stop();
           this.#welcomed = false;
           this.#problem = wrong;
-          this.#ownerConflict = wrong === OWNER_CONFLICT;
           this.onRefused?.(wrong);
           return;
         }

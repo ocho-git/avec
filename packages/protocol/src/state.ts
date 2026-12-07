@@ -53,6 +53,8 @@ export interface CanvasState {
   turns: Record<Id, Turn>;
   /** Session id to the turn that is running in it. */
   running: Record<string, Id>;
+  /** Every agent session named on the canvas, to the lane it was started on. Its id is in the one namespace too. */
+  sessions: Record<string, Id>;
   /** The last thing each lane's agent said. */
   activity: Record<Id, { at: Time; text: string }>;
   /** Screens tried a few ways. A take's versions and stills are under its own id in `laneVersions` and `current`. */
@@ -194,7 +196,7 @@ export interface Comparison { baseFrameId: Id; ratio: number; boxes: Rect[]; /**
 export function emptyState(): CanvasState {
   return {
     seq: 0, lanes: {}, versions: {}, laneVersions: {}, maps: {}, frames: {}, current: {},
-    threads: {}, comments: {}, threadComments: {}, delivered: {}, deliveredByAgent: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {}, iterations: {}, takeOf: {}, wakes: {}, chatShared: {}, approvals: {},
+    threads: {}, comments: {}, threadComments: {}, delivered: {}, deliveredByAgent: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, sessions: {}, activity: {}, iterations: {}, takeOf: {}, wakes: {}, chatShared: {}, approvals: {},
   };
 }
 
@@ -239,6 +241,8 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       if (state.turns[op.turnId]) break; // The first to name a turn keeps it.
       state.turns[op.turnId] = { id: op.turnId, laneId: op.laneId, sessionId: op.sessionId, ...(entry.actor.kind === 'agent' ? { agent: entry.actor.agent } : {}), startedAt: entry.at, touched: [] };
       state.running[op.sessionId] = op.turnId;
+      state.sessions ??= {};
+      state.sessions[op.sessionId] ??= op.laneId;
       break;
     }
     case 'file.changed': {
@@ -610,7 +614,7 @@ export function laneOfTake(state: CanvasState, id: Id): Id | undefined {
 export function idHeld(state: CanvasState, id: Id, listsToo = true): boolean {
   const has = (record: object | undefined) => record !== undefined && Object.hasOwn(record, id);
   return has(state.lanes) || has(state.takeOf) || (listsToo && has(state.laneVersions)) || has(state.iterations) || has(state.threads) || has(state.comments) || has(state.strokes)
-    || has(state.media) || has(state.versions) || has(state.frames) || has(state.turns) || has(state.approvals) || has(state.devices);
+    || has(state.media) || has(state.versions) || has(state.frames) || has(state.turns) || has(state.approvals) || has(state.devices) || has(state.sessions);
 }
 
 /** A take and its iteration, when `id` is a take's. */

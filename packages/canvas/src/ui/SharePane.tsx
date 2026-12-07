@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { withProject } from './account/share-flow.ts';
 
-type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: boolean; project?: string; commit?: string[] };
+type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current: { id: string; name: string }; named: { id: string; name: string } }; project?: string; commit?: string[] };
 
 export function SharePane({ base, laneId, name }: { base: string; laneId: string; name: string }) {
   const [state, setState] = useState<ShareState | null>(null);
@@ -47,15 +47,17 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     } catch (e) { setError(e instanceof Error ? e.message : 'Cannot reach this Mac.'); popup.current?.close(); popup.current = null; }
     finally { setBusy(false); }
   };
-  // The room named someone else as this Mac's owner: the owner says it is theirs, from this browser, with this click.
-  const mine = async () => {
+  // The room named someone else as this Mac's owner. Its owner makes that exact person the owner, from this browser,
+  // with this click; or keeps the owner it has, which stops sharing this project there (`command('stop')`).
+  const makeOwner = async (person: string) => {
     setBusy(true); setError('');
     try {
-      const asked = await fetch(`${base}/owner/reset/ask`, { method: 'POST' });
+      const send = (path: string, body: object) => fetch(`${base}/owner/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const asked = await send('make/ask', { person });
       const { token, error: no } = await asked.json() as { token?: string; error?: string };
-      if (!asked.ok || !token) throw Error(no || 'This Mac could not be claimed. Open it with avec open, then try again.');
-      const done = await fetch(`${base}/owner/reset`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
-      if (!done.ok) throw Error((await done.json()).error || 'This Mac could not be claimed.');
+      if (!asked.ok || !token) throw Error(no || 'The owner could not be changed. Open this Mac with avec open, then try again.');
+      const done = await send('make', { person, token });
+      if (!done.ok) throw Error((await done.json()).error || 'The owner could not be changed.');
     } catch (e) { setError(e instanceof Error ? e.message : 'Cannot reach this Mac.'); }
     finally { setBusy(false); }
   };
@@ -76,9 +78,15 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       {state?.phase === 'other' && <p>{state.project} is already sharing from this local server. Open that project and stop sharing before connecting this one.</p>}
     </div>
     {(error || state?.problem) && <p role="alert">{error || state?.problem}</p>}
-    {state?.ownerConflict && <button type="button" className="text-button" disabled={busy} onClick={() => void mine()}>This Mac is mine</button>}
+    {state?.ownerConflict && <>
+      <p>This Mac belongs to {state.ownerConflict.current.name}. This project’s canvas says it is {state.ownerConflict.named.name}’s.</p>
+      <div className="share-actions">
+        <button type="button" className="share-primary" disabled={busy} onClick={() => void command('stop')}>Keep {state.ownerConflict.current.name} and stop sharing here</button>
+        <button type="button" className="text-button" disabled={busy} onClick={() => void makeOwner(state.ownerConflict!.named.id)}>Make {state.ownerConflict.named.name} the owner of this Mac</button>
+      </div>
+    </>}
     {state && ['idle', 'error'].includes(state.phase) && <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start')}>{busy ? 'Starting…' : state.resume ? 'Resume sharing' : 'Share on avec.dev'}</button>}
     {waiting && <button type="button" className="text-button" disabled={busy} onClick={() => void command('cancel')}>Cancel</button>}
-    {state?.phase === 'shared' && <button type="button" className="text-button" disabled={busy} onClick={() => void command('stop')}>Stop sharing</button>}
+    {state?.phase === 'shared' && !state.ownerConflict && <button type="button" className="text-button" disabled={busy} onClick={() => void command('stop')}>Stop sharing</button>}
   </div></div>;
 }

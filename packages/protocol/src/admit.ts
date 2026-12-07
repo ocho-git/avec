@@ -34,7 +34,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (!anchor) return 'The comment is not attached to a known lane.';
       const versionId = anchor.web?.versionId ?? state.laneVersions[anchor.laneId]?.at(-1);
       // Drawings the comment is about: only ones that exist, and not more than a handful.
-      const drawn = from === undefined && Array.isArray(proposed.thread.strokes) ? proposed.thread.strokes.filter((id): id is string => typeof id === 'string' && !!state.strokes[id]).slice(0, 20) : [];
+      const drawn = from === undefined && Array.isArray(proposed.thread.strokes) ? proposed.thread.strokes.filter((id): id is string => typeof id === 'string' && state.strokes[id]?.anchor.laneId === anchor.laneId).slice(0, 20) : [];
       // Ask mine instead: only on the asker's own checkout of the same repository as the thread it repeats.
       if (from !== undefined && (me.kind !== 'person' || !idOk(from) || !mayAskInstead(state, from, anchor.laneId, (lane) => ownsLane(lane, judged, here)))) return 'Ask mine instead opens a thread on your own checkout of the same project.';
       return {
@@ -171,7 +171,8 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       if (proposed.deviceId !== deviceIdFor(publicKey, me.id)) return 'That browser’s id is not its key’s.';
       if (state.devices?.[proposed.deviceId]) return 'This browser was offered already.';
       if (idHeld(state, proposed.deviceId)) return 'Bad or reused id.';
-      if (Object.values(state.devices ?? {}).filter((d) => d.personId === me.id).length >= 20) return 'Too many browsers. Remove some on your Macs first.';
+      // Browsers offered before ids were their person's too cannot sign anything now, so they do not count.
+      if (Object.values(state.devices ?? {}).filter((d) => d.personId === me.id && d.id === deviceIdFor(d.publicKey, d.personId)).length >= 20) return 'Too many browsers. Remove some on your Macs first.';
       return { type: 'device.offered', personId: me.id, deviceId: proposed.deviceId, publicKey, name: name || 'A browser' };
     }
     case 'run.allowed':

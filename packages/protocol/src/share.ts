@@ -122,8 +122,10 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       return accept({ ...op, lane: { ...rest, ...(repo !== undefined && repo === canvasId ? { repo } : {}), repoRoot: folderName(op.lane.repoRoot), owner: owner.id, host } });
     }
     case 'turn.started':
-      if (idHeld(state, op.turnId)) return 'Bad or reused id.';
+      if (idHeld(state, op.turnId) || op.turnId === op.sessionId) return 'Bad or reused id.';
       if (sessionElsewhere(op.sessionId)) return 'That session is another Mac’s.';
+      // A session's id is its own: held by nothing else, and it stays on the lane it was started on.
+      if (state.sessions?.[op.sessionId] === undefined ? idHeld(state, op.sessionId) : state.sessions[op.sessionId] !== op.laneId) return 'Bad or reused id.';
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'file.changed':
     case 'turn.ended':
