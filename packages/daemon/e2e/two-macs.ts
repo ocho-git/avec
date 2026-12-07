@@ -382,12 +382,17 @@ try {
   await owner(annaMac, 'POST', `/projects/${annaLane.id}/share/stop`, {});
   const herRoot = join(annaMac.home, 'Kitchen');
   execFileSync('git', ['clone', '-q', kitchen.root, herRoot], { env: { ...process.env, HOME: annaMac.home }, stdio: 'ignore' });
+  // Both "Macs" run on this one machine, so the port the committed map names is taken: hers gets its own, as a hand
+  // edit not committed. On two real Macs the same port is free on each.
+  const herPort = await freePort();
+  webPorts.push(herPort);
+  for (const f of ['.avec/map.json', 'server.mjs']) writeFileSync(join(herRoot, f), readFileSync(join(herRoot, f), 'utf8').replaceAll(String(kitchen.webPort), String(herPort)));
   const herLane = await owner(annaMac, 'POST', '/lanes', { cwd: herRoot, agent: 'claude' });
   const herFirst = await annaLocal.find('her clone\'s first build card', (e) => e.op.type === 'run.waiting' && e.op.laneId === herLane.id);
   await annaLocal.propose({ type: 'run.allowed', laneId: herLane.id, versionId: herFirst.op.versionId });
   const herStart = await owner(annaMac, 'POST', `/projects/${herLane.id}/web/start`, {}).then(() => 'started', (e: Error) => e.message);
   const herStill = await annaLocal.find('a still of her clone', (e) => e.op.type === 'frame.captured' && e.op.frame.laneId === herLane.id, 30_000).catch(() => undefined);
-  fact(`her clone's preview: ${herStart}; a still ${herStill ? 'arrives' : 'does not arrive in 30 s'} (the committed .avec/map.json names the owner's port, ${kitchen.webPort})`);
+  check('her clone builds and its preview gives a still on her Mac', herStart === 'started' && !!herStill, herStart);
   // Her browser session from before the room restarted is gone at the room's API: she signs in again.
   anna.cookie = (await signIn('Anna')).cookie;
   const herShare = await share(annaMac, herLane.id, anna, canvas.id);
@@ -399,7 +404,10 @@ try {
   fact('nothing in a lane names its repository: no remote, no shared id; only a title, a branch and a path on its own Mac');
   const versionsOf = (id: string) => room10.ops('version.created').filter((e) => e.op.version.laneId === id).map((e) => e.op.version);
   const his = versionsOf(laneId), hers = versionsOf(kitchens.find((e: any) => e.op.lane.host === herShare.host)!.op.lane.id);
-  fact(`versions are per lane: his ${his.map((v: any) => `#${v.n}`).join(',')}, hers ${hers.map((v: any) => `#${v.n}`).join(',') || 'none'}; her first tree ${hers[0]?.tree === his[0]?.tree ? 'equals' : 'differs from'} his first (same commit, so the same git tree)`);
+  fact(`versions are per lane: his ${his.map((v: any) => `#${v.n}`).join(',')}, hers ${hers.map((v: any) => `#${v.n}`).join(',') || 'none'}; her first version is at commit ${hers[0]?.commit === his[0]?.commit ? 'the same as' : `${hers[0]?.commit?.slice(0, 7)}, his`} his first; trees ${hers[0]?.tree === his[0]?.tree ? 'equal' : 'differ (her port edit)'}`);
+  const herLaneInRoom = kitchens.find((e: any) => e.op.lane.host === herShare.host)!.op.lane.id;
+  const herStillInRoom = await room10.find('her still in the room', (e) => e.op.type === 'frame.captured' && e.op.frame.laneId === herLaneInRoom, 20_000).then(() => true, () => false);
+  fact(`her still taken before she shared ${herStillInRoom ? 'reaches' : 'does not reach'} the room within 20 s`);
   const frames = room10.ops('frame.captured').filter((e) => kitchens.some((k: any) => k.op.lane.id === e.op.frame.laneId));
   fact(`stills are per lane: ${frames.length} in the room for the two Kitchens, ${frames.filter((e) => e.op.frame.laneId === laneId).length} his`);
   const firstShown = Object.values((() => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return st; })().lanes).find((l: any) => !l.retiredAt) as any;
