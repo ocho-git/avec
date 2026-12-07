@@ -35,7 +35,12 @@ interface Attached {
   conversations?: ChatTarget[];
   /** Only results of commands routed to this host are allowed back to this viewer. */
   conversationRequests?: Record<string, string>;
+  /** On a person's connection: when it last passed on what it has in view. */
+  inViewAt?: number;
 }
+
+/** What someone has in view goes to the Mac at most this often per connection. */
+export const IN_VIEW_EVERY_MS = 500;
 
 interface Row extends Record<string, SqlStorageValue> {
   seq: number;
@@ -570,6 +575,16 @@ export class CanvasRoom extends DurableObject<Env> {
         const pending = Object.entries(attached.conversationRequests ?? {}).slice(-3);
         ws.serializeAttachment({ ...attached, conversationRequests: Object.fromEntries([...pending, [message.command.id, lane.host]]) } satisfies Attached);
         this.#text(this.ctx.getWebSockets(`host:${lane.host}`), { t: 'conversationCommand', command: message.command, person: { id: who.person.id, name: who.person.name }, to: attached.conn });
+        return;
+      }
+      if (message.t === 'inView' && attached.ready) {
+        // Only a hint for what to draw first, from anyone who may comment (level 1), bounded by the parse, and at
+        // most twice a second per connection.
+        const lane = room.state.lanes[message.laneId];
+        const now = Date.now();
+        if (!lane?.host || (attached.inViewAt ?? 0) > now - IN_VIEW_EVERY_MS || levelOn(room.state, lane, who.person.id) < 1) return;
+        ws.serializeAttachment({ ...attached, inViewAt: now } satisfies Attached);
+        this.#text(this.ctx.getWebSockets(`host:${lane.host}`), { t: 'inViewHint', laneId: lane.id, keys: message.keys, from: attached.conn });
         return;
       }
       if (message.t === 'chat') {

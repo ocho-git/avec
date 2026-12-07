@@ -104,7 +104,12 @@ export type ServerMessage =
    * the history), or how many are watching each lane now (follow those, and only those).
    */
   | { t: 'chatWant'; laneId: string; person: string; to: string }
-  | { t: 'chatWatch'; lanes: string[] };
+  | { t: 'chatWatch'; lanes: string[] }
+  /**
+   * To a host: what one person (`from`, their connection) has on screen of a lane, by subject key, and the sizes they
+   * chose (`screen:*@<size>`). Only a hint for what to draw first; the host draws only what its map and gates allow.
+   */
+  | { t: 'inViewHint'; laneId: string; keys: string[]; from: string };
 
 /** Looks like a log entry: a number, a time, someone who did it, and an op with a type. Its content is checked by whoever applies it. */
 function isEntry(e: unknown): boolean {
@@ -227,6 +232,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   }
   if (o.t === 'chatWant' && typeof o.laneId === 'string' && typeof o.person === 'string' && typeof o.to === 'string') return { t: 'chatWant', laneId: o.laneId, person: o.person, to: o.to };
   if (o.t === 'chatWatch' && Array.isArray(o.lanes) && o.lanes.every((l) => typeof l === 'string')) return { t: 'chatWatch', lanes: o.lanes as string[] };
+  if (o.t === 'inViewHint' && typeof o.laneId === 'string' && o.laneId.length <= 200 && typeof o.from === 'string' && o.from.length <= 200 && Array.isArray(o.keys) && o.keys.length <= 500 && o.keys.every((k) => typeof k === 'string' && k.length <= 600)) return { t: 'inViewHint', laneId: o.laneId, keys: o.keys as string[], from: o.from };
   return null;
 }
 

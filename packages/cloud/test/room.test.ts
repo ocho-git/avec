@@ -160,3 +160,24 @@ test('when a Mac leaves, pages are told its progress is gone', async () => {
   const last = page.messages().filter((m) => m.t === 'progress').at(-1) as unknown as { progress: { captures: Record<string, unknown> } };
   assert.deepEqual(last.progress.captures, {});
 });
+
+test('what a person has in view reaches the lane’s Mac as a hint, at most twice a second, and nothing else does', async () => {
+  const { connect, say } = await makeRoom();
+  const a = (await connect(roomHeaders(new Headers(), macA, 'c1'))) as FakeSocket;
+  const b = (await connect(roomHeaders(new Headers(), macB, 'c1'))) as FakeSocket;
+  const page = (await connect(roomHeaders(new Headers(), { kind: 'person', person: anna, role: 'member' }, 'c1'))) as FakeSocket;
+  await say(a, { t: 'host', canvasId: 'c1', have: 0 });
+  await say(b, { t: 'host', canvasId: 'c1', have: 0 });
+  await say(a, { t: 'forward', entries: [{ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: lane('lane_aaaaaa') } }] });
+  await say(page, { t: 'inView', laneId: 'lane_aaaaaa', keys: ['screen:Home/list@iPhone SE 3'] });
+  assert.equal(a.messages().filter((m) => m.t === 'inViewHint').length, 0, 'not before hello');
+  await say(page, { t: 'hello', canvasId: 'c1', since: 0 });
+  await say(page, { t: 'inView', laneId: 'lane_aaaaaa', keys: ['screen:*@iPhone SE 3', 'screen:Home/list'] });
+  await say(page, { t: 'inView', laneId: 'lane_aaaaaa', keys: ['screen:Home/other'] });
+  await say(page, { t: 'inView', laneId: 'lane_nothere', keys: ['screen:Home/list'] });
+  const hints = a.messages().filter((m) => m.t === 'inViewHint') as unknown as { laneId: string; keys: string[]; from: string }[];
+  assert.equal(hints.length, 1, 'the second within half a second is dropped');
+  assert.deepEqual([hints[0]!.laneId, hints[0]!.keys], ['lane_aaaaaa', ['screen:*@iPhone SE 3', 'screen:Home/list']]);
+  assert.equal(typeof hints[0]!.from, 'string');
+  assert.equal(b.messages().filter((m) => m.t === 'inViewHint').length, 0, 'only the lane’s own Mac');
+});
