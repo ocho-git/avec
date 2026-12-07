@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { Lanes, Share, Store, type ShareConfig } from '@avec/daemon';
+import { Lanes, Share, Store, forLog, type ShareConfig } from '@avec/daemon';
 import { parseClientMessage, type Frame, type Lane, type LogEntry, type Op } from '@avec/protocol';
 import { Room, type Person, type RoomStorage } from '../src/core.ts';
 
@@ -41,6 +41,12 @@ const comment = (id: string, text: string): Op => ({
 
 /** Pictures the stand-in refuses to store, by hash. */
 const failing = new Set<string>();
+/** Whether the stand-in keeps details of stills, as a newer Worker does; off, it answers 404 as an older one. */
+let detailsKept = false;
+const details = new Set<string>();
+/** Details the stand-in refuses as a Worker refuses bad ones (400), and how often each was offered. */
+let detailsRefused = false;
+const detailPuts = new Map<string, number>();
 /** Sent once, ahead of the next welcome. */
 let stray: object | undefined;
 
@@ -58,6 +64,15 @@ before(async () => {
       }
       const zip = builds.get(build);
       return void (zip ? res.writeHead(200, { 'content-type': 'application/zip' }).end(zip) : res.writeHead(404).end());
+    }
+    const detail = /^\/c\/c1\/details\/([0-9a-f]{32})$/.exec(req.url ?? '')?.[1];
+    if (detail && detailsKept && allowed(req.headers)) {
+      if (req.method === 'HEAD') return void res.writeHead(details.has(detail) ? 200 : 404).end();
+      for await (const _ of req) { /* drained */ }
+      detailPuts.set(detail, (detailPuts.get(detail) ?? 0) + 1);
+      if (detailsRefused) return void res.writeHead(400).end();
+      details.add(detail);
+      return void res.writeHead(200).end();
     }
     const key = /^\/c\/c1\/images\/([0-9a-f]{32}(?:@\d+)?)$/.exec(req.url ?? '')?.[1];
     if (!key || !allowed(req.headers)) return void res.writeHead(key ? 401 : 404).end();
@@ -263,6 +278,78 @@ test('a picture that keeps failing steps aside: its entry and the ones behind it
     failing.delete(still.hash);
     await until(() => pictures.has(still.hash), 'the picture follows');
   } finally {
+    share.stop();
+  }
+});
+
+test('a room from before the details of stills (no /details) does not hold up the queue: stills go up without them at once', async () => {
+  const mine = new Store(home);
+  const share = new Share(mine, new Lanes(mine), config);
+  share.pumpRetryMs = 60_000; // A failed try would wait this long: the test would time out.
+  share.start();
+  try {
+    await until(() => share.status.connected && !share.status.syncing, 'caught up');
+    const png = await sharp({ create: { width: 40, height: 80, channels: 3, background: '#224466' } }).png().toBuffer();
+    const still = await mine.putStill(png);
+    const region = { kind: 'Button', label: 'Menu', frame: { x: 1, y: 2, width: 3, height: 4 } };
+    const before = room.head;
+    for (const n of [1, 2]) {
+      const frame: Frame = { id: `f_nodetail${n}0`, laneId: 'lane_zwaailicht', versionId: 'v_first1', subject: { screenId: `NoDetails${n}` }, source: 'preview', title: 'D', image: { ...still, scale: 2 }, regions: [{ ...region, label: `Menu ${n}` }], capturedAt: 0 };
+      mine.append({ kind: 'system' }, { type: 'frame.captured', frame: forLog(mine, frame) });
+    }
+    await until(() => room.head === before + 2, 'both stills go up');
+    assert.match(room.state.frames['f_nodetail10']!.details!, /^[0-9a-f]{32}$/, 'named, for a newer reader');
+  } finally {
+    share.stop();
+  }
+});
+
+test('details the room did not keep are sent once the room keeps them, after the window', async () => {
+  const mine = new Store(home);
+  const share = new Share(mine, new Lanes(mine), config);
+  share.noDetailsMs = 300;
+  share.start();
+  try {
+    await until(() => share.status.connected && !share.status.syncing, 'caught up');
+    const png = await sharp({ create: { width: 40, height: 80, channels: 3, background: '#446622' } }).png().toBuffer();
+    const still = await mine.putStill(png);
+    const before = room.head;
+    const frame: Frame = { id: 'f_laterdetail1', laneId: 'lane_zwaailicht', versionId: 'v_first1', subject: { screenId: 'LaterDetails' }, source: 'preview', title: 'L', image: { ...still, scale: 2 }, regions: [{ kind: 'Button', label: 'Later', frame: { x: 1, y: 2, width: 3, height: 4 } }], capturedAt: 0 };
+    mine.append({ kind: 'system' }, { type: 'frame.captured', frame: forLog(mine, frame) });
+    await until(() => room.head === before + 1, 'the still goes up without its details');
+    const name = room.state.frames['f_laterdetail1']!.details!;
+    assert.ok(!details.has(name), 'not kept yet');
+    detailsKept = true;
+    await until(() => details.has(name), 'the details follow once the window has passed');
+  } finally {
+    detailsKept = false;
+    share.stop();
+  }
+});
+
+test('details the room refuses (400) are not offered again: the still goes up without its regions', async () => {
+  const mine = new Store(home);
+  const share = new Share(mine, new Lanes(mine), config);
+  share.pictureTries = 1;
+  share.pictureRetryMs = 50;
+  share.pumpRetryMs = 50;
+  share.start();
+  detailsKept = true;
+  detailsRefused = true;
+  try {
+    await until(() => share.status.connected && !share.status.syncing, 'caught up');
+    const png = await sharp({ create: { width: 40, height: 80, channels: 3, background: '#662244' } }).png().toBuffer();
+    const still = await mine.putStill(png);
+    const before = room.head;
+    const frame: Frame = { id: 'f_refused1', laneId: 'lane_zwaailicht', versionId: 'v_first1', subject: { screenId: 'Refused' }, source: 'preview', title: 'R', image: { ...still, scale: 2 }, regions: [{ kind: 'Button', label: 'No', frame: { x: 1, y: 2, width: 3, height: 4 } }], capturedAt: 0 };
+    mine.append({ kind: 'system' }, { type: 'frame.captured', frame: forLog(mine, frame) });
+    await until(() => room.head === before + 1, 'the still goes up');
+    const name = room.state.frames['f_refused1']!.details!;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(detailPuts.get(name), 1, 'offered once');
+  } finally {
+    detailsKept = false;
+    detailsRefused = false;
     share.stop();
   }
 });

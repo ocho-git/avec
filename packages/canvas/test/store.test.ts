@@ -535,3 +535,28 @@ test('a browser slow to read its kept copy does not hold up the connection for l
   await new Promise((r) => setTimeout(r, 1700));
   assert.ok(opened, 'it connected anyway');
 });
+
+test('a still whose details are kept beside the log gets its regions and change boxes from /details once they come', async () => {
+  const store = new CanvasStore();
+  const m = manual('daemon');
+  store.use(m.source);
+  const hash = 'd'.repeat(32);
+  const region = { kind: 'Button', label: 'Menu', frame: { x: 1, y: 2, width: 3, height: 4 } };
+  const asked: string[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => { asked.push(url); return new Response(JSON.stringify({ regions: [region], boxes: [{ x: 0, y: 0, width: 5, height: 5 }] })); }) as typeof fetch;
+  try {
+    const kept = { ...frame('kept', { screenId: 'List', stateId: 'default' }), regions: [], details: hash, change: { fromFrameId: 'list', boxes: [], ratio: 0.2 } };
+    const twin = { ...frame('twin', { screenId: 'Detail', stateId: 'default' }), regions: [], details: hash };
+    m.sink().entries(log([...entries.map((e) => e.op), { type: 'frames.captured', common: { ...kept, id: undefined }, frames: [{ id: 'kept' }] }, { type: 'frame.captured', frame: twin }]));
+    assert.deepEqual(store.getSnapshot().state.frames.kept!.regions, [], 'shown at once, with no regions yet');
+    const rev = store.getSnapshot().revs.frames;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const filled = store.getSnapshot().state.frames.kept!;
+    assert.deepEqual(filled.regions, [region]);
+    assert.deepEqual(filled.change?.boxes, [{ x: 0, y: 0, width: 5, height: 5 }]);
+    assert.deepEqual(store.getSnapshot().state.frames.twin!.regions, [region]);
+    assert.deepEqual(asked, [`http://127.0.0.1:4747/details/${hash}`], 'asked once for both');
+    assert.ok(store.getSnapshot().revs.frames > rev, 'the frames are drawn again');
+  } finally { globalThis.fetch = real; }
+});

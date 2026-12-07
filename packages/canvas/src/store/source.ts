@@ -55,6 +55,8 @@ export interface SourceSink {
   show?(target: Shown): void;
   /** A Claude chat at work in a project of this Mac has never reported (`silent`), or must be restarted after the Fix. Owner's pages only. */
   reporting?(laneId: string, state: 'silent' | 'restart' | null): void;
+  /** A hot reload stopped a project's preview host, and its simulator waits for the owner to restart it. Owner's pages only. */
+  simulatorStopped?(laneId: string, stopped: boolean): void;
   /** Where a project's linked Claude chat stands, in its status line's words; null: none linked. Owner's pages only. */
   chatStatus?(laneId: string, words: string[] | null): void;
   /** Part of a lane's conversation with its agent, or why it cannot be shown. */
@@ -90,6 +92,8 @@ export interface SourceHandle {
   propose(op: Op): Promise<ProposeResult>;
   /** Tells others on a shared canvas where we are. False when it could not go (not connected, or not a room). */
   sendPresence?(presence: Presence): boolean;
+  /** The pictures of a lane on screen, by subject key: the daemon draws those first after a change. */
+  sendInView?(laneId: string, keys: string[]): void;
   /** Asks for a lane's conversation with its agent, as it happens (null: stop). */
   sendChat?(laneId: string | null): boolean;
   /** Tells this Mac what its owner has selected on a lane, in words, for the chat's next prompt. */

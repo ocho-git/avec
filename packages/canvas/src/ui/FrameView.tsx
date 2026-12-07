@@ -27,6 +27,8 @@ interface FrameViewProps {
   scroll?: number;
   /** Makes each copy its own download, so the speed check does not share one decoded image. */
   bust?: string | undefined;
+  /** A picture of an older version, shown dimmed until this version's is drawn. */
+  behind?: boolean;
 }
 
 function srcFor(frame: Frame, base: string, devicePixels: number, bust?: string): string {
@@ -47,8 +49,8 @@ const release = (el: HTMLImageElement | null) => () => {
 };
 
 /** One still on the surface, with its lines above it. Positions are in world units; the layer does the zoom. */
-export const FrameView = memo(function FrameView({ tileController, placed, lines, detail, devicePixels, imageBase, rounded, selected, compareWith, scroll = 0, bust }: FrameViewProps) {
-  const { frame } = placed;
+export const FrameView = memo(function FrameView({ tileController, placed, lines, detail, devicePixels, imageBase, rounded, selected, compareWith, scroll = 0, bust, behind }: FrameViewProps) {
+  const frame = useSettled(placed.frame, srcFor(placed.frame, imageBase, devicePixels, bust));
   const host = useRef<HTMLDivElement>(null);
   const src = srcFor(frame, imageBase, devicePixels, bust);
   const marks = useMemo(() => changeMarks(frame), [frame]);
@@ -78,6 +80,7 @@ export const FrameView = memo(function FrameView({ tileController, placed, lines
       data-subject={subjectKey(frame.subject)}
       data-detail={detail}
       data-selected={selected || undefined}
+      data-behind={behind || undefined}
       data-card={detail !== 'none' || undefined}
       // A web state's card is wide (its viewports sit side by side): the rings hug the page inside it instead.
       data-ring={frame.web ? 'still' : undefined}
@@ -119,6 +122,8 @@ export const FrameView = memo(function FrameView({ tileController, placed, lines
                 {lines.source}
               </span>
             )}
+            {/* Drawn off screen: it says so until the exact still of the same screen replaces it. */}
+            {frame.sizePreview && <span className="frame-mark">Preview</span>}
             {detail === 'full' && lines.version && <span className="frame-version">{lines.version}</span>}
           </div>
         </div>
@@ -126,6 +131,31 @@ export const FrameView = memo(function FrameView({ tileController, placed, lines
     </div>
   );
 });
+
+/**
+ * The still to draw: a newer picture of the same place (an exact still after its preview, the next version) takes over
+ * only once it is decoded, so the place never blanks, and a one-screen picture turning into a tall one does not blink.
+ */
+function useSettled(frame: Frame, src: string): Frame {
+  const [settled, setSettled] = useState(frame);
+  useEffect(() => {
+    if (settled.id === frame.id) {
+      if (settled !== frame) setSettled(frame);
+      return;
+    }
+    let live = true;
+    const next = new Image();
+    next.decoding = 'async';
+    next.src = src;
+    const swap = () => { if (live) setSettled(frame); };
+    next.decode().then(swap, swap);
+    return () => {
+      live = false;
+      next.removeAttribute('src');
+    };
+  }, [frame, src, settled]);
+  return settled.id === frame.id ? frame : settled;
+}
 
 /**
  * The image itself. An image is loaded and decoded off to the side first and only then put in the

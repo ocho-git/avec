@@ -21,7 +21,7 @@ export function touches(op: Op): readonly Slice[] {
     case 'turn.ended': return ['turns', 'activity'];
     case 'version.created': return ['versions'];
     case 'map.updated': return ['maps'];
-    case 'frame.captured': return ['frames'];
+    case 'frame.captured': case 'frames.captured': return ['frames'];
     case 'build.published': return ['builds'];
     case 'thread.opened': case 'comment.added': case 'thread.resolved': case 'thread.reopened': case 'thread.released': return ['threads'];
     case 'comment.delivered': return ['delivery'];

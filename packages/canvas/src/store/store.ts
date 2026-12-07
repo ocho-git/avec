@@ -1,5 +1,5 @@
 // The canvas's copy of the log, replayed into a state. One interface whatever the source.
-import { apply, emptyProgress, emptyState, LogGapError, overlayProgress, SLICES, touches, type CanvasState, type LogEntry, type Op, type Presence, type Progress, type Slice } from '@avec/protocol';
+import { apply, emptyProgress, own, readDetails, emptyState, framesOf, LogGapError, overlayProgress, SLICES, touches, type CanvasState, type FrameDetails, type LogEntry, type Op, type Presence, type Progress, type Slice } from '@avec/protocol';
 import { ChatHub } from './chat.ts';
 import { ConversationHub } from './conversations.ts';
 import type { ChatTarget, ConversationCommand, ConversationResult, SelectedPick } from '@avec/protocol';
@@ -32,6 +32,8 @@ export interface Snapshot {
   shown?: Shown & { n: number };
   /** Projects of this Mac whose Claude chat does not report, and whether the Fix ran (its chat must be restarted). */
   reporting?: Record<string, 'silent' | 'restart'>;
+  /** Projects of this Mac whose simulator waits to restart after a hot reload stopped the preview host. */
+  stoppedSims?: Record<string, true>;
   /** Each linked Claude chat's status line words, by lane. */
   chatWords?: Record<string, string[]>;
 }
@@ -108,12 +110,52 @@ export class CanvasStore {
       }
     }
     if (changed) {
+      this.fillDetails(applied);
       // An old log's progress entries never win over newer live progress.
       overlayProgress(this.state, this.progress);
       this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, touched) });
       if (this.kept && this.cache && !this.reading && (!this.kept.room || this.kept.person)) this.cache.append(this.kept.key, this.kept.logId, applied, this.kept.person);
     }
     return fits;
+  }
+
+  /** A still's details by their hash, fetched once (`Frame.details`). */
+  private readonly details = new Map<string, Promise<FrameDetails | undefined>>();
+  private detailsArrived: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * Stills whose regions and change boxes are kept beside the log get them from `/details/<hash>`, and are shown
+   * with them once they come. Until then a still has no regions: it shows, but nothing on it can be pinned to yet.
+   */
+  private fillDetails(entries: readonly LogEntry[], tries = 3): void {
+    const state = this.state;
+    for (const entry of entries) for (const logged of framesOf(entry.op)) {
+      const hash = own(state.frames, logged.id)?.details;
+      if (!hash || own(state.frames, logged.id)!.regions.length) continue;
+      let got = this.details.get(hash);
+      if (!got) {
+        // Checked as the log checks a frame's regions, whoever sent them: a bad file gives the still no regions.
+        got = fetch(`${this.snapshot.imageBase}/details/${hash}`).then((r) => (r.ok ? r.json() : undefined)).then((v) => readDetails(v) as FrameDetails | undefined).catch(() => undefined);
+        this.details.set(hash, got);
+      }
+      void got.then((details) => {
+        if (this.state !== state) return; // Another canvas since.
+        if (!details || !Array.isArray(details.regions)) {
+          // Not there yet (its Mac may still be sending it): asked again in a while.
+          this.details.delete(hash);
+          if (tries > 1) setTimeout(() => { if (this.state === state) this.fillDetails([entry], tries - 1); }, 5000);
+          return;
+        }
+        const frame = own(state.frames, logged.id);
+        if (!frame || frame.regions.length) return;
+        state.frames[logged.id] = { ...frame, regions: details.regions, ...(frame.change ? { change: { ...frame.change, boxes: Array.isArray(details.boxes) ? details.boxes : [] } } : {}) };
+        // Many come at once after a change: one redraw for all that came within a moment.
+        this.detailsArrived ??= setTimeout(() => {
+          this.detailsArrived = undefined;
+          if (this.state === state) this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, new Set<Slice>(['frames'])) });
+        }, 50);
+      });
+    }
   }
 
   /** Starts reading from `source`, dropping whatever was read from another. */
@@ -198,6 +240,11 @@ export class CanvasStore {
         const next = { ...(this.snapshot.reporting ?? {}) };
         if (state) next[laneId] = state; else delete next[laneId];
         this.set({ reporting: next });
+      },
+      simulatorStopped: (laneId, stopped) => {
+        const next = { ...(this.snapshot.stoppedSims ?? {}) };
+        if (stopped) next[laneId] = true; else delete next[laneId];
+        this.set({ stoppedSims: next });
       },
       show: (target) => {
         if (live) this.set({ shown: { ...target, n: (this.snapshot.shown?.n ?? 0) + 1 } });
@@ -299,6 +346,10 @@ export class CanvasStore {
   }
 
   /** Tells others on a shared canvas where we are. */
+  sendInView(laneId: string, keys: string[]): void {
+    this.handle?.sendInView?.(laneId, keys);
+  }
+
   sendPresence(presence: Presence): boolean {
     return this.handle?.sendPresence?.(presence) ?? false;
   }

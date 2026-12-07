@@ -8,8 +8,8 @@
 // - a host only reacts to what it has received, so a reply follows its comment in both logs;
 // - where two things can happen at the same moment in different places (two comments in one thread, a resolve
 //   and a reopen), the state goes by their times, not by their place in the log (state.ts).
-import type { LogEntry, Op } from './ops.ts';
-import type { Actor, Comment, Id } from './records.ts';
+import { framesOf, type LogEntry, type Op } from './ops.ts';
+import type { Actor, Comment, Frame, Id } from './records.ts';
 import { laneOfTake, type CanvasState } from './state.ts';
 import { judgedAs, mayChangeThread, mayRemoveMark, PANE_PERSON } from './permissions.ts';
 import { capReply, parseMentions } from './text.ts';
@@ -140,6 +140,11 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'frame.captured':
       if (state.frames[op.frame.id]) return 'Bad or reused id.';
       return mine(op.frame.laneId) ? accept(op) : 'Not a lane of this Mac.';
+    case 'frames.captured': {
+      const frames = framesOf(op);
+      if (frames.some((f) => state.frames[f.id]) || new Set(frames.map((f) => f.id)).size !== frames.length) return 'Bad or reused id.';
+      return frames.every((f) => mine(f.laneId)) ? accept(op) : 'Not a lane of this Mac.';
+    }
     case 'comment.delivered': {
       const thread = state.threads[state.comments[op.commentId]?.threadId ?? ''];
       return thread && mine(thread.anchor.laneId) ? accept(op) : 'Not a comment for a lane of this Mac.';
@@ -264,14 +269,25 @@ export function comparable(state: CanvasState): Omit<CanvasState, 'seq'> {
  * this does not cut them itself. Cut here, the still is kept; refused, a whole screen would be missing for one label.
  */
 function trimmed(op: Op): Op {
+  if (op.type === 'frames.captured') {
+    if (!Array.isArray(op.frames) || typeof op.common !== 'object' || op.common === null) return op;
+    return { ...op, common: trimFrame(op.common), frames: op.frames.map((part) => (typeof part === 'object' && part !== null ? trimFrame(part) : part)) };
+  }
   if (op.type !== 'frame.captured' || typeof op.frame !== 'object' || op.frame === null || !Array.isArray(op.frame.regions)) return op;
+  return { ...op, frame: trimFrame(op.frame) as Frame };
+}
+
+/** The title and the regions' text of a frame, or of a part of one, cut; what it does not carry stays absent. */
+function trimFrame(frame: Partial<Frame>): Partial<Frame> {
   const cut = (v: unknown, max = 2000) => (typeof v === 'string' && v.length > max ? v.slice(0, max) : v);
   const fields = ['label', 'value', 'identifier', 'parent', 'component', 'source', 'classes'] as const;
-  const regions = op.frame.regions.map((r) => {
+  const out = { ...frame };
+  if (typeof out.title === 'string') out.title = cut(out.title, 500) as string;
+  if (Array.isArray(out.regions)) out.regions = out.regions.map((r) => {
     if (typeof r !== 'object' || r === null) return r;
-    const out = { ...r } as Record<string, unknown>;
-    for (const f of fields) if (f in out) out[f] = cut(out[f]);
-    return out as unknown as typeof r;
+    const each = { ...r } as Record<string, unknown>;
+    for (const f of fields) if (f in each) each[f] = cut(each[f]);
+    return each as unknown as typeof r;
   });
-  return { ...op, frame: { ...op.frame, title: cut(op.frame.title, 500) as string, regions } };
+  return out;
 }

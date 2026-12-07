@@ -1,6 +1,6 @@
 // The Worker in front of every shared canvas. It decides who a request is from, then hands sockets to the
 // canvas's room and pictures to R2. Everything else is a file of the canvas page.
-import { thumbnailWidths } from '@avec/protocol';
+import { readDetails, thumbnailWidths } from '@avec/protocol';
 import { socialPreview, withSocialHead } from '../social.ts';
 import { handleApi, signedIn } from '../api.ts';
 import { apiDeps, devLogin, identify, type Env } from './auth.ts';
@@ -230,8 +230,41 @@ export default {
       return new Response(found.body, { headers: { 'content-type': pictureType(found.httpMetadata?.contentType), 'cache-control': 'private, max-age=31536000, immutable', etag: found.httpEtag, 'x-content-type-options': 'nosniff' } });
     }
 
+    // A still's details (`Frame.details`): its regions and change boxes, kept beside the log. Unlike a picture, what
+    // a Mac sends is the very bytes the name is the hash of, so the room checks it and keeps one copy for the canvas.
+    const details = /^\/details\/([0-9a-f]{32})$/.exec(rest);
+    if (details) {
+      const key = `${canvasId}/details/${details[1]}`;
+      if (request.method === 'PUT') {
+        const who = await identify(request, env, 'host', canvasId);
+        if (!who || who.kind !== 'host') return text(401, 'Not signed in.');
+        const size = Number(request.headers.get('content-length'));
+        if (!request.body || !(size > 0) || size > 2_000_000) return text(413, 'Details can be at most 2 MB.');
+        const bytes = await request.arrayBuffer();
+        if (await detailsName(bytes) !== details[1]) return text(400, 'The details do not match their name.');
+        // Checked as a frame's regions are in the log: every region and box, none too many, no text too long.
+        let parsed: unknown;
+        try { parsed = JSON.parse(new TextDecoder().decode(bytes)); } catch { parsed = undefined; }
+        if (!readDetails(parsed, false)) return text(400, 'These are not a still’s details.');
+        await env.IMAGES.put(key, bytes, { httpMetadata: { contentType: 'application/json' }, customMetadata: { host: who.host } });
+        return text(200, 'Stored.');
+      }
+      if (request.method !== 'GET' && request.method !== 'HEAD') return text(405, 'Not allowed.');
+      if (!(await identify(request, env, 'host', canvasId)) && !(await identify(request, env, 'person', canvasId))) return text(401, 'Not signed in.');
+      if (request.method === 'HEAD') return text((await env.IMAGES.head(key)) ? 200 : 404, '');
+      const found = await env.IMAGES.get(key);
+      if (!found) return text(404, 'No such details.');
+      return new Response(found.body, { headers: { 'content-type': 'application/json', 'cache-control': 'private, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' } });
+    }
+
     // Anything else under /c/<canvas> is the page itself.
     if (request.method !== 'GET') return text(404, 'Not found.');
     return unframed(await env.ASSETS.fetch(new Request(new URL('/', url), request)));
   },
 } satisfies ExportedHandler<Env>;
+
+/** The name a still's details go by: the first 32 hex digits of the sha256 of their bytes, as the Mac names them. */
+export async function detailsName(bytes: ArrayBuffer): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return [...digest].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+}

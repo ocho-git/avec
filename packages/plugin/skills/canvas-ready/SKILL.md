@@ -60,7 +60,8 @@ Maintain sensible organization along with coverage. Map entry screens and forwar
     "project": "ios/App.xcodeproj",
     "scheme": "App",
     "launch": { "permissions": ["location"], "location": { "latitude": 52.37, "longitude": 4.89 }, "arguments": [] },
-    "previewHost": { "scheme": "AppPreviewHost", "bundleId": "com.example.app.previewhost" }
+    "previewHost": { "scheme": "AppPreviewHost", "bundleId": "com.example.app.previewhost" },
+    "devices": [{ "family": "iphone" }]
   },
   "screens": [
     { "id": "IncidentDetail", "title": "Incident", "source": "ios/App/Views/IncidentDetail.swift",
@@ -77,6 +78,7 @@ Maintain sensible organization along with coverage. Map entry screens and forwar
 - `preview.file` is Swift's `#fileID`: the module name and the file name, **with no folders** (`App/IncidentDetail.swift`, not `App/Views/IncidentDetail.swift`).
 - `element` and `tap` are identifiers. A trailing `*` matches any identifier that starts that way; the first match from the top of the screen is used.
 - A flow step after the first needs the `tap` that leads to it. Add `"type": "text"` when the step is reached by filling the field that was tapped.
+- `devices` are the device groups the app is drawn at. You keep them, as you keep the screens; a person changes them by asking you. `{ "family": "iphone" }` is every iPhone size; to draw fewer, name them in `sizes`, from `iPhone SE 3`, `iPhone 17e`, `iPhone 18 Pro`, `iPhone Air`, `iPhone 18 Pro Max`. `{ "family": "duo" }` adds the iPhone Duo, closed and open. Add the Duo group only when someone wants the app checked on it: it needs a simulator of its own. Without `devices`, every iPhone size is drawn.
 - `launch.permissions` are the names `simctl privacy` uses. List what the app asks for on first run, so no system prompt covers the first still.
 - Every screen and state in the map must point at a preview that exists. Every identifier in `transitions` and `flows` must exist in the code.
 

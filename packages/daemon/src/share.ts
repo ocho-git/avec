@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { WebSocket } from 'ws';
-import { forShare, maySeeChat, own, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
+import { forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
 import type { Lanes } from './lanes.ts';
 import type { Chats } from './chat.ts';
@@ -98,6 +98,8 @@ export class Share {
   }
   /** Lanes' conversations, for people on the shared canvas who may see them. */
   #chats: Chats | undefined;
+  /** Someone on the canvas has these pictures of a lane in view (`from`: their connection). */
+  onInView?: (laneId: string, from: string, keys: string[]) => void;
   #chatStops = new Map<string, () => void>();
   #conversations?: Conversations;
   #conversationStops: (() => void)[] = [];
@@ -223,6 +225,11 @@ export class Share {
       } else if (message.t === 'conversationCommand') {
         if (!this.includes(message.command.target.laneId)) return;
         void this.#conversations?.command(message.command, message.person).then((result) => this.#say({ t: 'conversationResult', result, to: message.to }));
+      } else if (message.t === 'inViewHint') {
+        // What someone on the canvas has in view: a hint for this Mac's drawing, nothing more. The room checked they
+        // may comment; what is drawn is still only what the map and the gates allow.
+        if (!this.includes(message.laneId)) return;
+        this.onInView?.(message.laneId, message.from, message.keys.slice(0, 500));
       } else if (message.t === 'chatWant') {
         if (!this.includes(message.laneId)) return;
         // Someone opened a lane's conversation. The room checked who may; this Mac checks again before any of it leaves.
@@ -360,8 +367,13 @@ export class Share {
    */
   async #pictures_of(entry: LogEntry): Promise<void> {
     const { op } = entry;
-    const hash = op.type === 'frame.captured' ? op.frame.image.hash : op.type === 'media.added' ? op.media.image.hash : undefined;
-    if (!hash || this.#stepAside.has(hash)) return;
+    // Pictures by their hash, and a frame's details (`Frame.details`) as `details:<hash>`.
+    const items = op.type === 'media.added' ? [op.media.image.hash] : framesOf(op).flatMap((f) => [f.image.hash, ...(f.details ? [`details:${f.details}`] : [])]);
+    for (const item of items) await this.#picture(item);
+  }
+
+  async #picture(hash: string): Promise<void> {
+    if (this.#stepAside.has(hash)) return;
     try {
       await this.#upload(hash);
       this.#failures.delete(hash);
@@ -397,6 +409,7 @@ export class Share {
       if (this.#stopped) return;
       try {
         await this.#upload(hash);
+        if (hash.startsWith('details:') && !this.#uploaded.has(hash)) continue; // The room keeps none yet: asked again later.
         this.#stepAside.delete(hash);
         this.#failures.delete(hash);
         this.#saveAside();
@@ -413,6 +426,7 @@ export class Share {
    */
   async #upload(hash: string): Promise<void> {
     if (this.#uploaded.has(hash)) return;
+    if (hash.startsWith('details:')) return this.#uploadDetails(hash.slice('details:'.length));
     if (!this.#store.hasImage(hash)) return; // Nothing to send; the entry still goes, and shows as a missing picture.
     const picture = () => this.#store.image(hash)!;
     const base = `${this.config.url}/c/${this.config.canvasId}/images/${hash}`;
@@ -434,6 +448,61 @@ export class Share {
       this.#pictures++;
     }
     this.#uploaded.add(hash);
+  }
+
+  /**
+   * Until when the room is taken to keep no details: a Worker from before them answers 404. Each still would otherwise
+   * wait out three failed tries before its entry went up. Its frames show with no regions, as an older reader shows them.
+   */
+  #noDetailsUntil = 0;
+  /** How long a room without details is not asked again. */
+  noDetailsMs = 10 * 60_000;
+
+  /** A frame's details, put where the canvas reads them: the room checks the bytes against the name. */
+  async #uploadDetails(hash: string): Promise<void> {
+    const bytes = this.#store.detailsBytes(hash);
+    if (!bytes) { // Nothing to send; the frame shows with no regions.
+      this.#uploaded.add(`details:${hash}`);
+      return;
+    }
+    if (Date.now() < this.#noDetailsUntil) return this.#detailsLater(hash);
+    const at = `${this.config.url}/c/${this.config.canvasId}/details/${hash}`;
+    const headers = this.#headers();
+    const there = await fetch(at, { method: 'HEAD', headers, signal: AbortSignal.timeout(30_000) });
+    if (there.status === 401) throw new Error('The room did not accept this Mac. Share the canvas again.');
+    if (!there.ok) {
+      const response = await fetch(at, { method: 'PUT', headers: { ...headers, 'content-type': 'application/json', 'content-length': String(bytes.length) }, body: new Uint8Array(bytes), signal: AbortSignal.timeout(60_000) });
+      if (response.status === 404 || response.status === 405) {
+        console.error(`${new Date().toISOString()} the room keeps no details of stills (it answered ${response.status}); stills go up without their regions for now`);
+        this.#noDetailsUntil = Date.now() + this.noDetailsMs;
+        return this.#detailsLater(hash);
+      }
+      // Refused for what they are: asking again would be refused again, every minute, for good. The still keeps its
+      // picture and shows with no regions.
+      if (response.status === 400) {
+        console.error(`${new Date().toISOString()} the room refused a still's details (400); that still goes up without its regions`);
+        this.#uploaded.add(`details:${hash}`);
+        return;
+      }
+      if (!response.ok) throw new Error(`A still's details could not be sent (${response.status}).`);
+    }
+    this.#uploaded.add(`details:${hash}`);
+  }
+
+  #detailsRetry = false;
+  /** Details the room did not keep go aside with the pictures, and are asked again once the window has passed. */
+  #detailsLater(hash: string): void {
+    const item = `details:${hash}`;
+    if (!this.#stepAside.has(item)) {
+      this.#stepAside.add(item);
+      this.#saveAside();
+    }
+    if (this.#detailsRetry || this.#stopped) return;
+    this.#detailsRetry = true;
+    this.#later(Math.max(0, this.#noDetailsUntil - Date.now()) + 50, () => {
+      this.#detailsRetry = false;
+      void this.#retryAside();
+    });
   }
 }
 

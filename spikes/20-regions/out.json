@@ -1,0 +1,1177 @@
+[
+ {
+  "row": {
+   "preview": "Nearby list",
+   "sim": 17,
+   "inside": 17,
+   "matched": 17,
+   "sameFrame": 16,
+   "simWithId": 15,
+   "insideWithId": 15,
+   "axMs": 2384,
+   "onlySim": [],
+   "onlyInside": [],
+   "moved": [
+    "NearbySheet.timeMachine (overlap 0.04)"
+   ]
+  },
+  "simRegions": [
+   {
+    "identifier": "NearbySheet.incidentRow.rokin",
+    "label": "Rokin, Ambulance · direct uitgestuurd · 120 m, A1, 6 min",
+    "kind": "Button",
+    "frame": {
+     "x": 16,
+     "y": 140,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.reanimatie",
+    "label": "Kloveniersburgwal, Ambulance · direct uitgestuurd · met politie · 400 m, A0, 3 min",
+    "kind": "Button",
+    "frame": {
+     "x": 16,
+     "y": 204,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.woningbrand",
+    "label": "Woningbrand, Prinsengracht · 6 voertuigen · 750 m, Prio 1, 18 min",
+    "kind": "Button",
+    "frame": {
+     "x": 16,
+     "y": 268,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.ongeval",
+    "label": "Ongeval met beknelling, Stadhouderskade · 5 voertuigen · 1,2 km, A1, 12 min",
+    "kind": "Button",
+    "frame": {
+     "x": 16,
+     "y": 332,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.grote-brand",
+    "label": "Zeer grote brand bedrijfspand, Nieuwe Hemweg · 11 voertuigen · 5,2 km, Prio 1, 47 min",
+    "kind": "Button",
+    "frame": {
+     "x": 16,
+     "y": 396,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.amstelveen",
+    "label": "Dier te water, Amstelveen · geschat, Prio 2, 9 min",
+    "kind": "Button",
+    "frame": {
+     "x": 16,
+     "y": 460,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.brandmelding",
+    "label": "Automatische brandmelding, Prinsengracht · 750 m, 08:29",
+    "kind": "Button",
+    "frame": {
+     "x": 16,
+     "y": 576,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.containerbrand",
+    "label": "Buitenbrand container, Lindengracht · 2 voertuigen · 1,2 km, 08:37",
+    "kind": "Button",
+    "frame": {
+     "x": 16,
+     "y": 640,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.wibautstraat",
+    "label": "Wibautstraat, Gepland ambulancevervoer · 2,1 km, 08:06",
+    "kind": "Button",
+    "frame": {
+     "x": 16,
+     "y": 704,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.searchField",
+    "kind": "TextField",
+    "frame": {
+     "x": 110.67,
+     "y": 93,
+     "width": 247.33,
+     "height": 22
+    }
+   },
+   {
+    "identifier": "NearbySheet.mapAddress",
+    "label": "Rokin, Amsterdam",
+    "kind": "StaticText",
+    "frame": {
+     "x": 110.67,
+     "y": 93.83,
+     "width": 139.67,
+     "height": 20.33
+    }
+   },
+   {
+    "identifier": "NearbySheet.finishedHeading",
+    "label": "Afgerond",
+    "kind": "StaticText",
+    "frame": {
+     "x": 20,
+     "y": 548,
+     "width": 88.33,
+     "height": 24
+    }
+   },
+   {
+    "identifier": "NearbySheet.menuButton",
+    "label": "Menu",
+    "kind": "Button",
+    "frame": {
+     "x": 16,
+     "y": 82,
+     "width": 44,
+     "height": 44
+    }
+   },
+   {
+    "identifier": "NearbySheet.locateButton",
+    "label": "Mijn locatie",
+    "kind": "Button",
+    "frame": {
+     "x": 380,
+     "y": 82,
+     "width": 44,
+     "height": 44
+    }
+   },
+   {
+    "identifier": "NearbySheet.timeMachine",
+    "label": "Nu",
+    "kind": "StaticText",
+    "frame": {
+     "x": 192,
+     "y": 858.67,
+     "width": 56.33,
+     "height": 28
+    }
+   },
+   {
+    "label": "Donderdag",
+    "kind": "StaticText",
+    "frame": {
+     "x": 115.5,
+     "y": 858.67,
+     "width": 11,
+     "height": 79
+    }
+   },
+   {
+    "label": "Zoek",
+    "kind": "Image",
+    "frame": {
+     "x": 84,
+     "y": 95.67,
+     "width": 16.67,
+     "height": 16.67
+    }
+   }
+  ],
+  "insideRegions": [
+   {
+    "identifier": "NearbySheet.timeMachine",
+    "label": "Nu",
+    "kind": "Element",
+    "frame": {
+     "x": 8,
+     "y": 858.67,
+     "width": 424,
+     "height": 97.33
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.rokin",
+    "label": "Rokin, Ambulance · direct uitgestuurd · 120 m, A1, 6 min",
+    "kind": "Element",
+    "frame": {
+     "x": 16,
+     "y": 140,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.reanimatie",
+    "label": "Kloveniersburgwal, Ambulance · direct uitgestuurd · met politie · 400 m, A0, 3 min",
+    "kind": "Element",
+    "frame": {
+     "x": 16,
+     "y": 204,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.woningbrand",
+    "label": "Woningbrand, Prinsengracht · 6 voertuigen · 750 m, Prio 1, 18 min",
+    "kind": "Element",
+    "frame": {
+     "x": 16,
+     "y": 268,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.ongeval",
+    "label": "Ongeval met beknelling, Stadhouderskade · 5 voertuigen · 1,2 km, A1, 12 min",
+    "kind": "Element",
+    "frame": {
+     "x": 16,
+     "y": 332,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.grote-brand",
+    "label": "Zeer grote brand bedrijfspand, Nieuwe Hemweg · 11 voertuigen · 5,2 km, Prio 1, 47 min",
+    "kind": "Element",
+    "frame": {
+     "x": 16,
+     "y": 396,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.amstelveen",
+    "label": "Dier te water, Amstelveen · geschat, Prio 2, 9 min",
+    "kind": "Element",
+    "frame": {
+     "x": 16,
+     "y": 460,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.brandmelding",
+    "label": "Automatische brandmelding, Prinsengracht · 750 m, 08:29",
+    "kind": "Element",
+    "frame": {
+     "x": 16,
+     "y": 576,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.containerbrand",
+    "label": "Buitenbrand container, Lindengracht · 2 voertuigen · 1,2 km, 08:37",
+    "kind": "Element",
+    "frame": {
+     "x": 16,
+     "y": 640,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.incidentRow.wibautstraat",
+    "label": "Wibautstraat, Gepland ambulancevervoer · 2,1 km, 08:06",
+    "kind": "Element",
+    "frame": {
+     "x": 16,
+     "y": 704,
+     "width": 408,
+     "height": 64
+    }
+   },
+   {
+    "identifier": "NearbySheet.searchField",
+    "kind": "Element",
+    "frame": {
+     "x": 110.67,
+     "y": 93,
+     "width": 247.33,
+     "height": 22
+    }
+   },
+   {
+    "identifier": "NearbySheet.mapAddress",
+    "label": "Rokin, Amsterdam",
+    "kind": "Element",
+    "frame": {
+     "x": 110.67,
+     "y": 93.83,
+     "width": 139.67,
+     "height": 20.33
+    }
+   },
+   {
+    "identifier": "NearbySheet.finishedHeading",
+    "label": "Afgerond",
+    "kind": "Element",
+    "frame": {
+     "x": 20,
+     "y": 548,
+     "width": 88.33,
+     "height": 24
+    }
+   },
+   {
+    "identifier": "NearbySheet.menuButton",
+    "label": "Menu",
+    "kind": "Element",
+    "frame": {
+     "x": 16,
+     "y": 82,
+     "width": 44,
+     "height": 44
+    }
+   },
+   {
+    "identifier": "NearbySheet.locateButton",
+    "label": "Mijn locatie",
+    "kind": "Element",
+    "frame": {
+     "x": 380,
+     "y": 82,
+     "width": 44,
+     "height": 44
+    }
+   },
+   {
+    "label": "Donderdag",
+    "kind": "Element",
+    "frame": {
+     "x": 115.5,
+     "y": 858.67,
+     "width": 11,
+     "height": 79
+    }
+   },
+   {
+    "label": "Zoek",
+    "kind": "Element",
+    "frame": {
+     "x": 84,
+     "y": 95.67,
+     "width": 16.67,
+     "height": 16.67
+    }
+   }
+  ]
+ },
+ {
+  "row": {
+   "preview": "Menu",
+   "sim": 16,
+   "inside": 16,
+   "matched": 16,
+   "sameFrame": 16,
+   "simWithId": 14,
+   "insideWithId": 14,
+   "axMs": 797,
+   "onlySim": [],
+   "onlyInside": [],
+   "moved": []
+  },
+  "simRegions": [
+   {
+    "identifier": "Menu.sirenTile",
+    "label": "Wat was die sirene?, Wat reed er net langs",
+    "kind": "Button",
+    "frame": {
+     "x": 20,
+     "y": 144,
+     "width": 194,
+     "height": 130
+    }
+   },
+   {
+    "identifier": "Menu.neighbourhoodTile",
+    "label": "Mijn buurt, Leefbaarheid en cijfers",
+    "kind": "Button",
+    "frame": {
+     "x": 226,
+     "y": 144,
+     "width": 194,
+     "height": 130
+    }
+   },
+   {
+    "identifier": "Menu.newsOnlyToggle",
+    "label": "Alleen met nieuws",
+    "kind": "CheckBox",
+    "value": "0",
+    "frame": {
+     "x": 20,
+     "y": 429.67,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "identifier": "Menu.heatToggle",
+    "label": "Drukte",
+    "kind": "CheckBox",
+    "value": "1",
+    "frame": {
+     "x": 20,
+     "y": 481.67,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "identifier": "Menu.placeRow.thuis",
+    "label": "Thuis",
+    "kind": "Button",
+    "frame": {
+     "x": 20,
+     "y": 580,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "identifier": "Menu.placeRow.werk",
+    "label": "Werk",
+    "kind": "Button",
+    "frame": {
+     "x": 20,
+     "y": 632,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "identifier": "Menu.addPlaceRow",
+    "label": "Plek toevoegen",
+    "kind": "Button",
+    "frame": {
+     "x": 20,
+     "y": 684,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "identifier": "Menu.placeNewsRow",
+    "label": "Nieuws bij mijn plekken",
+    "kind": "Button",
+    "frame": {
+     "x": 20,
+     "y": 736,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "identifier": "Menu.notificationsRow",
+    "label": "Meldingen, 5",
+    "kind": "Button",
+    "frame": {
+     "x": 20,
+     "y": 788,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "label": "Op de kaart",
+    "kind": "Heading",
+    "frame": {
+     "x": 20,
+     "y": 280,
+     "width": 400,
+     "height": 40.33
+    }
+   },
+   {
+    "label": "Mijn plekken",
+    "kind": "Heading",
+    "frame": {
+     "x": 20,
+     "y": 539.67,
+     "width": 400,
+     "height": 40.33
+    }
+   },
+   {
+    "identifier": "Menu.serviceToggle.fire",
+    "label": "Brandweer",
+    "kind": "Button",
+    "value": "Aan",
+    "frame": {
+     "x": 20,
+     "y": 320.33,
+     "width": 128,
+     "height": 97.33
+    }
+   },
+   {
+    "identifier": "Menu.serviceToggle.ambulance",
+    "label": "Ambulance",
+    "kind": "Button",
+    "value": "Aan",
+    "frame": {
+     "x": 156,
+     "y": 320.33,
+     "width": 128,
+     "height": 97.33
+    }
+   },
+   {
+    "identifier": "Menu.serviceToggle.police",
+    "label": "Politie",
+    "kind": "Button",
+    "value": "Aan",
+    "frame": {
+     "x": 292,
+     "y": 320.33,
+     "width": 128,
+     "height": 97.33
+    }
+   },
+   {
+    "identifier": "Menu.backButton",
+    "label": "Terug",
+    "kind": "Button",
+    "frame": {
+     "x": 16,
+     "y": 82,
+     "width": 44,
+     "height": 44
+    }
+   },
+   {
+    "identifier": "Menu.title",
+    "label": "Menu",
+    "kind": "StaticText",
+    "frame": {
+     "x": 197.83,
+     "y": 93.83,
+     "width": 44.33,
+     "height": 20.33
+    }
+   }
+  ],
+  "insideRegions": [
+   {
+    "identifier": "Menu.sirenTile",
+    "label": "Wat was die sirene?, Wat reed er net langs",
+    "kind": "Element",
+    "frame": {
+     "x": 20,
+     "y": 144,
+     "width": 194,
+     "height": 130
+    }
+   },
+   {
+    "identifier": "Menu.neighbourhoodTile",
+    "label": "Mijn buurt, Leefbaarheid en cijfers",
+    "kind": "Element",
+    "frame": {
+     "x": 226,
+     "y": 144,
+     "width": 194,
+     "height": 130
+    }
+   },
+   {
+    "identifier": "Menu.newsOnlyToggle",
+    "label": "Alleen met nieuws",
+    "kind": "Element",
+    "frame": {
+     "x": 20,
+     "y": 429.67,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "identifier": "Menu.heatToggle",
+    "label": "Drukte",
+    "kind": "Element",
+    "frame": {
+     "x": 20,
+     "y": 481.67,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "identifier": "Menu.placeRow.thuis",
+    "label": "Thuis",
+    "kind": "Element",
+    "frame": {
+     "x": 20,
+     "y": 580,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "identifier": "Menu.placeRow.werk",
+    "label": "Werk",
+    "kind": "Element",
+    "frame": {
+     "x": 20,
+     "y": 632,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "identifier": "Menu.addPlaceRow",
+    "label": "Plek toevoegen",
+    "kind": "Element",
+    "frame": {
+     "x": 20,
+     "y": 684,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "identifier": "Menu.placeNewsRow",
+    "label": "Nieuws bij mijn plekken",
+    "kind": "Element",
+    "frame": {
+     "x": 20,
+     "y": 736,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "identifier": "Menu.notificationsRow",
+    "label": "Meldingen, 5",
+    "kind": "Element",
+    "frame": {
+     "x": 20,
+     "y": 788,
+     "width": 400,
+     "height": 52
+    }
+   },
+   {
+    "label": "Op de kaart",
+    "kind": "Element",
+    "frame": {
+     "x": 20,
+     "y": 280,
+     "width": 400,
+     "height": 40.33
+    }
+   },
+   {
+    "label": "Mijn plekken",
+    "kind": "Element",
+    "frame": {
+     "x": 20,
+     "y": 539.67,
+     "width": 400,
+     "height": 40.33
+    }
+   },
+   {
+    "identifier": "Menu.serviceToggle.fire",
+    "label": "Brandweer",
+    "kind": "Element",
+    "frame": {
+     "x": 20,
+     "y": 320.33,
+     "width": 128,
+     "height": 97.33
+    }
+   },
+   {
+    "identifier": "Menu.serviceToggle.ambulance",
+    "label": "Ambulance",
+    "kind": "Element",
+    "frame": {
+     "x": 156,
+     "y": 320.33,
+     "width": 128,
+     "height": 97.33
+    }
+   },
+   {
+    "identifier": "Menu.serviceToggle.police",
+    "label": "Politie",
+    "kind": "Element",
+    "frame": {
+     "x": 292,
+     "y": 320.33,
+     "width": 128,
+     "height": 97.33
+    }
+   },
+   {
+    "identifier": "Menu.backButton",
+    "label": "Terug",
+    "kind": "Element",
+    "frame": {
+     "x": 16,
+     "y": 82,
+     "width": 44,
+     "height": 44
+    }
+   },
+   {
+    "identifier": "Menu.title",
+    "label": "Menu",
+    "kind": "Element",
+    "frame": {
+     "x": 197.83,
+     "y": 93.83,
+     "width": 44.33,
+     "height": 20.33
+    }
+   }
+  ]
+ },
+ {
+  "row": {
+   "preview": "Incident, live",
+   "sim": 15,
+   "inside": 21,
+   "matched": 15,
+   "sameFrame": 15,
+   "simWithId": 14,
+   "insideWithId": 14,
+   "axMs": 1091,
+   "onlySim": [],
+   "onlyInside": [
+    "label:Leidsegracht 44",
+    "label:Grachtengordel-West, Amsterdam",
+    "label:￼Maps • March 2026",
+    "label:Compass",
+    "label:Legal",
+    "label:Close"
+   ],
+   "moved": []
+  },
+  "simRegions": [
+   {
+    "identifier": "IncidentDetail.streetView",
+    "label": "Straatbeeld",
+    "kind": "Group",
+    "frame": {
+     "x": 24,
+     "y": 537.33,
+     "width": 392,
+     "height": 300
+    }
+   },
+   {
+    "identifier": "IncidentDetail.deployment",
+    "label": "Inzet",
+    "kind": "ScrollArea",
+    "frame": {
+     "x": 24,
+     "y": 344,
+     "width": 392,
+     "height": 173.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.sameSpot",
+    "label": "Ook op deze plek",
+    "kind": "Group",
+    "frame": {
+     "x": 24,
+     "y": 857.33,
+     "width": 392,
+     "height": 72.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.urgency",
+    "label": "Prio 1, Met spoed, Met zwaailicht en sirene.",
+    "kind": "StaticText",
+    "frame": {
+     "x": 24,
+     "y": 259.67,
+     "width": 392,
+     "height": 64.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.sameSpotRow.brandmelding",
+    "label": "Automatische brandmelding, Prinsengracht, 08:29",
+    "kind": "Button",
+    "frame": {
+     "x": 40,
+     "y": 861.33,
+     "width": 360,
+     "height": 64.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.vehicle.1",
+    "label": "Autoladder of hoogwerker, 13-3151\nKazerne Hendrik",
+    "kind": "Group",
+    "frame": {
+     "x": 194.33,
+     "y": 356,
+     "width": 99.37,
+     "height": 145.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.vehicle.0",
+    "label": "Tankautospuit, 13-3131\nKazerne Hendrik",
+    "kind": "Group",
+    "frame": {
+     "x": 35.97,
+     "y": 356,
+     "width": 99.67,
+     "height": 125.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.vehicle.2",
+    "label": "Tankautospuit, 13-3231\nKazerne Nico",
+    "kind": "Group",
+    "frame": {
+     "x": 352.67,
+     "y": 356,
+     "width": 87.33,
+     "height": 125.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.title",
+    "label": "Woningbrand",
+    "kind": "StaticText",
+    "frame": {
+     "x": 113.67,
+     "y": 169,
+     "width": 212.67,
+     "height": 40.67
+    }
+   },
+   {
+    "identifier": "IncidentDetail.statusPill",
+    "label": "Opgeschaald · 18 min",
+    "kind": "StaticText",
+    "frame": {
+     "x": 133.33,
+     "y": 82,
+     "width": 173.33,
+     "height": 27.67
+    }
+   },
+   {
+    "identifier": "IncidentDetail.place",
+    "label": "Prinsengracht, Amsterdam · 750 m",
+    "kind": "StaticText",
+    "frame": {
+     "x": 121.67,
+     "y": 112.67,
+     "width": 196.67,
+     "height": 14.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.progress",
+    "label": "Verloop",
+    "kind": "Group",
+    "frame": {
+     "x": 24,
+     "y": 949.67,
+     "width": 392,
+     "height": 6.33
+    }
+   },
+   {
+    "label": "￼ Look Around",
+    "kind": "StaticText",
+    "frame": {
+     "x": 48,
+     "y": 558.33,
+     "width": 117.67,
+     "height": 18
+    }
+   },
+   {
+    "identifier": "IncidentDetail.backButton",
+    "label": "Terug",
+    "kind": "Button",
+    "frame": {
+     "x": 16,
+     "y": 82.67,
+     "width": 44,
+     "height": 44
+    }
+   },
+   {
+    "identifier": "IncidentDetail.subline",
+    "label": "Brand · Woning",
+    "kind": "StaticText",
+    "frame": {
+     "x": 169.17,
+     "y": 213.67,
+     "width": 101.67,
+     "height": 18
+    }
+   }
+  ],
+  "insideRegions": [
+   {
+    "identifier": "IncidentDetail.streetView",
+    "label": "Straatbeeld",
+    "kind": "Element",
+    "frame": {
+     "x": 24,
+     "y": 537.33,
+     "width": 392,
+     "height": 300
+    }
+   },
+   {
+    "identifier": "IncidentDetail.deployment",
+    "label": "Inzet",
+    "kind": "Element",
+    "frame": {
+     "x": 24,
+     "y": 344,
+     "width": 392,
+     "height": 173.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.sameSpot",
+    "label": "Ook op deze plek",
+    "kind": "Element",
+    "frame": {
+     "x": 24,
+     "y": 857.33,
+     "width": 392,
+     "height": 72.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.urgency",
+    "label": "Prio 1, Met spoed, Met zwaailicht en sirene.",
+    "kind": "Element",
+    "frame": {
+     "x": 24,
+     "y": 259.67,
+     "width": 392,
+     "height": 64.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.sameSpotRow.brandmelding",
+    "label": "Automatische brandmelding, Prinsengracht, 08:29",
+    "kind": "Element",
+    "frame": {
+     "x": 40,
+     "y": 861.33,
+     "width": 360,
+     "height": 64.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.vehicle.1",
+    "label": "Autoladder of hoogwerker, 13-3151\nKazerne Hendrik",
+    "kind": "Element",
+    "frame": {
+     "x": 194.33,
+     "y": 356,
+     "width": 99.37,
+     "height": 145.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.vehicle.0",
+    "label": "Tankautospuit, 13-3131\nKazerne Hendrik",
+    "kind": "Element",
+    "frame": {
+     "x": 35.97,
+     "y": 356,
+     "width": 99.67,
+     "height": 125.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.vehicle.2",
+    "label": "Tankautospuit, 13-3231\nKazerne Nico",
+    "kind": "Element",
+    "frame": {
+     "x": 352.67,
+     "y": 356,
+     "width": 87.33,
+     "height": 125.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.title",
+    "label": "Woningbrand",
+    "kind": "Element",
+    "frame": {
+     "x": 113.67,
+     "y": 169,
+     "width": 212.67,
+     "height": 40.67
+    }
+   },
+   {
+    "identifier": "IncidentDetail.statusPill",
+    "label": "Opgeschaald · 18 min",
+    "kind": "Element",
+    "frame": {
+     "x": 133.33,
+     "y": 82,
+     "width": 173.33,
+     "height": 27.67
+    }
+   },
+   {
+    "label": "Leidsegracht 44",
+    "kind": "Element",
+    "frame": {
+     "x": 40,
+     "y": 751.33,
+     "width": 168.33,
+     "height": 26.33
+    }
+   },
+   {
+    "label": "Grachtengordel-West, Amsterdam",
+    "kind": "Element",
+    "frame": {
+     "x": 40,
+     "y": 783.67,
+     "width": 234.67,
+     "height": 18
+    }
+   },
+   {
+    "identifier": "IncidentDetail.place",
+    "label": "Prinsengracht, Amsterdam · 750 m",
+    "kind": "Element",
+    "frame": {
+     "x": 121.67,
+     "y": 112.67,
+     "width": 196.67,
+     "height": 14.33
+    }
+   },
+   {
+    "identifier": "IncidentDetail.progress",
+    "label": "Verloop",
+    "kind": "Element",
+    "frame": {
+     "x": 24,
+     "y": 949.67,
+     "width": 392,
+     "height": 6.33
+    }
+   },
+   {
+    "label": "￼ Look Around",
+    "kind": "Element",
+    "frame": {
+     "x": 48,
+     "y": 558.33,
+     "width": 117.67,
+     "height": 18
+    }
+   },
+   {
+    "label": "￼Maps • March 2026",
+    "kind": "Element",
+    "frame": {
+     "x": 40,
+     "y": 809.67,
+     "width": 128.67,
+     "height": 15.67
+    }
+   },
+   {
+    "label": "Compass",
+    "kind": "Element",
+    "frame": {
+     "x": 356,
+     "y": 609.33,
+     "width": 44,
+     "height": 44
+    }
+   },
+   {
+    "identifier": "IncidentDetail.backButton",
+    "label": "Terug",
+    "kind": "Element",
+    "frame": {
+     "x": 16,
+     "y": 82.67,
+     "width": 44,
+     "height": 44
+    }
+   },
+   {
+    "identifier": "IncidentDetail.subline",
+    "label": "Brand · Woning",
+    "kind": "Element",
+    "frame": {
+     "x": 169.17,
+     "y": 213.67,
+     "width": 101.67,
+     "height": 18
+    }
+   },
+   {
+    "label": "Legal",
+    "kind": "Element",
+    "frame": {
+     "x": 370,
+     "y": 807.67,
+     "width": 30,
+     "height": 22.67
+    }
+   },
+   {
+    "label": "Close",
+    "kind": "Element",
+    "frame": {
+     "x": 368,
+     "y": 565.67,
+     "width": 15.67,
+     "height": 15
+    }
+   }
+  ]
+ }
+]

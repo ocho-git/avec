@@ -121,6 +121,8 @@ export interface FrameSubject {
   stateId?: string;
   flowId?: string;
   stepIndex?: number;
+  /** The device size the picture was drawn at, by name (`iPhone SE 3`). Absent: the project's own simulator. */
+  size?: string;
 }
 
 export interface FrameChange {
@@ -159,7 +161,21 @@ export interface Frame {
   pinned?: { top: number; bottom: number };
   /** Set when the frame differs from the same subject in the previous version. */
   change?: FrameChange;
+  /** Drawn off screen at another size, not on a simulator of that size (docs/FAST-CAPTURE.md). Absent: exact. */
+  sizePreview?: true;
+  /**
+   * The hash of the frame's details, kept beside the log rather than in it: `{ regions, boxes }` as JSON, named by
+   * its sha256 (`detailsHash`). Where it is set, the entry carries `regions` and `change.boxes` empty, and a reader
+   * fills them from `/details/<hash>`. A reader from before keeps the frame with no regions.
+   */
+  details?: string;
   capturedAt: Time;
+}
+
+/** What `details` names: the parts of a frame too large to keep in the log forever. */
+export interface FrameDetails {
+  regions: ElementRegion[];
+  boxes: Rect[];
 }
 
 /** Where a comment or a drawing is attached. To a screen and an element, never to a pixel position on a still. */
@@ -170,6 +186,8 @@ export interface Anchor {
   stateId?: string;
   /** Element identifier within that screen. */
   element?: string;
+  /** The iPhone size the comment was made on, by name. It shows on every size, pinned to the same element. */
+  size?: string;
   web?: WebAnchor;
   /**
    * For a drawing made on one step of a flow: that step. A flow step and the preview of the same screen and
@@ -352,5 +370,5 @@ export interface Iteration {
 export function subjectKey(s: FrameSubject): string {
   const theme = s.appearance === 'dark' ? 'dark:' : '';
   if (s.flowId !== undefined) return `${theme}flow:${s.flowId}#${s.stepIndex ?? 0}`;
-  return `${theme}screen:${s.screenId}${s.stateId ? `/${s.stateId}` : ''}`;
+  return `${theme}screen:${s.screenId}${s.stateId ? `/${s.stateId}` : ''}${s.size ? `@${s.size}` : ''}`;
 }

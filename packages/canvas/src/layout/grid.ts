@@ -1,8 +1,8 @@
 // Grid: every current frame, grouped by screen in the order of the map. Pure.
 // Within a screen: its states in map order, then the flow steps that land on it, in flow order.
 import type { Frame, ScreenMap } from '@avec/protocol';
-import { subjectKey, screenSections } from '@avec/protocol';
-import { frameSize, type Layout, type LayoutFn, type PlacedFrame, type PlacedGroup } from './types.ts';
+import { SIZE_ORDER, sizeOf, subjectKey, screenSections } from '@avec/protocol';
+import { frameSize, placeKey, type Layout, type LayoutFn, type PlacedFrame, type PlacedGroup } from './types.ts';
 
 export const GRID = {
   /** Between frames of one screen. */
@@ -114,7 +114,7 @@ const legacyGrid: LayoutFn = ({ frames, map }) => {
     let fx = x;
     g.group.frames.forEach((frame, i) => {
       const size = g.sizes[i]!;
-      const pf: PlacedFrame = { key: frame.id, frame, groupId: g.group.id, x: fx, y, width: size.width, height: size.height };
+      const pf: PlacedFrame = { key: placeKey(frame), frame, groupId: g.group.id, x: fx, y, width: size.width, height: size.height };
       layout.frames.push(pf);
       placed.frameIds.push(frame.id);
       fx += size.width + GRID.frameGap;
@@ -133,6 +133,7 @@ function screenCells(group: Group, map: ScreenMap): { frame:Frame; x:number; y:n
   const screen=map.screens.find(s=>s.id===group.id);
   const web=group.frames.some(f=>f.web || screen?.states.find(s=>s.id===f.subject.stateId)?.web);
   const cells:ReturnType<typeof screenCells>=[];
+  if(!web && group.frames.some(f=>f.subject.size)) return sizeCells(group);
   if(!web) {
     const columns=Math.min(3,group.frames.length), widths=Array.from({length:columns},(_,i)=>Math.max(...group.frames.filter((_,j)=>j%columns===i).map(f=>frameSize(f).width)));
     let y=0;
@@ -161,6 +162,26 @@ function screenCells(group: Group, map: ScreenMap): { frame:Frame; x:number; y:n
       }
       y+=height+GRID.stackGap;
     }
+  }
+  return cells;
+}
+
+/**
+ * A screen shown at several iPhone sizes: one row per state (and appearance), its sizes side by side from the
+ * smallest, as a web page's viewports are. A size missing from a row leaves its column empty, so sizes line up.
+ */
+function sizeCells(group: Group): { frame:Frame; x:number; y:number; width:number; height:number }[] {
+  const order=(f:Frame)=>{const name=sizeOf(f);const i=name?SIZE_ORDER.indexOf(name):-1;return i<0?SIZE_ORDER.length:i;};
+  const columns=[...new Set(group.frames.map(order))].sort((a,b)=>a-b);
+  const widths=columns.map(c=>Math.max(...group.frames.filter(f=>order(f)===c).map(f=>frameSize(f).width)));
+  const rows=new Map<string,Frame[]>();
+  for(const f of group.frames){const key=subjectKey({...f.subject,size:undefined});rows.set(key,[...(rows.get(key)??[]),f]);}
+  const cells:ReturnType<typeof sizeCells>=[];
+  let y=0;
+  for(const row of rows.values()){
+    let x=0,height=0;
+    columns.forEach((c,i)=>{const f=row.find(r=>order(r)===c);if(f){const size=frameSize(f);cells.push({frame:f,x,y,...size});height=Math.max(height,size.height);}x+=widths[i]!+GRID.webGap;});
+    y+=height+GRID.stackGap;
   }
   return cells;
 }
@@ -206,7 +227,7 @@ export const gridLayout: LayoutFn = ({frames,map,known}) => {
     for(const g of s.groups) {
       const shown=g.cells.filter(c=>visible.has(c.frame.id));if(!shown.length)continue;
       layout.groups.push({id:g.group.id,title:g.group.title,x:x+g.x,y:y+g.y,width:g.width,height:g.height,frameIds:shown.map(c=>c.frame.id)});
-      for(const c of shown)layout.frames.push({key:c.frame.id,frame:c.frame,groupId:g.group.id,x:x+g.x+c.x,y:y+g.y+c.y,width:c.width,height:c.height});
+      for(const c of shown)layout.frames.push({key:placeKey(c.frame),frame:c.frame,groupId:g.group.id,x:x+g.x+c.x,y:y+g.y+c.y,width:c.width,height:c.height});
     }
     ys[col]=y+s.height+GRID.sectionGap;
   });

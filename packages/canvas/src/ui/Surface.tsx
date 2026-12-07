@@ -47,11 +47,15 @@ interface SurfaceProps {
   insets: Insets;
   selection: Selection | null;
   onSelect(selection: Selection | null): void;
+  /** The frames on the page now (and a margin round it), each time that changes. */
+  onVisible?(frames: readonly Frame[]): void;
   pins: readonly PinView[];
   strokes: readonly PlacedStroke[];
   media: readonly Media[];
   /** Stills shown as before and after, by frame id. */
   compares: ReadonlyMap<Id, Compare>;
+  /** Pictures of an older version shown until this version's are drawn, by frame id. */
+  behind?: ReadonlySet<Id>;
   /** The mark in a changed still's header was pressed. */
   /** Frames this viewer has not looked at. */
   tool: Tool;
@@ -134,6 +138,8 @@ export function Surface(props: SurfaceProps) {
   const [liveWebKeys, setLiveWebKeys] = useState<string[]>([]);
   useEffect(() => { setLiveWebKeys([]); }, [lane?.id]);
   const [visible, setVisible] = useState<PlacedFrame[]>([]);
+  const onVisible = props.onVisible;
+  useEffect(() => { onVisible?.(visible.map((p) => p.frame)); }, [visible, onVisible]);
   const interestView = visibleRect(controller.viewport, controller.viewSize);
   const visibleWeb = visible.filter(p=>p.frame.web && intersects(interestView,p)).sort((a,b)=>Number(!!a.frame.image.hash)-Number(!!b.frame.image.hash)).slice(0,12).flatMap(p=>p.frame.subject.stateId ? [{screenId:p.frame.subject.screenId,stateId:p.frame.subject.stateId,appearance:p.frame.subject.appearance}] : []);
   const interestKey = JSON.stringify(visibleWeb);
@@ -963,6 +969,7 @@ export function Surface(props: SurfaceProps) {
               compareWith={comparing ? { frame: comparing.before, label: comparing.label } : undefined}
               scroll={tallFor(placed) ? scrolls.current.get(placed.key) ?? 0 : 0}
               bust={copy}
+              behind={props.behind?.has(placed.frame.id)}
             />
           );
         })}
