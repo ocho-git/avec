@@ -59,3 +59,22 @@ export function projectLabel(lane: Lane, lanes: Record<string, Lane>, ownerName:
   const owner = ownerName(lane.owner);
   return withBranch && same.some((l) => l.owner === lane.owner) ? `${lane.title} · ${owner} · ${lane.branch}` : `${lane.title} · ${owner}`;
 }
+
+/**
+ * What the project switcher lists: each project, then its branches (its worktree lanes, oldest first). A project with
+ * branches names its own branch too ("Coin · main", "Coin · send-redesign"), so each line says which one it opens.
+ */
+export function switcherProjects(lanes: Record<string, Lane>, ownerName: (id: string) => string): { value: string; label: string }[] {
+  return roomProjects(lanes).flatMap((p) => {
+    const branches = worktreeLanes(lanes, p.id).reverse();
+    if (!branches.length) return [{ value: p.id, label: projectLabel(p, lanes, ownerName) }];
+    const name = projectLabel(p, lanes, ownerName, false);
+    return [p, ...branches].map((l) => ({ value: l.id, label: `${name} · ${l.branch}` }));
+  });
+}
+
+/** The name in the bar: a branch goes by its project's (the branch is shown beside it). */
+export function barTitle(lane: Lane, lanes: Record<string, Lane>, ownerName: (id: string) => string): string {
+  const parent = lane.project ? lanes[lane.project] : undefined;
+  return projectLabel(parent && !parent.retiredAt ? parent : lane, lanes, ownerName, false);
+}

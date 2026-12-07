@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { firstProject, projectId, projectLabel, projectUrl, projectStorage, roomProjects } from '../src/model/projects.ts';
+import { barTitle, firstProject, projectId, projectLabel, projectUrl, projectStorage, roomProjects, switcherProjects } from '../src/model/projects.ts';
 import type { Lane } from '@avec/protocol';
 import { loadPlace, savePlace } from '../src/model/place.ts';
 import { loadRailWidth, saveRailWidth } from '../src/model/rail.ts';
@@ -77,4 +77,26 @@ test('projects with the same title are told apart by their owner, and by branch 
   assert.equal(label('l2'), 'kitchen · Anna · anna/port');
   assert.equal(label('l3'), 'Kitchen · Anna · main');
   assert.equal(projectLabel(lanes.l3!, lanes, (p) => names[p] ?? 'Someone', false), 'Kitchen · Anna', 'where the branch shows beside it');
+});
+
+test('the switcher lists each project and its branches, so every branch on a canvas (the demo’s too) can be opened', () => {
+  const lanes = Object.fromEntries([
+    lane('l1', 'Coin', 'p_mira'),
+    lane('l2', 'Coin', 'p_teo', 'send-redesign', { project: 'l1' }),
+    lane('l3', 'Coin', 'p_mira', 'activity-list', { project: 'l1' }),
+    lane('l4', 'Garden', 'p_mira'),
+    lane('l5', 'Coin', 'p_mira', 'old', { project: 'l1', retiredAt: 9 }),
+  ].map((l) => [l.id, l]));
+  const name = (p: string) => ({ p_mira: 'Mira', p_teo: 'Teo' })[p] ?? 'Someone';
+  assert.deepEqual(switcherProjects(lanes, name), [
+    { value: 'l1', label: 'Coin · main' },
+    { value: 'l2', label: 'Coin · send-redesign' },
+    { value: 'l3', label: 'Coin · activity-list' },
+    { value: 'l4', label: 'Garden' },
+  ]);
+  assert.equal(barTitle(lanes.l2!, lanes, name), 'Coin', 'a branch goes by its project’s name, not its owner’s');
+  // Two checkouts of the same title on a shared canvas keep their owners' names, branches after them.
+  lanes.l6 = lane('l6', 'Coin', 'p_teo');
+  assert.deepEqual(switcherProjects(lanes, name).map((o) => o.label), ['Coin · Mira · main', 'Coin · Mira · send-redesign', 'Coin · Mira · activity-list', 'Coin · Teo', 'Garden']);
+  assert.equal(barTitle(lanes.l2!, lanes, name), 'Coin · Mira');
 });
