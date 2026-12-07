@@ -17,7 +17,7 @@
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { own, judgedAs, levelOn, ownsLane, type CanvasState, type Comment, type Here, type Id, type Lane, type LogEntry } from '@avec/protocol';
+import { own, judgedAs, levelOn, ownsLane, restrictedWordsOf, type CanvasState, type Comment, type Here, type Id, type Lane, type LogEntry } from '@avec/protocol';
 import { DEFAULT_CLAUDE_MODEL, spawnWith } from './iterate.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
@@ -144,8 +144,8 @@ export class Wakes {
         const restricted = restrictedBy(this.store.state, lane, offered.comments, this.lanes.here);
         if (restricted) {
           // Before anything is edited: the preview stops, and what the turn changes waits for a yes to run.
-          const author = offered.comments.find((c) => c.author.kind === 'person' && !ownsLane(lane, judgedAs(c.author)!, this.lanes.here) && levelOn(this.store.state, lane, judgedAs(c.author)!, this.lanes.here) < 3)?.author;
-          if (author?.kind === 'person') this.#options.hold?.(laneId, { id: judgedAs(author)!, name: author.name }, sessionId);
+          const author = offered.comments.flatMap((c) => restrictedWordsOf(this.store.state, c, this.lanes.here, lane))[0];
+          if (author) this.#options.hold?.(laneId, author, sessionId);
         }
         try {
           await this.lanes.serial(laneId, () => this.#options.run({ cwd: lane.repoRoot, ...(resume ? { resume } : {}), fork, sessionId, prompt: offered.text, model, restricted, nested: nestedLanes(this.store.state, lane) }));
@@ -177,7 +177,8 @@ export function lastSession(store: Store, laneId: Id): string | undefined {
 
 /** Whether a woken turn acts on words of someone who may not start processes on this Mac: then it may not change what a build runs. */
 export function restrictedBy(state: CanvasState, lane: Lane, comments: readonly Comment[], here: Here): boolean {
-  return comments.some((c) => c.author.kind === 'person' && !ownsLane(lane, judgedAs(c.author)!, here) && levelOn(state, lane, judgedAs(c.author)!, here) < 3);
+  // Back along an Ask mine instead chain too (`restrictedWordsOf`).
+  return comments.some((c) => restrictedWordsOf(state, c, here, lane).length > 0);
 }
 
 /**

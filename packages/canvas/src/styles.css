@@ -9388,3 +9388,64 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
     height: auto;
   }
 }
+
+/* Ask mine instead (slice 6): the way between a thread and the same request on another checkout, as quiet links. */
+.thread-links {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  margin: -4px 0 8px;
+}
+
+.thread-links .back-link {
+  margin-top: 0;
+  text-align: left;
+}
+
+.ask-mine-open {
+  margin: 10px 0 -4px;
+  align-self: flex-start;
+}
+
+.ask-mine {
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.ask-mine-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
+.ask-mine .composer {
+  margin-top: 6px;
+}
+
+.thread-links-more {
+  padding: 2px 0 0;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.ask-mine-note,
+.composer-below {
+  margin: 6px 2px 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
+/* Fold on merge (slice 7): a row whose merged variant left before the base caught up, in a quiet word. */
+.group-fold {
+  align-self: center;
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+}

@@ -14,6 +14,7 @@ import { laneOfTake, type CanvasState } from './state.ts';
 import { judgedAs, mayChangeThread, mayRemoveMark, PANE_PERSON } from './permissions.ts';
 import { capReply, parseMentions } from './text.ts';
 import { badShape } from './shape.ts';
+import { askedAnchor, mayAskInstead } from './together.ts';
 
 /** What a host sends up: its own entries only, never ones it copied down, with nothing private in them. */
 export function forShare(entry: LogEntry): LogEntry | undefined {
@@ -178,8 +179,13 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       if (op.comment.reply && !mine(op.thread.anchor.laneId)) return 'A reply in a thread on another Mac.';
       const comment = cleaned(op.comment, writer, op.thread.anchor.laneId);
       if (typeof comment === 'string') return comment;
-      // A thread starts open, now: a time ahead of the room's would let nobody change it again.
-      const t = op.thread;
+      // Ask mine instead: said by the Mac whose checkout it is, of its owner's own thread there.
+      if (op.thread.askedFrom !== undefined && !(mine(laneOfThread) && comment.author.kind === 'person' && mayAskInstead(state, op.thread.askedFrom, laneOfThread, (lane) => lane.owner === (comment.author as { id: string }).id))) return 'Ask mine instead opens a thread on your own checkout of the same project.';
+      // A thread starts open, now: a time ahead of the room's would let nobody change it again. Asked instead: where
+      // it points is rebuilt from the Mac's own checkout, and it carries no drawings.
+      const asked = op.thread.askedFrom !== undefined;
+      const { strokes: _strokes, ...unmarked } = op.thread;
+      const t = asked ? { ...unmarked, anchor: askedAnchor(state, op.thread.anchor) } : op.thread;
       const thread = {
         ...t, createdAt: capped(t.createdAt),
         ...(t.statusAt !== undefined ? { statusAt: capped(t.statusAt) } : {}),

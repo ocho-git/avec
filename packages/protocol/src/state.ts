@@ -23,6 +23,8 @@ export interface CanvasState {
   current: Record<Id, Record<string, Id>>;
   /** Per still: how it differs from its repository's base still (`frame.compared`), as its Mac said last. */
   compared?: Record<Id, Comparison>;
+  /** Lanes whose Mac has measured one of their versions ahead of its base: work of their own, once (fold on merge). */
+  workedOn?: Record<Id, true>;
   /** When the room first saw each shared lane (`lane.seen`): the order a repository's base is chosen by. */
   seenAt?: Record<Id, Time>;
   threads: Record<Id, Thread>;
@@ -277,6 +279,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       if (state.versions[op.version.id]) break; // The first to name a version keeps it.
       state.versions[op.version.id] = op.version;
       (state.laneVersions[op.version.laneId] ??= []).push(op.version.id);
+      if ((op.version.base?.ahead ?? 0) > 0) (state.workedOn ??= {})[op.version.laneId] = true;
       break;
     case 'map.updated':
       state.maps[op.laneId] = op.map;
@@ -294,6 +297,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       const version = state.versions[op.versionId];
       if (entry.actor.kind !== 'system' || version?.laneId !== op.laneId) break;
       state.versions[op.versionId] = { ...version, base: op.base };
+      if (op.base.ahead > 0) (state.workedOn ??= {})[op.laneId] = true;
       break;
     }
     case 'frame.compared': {

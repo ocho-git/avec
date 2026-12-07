@@ -1,7 +1,7 @@
 // One repository, several checkouts on one canvas (docs/PLAN.md "Two people, one project"): which checkout is the
 // base, which stills are its, and which of another checkout's stills differ from it. The Mac that compares and the
 // page that shows the rows read the same rules.
-import { subjectKey, type Frame, type Lane } from './records.ts';
+import { subjectKey, type Anchor, type Frame, type Id, type Lane } from './records.ts';
 import type { CanvasState } from './state.ts';
 
 /** The branches a repository's base is taken from. */
@@ -41,6 +41,50 @@ export function baseHeadOf(state: CanvasState, repo: string): string | undefined
     if (head) return head;
   }
   return undefined;
+}
+
+/**
+ * Whether a thread on `laneId` may say it was asked instead of `from` (Ask mine instead, slice 6): `from` is a thread
+ * on another checkout of the same repository, and `laneId` is a checkout of it that `owns` says is the asker's own.
+ * The link never points another person's agent at anything: the new thread is on the asker's lane alone.
+ */
+export function mayAskInstead(state: CanvasState, from: Id, laneId: Id, owns: (lane: Lane) => boolean): boolean {
+  const original = state.threads[from];
+  const theirs = state.lanes[original?.anchor.laneId ?? ''];
+  const mine = state.lanes[laneId];
+  if (!original || !theirs?.repo || !mine || mine.retiredAt || mine.id === theirs.id || mine.repo !== theirs.repo || !owns(mine)) return false;
+  let asked = 0;
+  for (const t of Object.values(state.threads)) if (t.askedFrom === from && ++asked >= MAX_ASKED_INSTEAD) return false;
+  return true;
+}
+
+/** At most this many threads are asked instead of any one thread: the original's list stays a list. */
+export const MAX_ASKED_INSTEAD = 20;
+
+/**
+ * Where an asked-instead thread points, rebuilt from the asker's own checkout: a screen and state only as its own map
+ * names them, an element and a size only as its own stills of that screen have them, a web page only as a live page of
+ * its own map's recipe and path, with no label. Nothing the other thread's author typed into its anchor carries over: those
+ * words would reach the asker's agent as if the asker had chosen them.
+ */
+export function askedAnchor(state: CanvasState, anchor: Anchor): Anchor {
+  const laneId = anchor.laneId;
+  const out: Anchor = { laneId };
+  if (anchor.appearance === 'light' || anchor.appearance === 'dark') out.appearance = anchor.appearance;
+  const screen = state.maps[laneId]?.screens.find((s) => s.id === anchor.screenId);
+  if (!screen) return out;
+  out.screenId = screen.id;
+  const st = screen.states.find((s) => s.id === anchor.stateId);
+  if (st) out.stateId = st.id;
+  const stills = Object.values(state.frames).filter((f) => f.laneId === laneId && f.subject.screenId === screen.id);
+  if (anchor.element !== undefined && stills.some((f) => f.regions.some((r) => r.identifier === anchor.element))) out.element = anchor.element;
+  if (anchor.size !== undefined && stills.some((f) => f.subject.size === anchor.size)) out.size = anchor.size;
+  if (anchor.web && st?.web) {
+    // The page as its own map says it, not the path the other thread's author sent: numbers only carry over.
+    const { viewport, scroll, rect } = anchor.web;
+    out.web = { path: st.web.path, viewport, scroll, rect, mode: 'live' };
+  }
+  return out;
 }
 
 /** The base's newest still of each subject. */

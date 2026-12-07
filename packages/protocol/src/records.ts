@@ -267,6 +267,12 @@ export interface Thread {
    * The thread then points at the drawing, not at one element.
    */
   strokes?: Id[];
+  /**
+   * Ask mine instead (docs/PLAN.md "Two people, one project", slice 6): the thread on another checkout of the same
+   * repository this one repeats, on the asker's own checkout. A link back only: the original is not changed, and
+   * nothing here reaches the other checkout's Mac or agent.
+   */
+  askedFrom?: Id;
   createdAt: Time;
 }
 

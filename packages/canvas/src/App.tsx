@@ -2,7 +2,7 @@ import { own, DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf,
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { checkoutFrames, CHECKOUT_FILTERS, compareWithBase, liveAmong, sharedCheckouts, whoOf, type CheckoutFilter } from './model/together.ts';
+import { askMineLane, checkoutFrames, foldNotes, CHECKOUT_FILTERS, compareWithBase, liveAmong, sharedCheckouts, whoOf, type CheckoutFilter } from './model/together.ts';
 import { barTitle, firstProject, projectId, projectStorage, projectUrl, switcherProjects } from './model/projects.ts';
 import { friendFirstLook, friendLevelChanged } from './model/friend.ts';
 import { LocalHome } from './ui/account/LocalHome.tsx';
@@ -45,7 +45,7 @@ import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, heldChangeForMe, heldLine, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
-import { isSeen, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, type CanvasState, type RunWait } from '@avec/protocol';
+import { askedAuthors, commentsOf, isSeen, leastTrusted, SOMEONE, wordsOf, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, type CanvasState, type RunWait } from '@avec/protocol';
 import { browserDevice, trustedHere, untrustedLine } from './store/device-key.ts';
 import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
@@ -314,6 +314,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const [checkoutFilter, setCheckoutFilter] = useState<CheckoutFilter>(() => { const v = storage.getItem('checkouts'); return v === 'all' || v === 'one' ? v : 'screens'; });
   // In a repository's rows: whose each variant is, its branch and how far from the base (model/together.ts).
   const who = useMemo(() => (picked === null && checkouts.length > 1 && checkoutFilter !== 'one' ? (f: Frame) => whoOf(state, f, (id) => personName(state, id, names)) : undefined), [state, revs.lanes, revs.versions, picked, checkouts, checkoutFilter, names]);
+  // Fold on merge (slice 7): rows whose merged variant has left before the base caught up say so.
+  const foldNoteMap = useMemo(() => (who && checkoutFilter === 'screens' ? foldNotes(state, lane) : undefined), [who, checkoutFilter, state, lane, revs.versions, revs.frames, revs.lanes]);
   // In a repository's rows, a variant is compared with its row's base (slice 5), not with its own version before.
   const againstBase = useMemo(() => (who ? (f: Frame) => compareWithBase(state, f, (id) => personName(state, id, names)) : undefined), [who, state, revs.frames, names]);
   // A variant shown beside its base, large, over the canvas; or as a wipe there.
@@ -919,6 +921,15 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       names,
     };
   }, [room, roomMe, directory, you, online, source]);
+  // Ask mine instead: on someone else's checkout, the viewer's own of the same project, the opened one first.
+  const me = viewer.me;
+  const askMine = selectedThread && me !== null ? askMineLane(state, selectedThread, (l) => ownsLane(l, me, viewer.here), lane?.id) : null;
+  // Whose words those are: if they may not start processes on that checkout, asking guards it, as their comment would.
+  // Every author back along the chain counts: the one with least say there is named.
+  // As the Mac judges it (`wordsOf`): a comment written in Claude's pane is the pane's, not its person's.
+  const askMineFirst = askMine && selectedThread ? commentsOf(state, selectedThread.id)[0] : undefined;
+  const askMineLeast = askMine && selectedThread ? leastTrusted(state, askMine, askMineFirst?.author.kind === 'person' ? wordsOf(state, askMineFirst) : [SOMEONE, ...askedAuthors(state, selectedThread.id)], viewer.here) : undefined;
+  const askMineGuardedBy = askMineLeast && askMineLeast.level < 3 ? (askMineLeast.id === SOMEONE.id ? 'Someone' : personName(state, askMineLeast.id, viewer.names)) : undefined;
   // A shared canvas's projects, every Mac's, named apart where two have the same title; and opening another.
   // The demo (the fixture) lists its branches the same way, so each of them can be opened there too.
   const switching = room || source === 'fixture';
@@ -1344,6 +1355,12 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       setSide(null);
     }
   }, [follow, narrow]);
+  // A thread on another checkout (Ask mine instead's links): that checkout opens, at the thread, as from a link to it.
+  const openThreadAnywhere = useCallback((threadId: Id, laneId?: Id) => {
+    const other = laneId ?? state.threads[threadId]?.anchor.laneId;
+    if (!other || other === lane?.id) return openThreadFromList(threadId);
+    location.hash = linkHash({ kind: 'thread', laneId: other, threadId });
+  }, [state, lane, openThreadFromList]);
 
   // Back from a jump to the still the thread is about.
   const backToThreadStill = useCallback(() => {
@@ -1761,6 +1778,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     >
       <Surface
         who={who}
+        foldNotes={foldNoteMap}
         onVisible={sendInView}
         localImages={source === 'daemon'}
         web={(liveWeb || display === 'full' && source === 'daemon' && picked === null && tool !== 'diff') && map?.app.web ? { ...webRuntime, savedOnly: webSnapshots || picked !== null || tool === 'inspect', enableLive: () => { setWebSnapshots(false); if (tool === 'inspect') { setTool('select'); setWebMode('browse'); } }, examples:exampleGroups, chooseExample, mode: tool === 'inspect' ? 'inspect' : tool === 'note' ? 'comment' : webMode, browse: () => setWebMode('browse'), resize: (id, width, height) => { setWebSizes(s => { const next = { ...s, [id]: { width, height } }; storage.setItem('web-sizes', JSON.stringify(next)); return next; }); }, pick: (placed, region) => { select({ kind: 'frame', frameId: placed.frame.id, key: placed.key, region }); } } : undefined}
@@ -2010,6 +2028,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               comparing={comparing}
               onCopyLink={copyLink}
               mayChange={mayChange(selectedThread.id)}
+              askMine={askMine}
+              askMineGuardedBy={askMineGuardedBy}
+              onOpenThread={openThreadAnywhere}
             />
           ) : <CommentsPanel rows={rows} needs={needs} needed={needed} filter={inboxFilter} onFilter={setInboxFilter} showResolved={showResolved} onShowResolved={setShowResolved} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
         )}
@@ -2085,6 +2106,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               onBack={selection?.kind === 'thread' && selection.beside ? backToThreadStill : undefined}
               onCopyLink={copyLink}
               mayChange={mayChange(selectedThread.id)}
+              askMine={askMine}
+              askMineGuardedBy={askMineGuardedBy}
+              onOpenThread={openThreadAnywhere}
             />
           ) : selectedMedia ? (
             <MediaPanel media={selectedMedia} now={now} onDelete={mayRemove(selectedMedia.author) ? () => void deleteMedia(selectedMedia.id) : undefined} onClose={() => setSelection(null)} />

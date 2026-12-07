@@ -25,6 +25,9 @@ const str: Check = text(10_000);
  */
 export const ID_PATTERN = /^[a-z]{1,8}_[A-Za-z0-9]{6,40}$/;
 const id: Check = (v) => typeof v === 'string' && ID_PATTERN.test(v);
+/** A person's id, as sign-in makes them (`p_` and letters and digits). `someone` (`SOMEONE`) is nobody's. */
+export const PERSON_ID_PATTERN = /^p_[A-Za-z0-9]{3,40}$/;
+const personId: Check = (v) => typeof v === 'string' && PERSON_ID_PATTERN.test(v) && v !== 'someone';
 const num: Check = (v) => typeof v === 'number' && Number.isFinite(v);
 const bool: Check = (v) => typeof v === 'boolean';
 const nul: Check = (v) => v === null;
@@ -56,7 +59,7 @@ const comment = obj({
   id: id, threadId: id, author: actor, text: text(4000), mentions: arr(obj({ kind: str })), createdAt: num,
   'reply?': obj({ status: str, 'commentIds?': arr(id), 'readReceipt?': id, 'turnId?': id, 'versionId?': id, 'commit?': str }),
 });
-const thread = obj({ id: id, anchor, status: (v) => v === 'open' || v === 'resolved', createdAt: num, 'versionId?': id, 'reopenedAt?': num, 'statusAt?': num, 'releasedAt?': num, 'agentReleased?': bool, 'strokes?': arr(id) });
+const thread = obj({ id: id, anchor, status: (v) => v === 'open' || v === 'resolved', createdAt: num, 'versionId?': id, 'reopenedAt?': num, 'statusAt?': num, 'releasedAt?': num, 'agentReleased?': bool, 'strokes?': arr(id), 'askedFrom?': id });
 const lane = obj({ id: id, title: text(200), platform: text(10), 'platforms?': arr(text(10)), repoRoot: text(1000), branch: text(300), 'owner?': str, 'host?': str, 'agent?': str, createdAt: num, 'project?': id, 'retiredAt?': num, 'repo?': text(64) });
 /** A whole number, zero or more. */
 const count: Check = (v) => Number.isInteger(v) && (v as number) >= 0;
@@ -172,8 +175,8 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'thread.resolved': { threadId: id },
   'thread.reopened': { threadId: id },
   'thread.released': { threadId: id, released: bool },
-  'grant.changed': { host: str, person: str, level: (v) => v === 1 || v === 2 || v === 3, 'signed?': signed },
-  'member.removed': { personId: str },
+  'grant.changed': { host: str, person: personId, level: (v) => v === 1 || v === 2 || v === 3, 'signed?': signed },
+  'member.removed': { personId: personId },
   'delivery.held': { laneId: id, agent: str, commentIds: arr(id), 'note?': str },
   'comment.answered': { commentId: id, answer: str },
   'thread.seen': { threadId: id },

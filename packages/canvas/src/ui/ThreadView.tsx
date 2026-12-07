@@ -3,7 +3,8 @@ import { resendId, type Pending } from '../model/resend.ts';
 import { Avatar, useDirectory } from './People.tsx';
 import { actorName } from '../model/people.ts';
 import { authorName, describeAnchor } from '../model/inbox.ts';
-import { commentsOf, type Actor, type Anchor, type CanvasState, type Comment, type Frame, type Op, type ScreenMap, type Thread } from '@avec/protocol';
+import { commentsOf, type Actor, type Anchor, type CanvasState, type Comment, type Frame, type Lane, type Op, type ScreenMap, type Thread } from '@avec/protocol';
+import { askedInstead, askMineAnchor, askMineText } from '../model/together.ts';
 import { stillName } from '../chrome.ts';
 import { agentApp, agentName, agentState, answersReplies, isAgentReply, newId, replyStatusLabel, textParts, threadAgent, type AgentState } from '../model/threads.ts';
 import { timeAgo } from '../model/time.ts';
@@ -75,9 +76,15 @@ interface ThreadViewProps {
   mayChange?: boolean;
   /** Shown in the comments panel in place of the list: goes back to the list. */
   onList?: (() => void) | undefined;
+  /** On someone else's checkout: the viewer's own checkout of the same project, to ask the same there instead. */
+  askMine?: Lane | null | undefined;
+  /** Opens another thread: the one this was asked instead of, or one asked instead of this. */
+  onOpenThread?: ((threadId: string, laneId?: string) => void) | undefined;
+  /** Asking instead, whose words would guard the viewer's project: the original's author, below level 3 on it. */
+  askMineGuardedBy?: string | undefined;
 }
 
-export function ThreadView({ state, thread, now, propose, onClose, onShowCompare, comparing, onBack, onCopyLink, mayChange = true, onList }: ThreadViewProps) {
+export function ThreadView({ state, thread, now, propose, onClose, onShowCompare, comparing, onBack, onCopyLink, mayChange = true, onList, askMine, onOpenThread, askMineGuardedBy }: ThreadViewProps) {
   const dir = useDirectory();
   const comments = commentsOf(state, thread.id);
   const lane = state.lanes[thread.anchor.laneId];
@@ -122,6 +129,35 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
   const toggle = async () => {
     await propose({ type: resolved ? 'thread.reopened' : 'thread.resolved', threadId: thread.id });
   };
+
+  // Ask mine instead: the same request as a new thread of the viewer's own, on their own checkout. This thread and
+  // whoever's agent it went to are left as they are.
+  const [asking, setAsking] = useState(false);
+  const asked = useRef<Pending | null>(null);
+  const askInstead = async (text: string): Promise<string | null> => {
+    if (!askMine) return 'No checkout of yours to ask on.';
+    const attempt = (asked.current = resendId(asked.current, `${thread.id}\n${askMine.id}\n${text}`, () => newId('th')));
+    const id = attempt.id;
+    if (!state.threads[id]) {
+      const opened = await propose({
+        type: 'thread.opened',
+        thread: { id, anchor: askMineAnchor(state, thread.anchor, askMine.id), status: 'open', createdAt: 0, askedFrom: thread.id },
+        comment: { id: `cm${id.slice(2)}`, threadId: id, author: { kind: 'system' }, text, mentions: [], createdAt: 0 },
+      });
+      if (!opened.ok && !/reused id/i.test(opened.reason)) return opened.reason;
+    }
+    asked.current = null;
+    setAsking(false);
+    onOpenThread?.(id, askMine.id);
+    return null;
+  };
+  const original = thread.askedFrom ? state.threads[thread.askedFrom] : undefined;
+  const firstAuthor = (t: Thread) => {
+    const first = commentsOf(state, t.id)[0];
+    return first ? actorName(first.author, dir) : 'Someone';
+  };
+  const repeats = askedInstead(state, thread.id);
+  const prefill = askMine && asking ? askMineText(state, thread) : undefined;
 
   return (
     <aside className="panel" aria-label="Thread" data-docked={onList ? true : undefined}>
@@ -180,6 +216,22 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
         </div>
       )}
 
+      {(original || repeats.length > 0) && (
+        <div className="thread-links">
+          {original && (
+            <button type="button" className="back-link" onClick={() => onOpenThread?.(original.id)} disabled={!onOpenThread}>
+              Asked instead of {firstAuthor(original)}’s thread on {state.lanes[original.anchor.laneId]?.branch ?? 'their checkout'}
+            </button>
+          )}
+          {repeats.slice(0, SHOWN_REPEATS).map((t) => (
+            <button key={t.id} type="button" className="back-link" onClick={() => onOpenThread?.(t.id)} disabled={!onOpenThread}>
+              {firstAuthor(t)} asked on {state.lanes[t.anchor.laneId]?.branch ?? 'their checkout'} instead
+            </button>
+          ))}
+          {repeats.length > SHOWN_REPEATS && <span className="thread-links-more">{repeats.length - SHOWN_REPEATS} more asked instead</span>}
+        </div>
+      )}
+
       {unheard && agent.kind === 'waiting' && (
         <p className="unheard">
           Open {agentApp(agent.agent)} in <code>{listening.folder(thread.anchor.laneId)}</code> to pick it up.
@@ -221,6 +273,35 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
         ))}
       </ol>
 
+      {askMine && asking ? (
+        <div className="ask-mine">
+          <div className="ask-mine-head">
+            <span>On your checkout, {askMine.branch}. {firstAuthor(thread)}’s thread stays as it is.</span>
+            <button type="button" className="text-button" onClick={() => setAsking(false)}>
+              Cancel
+            </button>
+          </div>
+          {askMineGuardedBy && <p className="ask-mine-note">{askMineGuardedBy}’s words: your project will be guarded.</p>}
+          {prefill && prefill.removed > 0 && <p className="ask-mine-note">{prefill.removed === 1 ? '1 invisible formatting character was' : `${prefill.removed} invisible formatting characters were`} taken out.</p>}
+          <Composer
+            draftKey={`ask-mine:${thread.id}`}
+            initial={prefill?.text ?? ''}
+            tall
+            placeholder="Ask on your checkout"
+            action="Ask"
+            agent={askMine.agent}
+            laneId={askMine.id}
+            autoFocus
+            onSend={askInstead}
+          />
+        </div>
+      ) : (
+      <>
+      {askMine && (
+        <button type="button" className="text-button ask-mine-open" onClick={() => setAsking(true)} title={`Open the same request as your own thread on ${askMine.branch}`}>
+          Ask mine instead
+        </button>
+      )}
       <Composer
         draftKey={`thread:${thread.id}`}
         placeholder={resolved ? 'Reopen with a note' : 'Reply'}
@@ -230,11 +311,15 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
         laneId={thread.anchor.laneId}
         onSend={send}
       />
+      </>
+      )}
     </aside>
   );
 }
 
 const SHOWN = 8;
+/** Threads asked instead of this one, listed by name before the rest are counted. */
+const SHOWN_REPEATS = 3;
 
 /** Which threads' lists this viewer opened: theirs alone, for this page's life. */
 const openLists = new Set<string>();

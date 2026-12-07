@@ -22,7 +22,7 @@
 //
 // `mayRun` is the gate every build, capture, preview start, live screen and take asks; `exec` is where a process
 // starts. Only the Mac's owner answers (`run.allowed`, `run.declined`).
-import { MAX_CHANGES, own, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
+import { MAX_CHANGES, own, wordsOf, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
@@ -205,8 +205,10 @@ export class Runs {
 
   /** Every author among these comments who may not start processes there, once each. */
   restrictedAuthors(lane: Lane, comments: readonly Comment[]): Who[] {
-    return unique(comments.flatMap((c) => (c.author.kind === 'person' && this.restricted(lane, judgedAs(c.author)!) ? [{ id: judgedAs(c.author)!, name: c.author.name }] : [])));
+    // Each writer, back along an Ask mine instead chain too (`wordsOf`), judged as if they had written here.
+    return unique(comments.flatMap((c) => wordsOf(this.store.state, c)).filter((who) => this.restricted(lane, who.id)));
   }
+
 
   // Guards
 
