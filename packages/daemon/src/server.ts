@@ -880,7 +880,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     try {
       // Unauthenticated, so only whether a newer version exists, and which.
       const newer = update.status();
-      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(keptAlive ? { keptAlive } : {}), ...(newer ? { update: { available: newer.available, latest: newer.latest } } : {}), ...(share ? { share: share.status } : {}), ...(broadcast ? { stream: broadcast.status } : {}) });
+      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(keptAlive ? { keptAlive } : {}), ...(newer ? { update: { available: newer.available, latest: newer.latest, ...(newer.notHere ? { notHere: true, arch: newer.arch } : {}) } } : {}), ...(share ? { share: share.status } : {}), ...(broadcast ? { stream: broadcast.status } : {}) });
       // The owner's browser gets its cookie here, from the link `avec open` prints. The link carries a code that
       // works once, for a minute, which the CLI asks for with the key; the key itself is never in a link.
       if (req.method === 'POST' && url.pathname === '/open/code') {

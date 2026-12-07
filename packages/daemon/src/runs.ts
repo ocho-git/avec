@@ -100,8 +100,9 @@ interface Mark {
   cleared?: number;
   /** The owner said no: it stays until they build it after all or go back to normal. */
   no?: { by: Id; at: number };
-  /** The owner's yes, for every worktree's version on the card, waiting for a running turn to end. */
-  yes?: { versions: Record<Id, Id>; by: Id; at: number };
+  /** The owner's yes, for every worktree's version on the card, waiting for a running turn to end. `upTo`: when that
+   * card was asked; requests that came later were not on it, and a yes leaves them waiting. */
+  yes?: { versions: Record<Id, Id>; by: Id; at: number; upTo?: number };
   /** The worktree the repository's card is on, once it showed. */
   card?: Id;
   /** A chat that was handed the words ran a tool that may change files since: the whole repository is held. */
@@ -159,6 +160,8 @@ export class Runs {
   quietMs = 3 * 60_000;
   /** How long a tool that may change files, begun and never reported ended, counts as still writing. */
   openToolMs = 600_000;
+  /** How long a yes's clearing is kept for a held chat's write to put the mark back (until a new turn starts). */
+  clearedByYesMs = 600_000;
   #options: RunsOptions;
   /** Takes whose build waits, by take id: the build to run on a yes. Kept in memory only (docs/OPEN.md). */
   #takes = new Map<Id, { build: () => Promise<unknown>; queued?: true }>();
@@ -374,7 +377,8 @@ export class Runs {
     }
     for (const [repo, yes] of answered) {
       const lane = this.#lanes().find((l) => this.lanes.repoOf(l) === repo);
-      if (yes && lane) this.#clear(lane);
+      // Answered by the Avec before this one, which kept no time: everything up to now.
+      if (yes && lane) this.#clear(lane, Date.now());
     }
   }
 
@@ -424,9 +428,19 @@ export class Runs {
   #markRepo(lane: Lane, people: Who[], at: number): void {
     const mark = this.#mark(lane);
     const waiting = this.#asks(mark);
-    // Someone whose request already waits is waiting since then: nothing new.
+    // Someone whose request already waits is waiting since then, and the card is not asked again; but their newest
+    // words are kept (one entry besides the first), so a yes to a card asked before them leaves them waiting.
+    const again = people.filter((who) => waiting.some((a) => a.who.id === who.id));
+    for (const who of again) {
+      const first = waiting.find((a) => a.who.id === who.id)!;
+      mark.asks = mark.asks.filter((a) => a === first || a.who.id !== who.id || a.at <= (mark.cleared ?? -1));
+      mark.asks.push({ at, who });
+    }
     const fresh = people.filter((who) => !waiting.some((a) => a.who.id === who.id));
-    if (!fresh.length) return;
+    if (!fresh.length) {
+      if (again.length) this.#save(lane, mark);
+      return;
+    }
     for (const who of fresh) mark.asks.push({ at, who });
     // The card goes where the words came in, unless the repository's card already shows elsewhere.
     mark.card ??= lane.id;
@@ -730,7 +744,8 @@ export class Runs {
     // the mark is back, as written, and asks again.
     const repo = this.lanes.repoOf(lane);
     const cleared = this.#clearedByYes.get(repo);
-    if (cleared && Date.now() - cleared.at > 600_000) { this.#clearedByYes.delete(repo); this.#unpin(lane); }
+    // Kept ten minutes at most, unless a held chat wrote there since the yes: then it is never let lapse into a build.
+    if (cleared && Date.now() - cleared.at > this.clearedByYesMs && (this.#heldActivity.get(repo) ?? 0) <= cleared.at) { this.#clearedByYes.delete(repo); this.#unpin(lane); }
     else if (cleared) {
       // What a yes builds is what it read, to the byte: the build's own snapshot now must be that version, and so must
       // every other worktree the yes named, and every worktree inside this one's folder, which its build compiles too.
@@ -1066,7 +1081,7 @@ export class Runs {
     if (back) {
       this.#syncRepo(lane);
       const all = this.#repo(lane);
-      this.#clear(lane);
+      this.#clear(lane, card.at);
       this.#taken(lane);
       for (const each of all) this.#run(each);
       return;
@@ -1079,9 +1094,11 @@ export class Runs {
       this.#taken(lane);
       return this.#run(lane);
     }
-    if (!this.#current(card, want)) return this.ask(lane, true);
+    // The card names exactly who asked and since when: a request that came after it was asked (while this answer
+    // was decided, or a woken turn's) is not covered by it, and a newer card asks.
+    if (!this.#current(card, want) || !names(card, want.people) || card.since !== want.since) return this.ask(lane, true);
     if (this.#mark(lane).no) this.#tell(lane, `${entry.actor.name} said yes after all, so this change is being built.`, 'done');
-    this.#change(lane, (m) => { m.yes = { versions: want.versions, by, at: entry.at }; delete m.no; });
+    this.#change(lane, (m) => { m.yes = { versions: want.versions, by, at: entry.at, upTo: card.at }; delete m.no; });
     this.#tryRun(lane);
   }
 
@@ -1135,7 +1152,7 @@ export class Runs {
       const now = this.#newest(each);
       if (now !== undefined) this.#yesNested.set(each.id, now);
     }
-    this.#clear(lane);
+    this.#clear(lane, yes.upTo ?? yes.at);
     this.#taken(lane);
     for (const each of run) this.#run(each);
   }
@@ -1153,10 +1170,14 @@ export class Runs {
     for (const each of this.#repo(lane)) { this.#yesBuilds.delete(each.id); this.#yesNested.delete(each.id); this.#yesSpent.delete(each.id); }
   }
 
-  /** The repository's requests are answered: its mark is cleared, keeping which previews to start again. */
-  #clear(lane: Lane): void {
+  /**
+   * The repository's requests up to `upTo` (when the card answered was asked) are answered: they are cleared, keeping
+   * which previews to start again. Requests that came after it stay, so the repository stays held for them.
+   */
+  #clear(lane: Lane, upTo: number): void {
     const mark = this.#mark(lane);
-    this.#save(lane, { asks: [], cleared: Date.now(), lanes: Object.fromEntries(Object.entries(mark.lanes).flatMap(([id, h]) => (h.preview ? [[id, { preview: true as const }]] : []))) });
+    const later = mark.asks.filter((a) => a.at > upTo);
+    this.#save(lane, { asks: later, cleared: upTo, lanes: Object.fromEntries(Object.entries(mark.lanes).flatMap(([id, h]) => (h.preview ? [[id, { preview: true as const }]] : []))) });
   }
 
   /**

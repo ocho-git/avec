@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Connect, type Plugin } from 'vite';
 import { LOG_FILE, readImage } from './fixtures/store.ts';
+import { releaseVersion } from './version.ts';
 
 /**
  * Serves the fixture the way the daemon serves a real canvas:
@@ -66,6 +67,8 @@ function fixture(): Plugin {
 
 export default defineConfig({
   plugins: [react(), fixture()],
+  // The version the website shows: read from the plugin's manifest at build time, never typed in.
+  define: { __AVEC_VERSION__: JSON.stringify(releaseVersion()) },
   // Assets from the root whatever the page's path: the room also serves this page at /c/<canvasId>/….
   base: '/',
   // The face crop's Worker loads the face detector on demand, which needs a module Worker.

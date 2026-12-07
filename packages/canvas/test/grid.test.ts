@@ -162,6 +162,25 @@ test('a first look on a phone centres what changed last, when that is not the to
   assert.equal(latestChange(layout, ['v1']), layout.frames[0], 'one version: the top left');
 });
 
+test('a first look on a wide page starts left of the first section, so its outline and name show whole', () => {
+  const layout = { ...gridLayout({ frames, map }), sections: [{ id: 's', title: 'Money', x: 0, y: 0, width: 2000, height: 1000 }] };
+  const insets = { top: 80, right: 40, bottom: 40, left: 40 };
+  const v = firstLook(layout, { width: 1440, height: 900 }, insets);
+  assert.ok(Math.abs(v.x - (insets.left + 2 * GRID.frameGap * v.k)) < 1e-6);
+  assert.equal(firstLook(layout, { width: 375, height: 812 }, { top: 100, right: 16, bottom: 24, left: 16 }).x, 16, 'a phone keeps its frames flush');
+});
+
+test('a first look that would cut the canvas just past its edge starts at the edge, with what changed still in view', () => {
+  const versioned = frames.map((f) => ({ ...f, versionId: f.id === 'detail' ? 'v2' : 'v1' }));
+  const layout = gridLayout({ frames: versioned, map });
+  const latest = latestChange(layout, ['v1', 'v2'])!;
+  const size = { width: 1440, height: 900 }, insets = { top: 80, right: 40, bottom: 40, left: 40 };
+  const v = firstLook(layout, size, insets, latest);
+  assert.ok(layout.bounds.x * v.k + v.x >= insets.left - 1e-6, 'nothing cut on the left');
+  assert.ok(layout.bounds.y * v.k + v.y >= insets.top - 1e-6, 'nothing cut at the top');
+  assert.ok((latest.x + latest.width) * v.k + v.x <= size.width - insets.right + 1e-6, 'what changed is in view');
+});
+
 test('web states align by viewport and wrap variants into rows without enormous horizontal strips',()=>{
  const states=Array.from({length:12},(_,i)=>[1280,390].map(width=>({id:`s${i}-${width}`,title:`State ${i}`,web:{path:`/?state=${i}`,viewport:{width,height:800}}}))).flat();
  const webMap={version:1 as const,app:{name:'Test'},screens:[{id:'Web',title:'Web',states}],flows:[],transitions:[]};
