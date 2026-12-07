@@ -29,6 +29,12 @@ const SETTLE_MS = 3_000;
 const SETTLE_MAX_MS = 15_000;
 /** Differences kept by the two pictures compared: a base that comes back is not fetched and compared again. */
 const KEPT_RESULTS = 500;
+/** Pictures marked as never to be had, or waited on, kept at most this many each: the oldest go first. */
+const KEPT_MARKS = 500;
+/** Trims a kept map or set to `most`, the oldest added first to go. */
+export function keep<K>(kept: Set<K> | Map<K, unknown>, most: number): void {
+  while (kept.size > most) kept.delete(kept.keys().next().value!);
+}
 
 export class Comparisons {
   #queue = new Set<Id>();
@@ -195,10 +201,10 @@ export class Comparisons {
     if (kept) return kept;
     const found = await this.#measure(frame, base);
     if (found === 'no host') return 'never';
-    if (found === 'never') this.#never.add(from);
+    if (found === 'never') { this.#never.add(from); keep(this.#never, KEPT_MARKS); }
     else if (found !== 'later') {
       this.#results.set(key, found);
-      if (this.#results.size > KEPT_RESULTS) this.#results.delete(this.#results.keys().next().value!);
+      keep(this.#results, KEPT_RESULTS);
     }
     return found;
   }
@@ -222,7 +228,7 @@ export class Comparisons {
     const from = this.#from(base);
     if ((this.#missing.get(from) ?? 0) > Date.now()) return 'later';
     const bytes = await this.room()?.fromRoom(`images/${base.image.hash}${baseHost ? `?host=${baseHost}` : ''}`, MAX_ROOM_PICTURE_BYTES);
-    if (!bytes) { this.#missing.set(from, Date.now() + this.retryMs); return 'later'; }
+    if (!bytes) { this.#missing.delete(from); this.#missing.set(from, Date.now() + this.retryMs); keep(this.#missing, KEPT_MARKS); return 'later'; }
     this.#missing.delete(from);
     // This Mac's own copy first: a fault reading it is this Mac's, never the base picture's.
     let ours: Sharp, want: { width?: number; height?: number };

@@ -111,6 +111,8 @@ const MAX_DATINGS = 3, DATING_WINDOW_MS = 10 * 60_000;
 export class Room {
   /** When each lane was dated lately (`#dateLanes`), in memory: a room that wakes starts again. */
   #datings = new Map<Id, number[]>();
+  /** When each lane that kept its date (held back) was first seen off a default branch, in memory as `#datings` is. */
+  #leftAt = new Map<Id, number>();
   readonly canvasId: string;
   #state: CanvasState = emptyState();
   get state(): CanvasState {
@@ -178,16 +180,25 @@ export class Room {
    * then, in the order the log first had each of them on a default branch.
    */
   #dateLanes(now: number): LogEntry[] {
-    const seen = this.state.seenAt ?? {};
+    const seen = { ...(this.state.seenAt ?? {}) };
     const recent = (id: Id) => (this.#datings.get(id) ?? []).filter((t) => t > now - DATING_WINDOW_MS);
     for (const [id] of this.#datings) if (!recent(id).length) this.#datings.delete(id);
     // A lane dated too often lately (it keeps leaving a default branch and coming back) keeps the date it has while
     // it is away, so coming back gives it the same place, never an earlier one, and adds nothing to the log. Off a
     // default branch it is no base anyway; once it has been quiet for the window, leaving takes its date as usual.
     const limited = (id: Id) => recent(id).length >= MAX_DATINGS;
+    const lanes = Object.values(this.state.lanes);
+    for (const id of this.#leftAt.keys()) if (seen[id] === undefined || !this.state.lanes[id]) this.#leftAt.delete(id);
+    for (const l of lanes) if (seen[l.id] !== undefined && !onDefaultBranch(l) && limited(l.id) && !this.#leftAt.has(l.id)) this.#leftAt.set(l.id, now);
+    // A kept date is honoured only for a return within the window from leaving, while still held back: one that comes
+    // back later (a quiet room, where no pass ran meanwhile to take it away) is dated anew, after those dated since.
+    const stale = lanes.filter((l) => {
+      const left = this.#leftAt.get(l.id);
+      return left !== undefined && onDefaultBranch(l) && (now - left >= DATING_WINDOW_MS || !limited(l.id));
+    });
     // Every other dated lane that is no longer a default-branch checkout of the repository, one that dropped `repo` too.
-    const clear = Object.values(this.state.lanes).filter((l) => seen[l.id] !== undefined && !onDefaultBranch(l) && !limited(l.id));
-    const date = Object.values(this.state.lanes).filter((l) => onDefaultBranch(l) && seen[l.id] === undefined && !limited(l.id));
+    const clear = [...lanes.filter((l) => seen[l.id] !== undefined && !onDefaultBranch(l) && !limited(l.id)), ...stale];
+    const date = [...lanes.filter((l) => onDefaultBranch(l) && seen[l.id] === undefined && !limited(l.id)), ...stale];
     // Several at once (a wake after this was added): in the order the log put each on a default branch.
     const order = date.length > 1 ? this.#onDefaultSince(new Set(date.map((l) => l.id))) : new Map<Id, number>();
     date.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || (a.id < b.id ? -1 : 1));
@@ -207,6 +218,11 @@ export class Room {
         break;
       }
       if (op.type === 'lane.seen' && !op.cleared) this.#datings.set(op.laneId, [...recent(op.laneId), now]);
+    }
+    // Back on a default branch: kept in time, or dated anew. One whose new date could not be stored waits for the next pass.
+    for (const l of lanes) {
+      if (!this.#leftAt.has(l.id) || !onDefaultBranch(l)) continue;
+      if (!stale.includes(l) || this.state.seenAt?.[l.id] !== seen[l.id]) this.#leftAt.delete(l.id);
     }
     return out;
   }

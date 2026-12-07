@@ -103,3 +103,18 @@ test('a version of the same HEAD and tree is not measured twice', async (t) => {
   rmSync(join(root, '.git', 'objects'), { recursive: true, force: true });
   assert.deepEqual(await baseDistance(root, tree), first);
 });
+
+test('refs only in packed-refs are read, and read again once it changes', async (t) => {
+  const root = repo(t);
+  sh(root, 'checkout', '-q', '-b', 'feature');
+  commit(root, 'B.swift', 'let b = 1\n');
+  sh(root, 'pack-refs', '--all');
+  assert.equal((await baseDistance(root, snapshot(root)))?.ahead, 1, 'main only in packed-refs');
+  // main moves on, packed again: the new commit, not the one read before.
+  sh(root, 'checkout', '-q', 'main');
+  commit(root, 'C.swift', 'let c = 1\n');
+  sh(root, 'checkout', '-q', 'feature');
+  sh(root, 'pack-refs', '--all');
+  const at = (await baseDistance(root, snapshot(root)))!;
+  assert.deepEqual([at.ahead, at.behind, at.commit], [1, 1, sh(root, 'rev-parse', 'main')]);
+});

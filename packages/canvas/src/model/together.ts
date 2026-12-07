@@ -1,7 +1,7 @@
 // A repository with several checkouts on the canvas, by screen (docs/PLAN.md "Two people, one project", slice 3):
 // each screen's base still, from the default branch's checkout, with a variant beside it from each checkout whose still
 // differs. The lane filter picks this, every checkout's stills, or one checkout as it was before.
-import { baseFrameOf, baseLane, checkoutsOf, differsFromBase, subjectKey, type CanvasState, type Frame, type Lane, type VersionBase } from '@avec/protocol';
+import { baseFrameOf, baseHeadOf, baseLane, checkoutsOf, differsFromBase, subjectKey, type CanvasState, type Frame, type Lane, type VersionBase } from '@avec/protocol';
 import { framesAsOf, mergeBoxes, type ChangeMarks } from './versions.ts';
 
 /** `screens`: the base and what differs from it; `all`: every checkout's stills; `one`: the opened checkout alone. */
@@ -66,22 +66,18 @@ export function distanceOf(state: CanvasState, laneId: string): VersionBase | un
 /**
  * A variant's line under its picture: its branch and how far it is from the base, in the fewest words.
  * "send-redesign · 3 ahead, 1 behind · 4 files"; "main · up to date"; just the branch when its Mac did not say.
- * `ownMain`: measured against its Mac's own main, which is not the commit the row's base is at, so the line says so.
+ * `from`: not measured against the commit the row's base is at now, so the line says so: against its Mac's own main
+ * (`own`), or against the base before it moved on (`older`, until its Mac measures it again).
  */
-export function distanceLine(lane: Lane, base: VersionBase | undefined, ownMain = false): string {
+export function distanceLine(lane: Lane, base: VersionBase | undefined, from: 'own' | 'older' | undefined = undefined): string {
   if (!base) return lane.branch;
   const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
   const commits = [base.ahead ? `${base.ahead} ahead` : '', base.behind ? `${base.behind} behind` : ''].filter(Boolean).join(', ');
   const parts = [commits, base.files ? plural(base.files, 'file') : ''].filter(Boolean);
   const line = [lane.branch, parts.length ? parts.join(' · ') : lane.branch === base.branch ? 'up to date' : `same as ${base.branch}`];
-  return [...line, ...(ownMain ? [`from own ${base.branch}`] : [])].join(' · ');
+  return [...line, ...(from === 'own' ? [`from own ${base.branch}`] : from === 'older' ? [`from an older ${base.branch}`] : [])].join(' · ');
 }
 
-/** The commit the room's base checkout is at, as its own newest measured version says. */
-export function baseHead(state: CanvasState, repo: string): string | undefined {
-  const base = baseLane(state, repo);
-  return base ? distanceOf(state, base.id)?.head : undefined;
-}
 
 /** Who a still in a repository's rows is from: undefined for the base's own, whose row it is. */
 export interface Who { id: string; name: string; line: string }
@@ -91,10 +87,10 @@ export function whoOf(state: CanvasState, frame: Frame, ownerName: (id: string) 
   const lane = state.lanes[frame.laneId];
   if (!lane?.repo || baseLane(state, lane.repo)?.id === lane.id) return undefined;
   const base = distanceOf(state, lane.id);
-  // Not measured against the room's base, and the base is somewhere else: its own main may be stale, so said.
-  const head = baseHead(state, lane.repo);
-  const ownMain = !!base && base.against !== 'room' && !!head && head !== base.commit;
-  return { id: lane.owner, name: ownerName(lane.owner), line: distanceLine(lane, base, ownMain) };
+  // Not measured against where the base is now: its own main, which may be stale, or the base before it moved on.
+  const head = baseHeadOf(state, lane.repo);
+  const from = base && head && head !== base.commit ? (base.against === 'room' ? 'older' : 'own') : undefined;
+  return { id: lane.owner, name: ownerName(lane.owner), line: distanceLine(lane, base, from) };
 }
 
 /** The faces of a row: each person with a variant in it, once, in the order their variants come. */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { baseLane, comparable, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
+import { baseLane, checkoutsOf, comparable, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
 import { REDUCER_VERSION, Room, SNAPSHOT_EVERY, closes, splitParts, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
 
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
@@ -453,4 +453,30 @@ test('a date that could not be stored does not count toward the limit', () => {
   fail = false;
   room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: main })], 2000);
   assert.ok(room.state.seenAt?.[lane.id], 'none of the failed dates counted, so it is dated now');
+});
+
+test('a kept date is honoured only for a return within the window: in a quiet room, coming back later is dated anew', () => {
+  for (const away of ['branch', 'retired'] as const) {
+    seq = 0;
+    const room = new Room('c1', storage());
+    let eveSeq = 0;
+    const eve = (op: Op): LogEntry => ({ seq: ++eveSeq, at: 1, actor: { kind: 'system' }, op });
+    const early = { ...lane, id: 'lane_evexxxx', repo: 'c1', branch: 'main' };
+    const gone = away === 'branch' ? { ...early, branch: 'x' } : { ...early, retiredAt: 1 };
+    room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: early })], 1000);
+    // Flapping until held back: she keeps her date while away.
+    for (let i = 0; i < 4; i++) room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: gone }), eve({ type: 'lane.registered', lane: early })], 2000 + i);
+    room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: gone })], 3000);
+    const held = room.state.seenAt?.[early.id];
+    assert.ok(held !== undefined, `${away}: held`);
+    // Someone else's main is dated while she is away; then nothing at all happens for a day.
+    room.forward('host_new', anna, [{ seq: 1, at: 0, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { ...lane, id: 'lane_newmain', repo: 'c1', branch: 'main' } } }], 3001);
+    // Listed by her own date only while she is on a default branch: away, she comes after the lane on main.
+    if (away === 'branch') assert.deepEqual(checkoutsOf(room.state, 'c1').map((l) => l.id), ['lane_newmain', early.id]);
+    const day = 3000 + 24 * 3600_000;
+    room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: early })], day);
+    const now = room.state.seenAt?.[early.id];
+    assert.ok(now !== undefined && now > room.state.seenAt!['lane_newmain']!, `${away}: dated anew, after the lane dated while she was away (${held} → ${now})`);
+    assert.equal(baseLane(room.state, 'c1')?.id, 'lane_newmain');
+  }
 });

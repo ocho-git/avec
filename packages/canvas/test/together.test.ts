@@ -95,6 +95,12 @@ test('a distance said afterwards (version.measured) counts; one from a stale own
   // Against his commit (the room's base): nothing more to say.
   log({ type: 'version.measured', laneId: port.id, versionId: `v_${port.id}_1`, base: { branch: 'main', commit: head, against: 'room', ahead: 1, behind: 0, files: 1 } });
   assert.equal(whoOf(state, portHome, names)?.line, 'anna/port · 1 ahead · 1 file');
+  // His main moves on: until her Mac measures again, her line says it is from the base as it was.
+  version(his.id, 2);
+  log({ type: 'version.measured', laneId: his.id, versionId: `v_${his.id}_2`, base: { branch: 'main', commit: 'c'.repeat(40), head: 'c'.repeat(40), ahead: 0, behind: 0, files: 0 } });
+  assert.equal(whoOf(state, portHome, names)?.line, 'anna/port · 1 ahead · 1 file · from an older main');
+  log({ type: 'version.measured', laneId: port.id, versionId: `v_${port.id}_1`, base: { branch: 'main', commit: 'c'.repeat(40), against: 'room', ahead: 1, behind: 2, files: 1 } });
+  assert.equal(whoOf(state, portHome, names)?.line, 'anna/port · 1 ahead, 2 behind · 1 file');
   // A person, or a version of another lane: not taken.
   log({ type: 'version.measured', laneId: port.id, versionId: `v_${port.id}_1`, base: { branch: 'main', commit: head, ahead: 9, behind: 9, files: 9 } }, { kind: 'person', id: 'p_jip', name: 'Jip' });
   log({ type: 'version.measured', laneId: port.id, versionId: `v_${his.id}_1`, base: { branch: 'main', commit: head, ahead: 9, behind: 9, files: 9 } });
