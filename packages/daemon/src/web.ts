@@ -96,6 +96,8 @@ export class WebProjects {
   readonly parents: () => string[];
   readonly onDiscovered: (lane:Lane)=>void;
   constructor(home: string, parents: () => string[], onDiscovered: (lane:Lane)=>void = ()=>{}) { this.home = home; this.parents = parents; this.onDiscovered=onDiscovered; }
+  /** Told when a preview's own dev server exits by itself (its pages kept open for hot reload close then). */
+  onServerExit?: (laneId: string) => void;
   /** The lanes whose preview runs now: an update starts them again after the switch. */
   runningLanes(): string[] { return [...this.#running.keys()]; }
   status(lane: Lane) {
@@ -276,7 +278,7 @@ export class WebProjects {
     catch (e) { this.#kill(child); throw e; }
     const port = (proxy.address() as { port: number }).port;
     const preview: Preview = { origin: `http://127.0.0.1:${port}`, target: target.origin, proxy, sockets, ...(child ? { child } : {}) };
-    child?.once('exit', () => { preview.note = 'The web process stopped. Restart the preview.'; });
+    child?.once('exit', () => { preview.note = 'The web process stopped. Restart the preview.'; this.onServerExit?.(lane.id); });
     this.#running.set(lane.id, preview);
     void this.discover(lane);
     return this.status(lane);

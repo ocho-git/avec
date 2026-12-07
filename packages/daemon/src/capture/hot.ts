@@ -71,10 +71,11 @@ export const GONE_EVERY_MS = 2000;
  */
 export const RELOAD_MAX_FILES = 6, RELOAD_MAX_MS = 5000;
 /**
- * Whether a project reloads its preview host when nobody has set it (`hotReload` in settings.json). Off until the
- * reload crash is fixed (docs/FAST-CAPTURE.md), then on by default again: this line is the whole change.
+ * Whether a project reloads its preview host when nobody has set it (`hotReload` in settings.json). On: 0 crashes in
+ * 67 reloads over two projects (docs/FAST-CAPTURE.md). A crash still takes only that project off until Avec starts
+ * again, a project set to false never reloads, and nothing reloads while a project is guarded.
  */
-export const HOT_RELOAD_DEFAULT = false;
+export const HOT_RELOAD_DEFAULT = true;
 export const RELOAD_HOOK = 'INJECTION_BUNDLE_NOTIFICATION';
 
 export type ReloadResult =
@@ -504,7 +505,8 @@ export class HotHosts {
       if (status !== 'M') return { reason: `${path} was ${status === 'A' ? 'added' : status === 'D' ? 'removed' : 'changed'}` };
       const shape = shapeChange(show(lane.repoRoot, from, path), show(lane.repoRoot, to, path), path);
       if (shape) return { reason: shape };
-      const absolute = [join(lane.repoRoot, path), realpath(join(lane.repoRoot, path))].find((p) => commands.has(p));
+      const local = join(lane.repoRoot, path);
+      const absolute = [local, realpath(local), xcodePath(local), xcodePath(realpath(local))].find((p) => commands.has(p));
       if (!absolute) return { reason: `Avec has no compile command for ${path} yet` };
       files.push(absolute);
     }
@@ -781,6 +783,11 @@ function show(root: string, tree: string, path: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** How Xcode writes a path in its build log: a folder under /private/tmp or /private/var as /tmp or /var. */
+export function xcodePath(path: string): string {
+  return path.replace(/^\/private(?=\/(?:tmp|var)\/)/, '');
 }
 
 function realpath(path: string): string {

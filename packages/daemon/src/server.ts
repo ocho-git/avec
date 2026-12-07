@@ -38,7 +38,8 @@ import { readiness } from './readiness.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
 import { parseInput } from './live.ts';
 import { sharedProjects } from './projects.ts';
-import { captureWeb, webSnapshotFailures } from './capture/web.ts';
+import { captureWeb, newWarmPages, webSnapshotFailures } from './capture/web.ts';
+import { WARM_IDLE_MS, warmLaneStays } from './capture/web-warm.ts';
 import { routeInventory } from './routes.ts';
 import { currentWebCapture, pendingWebSnapshots, webSnapshotSubjects, webSubjectKey } from './capture/web-budget.ts';
 import { WebProjects } from './web.ts';
@@ -208,6 +209,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   if (!options.home) useGitHome(join(store.dir, 'git'));
   const lanes = new Lanes(store);
   const webCaptureAbort = new AbortController();
+  /** Web lanes with hot reload: the pages in view, kept open between versions (capture/web-warm.ts). */
+  const warmPages = newWarmPages();
   const devOrigins = options.devOrigins ?? (process.env.AVEC_DEV === '1' ? ['http://127.0.0.1:5173', 'http://localhost:5173'] : []);
   const key = ownerKey(store.dir);
   const agentSecret = agentKey(store.dir);
@@ -341,9 +344,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!udid && !preview.origin) throw Error('The web preview stopped. Start it before taking snapshots.');
         const abort = new AbortController();
         if (!udid) webCaptures.set(lane.id, { versionId, abort });
+        // Hot reload for a web lane: what is in view stays open and takes the dev server's updates (capture/web-warm.ts).
+        // Never while guarded (`hot.reloads`): asked again just before each page is kept, and once the capture ends.
+        const warm = !udid && hot.reloads(lane) ? { pages: warmPages, keep: new Set(inView(lane.id)), allowed: () => hot.reloads(lane) } : undefined;
+        if (!udid && !warm) warmPages.dropLane(lane.id);
         const result = !udid ? await captureWeb(store, lane, preview.origin!, versionId, AbortSignal.any([webCaptureAbort.signal, abort.signal]), (done, total) => {
           store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating', note: `Snapshots ${done} of ${total}` });
-        }, subjects).finally(() => { if (webCaptures.get(lane.id)?.abort === abort) webCaptures.delete(lane.id); }) : await deviceQueue(udid).run(() => captureCheckout(lane, udid, files));
+        }, subjects, warm).finally(() => { if (webCaptures.get(lane.id)?.abort === abort) webCaptures.delete(lane.id); if (!hot.reloads(lane)) warmPages.dropLane(lane.id); }) : await deviceQueue(udid).run(() => captureCheckout(lane, udid, files));
         store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: result.problems.length ? 'failed' : 'ready', ...(result.problems.length ? { note: result.problems.join('; ').slice(0, 500) } : {}) });
         return result;
       } catch (error) {
@@ -544,6 +551,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       stopBuilds(lane.id);
       web.stopBuilds(lane.id);
       webCaptures.get(lane.id)?.abort.abort(new Error('Preview stopped: a change waits for its owner.'));
+      // Pages kept open for hot reload ran the live folder's code: closed whether or not the preview still runs.
+      warmPages.dropLane(lane.id);
       if (!web.status(lane).running && !web.starting(lane.id)) return false;
       captureAgain.delete(lane.id);
       void web.stop(lane.id);
@@ -551,7 +560,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     },
     stopTake: (takeId) => { stopBuilds(takeId); web.stopBuilds(takeId); },
     // Which installed apps were built from the copy is known only for the guard that built them.
-    guardChanged: (lane) => forgetInstalls(bundlesOf(lane)),
+    guardChanged: (lane) => { forgetInstalls(bundlesOf(lane)); warmPages.dropLane(lane.id); },
     run: (lane, preview) => {
       lanes.syncMap(lane);
       if (preview) void web.start(lane).then(() => requestCapture(lane), (error) => console.error(`${new Date().toISOString()} the preview did not start again: ${error instanceof Error ? error.message : error}`));
@@ -704,6 +713,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const recapturing = new Set<string>();
   const webCaptures = new Map<string, { versionId: string; abort: AbortController }>();
   const webInterested = new Map<string, string[]>();
+  // When someone last said what of a web project they have in view (the canvas says it again each minute). Pages kept
+  // open for hot reload close once nobody has for `WARM_IDLE_MS`, when the project retires, or its preview's server ends.
+  const webInterestAt = new Map<string, number>();
+  const inView = (laneId: string) => Date.now() - (webInterestAt.get(laneId) ?? 0) < WARM_IDLE_MS ? webInterested.get(laneId) ?? [] : [];
+  web.onServerExit = (laneId) => warmPages.dropLane(laneId);
+  const warmSweep = setInterval(guarded('closing idle warm pages', () => warmPages.sweep((laneId) => {
+    const lane = own(store.state.lanes, laneId);
+    return warmLaneStays(lane, !!lane && web.status(lane).running, webInterestAt.get(laneId));
+  })), 30_000);
+  warmSweep.unref();
   let closing = false;
   const captureJobs = new Set<Promise<void>>();
   const captureAgain = new Map<string, { native: boolean; files: ChangedFile[]; agent?: 'codex' | 'claude' }>();
@@ -1073,7 +1092,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           if (!web.status(lane).running) return json(res,409,{error:'Start the web preview first.'});
           void web.discover(lane); return json(res,202,web.status(lane));
         }
-        if (req.method === 'POST' && webRoute[2] === 'stop') { webCaptures.get(lane.id)?.abort.abort(new Error('Preview stopped.')); captureAgain.delete(lane.id); fullWebCapture.delete(lane.id); await web.stop(lane.id); return json(res, 200, web.status(lane)); }
+        if (req.method === 'POST' && webRoute[2] === 'stop') { webCaptures.get(lane.id)?.abort.abort(new Error('Preview stopped.')); captureAgain.delete(lane.id); fullWebCapture.delete(lane.id); warmPages.dropLane(lane.id); await web.stop(lane.id); return json(res, 200, web.status(lane)); }
         if (req.method === 'POST' && (webRoute[2] === 'snapshots' || webRoute[2] === 'interest')) {
           if (!web.status(lane).running) return json(res, 409, {error:'Start the web preview first.'});
           const body = await readJson(req);
@@ -1084,7 +1103,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
               const requested=requestedWeb(lane);for(const key of keys)requested.add(key);
               store.setMeta(`web-capture-requested:${lane.id}`,JSON.stringify([...requested]));
             }
-            webInterested.set(lane.id,[...(webInterested.get(lane.id) ?? []).filter(k => !keys.includes(k)),...keys].slice(-12));
+            webInterested.set(lane.id,[...(webInterested.get(lane.id) ?? []).filter(k => !keys.includes(k)),...keys].slice(-12)); webInterestAt.set(lane.id, Date.now());
           }
           if (webRoute[2] === 'snapshots') {
             // Apply after the active batch releases its failure snapshot, otherwise its next
@@ -1820,9 +1839,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     for (const timer of catchUps.values()) clearTimeout(timer);
     catchUps.clear();
     clearInterval(staleTurns);
+    clearInterval(warmSweep);
     clearInterval(reportingTimer); clearInterval(chatTimer); if (chatLook) clearTimeout(chatLook);
     update.stop();
     webCaptureAbort.abort();
+    await warmPages.close();
     await web.close();
     await conversations.stop();
     await Promise.allSettled(captureJobs);
