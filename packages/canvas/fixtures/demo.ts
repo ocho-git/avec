@@ -51,12 +51,9 @@ const SCREENS: { screenId: string; stateId: string; screen: string; state: strin
   { screenId: 'Pots', stateId: 'pots', screen: 'pots', state: 'default', device: 'phone' },
   { screenId: 'Profile', stateId: 'profile', screen: 'profile', state: 'default', device: 'phone' },
 ];
-/** Coin is dark first; every screen is taken in light too. */
-const APPEARANCES = ['dark', 'light'] as const;
-type Appearance = (typeof APPEARANCES)[number];
+/** Coin is light first; every screen is taken in dark too. */
+const APPEARANCES = ['light', 'dark'] as const;
 const SUBJECTS = SCREENS.flatMap((s) => APPEARANCES.map((appearance) => ({ ...s, appearance })));
-/** Threads are on the dark stills, so opening one shows Coin as it is meant to look. */
-const DARK: Appearance = 'dark';
 
 const map: ScreenMap = {
   version: 1,
@@ -215,7 +212,7 @@ function comment(threadId: string, author: Actor, text: string, reply?: Comment[
 /** Someone opens a thread on an element. */
 function open(threadId: string, author: Actor, laneId: string, screenId: string, stateId: string, element: string, text: string): Comment {
   const first = comment(threadId, author, text);
-  push(author, { type: 'thread.opened', thread: { id: threadId, anchor: { laneId, screenId, stateId, appearance: DARK, element }, status: 'open', versionId: [...versionIds.entries()].filter(([k]) => k.startsWith(`${laneId}/`)).at(-1)![1], createdAt: clock }, comment: first });
+  push(author, { type: 'thread.opened', thread: { id: threadId, anchor: { laneId, screenId, stateId, element }, status: 'open', versionId: [...versionIds.entries()].filter(([k]) => k.startsWith(`${laneId}/`)).at(-1)![1], createdAt: clock }, comment: first });
   return first;
 }
 
@@ -245,14 +242,14 @@ await addVersion(main.id, 0);
 at(41);
 const FREEZE = 'th_coinFreeze001';
 const freezeAsk = open(FREEZE, TEO, main.id, 'Card', 'card', 'Card.freeze', 'If I lose my card, Freeze shouldn’t be a switch at the bottom @claude');
-await claude(FREEZE, freezeAsk, main.id, 1, 'Freeze is now the first of three tiles under the card, beside Details and PIN; the switch is gone.');
+await claude(FREEZE, freezeAsk, main.id, 1, 'Freeze is now the first of three round buttons under the card, beside Details and PIN; the switch is gone.');
 
 
 // Mira: the balance. The thread the landing page opens on.
 at(26);
 const BALANCE = 'th_coinBalance01';
 const balanceAsk = open(BALANCE, MIRA, main.id, 'Home', 'balance', 'Home.balance', 'The balance should be the first thing you see. Bigger, with the buttons right under it @claude');
-const balanceReply = 'Balance is now 76pt with the cents raised; Send and Request sit right under it, 58pt tall.';
+const balanceReply = 'The balance is now the headline, with this month’s line under it and Send and Request right below.';
 await claude(BALANCE, balanceAsk, main.id, 2, balanceReply);
 
 // People talking to each other: no agent tagged.
@@ -274,8 +271,8 @@ push(SYSTEM, { type: 'lane.registered', lane: { ...send, createdAt: clock } });
 await addVersion(send.id, 0);
 at(7);
 const PEOPLE = 'th_coinPeople001';
-const peopleAsk = open(PEOPLE, TEO, send.id, 'Send', 'amount', 'Send.to', 'Put the people I pay most above the amount, and make the keys real targets @claude');
-await claude(PEOPLE, peopleAsk, send.id, 1, 'Recent people sit above the amount with Lena ticked, keys are 54pt tiles, and the button says who gets it.');
+const peopleAsk = open(PEOPLE, TEO, send.id, 'Send', 'amount', 'Send.to', 'Put the people I pay most above the amount, and say on the button who gets it @claude');
+await claude(PEOPLE, peopleAsk, send.id, 1, 'Recent people sit above the amount with Lena ticked, quick amounts below it, and the button says “Send €24 to Lena”.');
 
 // Mira's branch.
 at(22);
@@ -301,7 +298,7 @@ for (const [hash, data] of images) {
 console.log(`${images.size} images, ${(bytes / 1e6).toFixed(1)} MB, in ${OUT}`);
 
 // The change the landing page tells: the balance, before and after.
-const balanceFrames = Object.values(state.frames).filter((f) => f.laneId === main.id && subjectKey(f.subject) === 'dark:screen:Home/balance').sort((a, b) => a.capturedAt - b.capturedAt);
+const balanceFrames = Object.values(state.frames).filter((f) => f.laneId === main.id && subjectKey(f.subject) === 'screen:Home/balance').sort((a, b) => a.capturedAt - b.capturedAt);
 await writeFile(
   STORY,
   `// Written by fixtures/demo.ts: the change on the demo canvas that the landing page tells. Do not edit by hand.
