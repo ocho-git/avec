@@ -181,6 +181,7 @@ function Demo() {
   const thread = lane.thread;
   // Your reply types itself into the field; you only send it.
   const [typed, setTyped] = useState(0);
+  const [pressing, setPressing] = useState(false);
   // Typing waits until the canvas is on screen, so it is not over before anyone looks.
   const [seen, setSeen] = useState(false);
   const mc = useRef<HTMLDivElement>(null);
@@ -196,10 +197,16 @@ function Demo() {
     if (step !== 'asked' || !open || !reply || !seen) return;
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return setTyped(reply.length);
     setTyped(0);
+    setPressing(false);
     let n = 0;
+    // Typed, a beat, then Send is pressed for you.
+    const send = () => {
+      setPressing(true);
+      t = setTimeout(() => setStep('working'), 160);
+    };
     let t = setTimeout(function next() {
       setTyped(++n);
-      if (n < reply.length) t = setTimeout(next, 45);
+      t = n < reply.length ? setTimeout(next, 45) : setTimeout(send, 800);
     }, 700);
     return () => clearTimeout(t);
   }, [step, open, reply, seen]);
@@ -381,7 +388,7 @@ function Demo() {
                                   <Mention text={reply.slice(0, typed)} />
                                   {typed < reply.length && <span className="mc-caret" aria-hidden="true" />}
                                 </p>
-                                <button type="button" className="mc-send-round" aria-label="Send" disabled={typed < reply.length} onClick={() => setStep('working')}>
+                                <button type="button" className="mc-send-round" data-pressing={pressing || undefined} aria-label="Send" disabled={typed < reply.length} onClick={() => setStep('working')}>
                                   <Ico d={ARROW_UP} heavy small />
                                 </button>
                               </div>
