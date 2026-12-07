@@ -1,0 +1,117 @@
+[
+  {
+    "session_id": "session-1",
+    "transcript_path": "/home/.claude/projects/-scratch-project/session-1.jsonl",
+    "cwd": "/project",
+    "scratchpad_dir": "/private/tmp/claude-501/-scratch-project/session-1/scratchpad",
+    "prompt_id": "a70f54a8-157e-4894-a2f7-2413af7b88f3",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "Make two separate Bash tool calls, one command each. First exactly: false (it fails; that is expected, do not retry). Second exactly: cat Notes.md. Then answer with one word: done.",
+    "avec_tools": true
+  },
+  {
+    "session_id": "session-1",
+    "transcript_path": "/home/.claude/projects/-scratch-project/session-1.jsonl",
+    "cwd": "/project",
+    "scratchpad_dir": "/private/tmp/claude-501/-scratch-project/session-1/scratchpad",
+    "prompt_id": "a70f54a8-157e-4894-a2f7-2413af7b88f3",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "false",
+      "description": "Run false, expected to fail"
+    },
+    "tool_use_id": "toolu_01CDrxMR2n1Wtva8JZQQLL2M",
+    "avec_tools": true
+  },
+  {
+    "session_id": "session-1",
+    "transcript_path": "/home/.claude/projects/-scratch-project/session-1.jsonl",
+    "cwd": "/project",
+    "scratchpad_dir": "/private/tmp/claude-501/-scratch-project/session-1/scratchpad",
+    "prompt_id": "a70f54a8-157e-4894-a2f7-2413af7b88f3",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PostToolUseFailure",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "false",
+      "description": "Run false, expected to fail"
+    },
+    "tool_use_id": "toolu_01CDrxMR2n1Wtva8JZQQLL2M",
+    "error": "Exit code 1",
+    "is_interrupt": false,
+    "duration_ms": 39,
+    "avec_tools": true
+  },
+  {
+    "session_id": "session-1",
+    "transcript_path": "/home/.claude/projects/-scratch-project/session-1.jsonl",
+    "cwd": "/project",
+    "scratchpad_dir": "/private/tmp/claude-501/-scratch-project/session-1/scratchpad",
+    "prompt_id": "a70f54a8-157e-4894-a2f7-2413af7b88f3",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cat Notes.md",
+      "description": "Print Notes.md contents"
+    },
+    "tool_use_id": "toolu_015qwCX2ttNtCJQKp588ZEFn",
+    "avec_tools": true
+  },
+  {
+    "session_id": "session-1",
+    "transcript_path": "/home/.claude/projects/-scratch-project/session-1.jsonl",
+    "cwd": "/project",
+    "scratchpad_dir": "/private/tmp/claude-501/-scratch-project/session-1/scratchpad",
+    "prompt_id": "a70f54a8-157e-4894-a2f7-2413af7b88f3",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PostToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cat Notes.md",
+      "description": "Print Notes.md contents"
+    },
+    "tool_response": {
+      "stdout": "The button is blue.",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+    },
+    "tool_use_id": "toolu_015qwCX2ttNtCJQKp588ZEFn",
+    "duration_ms": 9,
+    "avec_tools": true
+  },
+  {
+    "session_id": "session-1",
+    "transcript_path": "/home/.claude/projects/-scratch-project/session-1.jsonl",
+    "cwd": "/project",
+    "scratchpad_dir": "/private/tmp/claude-501/-scratch-project/session-1/scratchpad",
+    "prompt_id": "a70f54a8-157e-4894-a2f7-2413af7b88f3",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "Stop",
+    "stop_hook_active": false,
+    "last_assistant_message": "done",
+    "background_tasks": [],
+    "session_crons": [],
+    "avec_tools": true
+  }
+]

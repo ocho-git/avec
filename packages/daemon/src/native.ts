@@ -1,3 +1,4 @@
+import { chatStatusWords, own } from '@avec/protocol';
 // The Claude mod polls only for the chat explicitly connected to this checkout.
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
@@ -19,13 +20,20 @@ const OTHER_CHAT = 'Another chat is linked to Avec here. Type /avec-connect to u
 export interface NativeStatus { waiting: number; held: boolean; updating: boolean; branch?: string; firstBuildWaits?: boolean }
 export function nativeStatus(store: Store, lanes: Lanes, laneId: string): NativeStatus {
   return {
-    branch: store.state.lanes[laneId]?.branch,
+    branch: own(store.state.lanes, laneId)?.branch,
     waiting: lanes.waitingFor(laneId, 'claude').length,
     held: lanes.work.get(laneId, 'claude')?.phase === 'paused',
     updating: store.state.captures?.[laneId]?.phase === 'updating',
     // A new project's first build waits for its owner's yes on the canvas: said, never answered, from the chat.
     ...(lanes.newCheckout(laneId) ? { firstBuildWaits: true } : {}),
   };
+}
+
+/** Where the project's Claude chat stands, for the canvas chip, in the status line's words; null: no chat linked lately. */
+export function chatWords(store: Store, lanes: Lanes, laneId: string): string[] | null {
+  const seen = Number(store.meta(`native-seen:${laneId}:claude`) ?? 0);
+  if (!store.meta(`native:${laneId}:claude`) || Date.now() - seen > STALE_MS) return null;
+  return chatStatusWords({ linked: true, ...nativeStatus(store, lanes, laneId) });
 }
 
 export function nativeMessage(store: Store, lanes: Lanes, base: string, body: Record<string, unknown>): object {

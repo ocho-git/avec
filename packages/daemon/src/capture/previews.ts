@@ -2,7 +2,7 @@ import { withAppearance } from './appearance.ts';
 // Takes one still per state of the screen map by opening that state's `#Preview` in the preview host.
 // The host runs the real view in the simulator, so a preview still gets the same picture and the same
 // accessibility tree as a flow step: it has element regions to pin comments to (docs/build/M3-stills.md).
-import { captureAppearances, subjectKey, type Id, type Lane, type ScreenMap } from '@avec/protocol';
+import { own, captureAppearances, subjectKey, type Id, type Lane, type ScreenMap } from '@avec/protocol';
 import type { PointRect } from './hot.ts';
 import { promptAnswers } from './alerts.ts';
 import type { Store } from '../store.ts';
@@ -33,7 +33,7 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
     else if (typeof sim.presetPrivacy === 'function') await sim.presetPrivacy(host.bundleId, map.app.launch ?? {});
     const problems: string[] = [];
     const stills = new Stills(store, lane, versionId, baseline);
-    const tree = store.state.versions[versionId]?.tree;
+    const tree = own(store.state.versions, versionId)?.tree;
     // A fixed moment for every preview, so sample data that says "15 minutes ago" always shows the same clock time.
     const now = map.app.clock ?? defaultClock;
     // If the app itself is in front, iOS adds a "back to <app>" link to the status bar of whatever opens next,

@@ -1,0 +1,369 @@
+// Two Macs on one Mac: two throwaway daemons (an owner's and a friend's, each with its own home, port and identity) and
+// a local room under `wrangler dev --local`, with a real session scripted through the real sockets: the room's /host
+// and /sync, and each daemon's own page socket. A stub stands in for Claude (it speaks the plugin's HTTP routes with
+// the agent key, as the plugin's hooks and tools do) and a tiny web server for the app's build: no model is called and
+// nothing leaves this machine. It asserts on what each side's page receives.
+//
+//   npm run e2e:two          (builds nothing itself: build the canvas first, npm run build -w @avec/canvas)
+//
+// Never the owner's own Avec: every daemon, room and folder here is made for the run and removed after it.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { WebSocket } from 'ws';
+
+const REPO = new URL('../../../', import.meta.url).pathname;
+const CLI = join(REPO, 'packages/cli/src/main.ts');
+const CLOUD = join(REPO, 'packages/cloud');
+const started = Date.now();
+const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'avec-two-')));
+const children: ChildProcess[] = [];
+const macs: Mac[] = [];
+const webPorts: number[] = [];
+const results: [string, boolean, string?][] = [];
+const check = (what: string, ok: boolean, detail?: string) => { results.push([what, ok, detail]); console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail && !ok ? `: ${detail}` : ''}`); };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const freePort = () => new Promise<number>((resolve) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address() as { port: number }; s.close(() => resolve(port)); }); });
+const rand = (n = 10) => randomUUID().replace(/-/g, '').slice(0, n);
+async function until<T>(what: string, get: () => T | undefined | false | Promise<T | undefined | false>, ms = 20_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const got = await get();
+    if (got) return got;
+    if (Date.now() > end) throw new Error(`Timed out: ${what}`);
+    await sleep(100);
+  }
+}
+
+// --- The room: the real Worker and Durable Object, local only, its D1, R2 and DO storage in a scratch folder.
+const roomPort = await freePort();
+const ROOM = `http://127.0.0.1:${roomPort}`;
+const roomData = join(scratch, 'room');
+const wranglerHome = join(scratch, 'wrangler-home');
+mkdirSync(wranglerHome);
+// A throwaway HOME for wrangler too, so it writes no logs or settings of the person's; nothing here is remote.
+const wranglerEnv = { ...process.env, HOME: wranglerHome, WRANGLER_SEND_METRICS: 'false', CI: '1', NO_COLOR: '1' };
+execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', 'avec', '--local', '--persist-to', roomData], { cwd: CLOUD, env: wranglerEnv, stdio: 'ignore' });
+let room: ChildProcess | undefined;
+async function startRoom(): Promise<void> {
+  const log = join(scratch, 'wrangler.log');
+  room = spawn('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', String(roomPort),
+    // Its own address, not the deployed route's: links it makes must point back here.
+    '--local-upstream', `127.0.0.1:${roomPort}`, '--inspector-port', '0', '--persist-to', roomData,
+    '--var', 'DEV:1', '--var', `SESSION_SECRET:${rand(32)}`, '--var', `DEV_HOST_SECRET:${rand(32)}`, '--show-interactive-dev-session=false'],
+  { cwd: CLOUD, env: wranglerEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  room.stdout!.on('data', (b) => { out += b; writeFileSync(log, out); });
+  room.stderr!.on('data', (b) => { out += b; writeFileSync(log, out); });
+  children.push(room);
+  await until('the room starts', () => out.includes('Ready on') && fetch(ROOM).then((r) => r.ok, () => false), 60_000);
+}
+/** Stops the room and everything wrangler started under it (workerd), by its process group. */
+async function stopRoom(): Promise<void> {
+  if (!room?.pid) return;
+  const gone = new Promise<void>((r) => room!.once('exit', () => r()));
+  try { process.kill(-room.pid, 'SIGTERM'); } catch { /* Gone. */ }
+  await Promise.race([gone, sleep(5000)]);
+  try { process.kill(-room.pid, 'SIGKILL'); } catch { /* Gone. */ }
+  await until('the room is down', () => fetch(ROOM).then(() => false, () => true), 10_000);
+}
+
+// --- People at the room, signed in the development way (a real directory person and a real session).
+type Person = { name: string; cookie: string; id?: string };
+async function signIn(name: string, invite?: string): Promise<Person> {
+  const res = await fetch(`${ROOM}/dev/login?name=${encodeURIComponent(name)}${invite ? `&invite=${encodeURIComponent(invite)}` : ''}`, { redirect: 'manual' });
+  const cookie = res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+  assert.ok(cookie.includes('avec_session='), `${name} has a session`);
+  return { name, cookie };
+}
+async function api(who: Person, method: string, path: string, body?: unknown): Promise<any> {
+  const res = await fetch(`${ROOM}${path}`, { method, headers: { cookie: who.cookie, origin: ROOM, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${text}`);
+  return text ? JSON.parse(text) : {};
+}
+
+// --- A page: a canvas's socket, as the page holds it, keeping everything it receives.
+type Message = { t: string; [k: string]: any };
+class Page {
+  readonly got: Message[] = [];
+  readonly name: string;
+  ws!: WebSocket;
+  #url: string; #headers: Record<string, string>; #canvas: string;
+  constructor(name: string, url: string, headers: Record<string, string>, canvas: string) { this.name = name; this.#url = url; this.#headers = headers; this.#canvas = canvas; }
+  async open(since = 0): Promise<this> {
+    this.ws = new WebSocket(this.#url, { headers: this.#headers });
+    this.ws.on('message', (raw) => { const s = String(raw); if (s === 'pong') return void this.got.push({ t: 'pong' }); try { this.got.push(JSON.parse(s)); } catch { /* Not ours. */ } });
+    await new Promise<void>((resolve, reject) => {
+      this.ws.once('open', () => resolve());
+      this.ws.once('error', reject);
+      this.ws.once('unexpected-response', (_q, res) => reject(new Error(`${this.name}: refused ${res.statusCode}`)));
+    });
+    this.ws.send(JSON.stringify({ t: 'hello', canvasId: this.#canvas, since }));
+    await until(`${this.name} is welcomed`, () => this.got.some((m) => m.t === 'welcome'));
+    return this;
+  }
+  get open_(): boolean { return this.ws.readyState === WebSocket.OPEN; }
+  entries(): any[] { return this.got.filter((m) => m.t === 'entries').flatMap((m) => m.entries); }
+  ops(type: string): any[] { return this.entries().filter((e) => e.op.type === type); }
+  find(what: string, test: (entry: any) => boolean, ms?: number): Promise<any> { return until(`${this.name} receives ${what}`, () => this.entries().find(test), ms); }
+  async propose(op: object): Promise<Message> {
+    const id = `p${rand(8)}`;
+    this.ws.send(JSON.stringify({ t: 'propose', id, op }));
+    return until(`${this.name}'s answer to ${(op as { type: string }).type}`, () => this.got.find((m) => (m.t === 'ack' || m.t === 'reject') && m.id === id));
+  }
+  close(): void { this.ws?.terminate(); }
+}
+const roomPage = (who: Person, canvas: string) => new Page(`${who.name}'s page at the room`, `${ROOM.replace('http', 'ws')}/c/${canvas}/sync`, { cookie: who.cookie, origin: ROOM }, canvas);
+
+// --- A Mac: a daemon process of its own, with its own HOME, data folder, port and git identity.
+type Mac = { name: string; home: string; avec: string; port: number; base: string; proc: ChildProcess; ownerKey: string; agentKey: string; log: () => string };
+async function startMac(name: string): Promise<Mac> {
+  const home = join(scratch, `${name}-home`), avec = join(home, 'avec');
+  mkdirSync(avec, { recursive: true });
+  writeFileSync(join(home, '.gitconfig'), `[user]\n\tname = ${name}\n\temail = ${name.toLowerCase()}@example.invalid\n`);
+  const port = await freePort();
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, AVEC_HOME: avec, AVEC_PORT: String(port), AVEC_ROOMS: ROOM, AVEC_NO_UPDATE_CHECK: '1', AVEC_TEST_GUARD: '1' };
+  for (const k of ['AVEC_DAEMON', 'AVEC_LAUNCHCTL', 'XPC_SERVICE_NAME', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'AVEC_SESSION']) delete env[k];
+  const proc = spawn(process.execPath, [CLI, 'daemon'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  children.push(proc);
+  let out = '';
+  proc.stdout!.on('data', (b) => (out += b)); proc.stderr!.on('data', (b) => (out += b));
+  const base = `http://127.0.0.1:${port}`;
+  await until(`${name}'s Mac starts`, () => fetch(`${base}/health`).then((r) => r.ok, () => false), 30_000);
+  const mac = { name, home, avec, port, base, proc, ownerKey: readFileSync(join(avec, 'owner-key'), 'utf8').trim(), agentKey: readFileSync(join(avec, 'agent-key'), 'utf8').trim(), log: () => out };
+  macs.push(mac);
+  return mac;
+}
+async function owner(mac: Mac, method: string, path: string, body?: unknown): Promise<any> {
+  const res = await fetch(`${mac.base}${path}`, { method, headers: { 'x-avec-owner': mac.ownerKey, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${mac.name} ${method} ${path}: ${res.status} ${text}`);
+  return text ? JSON.parse(text) : {};
+}
+const localPage = (mac: Mac) => new Page(`${mac.name}'s own page`, `ws://127.0.0.1:${mac.port}/sync`, { 'x-avec-owner': mac.ownerKey }, 'local');
+
+/** A web project whose build is a tiny server showing one button: the stand-in for a real build. */
+async function project(mac: Mac, title: string, button: string): Promise<{ root: string; webPort: number }> {
+  const root = join(scratch, title);
+  mkdirSync(join(root, '.avec'), { recursive: true });
+  const webPort = await freePort();
+  webPorts.push(webPort);
+  writeFileSync(join(root, 'Button.txt'), `${button}\n`);
+  writeFileSync(join(root, 'server.mjs'), `import { createServer } from 'node:http';\nimport { readFileSync } from 'node:fs';\ncreateServer((q, s) => { s.writeHead(200, { 'content-type': 'text/html' }); s.end('<!doctype html><title>${title}</title><main><button>' + readFileSync(new URL('./Button.txt', import.meta.url), 'utf8').trim() + '</button></main>'); }).listen(${webPort}, '127.0.0.1');\n`);
+  writeFileSync(join(root, '.avec/map.json'), JSON.stringify({ version: 1, app: { name: title, web: { origin: `http://127.0.0.1:${webPort}`, command: [process.execPath, 'server.mjs'], build: ['/usr/bin/true'], discover: false } },
+    screens: [{ id: 'Home', title: 'Home', source: 'server.mjs', states: [{ id: 'desktop', title: 'Desktop', web: { path: '/', viewport: { width: 480, height: 320 }, ready: 'main' } }] }], transitions: [], flows: [] }, null, 2));
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: root, env: { ...process.env, HOME: mac.home }, stdio: 'ignore' });
+  git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'one');
+  return { root, webPort };
+}
+
+/** The stand-in for a Claude chat in a project: the plugin's hook and tool requests, with the agent key. */
+class StubClaude {
+  readonly session = randomUUID();
+  #mac: Mac; #cwd: string;
+  constructor(mac: Mac, cwd: string) { this.#mac = mac; this.#cwd = cwd; }
+  async hook(event: string, extra: Record<string, unknown> = {}): Promise<any> {
+    const sent = Date.now();
+    const res = await fetch(`${this.#mac.base}/hooks?tools=1&sent=${sent}&wait=4000`, { method: 'POST', headers: { 'x-avec-agent': this.#mac.agentKey, 'content-type': 'application/json' },
+      body: JSON.stringify({ session_id: this.session, cwd: this.#cwd, hook_event_name: event, permission_mode: 'default', transcript_path: join(scratch, `${this.session}.jsonl`), ...extra }) });
+    const text = await res.text();
+    return text.trim() ? JSON.parse(text) : undefined;
+  }
+  /** The Stop hook's long poll, as wait.mjs holds it while the chat is idle: resolves with what wakes it. */
+  wait(): { woken: Promise<string>; stop: () => void } {
+    const abort = new AbortController();
+    const woken = (async () => {
+      for (;;) {
+        const res = await fetch(`${this.#mac.base}/wait?session=${this.session}&mode=default`, { headers: { 'x-avec-agent': this.#mac.agentKey }, signal: abort.signal });
+        if (res.status === 200) return res.text();
+        if (res.status !== 204) throw new Error(`wait answered ${res.status}`);
+      }
+    })();
+    woken.catch(() => undefined);
+    return { woken, stop: () => abort.abort() };
+  }
+  async tool(method: string, path: string, body?: unknown): Promise<any> {
+    const res = await fetch(`${this.#mac.base}${path}`, { method, headers: { 'x-avec-agent': this.#mac.agentKey, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return res.json();
+  }
+}
+
+/** Makes a project's lane on a Mac, lets its first build through from the owner's page, and starts its preview. */
+async function lane(mac: Mac, page: Page, root: string): Promise<any> {
+  const made = await owner(mac, 'POST', '/lanes', { cwd: root, agent: 'claude' });
+  const first = await page.find('the first build card', (e) => e.op.type === 'run.waiting' && e.op.laneId === made.id);
+  const yes = await page.propose({ type: 'run.allowed', laneId: made.id, versionId: first.op.versionId });
+  assert.equal(yes.t, 'ack', JSON.stringify(yes));
+  await owner(mac, 'POST', `/projects/${made.id}/web/start`, {});
+  await page.find('a still of its first version', (e) => e.op.type === 'frame.captured' && e.op.frame.laneId === made.id, 60_000);
+  return made;
+}
+/** Links a Mac's project to the canvas: the Mac asks, a signed-in person on the canvas approves its code. */
+async function share(mac: Mac, laneId: string, by: Person, canvas: string): Promise<any> {
+  await owner(mac, 'POST', `/projects/${laneId}/share/start`, {});
+  let last: any;
+  const waiting = await until(`${mac.name}'s link code`, async () => { const s = last = await owner(mac, 'GET', `/projects/${laneId}/share`); return s.phase === 'waiting' && s; }).catch((e) => { throw new Error(`${e.message}: ${JSON.stringify(last)}`); });
+  const code = new URL(waiting.url).searchParams.get('code')!;
+  await api(by, 'POST', '/api/link/approve', { user: code, canvas });
+  await until(`${mac.name} shares`, async () => { const s = await owner(mac, 'GET', `/projects/${laneId}/share`); return s.phase === 'shared' && s.connected; }, 20_000);
+  return JSON.parse(readFileSync(join(mac.avec, 'share.json'), 'utf8'));
+}
+const thread = (laneId: string, text: string) => {
+  const id = rand(10);
+  return { type: 'thread.opened', thread: { id: `th_${id}`, anchor: { laneId, screenId: 'Home', stateId: 'desktop' }, status: 'open', createdAt: 0 }, comment: { id: `c_${id}`, threadId: `th_${id}`, author: { kind: 'system' }, text, mentions: [], createdAt: 0 } };
+};
+
+let failed: unknown;
+try {
+  await startRoom();
+  console.log(`room on ${ROOM}`);
+  const [jipMac, annaMac] = await Promise.all([startMac('Jip'), startMac('Anna')]);
+  console.log(`Macs on ${jipMac.port} (owner) and ${annaMac.port} (friend)`);
+
+  // 1. The owner's project, built once on his Mac, then shared to a new canvas.
+  const jip = await signIn('Jip');
+  const canvas = (await api(jip, 'POST', '/api/canvases', { name: 'Kitchen' })) as { id: string };
+  check('the owner makes a canvas at the room', typeof canvas.id === 'string', JSON.stringify(canvas));
+  const jipLocal = await localPage(jipMac).open();
+  const kitchen = await project(jipMac, 'Kitchen', 'Order');
+  const jipLane = await lane(jipMac, jipLocal, kitchen.root);
+  const jipShare = await share(jipMac, jipLane.id, jip, canvas.id);
+  check('the owner\'s Mac is linked with a secret of its own, never the dev header', typeof jipShare.token === 'string' && !jipShare.dev && /^host_/.test(jipShare.host));
+  const jipRoom = await roomPage(jip, canvas.id).open();
+  const roomLane = await jipRoom.find('the shared project', (e) => e.op.type === 'lane.registered' && e.op.lane.title === 'Kitchen');
+  check('the shared project reaches the room, hosted by the owner\'s Mac', roomLane.op.lane.host === jipShare.host, JSON.stringify(roomLane.op.lane));
+  const laneId = roomLane.op.lane.id as string;
+
+  // 2. The friend is invited, signs in and joins: level 1 (comment) by default.
+  const invite = await api(jip, 'POST', `/api/c/${canvas.id}/invites`, { email: 'anna@dev.invalid' });
+  const anna = await signIn('Anna', new URL(invite.link).pathname.split('/').pop());
+  const members = await api(jip, 'GET', `/api/c/${canvas.id}/members`);
+  const annaMember = members.members.find((m: any) => m.name === 'Anna');
+  check('the friend joins the canvas through the invite', !!annaMember, JSON.stringify(members));
+  anna.id = annaMember?.id;
+  const annaRoom = await roomPage(anna, canvas.id).open();
+  const frame = await annaRoom.find('the owner\'s still', (e) => e.op.type === 'frame.captured' && e.op.frame.laneId === laneId, 20_000);
+  const picture = await fetch(`${ROOM}/c/${canvas.id}/images/${frame.op.frame.image.hash}?host=${jipShare.host}`, { headers: { cookie: anna.cookie } });
+  check('the friend\'s page gets the project and its still, and can load the picture', picture.ok && (picture.headers.get('content-type') ?? '').startsWith('image/'), `${picture.status}`);
+  check('the friend\'s page is not told the owner\'s chat', !annaRoom.got.some((m) => m.t === 'chat' || m.t === 'chatStatus'));
+
+  // The owner's chat in the project, idle and listening for comments (the Stop hook's long poll).
+  const claude = new StubClaude(jipMac, kitchen.root);
+  await claude.hook('UserPromptSubmit', { prompt: 'Keep an eye on the canvas.' });
+  await claude.hook('Stop', { stop_hook_active: false, last_assistant_message: 'Watching.' });
+  let listening = claude.wait();
+  await until('the owner\'s page says a chat listens', () => jipLocal.got.some((m) => m.t === 'listening' && (m.lanes as string[]).includes(jipLane.id)));
+  check('the owner\'s page says a chat listens in the project', true);
+
+  // 3. A comment at level 1: it reaches the owner's Mac as a comment for people; the chat is not woken.
+  const hello = thread(laneId, 'The order button is hard to find.');
+  const one = await annaRoom.propose(hello);
+  check('the friend comments at level 1', one.t === 'ack', JSON.stringify(one));
+  const seen = await jipLocal.find('the friend\'s comment', (e) => e.op.type === 'thread.opened' && e.op.comment.text === 'The order button is hard to find.');
+  check('the owner\'s page gets it, by the friend', seen.actor.kind === 'person' && seen.op.comment.author.name === 'Anna', JSON.stringify(seen.actor));
+  const early = await Promise.race([listening.woken.then(() => 'woken'), sleep(1500).then(() => 'quiet')]);
+  check('a comment with no tag does not wake the chat', early === 'quiet');
+
+  // 4. The owner raises her to level 2 (prompt agents) on his Mac, from his own page.
+  const grant = await jipLocal.propose({ type: 'grant.changed', host: jipShare.host, person: anna.id, level: 2 });
+  check('the owner raises the friend to level 2', grant.t === 'ack', JSON.stringify(grant));
+  const raised = await annaRoom.find('her new level', (e) => e.op.type === 'grant.changed' && e.op.person === anna.id && e.op.level === 2);
+  check('the friend\'s page is told her level, by the Mac\'s owner', raised.op.host === jipShare.host);
+
+  // 5. She tags @claude: the chat is woken with her words fenced, changes the file, replies; the Mac holds the change.
+  const ask = { type: 'comment.added', comment: { id: `c_${rand(10)}`, threadId: hello.thread.id, author: { kind: 'system' }, text: '@claude Make the button say Order now.', mentions: [], createdAt: 0 } };
+  const tagged = await annaRoom.propose(ask);
+  check('the friend tags @claude at level 2', tagged.t === 'ack', JSON.stringify(tagged));
+  const wake = await Promise.race([listening.woken, sleep(20_000).then(() => '')]);
+  check('the owner\'s idle chat is woken with her comment', wake.includes(hello.thread.id) || wake.includes('Make the button say Order now'), wake.slice(0, 300));
+  check('her words reach the chat inside a fenced block, never as the prompt itself', !wake.startsWith('@claude') && /<<<(avec-comment-[0-9a-f]{16})[^\n]*\n[^]*Make the button say Order now\.[^]*?\n\1>>>/.test(wake), wake.slice(0, 600));
+  const context = await claude.tool('GET', `/tools/context?thread=${hello.thread.id}&agent=claude&session=${claude.session}`);
+  await claude.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'toolu_one', tool_input: { file_path: join(kitchen.root, 'Button.txt') } });
+  writeFileSync(join(kitchen.root, 'Button.txt'), 'Order now\n');
+  await claude.hook('PostToolUse', { tool_name: 'Edit', tool_use_id: 'toolu_one', tool_input: { file_path: join(kitchen.root, 'Button.txt') }, tool_response: { ok: true } });
+  const reply = await claude.tool('POST', '/tools/reply', { thread: hello.thread.id, receipt: context.receipt, status: 'done', text: 'The button now says Order now.', agent: 'claude', session: claude.session });
+  check('the stub chat reads the thread and replies', typeof context.receipt === 'string' && !reply.error, JSON.stringify(reply).slice(0, 300));
+  await claude.hook('Stop', { stop_hook_active: false, last_assistant_message: 'Done.' });
+  listening = claude.wait();
+  await jipLocal.find('the hold card', (e) => e.op.type === 'run.waiting' && e.op.laneId === jipLane.id && e.op.by?.id !== 'new-checkout', 20_000);
+  // The card is asked again as the turn's last version lands: the newest one is the one to answer.
+  await sleep(1500);
+  const card = jipLocal.ops('run.waiting').filter((e) => e.op.laneId === jipLane.id).at(-1);
+  console.log(`  the owner's page got ${jipLocal.ops('run.waiting').filter((e) => e.op.laneId === jipLane.id && e.op.by?.id !== 'new-checkout').length} hold card(s) for the change`);
+  check('the owner\'s Mac holds the change for his yes, naming her', card.op.by?.name === 'Anna' || (card.op.others ?? []).some((o: any) => o.name === 'Anna'), JSON.stringify(card.op));
+  const annaReply = await annaRoom.find('the chat\'s reply', (e) => e.op.type === 'comment.added' && e.op.comment.threadId === hello.thread.id && e.op.comment.author.kind === 'agent');
+  check('the friend sees the reply, one line', !annaReply.op.comment.text.includes('\n'), annaReply.op.comment.text);
+  const annaCard = annaRoom.ops('run.waiting').find((e) => e.op.versionId === card.op.versionId);
+  console.log(`  the friend's page ${annaCard ? 'also shows' : 'does not show'} the hold card`);
+
+  // 6. Yes on the owner's page: exactly that version builds (the stub build) and its still reaches the friend.
+  const yes = await jipLocal.propose({ type: 'run.allowed', laneId: jipLane.id, versionId: card.op.versionId });
+  check('the owner says yes on his page', yes.t === 'ack', JSON.stringify(yes));
+  const built = await annaRoom.find('the new still', (e) => e.op.type === 'frame.captured' && e.op.frame.laneId === laneId && e.op.frame.versionId !== frame.op.frame.versionId, 60_000);
+  check('the friend sees the result: a still of the version the yes let through', built.op.frame.versionId === card.op.versionId, `${built.op.frame.versionId} vs ${card.op.versionId}`);
+
+  // 7. The friend's Mac hosts a project of hers on the same canvas; the owner comments there from the room.
+  const annaLocal = await localPage(annaMac).open();
+  const garden = await project(annaMac, 'Garden', 'Water');
+  const annaLane = await lane(annaMac, annaLocal, garden.root);
+  const annaShare = await share(annaMac, annaLane.id, anna, canvas.id);
+  check('the friend links her Mac as a member', /^host_/.test(annaShare.host) && annaShare.host !== jipShare.host);
+  const gardenAtRoom = await jipRoom.find('her project', (e) => e.op.type === 'lane.registered' && e.op.lane.title === 'Garden');
+  check('the owner\'s page at the room gets her project, hosted by her Mac', gardenAtRoom.op.lane.host === annaShare.host);
+  const onHers = thread(gardenAtRoom.op.lane.id, 'Lovely. Could the button be green?');
+  const ownerComment = await jipRoom.propose(onHers);
+  check('the owner comments on her project', ownerComment.t === 'ack', JSON.stringify(ownerComment));
+  const atHerMac = await annaLocal.find('his comment', (e) => e.op.type === 'thread.opened' && e.op.comment.text === 'Lovely. Could the button be green?');
+  check('her Mac\'s own page gets it, by the owner', atHerMac.op.comment.author.name === 'Jip');
+  const atHisMac = await jipLocal.find('her project on his Mac', (e) => e.op.type === 'lane.registered' && e.op.lane.title === 'Garden', 10_000).catch(() => undefined);
+  check('the owner\'s own Mac gets her project too', !!atHisMac);
+
+  // 8. The room restarts (a deploy, an eviction): both Macs dial back in and nothing is lost or doubled.
+  const before = annaRoom.entries().length;
+  await stopRoom();
+  await until('both Macs see the room go', async () => !(await owner(jipMac, 'GET', `/projects/${jipLane.id}/share`)).connected && !(await owner(annaMac, 'GET', `/projects/${annaLane.id}/share`)).connected, 15_000);
+  await startRoom();
+  await until('both Macs are back', async () => (await owner(jipMac, 'GET', `/projects/${jipLane.id}/share`)).connected && (await owner(annaMac, 'GET', `/projects/${annaLane.id}/share`)).connected, 40_000);
+  check('both Macs reconnect after the room restarts', true);
+  const again = await roomPage(anna, canvas.id).open(0);
+  await until('the friend\'s new page catches up', () => again.entries().length >= before, 10_000);
+  const seqs = again.entries().map((e) => e.seq);
+  check('the room kept everything, in order, with no gaps', seqs.every((s, i) => s === i + 1) && seqs.length >= before, `${seqs.length} entries, ${before} before`);
+  const after = await again.propose(thread(laneId, 'Back again.'));
+  check('the friend comments after the restart', after.t === 'ack', JSON.stringify(after));
+  await jipLocal.find('her comment after the restart', (e) => e.op.type === 'thread.opened' && e.op.comment.text === 'Back again.');
+  check('the owner\'s Mac gets it', true);
+
+  // 9. An old page: one from before a change the room now knows, or after one it does not know yet.
+  const old = await roomPage(anna, canvas.id).open(seqs.length);
+  const unknown = await old.propose({ type: 'sticker.added', sticker: { id: 'st_abcdef12' } });
+  check('an op the room does not know is refused in words', unknown.t === 'reject' && typeof unknown.reason === 'string' && unknown.reason.length > 0, JSON.stringify(unknown));
+  old.ws.send('ping');
+  await until('the old page still answers', () => old.got.some((m) => m.t === 'pong'), 5000).then(() => check('the old page stays connected', old.open_), () => check('the old page stays connected', false));
+  const shaped = await old.propose({ type: 'comment.added', comment: { id: 'c_old', threadId: hello.thread.id, text: 'From an old page.' } });
+  check('an op in an older shape is refused, not taken half', shaped.t === 'reject', JSON.stringify(shaped));
+  for (const p of [jipLocal, jipRoom, annaRoom, annaLocal, again, old]) p.close();
+  listening.stop();
+} catch (error) {
+  failed = error;
+  console.error(error instanceof Error ? error.message : error);
+} finally {
+  // Each Mac stops as asked, which stops the previews it started (they run in their own process groups).
+  await Promise.all(macs.map((mac) => fetch(`${mac.base}/stop`, { method: 'POST', headers: { 'x-avec-owner': mac.ownerKey, 'content-type': 'application/json' }, body: '{}' })
+    .then(() => Promise.race([new Promise((r) => mac.proc.once('exit', r)), sleep(8000)]), () => undefined)));
+  // Whatever still listens on a stand-in build's port was started here: stop it too.
+  for (const port of webPorts) {
+    try { for (const pid of execFileSync('/usr/sbin/lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8' }).split('\n').filter(Boolean)) process.kill(Number(pid), 'SIGKILL'); } catch { /* Nothing there. */ }
+  }
+  for (const c of children) { try { if (c === room && c.pid) process.kill(-c.pid, 'SIGKILL'); else c.kill('SIGKILL'); } catch { /* Gone. */ } }
+  await sleep(300);
+  rmSync(scratch, { recursive: true, force: true });
+}
+const bad = results.filter(([, ok]) => !ok);
+console.log(`${results.length - bad.length}/${results.length} passed in ${Math.round((Date.now() - started) / 1000)} s${failed ? ', and the run stopped early' : ''}.`);
+process.exit(bad.length || failed ? 1 : 0);

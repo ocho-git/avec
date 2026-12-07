@@ -1,7 +1,7 @@
 // What an agent is shown when comments reach it. One renderer for every path: a hook's answer, a woken turn,
 // a linked Claude chat and a linked Codex chat all get the same fence, the same author roles and the same hold.
 import { randomBytes } from 'node:crypto';
-import { ID_PATTERN, judgedAs, levelOn, mayReachAgent, ownsLane, type AgentKind, type CanvasState, type Comment, type Frame, type Here, type Id, type Lane, type Thread } from '@avec/protocol';
+import { own, ID_PATTERN, judgedAs, levelOn, mayReachAgent, ownsLane, type AgentKind, type CanvasState, type Comment, type Frame, type Here, type Id, type Lane, type Thread } from '@avec/protocol';
 
 /**
  * Permission modes in which the agent asks before it acts. Only a chat in one of these is handed other people's
@@ -49,7 +49,7 @@ export interface DeliveryOptions {
  */
 export function heldFor(state: CanvasState, here: Here, comments: readonly Comment[], mode: string | undefined): Comment[] {
   if (mode && ASKING_MODES.has(mode)) return [];
-  return comments.filter((c) => c.author.kind === 'person' && !ownsLane(state.lanes[state.threads[c.threadId]?.anchor.laneId ?? ''], judgedAs(c.author)!, here));
+  return comments.filter((c) => c.author.kind === 'person' && !ownsLane(own(state.lanes, state.threads[c.threadId]?.anchor.laneId ?? ''), judgedAs(c.author)!, here));
 }
 
 /**
@@ -71,13 +71,13 @@ export function renderDelivery(state: CanvasState, here: Here, waiting: readonly
   const name = (c: Comment) => (c.author.kind === 'person' ? inline(c.author.name).slice(0, 80) || 'Someone' : 'Someone');
   const placeOf = (thread: Thread | undefined) => (thread ? place(state, thread, options.frameFor) : 'the canvas');
 
-  const line = summary(comments, notes, name, (c) => inline(placeOf(state.threads[c.threadId])), inline);
+  const line = summary(comments, notes, name, (c) => inline(placeOf(own(state.threads, c.threadId))), inline);
 
   // For a chat that cannot read the thread first: what started each thread a follow-up is in, when the agent may read it.
   const originals = new Map<Id, Comment>();
   if (options.context) {
     for (const comment of comments) {
-      const first = state.comments[state.threadComments[comment.threadId]?.[0] ?? ''];
+      const first = own(state.comments, state.threadComments[comment.threadId]?.[0] ?? '');
       if (first && first.author.kind === 'person' && !comments.includes(first) && mayReachAgent(state, first, here) === 'yes' && !heldFor(state, here, [first], options.mode).length) originals.set(comment.threadId, first);
     }
   }
@@ -88,9 +88,9 @@ export function renderDelivery(state: CanvasState, here: Here, waiting: readonly
   // at least plain letters, digits, `-` and `_`, which cannot start a line or a sentence.
   const idOf = (value: string) => (ID_PATTERN.test(value) || /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : 'unknown');
   const about = comments.map((comment) => {
-    const thread = state.threads[comment.threadId];
+    const thread = own(state.threads, comment.threadId);
     const where = thread ? `${anchorWords(thread, quoted)}${thread.strokes?.length ? ', about something they drew on it' : ''}` : 'the canvas';
-    const lane = state.lanes[thread?.anchor.laneId ?? ''];
+    const lane = own(state.lanes, thread?.anchor.laneId ?? '');
     const who = comment.author.kind === 'person' ? `${quoted(comment.author.name)} (${roleOn(state, lane, judgedAs(comment.author)!, here)})` : 'someone';
     const first = state.threadComments[comment.threadId]?.[0];
     const followUp = first && first !== comment.id ? (originals.has(comment.threadId) ? ` A follow-up to comment ${idOf(first)}, given below for context.` : ' A follow-up: read the thread for what came before.') : '';
@@ -156,10 +156,10 @@ function summary(comments: readonly Comment[], notes: readonly string[], name: (
 function place(state: CanvasState, thread: Thread, frameFor?: (thread: Thread) => Frame | undefined): string {
   const { laneId, screenId, stateId, element } = thread.anchor;
   if (!screenId) return 'the canvas';
-  const screen = state.maps[laneId]?.screens.find((s) => s.id === screenId);
+  const screen = own(state.maps, laneId)?.screens.find((s) => s.id === screenId);
   const screenState = screen?.states.find((s) => s.id === stateId);
   // A still of another lane never lends this thread its labels, whatever its anchor names.
-  const reference = state.frames[thread.anchor.web?.referenceFrameId ?? ''];
+  const reference = own(state.frames, thread.anchor.web?.referenceFrameId ?? '');
   const frame = reference && reference.laneId === laneId ? reference : frameFor?.(thread);
   const label = element ? (frame?.regions.find((r) => r.identifier === element)?.label ?? element) : undefined;
   const parts = [screen?.title ?? screenId, screenState && screenState.id !== 'default' ? screenState.title : undefined, label, thread.strokes?.length ? 'a drawing' : undefined];
@@ -190,7 +190,7 @@ export function describeAnchor(thread: Thread): string {
 }
 
 /** A delimiter made up for one prompt, and a person's text with every copy of it taken out. */
-export function fenceFor(kind: 'comment' | 'request'): { fence: string; clean: (text: string) => string } {
+export function fenceFor(kind: 'comment' | 'request' | 'selection'): { fence: string; clean: (text: string) => string } {
   const fence = `avec-${kind}-${randomBytes(8).toString('hex')}`;
   // Taken out until none is left: removing one can join two halves into another.
   return { fence, clean: (text) => { let t = text; while (t.includes(fence)) t = t.split(fence).join(''); return t; } };

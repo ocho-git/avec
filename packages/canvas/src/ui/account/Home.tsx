@@ -15,7 +15,7 @@ import { NewCanvas, signOut } from './Account.tsx';
 
 const canvasPath = (id: string) => `/c/${encodeURIComponent(id)}`;
 
-export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { projects: ProjectCard[]; sharedHome: string; note?: string } }) {
+export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { projects: ProjectCard[]; sharedHome: string; note?: string; waiting?: ReactNode } }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
@@ -66,6 +66,7 @@ export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { pro
             </div>
           )}
 
+          {local?.waiting}
           {local?.note && <p className="account-quiet" role="status">{local.note}</p>}
           {local && first && <p className="account-quiet">Run <code>avec open</code> in a project folder to add it here.</p>}
           {!first && (
@@ -134,9 +135,6 @@ function Card({ canvas, now, me }: { canvas: ProjectCard; now: number; me: strin
                 </Fragment>
               ))}
             </span>
-            {canvas.branches && canvas.branches.length > 0 && (
-              <span className="card-branches">Also on {canvas.branches.length === 1 ? 'branch' : 'branches'} {canvas.branches.join(', ')}</span>
-            )}
             {(canvas.listening ?? 0) > 0 && (
               <span className="card-agent">
                 <span className="card-dot" aria-hidden="true" />
@@ -146,6 +144,18 @@ function Card({ canvas, now, me }: { canvas: ProjectCard; now: number; me: strin
           </span>
         </div>
       </a>
+      {canvas.branches && canvas.branches.length > 0 && (
+        // Outside the card's own link: each branch opens its own canvas.
+        <p className="card-branches">
+          Also on {canvas.branches.length === 1 ? 'branch' : 'branches'}{' '}
+          {canvas.branches.map((b, i) => (
+            <Fragment key={b.href}>
+              {i > 0 && ', '}
+              <a href={b.href}>{b.branch}</a>
+            </Fragment>
+          ))}
+        </p>
+      )}
       <a className="project-card-open" href={canvas.href} target="_blank" rel="noopener" aria-label={`Open ${canvas.name} in a new tab`} title="Open in a new tab">
         <OpenOutIcon />
       </a>

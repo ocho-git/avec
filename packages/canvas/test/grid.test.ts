@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GRID, gridLayout, groupByScreen } from '../src/layout/grid.ts';
 import { layouts } from '../src/layout/index.ts';
-import { firstLook, MIN_FIRST_LOOK } from '../src/layout/view.ts';
+import { firstLook, latestChange, MIN_FIRST_LOOK } from '../src/layout/view.ts';
 import { intersects } from '../src/viewport/math.ts';
 import { frame, map } from './helpers.ts';
 
@@ -148,6 +148,18 @@ test('a first look on a phone starts at the top left with stills large enough to
   assert.ok(402 * v.k >= MIN_FIRST_LOOK, `frame is ${402 * v.k} px wide`);
   assert.equal(v.x, insets.left);
   assert.equal(v.y, insets.top);
+});
+
+test('a first look on a phone centres what changed last, when that is not the top left', () => {
+  const versioned = frames.map((f) => ({ ...f, versionId: f.id === 'detail' ? 'v2' : 'v1' }));
+  const layout = gridLayout({ frames: versioned, map });
+  const latest = latestChange(layout, ['v1', 'v2']);
+  assert.equal(latest?.frame.id, 'detail');
+  const size = { width: 375, height: 812 }, insets = { top: 100, right: 16, bottom: 24, left: 16 };
+  const v = firstLook(layout, size, insets, latest);
+  const centre = (latest!.x + latest!.width / 2) * v.k + v.x;
+  assert.ok(Math.abs(centre - (16 + 375 - 16) / 2) < 1e-6, 'centred across');
+  assert.equal(latestChange(layout, ['v1']), layout.frames[0], 'one version: the top left');
 });
 
 test('web states align by viewport and wrap variants into rows without enormous horizontal strips',()=>{

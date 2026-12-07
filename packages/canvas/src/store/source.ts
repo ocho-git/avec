@@ -2,7 +2,7 @@
 // the daemon's WebSocket in private mode, the shared room later.
 import type { Progress } from '@avec/protocol';
 import type { ChatItem, LogEntry, Op, Presence } from '@avec/protocol';
-import type { ChatTarget, ConversationCommand, ConversationResult, ConversationUpdate } from '@avec/protocol';
+import type { ChatTarget, ConversationCommand, ConversationResult, ConversationUpdate, SelectedPick } from '@avec/protocol';
 
 /** Where the log comes from: a fixture file, the daemon on this Mac, or the shared room. */
 export type SourceName = 'fixture' | 'daemon' | 'room';
@@ -51,6 +51,12 @@ export interface SourceSink {
   you?(you: You | null): void;
   /** Other people on a shared canvas: who is here, where they point, who left; `drop` when the connection went. */
   people?(event: PeopleEvent): void;
+  /** This Mac's agent asks the page to show a screen or a thread (`show_on_canvas`). Not part of the log. */
+  show?(target: Shown): void;
+  /** A Claude chat at work in a project of this Mac has never reported (`silent`), or must be restarted after the Fix. Owner's pages only. */
+  reporting?(laneId: string, state: 'silent' | 'restart' | null): void;
+  /** Where a project's linked Claude chat stands, in its status line's words; null: none linked. Owner's pages only. */
+  chatStatus?(laneId: string, words: string[] | null): void;
   /** Part of a lane's conversation with its agent, or why it cannot be shown. */
   chat?(laneId: string, items: readonly ChatItem[], reset: boolean, closed?: string): void;
 }
@@ -88,6 +94,10 @@ export interface SourceHandle {
   sendInView?(laneId: string, keys: string[]): void;
   /** Asks for a lane's conversation with its agent, as it happens (null: stop). */
   sendChat?(laneId: string | null): boolean;
+  /** Tells this Mac what its owner has selected on a lane, in words, for the chat's next prompt. */
+  sendSelected?(laneId: string, pick: SelectedPick | null): boolean;
+  /** Whether this Mac welcomed this page as its owner's own (not the viewer beside a chat). */
+  ownerPage?(): boolean;
 }
 
 export interface LogSource {
@@ -98,3 +108,6 @@ export interface LogSource {
   readonly cacheKey?: string;
   start(sink: SourceSink): SourceHandle;
 }
+
+/** Where this Mac's agent asked the canvas to look: a screen (and state), or a thread. */
+export interface Shown { laneId: string; screenId?: string; stateId?: string; threadId?: string }

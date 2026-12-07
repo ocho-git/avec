@@ -4,7 +4,7 @@
 // The room sleeps whenever nobody is sending anything, sockets still open, and costs nothing while it does.
 // So: no timers, nothing kept only in memory that matters, and pings answered without waking up.
 import { DurableObject } from 'cloudflare:workers';
-import { DEFAULT_RUNG, RUNGS, emptyProgress, isRung, levelOn, maySeeChat, parseClientMessage, progressOf, rungOfByte, type Progress, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
+import { DEFAULT_RUNG, RUNGS, own, emptyProgress, isRung, levelOn, maySeeChat, parseClientMessage, progressOf, rungOfByte, type Progress, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
 import { Room, closes, splitParts, type RoomStorage, type Who } from '../core.ts';
 import { coverOf, sameGlance, type Glance } from '../glance.ts';
 import { compose, due } from '../mail.ts';
@@ -580,7 +580,7 @@ export class CanvasRoom extends DurableObject<Env> {
       if (message.t === 'inView' && attached.ready) {
         // Only a hint for what to draw first, from anyone who may comment (level 1), bounded by the parse, and at
         // most twice a second per connection.
-        const lane = room.state.lanes[message.laneId];
+        const lane = own(room.state.lanes, message.laneId);
         const now = Date.now();
         if (!lane?.host || (attached.inViewAt ?? 0) > now - IN_VIEW_EVERY_MS || levelOn(room.state, lane, who.person.id) < 1) return;
         ws.serializeAttachment({ ...attached, inViewAt: now } satisfies Attached);

@@ -1,6 +1,11 @@
 // The things a canvas holds. Plain data, no behaviour, safe to send over the wire and store as JSON.
 
 export type Id = string;
+
+/** A record's own entry for a key, never one inherited from Object.prototype (`constructor`, `__proto__`). For ids that come off a socket or a request. */
+export function own<T>(record: Record<string, T>, key: unknown): T | undefined {
+  return typeof key === 'string' && Object.hasOwn(record, key) ? record[key] : undefined;
+}
 /** Milliseconds since the Unix epoch. */
 export type Time = number;
 

@@ -3,7 +3,7 @@ import { withAppearance } from './appearance.ts';
 // A flow is stored as steps by element identifier, so it can be replayed here without the model.
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import {
+import { own,
   captureAppearances, matchesElement, subjectKey, validateMap,
   type ElementRegion, type FrameSubject, type Id, type Lane, type MapFlow, type ScreenMap,
 } from '@avec/protocol';
@@ -126,7 +126,7 @@ export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim
         problems.push(`Flow "${flow.id}" could not be walked: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
         continue;
       }
-      const tree = store.state.versions[versionId]?.tree;
+      const tree = own(store.state.versions, versionId)?.tree;
       for (const [stepIndex, planned] of flow.steps.entries()) {
         // Keep what ran for each step. A step the walk never got to keeps what had run where the walk stopped:
         // it is tried again when that code changes, not at every change.

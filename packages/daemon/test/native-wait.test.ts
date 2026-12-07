@@ -266,3 +266,32 @@ test('a turn that says it is alive is not swept as stalled; once it stops saying
     assert.equal(own.lanes.endStaleTurns(60), 1, 'quiet since: swept');
   } finally { await own.close(); }
 });
+
+test('the owner’s page hears a linked chat’s status in the status line’s own words, and when it changes', async () => {
+  const own = await startDaemon({ port: 0, home: temp('home'), tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  const repo = temp('repo');
+  const sh = (...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd: repo, encoding: 'utf8' }).trim();
+  sh('git', 'init', '-q', '-b', 'main'); sh('git', 'config', 'user.email', 't@l'); sh('git', 'config', 'user.name', 'T');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n'); sh('git', 'add', '-A'); sh('git', 'commit', '-q', '-m', 'First');
+  const root = sh('git', 'rev-parse', '--show-toplevel');
+  const { WebSocket } = await import('ws');
+  try {
+    const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: root }) })).json()) as Lane;
+    const ws = new WebSocket(`ws://127.0.0.1:${own.port}/sync`, { headers: { 'x-avec-owner': own.ownerKey } });
+    const heard: (string[] | null)[] = [];
+    ws.on('message', (raw) => { const m = JSON.parse(String(raw)); if (m.t === 'chatStatus' && m.laneId === lane.id) heard.push(m.words); });
+    await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
+    await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session: 'chat-aaaaaa', action: 'hello' }) });
+    own.store.append(own.me, { type: 'thread.opened', thread: { id: 't_bbbbbbbb', anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: 'c_bbbbbbbb', threadId: 't_bbbbbbbb', author: own.me, text: '@claude hi', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } });
+    await sleep(400);
+    assert.deepEqual(heard.at(-1), ['linked', '1 comment waiting', 'first build waits for your yes on the canvas']);
+    await fetch(`${at}/native`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ cwd: root, session: 'chat-aaaaaa', action: 'bye' }) });
+    own.store.append(own.me, { type: 'thread.resolved', threadId: 't_bbbbbbbb' } as never);
+    await sleep(400);
+    assert.equal(heard.at(-1), null, 'a chat that ended is linked no more');
+    ws.close();
+  } finally {
+    await own.close();
+  }
+});

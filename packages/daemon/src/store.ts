@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import sharp, { type Sharp } from 'sharp';
 import { Tiles } from './tiles.ts';
-import { apply, emptyProgress, emptyState, framesOf, isProgress, overlayProgress, takeProgress, type Actor, type CanvasState, type DeviceKey, type FrameDetails, type LogEntry, type Op, type Progress } from '@avec/protocol';
+import { apply, emptyProgress, own, emptyState, framesOf, isProgress, overlayProgress, takeProgress, type Actor, type CanvasState, type DeviceKey, type FrameDetails, type LogEntry, type Op, type Progress } from '@avec/protocol';
 
 /** A browser this Mac's owner trusts to sign answers for them, kept on this Mac only. */
 export interface TrustedDevice {
@@ -244,7 +244,7 @@ export class Store {
   /** The frames an entry logged, filled with the details kept beside the log, so everything here reads them as before. */
   #fill(op: Op): void {
     for (const logged of framesOf(op)) {
-      const frame = this.state.frames[logged.id];
+      const frame = own(this.state.frames, logged.id);
       if (!frame?.details || frame.regions.length || frame.change?.boxes.length) continue;
       const details = this.details(frame.details);
       if (!details) continue;

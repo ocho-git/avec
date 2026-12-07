@@ -1,0 +1,46 @@
+# Every push and pull request: the same checks as before a commit. On macOS, as Avec runs. The plugin's own
+# validation and `npm run e2e:claude` need a Claude Code login and stay out of CI.
+name: Check
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      # Pinned by commit: a moved tag cannot change what runs. (v4.4.0 of each, 7 December 2026.)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+          cache: npm
+      # Avec runs Homebrew's git when there is one, else /usr/bin/git; its tests need 2.45 or newer (reftable,
+      # GIT_NO_LAZY_FETCH). The runner's Homebrew git is newer; this says which, and fails plainly if not.
+      - name: git 2.45 or newer
+        run: |
+          for g in /opt/homebrew/bin/git /usr/local/bin/git /usr/bin/git; do [ -x "$g" ] && { "$g" --version; break; }; done
+          node -e 'const v=require("child_process").execFileSync(["/opt/homebrew/bin/git","/usr/local/bin/git","/usr/bin/git"].find(p=>require("fs").existsSync(p)),["--version"],{encoding:"utf8"}).match(/(\d+)\.(\d+)/);if(+v[1]<2||(+v[1]===2&&+v[2]<45)){console.error("Avec needs git 2.45 or newer: brew install git");process.exit(1)}'
+      - run: npm ci
+      # The web capture tests run against the same Chromium `avec web install` puts in place; without it they skip.
+      - run: node packages/cli/src/main.ts web install
+      # Claude Code for the plugin's hook tests (`claude plugin test`, no login needed); test:quick fails in CI without it.
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: npx tsc -p tsconfig.json
+      # Everything but the hold table, which has its own job below.
+      - run: npm run test:quick
+      - run: npm run build -w @avec/canvas
+  hold:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      # Every chain the reviews of the hold found, through the real daemon, each run twice.
+      - run: npm run test:hold

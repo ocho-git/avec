@@ -3,19 +3,21 @@
 import './node-version.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { hostname, tmpdir } from 'node:os';
+import { homedir, hostname, tmpdir } from 'node:os';
+import { logEvents, redactReport } from './report.ts';
 import { dirname, join, resolve } from 'node:path';
 import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { avecHome, defaultPort, downloadRelease, latestRelease, newer, OWNER_HEADER, readOwnerKey, sourceAdvice, startDaemon, thisInstall, updateLine } from '@avec/daemon';
 import type { Lane } from '@avec/protocol';
-import { codexCLI, CODEX_VERSION } from '../../daemon/src/codex/rpc.ts';
+import { CODEX_VERSION } from '../../daemon/src/codex/rpc.ts';
 import { claudePluginInstalled, claudePluginVersion, codexPluginInstalled, installedPluginCopies, pinPluginNode, stableNode } from './plugin-node.ts';
 import { hold, held, lockDaemon, release as releaseHold } from './hold.ts';
 import { setAutoUpdate } from '../../daemon/src/update.ts';
 import { RELEASE_PUBLIC_KEY } from '../../daemon/src/release-key.ts';
-import { swapReleases } from './release-links.ts';
-import { installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, removeLaunchAgent, unloadLaunchAgent } from './launch-agent.ts';
+import { adoptPrevious, swapReleases } from './release-links.ts';
+import { agentSpecFor, clearRestarts, installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, pauseBeforeRestart, removeLaunchAgent, removeOldLaunchAgent, runByLaunchd, unloadLaunchAgent, type AgentSpec } from './launch-agent.ts';
+import { codexReady } from '../../daemon/src/codex/fetch.ts';
 
 /** The same line the daemon says wherever a new project's gate is met. */
 const FIRST_BUILD_WAITS = 'Its first build waits for your yes on the canvas, in your own browser.';
@@ -26,7 +28,7 @@ const pidFile = join(home, 'daemon.pid');
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginDir = join(here, '..', '..', 'plugin');
 
-type Health = { seq: number; lanes: number; listening?: number; pid?: number; update?: { available?: boolean; latest?: string } };
+type Health = { seq: number; lanes: number; listening?: number; pid?: number; keptAlive?: boolean; update?: { available?: boolean; latest?: string } };
 const health = async (): Promise<Health | undefined> => {
   try {
     const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(1500) });
@@ -47,7 +49,8 @@ const waitFor = async (up: boolean, tries: number): Promise<boolean> => {
 function daemonEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(process.env)) {
-    if (name === 'CLAUDECODE' || name === 'AVEC_SESSION' || name === 'CODEX_THREAD_ID' || name.startsWith('CLAUDE_CODE_') || name.startsWith('CODEX_')) continue;
+    // XPC_SERVICE_NAME: launchd's name for the daemon that ran this, never passed to one started by hand.
+    if (name === 'XPC_SERVICE_NAME' || name === 'CLAUDECODE' || name === 'AVEC_SESSION' || name === 'CODEX_THREAD_ID' || name.startsWith('CLAUDE_CODE_') || name.startsWith('CODEX_')) continue;
     env[name] = value;
   }
   return env;
@@ -59,7 +62,7 @@ async function ensureDaemon(): Promise<boolean> {
   if (await health()) return false;
   mkdirSync(home, { recursive: true });
   // With the LaunchAgent installed, launchd runs the daemon, so a crash restarts it.
-  if (launchAgentServes(home, port) && loadLaunchAgent() && await waitFor(true, 60)) return true;
+  if (launchAgentServes(home, port) && loadLaunchAgent({ home, port }) && await waitFor(true, 60)) return true;
   const log = openSync(join(home, 'daemon.log'), 'a');
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'daemon'], { detached: true, stdio: ['ignore', log, log], env: daemonEnv() });
   child.unref();
@@ -73,8 +76,9 @@ async function ensureDaemon(): Promise<boolean> {
  * that starts next to start them again, as after an update it makes by itself. Asked by hand, it stops even when busy.
  */
 async function stopDaemon(forUpdate = false): Promise<'stopped' | 'not running'> {
-  // launchd keeps a crashed daemon running, not one that stopped cleanly. It is unloaded too, until the next login.
-  const unload = () => { if (launchAgentServes(home, port)) unloadLaunchAgent(); };
+  // launchd starts a crashed daemon again, not one that stopped cleanly. A stop by hand unloads it too; for an update
+  // it stays loaded, and the new version's start asks launchd to run it again.
+  const unload = () => { if (!forUpdate && launchAgentServes(home, port)) unloadLaunchAgent({ home, port }); };
   const running = await health();
   if (!running) {
     unload();
@@ -123,13 +127,17 @@ async function canvasLink(laneId: string, role: 'owner' | 'viewer' = 'owner'): P
     return `${base}${to}`; // An older daemon: the page asks for the owner as before.
   }
 }
-/** This install's root, by the path that lasts: a release's `current` link, not the versioned folder. */
-function installRoot(): string {
-  return resolve(dirname(process.argv[1] ?? fileURLToPath(import.meta.url)), '..', '..', '..');
-}
-function agentNode(): string {
-  const bundled = join(installRoot(), 'bin', 'node');
-  return existsSync(bundled) ? bundled : stableNode();
+/** What the LaunchAgent runs: see agentSpecFor. */
+const agentSpec = (): AgentSpec => agentSpecFor(thisInstall(), { node: stableNode(), script: fileURLToPath(import.meta.url) }, { home, port, path: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' });
+/** Installs the LaunchAgent, or brings it up to date; a daemon started by hand gives way to the one launchd runs. */
+async function keepAlive(): Promise<boolean> {
+  const spec = agentSpec();
+  const running = await health();
+  const byHand = !!running && !running.keptAlive;
+  if (launchAgentCurrent(spec) && !byHand && !removeOldLaunchAgent(spec)) return false;
+  if (byHand) await stopDaemon();
+  installLaunchAgent(spec);
+  return true;
 }
 async function confirm(question: string, yes: boolean): Promise<boolean> {
   if (!process.stdin.isTTY) return yes;
@@ -198,11 +206,38 @@ async function showReadiness(roundTrip = false): Promise<void> {
   else console.log(report.ready ? 'Not working yet: no Claude chat answered. Open one in this project and type /avec, then run avec doctor again.' : 'Not working yet. Do what the lines above say, then run avec doctor again.');
 }
 
+/**
+ * `avec doctor --report`: one file to send when something is wrong. What runs where (versions), the project checks,
+ * and the end of Avec's log as times and event names only, with key-shaped strings taken out and the home folder as ~.
+ */
+async function writeReport(): Promise<string> {
+  const run = (cmd: string, args: string[]) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 10_000 }); return (r.stdout || r.stderr || '').trim() || `(${cmd} did not answer)`; };
+  const running = await health();
+  let checks = 'Avec is not running.';
+  if (running) try { checks = JSON.stringify(await api(`/setup?cwd=${encodeURIComponent(process.cwd())}`), null, 2); } catch (error) { checks = `The checks did not answer: ${error instanceof Error ? error.message : error}`; }
+  let log = '';
+  try { log = logEvents(readFileSync(join(home, 'daemon.log'), 'utf8').split('\n').slice(-300)); } catch { log = '(no daemon.log)'; }
+  const text = [
+    `Avec report, ${new Date().toISOString()}`,
+    `Avec: ${thisInstall().version ?? 'from source'} · running: ${running ? `yes, pid ${running.pid ?? '?'}, ${running.lanes} projects` : 'no'}`,
+    `macOS: ${run('/usr/bin/sw_vers', ['-productVersion'])} · Node: ${process.version} · git: ${run('/usr/bin/git', ['--version'])}`,
+    `Claude Code: ${run('claude', ['--version'])} · Avec plugin: ${claudePluginVersion() ?? 'none listed by Claude Code'}, ${installedPluginCopies().length} copies on disk`,
+    `Codex: ${CODEX_VERSION} pinned`,
+    '', '## Project checks', checks,
+    '', '## The end of Avec\'s log, as times and event names (none of its text)', log,
+  ].join('\n');
+  const clean = redactReport(text, homedir());
+  // Outside the project, so it is never committed by mistake: a folder of its own in the temporary folder.
+  const file = join(mkdtempSync(join(tmpdir(), 'avec-report-')), `avec-report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.txt`);
+  writeFileSync(file, clean + '\n', { mode: 0o600 });
+  return file;
+}
+
 /** One entry per command: how to call it and what it does. `--help` after a command prints its entry and runs nothing. */
 const HELP: Record<string, string> = {
   open: 'avec open [--no-browser] [--no-start] [--view] [--codex]\n  Start Avec if needed, add this project and open its canvas with a link that works once, for a minute.\n  --no-start adds the project without starting its web preview, so none of its own commands run.\n  --view makes a link that shows the canvas and takes comments but cannot answer anything for you.',
   setup: 'avec setup [claude|codex] [--no-launch-agent] [--no-project]\n  Add this project, start Avec at login, and install the plugin for Claude Code or Codex.\n  --no-project does all but add a project, as the one-line install does.',
-  start: 'avec start\n  Start Avec. Also lifts an avec stop.',
+  start: 'avec start [--no-keep-alive]\n  Start Avec and have launchd keep it running: at login, and again if it stops unexpectedly. Also lifts an avec stop.\n  --no-keep-alive starts it once, without launchd.',
   stop: 'avec stop\n  Stop Avec. It stays off, even for open Claude chats, until avec start.',
   status: 'avec status\n  Say whether Avec is running.',
   capture: 'avec capture [simulator-id] [--web]\n  Build the app and take its screens, or save web pages, and add them to the canvas.\n  Without an id: the simulator this project used last, else the booted one.',
@@ -212,7 +247,7 @@ const HELP: Record<string, string> = {
   unshare: 'avec unshare\n  Stop sharing from this Mac.',
   pull: 'avec pull [project]\n  Run another person\'s build of a project in a simulator here.',
   devices: 'avec devices [--trust <id> | --remove <id>]\n  The browsers that may approve for you on this Mac.',
-  doctor: 'avec doctor [--json]\n  Check this project\'s setup, then check that the linked Claude chat answers.',
+  doctor: 'avec doctor [--json | --report]\n  Check this project\'s setup, then check that the linked Claude chat answers.\n  --report writes one file to send when something is wrong: versions, the checks and the end of Avec\'s log, with no keys.',
   update: 'avec update [--check | --off | --on]\n  Install the newest version after checking the download. Avec also does this by itself when nothing is running.\n  --check only reports. --off stops the updates it makes by itself; --on starts them again.',
   rollback: 'avec rollback\n  Go back to the version installed before this one.',
   connect: 'avec connect codex [chat-id]\n  Link this project to a Codex chat.',
@@ -222,8 +257,15 @@ const HELP: Record<string, string> = {
   resume: 'avec resume [claude|codex]\n  Let paused canvas comments reach the chat again.',
   'uninstall-agent': 'avec uninstall-agent\n  Stop starting Avec at login.',
   daemon: 'avec daemon\n  Run Avec in the foreground.',
+  version: 'avec --version\n  Say which Avec this is.',
 };
 const [command = 'open'] = process.argv.slice(2);
+// Which Avec this is, and how it was installed.
+if (command === '--version' || command === '-v' || command === 'version') {
+  const install = thisInstall();
+  console.log(`Avec ${install.version ?? 'from source'}${install.kind === 'source' ? ` (from source, ${install.root})` : ''}`);
+  process.exit(0);
+}
 const wantsHelp = process.argv.slice(2).some((a) => a === '--help' || a === '-h' || a === 'help');
 if (wantsHelp) {
   const entry = HELP[command];
@@ -259,19 +301,15 @@ try {
       if (!['claude', 'codex'].includes(agent)) throw new Error('Usage: avec setup [claude|codex] [--no-launch-agent]');
       if (!process.argv.includes('--no-launch-agent') && await confirm('Keep Avec running at login?', true)) {
         // The daemon then runs under launchd. One started by hand gives way to it.
-        const spec = { node: agentNode(), script: join(installRoot(), 'packages', 'cli', 'src', 'main.ts'), home, port, path: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' };
-        if (!launchAgentCurrent(spec)) {
-          if (await health()) await stopDaemon();
-          installLaunchAgent(spec);
-          console.log(`Avec now starts at login (${launchAgentFile()}). Undo with avec uninstall-agent.`);
-        }
+        if (held(home) === 'stopped') releaseHold(home);
+        if (await keepAlive()) console.log(`Avec now starts at login and again if it stops unexpectedly (${launchAgentFile({ home, port })}). avec stop turns it off until avec start.`);
       }
       await ensureDaemon();
       // --no-project: the one-line install, run outside any checkout. Avec and the plugin only; /avec adds projects.
       const project = !process.argv.includes('--no-project');
       if (project) await startProjectWeb(await api('/lanes', { cwd: process.cwd(), agent }));
       if (agent === 'codex') {
-        installCodexPlugin();
+        await installCodexPlugin();
         pinInstalledPlugin();
         if (process.env.CODEX_THREAD_ID) await api('/connect', { cwd: process.cwd(), thread: process.env.CODEX_THREAD_ID });
         console.log('Installed for Codex. Review Avec’s hooks in Codex. If tools are missing in this chat, use avec context/reply now; reload or open a new chat to load the plugin.');
@@ -316,11 +354,12 @@ try {
       break;
     }
     case 'codex': {
-      const result = spawnSync(process.execPath, [codexCLI(), ...process.argv.slice(3)], { stdio: 'inherit', env: { ...process.env, AVEC_DAEMON: base, AVEC_AGENT: 'codex' } });
+      const result = spawnSync(process.execPath, [await codexReady(), ...process.argv.slice(3)], { stdio: 'inherit', env: { ...process.env, AVEC_DAEMON: base, AVEC_AGENT: 'codex' } });
       process.exitCode = result.status ?? 1;
       break;
     }
     case 'doctor': {
+      if (process.argv.includes('--report')) { console.log(`Wrote ${await writeReport()}. Send it to whoever helps you. It holds versions, the project checks, and the end of Avec’s log as times, event names and counts, none of the log’s own text; keys are taken out and your home folder is written as ~.`); break; }
       if (!process.argv.includes('--json')) console.log(`Avec Codex runtime: ${CODEX_VERSION} (pinned)`);
       if (!await health()) throw new Error('Avec is not running. Run avec start.');
       await showReadiness(true);
@@ -330,10 +369,13 @@ try {
       // Only this daemon's own pid file is removed: another may have written its own since.
       const done = () => {
         try { if (readFileSync(pidFile, 'utf8').trim() === String(process.pid)) rmSync(pidFile, { force: true }); } catch { /* Gone already. */ }
+        clearRestarts(home);
         process.exit(0);
       };
       // The lock comes before anything is opened: of two daemons started at once, one opens the store, one leaves.
       mkdirSync(home, { recursive: true });
+      // launchd starts a daemon that died again and again; each start after the third in ten minutes waits longer.
+      if (runByLaunchd({ home, port })) await pauseBeforeRestart(home, (line) => console.log(`${new Date().toISOString()} ${line}`));
       const unlock = lockDaemon(home);
       if (!unlock) { console.log(`${new Date().toISOString()} another avec daemon is starting or running; this one leaves.`); break; }
       process.on('exit', unlock);
@@ -346,8 +388,12 @@ try {
       break;
     }
     case 'start': {
-      const started = await ensureDaemon();
+      // --no-keep-alive: start it once, as the plugin does, without setting launchd up.
+      if (held(home) === 'stopped') releaseHold(home);
+      const kept = !process.argv.includes('--no-keep-alive') && await keepAlive();
+      const started = await ensureDaemon() || kept;
       console.log(started ? `Avec is running on ${base}.` : `Avec was already running on ${base}.`);
+      if (kept) console.log(`launchd now keeps it running: at login, and again if it stops unexpectedly (${launchAgentFile({ home, port })}). avec stop turns it off until avec start.`);
       break;
     }
     case 'web': {
@@ -476,6 +522,11 @@ try {
     case 'status': {
       const state = await health();
       console.log(state ? `Running on ${base}: ${state.lanes} project${state.lanes === 1 ? '' : 's'}. ${state.listening ? 'A chat is listening for comments.' : 'No chat is listening: open Claude Code in a project to pick up comments.'}` : 'Not running.');
+      const agent = launchAgentServes(home, port);
+      console.log(state?.keptAlive ? 'Kept running: launchd starts it at login and again if it stops unexpectedly.'
+        : state ? `Not kept running${agent ? ': launchd is set up but this Avec was started by hand' : ''}. avec start hands it to launchd.`
+        : agent ? `launchd is set to keep it running; if it is not back within a minute, see ${join(home, 'daemon.log')}.`
+        : 'Not kept running. avec start runs it and has launchd keep it running.');
       const update = newerAvec(state);
       if (update) console.log(update);
       const stills = state ? ((await fetch(`${base}/stills`, { headers: ownerHeaders(), signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.json() : undefined), () => undefined)) as { stills: number; tiles: number; bytes: number; files: number; keepDays: number | null; old: { stills: number; bytes: number }; git?: { bytes: number; repos: number } } | undefined) : undefined;
@@ -507,11 +558,14 @@ try {
       // A stop on purpose sticks: an open Claude chat does not start Avec again until avec start.
       mkdirSync(home, { recursive: true });
       hold(home, 'stopped');
-      console.log((await stopDaemon()) === 'stopped' ? 'Stopped. Avec stays off until avec start.' : 'Not running. Avec stays off until avec start.');
+      const was = await stopDaemon();
+      // Off until avec start: nothing starts it at login either.
+      removeLaunchAgent({ home, port });
+      console.log(was === 'stopped' ? 'Stopped. Avec stays off until avec start.' : 'Not running. Avec stays off until avec start.');
       break;
     }
     case 'uninstall-agent': {
-      console.log(removeLaunchAgent() ? 'Avec no longer starts at login, and is stopped; avec start runs it again.' : 'Avec was not set to start at login.');
+      console.log(removeLaunchAgent({ home, port }) ? 'Avec no longer starts at login, and is stopped. avec start --no-keep-alive runs it without launchd; avec start sets launchd up again.' : 'Avec was not set to start at login.');
       break;
     }
     default:
@@ -525,7 +579,7 @@ try {
 
 /** Points the installed plugin copies at this Node, so hooks and tools work without Homebrew on PATH. */
 function pinInstalledPlugin(): void {
-  const node = agentNode();
+  const node = agentSpec().node;
   for (const copy of installedPluginCopies()) pinPluginNode(copy, { claude: node, codex: node });
 }
 
@@ -540,9 +594,10 @@ function installClaudePlugin(): void {
   if (result.status !== 0) throw new Error('The Claude plugin did not install. Install Claude Code, then run avec setup claude again.');
 }
 
-function installCodexPlugin(): void {
+async function installCodexPlugin(): Promise<void> {
+  const codexCLIPath = await codexReady();
   for (const args of [['plugin', 'marketplace', 'add', marketplaceRoot()], ['plugin', 'add', 'avec@avec-local']]) {
-    const result = spawnSync(process.execPath, [codexCLI(), ...args], { stdio: 'inherit' });
+    const result = spawnSync(process.execPath, [codexCLIPath, ...args], { stdio: 'inherit' });
     if (result.status !== 0) throw new Error('Codex plugin installation did not finish. Run setup again to repair it.');
   }
 }
@@ -587,7 +642,6 @@ async function update(checkOnly: boolean): Promise<void> {
         const stopped = await fetch(`${base}/stop`, { method: 'POST', headers: { ...ownerHeaders(), 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'update' }), signal: AbortSignal.timeout(5000) }).catch(() => undefined);
         if (stopped?.status === 409) { setAutoUpdate(home, { tried: undefined }); return; }
         if (!stopped?.ok || !await waitFor(false, 100)) throw new Error('Avec did not stop for the update.');
-        if (launchAgentServes(home, port)) unloadLaunchAgent();
       } else await stopDaemon(true);
     }
     const installed = spawnSync('/bin/sh', [script, archive, prefix], { stdio: ['ignore', 'ignore', 'inherit'] });
@@ -624,6 +678,7 @@ async function rollback(): Promise<void> {
   const install = thisInstall();
   if (install.kind !== 'release') { console.log(sourceAdvice(install.root)); return; }
   const prefix = install.prefix!;
+  adoptPrevious(prefix); // An update by Avec 0.4.1 kept no `previous`: the release it left is still there.
   if (!existsSync(join(prefix, 'previous'))) throw new Error('There is no earlier version to go back to.');
   const before = held(home);
   hold(home, 'updating');
@@ -637,7 +692,7 @@ async function rollback(): Promise<void> {
     const finish = spawnSync(join(prefix, 'bin', 'avec'), ['update', '--finish', '--from', install.version, ...(running ? ['--start'] : [])], { stdio: 'inherit', env: daemonEnv() });
     if (finish.status !== 0) throw new Error('Avec went back a version, but its plugins need attention. Run avec doctor.');
     void back;
-    console.log(`Avec will not update itself to ${install.version} again. avec update installs a newer version when there is one.`);
+    console.log(`Avec will not update itself to ${install.version} again. avec update still installs it by hand, or a newer one when there is one.`);
   } finally {
     if (before) hold(home, before); else releaseHold(home);
   }
@@ -646,6 +701,8 @@ async function rollback(): Promise<void> {
 /** The second half of `avec update`, run by the new release: re-pin the plugins and start the daemon again. */
 async function finishUpdate(): Promise<void> {
   const install = thisInstall(), from = option('--from');
+  // Run by the new release after an older one installed it: Avec 0.4.1's installer keeps no `previous`.
+  if (install.kind === 'release' && install.prefix && from) adoptPrevious(install.prefix, from);
   const root = marketplaceRoot();
   const problems: string[] = [];
   if (claudePluginInstalled()) {
@@ -659,8 +716,10 @@ async function finishUpdate(): Promise<void> {
     }
   }
   if (codexPluginInstalled()) {
-    spawnSync(process.execPath, [codexCLI(), 'plugin', 'marketplace', 'remove', 'avec-local'], { stdio: 'ignore' });
-    try { installCodexPlugin(); } catch { problems.push('The Codex plugin did not update. Run avec setup codex.'); }
+    try {
+      spawnSync(process.execPath, [await codexReady(), 'plugin', 'marketplace', 'remove', 'avec-local'], { stdio: 'ignore' });
+      await installCodexPlugin();
+    } catch { problems.push('The Codex plugin did not update. Run avec setup codex.'); }
   }
   pinInstalledPlugin();
   if (process.argv.includes('--start')) {
@@ -670,6 +729,6 @@ async function finishUpdate(): Promise<void> {
   const back = !!from && newer(from, install.version);
   console.log(back ? `Back on Avec ${install.version}.` : `Updated Avec ${from ? `${from} to ` : 'to '}${install.version}.${notes ? ` What changed: ${notes}` : ''}`);
   for (const problem of problems) console.log(problem);
-  console.log('Open a new Claude chat to use the new plugin.');
+  console.log(back ? 'Open a new Claude chat to use this version’s plugin.' : 'Open a new Claude chat to use the new plugin.');
   if (problems.length) process.exitCode = 1;
 }

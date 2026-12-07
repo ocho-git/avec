@@ -42,7 +42,7 @@ const chat = async ($: T[0], on: T[1], refuse = false) => {
 
 test("a chat gets Avec's tools from the plugin, and the tool server's copies are not offered there", async ($, on) => {
   const w = await chat($, on)
-  expect(w.registered).toEqual(['read_comment_context', 'reply_to_comment', 'build_app', 'capture_screens'])
+  expect(w.registered).toEqual(['read_comment_context', 'reply_to_comment', 'show_on_canvas', 'build_app', 'capture_screens'])
   expect((await $.tool.offer({ tool: 'mcp__plugin_avec_avec__reply_to_comment', for: 'list' } as never)).isOffered).toBe(false)
   expect((await $.tool.offer({ tool: 'mcp__plugin_avec_avec__approve', for: 'list' } as never)).isOffered).toBe(true)
 })

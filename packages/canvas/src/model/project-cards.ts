@@ -9,8 +9,9 @@ export interface ProjectCard extends CanvasCard {
   detail?: string;
   local?: boolean;
   platform?: 'ios' | 'web';
-  /** The project's worktrees on this Mac, by branch, newest first: shown under it, never as projects of their own. */
-  branches?: string[];
+  /** The project's worktrees on this Mac, by branch, newest first, each opening its own canvas: shown under it, never
+   * as projects of their own. */
+  branches?: { branch: string; href: string }[];
 }
 export interface SharedProjects {
   home: string;
@@ -25,7 +26,7 @@ export function localProjectCard(state: CanvasState, lane: Lane, search: string,
   return {
     id: lane.id, name: lane.title, role: 'owner', href: projectUrl(search, lane.id), imageBase,
     local: true, platform: lane.platform, detail: `On this Mac · ${lane.branch}`, activeAt: version?.createdAt ?? lane.createdAt,
-    ...(worktreeLanes(state.lanes, lane.id).length ? { branches: worktreeLanes(state.lanes, lane.id).map((w) => w.branch) } : {}),
+    ...(worktreeLanes(state.lanes, lane.id).length ? { branches: worktreeLanes(state.lanes, lane.id).map((w) => ({ branch: w.branch, href: projectUrl(search, w.id) })) } : {}),
     ...(frame ? { cover: { ...frame.image, ...(frame.viewport ? { viewport: frame.viewport } : {}), lane: lane.title, title: screen?.title ?? frame.subject.screenId } } : {}),
   };
 }

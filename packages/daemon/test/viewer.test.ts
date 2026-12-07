@@ -51,3 +51,31 @@ test('a viewer link signs a pane in as a viewer, who may read and comment but no
     assert.ok(owner.headers.getSetCookie().some((c) => c.startsWith(`avec_owner=${own.ownerKey}`)));
   } finally { await own.close(); }
 });
+
+test('the viewer beside a chat hears neither a chat\'s status, which carries its approval requests, nor its words', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'avec-viewer-'));
+  dirs.push(home);
+  const own = await startDaemon({ port: 0, home, tidyStills: false });
+  const at = `http://127.0.0.1:${own.port}`;
+  try {
+    const code = ((await (await fetch(`${at}/open/code`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ role: 'viewer' }) })).json()) as { code: string }).code;
+    const view = (await fetch(`${at}/open?code=${code}`, { redirect: 'manual' })).headers.getSetCookie().find((c) => c.startsWith('avec_view='))!.split(';')[0]!;
+    const listen = async (cookie: string) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${own.port}/sync`, { headers: { cookie } });
+      const heard: string[] = [];
+      ws.on('message', (raw) => heard.push(JSON.parse(String(raw)).t));
+      await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
+      ws.send(JSON.stringify({ t: 'conversations', targets: [{ laneId: 'lane_x', agent: 'claude' }] }));
+      ws.send(JSON.stringify({ t: 'chat', laneId: 'lane_x' }));
+      return { ws, heard };
+    };
+    const owner = await listen(`avec_owner=${own.ownerKey}`);
+    const viewer = await listen(view);
+    for (let i = 0; i < 100 && !(owner.heard.includes('conversation') && owner.heard.includes('chat')); i++) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(owner.heard.includes('conversation') && owner.heard.includes('chat'), 'the owner\'s own page hears both');
+    assert.ok(!viewer.heard.includes('conversation'), 'the viewer hears no chat status');
+    assert.ok(!viewer.heard.includes('chat'), 'nor a chat\'s words');
+    owner.ws.close(); viewer.ws.close();
+  } finally { await own.close(); }
+});

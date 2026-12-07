@@ -1,11 +1,11 @@
-import { laneOfTake, type CanvasState, type Op, framesOf } from '@avec/protocol';
+import { own, laneOfTake, type CanvasState, type Op, framesOf } from '@avec/protocol';
 
 /** Fail closed: only operations belonging to this project may leave its Mac. */
 export function projectOp(op: Op, laneId: string, state: CanvasState, removed: Map<string, string>, host?: string): boolean {
   const mine = (id: string | undefined) => id === laneId || (id !== undefined && laneOfTake(state, id) === laneId);
   if ('laneId' in op) return mine(op.laneId);
-  if ('threadId' in op) return mine(state.threads[op.threadId]?.anchor.laneId);
-  if ('commentId' in op) return mine(state.threads[state.comments[op.commentId]?.threadId ?? '']?.anchor.laneId);
+  if ('threadId' in op) return mine(own(state.threads, op.threadId)?.anchor.laneId);
+  if ('commentId' in op) return mine(own(state.threads, state.comments[op.commentId]?.threadId ?? '')?.anchor.laneId);
   if ('iterationId' in op) return mine(state.iterations[op.iterationId]?.laneId);
   switch (op.type) {
     case 'lane.registered': return mine(op.lane.id);
@@ -13,7 +13,7 @@ export function projectOp(op: Op, laneId: string, state: CanvasState, removed: M
     case 'frame.captured': return mine(op.frame.laneId);
     case 'frames.captured': return framesOf(op).every((f) => mine(f.laneId));
     case 'thread.opened': return mine(op.thread.anchor.laneId);
-    case 'comment.added': return mine(state.threads[op.comment.threadId]?.anchor.laneId);
+    case 'comment.added': return mine(own(state.threads, op.comment.threadId)?.anchor.laneId);
     case 'iteration.asked': return mine(op.iteration.laneId);
     case 'stroke.added': return mine(op.stroke.anchor.laneId);
     case 'media.added': return mine(op.media.laneId);

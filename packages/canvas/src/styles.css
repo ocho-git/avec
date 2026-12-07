@@ -3223,16 +3223,27 @@ button:disabled {
 /* On this Mac's own page: who was just allowed to prompt it, and whose request it is running. */
 .mac-notices {
   position: absolute;
-  left: 50%;
-  top: calc(var(--bar) + env(safe-area-inset-top) + 10px);
-  transform: translateX(-50%);
+  /* Under the two rail heads (52 points tall, the edge from the top), and between the rails when one is open, so
+     a notice covers nothing of the canvas's own controls. */
+  left: calc(var(--edge) + var(--notices-left, 0px));
+  right: calc(var(--edge) + var(--notices-right, 0px));
+  top: calc(var(--bar) + env(safe-area-inset-top) + var(--edge) + 52px + 10px);
   z-index: 15;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  max-width: calc(100% - 32px);
   pointer-events: none;
+}
+
+@media (min-width: 641px) {
+  .app:has(.rail-left[data-open='true']) .mac-notices {
+    --notices-left: calc(var(--rail-w) + var(--edge));
+  }
+
+  .app:has(.rail-right[data-open='true']) .mac-notices {
+    --notices-right: calc(var(--rail-w-right, var(--rail-w)) + var(--edge));
+  }
 }
 
 .mac-notice {
@@ -3274,6 +3285,121 @@ button:disabled {
 /* A quiet notice that can still be dismissed. */
 .mac-notice[data-quiet]:has(.icon-button) {
   padding-right: 8px;
+}
+
+/* The card a change made for someone else waits on, on its Mac's own page: a title, one line of facts, at most a
+   note or two, and the answers on their own row. Wraps instead of cutting words off. */
+.hold-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 440px;
+  max-width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--hairline), var(--shadow);
+  color: var(--text);
+  text-align: left;
+  pointer-events: auto;
+  animation: arrive 180ms var(--ease);
+}
+
+.hold-card[data-quiet] {
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.hold-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hold-card-body p {
+  margin: 0;
+}
+
+.hold-card-title {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  overflow-wrap: anywhere;
+}
+
+.hold-card[data-quiet] .hold-card-title {
+  font-weight: 500;
+}
+
+.hold-card-meta {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dim);
+}
+
+.hold-card-note {
+  position: relative;
+  margin-top: 6px !important;
+  padding-left: 14px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dim);
+  text-wrap: pretty;
+}
+
+.hold-card-note::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.hold-card-note[data-tone='warn']::before {
+  background: var(--orange);
+}
+
+.hold-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.hold-card-button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  background: var(--press);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  transition: background-color 120ms var(--ease), filter 120ms var(--ease);
+}
+
+.hold-card-button[data-strong] {
+  background: var(--accent);
+  color: #fff;
+}
+
+.hold-card-button:active {
+  filter: brightness(0.92);
+}
+
+.hold-card-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .hold-card-button:hover {
+    filter: brightness(0.96);
+  }
 }
 
 /* Other people on a shared canvas. Cursors sit in the layer that pans and zooms, and are drawn page-sized. */
@@ -6660,7 +6786,8 @@ button:disabled {
 /* Under the title: the projects and, beside them from the same top line as the first card, the guide. */
 .home-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 560px;
+  /* The guide is a short card: it takes the room it needs, so two projects sit side by side at laptop widths. */
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
   gap: 32px;
   align-items: start;
 }
@@ -6881,11 +7008,19 @@ button:disabled {
 }
 
 .card-branches {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  margin: 8px 18px 0;
+  font-size: 13px;
+  line-height: 18px;
   color: var(--dim);
+}
+
+.card-branches a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.card-branches a:hover {
+  text-decoration: underline;
 }
 
 .card-agent {
@@ -8655,4 +8790,88 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   flex: 1 1 auto;
   min-height: 0;
   border-radius: 0;
+}
+
+/* The Mac's home page: what waits on its owner, above the projects. Nothing at all when nothing waits. */
+.waiting {
+  margin: 0 0 32px;
+}
+
+.waiting-title {
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--dim);
+}
+
+.waiting-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.waiting-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 520px;
+}
+
+.waiting-item .hold-card {
+  width: auto;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.waiting-item[aria-busy] .hold-card {
+  opacity: 0.6;
+}
+
+.waiting-project {
+  align-self: flex-start;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.waiting-project:hover {
+  text-decoration: underline;
+}
+
+.waiting-problem {
+  margin: -20px 0 32px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--red);
+}
+
+/* The home page's own details, from the design pass. */
+.home-bar .rail-share {
+  background: transparent;
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+@media (hover: hover) {
+  .home-bar .rail-share:hover {
+    background: var(--card);
+    color: var(--text);
+  }
+}
+
+.home-bar .rail-share:active {
+  background: var(--stage);
+}
+
+.home .account-quiet code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--text);
+  font: 12px/1 ui-monospace, 'SF Mono', Menlo, monospace;
 }

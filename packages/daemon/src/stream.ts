@@ -9,13 +9,14 @@
 // its table, the home button). Nothing that arrives this way can run a command on the Mac.
 import type { ChildProcess } from 'node:child_process';
 import { WebSocket } from 'ws';
-import { RUNGS, isRung, levelOn, rungByte, rungSize, type Rung } from '@avec/protocol';
+import { own, RUNGS, isRung, levelOn, rungByte, rungSize, type Rung } from '@avec/protocol';
 import type { Simulator } from './capture/simulator.ts';
 import type { Lanes } from './lanes.ts';
 import { parseInput } from './live.ts';
 import { rescaleHelper, startRescale } from './rescale.ts';
 import type { ShareConfig } from './share.ts';
 import type { Store } from './store.ts';
+import { guarded } from './guard.ts';
 
 /** Cuts serve-sim's AVCC stream into its chunks: a 4-byte length, then that many bytes (a tag and its payload). */
 export class Chunks {
@@ -79,17 +80,17 @@ export class Broadcast {
     const ws = new WebSocket(`${this.#config.url.replace(/^http/, 'ws')}/c/${this.#config.canvasId}/stream/host`, { headers: this.#headers() });
     this.#ws = ws;
     let alive = true;
-    const beat = setInterval(() => {
+    const beat = setInterval(guarded('the stream beat', () => {
       if (!alive) return void ws.terminate();
       alive = false;
       if (ws.readyState === WebSocket.OPEN) ws.send('ping');
-    }, 30_000);
+    }), 30_000);
     beat.unref();
     ws.on('open', () => {
       this.status.connected = true;
       this.#retry = 1000;
     });
-    ws.on('message', (raw, binary) => {
+    ws.on('message', guarded('a stream message', (raw, binary) => {
       alive = true;
       if (binary) return;
       const text = String(raw);
@@ -129,7 +130,7 @@ export class Broadcast {
       } else if (m.t === 'input' && typeof m.person === 'string' && typeof m.input === 'string') {
         this.#input(m.person, m.input);
       }
-    });
+    }));
     ws.on('error', () => undefined);
     ws.on('close', () => {
       clearInterval(beat);
@@ -191,7 +192,7 @@ export class Broadcast {
   #input(person: string, raw: string): void {
     const live = this.#simulator();
     if (!live || live.sim.queue.busy) return;
-    const lane = this.#store.state.lanes[live.laneId];
+    const lane = own(this.#store.state.lanes, live.laneId);
     if (levelOn(this.#store.state, lane, person, this.#lanes.here) < 2) return;
     const input = parseInput(raw);
     if (!input) return;

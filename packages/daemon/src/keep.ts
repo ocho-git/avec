@@ -1,3 +1,4 @@
+import { own } from '@avec/protocol';
 // Looking after the stills on this Mac: moving ones stored the old way (a file each) into the tile store,
 // and, when the owner has switched it on, letting go of old ones.
 import { rmSync, statSync } from 'node:fs';
@@ -64,16 +65,16 @@ export function oldStills(state: CanvasState, now: number, days: number): string
   const keep = new Set<string>();
   for (const lane of Object.values(state.current)) {
     for (const id of Object.values(lane)) {
-      const frame = state.frames[id];
+      const frame = own(state.frames, id);
       if (!frame) continue;
       keep.add(frame.image.hash);
-      const before = frame.change && state.frames[frame.change.fromFrameId];
+      const before = frame.change && own(state.frames, frame.change.fromFrameId);
       if (before) keep.add(before.image.hash);
     }
   }
   // A comment promises its original reference even after normal history retention expires.
   for (const thread of Object.values(state.threads ?? {})) {
-    const reference = state.frames[thread.anchor.web?.referenceFrameId ?? ''];
+    const reference = own(state.frames, thread.anchor.web?.referenceFrameId ?? '');
     if (reference) keep.add(reference.image.hash);
   }
   for (const media of Object.values(state.media)) keep.add(media.image.hash);

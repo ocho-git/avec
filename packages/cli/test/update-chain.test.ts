@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_LABEL, launchLabel } from '../../daemon/src/launch-label.ts';
+import { fakeLaunchctl } from './fixtures/launchctl.ts';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const arch = process.arch === 'x64' ? 'x64' : 'arm64';
@@ -66,12 +68,14 @@ test('install, start, update, roll back, and go back by itself from a version th
   });
   await new Promise<void>((r) => github.listen(0, '127.0.0.1', r));
   const port = await freePort();
+  // launchd is a stand-in: the real one would load, start and stop a LaunchAgent for real.
+  const launchd = fakeLaunchctl(dir);
   const env: NodeJS.ProcessEnv = {
-    ...process.env, HOME: home, AVEC_HOME: avecHome, AVEC_PORT: String(port), AVEC_NO_UPDATE_CHECK: '1',
+    ...process.env, ...launchd.env, HOME: home, AVEC_HOME: avecHome, AVEC_PORT: String(port), AVEC_NO_UPDATE_CHECK: '1',
     AVEC_RELEASES: `http://127.0.0.1:${(github.address() as { port: number }).port}`,
     CLAUDE_CONFIG_DIR: join(home, 'claude'), CODEX_HOME: join(home, 'codex'), PATH: `${bin}:${process.env.PATH}`,
   };
-  delete env.AVEC_DAEMON;
+  delete env.AVEC_DAEMON; delete env.XPC_SERVICE_NAME;
   // Async: the stand-in for GitHub answers from this same process.
   const avec = (...args: string[]) => new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
     const child = spawn(join(prefix, 'bin', 'avec'), args, { env });
@@ -91,6 +95,10 @@ test('install, start, update, roll back, and go back by itself from a version th
   execFileSync('/bin/sh', [join(root, 'scripts/install-release.sh'), join(dir, versions['1.0.0']), prefix], { stdio: 'ignore' });
   assert.equal((await avec('start')).status, 0);
   assert.equal(await health(), true);
+  const label = launchLabel(avecHome, port);
+  assert.notEqual(label, DEFAULT_LABEL);
+  assert.ok(existsSync(join(home, 'Library', 'LaunchAgents', `${label}.plist`)), 'the LaunchAgent is in the scratch home, under its own label');
+  assert.ok(launchd.calls().some((c) => c.startsWith('bootstrap')));
 
   const updated = await avec('update');
   assert.equal(updated.status, 0, updated.stderr);
@@ -117,4 +125,5 @@ test('install, start, update, roll back, and go back by itself from a version th
   assert.equal(await health(), true, 'the version before runs again');
   assert.equal(JSON.parse(readFileSync(join(avecHome, 'auto-update.json'), 'utf8')).failed, '3.0.0');
   assert.equal(existsSync(join(prefix, 'previous')), false, 'and rollback cannot land on the version that failed');
+  assert.ok(launchd.calls().every((c) => !c.split(' ').some((a) => a.endsWith(`/${DEFAULT_LABEL}`))), 'never Avec\'s own label');
 });

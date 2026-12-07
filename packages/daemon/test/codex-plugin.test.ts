@@ -42,7 +42,7 @@ test('installed Codex plugin starts with literal args, reads context and builds 
   try {
     assert.equal((await call('initialize')).serverInfo.name, 'avec');
     const list = (await call('tools/list')).tools;
-    assert.deepEqual(list.map((t: any) => t.name), ['read_comment_context', 'reply_to_comment', 'build_app', 'capture_screens']);
+    assert.deepEqual(list.map((t: any) => t.name), ['read_comment_context', 'reply_to_comment', 'build_app', 'capture_screens', 'show_on_canvas']);
     const context = await call('tools/call', { name: 'read_comment_context', arguments: { thread: 'th_test' } });
     assert.match(context.content[0].text, /Use plain text colour/);
     // No cwd, and neither the folder it runs in nor its session is a known lane: it asks for one.

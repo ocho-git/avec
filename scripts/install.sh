@@ -32,7 +32,7 @@ avec_install() {
   name="avec-$version-darwin-$arch.tar.gz"
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT HUP INT TERM
-  echo "Downloading Avec $version…"
+  echo "Downloading Avec ${version}…"
   curl -fsSL -o "$work/$name" "$base/$repo/releases/download/$tag/$name"
   curl -fsSL -o "$work/$name.sha256" "$base/$repo/releases/download/$tag/$name.sha256"
   # The signature first, then the checksum, and only then is anything unpacked.

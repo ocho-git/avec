@@ -17,3 +17,4 @@ export * from './signing.ts';
 export * from './progress.ts';
 export * from './shape.ts';
 export * from './slices.ts';
+export * from './status-words.ts';

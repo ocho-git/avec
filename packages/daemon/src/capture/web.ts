@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { createRequire } from 'node:module';
-import { captureAppearances, type Lane } from '@avec/protocol';
+import { own, captureAppearances, type Lane } from '@avec/protocol';
 import { readMap } from './flows.ts';
 import { Stills } from './stills.ts';
 import type { Store } from '../store.ts';
@@ -37,7 +37,7 @@ export async function prepareBrowser(): Promise<void> {
 async function captureWebNow(store: Store, lane: Lane, origin: string, versionId: string, signal?: AbortSignal, progress?: (done: number, total: number) => void, subjects?: ReadonlySet<string>) {
   const started = Date.now(), read = readMap(lane.repoRoot);
   if (!read || 'problems' in read || !read.map.app.web) throw Error('Configure the web screen map first.');
-  const tree = store.state.versions[versionId]?.tree;
+  const tree = own(store.state.versions, versionId)?.tree;
   await assertCaptureTree(lane.repoRoot, tree);
   signal?.throwIfAborted();
   await prepareBrowser();
@@ -88,7 +88,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
         // Publish each finished preview and release its PNG before navigating to the next page.
         await stills.done();
         // Prepare the tiny initial viewport once, before an overview asks for it.
-        const saved = store.state.frames[stills.frames.at(-1)!];
+        const saved = own(store.state.frames, stills.frames.at(-1)!);
         if (saved) await Promise.all([160, 320].map(width => imageFile(store, saved.image.hash, width, { top: 0, height: Math.min(saved.image.height, recipe.viewport.height * WEB_CAPTURE_SCALE), priority: 20, signal })));
         delete failures[webSubjectKey(screen.id,state.id,appearance)]; saveFailures();
       } catch (error) {
