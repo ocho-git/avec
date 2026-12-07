@@ -25,15 +25,18 @@ type Shot = { frames: Id[]; problems: string[] };
  * whole scrolling screen, to be run in the background: each exact still replaces its preview as the same screen of
  * the same version, and the pass stops when something newer comes.
  */
-export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, tree: string, versionId: Id, assertTree: () => void | Promise<void>): Promise<(Shot & { exact?: () => Promise<void> }) | undefined> {
-  if (!hot.usable(lane, map) || hot.running(lane.id) === undefined) return undefined;
+export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, tree: string, versionId: Id, assertTree: () => void | Promise<void>, again = true): Promise<(Shot & { exact?: () => Promise<void> }) | undefined> {
+  if (!hot.usable(lane, map) || (hot.running(lane.id) === undefined && !hot.canRestart(lane.id))) return undefined;
   // Exact stills still being taken for an older change stop: this one is newer.
   hot.supersede(lane.id);
   const started = Date.now();
   // The engine compiles the files as they are on disk, and the checks before it read the version's tree: the two must be
   // the same before the reload and after it, or the pictures would be of code that is not this version's.
   await assertTree();
-  const result = await sim.queue.run(() => hot.reload(lane, sim, tree));
+  // A host that stopped by itself is started again from its build with the change loaded, once, before a build.
+  const load = () => sim.queue.run(() => (hot.running(lane.id) === undefined ? hot.restart(lane, map, sim, tree) : hot.reload(lane, sim, tree)));
+  let result = await load();
+  if (result.kind === 'rebuild' && result.stopped && hot.canRestart(lane.id)) result = await load();
   if (result.kind === 'waits') throw new Error(RELOAD_WAITS);
   if (result.kind !== 'rebuild') {
     try { await assertTree(); } catch (error) {
@@ -46,18 +49,27 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
     console.log(`${new Date().toISOString()} ${lane.title}: building instead of reloading, because ${result.reason}`);
     return undefined;
   }
-  // Did not compile: said with file and line, as a failed build is, and the last good stills stay. A host stopped with
-  // some files already loaded is started again on the code it was built with, before anything else is shown.
+  // Did not compile: said with file and line, as a failed build is, and the last good stills stay. Nothing was loaded.
   if (result.kind === 'failed') {
-    if (result.relaunch) await launchHot(hot, lane, map, sim, result.relaunch);
     throw new Error(`The app did not build.\n${result.errors.join('\n')}`);
   }
-  const reloaded = `reloaded ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms`;
+  const reloaded = `${result.restarted ? 'started the preview host again and ' : ''}reloaded ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms`;
+  // Stopped after the reload, while drawing: started again with the change, once; then a build.
+  const crashed = (): Promise<undefined | (Shot & { exact?: () => Promise<void> })> => {
+    if (again && !result.restarted) {
+      hot.lost(lane.id);
+      console.log(`${new Date().toISOString()} ${lane.title}: the preview host stopped after a reload; starting it again with the change`);
+      return reloadPreviews(hot, store, lane, map, sim, tree, versionId, assertTree, false);
+    }
+    hot.forget(lane.id);
+    console.log(`${new Date().toISOString()} ${lane.title}: the preview host stopped after a reload; building it again`);
+    return Promise.resolve(undefined);
+  };
   const own = hot.drawsSizes(lane) ? ownSize(sim.screen) : undefined;
   if (!own) {
     // A host file from before off-screen drawing, or a simulator of a size Avec does not know: exact stills first.
     const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, { open: (preview) => hot.open(lane, sim, preview) });
-    if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) return crashed(hot, lane);
+    if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) return crashed();
     const exact = Date.now();
     const chosen = hot.chosen(lane.id);
     const others = otherSizes(sim.screen, mapSizes(map)).filter((s) => chosen.has(s.name));
@@ -73,7 +85,7 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
   const others = otherSizes(own, mapSizes(map)).filter((s) => chosen.has(s.name));
   const drawn = await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, [own, ...others], own));
   hot.drew(lane.id, { versionId, map, tree, sizes: new Set(others.map((s) => s.name)) });
-  if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) return crashed(hot, lane);
+  if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) return crashed();
   const kinds = (kind: TallKind) => [...drawn.tall].filter(([, k]) => k === kind).map(([state]) => state);
   const tall = [kinds('whole').length ? `whole: ${kinds('whole').join(', ')}` : '', kinds('first').length ? `first screen only: ${kinds('first').join(', ')}` : ''].filter(Boolean).join('; ');
   console.log(`${new Date().toISOString()} ${lane.title}: ${reloaded}, previews at its own size in ${drawing - started + (drawn.ownMs ?? 0)} ms, ${drawn.frames.length} previews in ${Date.now() - started} ms${tall ? ` (scrolling screens ${tall})` : ''}`);
@@ -147,7 +159,7 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
       join: (key, shot, live) => joinExact(store, lane, versionId, key, shot, ownSize(sim.screen)?.top ?? statusBarPoints, (d) => { matched = Math.max(matched, d); }, { screen: live, preview: hot.liveOf(lane.id, versionId, key) }),
     });
     const alive = await sim.queue.run(() => hot.alive(lane.id, sim));
-    if (!alive) hot.forget(lane.id);
+    if (!alive) hot.lost(lane.id);
     console.log(`${new Date().toISOString()} ${lane.title}: ${shot.frames.length} exact still${shot.frames.length === 1 ? '' : 's'} in ${Date.now() - started} ms${changed.size > take.size ? ` (${changed.size - take.size} not in view wait)` : ''} (at most ${(matched * 100).toFixed(2)}% of a screen apart from its preview)${carried ? `, ${carried} carried over unchanged` : ''}${shot.dropped ? ', then stopped: something newer came' : ''}${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}${alive ? '' : '; the preview host stopped'}`);
   } catch (error) {
     console.error(`${new Date().toISOString()} ${lane.title}: the exact stills were not taken: ${error instanceof Error ? error.message : error}`);
@@ -210,12 +222,6 @@ export function carryExact(store: Store, lane: Lane, map: ScreenMap, versionId: 
 }
 
 /** It crashed drawing the new code: build and launch it again, as if it had never reloaded. */
-function crashed(hot: HotHosts, lane: Lane): undefined {
-  hot.forget(lane.id);
-  console.log(`${new Date().toISOString()} ${lane.title}: the preview host stopped after a reload; building it again`);
-  return undefined;
-}
-
 /**
  * Today's path for the preview stills: build, a launch and a still per state, with coverage. With hot reload the
  * build has its settings; `ready` says the host can be launched with the library once the capture is done (`launchHot`).

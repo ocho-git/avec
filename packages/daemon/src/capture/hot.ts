@@ -43,13 +43,19 @@ export const IN_VIEW_MS = 10 * 60_000, CHOSEN_MS = 30 * 60_000;
 
 /** How often a reload that has not finished checks that the host still runs. */
 export const GONE_EVERY_MS = 2000;
+/**
+ * Past this many files changed since the build, or a reload this slow, the next change is a build, which becomes the
+ * new start: each reload compiles every file changed since the build again.
+ */
+export const RELOAD_MAX_FILES = 8, RELOAD_MAX_MS = 6000;
 export const RELOAD_HOOK = 'INJECTION_BUNDLE_NOTIFICATION';
 
 export type ReloadResult =
-  | { kind: 'reloaded'; ms: number; files: string[] }
-  /** `relaunch`: some files had loaded before one failed, so the host was stopped; start it again on this tree. */
-  | { kind: 'failed'; errors: string[]; relaunch?: string }
-  | { kind: 'rebuild'; reason: string }
+  /** `restarted`: the host had stopped, and was started again from its build with the change loaded (`restart`). */
+  | { kind: 'reloaded'; ms: number; files: string[]; restarted?: true }
+  | { kind: 'failed'; errors: string[] }
+  /** `stopped`: the host stopped by itself; it can be started again with the change (`restart`) before a build. */
+  | { kind: 'rebuild'; reason: string; stopped?: true }
   | { kind: 'waits' };
 
 /** The key of a project's second host, on the iPhone Duo's simulator. */
@@ -85,6 +91,10 @@ interface Host {
   requests: string;
   /** How much of the log has been read. */
   read: number;
+  /** Every file loaded since the build, by absolute path: each reload loads all of them again, as one library. */
+  loaded: Set<string>;
+  /** How long the last reload took. */
+  lastMs?: number;
 }
 
 /** What a redraw drew. `sizes`: the other sizes drawn, by name; the project's own is always drawn. */
@@ -116,8 +126,11 @@ export interface HotOptions {
   prepare?: (lane: Lane) => Promise<void>;
   library?: (home: string) => Promise<string>;
   build?: typeof buildAndInstall;
-  /** How long one file's reload may take. */
+  /** How long a reload may take. */
   reloadMs?: number;
+  /** The caps on reloading (RELOAD_MAX_FILES, RELOAD_MAX_MS). */
+  maxFiles?: number;
+  maxMs?: number;
   /** How long drawing a set of sizes may take. */
   drawMs?: number;
 }
@@ -143,6 +156,8 @@ export class HotHosts {
   #live = new Map<string, PointRect[]>();
   /** Hosts known to be in front since their last reload or launch: no need to bring them forward again. */
   #front = new Set<string>();
+  /** What a host that stopped by itself ran: the tree it was built from, for `restart`. */
+  #lost = new Map<string, { launched: string }>();
   /** Counts what makes a lane's pictures in the background out of date: a newer change, someone opening a state live. */
   #generation = new Map<string, number>();
 
@@ -208,7 +223,7 @@ export class HotHosts {
       SIMCTL_CHILD_AVEC_RELOAD_LOG: log,
       SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests,
     }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-HotReloadingBuildLogsDir', commands.log, '-avecNow', map.app.clock ?? defaultClock);
-    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, launched: tree, log, requests, read: 0 };
+    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, launched: tree, log, requests, read: 0, loaded: new Set() };
     const started = await this.#until(entry, (events) => events.some((e) => e.event === 'started'), 15_000);
     if (!started) return false;
     this.#hosts.set(key, entry);
@@ -288,61 +303,66 @@ export class HotHosts {
     if (!host) return { kind: 'rebuild', reason: 'no preview host was running with hot reload' };
     if (!(await this.mayRunNow(lane))) return { kind: 'waits' };
     if (!(await this.alive(key, sim))) {
-      this.forget(key);
-      return { kind: 'rebuild', reason: 'the preview host had stopped' };
+      this.lost(key);
+      return { kind: 'rebuild', reason: 'the preview host had stopped', stopped: true };
     }
     const checked = this.check(lane, host.tree, tree);
     if ('reason' in checked) return { kind: 'rebuild', reason: checked.reason };
+    if (!checked.files.length) {
+      host.tree = tree;
+      return { kind: 'reloaded', ms: 0, files: [] };
+    }
+    // Every file changed since the build goes into one library, checked against the code the host was built with. A
+    // file loaded before and changed back is loaded again: its last library still holds the code it had then.
+    const since = this.check(lane, host.launched, tree);
+    if ('reason' in since) return { kind: 'rebuild', reason: since.reason };
+    const files = [...new Set([...since.files, ...host.loaded])].sort();
+    if (files.length > (this.#options.maxFiles ?? RELOAD_MAX_FILES)) return { kind: 'rebuild', reason: `${files.length} files changed since the build: a build makes this the new start` };
+    if (host.lastMs !== undefined && host.lastMs > (this.#options.maxMs ?? RELOAD_MAX_MS)) return { kind: 'rebuild', reason: `the last reload took ${(host.lastMs! / 1000).toFixed(1)} s: a build makes this the new start` };
     const started = Date.now();
     // A host behind another app is suspended by iOS and reads no request (seen after the flows were walked).
     await this.#toFront(host, key, sim);
-    const errors: string[] = [];
-    let loaded = 0;
-    // All or nothing: a host left with some files new and some old would show code of no version.
-    const mixed = async (result: ReloadResult): Promise<ReloadResult> => {
-      if (!loaded) return result;
-      const launched = host.launched;
+    // Asked again just before the code goes in: a reload runs project code, as a build does.
+    if (!(await this.mayRunNow(lane, true))) return { kind: 'waits' };
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const request = join(host.requests, `${id}.request`);
+    writeFileSync(`${request}.part`, files.join('\n'));
+    renameSync(`${request}.part`, request);
+    const names = checked.files.map((f) => relative(lane, f)).join(', ');
+    const seen: ReloadEvent[] = [];
+    const events = await this.#until(host, (all) => all.some((e) => e.request === id && e.event === 'finished'), this.#options.reloadMs ?? 60_000, seen, async () => !(await this.alive(key, sim)));
+    const mine = (events ?? []).filter((e) => e.request === id);
+    if (!events) {
+      const stopped = !(await this.alive(key, sim));
+      if (stopped) this.lost(key);
+      else await this.stop(lane.id, sim, key);
+      // What the engine said last, so the log shows where it stopped.
+      const last = seen.filter((e) => e.request === id && e.event !== 'finished').at(-1);
+      console.log(`${new Date().toISOString()} ${lane.title}: the reload of ${names} stopped after: ${last ? `${last.event}${last.detail ? ` ${last.detail}` : ''}` : 'nothing'}`);
+      return stopped ? { kind: 'rebuild', reason: `the preview host stopped during the reload of ${names}`, stopped: true } : { kind: 'rebuild', reason: `the reload of ${names} did not finish` };
+    }
+    // The engine compiles every file before it links: one that does not compile loads nothing, and the host keeps
+    // the code it had.
+    const failed = mine.filter((e) => e.event === 'error').map((e) => e.detail ?? '').filter(Boolean);
+    if (failed.length || mine.some((e) => e.event === 'failed')) {
+      const which = mine.filter((e) => e.event === 'failed').map((e) => `${e.file ?? 'a file'} did not compile`);
+      return { kind: 'failed', errors: [...new Set(failed.length ? failed : which.length ? which : [`${names} did not compile`])] };
+    }
+    // The engine itself saw a type change, or could not find what to replace. It may have loaded the code anyway
+    // on its own retry, so the host is not trusted after this.
+    const doubt = mine.find((e) => e.event === 'needsRebuild' || e.event === 'problem');
+    if (doubt || !mine.some((e) => e.event === 'reloaded')) {
       await this.stop(lane.id, sim, key);
-      return result.kind === 'failed' ? { ...result, relaunch: launched } : result;
-    };
-    for (const file of checked.files) {
-      // Asked again just before each file's code goes in: a reload runs project code, as a build does.
-      if (!(await this.mayRunNow(lane, true))) return mixed({ kind: 'waits' });
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const request = join(host.requests, `${id}.request`);
-      writeFileSync(`${request}.part`, file);
-      renameSync(`${request}.part`, request);
-      const seen: ReloadEvent[] = [];
-      const events = await this.#until(host, (all) => all.some((e) => e.request === id && e.event === 'finished'), this.#options.reloadMs ?? 60_000, seen, async () => !(await this.alive(key, sim)));
-      const mine = (events ?? []).filter((e) => e.request === id);
-      if (!events) {
-        const stopped = !(await this.alive(key, sim));
-        await this.stop(lane.id, sim, key);
-        // What the engine said last, so the log shows where it stopped.
-        const last = seen.filter((e) => e.request === id && e.event !== 'finished').at(-1);
-        console.log(`${new Date().toISOString()} ${lane.title}: the reload of ${relative(lane, file)} stopped after: ${last ? `${last.event}${last.detail ? ` ${last.detail}` : ''}` : 'nothing'}`);
-        return { kind: 'rebuild', reason: stopped ? `the preview host stopped during the reload of ${relative(lane, file)}` : `the reload of ${relative(lane, file)} did not finish` };
-      }
-      const failed = mine.filter((e) => e.event === 'error').map((e) => e.detail ?? '').filter(Boolean);
-      if (failed.length || mine.some((e) => e.event === 'failed')) {
-        errors.push(...(failed.length ? failed : [`${relative(lane, file)} did not compile`]));
-        return mixed({ kind: 'failed', errors: [...new Set(errors)] });
-      }
-      // The engine itself saw a type change, or could not find what to replace. It may have loaded the code anyway
-      // on its own retry, so the host is not trusted after this.
-      const doubt = mine.find((e) => e.event === 'needsRebuild' || e.event === 'problem');
-      if (doubt || !mine.some((e) => e.event === 'reloaded')) {
-        await this.stop(lane.id, sim, key);
-        return { kind: 'rebuild', reason: doubt?.detail?.slice(0, 200) ?? `the reload of ${relative(lane, file)} did not take` };
-      }
-      loaded++;
+      return { kind: 'rebuild', reason: doubt?.detail?.slice(0, 200) ?? `the reload of ${names} did not take` };
     }
     if (!(await this.alive(key, sim))) {
-      this.forget(key);
-      return { kind: 'rebuild', reason: 'the preview host stopped during the reload' };
+      this.lost(key);
+      return { kind: 'rebuild', reason: 'the preview host stopped during the reload', stopped: true };
     }
+    host.loaded = new Set(files);
+    host.lastMs = Date.now() - started;
     host.tree = tree;
-    return { kind: 'reloaded', ms: Date.now() - started, files: checked.files.map((f) => relative(lane, f)) };
+    return { kind: 'reloaded', ms: host.lastMs, files: checked.files.map((f) => relative(lane, f)) };
   }
 
   /** Another app came to the front of this simulator (the app for flows, the live view): the host is behind it now. */
@@ -505,7 +525,7 @@ export class HotHosts {
     }
     if (!done) {
       problems.push(dead ? 'the preview host stopped while drawing previews' : 'the preview host did not finish drawing previews');
-      if (dead || !(await this.alive(lane.id, sim))) this.forget(lane.id);
+      if (dead || !(await this.alive(lane.id, sim))) this.lost(lane.id);
     }
     return problems;
   }
@@ -519,8 +539,47 @@ export class HotHosts {
     }
   }
 
+  /**
+   * A host that stopped by itself: forgotten, but the tree it was built from is kept, so the next change can start it
+   * again with every changed file as one library (`restart`) rather than build.
+   */
+  lost(key: string): void {
+    const host = this.#hosts.get(key);
+    if (!host) return;
+    this.forget(key);
+    this.#lost.set(key, { launched: host.launched });
+  }
+
+  /** Whether a host that stopped by itself can be started again from its build (`lost`). */
+  canRestart(key: string): boolean {
+    return this.#lost.has(key);
+  }
+
+  /**
+   * Starts a host that stopped by itself again from its build, and loads every file changed since as one library.
+   * Seconds, where a build takes minutes. A host that had loaded several libraries one after another crashed in SwiftUI
+   * (docs/FAST-CAPTURE.md); a fresh host with one library has not. Once: if this fails, the next change builds.
+   */
+  async restart(lane: Lane, map: ScreenMap, sim: Sim, tree: string, key = lane.id): Promise<ReloadResult> {
+    const last = this.#lost.get(key);
+    this.#lost.delete(key);
+    if (!last) return { kind: 'rebuild', reason: 'no preview host to start again' };
+    if (!(await this.mayRunNow(lane))) return { kind: 'waits' };
+    const started = Date.now();
+    if (!(await this.launch(lane, map, sim, last.launched, key))) {
+      return (await this.mayRunNow(lane)) ? { kind: 'rebuild', reason: 'the preview host did not start again' } : { kind: 'waits' };
+    }
+    this.#front.add(key);
+    const result = await this.reload(lane, sim, tree, key);
+    if (result.kind === 'reloaded') return { ...result, ms: Date.now() - started, restarted: true };
+    // Started again, and this stopped it too: the next change builds.
+    if (result.kind === 'rebuild') this.#lost.delete(key);
+    return result.kind === 'rebuild' ? { kind: 'rebuild', reason: result.reason } : result;
+  }
+
   /** Forgets the lane's host: the next change goes through today's build. */
   forget(laneId: string): void {
+    this.#lost.delete(laneId);
     this.#front.delete(laneId);
     const host = this.#hosts.get(laneId);
     if (host) rmSync(host.requests, { recursive: true, force: true });

@@ -3,7 +3,8 @@ import InjectionLite
 
 // Avec's side of hot reload, inside the preview host.
 //
-// Requests: Avec writes `<id>.request` into $AVEC_RELOAD_REQUESTS, holding one source path. Each is reloaded in turn.
+// Requests: Avec writes `<id>.request` into $AVEC_RELOAD_REQUESTS, holding source paths, one a line: every file changed
+// since the build, loaded as one library. Requests are taken in turn.
 // Events: one JSON line each in $AVEC_RELOAD_LOG:
 //   {"t":…, "event":"started"|"begin"|"compiling"|"compiled"|"failed"|"error"|"needsRebuild"|"problem"|"said"|"reloaded"|"finished",
 //    "request":…, "file":…, "detail":…}
@@ -51,12 +52,13 @@ private func watch(_ folder: String) {
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasSuffix(".request") }.sorted()
         guard let name = names.first else { return }
         let file = (folder as NSString).appendingPathComponent(name)
-        let source = (try? String(contentsOfFile: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sources = ((try? String(contentsOfFile: file, encoding: .utf8)) ?? "").split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let source = sources.joined(separator: "\n")
         try? FileManager.default.removeItem(atPath: file)
         busy = true
         lock.lock(); request = String(name.dropLast(".request".count)); lock.unlock()
         emit("begin", file: source)
-        lite.avecReload(source: source) {
+        lite.avecReload(sources: sources) {
             // Printed lines reach the tee a moment later: let them in before saying it is finished.
             DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(100)) {
                 emit("finished", file: source)

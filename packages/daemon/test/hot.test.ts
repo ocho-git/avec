@@ -51,6 +51,8 @@ const treeOf = (root: string) => { const index = join(root, '.git', 'avec-test-i
 function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsRebuild' | 'crash' | 'dies' = () => 'reloaded') {
   const calls: string[][] = [];
   const opened: string[] = [];
+  /** Each reload request's files, in order. */
+  const requested: string[][] = [];
   // `behind`: another app is in front, and iOS has suspended the host: it reads nothing until brought forward.
   let alive = false, behind = false, env: Record<string, string> = {};
   const timer = setInterval(() => {
@@ -80,15 +82,21 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
       });
       if (alive) appendFileSync(log, JSON.stringify({ done: true }) + '\n');
     }
+    // As the engine does: every file of a request compiled first, then one library loaded; a file that does not
+    // compile loads nothing.
     for (const name of readdirSync(requests).filter((n) => n.endsWith('.request')).sort()) {
-      const file = readFileSync(join(requests, name), 'utf8');
+      const files = readFileSync(join(requests, name), 'utf8').split('\n');
       rmSync(join(requests, name));
+      requested.push(files);
       const request = name.replace('.request', '');
+      const file = files.join('\n');
       const say = (event: string, detail?: string) => appendFileSync(log!, JSON.stringify({ t: Date.now() / 1000, event, request, file, ...(detail ? { detail } : {}) }) + '\n');
       say('begin');
-      const end = outcome(file);
+      const ends = files.map(outcome);
+      const broken = files.find((f, n) => ends[n] === 'error');
+      const end = broken ? 'error' : ends.find((e) => e !== 'reloaded') ?? 'reloaded';
       if (end === 'reloaded') { say('compiled'); say('reloaded'); }
-      if (end === 'error') { say('failed'); say('error', `${file}:3:5: error: cannot find 'titel' in scope`); }
+      if (end === 'error') { say('failed'); say('error', `${broken}:3:5: error: cannot find 'titel' in scope`); }
       if (end === 'needsRebuild') say('needsRebuild', 'Size of type changed');
       if (end === 'crash') { say('reloaded'); alive = false; }
       // Stops while redrawing, before the engine says it has finished.
@@ -101,6 +109,7 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
     udid: 'SIM-1',
     calls,
     opened,
+    requested,
     get alive() { return alive; },
     kill() { alive = false; },
     away() { behind = true; },
@@ -144,7 +153,7 @@ function fakeBuild(root: string, builds: { n: number }) {
   }) as never;
 }
 
-function setup(outcome?: Parameters<typeof fakeSimulator>[0]) {
+function setup(outcome?: Parameters<typeof fakeSimulator>[0], caps: { maxFiles?: number; maxMs?: number } = {}) {
   const root = repo();
   const store = new Store(temp('home'));
   const lanes = new Lanes(store);
@@ -154,7 +163,7 @@ function setup(outcome?: Parameters<typeof fakeSimulator>[0]) {
   store.append(me, { type: 'grant.changed', host: 'here', person: 'p_anna', level: 2 });
   const builds = { n: 0 };
   const sim = fakeSimulator(outcome);
-  const hot: HotHosts = new HotHosts({ home: store.dir, mayRun: theGate(runs), library: async () => '/lib/AvecHotReload', build: fakeBuild(root, builds), reloadMs: 3000 });
+  const hot: HotHosts = new HotHosts({ home: store.dir, mayRun: theGate(runs), library: async () => '/lib/AvecHotReload', build: fakeBuild(root, builds), reloadMs: 3000, ...caps });
   return { root, store, lanes, lane, runs, hot, sim, builds, allow: () => store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId }) };
 }
 
@@ -317,19 +326,19 @@ test('the engine’s own “needs a rebuild”, and a host that dies, even befor
   const c = setup(() => 'crash');
   await running(c);
   writeFileSync(join(c.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).italic()'));
-  assert.deepEqual(await c.hot.reload(c.lane, c.sim, treeOf(c.root)), { kind: 'rebuild', reason: 'the preview host stopped during the reload' });
+  assert.deepEqual(await c.hot.reload(c.lane, c.sim, treeOf(c.root)), { kind: 'rebuild', reason: 'the preview host stopped during the reload', stopped: true });
   assert.equal(c.hot.running(c.lane.id), undefined, 'the next change rebuilds and relaunches');
 
   const e = setup(() => 'dies');
   await running(e);
   writeFileSync(join(e.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).italic()'));
-  assert.deepEqual(await e.hot.reload(e.lane, e.sim, treeOf(e.root)), { kind: 'rebuild', reason: 'the preview host stopped during the reload of Home.swift' }, 'noticed before the reload’s time is up');
+  assert.deepEqual(await e.hot.reload(e.lane, e.sim, treeOf(e.root)), { kind: 'rebuild', reason: 'the preview host stopped during the reload of Home.swift', stopped: true }, 'noticed before the reload’s time is up');
 
   const d = setup();
   await running(d);
   d.sim.kill();
   writeFileSync(join(d.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).italic()'));
-  assert.deepEqual(await d.hot.reload(d.lane, d.sim, treeOf(d.root)), { kind: 'rebuild', reason: 'the preview host had stopped' });
+  assert.deepEqual(await d.hot.reload(d.lane, d.sim, treeOf(d.root)), { kind: 'rebuild', reason: 'the preview host had stopped', stopped: true });
 });
 
 test('after a capture the host starts with hot reload; one that does not start leaves the capture standing', async () => {
@@ -802,8 +811,8 @@ test('a build the gate holds back is not made any other way', async () => {
   assert.equal(s.builds.n, 0);
 });
 
-test('a reload is all or nothing: one file loads, the next does not compile, and the host starts again on the code it was built with', async () => {
-  const s = setup((file) => (file.endsWith('Other.swift') ? 'error' : 'reloaded'));
+test('a reload is one library of every file changed since the build: one that does not compile loads nothing, and the host keeps its code', async () => {
+  const s = setup((file) => (file.endsWith('Other.swift') && readFileSync(file, 'utf8').includes('titel') ? 'error' : 'reloaded'));
   await running(s);
   const launched = s.hot.running(s.lane.id)!;
   edit(s.root);
@@ -811,9 +820,19 @@ test('a reload is all or nothing: one file loads, the next does not compile, and
   const tree = treeOf(s.root);
   const result = await s.hot.reload(s.lane, s.sim, tree);
   assert.equal(result.kind, 'failed');
-  assert.equal(result.kind === 'failed' && result.relaunch, launched, 'to be started again on its built code');
-  assert.equal(s.hot.running(s.lane.id), undefined, 'stopped: nothing half new is shown');
-  assert.ok(s.sim.calls.some((c) => c[0] === 'terminate'));
+  assert.equal(s.sim.requested.length, 1, 'one request for both files');
+  assert.deepEqual(s.sim.requested[0]!.map((f) => f.split('/').at(-1)), ['Home.swift', 'Other.swift']);
+  assert.equal(s.hot.running(s.lane.id), launched, 'still running the code it had');
+  assert.ok(!s.sim.calls.some((c) => c[0] === 'terminate'), 'not stopped');
+  // Other.swift is fixed: the next reload still carries Home.swift. Then Home.swift goes back to how it was built: it
+  // is loaded again all the same, since its last library still holds the edit.
+  writeFileSync(join(s.root, 'Other.swift'), 'func other() -> Int { 2 }\n');
+  assert.equal((await s.hot.reload(s.lane, s.sim, treeOf(s.root))).kind, 'reloaded');
+  assert.deepEqual(s.sim.requested[1]!.map((f) => f.split('/').at(-1)), ['Home.swift', 'Other.swift']);
+  writeFileSync(join(s.root, 'Home.swift'), view);
+  const back = await s.hot.reload(s.lane, s.sim, treeOf(s.root));
+  assert.ok(back.kind === 'reloaded' && back.files.length === 1 && back.files[0] === 'Home.swift', 'the change is one file');
+  assert.deepEqual(s.sim.requested[2]!.map((f) => f.split('/').at(-1)), ['Home.swift', 'Other.swift'], 'the library holds both');
 });
 
 test('an exact still is not carried where the preview shows less than it: a stitched still over a first-screen preview', async () => {
@@ -978,4 +997,54 @@ test('the host says where live content is when it opens a state; what it says is
   assert.deepEqual(await s.hot.open(s.lane, s.sim, { file: 'App/Home.swift', name: 'List' }), [], 'nothing live: nothing said');
   assert.deepEqual(liveRects([{ x: 1, y: 2, width: 0, height: 4 }, { x: 1, y: 2, width: 3, height: Infinity }, 'x']), []);
   assert.equal(liveRects(Array.from({ length: 30 }, () => ({ x: 0, y: 0, width: 1, height: 1 }))).length, 20, 'at most twenty');
+});
+
+test('past the cap of files changed since the build, or after a slow reload, the next change is a build', async () => {
+  const s = setup(undefined, { maxFiles: 1 });
+  await running(s);
+  assert.equal((await s.hot.reload(s.lane, s.sim, edit(s.root))).kind, 'reloaded');
+  writeFileSync(join(s.root, 'Other.swift'), 'func other() -> Int { 2 }\n');
+  const many = await s.hot.reload(s.lane, s.sim, treeOf(s.root));
+  assert.ok(many.kind === 'rebuild' && /2 files changed since the build/.test(many.reason), many.kind === 'rebuild' ? many.reason : many.kind);
+  const t = setup(undefined, { maxMs: 0 });
+  await running(t);
+  assert.equal((await t.hot.reload(t.lane, t.sim, edit(t.root))).kind, 'reloaded');
+  const slow = await t.hot.reload(t.lane, t.sim, edit(t.root, 'title + "?"'));
+  assert.ok(slow.kind === 'rebuild' && /the last reload took/.test(slow.reason), slow.kind === 'rebuild' ? slow.reason : slow.kind);
+});
+
+test('a host that stops by itself after a reload starts again from its build with every changed file as one library; a second stop builds', async () => {
+  let crashes = 1;
+  const s = setup(() => (crashes-- > 0 ? 'crash' : 'reloaded'));
+  await running(s);
+  const built = s.hot.running(s.lane.id)!;
+  edit(s.root);
+  writeFileSync(join(s.root, 'Other.swift'), 'func other() -> Int { 2 }\n');
+  const tree = treeOf(s.root);
+  const first = await s.hot.reload(s.lane, s.sim, tree);
+  assert.ok(first.kind === 'rebuild' && first.stopped, 'stopped by itself');
+  assert.ok(s.hot.canRestart(s.lane.id));
+  const launches = () => s.sim.calls.filter((c) => c[0] === 'launch' && c.includes('--terminate-running-process')).length;
+  const before = launches();
+  const again = await s.hot.restart(s.lane, map, s.sim, tree);
+  assert.ok(again.kind === 'reloaded' && again.restarted, again.kind);
+  assert.equal(launches(), before + 1, 'launched once, from its build');
+  assert.deepEqual(s.sim.requested.at(-1)!.map((f) => f.split('/').at(-1)), ['Home.swift', 'Other.swift'], 'one library');
+  assert.equal(s.hot.running(s.lane.id), tree);
+  // The next change stops it again, and so does the start with that change: then a build.
+  crashes = 1;
+  const third = await s.hot.reload(s.lane, s.sim, edit(s.root, 'title + "?"'));
+  assert.ok(third.kind === 'rebuild' && third.stopped);
+  crashes = 1;
+  assert.equal((await s.hot.restart(s.lane, map, s.sim, treeOf(s.root))).kind, 'rebuild');
+  assert.equal(s.hot.canRestart(s.lane.id), false, 'a build next');
+  void built;
+  // A build starts afresh: nothing is kept to start again from.
+  const t = setup(() => 'crash');
+  await running(t);
+  await t.hot.reload(t.lane, t.sim, edit(t.root));
+  assert.ok(t.hot.canRestart(t.lane.id));
+  t.allow();
+  await t.hot.build(t.lane, map, t.sim);
+  assert.equal(t.hot.canRestart(t.lane.id), false);
 });
