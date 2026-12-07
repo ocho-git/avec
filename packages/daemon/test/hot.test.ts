@@ -48,7 +48,7 @@ const treeOf = (root: string) => { const index = join(root, '.git', 'avec-test-i
  * A simulator and a preview host that does what Avec's library does: takes request files and answers in the log.
  * `outcome` says how each file's reload ends.
  */
-function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsRebuild' | 'crash' = () => 'reloaded') {
+function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsRebuild' | 'crash' | 'dies' = () => 'reloaded') {
   const calls: string[][] = [];
   const opened: string[] = [];
   let alive = false, env: Record<string, string> = {};
@@ -88,6 +88,8 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
       if (end === 'error') { say('failed'); say('error', `${file}:3:5: error: cannot find 'titel' in scope`); }
       if (end === 'needsRebuild') say('needsRebuild', 'Size of type changed');
       if (end === 'crash') { say('reloaded'); alive = false; }
+      // Stops while redrawing, before the engine says it has finished.
+      if (end === 'dies') { say('reloaded'); alive = false; continue; }
       say('finished');
     }
   }, 10);
@@ -272,7 +274,7 @@ test('did not compile: said with file and line, and the host keeps the last good
   assert.equal(s.hot.running(s.lane.id), before, 'still the last good tree');
 });
 
-test('the engine’s own “needs a rebuild”, and a host that dies, both build again and drop the host', async () => {
+test('the engine’s own “needs a rebuild”, and a host that dies, even before the engine is done, build again and drop the host', async () => {
   const s = setup(() => 'needsRebuild');
   await running(s);
   writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).italic()'));
@@ -284,6 +286,11 @@ test('the engine’s own “needs a rebuild”, and a host that dies, both build
   writeFileSync(join(c.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).italic()'));
   assert.deepEqual(await c.hot.reload(c.lane, c.sim, treeOf(c.root)), { kind: 'rebuild', reason: 'the preview host stopped during the reload' });
   assert.equal(c.hot.running(c.lane.id), undefined, 'the next change rebuilds and relaunches');
+
+  const e = setup(() => 'dies');
+  await running(e);
+  writeFileSync(join(e.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).italic()'));
+  assert.deepEqual(await e.hot.reload(e.lane, e.sim, treeOf(e.root)), { kind: 'rebuild', reason: 'the preview host stopped during the reload of Home.swift' }, 'noticed before the reload’s time is up');
 
   const d = setup();
   await running(d);

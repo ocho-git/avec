@@ -38,6 +38,8 @@ export const HOT_SETTINGS = [
 ];
 
 /** The host file has the redraw on reload: SwiftUI does not draw a view again because its code changed. */
+/** How often a reload that has not finished checks that the host still runs. */
+export const GONE_EVERY_MS = 2000;
 export const RELOAD_HOOK = 'INJECTION_BUNDLE_NOTIFICATION';
 
 export type ReloadResult =
@@ -246,14 +248,15 @@ export class HotHosts {
       writeFileSync(`${request}.part`, file);
       renameSync(`${request}.part`, request);
       const seen: ReloadEvent[] = [];
-      const events = await this.#until(host, (all) => all.some((e) => e.request === id && e.event === 'finished'), this.#options.reloadMs ?? 60_000, seen);
+      const events = await this.#until(host, (all) => all.some((e) => e.request === id && e.event === 'finished'), this.#options.reloadMs ?? 60_000, seen, async () => !(await this.alive(key, sim)));
       const mine = (events ?? []).filter((e) => e.request === id);
       if (!events) {
+        const stopped = !(await this.alive(key, sim));
         await this.stop(lane.id, sim, key);
         // What the engine said last, so the log shows where it stopped.
         const last = seen.filter((e) => e.request === id && e.event !== 'finished').at(-1);
         console.log(`${new Date().toISOString()} ${lane.title}: the reload of ${relative(lane, file)} stopped after: ${last ? `${last.event}${last.detail ? ` ${last.detail}` : ''}` : 'nothing'}`);
-        return { kind: 'rebuild', reason: `the reload of ${relative(lane, file)} did not finish` };
+        return { kind: 'rebuild', reason: stopped ? `the preview host stopped during the reload of ${relative(lane, file)}` : `the reload of ${relative(lane, file)} did not finish` };
       }
       const failed = mine.filter((e) => e.event === 'error').map((e) => e.detail ?? '').filter(Boolean);
       if (failed.length || mine.some((e) => e.event === 'failed')) {
@@ -396,9 +399,10 @@ export class HotHosts {
   }
 
   /** Reads the host's events until `done` says so, or `ms` passes. */
-  async #until(host: Host, done: (events: ReloadEvent[]) => boolean, ms: number, seen: ReloadEvent[] = []): Promise<ReloadEvent[] | undefined> {
+  async #until(host: Host, done: (events: ReloadEvent[]) => boolean, ms: number, seen: ReloadEvent[] = [], gone?: () => Promise<boolean>): Promise<ReloadEvent[] | undefined> {
     const deadline = Date.now() + ms;
     const events = seen;
+    let looked = Date.now();
     while (true) {
       if (existsSync(host.log)) {
         const text = readFileSync(host.log, 'utf8');
@@ -411,6 +415,11 @@ export class HotHosts {
       }
       if (done(events)) return events;
       if (Date.now() > deadline) return undefined;
+      // A host that has stopped is not waited for to the end.
+      if (gone && Date.now() - looked > GONE_EVERY_MS) {
+        looked = Date.now();
+        if (await gone()) return undefined;
+      }
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   }
