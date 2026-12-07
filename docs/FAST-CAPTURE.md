@@ -215,7 +215,26 @@ Adding a modifier or a subview changes the concrete type behind `some View`. The
 - **Every place that runs a project's code asks the gate as it starts:** the build, the host's launch, each reload (asked again just before the code goes in), a restart from the build, and the Duo's launch and reloads. A draw, an open and an exact still only ask a host that is already running; bringing the host forward never starts it (it did: `simctl launch` of a stopped host started it without the gate or the library), and an open with no host throws instead of opening a link.
 - **No git on a project outside `git.ts`:** the hot paths read trees through `diffTrees` and `avecGit`. The one other git call clones InjectionLite into Avec's own folder, with no system or global config.
 - **Someone else's hint** is admitted by the room at comment level, at most 500 keys of 600 characters, one per half second per connection; on the Mac it is cut to states of screens in the map at sizes the map draws, at most 32 sizes are remembered, and it can only draw in a host the gates already let run, never build.
+- **Tests never reach the owner's own Avec:** every test runs through `npm test`, which loads `scripts/test-guard.mjs`; this branch adds no e2e scripts. Nothing here talks to port 4747 or the LaunchAgent; the one `launchctl` call is inside a simulator (`simctl spawn … launchctl kickstart` of its input services).
+- **Simulators:** Avec drives only the simulator a project names and the Duo simulator it makes for itself; it boots neither one it did not make nor any other.
+- **Ids from a viewer, the room or the log** are read with `own()`, and the new timers (drawing what was asked for, the Duo going idle) run inside `guarded()`.
 - **Nothing crosses projects:** what is in view, the chosen sizes, the last redraw, live content and each host's folder are kept per project, and a room's hint for a project this Mac does not share there is dropped.
+
+### Measured and estimated
+
+Measured, on the clone through a throwaway daemon (iPhone 18 Pro simulator, iOS 27.0, Xcode 27):
+
+- Seconds per reload by files in the library, 1.8 s for one to 4.5 s for six; 3 of 17 reloads in a 20-edit session crashed the host; the crash rates per pair in the table above.
+- After a crash, the host does not start again until its simulator restarts (every time it was tried); a restart from the build launched twice and crashed again twice.
+- A size picked after a turn that ran a flow: 14 previews in 4.0 s. NearbySheet with its map: 5 exact stills in 16.9 s, at most 0.00% apart.
+- The other numbers under Measured above.
+
+Estimated or chosen, not measured:
+
+- The caps (6 files, 5 s): chosen from the session; a project with heavier files may need others.
+- Whether the crash depends on zwaailicht's views; no other project was tried.
+- The deploy order and what older Macs and Workers do: read from their code, not run against a deployed Worker.
+- The cost of the smaller log and the details files at scale (about 390 bytes a frame in a group is measured; a canvas's whole day is not).
 
 ### Nobody has seen yet
 
