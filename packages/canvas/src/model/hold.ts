@@ -100,7 +100,7 @@ export function holdView(input: HoldInput): HoldView {
     const plain = where ? why.replace(/^The project’s /, `${where}’s `) : why;
     notes.push({ tone: 'warn', text: `Avec can’t read the change. ${plain.replace(/([^.])$/, '$1.')} Nothing builds until it can. ${fix}` });
   }
-  if (input.working && input.kind === 'waiting') notes.push({ tone: 'wait', text: 'A chat is still working in this project. You can answer when it stops.' });
+  if (input.working && (input.kind === 'waiting' || input.kind === 'declined')) notes.push({ tone: 'wait', text: 'A chat is still working in this project. You can answer when it stops.' });
   if (input.ownServer) notes.push({ tone: 'warn', text: 'Your own dev server keeps reloading these edits. Stop it until you answer: Avec only stops what it started.' });
   if (input.untrusted) notes.push({ tone: 'wait', text: input.untrusted });
 
@@ -117,7 +117,8 @@ export function holdView(input: HoldInput): HoldView {
       meta: [`In ${input.where}`, ...facts.slice(1)].filter(Boolean).join(' · '),
       notes: [{ tone: 'wait', text: input.unread ? 'Nothing in it builds. Go back to normal once you’ve fixed it by hand.' : 'Nothing in it builds. Build it after all, or go back to normal once you’ve fixed it by hand.' }, ...notes],
       // Unreadable: nothing would build, so no Build it after all; Try again reads it again.
-      actions: answers ? [...(input.firstBuild && !input.unread ? ['firstBuild' as const] : []), 'back', ...(input.unread ? (input.mayRecheck ? ['recheck' as const] : []) : ['buildAfter' as const])] : [],
+      // While a chat still works on it: only the first build alone, until it stops.
+      actions: answers ? (input.working ? (input.firstBuild && !input.unread ? ['firstBuild' as const] : []) : [...(input.firstBuild && !input.unread ? ['firstBuild' as const] : []), 'back', ...(input.unread ? (input.mayRecheck ? ['recheck' as const] : []) : ['buildAfter' as const])]) : [],
     };
   }
 

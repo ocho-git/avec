@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { apply, emptyState, type Actor, type Lane, type Op } from '@avec/protocol';
-import { asksIn, grantsOn, heldChange, heldLine, laneOffline, mayPrompt, newlyRaised, othersRunning, requestLine, requestState, waitingOnMe, type Viewer } from '../src/model/asks.ts';
+import { asksIn, grantsOn, heldChange, heldChangeForMe, heldLine, laneOffline, mayPrompt, newlyRaised, othersRunning, requestLine, requestState, waitingOnMe, type Viewer } from '../src/model/asks.ts';
 import { threadRows } from '../src/model/inbox.ts';
 
 type Person = Actor & { kind: 'person' };
@@ -116,14 +116,22 @@ test('a held change, for whoever asked: "Waiting for Jip’s yes" on her thread 
   assert.equal(heldChange(state, lane, as('p_jip')), null, 'the owner has the card instead');
   assert.equal(line('p_jip'), null, 'and the usual line on the thread');
   assert.equal(line('p_anna', 'th_a0'), null, 'a request from before the change is not in it');
-  assert.equal(heldChange(state, lane, as('p_bo')) && heldLine('Jip', 'waiting'), 'Waiting for Jip’s yes', 'anyone else sees the lane line, never the card');
+  assert.equal(heldChangeForMe(state, lane, as('p_bo')), null, 'someone whose request is not in it: no line on the project');
+  assert.ok(heldChangeForMe(state, lane, as('p_anna')), 'hers is');
   assert.equal(line('p_bo'), 'Waiting for Jip’s yes', 'and on the thread of the request in it');
 
-  add({ kind: 'system' }, { type: 'run.waiting', laneId: 'lane_zw', versionId: 'v2', by: { id: 'p_anna', name: 'Anna' }, since: delivered });
+  add({ kind: 'system' }, { type: 'run.waiting', laneId: 'lane_zw', versionId: 'v2', by: { id: 'p_anna', name: 'Anna' }, since: delivered, firstBuild: true });
   // The owner's answers, as the room has them from his Mac (born there, checked there).
   const fromMac = (op: Op) => apply(state, { seq: state.seq + 1, at: state.seq + 5000, actor: jip, op, origin: { host: 'host_mac', seq: state.seq + 1 } });
+  fromMac({ type: 'run.allowed', laneId: 'lane_zw', versionId: 'v2', firstBuild: true });
+  assert.equal(line('p_anna'), 'Waiting for Jip’s yes', 'the first build alone: the change itself still waits');
+  // A yes waiting for the chat's turn to end: not building yet.
+  add({ kind: 'agent', agent: 'claude', laneId: 'lane_zw', sessionId: 's1' }, { type: 'turn.started', turnId: 'turn_1', laneId: 'lane_zw', sessionId: 's1' });
   fromMac({ type: 'run.allowed', laneId: 'lane_zw', versionId: 'v2' });
-  assert.equal(line('p_anna'), 'Jip said yes · building');
+  add({ kind: 'system' }, { type: 'run.queued', laneId: 'lane_zw', versionId: 'v2', turnId: 'turn_1' });
+  assert.equal(line('p_anna'), 'Jip said yes · builds when the chat finishes');
+  add({ kind: 'agent', agent: 'claude', laneId: 'lane_zw', sessionId: 's1' }, { type: 'turn.ended', laneId: 'lane_zw', sessionId: 's1', summary: 'Done.' });
+  assert.equal(line('p_anna'), 'Jip said yes · building', 'after a first-build-only yes, a full yes reads as one');
   add({ kind: 'system' }, { type: 'run.closed', laneId: 'lane_zw' });
   assert.equal(line('p_anna'), null, 'built: the usual line again');
   assert.equal(heldChange(state, lane, as('p_anna')), null);

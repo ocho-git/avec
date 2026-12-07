@@ -75,7 +75,7 @@ export function holdInputFor(state: CanvasState, run: RunWait, lane: Lane, c: Ca
     ...(run.again ? { again: true } : {}),
     ...(run.unread ? { unread: run.unread } : {}),
     ...(c.mayRecheck ? { mayRecheck: true } : {}),
-    ...(run.working && runOpen(run) ? { working: true } : {}),
+    ...(run.working && (runOpen(run) || runDeclined(run)) ? { working: true } : {}),
     ...(web && !web.command?.length ? { ownServer: true } : {}),
     untrusted: c.untrusted,
     ...(run.declinedBy !== undefined ? { declinedBy: run.declinedBy === c.me ? 'You' : personName(state, run.declinedBy, c.names) } : {}),

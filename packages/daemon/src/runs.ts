@@ -157,6 +157,8 @@ export class Runs {
   readonly lanes: Lanes;
   /** How long a held turn may show no sign of life before it counts as ended. */
   quietMs = 3 * 60_000;
+  /** How long a tool that may change files, begun and never reported ended, counts as still writing. */
+  openToolMs = 600_000;
   #options: RunsOptions;
   /** Takes whose build waits, by take id: the build to run on a yes. Kept in memory only (docs/OPEN.md). */
   #takes = new Map<Id, { build: () => Promise<unknown>; queued?: true }>();
@@ -212,11 +214,19 @@ export class Runs {
     if (this.#closed || this.#ticking) return;
     this.#ticking = true;
     try {
+      // A tool that may change files, begun long ago and never reported ended, is over: its chat died with it.
+      let expired = false;
+      for (const open of this.#open.values()) for (const [sessionId, o] of open) if (Date.now() - o.at >= this.openToolMs) { open.delete(sessionId); expired = true; }
+      if (expired) this.#saveOpen();
       const seen = new Set<string>();
       for (const lane of this.#lanes()) {
         const repo = this.lanes.repoOf(lane);
         if (seen.has(repo) || !this.#marked(lane)) continue;
         seen.add(repo);
+        // A card that says a chat is working, once nothing does any more (a tool whose chat died never says it ended):
+        // asked again, so the owner can answer it.
+        const card = this.store.state.runs?.[this.#mark(lane).card ?? lane.id];
+        if (card?.working && (runOpen(card) || runDeclined(card)) && !this.#want(lane, true)?.working) { this.#afterTools(lane); continue; }
         if (!this.#mark(lane).yes && !this.#stale(lane)) continue;
         await this.prepare(lane).catch(() => undefined);
         if (this.#closed) return;
@@ -498,7 +508,10 @@ export class Runs {
    * on the card to say why.
    */
   #afterTools(lane: Lane): void {
-    if (!runOpen(this.store.state.runs?.[this.#mark(lane).card ?? lane.id])) return;
+    const shown: RunWait | undefined = this.store.state.runs?.[this.#mark(lane).card ?? lane.id];
+    const saidNoWhileWorking = !!shown?.working && runDeclined(shown);
+    // An open card; or one said no to while a chat worked, which says so until it is asked again.
+    if (!runOpen(shown) && !saidNoWhileWorking) return;
     this.ask(lane, true);
     this.#answer(lane, () => {
       const card = this.store.state.runs?.[this.#mark(lane).card ?? lane.id];
@@ -518,7 +531,7 @@ export class Runs {
   /** Whether a tool that may change files may be writing in the lane's repository now (begun in the last ten minutes, not ended), or wrote since `since`. */
   #writing(lane: Lane, since: number): boolean {
     const repo = this.lanes.repoOf(lane);
-    const recent = [...(this.#open.get(repo)?.values() ?? [])].some((o) => Date.now() - o.at < 600_000);
+    const recent = [...(this.#open.get(repo)?.values() ?? [])].some((o) => Date.now() - o.at < this.openToolMs);
     return (this.#activity.get(repo) ?? 0) >= since || recent;
   }
   /** When a tool that may change files last ran in each repository (any chat), or a version was made there. */
@@ -644,7 +657,7 @@ export class Runs {
     const why = unread ? `${repo.find((l) => l.id === unread[0])?.title ?? 'a worktree'}: ${unread[1]}` : undefined;
     // A chat is working: a tool that may change files is open there, or a turn of a chat that carried the requests here
     // runs (and has been heard from lately), which may start another.
-    const working = [...(this.#open.get(this.lanes.repoOf(lane))?.values() ?? [])].some((o) => Date.now() - o.at < 600_000)
+    const working = [...(this.#open.get(this.lanes.repoOf(lane))?.values() ?? [])].some((o) => Date.now() - o.at < this.openToolMs)
       || this.#running().some((turn) => this.#source(turn.sessionId)?.repos[this.lanes.repoOf(lane)] !== undefined && Date.now() - this.lanes.lastSign(turn.sessionId) <= this.quietMs);
     return { card, versions, people: unique(asks.map((a) => a.who)), since, mine, ...(why ? { unread: why } : {}), ...(working ? { working: true as const } : {}) };
   }
@@ -805,8 +818,9 @@ export class Runs {
     // One card for one change: while a chat still works on it, the card is asked once, not again as each version
     // lands. It is asked again, in the same place, once the chat stops, and only then can it be said yes to, so no yes
     // is ever given to a version the chat is still changing.
-    if (card && runOpen(card) && card.working && want.working && card.by.id !== NEW_CHECKOUT_BY && names(card, want.people) && !!card.mine === want.mine
-      && !no && !!card.firstBuild === first && card.unread === want.unread && sameLanes(card.also, also)) return;
+    // A no given meanwhile stays the same card too: said no to, it is not asked again per version either.
+    if (card && card.working && want.working && (no ? runDeclined(card) : runOpen(card)) && card.by.id !== NEW_CHECKOUT_BY && names(card, want.people) && !!card.mine === want.mine
+      && !!card.firstBuild === first && card.unread === want.unread && sameLanes(card.also, also)) return;
     // Asked again after a yes: the yes no longer covers what would be built. Kept on the card until it is answered.
     const repo = this.lanes.repoOf(lane);
     const again = (!!card && card.by.id !== NEW_CHECKOUT_BY && card.allowedAt !== undefined && !card.back) || this.#againAfterYes.has(repo) || (!!card?.again && runOpen(card) && !no);
@@ -924,8 +938,10 @@ export class Runs {
       }
       case 'turn.started': {
         const lane = this.#local(op.laneId);
-        // A new turn after a yes is the owner's own work again: what it writes is not the answered request's.
-        if (lane) { this.#clearedByYes.delete(this.lanes.repoOf(lane)); this.#unpin(lane); }
+        // A new turn after a yes is the owner's own work again: what it writes is not the answered request's. But while
+        // the yes's build has not started, what it builds stays pinned: a turn begun meanwhile (a comment waking a chat,
+        // the owner typing) that writes makes the card ask again, never rides in under that yes.
+        if (lane && !this.#repo(lane).some((l) => this.#yesBuilds.has(l.id) && !this.#yesSpent.has(l.id))) { this.#clearedByYes.delete(this.lanes.repoOf(lane)); this.#unpin(lane); }
         if (lane) this.see(op.sessionId, lane);
         return;
       }

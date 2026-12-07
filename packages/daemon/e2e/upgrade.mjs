@@ -38,15 +38,23 @@ mkdirSync(keyDir, { mode: 0o700 });
 const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 writeFileSync(keyFile, pair.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
 const publicPem = pair.publicKey.export({ type: 'spki', format: 'pem' }).toString().trim();
+let cleaned = false;
+/** Removes the key, the scratch worktrees (never left in the repository) and, unless --keep, the scratch folder. Once. */
 function cleanUp() {
+  if (cleaned) return;
+  cleaned = true;
   rmSync(keyDir, { recursive: true, force: true });
   for (const tree of Object.values(trees)) if (existsSync(tree)) spawnSync('git', ['worktree', 'remove', '--force', tree], { cwd: repo });
   spawnSync('git', ['worktree', 'prune'], { cwd: repo });
   if (!keep) rmSync(S, { recursive: true, force: true });
 }
-process.on('exit', () => { rmSync(keyDir, { recursive: true, force: true }); });
+// On every way out: a thrown check, a failed build, Ctrl-C, a kill.
+process.on('exit', cleanUp);
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(130));
 function build(tree, ref, out) {
   execFileSync('git', ['worktree', 'add', '--detach', tree, ref], { cwd: repo, stdio: 'ignore' });
+  // For the test that every way out cleans up: the worktrees made, nothing built.
+  if (process.argv.includes('--fail-after-worktree')) return;
   execFileSync('npm', ['ci', '--no-audit', '--no-fund'], { cwd: tree, stdio: 'ignore' });
   const keyTs = join(tree, 'packages/daemon/src/release-key.ts');
   // A version that signs its releases is given this run's key, in its own scratch copy, committed there only (a
@@ -63,6 +71,8 @@ try {
   build(trees.from, fromTag, built.from);
   build(trees.to, 'HEAD', built.to);
 } catch (error) { cleanUp(); throw error; }
+// For that test: a check failing after the builds, outside any try, as a missing tool or a wrong path would.
+if (process.argv.includes('--fail-after-worktree')) throw new Error('Stopped after the worktrees, as asked.');
 
 const home = join(S, 'home'), bin = join(S, 'bin'), avecHome = join(home, 'Library', 'Application Support', 'Avec'), prefix = join(home, '.local', 'share', 'avec'), app = join(S, 'app');
 for (const d of [home, bin, app]) mkdirSync(d, { recursive: true });

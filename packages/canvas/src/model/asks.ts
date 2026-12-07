@@ -80,7 +80,7 @@ export type RequestState =
   | { kind: 'change'; agent: AgentKind; commentId: Id; owner: string; answer: HeldAnswer };
 
 /** Where a held change stands, for someone who is not its Mac's owner: status only, the owner answers. */
-export type HeldAnswer = 'waiting' | 'yes' | 'no';
+export type HeldAnswer = 'waiting' | 'queued' | 'yes' | 'no';
 
 /** The card on a lane's change, whether it is that lane's own or names it among the repository's other worktrees. */
 function runFor(state: CanvasState, laneId: Id): RunWait | undefined {
@@ -89,11 +89,14 @@ function runFor(state: CanvasState, laneId: Id): RunWait | undefined {
 }
 
 /** What a held change's card says to someone who is not the owner: waiting, a yes being built, or a no. */
-function answerOf(run: RunWait): HeldAnswer | null {
+function answerOf(state: CanvasState, run: RunWait): HeldAnswer | null {
+  // A yes to the first build alone leaves the change itself waiting.
   if (runOpen(run)) return 'waiting';
   if (runDeclined(run)) return 'no';
-  if (run.allowedAt !== undefined && !run.firstAllowedAt && !run.back) return 'yes';
-  return null;
+  if (run.allowedAt === undefined || run.back) return null;
+  // A yes waiting for a chat's turn to end before anything builds.
+  const turn = state.turns[run.queuedTurn ?? ''];
+  return turn && turn.endedAt === undefined && state.running[turn.sessionId] === turn.id ? 'queued' : 'yes';
 }
 
 /**
@@ -106,13 +109,20 @@ export function heldChange(state: CanvasState, lane: Lane | undefined, viewer: P
   if (viewer.me !== null && ownsLane(lane, viewer.me, viewer.here)) return null;
   const run = runFor(state, lane.id);
   if (!run || run.by.id === NEW_CHECKOUT) return null;
-  const answer = answerOf(run);
+  const answer = answerOf(state, run);
   return answer ? { owner: ownerName(state, lane, viewer), answer, run } : null;
+}
+
+/** The project's own line: only for someone whose request is in the change. Anyone else sees it on that thread alone. */
+export function heldChangeForMe(state: CanvasState, lane: Lane | undefined, viewer: Pick<Viewer, 'me' | 'here' | 'names'>): { owner: string; answer: HeldAnswer } | null {
+  const held = heldChange(state, lane, viewer);
+  const me = viewer.me;
+  return held && me !== null && (held.run.by.id === me || held.run.others?.some((o) => o.id === me)) ? held : null;
 }
 
 /** A held change's status in plain words. */
 export function heldLine(owner: string, answer: HeldAnswer): string {
-  return answer === 'waiting' ? `Waiting for ${owner}’s yes` : answer === 'yes' ? `${owner} said yes · building` : `${owner} said no`;
+  return answer === 'waiting' ? `Waiting for ${owner}’s yes` : answer === 'queued' ? `${owner} said yes · builds when the chat finishes` : answer === 'yes' ? `${owner} said yes · building` : `${owner} said no`;
 }
 
 /** Who the card names when a new worktree's first build waits: the owner's own, not a request. */

@@ -70,6 +70,8 @@ interface Session {
   /** The working copy as it was when the running turn began. */
   baseTree?: string;
   lastSeen: number;
+  /** Whether its last hook came from a plugin that tells Avec every tool call before it runs. */
+  avecTools?: boolean;
 }
 
 export type WaitResult =
@@ -808,6 +810,7 @@ export class Lanes {
     if (session.laneId !== lane.id || this.store.meta(`session-lane:${e.session_id}`) === undefined) this.store.setMeta(`session-lane:${e.session_id}`, JSON.stringify({ laneId: lane.id, agent: e.agent ?? session.agent }));
     session.laneId = lane.id;
     session.lastSeen = Date.now();
+    session.avecTools = !!e.avec_tools;
     this.#sessions.set(e.session_id, session);
     // A woken turn's own mode is not the chat's: it would say `default` for a chat its owner left in auto.
     if (!this.#woken.has(e.session_id) && typeof e.permission_mode === 'string' && e.permission_mode && this.store.meta(`permission-mode:${e.session_id}`) !== e.permission_mode) this.store.setMeta(`permission-mode:${e.session_id}`, e.permission_mode);
@@ -1265,6 +1268,8 @@ export class Lanes {
     const session = this.#sessions.get(sessionId);
     if (!lane || !session || this.#runningHere(sessionId)) return;
     session.baseTree = this.snap(lane);
+    // Vouched for as any turn is: every tool call it makes should show here before it runs, as its plugin last said.
+    this.#startProof({ session_id: sessionId, avec_tools: session.avecTools }, session.agent);
     this.#watched(sessionId);
     this.store.append({ kind: 'agent', agent: session.agent, laneId, sessionId }, { type: 'turn.started', turnId: newId('turn'), laneId, sessionId });
   }

@@ -77,3 +77,11 @@ test('a change Avec cannot read offers no build: Don’t build and Try again (on
   assert.match(holdView(unread).title, /^Avec can’t read .* in /, 'not called ready while it cannot be read');
   assert.ok(!holdView({ ...unread, kind: 'declined' }).notes[0]!.text.includes('Build it after all'), 'no button by that name there');
 });
+
+test('said no to while a chat still works: only the first build alone, until it stops', () => {
+  const view = holdView({ ...base, kind: 'declined', working: true, firstBuild: true });
+  assert.deepEqual(view.actions, ['firstBuild']);
+  assert.ok(view.notes.some((n) => /still working/.test(n.text)));
+  assert.deepEqual(holdView({ ...base, kind: 'declined', working: true }).actions, []);
+  assert.deepEqual(holdView({ ...base, kind: 'declined' }).actions, ['back', 'buildAfter']);
+});
