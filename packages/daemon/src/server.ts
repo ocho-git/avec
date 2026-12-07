@@ -1032,8 +1032,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const { ack, nack } = hooked;
         const stale = claudeTurn && payload.hook_event_name === 'UserPromptSubmit' && !payload.managed ? staleNotice(store, payload.session_id!) : undefined;
         const answer = stale ? { ...(hooked.answer ?? {}), systemMessage: stale } : hooked.answer;
-        const sent = Number(url.searchParams.get('sent')), wait = Number(url.searchParams.get('wait'));
-        if (payload.session_id && sent && wait && Date.now() - sent > wait - 500 && (payload.hook_event_name === 'PreToolUse' || payload.hook_event_name === 'PostToolUse' || payload.hook_event_name === 'PostToolUseFailure')) lanes.late(payload.session_id);
         if (!answer) return void res.writeHead(200).end(); // An empty 2xx injects nothing.
         // Comments in the answer are delivered once it is written; a dropped connection offers them again.
         if (res.destroyed) return nack();

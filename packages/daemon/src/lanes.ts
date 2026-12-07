@@ -66,8 +66,6 @@ export interface HookPayload {
   avec_tools?: boolean;
 }
 
-/** Why Avec cannot vouch that a turn only read, or undefined when it saw every tool call and each one only read. */
-export type Unproven = string | undefined;
 
 /**
  * Modes in which the agent acts without asking first. A comment from someone other than the Mac's owner is held
@@ -89,8 +87,6 @@ interface Session {
   /** The working copy as it was when the running turn began. */
   baseTree?: string;
   lastSeen: number;
-  /** Whether its last hook came from a plugin that tells Avec every tool call before it runs. */
-  avecTools?: boolean;
 }
 
 export type WaitResult =
@@ -311,22 +307,6 @@ export class Lanes {
 
   /** A session runs a tool (its hooks, or the Codex panel's events): its name, whatever it is, and the projects it works in (runs.ts). */
   onTool: ((sessionId: string, tool: string, where: Lane[], phase?: 'before' | 'after') => void) | undefined;
-  /**
-   * What Avec saw of each running Claude turn's tool calls, by session: how many before and after they ran, and why
-   * it cannot vouch for them, if it cannot. Kept in memory only: a turn that began before this daemon started has
-   * none, and so counts as unseen.
-   */
-  #proof = new Map<string, { at: number; pre: number; post: number; open: Set<string>; why?: string; watched?: boolean }>();
-  /**
-   * Whether some project on this Mac is marked (runs.ts), so the plugin sends tool calls at all: its tool hooks start
-   * only while the marker file is there. When it last stopped: a turn running since then was not watched throughout.
-   */
-  #watching = false;
-  #unwatchedAt = 0;
-  setWatching(on: boolean): void {
-    if (this.#watching && !on) this.#unwatchedAt = Date.now();
-    this.#watching = on;
-  }
   /** People's text is handed to an agent: delivered, given as context, or read with a thread (runs.ts). */
   onHanded: ((laneId: Id, sessionId: string | undefined, comments: readonly Comment[]) => void) | undefined;
 
@@ -833,7 +813,6 @@ export class Lanes {
     if (session.laneId !== lane.id || this.store.meta(`session-lane:${e.session_id}`) === undefined) this.store.setMeta(`session-lane:${e.session_id}`, JSON.stringify({ laneId: lane.id, agent: e.agent ?? session.agent }));
     session.laneId = lane.id;
     session.lastSeen = Date.now();
-    session.avecTools = !!e.avec_tools;
     this.#sessions.set(e.session_id, session);
     // A woken turn's own mode is not the chat's: it would say `default` for a chat its owner left in auto.
     if (!this.#woken.has(e.session_id) && typeof e.permission_mode === 'string' && e.permission_mode && this.store.meta(`permission-mode:${e.session_id}`) !== e.permission_mode) this.store.setMeta(`permission-mode:${e.session_id}`, e.permission_mode);
@@ -848,7 +827,6 @@ export class Lanes {
     this.onSeen?.(e.session_id, lane);
     const where = [lane, ...this.#touches(e).filter((l) => l.id !== lane.id)];
     for (const other of where.slice(1)) this.onSeen?.(e.session_id, other);
-    this.#see(e, session.agent);
     if (tool) this.onTool?.(e.session_id, tool, where, e.hook_event_name === 'PreToolUse' ? 'before' : 'after');
     const actor: Actor = { kind: 'agent', agent: session.agent, laneId: lane.id, sessionId: e.session_id };
     if (e.transcript_path && e.hook_event_name === 'UserPromptSubmit') this.store.setMeta(`transcript:${lane.id}:${session.agent}`, JSON.stringify({ sessionId: e.session_id, path: e.transcript_path }));
@@ -862,11 +840,9 @@ export class Lanes {
         if (this.#runningHere(e.session_id)) return r(undefined);
         // The "before" picture. Without it, a person's own edits between turns would be credited to the agent.
         session.baseTree = this.snap(lane);
-        this.#startProof(e, session.agent);
         this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
         if (session.agent === 'claude' && !e.managed && !this.#woken.has(e.session_id)) this.#claimChat(lane.id, e.session_id, e);
         const waiting = offer ? this.#offerHook(lane.id, actor, e.session_id) : this.#takeText(lane.id, actor, e.session_id);
-        this.#watched(e.session_id); // After the words are handed over: they mark the project, and the plugin watches from now.
         const selection = this.#woken.has(e.session_id) ? undefined : this.#selectionLine(lane.id, e.session_id);
         if (!waiting && !selection) return r(undefined);
         return r({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: [selection, waiting].filter(Boolean).join('\n\n') } }, offer && !!waiting);
@@ -914,8 +890,6 @@ export class Lanes {
           if (waiting || problems.length) {
             // A blocked Stop continues the same native turn without another UserPromptSubmit hook.
             session.baseTree = this.snap(lane);
-            this.#startProof(e, session.agent);
-            this.#watched(e.session_id);
             this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
             return r({ decision: 'block', reason: [waiting, ...problems].filter(Boolean).join('\n') }, offer && !!waiting);
           }
@@ -944,36 +918,6 @@ export class Lanes {
     const versionId = this.#snapshotTurn(lane, sessionId, session, summary);
     this.store.append(actor, { type: 'turn.ended', laneId: lane.id, sessionId, ...(versionId ? { versionId } : {}), summary });
     session.baseTree = undefined;
-    this.#proof.delete(sessionId);
-  }
-
-  // What Avec saw a turn run
-
-  /** A Claude turn begins: from now on every tool call it makes should show here before it runs. */
-  #startProof(e: HookPayload, agent: AgentKind): void {
-    this.#proof.set(e.session_id!, { at: Date.now(), pre: 0, post: 0, open: new Set(), ...(agent !== 'claude' ? { why: agent === 'codex' ? 'Codex does not tell Avec every tool call before it runs' : 'its harness does not tell Avec every tool call before it runs' } : !e.avec_tools ? { why: 'the chat runs an older Avec plugin, which does not tell Avec every tool call' } : {}) });
-  }
-
-  /** Any hook of a running turn: counts its tool calls, and notes what makes them impossible to vouch for. */
-  #see(e: HookPayload, agent: AgentKind): void {
-    const proof = this.#proof.get(e.session_id!);
-    if (!proof) return;
-    if (agent !== 'claude') proof.why ??= 'Codex does not tell Avec every tool call before it runs';
-    if (!e.avec_tools) proof.why ??= 'the chat runs an older Avec plugin, which does not tell Avec every tool call';
-    // Matched by the tool call's id: a call whose hook came only after it ran was not seen in time. A failed call ends
-    // with PostToolUseFailure; a refused one has no after hook, which proves nothing either way: its before hook counted.
-    const id = e.tool_use_id;
-    if (e.hook_event_name === 'PreToolUse') { proof.pre++; if (id) proof.open.add(id); }
-    if (e.hook_event_name === 'PostToolUse' || e.hook_event_name === 'PostToolUseFailure') {
-      proof.post++;
-      if (id ? !proof.open.delete(id) : proof.post > proof.pre) proof.why ??= 'a tool call ran that Avec did not see before it ran';
-    }
-  }
-
-  /** Whether the plugin was sending tool calls when the turn's words were handed over. */
-  #watched(sessionId: string): void {
-    const proof = this.#proof.get(sessionId);
-    if (proof) proof.watched = this.#watching;
   }
 
   /** The projects a tool call touches: its folder, the file it names, and any project folder its command names. */
@@ -993,26 +937,6 @@ export class Lanes {
       for (const other of Object.values(this.store.state.lanes)) add(other);
     }
     return [...found.values()];
-  }
-
-  /** A tool call's hook reached Avec only after the hook had given up waiting: it may not have been the only one. */
-  late(sessionId: string): void {
-    const proof = this.#proof.get(sessionId);
-    if (proof) proof.why ??= 'Avec answered a tool call too late to be sure it saw them all';
-  }
-
-  /**
-   * Why Avec cannot vouch that the session's turn, ending now, only read: undefined only for a Claude turn on the
-   * current plugin whose every tool call Avec saw before it ran, at least one of them, each on time.
-   */
-  unproven(sessionId: string): Unproven {
-    if (sessionId.startsWith('codex:')) return 'Codex does not tell Avec every tool call before it runs';
-    const proof = this.#proof.get(sessionId);
-    if (!proof) return 'the chat was working before Avec last started, or Avec did not see it begin';
-    if (proof.why) return proof.why;
-    if (!proof.watched || proof.at <= this.#unwatchedAt) return 'Avec was not watching its tool calls for all of its turn';
-    if (!proof.pre) return 'Avec saw no tool calls from it';
-    return undefined;
   }
 
   /** Makes a version if the working copy changed during the turn. Returns its id. */
@@ -1320,9 +1244,6 @@ export class Lanes {
     const session = this.#sessions.get(sessionId);
     if (!lane || !session || this.#runningHere(sessionId)) return;
     session.baseTree = this.snap(lane);
-    // Vouched for as any turn is: every tool call it makes should show here before it runs, as its plugin last said.
-    this.#startProof({ session_id: sessionId, avec_tools: session.avecTools }, session.agent);
-    this.#watched(sessionId);
     this.store.append({ kind: 'agent', agent: session.agent, laneId, sessionId }, { type: 'turn.started', turnId: newId('turn'), laneId, sessionId });
   }
 

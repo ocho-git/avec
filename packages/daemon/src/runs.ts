@@ -268,7 +268,6 @@ export class Runs {
     const stamp = () => { try { const s = statSync(file); return `${s.ino}:${s.mtimeMs}`; } catch { return undefined; } };
     try {
       if (on && this.#watchStamp !== undefined && stamp() !== this.#watchStamp) {
-        this.lanes.setWatching(false);
         this.#watchStamp = undefined;
         rmSync(file, { force: true });
       }
@@ -277,7 +276,6 @@ export class Runs {
     } catch (error) {
       console.error(`${new Date().toISOString()} could not ${on ? 'write' : 'remove'} ${file}: ${error instanceof Error ? error.message : error}`);
     }
-    this.lanes.setWatching(on && existsSync(file));
   }
   #watchStamp: string | undefined;
 
