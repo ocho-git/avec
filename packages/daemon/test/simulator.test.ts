@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { inputCut, Simulator, simctlTimeout } from '../src/capture/simulator.ts';
+import { inputCut, Simulator, simctlTimeout, sizeFor } from '../src/capture/simulator.ts';
 
 test('a simctl call that hangs is stopped at its time limit', async () => {
   const bin = mkdtempSync(join(tmpdir(), 'avec-xcrun-'));
@@ -97,6 +97,15 @@ test('a reading of 0 × 0 right after a launch takes the last good size of the d
   await sim.capture(0, 0);
   screen = { width: 0, height: 0 };
   assert.deepEqual((await sim.capture(0, 0)).screen, { width: 402, height: 874 });
+});
+
+test('a last good size is checked against the screenshot: turned when the picture is turned, else the picture at the same scale', () => {
+  const png = (w: number, h: number) => { const b = Buffer.alloc(33); b.write('\x89PNG\r\n\x1a\n', 0, 'binary'); b.writeUInt32BE(13, 8); b.write('IHDR', 12, 'ascii'); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; };
+  const last = { width: 402, height: 874 };
+  assert.deepEqual(sizeFor(png(1206, 2622), last), last, 'the same shape');
+  assert.deepEqual(sizeFor(png(2622, 1206), last), { width: 874, height: 402 }, 'turned');
+  assert.deepEqual(sizeFor(png(2208, 1530), last), { width: 736, height: 510 }, 'another screen: the picture at 3x');
+  assert.deepEqual(sizeFor(Buffer.alloc(0), last), last, 'no picture to check against');
 });
 
 test('a permission simctl does not know fails the app\'s launch', async () => {

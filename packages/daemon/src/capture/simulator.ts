@@ -322,9 +322,11 @@ export class Simulator {
       if (same) break;
     }
     // Right after an app launches the tree can say 0 × 0: the device's size is the last good one read (`tree`), so one
-    // early reading does not fail the whole capture.
-    const screen = reading.screen.width && reading.screen.height ? reading.screen : this.screen ?? reading.screen;
-    return { png: await this.screenshot(), screen, regions: reading.regions, elements: reading.elements, ...(reading.nameless ? { nameless: true } : {}) };
+    // early reading does not fail the whole capture. Checked against the screenshot, as the device may have turned or
+    // changed screens (the Duo's posture) since.
+    const png = await this.screenshot();
+    const screen = reading.screen.width && reading.screen.height ? reading.screen : this.screen ? sizeFor(png, this.screen) : reading.screen;
+    return { png, screen, regions: reading.regions, elements: reading.elements, ...(reading.nameless ? { nameless: true } : {}) };
   }
 
   /**
@@ -460,4 +462,19 @@ export class Simulator {
 /** How long one `simctl` call may take: five minutes to boot or install, one minute for anything else. */
 export function simctlTimeout(args: readonly string[], limits = { short: 60_000, long: 5 * 60_000 }): number {
   return args[0] === 'bootstatus' || args[0] === 'boot' || args[0] === 'install' ? limits.long : limits.short;
+}
+
+/**
+ * The size in points of a screenshot, given the device's last good size: that size when the picture has its shape,
+ * turned when the picture is turned, else the picture's own size at the same scale. A picture with no size: the last.
+ */
+export function sizeFor(png: Buffer, last: { width: number; height: number }): { width: number; height: number } {
+  if (png.length < 24 || png.toString('ascii', 12, 16) !== 'IHDR') return last;
+  const w = png.readUInt32BE(16), h = png.readUInt32BE(20);
+  if (!w || !h) return last;
+  const near = (a: number, b: number) => Math.abs(a - b) < 0.01;
+  if (near(w / h, last.width / last.height)) return last;
+  if (near(w / h, last.height / last.width)) return { width: last.height, height: last.width };
+  const scale = Math.max(1, Math.round(Math.max(w, h) / Math.max(last.width, last.height)));
+  return { width: Math.round(w / scale), height: Math.round(h / scale) };
 }
