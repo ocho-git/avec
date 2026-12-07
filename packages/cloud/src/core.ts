@@ -303,7 +303,7 @@ export class Room {
     for (const entry of [...entries].sort((a, b) => a.seq - b.seq)) {
       if (entry.seq <= upTo) continue;
       upTo = entry.seq;
-      const taken = fromHost(entry, this.state, host, owner, now, canvasOwner);
+      const taken = fromHost(entry, this.state, host, owner, now, canvasOwner, this.canvasId);
       if (typeof taken === 'string') {
         refused.push({ seq: entry.seq, reason: taken });
         this.#marks.set(host, upTo); // Looked at and turned down: not asked for again, after a sleep too.
