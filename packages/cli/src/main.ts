@@ -10,13 +10,14 @@ import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { avecHome, defaultPort, downloadRelease, latestRelease, newer, OWNER_HEADER, readOwnerKey, sourceAdvice, startDaemon, thisInstall, updateLine } from '@avec/daemon';
 import type { Lane } from '@avec/protocol';
-import { codexCLI, CODEX_VERSION } from '../../daemon/src/codex/rpc.ts';
+import { CODEX_VERSION } from '../../daemon/src/codex/rpc.ts';
 import { claudePluginInstalled, claudePluginVersion, codexPluginInstalled, installedPluginCopies, pinPluginNode, stableNode } from './plugin-node.ts';
 import { hold, held, lockDaemon, release as releaseHold } from './hold.ts';
 import { setAutoUpdate } from '../../daemon/src/update.ts';
 import { RELEASE_PUBLIC_KEY } from '../../daemon/src/release-key.ts';
 import { swapReleases } from './release-links.ts';
 import { installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, removeLaunchAgent, unloadLaunchAgent } from './launch-agent.ts';
+import { codexReady } from '../../daemon/src/codex/fetch.ts';
 
 /** The same line the daemon says wherever a new project's gate is met. */
 const FIRST_BUILD_WAITS = 'Its first build waits for your yes on the canvas, in your own browser.';
@@ -306,7 +307,7 @@ try {
       const project = !process.argv.includes('--no-project');
       if (project) await startProjectWeb(await api('/lanes', { cwd: process.cwd(), agent }));
       if (agent === 'codex') {
-        installCodexPlugin();
+        await installCodexPlugin();
         pinInstalledPlugin();
         if (process.env.CODEX_THREAD_ID) await api('/connect', { cwd: process.cwd(), thread: process.env.CODEX_THREAD_ID });
         console.log('Installed for Codex. Review Avec’s hooks in Codex. If tools are missing in this chat, use avec context/reply now; reload or open a new chat to load the plugin.');
@@ -351,7 +352,7 @@ try {
       break;
     }
     case 'codex': {
-      const result = spawnSync(process.execPath, [codexCLI(), ...process.argv.slice(3)], { stdio: 'inherit', env: { ...process.env, AVEC_DAEMON: base, AVEC_AGENT: 'codex' } });
+      const result = spawnSync(process.execPath, [await codexReady(), ...process.argv.slice(3)], { stdio: 'inherit', env: { ...process.env, AVEC_DAEMON: base, AVEC_AGENT: 'codex' } });
       process.exitCode = result.status ?? 1;
       break;
     }
@@ -576,9 +577,10 @@ function installClaudePlugin(): void {
   if (result.status !== 0) throw new Error('The Claude plugin did not install. Install Claude Code, then run avec setup claude again.');
 }
 
-function installCodexPlugin(): void {
+async function installCodexPlugin(): Promise<void> {
+  const codexCLIPath = await codexReady();
   for (const args of [['plugin', 'marketplace', 'add', marketplaceRoot()], ['plugin', 'add', 'avec@avec-local']]) {
-    const result = spawnSync(process.execPath, [codexCLI(), ...args], { stdio: 'inherit' });
+    const result = spawnSync(process.execPath, [codexCLIPath, ...args], { stdio: 'inherit' });
     if (result.status !== 0) throw new Error('Codex plugin installation did not finish. Run setup again to repair it.');
   }
 }
@@ -695,8 +697,10 @@ async function finishUpdate(): Promise<void> {
     }
   }
   if (codexPluginInstalled()) {
-    spawnSync(process.execPath, [codexCLI(), 'plugin', 'marketplace', 'remove', 'avec-local'], { stdio: 'ignore' });
-    try { installCodexPlugin(); } catch { problems.push('The Codex plugin did not update. Run avec setup codex.'); }
+    try {
+      spawnSync(process.execPath, [await codexReady(), 'plugin', 'marketplace', 'remove', 'avec-local'], { stdio: 'ignore' });
+      await installCodexPlugin();
+    } catch { problems.push('The Codex plugin did not update. Run avec setup codex.'); }
   }
   pinInstalledPlugin();
   if (process.argv.includes('--start')) {

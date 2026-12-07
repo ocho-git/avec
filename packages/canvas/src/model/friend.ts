@@ -7,7 +7,7 @@ export interface FriendWords {
   owner: string;
   project: string;
   agent?: AgentKind;
-  /** 1 comment, 2 ask the agent, 3 wake it too. 0: removed. */
+  /** 1 comment, 2 ask the agent, 3 wake it too. 0: no access any more (said without who did it). */
   level: 0 | 1 | 2 | 3;
   coarse?: boolean;
 }
@@ -15,7 +15,7 @@ export interface FriendWords {
 function what({ owner, project, agent, level }: FriendWords): string {
   const name = agent === 'codex' ? 'Codex' : 'Claude';
   const tag = agent === 'codex' ? '@codex' : '@claude';
-  if (level === 0) return `${owner} removed you from ${project}.`;
+  if (level === 0) return `You no longer have access to ${project}.`;
   if (level === 1) return `Your comments go to ${owner}, who decides what changes.`;
   if (level === 2) return `Tag ${tag} in a comment to ask ${name} for a change in ${project}.`;
   return `Tag ${tag} in a comment to ask ${name} for a change in ${project}, and wake ${name} when it isn’t listening.`;

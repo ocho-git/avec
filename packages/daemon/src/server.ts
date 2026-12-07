@@ -496,7 +496,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const chatWordsSent = new Map<string, string>();
   const chatWordsNow = () => Object.values(store.state.lanes).filter((l) => lanes.isLocal(l) && !l.retiredAt).map((l) => ({ laneId: l.id, words: chatWords(store, lanes, l.id) }));
   const lookChats = () => {
-    for (const { laneId, words } of chatWordsNow()) {
+    const now = chatWordsNow();
+    // A project retired or gone is forgotten here too.
+    for (const laneId of chatWordsSent.keys()) if (!now.some((l) => l.laneId === laneId)) chatWordsSent.delete(laneId);
+    for (const { laneId, words } of now) {
       const said = JSON.stringify(words);
       if (chatWordsSent.get(laneId) === said) continue;
       chatWordsSent.set(laneId, said);

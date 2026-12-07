@@ -9,7 +9,7 @@ test('the first look says how to start and what this level can do', () => {
   assert.equal(friendFirstLook(at(1)), 'Click a screen to comment. Your comments go to Jip, who decides what changes.');
   assert.equal(friendFirstLook(at(2, { coarse: true })), 'Tap a screen to comment. Tag @claude in a comment to ask Claude for a change in Checkout.');
   assert.equal(friendFirstLook(at(3, { agent: 'codex' })), 'Click a screen to comment. Tag @codex in a comment to ask Codex for a change in Checkout, and wake Codex when it isn’t listening.');
-  assert.equal(friendFirstLook(at(0)), 'Jip removed you from Checkout.');
+  assert.equal(friendFirstLook(at(0)), 'You no longer have access to Checkout.');
 });
 
 test('a change of level is news once, in the same words', () => {

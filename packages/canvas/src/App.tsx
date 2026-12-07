@@ -871,15 +871,16 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   }, [rev, ready, you, source]);
   // A friend on a shared canvas: on their first look (once per browser, once there is something to comment on), how to
   // start and what they can do at their level; later, only when the owner changes that level.
-  const friendLevel = useRef<number | null>(null);
+  // Per project: moving to another project with another level is not news.
+  const friendLevel = useRef(new Map<string, number>());
   useEffect(() => {
     if (source !== 'room' || status !== 'ready' || !lane || viewer.me === null || ownsLane(lane, viewer.me, viewer.here)) return;
     const words = { owner: personName(state, lane.owner, viewer.names, 'The owner'), project: lane.title, ...(lane.agent ? { agent: lane.agent } : {}), level: levelOn(state, lane, viewer.me, viewer.here), coarse: matchMedia('(pointer: coarse)').matches };
-    const before = friendLevel.current;
-    friendLevel.current = words.level;
-    if (before === null) {
+    const before = friendLevel.current.get(lane.id);
+    friendLevel.current.set(lane.id, words.level);
+    if (before === undefined) {
       if (storage.getItem('hint:comment') === '1') return; // Told before: from here on, only changes are news.
-      if (layout.frames.length === 0) return void (friendLevel.current = null); // Nothing to comment on yet.
+      if (layout.frames.length === 0) return void friendLevel.current.delete(lane.id); // Nothing to comment on yet.
       storage.setItem('hint:comment', '1');
       return say(friendFirstLook(words));
     }
