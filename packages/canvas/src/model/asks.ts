@@ -1,6 +1,6 @@
 // Who may prompt an agent, as the canvas shows it. Pure. The rule itself is the protocol's (`mayReachAgent`,
 // `levelOn`, `ownsLane`), used as it is, so the canvas says exactly what the Mac will do.
-import { asksIn as asksInThread, commentsOf, levelOn, ownsLane, runDeclined, runOpen, type Ask, type AgentKind, type CanvasState, type Comment, type Here, type Id, type Lane, type RunWait } from '@avec/protocol';
+import { asksIn as asksInThread, commentsOf, levelOn, ownsLane, type Ask, type AgentKind, type CanvasState, type Comment, type Here, type Id, type Lane, type RunWait } from '@avec/protocol';
 import { agentName, isAgentReply } from './threads.ts';
 
 /** Who is looking, and from where: on a shared canvas `here` is empty; on a Mac's own page it names that Mac. */
@@ -91,9 +91,9 @@ function runFor(state: CanvasState, laneId: Id): RunWait | undefined {
 /** What a held change's card says to someone who is not the owner: waiting, a yes being built, or a no. */
 function answerOf(state: CanvasState, run: RunWait): HeldAnswer | null {
   // A yes to the first build alone leaves the change itself waiting.
-  if (runOpen(run)) return 'waiting';
-  if (runDeclined(run)) return 'no';
-  if (run.allowedAt === undefined || run.back) return null;
+  // Before a yes: waiting, or no (as runOpen and runDeclined read it; spelled out, since runOpen's type guard leaves nothing after it).
+  if (run.allowedAt === undefined) return run.declinedAt === undefined ? 'waiting' : 'no';
+  if (run.back) return null;
   // A yes waiting for a chat's turn to end before anything builds.
   const turn = state.turns[run.queuedTurn ?? ''];
   return turn && turn.endedAt === undefined && state.running[turn.sessionId] === turn.id ? 'queued' : 'yes';

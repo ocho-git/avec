@@ -77,7 +77,7 @@ test('a floating card stays below the bars', () => {
   assert.ok(BELOW_BARS >= 12 + 52);
 });
 
-const map: ScreenMap = { version: 1, app: { name: 'T' }, transitions: [], screens: [{ id: 'List', title: 'Nearby list', states: [{ id: 'full', title: 'Live' }] }] };
+const map: ScreenMap = { version: 1, app: { name: 'T' }, transitions: [], flows: [], screens: [{ id: 'List', title: 'Nearby list', states: [{ id: 'full', title: 'Live' }] }] };
 
 test('a thread from the bar says it is about the project, not a whole screen', () => {
   assert.deepEqual(describeAnchor({ laneId: 'l' }, map), { where: 'This project', what: 'Not on a screen' });
