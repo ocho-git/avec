@@ -9426,3 +9426,17 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .ask-mine .composer {
   margin-top: 6px;
 }
+
+.thread-links-more {
+  padding: 2px 0 0;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.ask-mine-note,
+.composer-below {
+  margin: 6px 2px 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dim);
+}

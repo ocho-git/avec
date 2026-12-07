@@ -80,9 +80,11 @@ interface ThreadViewProps {
   askMine?: Lane | null | undefined;
   /** Opens another thread: the one this was asked instead of, or one asked instead of this. */
   onOpenThread?: ((threadId: string, laneId?: string) => void) | undefined;
+  /** Asking instead, whose words would guard the viewer's project: the original's author, below level 3 on it. */
+  askMineGuardedBy?: string | undefined;
 }
 
-export function ThreadView({ state, thread, now, propose, onClose, onShowCompare, comparing, onBack, onCopyLink, mayChange = true, onList, askMine, onOpenThread }: ThreadViewProps) {
+export function ThreadView({ state, thread, now, propose, onClose, onShowCompare, comparing, onBack, onCopyLink, mayChange = true, onList, askMine, onOpenThread, askMineGuardedBy }: ThreadViewProps) {
   const dir = useDirectory();
   const comments = commentsOf(state, thread.id);
   const lane = state.lanes[thread.anchor.laneId];
@@ -155,6 +157,7 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
     return first ? actorName(first.author, dir) : 'Someone';
   };
   const repeats = askedInstead(state, thread.id);
+  const prefill = askMine && asking ? askMineText(state, thread) : undefined;
 
   return (
     <aside className="panel" aria-label="Thread" data-docked={onList ? true : undefined}>
@@ -220,11 +223,12 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
               Asked instead of {firstAuthor(original)}’s thread on {state.lanes[original.anchor.laneId]?.branch ?? 'their checkout'}
             </button>
           )}
-          {repeats.map((t) => (
+          {repeats.slice(0, SHOWN_REPEATS).map((t) => (
             <button key={t.id} type="button" className="back-link" onClick={() => onOpenThread?.(t.id)} disabled={!onOpenThread}>
               {firstAuthor(t)} asked on {state.lanes[t.anchor.laneId]?.branch ?? 'their checkout'} instead
             </button>
           ))}
+          {repeats.length > SHOWN_REPEATS && <span className="thread-links-more">{repeats.length - SHOWN_REPEATS} more asked instead</span>}
         </div>
       )}
 
@@ -277,9 +281,12 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
               Cancel
             </button>
           </div>
+          {askMineGuardedBy && <p className="ask-mine-note">{askMineGuardedBy}’s words: your project will be guarded.</p>}
+          {prefill && prefill.removed > 0 && <p className="ask-mine-note">{prefill.removed === 1 ? '1 invisible formatting character was' : `${prefill.removed} invisible formatting characters were`} taken out.</p>}
           <Composer
             draftKey={`ask-mine:${thread.id}`}
-            initial={askMineText(state, thread)}
+            initial={prefill?.text ?? ''}
+            tall
             placeholder="Ask on your checkout"
             action="Ask"
             agent={askMine.agent}
@@ -311,6 +318,8 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
 }
 
 const SHOWN = 8;
+/** Threads asked instead of this one, listed by name before the rest are counted. */
+const SHOWN_REPEATS = 3;
 
 /** Which threads' lists this viewer opened: theirs alone, for this page's life. */
 const openLists = new Set<string>();

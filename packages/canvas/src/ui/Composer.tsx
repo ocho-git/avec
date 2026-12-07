@@ -24,12 +24,14 @@ interface ComposerProps {
   laneId?: string | undefined;
   /** What the field starts with when nothing is drafted: a request repeated from another thread, to read and change. */
   initial?: string;
+  /** Text someone else wrote, to be read before sending: the field grows to most of the window, and says what is below. */
+  tall?: boolean;
 }
 
 const drafts = new Map<string, string>();
 
 /** One field and a send button. A quiet line under it says who will read it. */
-export function Composer({ placeholder, agent, onSend, autoFocus, action, draftKey: rawDraftKey, agentGets, laneId, initial = '' }: ComposerProps) {
+export function Composer({ placeholder, agent, onSend, autoFocus, action, draftKey: rawDraftKey, agentGets, laneId, initial = '', tall = false }: ComposerProps) {
   const dir = useDirectory();
   const listening = useListening();
   const draftKey = `${laneId ?? ''}:${rawDraftKey}`;
@@ -53,12 +55,17 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
   }, [autoFocus, draftKey]);
 
   // The field grows with what is written, up to a point.
+  const [below, setBelow] = useState(0);
   useLayoutEffect(() => {
     const el = field.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(160, el.scrollHeight)}px`;
-  }, [text]);
+    const most = tall ? Math.max(160, Math.round(window.innerHeight * 0.6)) : 160;
+    el.style.height = `${Math.min(most, el.scrollHeight)}px`;
+    // What does not fit, in lines, so nothing someone else wrote is out of sight unsaid.
+    const line = parseFloat(getComputedStyle(el).lineHeight) || 20;
+    setBelow(tall ? Math.ceil(Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight - 1) / line) : 0);
+  }, [text, tall]);
 
   const tagged = taggedAgents(parseMentions(text));
   if (agentGets && !tagged.includes(agentGets)) tagged.unshift(agentGets);
@@ -134,6 +141,7 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
             findMention(e.target);
           }}
           onClick={(e) => findMention(e.currentTarget)}
+          onScroll={tall ? (e) => { const el = e.currentTarget; const line = parseFloat(getComputedStyle(el).lineHeight) || 20; setBelow(Math.ceil(Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight - 1) / line)); } : undefined}
           onBlur={() => setTimeout(() => setMention(null), 120)}
           onKeyDown={(e) => {
             if (options.length > 0) {
@@ -187,6 +195,7 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
           {action ? <span>{action}</span> : <SendIcon />}
         </button>
       </div>
+      {below > 0 && <p className="composer-below">{below === 1 ? '1 more line below' : `${below} more lines below`}</p>}
       <p className="composer-hint" data-agent={tagged.length > 0 || undefined} role={error ? 'alert' : undefined}>
         {error ?? (sending ? 'Sending' : trimmed ? hint : ' ')}
       </p>

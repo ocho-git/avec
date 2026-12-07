@@ -7,7 +7,7 @@ import { judgedAs, levelOn, mayChangeThread, mayRemoveMark, ownsLane, type Here 
 import { deviceKeyOf, deviceSigOf } from './signing.ts';
 import { laneOfTake, runDeclined, runOpen } from './state.ts';
 import { parseMentions } from './text.ts';
-import { mayAskInstead } from './together.ts';
+import { askedAnchor, mayAskInstead } from './together.ts';
 
 /**
  * Checks an op proposed by a canvas and rebuilds it from the parts a person may set.
@@ -25,15 +25,17 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
   switch (proposed.type) {
     case 'thread.opened': {
       const body = text(proposed.comment?.text);
-      const anchor = anchorOf(proposed.thread?.anchor, state);
+      const given = anchorOf(proposed.thread?.anchor, state);
+      // Ask mine instead: where it points is rebuilt from the asker's own checkout, and it carries no drawings.
+      const from = proposed.thread?.askedFrom;
+      const anchor = given && from !== undefined ? askedAnchor(state, given) : given;
       if (!idOk(proposed.thread?.id) || !idOk(proposed.comment?.id) || state.threads[proposed.thread.id] || state.comments[proposed.comment.id]) return 'Bad or reused id.';
       if (!body) return 'A comment needs text, at most 4000 characters.';
       if (!anchor) return 'The comment is not attached to a known lane.';
       const versionId = anchor.web?.versionId ?? state.laneVersions[anchor.laneId]?.at(-1);
       // Drawings the comment is about: only ones that exist, and not more than a handful.
-      const drawn = Array.isArray(proposed.thread.strokes) ? proposed.thread.strokes.filter((id): id is string => typeof id === 'string' && !!state.strokes[id]).slice(0, 20) : [];
+      const drawn = from === undefined && Array.isArray(proposed.thread.strokes) ? proposed.thread.strokes.filter((id): id is string => typeof id === 'string' && !!state.strokes[id]).slice(0, 20) : [];
       // Ask mine instead: only on the asker's own checkout of the same repository as the thread it repeats.
-      const from = proposed.thread.askedFrom;
       if (from !== undefined && (me.kind !== 'person' || !idOk(from) || !mayAskInstead(state, from, anchor.laneId, (lane) => ownsLane(lane, judged, here)))) return 'Ask mine instead opens a thread on your own checkout of the same project.';
       return {
         type: 'thread.opened',

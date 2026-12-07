@@ -45,7 +45,7 @@ import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, heldChangeForMe, heldLine, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
-import { isSeen, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, type CanvasState, type RunWait } from '@avec/protocol';
+import { commentsOf, isSeen, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, type CanvasState, type RunWait } from '@avec/protocol';
 import { browserDevice, trustedHere, untrustedLine } from './store/device-key.ts';
 import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
@@ -922,6 +922,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // Ask mine instead: on someone else's checkout, the viewer's own of the same project, the opened one first.
   const me = viewer.me;
   const askMine = selectedThread && me !== null ? askMineLane(state, selectedThread, (l) => ownsLane(l, me, viewer.here), lane?.id) : null;
+  // Whose words those are: if they may not start processes on that checkout, asking guards it, as their comment would.
+  const askMineAuthor = askMine && selectedThread ? commentsOf(state, selectedThread.id)[0]?.author : undefined;
+  const askMineGuardedBy = askMine && askMineAuthor?.kind === 'person' && !ownsLane(askMine, askMineAuthor.id, viewer.here) && levelOn(state, askMine, askMineAuthor.id, viewer.here) < 3 ? personName(state, askMineAuthor.id, viewer.names) : undefined;
   // A shared canvas's projects, every Mac's, named apart where two have the same title; and opening another.
   // The demo (the fixture) lists its branches the same way, so each of them can be opened there too.
   const switching = room || source === 'fixture';
@@ -2020,6 +2023,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               onCopyLink={copyLink}
               mayChange={mayChange(selectedThread.id)}
               askMine={askMine}
+              askMineGuardedBy={askMineGuardedBy}
               onOpenThread={openThreadAnywhere}
             />
           ) : <CommentsPanel rows={rows} needs={needs} needed={needed} filter={inboxFilter} onFilter={setInboxFilter} showResolved={showResolved} onShowResolved={setShowResolved} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
@@ -2097,6 +2101,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               onCopyLink={copyLink}
               mayChange={mayChange(selectedThread.id)}
               askMine={askMine}
+              askMineGuardedBy={askMineGuardedBy}
               onOpenThread={openThreadAnywhere}
             />
           ) : selectedMedia ? (

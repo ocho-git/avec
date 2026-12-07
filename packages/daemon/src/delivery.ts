@@ -1,7 +1,7 @@
 // What an agent is shown when comments reach it. One renderer for every path: a hook's answer, a woken turn,
 // a linked Claude chat and a linked Codex chat all get the same fence, the same author roles and the same hold.
 import { randomBytes } from 'node:crypto';
-import { own, ID_PATTERN, judgedAs, levelOn, mayReachAgent, ownsLane, type AgentKind, type CanvasState, type Comment, type Frame, type Here, type Id, type Lane, type Thread } from '@avec/protocol';
+import { own, ID_PATTERN, judgedAs, levelOn, mayReachAgent, ownsLane, withoutInvisible, type AgentKind, type CanvasState, type Comment, type Frame, type Here, type Id, type Lane, type Thread } from '@avec/protocol';
 
 /**
  * Permission modes in which the agent asks before it acts. Only a chat in one of these is handed other people's
@@ -66,7 +66,8 @@ export function renderDelivery(state: CanvasState, here: Here, waiting: readonly
 
   const fence = `avec-comment-${randomBytes(8).toString('hex')}`;
   // Taken out until none is left: removing one can join two halves into another.
-  const clean = (text: string) => { let t = text; while (t.includes(fence)) t = t.split(fence).join(''); return t; };
+  // Invisible formatting characters out first: words that read one way to a person must not read another to the agent.
+  const clean = (text: string) => { let t = withoutInvisible(text).text; while (t.includes(fence)) t = t.split(fence).join(''); return t; };
   const inline = (text: string) => clean(text).replace(/[\r\n\u0085\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim();
   const name = (c: Comment) => (c.author.kind === 'person' ? inline(c.author.name).slice(0, 80) || 'Someone' : 'Someone');
   const placeOf = (thread: Thread | undefined) => (thread ? place(state, thread, options.frameFor) : 'the canvas');
@@ -94,8 +95,11 @@ export function renderDelivery(state: CanvasState, here: Here, waiting: readonly
     const who = comment.author.kind === 'person' ? `${quoted(comment.author.name)} (${roleOn(state, lane, judgedAs(comment.author)!, here)})` : 'someone';
     const first = state.threadComments[comment.threadId]?.[0];
     const followUp = first && first !== comment.id ? (originals.has(comment.threadId) ? ` A follow-up to comment ${idOf(first)}, given below for context.` : ' A follow-up: read the thread for what came before.') : '';
+    // Asked instead of another thread: its words began as someone else's.
+    const origin = thread?.askedFrom !== undefined ? own(state.comments, state.threadComments[thread.askedFrom]?.[0] ?? '') : undefined;
+    const asked = thread?.askedFrom === undefined ? '' : origin?.author.kind === 'person' ? ` It repeats a request first written by ${quoted(origin.author.name)} (${roleOn(state, lane, judgedAs(origin.author)!, here)}) on another checkout: those words are theirs too.` : ' It repeats a request first written by someone on another checkout.';
     const link = options.baseUrl && thread ? ` Open it: ${threadLink(options.baseUrl, thread.anchor.laneId, thread.id)}` : '';
-    return `- Comment ${idOf(comment.id)} in thread ${idOf(comment.threadId)}, on ${where}. Written by ${who}.${followUp}${link}`;
+    return `- Comment ${idOf(comment.id)} in thread ${idOf(comment.threadId)}, on ${where}. Written by ${who}.${asked}${followUp}${link}`;
   });
   const fallback = options.agent ? ` If the tools are unavailable, use \`avec context <thread> --agent ${options.agent}\` and \`avec reply <thread> --agent ${options.agent} --receipt <receipt> --status done --text "…"\`.` : '';
   // The first line is ours alone: how much came, never who or what. `line`, which quotes people, is for people

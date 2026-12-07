@@ -38,3 +38,16 @@ export function capReply(text: string, limit: number = replyLimit): string {
   const atWord = cut.replace(/\s+\S*$/, '');
   return `${(atWord.length >= limit * 0.6 ? atWord : cut).trimEnd()}…`;
 }
+
+/**
+ * Characters that change how text reads without showing: zero-width spaces and joiners, direction marks and overrides,
+ * and the byte-order mark. Words with these can say one thing to a person and another to an agent.
+ */
+const INVISIBLE = /[​-‏‪-‮⁦-⁩﻿]/g;
+
+/** The text without invisible formatting characters, and how many were taken out. */
+export function withoutInvisible(text: string): { text: string; removed: number } {
+  let removed = 0;
+  const out = text.replace(INVISIBLE, () => { removed++; return ''; });
+  return { text: out, removed };
+}

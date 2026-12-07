@@ -1,7 +1,7 @@
 // A repository with several checkouts on the canvas, by screen (docs/PLAN.md "Two people, one project", slice 3):
 // each screen's base still, from the default branch's checkout, with a variant beside it from each checkout whose still
 // differs. The lane filter picks this, every checkout's stills, or one checkout as it was before.
-import { baseFrameOf, baseHeadOf, baseLane, checkoutsOf, commentsOf, differsFromBase, mayAskInstead, subjectKey, type Anchor, type CanvasState, type Frame, type Lane, type Thread, type VersionBase } from '@avec/protocol';
+import { askedAnchor, baseFrameOf, baseHeadOf, baseLane, checkoutsOf, commentsOf, differsFromBase, mayAskInstead, subjectKey, withoutInvisible, type Anchor, type CanvasState, type Frame, type Lane, type Thread, type VersionBase } from '@avec/protocol';
 import { framesAsOf, mergeBoxes, type ChangeMarks } from './versions.ts';
 
 /** `screens`: the base and what differs from it; `all`: every checkout's stills; `one`: the opened checkout alone. */
@@ -146,24 +146,19 @@ export function askMineLane(state: CanvasState, thread: Thread, owns: (lane: Lan
 }
 
 /**
- * Where the repeated thread points on the asker's checkout: the same screen, state, element, appearance and size. A web
- * page's place comes too, as a live page, only when that checkout's map has the page: a still or version of the other
- * lane is never borrowed.
+ * Where the repeated thread points on the asker's checkout: rebuilt from that checkout's own map and stills, as the room
+ * and the Mac rebuild it (protocol `askedAnchor`), so nothing the other thread's author typed into its anchor carries over.
  */
 export function askMineAnchor(state: CanvasState, anchor: Anchor, laneId: string): Anchor {
-  const out: Anchor = { laneId };
-  for (const key of ['appearance', 'screenId', 'stateId', 'element', 'size'] as const) if (anchor[key] !== undefined) (out as unknown as Record<string, unknown>)[key] = anchor[key];
-  const recipe = state.maps[laneId]?.screens.find((s) => s.id === anchor.screenId)?.states.find((s) => s.id === anchor.stateId)?.web;
-  if (anchor.web && recipe) {
-    const { referenceFrameId: _f, versionId: _v, ...web } = anchor.web;
-    out.web = { ...web, mode: 'live' };
-  }
-  return out;
+  return askedAnchor(state, { ...anchor, laneId });
 }
 
-/** The text a repeated thread starts with: the original's first comment, for the asker to read and change before sending. */
-export function askMineText(state: CanvasState, thread: Thread): string {
-  return commentsOf(state, thread.id)[0]?.text ?? '';
+/**
+ * The text a repeated thread starts with: the original's first comment, for the asker to read and change before
+ * sending, without invisible formatting characters (`removed` says how many were taken out).
+ */
+export function askMineText(state: CanvasState, thread: Thread): { text: string; removed: number } {
+  return withoutInvisible(commentsOf(state, thread.id)[0]?.text ?? '');
 }
 
 /** Threads repeated from this one on other checkouts, oldest first. */

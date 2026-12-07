@@ -22,7 +22,7 @@
 //
 // `mayRun` is the gate every build, capture, preview start, live screen and take asks; `exec` is where a process
 // starts. Only the Mac's owner answers (`run.allowed`, `run.declined`).
-import { MAX_CHANGES, own, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
+import { MAX_CHANGES, commentsOf, own, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
@@ -36,6 +36,8 @@ import type { Store } from './store.ts';
 import { CopyRefused, outputsHash, outputsIn, restoreCopy, wipeOutputs, changedPaths, ensurePrivateDir, hashTree, pointsOutside, syncCopy, under, walk, writeGit, type Forbidden } from './tree.ts';
 
 const system = { kind: 'system' } as const;
+/** Who an asked-instead thread's words are from when its original is gone: nobody's id, so never the owner's. */
+const UNKNOWN_AUTHOR = 'someone';
 
 /**
  * Why git could not read a working copy, in plain words for the card, by cause: a file Avec may not open (named, as
@@ -205,7 +207,22 @@ export class Runs {
 
   /** Every author among these comments who may not start processes there, once each. */
   restrictedAuthors(lane: Lane, comments: readonly Comment[]): Who[] {
-    return unique(comments.flatMap((c) => (c.author.kind === 'person' && this.restricted(lane, judgedAs(c.author)!) ? [{ id: judgedAs(c.author)!, name: c.author.name }] : [])));
+    const words = comments.flatMap((c) => [...(c.author.kind === 'person' ? [{ id: judgedAs(c.author)!, name: c.author.name }] : []), ...this.#askedOf(c)]);
+    return unique(words.filter((who) => this.restricted(lane, who.id)));
+  }
+
+  /**
+   * A comment in a thread asked instead of another (Ask mine instead): its words began as the original's first
+   * comment, so they count as that author's too, judged as if they had written here. The owner pressing Ask is not
+   * an approval of their text. An original that cannot be found counts as someone restricted.
+   */
+  #askedOf(comment: Comment): Who[] {
+    const state = this.store.state;
+    const from = own(state.threads, comment.threadId)?.askedFrom;
+    if (from === undefined) return [];
+    const first = commentsOf(state, from)[0];
+    if (!own(state.threads, from) || !first) return [{ id: UNKNOWN_AUTHOR, name: 'Someone' }];
+    return first.author.kind === 'person' ? [{ id: judgedAs(first.author)!, name: first.author.name }] : [];
   }
 
   // Guards
