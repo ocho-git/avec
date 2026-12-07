@@ -6,8 +6,9 @@
   "workspaces": ["packages/*"],
   "engines": { "node": ">=26" },
   "scripts": {
-    "test": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs --test \"packages/*/test/*.test.ts\"",
-    "test:quick": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs --test $(ls packages/*/test/*.test.ts | grep -v /hold-chains.test.ts)",
+    "test": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs --test \"packages/*/test/*.test.ts\" && node scripts/test-plugin.mjs",
+    "test:quick": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs --test $(ls packages/*/test/*.test.ts | grep -v /hold-chains.test.ts) && node scripts/test-plugin.mjs",
+    "test:plugin": "node scripts/test-plugin.mjs",
     "test:hold": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs --test packages/daemon/test/hold-chains.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "e2e:claude": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs packages/daemon/e2e/claude-live.ts",

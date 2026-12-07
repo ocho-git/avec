@@ -14,13 +14,13 @@ export const realAvecHome = (): string => join(userInfo().homedir, 'Library', 'A
 /** The real path, the same before and after the folder exists: links resolved in the part that does exist. */
 const canonical = (path: string): string => {
   const full = resolve(path);
-  try { return realpathSync(full); } catch { /* Not there yet. */ }
+  try { return realpathSync.native(full); } catch { /* Not there yet. */ }
   const parent = dirname(full);
   return parent === full ? full : join(canonical(parent), basename(full));
 };
 
-/** True when this folder is the owner's own data folder. */
-export const isRealAvecHome = (home: string): boolean => canonical(home) === canonical(realAvecHome());
+/** True when this folder is the owner's own data folder, in any case: a Mac's disk does not tell case apart. */
+export const isRealAvecHome = (home: string): boolean => canonical(home).toLowerCase() === canonical(realAvecHome()).toLowerCase();
 
 /**
  * The job's label: Avec's own `dev.avec.daemon` only for the owner's own data folder on 4747; any other folder or

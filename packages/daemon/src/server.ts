@@ -1391,7 +1391,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // The owner's selection on this Mac's canvas, for the lane's chat's next prompt (lanes.ts `selected`): the owner's
       // own page only, not the viewer beside a chat.
       if (message.t === 'selected') return void (viewer ? undefined : lanes.selected(message.laneId, message.pick));
+      // A chat's status (which carries its approval requests) and its words are the owner's alone: the viewer beside a
+      // chat hears neither.
       if (message.t === 'conversations') {
+        if (viewer) return;
         for (const off of conversationStops) off();
         conversationStops = message.targets.map((target) => conversations.watch(target, me.id, (update) => send({ t: 'conversation', update })));
         return;
@@ -1405,7 +1408,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (message.t === 'chat') {
         unchat?.();
         unchat = undefined;
-        if (!message.laneId) return;
+        if (viewer || !message.laneId) return;
         const laneId = message.laneId;
         send({ t: 'chat', laneId, items: chats.history(laneId), reset: true });
         unchat = chats.watch(laneId, (u) => send({ t: 'chat', laneId, items: u.items, ...(u.reset ? { reset: true } : {}) }));

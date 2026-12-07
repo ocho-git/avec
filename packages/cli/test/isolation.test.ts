@@ -88,6 +88,7 @@ test('a test that would start Avec under launchd without the stand-in fails loud
   try {
     const failed = await run(process.execPath, [cli, 'start'], { env }).then(() => undefined, (e) => String(e.stderr));
     assert.match(failed ?? 'it started', /A test tried to run the real launchctl/);
+    assert.equal(existsSync(join(home, 'Library', 'LaunchAgents')), false, 'and no LaunchAgent was written first');
   } finally {
     try { process.kill(Number(readFileSync(join(avec, 'daemon.pid'), 'utf8')), 'SIGKILL'); } catch { /* None. */ }
     rmSync(canary, { recursive: true, force: true });

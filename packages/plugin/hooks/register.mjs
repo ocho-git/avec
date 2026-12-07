@@ -161,7 +161,10 @@ const hello = async ($, s) => {
 // install put in fixed places under the user's own home: the LaunchAgent `avec setup` installs, else the release.
 const START_EVERY_MS = 60_000;
 const UPDATE_HOLD_MS = 15 * 60_000;
-const LAUNCH_AGENT = 'dev.avec.daemon';
+// The LaunchAgent's label, as launchLabel (packages/daemon/src/launch-label.ts) names it for the only daemon this
+// plugin ever starts: the owner's own data folder on 4747. Nothing else is derived here, since the plugin reads no
+// environment; launch-agent.test.ts checks the two agree. launchctl runs through $.process, which its tests stand in for.
+export const LAUNCH_AGENT = 'dev.avec.daemon';
 export const holdOf = (text, now) => {
   try {
     const { why, at } = JSON.parse(text);
