@@ -323,9 +323,10 @@ export class Simulator {
   async install(appPath: string): Promise<void> {
     // Installing over a running app ends it: that is not a crash. Only that app: another app's crash is still one.
     const bundleId = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', join(appPath, 'Info.plist')]).then(({ stdout }) => stdout.trim() || undefined, () => undefined);
-    markEnded(this.udid, bundleId);
+    // Not known: nothing is marked, so a real crash of any app is never hidden (the host may then show one card too many).
+    if (bundleId) markEnded(this.udid, bundleId);
     await this.simctl('install', this.udid, appPath);
-    markEnded(this.udid, bundleId);
+    if (bundleId) markEnded(this.udid, bundleId);
   }
 
   /**

@@ -142,6 +142,13 @@ test('an install says Avec ended only the app it installed over, by the bundle i
     await sim.install(app);
     assert.ok(endedByAvec('INSTALL-UDID', 'com.example.installed') > 0);
     assert.equal(endedByAvec('INSTALL-UDID', 'com.example.other'), 0, 'another app on the same simulator');
+    // No Info.plist to read: nothing is marked, not every app.
+    const unknown = join(dir, 'Unknown.app');
+    mkdirSync(unknown);
+    const other = new Simulator('UNKNOWN-UDID');
+    Object.assign(other, { async simctl() { return { stdout: '', stderr: '' }; } });
+    await other.install(unknown);
+    assert.equal(endedByAvec('UNKNOWN-UDID', 'com.example.host'), 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -2,7 +2,7 @@
 // built once per Xcode version into Avec's own folder. Never part of the app or its project.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { GIT } from '../git.ts';
 import { promisify } from 'node:util';
@@ -32,8 +32,9 @@ export async function libraryKey(xcode?: string): Promise<string> {
 const building = new Map<string, Promise<string>>();
 
 /**
- * Libraries of an older Xcode or older sources, removed once a newer one is built: nothing launches with them again.
- * One still building (`.building`) is left alone, and so is anything not named as a library's folder is.
+ * Libraries of an older Xcode or older sources, removed once a newer one is built. The newest two stay (`keep` and the
+ * one before it), so switching back to the Xcode before costs no build; one still building (`.building`) and anything
+ * not named as a library's folder are left alone.
  */
 export function pruneLibraries(folder: string, keep: string): string[] {
   let names: string[];
@@ -42,7 +43,10 @@ export function pruneLibraries(folder: string, keep: string): string[] {
   } catch {
     return [];
   }
-  const old = names.filter((name) => name !== keep && !name.endsWith('.building') && /^[A-Za-z0-9.]*-[0-9a-f]{12}$/.test(name));
+  const built = (name: string) => { try { return statSync(join(folder, name)).mtimeMs; } catch { return 0; } };
+  const others = names.filter((name) => name !== keep && !name.endsWith('.building') && /^[A-Za-z0-9.]*-[0-9a-f]{12}$/.test(name))
+    .sort((a, b) => built(b) - built(a));
+  const old = others.slice(1);
   for (const name of old) rmSync(join(folder, name), { recursive: true, force: true });
   return old;
 }
