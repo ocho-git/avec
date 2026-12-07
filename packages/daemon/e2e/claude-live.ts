@@ -1,7 +1,8 @@
 // A real Claude Code session, headless, against a throwaway Avec: the plugin loaded from this repository, a scratch
 // project, a daemon on its own port and folder. It checks what unit tests can only assume about Claude Code itself:
 // the hooks it sends and what is in them, the tool server knowing its chat, a comment reaching the chat, a reply, and
-// the hold (a turn that only reads leaves a marked project buildable; a shell turn pauses it).
+// the hold (a turn that only reads leaves a marked project buildable; a shell turn pauses it), a failed call's
+// PostToolUseFailure, and the owner's selection riding along with the prompt.
 //
 // It runs the `claude` on PATH with the person's own sign-in, as they would. This script reads and writes nothing of
 // theirs itself; Claude Code does write its own transcript of each turn under its projects folder (~/.claude/projects),
@@ -92,6 +93,9 @@ try {
   const handed = own.lanes.hook;
   own.lanes.hook = ((payload: Record<string, any>) => { const got = handed(payload as never); answers.push({ event: payload.hook_event_name, answer: (got as { answer?: unknown }).answer }); return got; }) as typeof own.lanes.hook;
 
+  // The owner has the thread selected on the canvas: it rides along with the first prompt, fenced.
+  own.lanes.selected(lane.id, { threadId: 'th_live01' });
+
   // 1. A turn that only reads and replies: the comment arrives, the chat reads the thread and answers on it.
   const one = await claude('Handle any Avec comment you were given: read its thread with the Avec tool, then reply on it with the Avec reply tool in one line. Do not run commands or edit files.', ['mcp__plugin_avec_avec__read_comment_context', 'mcp__plugin_avec_avec__reply_to_comment', 'Read']);
   if (one.code !== 0) throw new Error(`claude exited ${one.code}: ${one.err.slice(0, 2000)}`);
@@ -104,6 +108,7 @@ try {
   const delivery = answers.find((a) => a.event === 'UserPromptSubmit' && a.answer)?.answer as { hookSpecificOutput?: { additionalContext?: string } } | undefined;
   const note = delivery?.hookSpecificOutput?.additionalContext ?? '';
   check('the comment reaches the chat with its prompt', note.includes('th_live01') && note.includes('What colour is the button'), note.slice(0, 400));
+  check('the selection reaches the prompt, fenced', note.includes('Avec · selected on the canvas') && /<<<avec-selection-[0-9a-f]{16}\nThe comment thread th_live01\. /.test(note), note.slice(note.indexOf('Avec · selected') - 20, note.indexOf('Avec · selected') + 600));
   const toolCalls = ev.filter((e) => e.type === 'assistant').flatMap((e) => e.message?.content ?? []).filter((c: any) => c.type === 'tool_use').map((c: any) => c.name);
   console.log('  tools the chat called:', JSON.stringify(toolCalls));
   const reply = Object.values(own.store.state.comments).find((c) => c.threadId === 'th_live01' && c.author.kind === 'agent');
@@ -129,6 +134,7 @@ try {
   const failedPost = failedId ? turn.find((p) => p.tool_use_id === failedId && p.hook_event_name !== 'PreToolUse') : undefined;
   check('the failing command ran as a call of its own', !!failedId, JSON.stringify(pre.map((p) => p.tool_input?.command)));
   console.log('  after the failed Bash:', failedPost ? JSON.stringify({ event: failedPost.hook_event_name, keys: Object.keys(failedPost), tool_response: failedPost.tool_response, error: failedPost.error }) : 'no hook (Claude Code sent nothing after it)');
+  check('the failed call ends with PostToolUseFailure, by its id', failedPost?.hook_event_name === 'PostToolUseFailure', failedPost?.hook_event_name ?? 'nothing after it');
   check('every hook carries the session id, cwd and permission mode', turn.every((p) => p.session_id === session && p.cwd === root && typeof p.permission_mode === 'string'), JSON.stringify(turn.map((p) => [p.session_id === session, p.cwd, p.permission_mode])));
   const held = own.runs.mayRun(own.store.state.lanes[lane.id]!);
   check('a shell turn in the marked project pauses it', held?.kind === 'held', JSON.stringify(held));
