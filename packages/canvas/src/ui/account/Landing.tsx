@@ -25,9 +25,9 @@ export const PROMPT = `Set up Avec for this app.
 
 /**
  * The demo is Coin, a made-up money app (examples/coin), on a canvas built by fixtures/demo.ts. The full canvas opens
- * on the thread the landing page tells: Jip asking for a bigger balance, and Claude's change.
+ * on the balance thread the pane tells: Michel asking for a bigger balance, Jip handing it to Claude, and the change.
  */
-const DEMO = `/demo#thread=${STORY.thread}`;
+const DEMO = `/demo#thread=${PANE[0]!.thread.id}`;
 /** The full canvas for each branch of the drawn one. */
 const FULL: Record<string, string> = { main: DEMO, 'send-redesign': '/demo#lane=lane_coin_send', 'activity-list': '/demo#lane=lane_coin_activity' };
 /** How long Claude "works" in the drawn canvas before its reply and the new still land. */
@@ -79,7 +79,6 @@ export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void 
             <Shot src={STORY.before} label="Before" />
             <div className="landing-thread">
               <Bubble who={STORY.who} text={STORY.ask} />
-              <Bubble who={STORY.tag.who} text={STORY.tag.text} />
               <Bubble who="Claude" agent text={STORY.reply} />
               <p className="landing-thread-note">The reply is one line, with the before and after attached.</p>
             </div>
@@ -179,6 +178,30 @@ function Demo() {
   const [open, setOpen] = useState(true);
   const lane = PANE[branch]!;
   const thread = lane.thread;
+  // Your reply types itself into the field; you only send it.
+  const [typed, setTyped] = useState(0);
+  // Typing waits until the canvas is on screen, so it is not over before anyone looks.
+  const [seen, setSeen] = useState(false);
+  const mc = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = mc.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([e]) => e?.isIntersecting && (setSeen(true), io.disconnect()), { threshold: 0.5 });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  const reply = thread.tag?.text ?? '';
+  useEffect(() => {
+    if (step !== 'asked' || !open || !reply || !seen) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return setTyped(reply.length);
+    setTyped(0);
+    let n = 0;
+    let t = setTimeout(function next() {
+      setTyped(++n);
+      if (n < reply.length) t = setTimeout(next, 45);
+    }, 700);
+    return () => clearTimeout(t);
+  }, [step, open, reply, seen]);
   useEffect(() => {
     if (step !== 'working') return;
     const t = setTimeout(() => setStep('done'), WORK_MS);
@@ -296,7 +319,7 @@ function Demo() {
                 avec.dev
               </span>
             </div>
-            <div className="mc">
+            <div className="mc" ref={mc}>
               <div className="mc-bar">
                 <span className="mc-app">
                   <Logo />
@@ -345,13 +368,24 @@ function Demo() {
                               <span className="mc-who">{thread.who}</span>
                               <Mention text={thread.ask} />
                             </p>
-                            {thread.tag && (
-                              <p className="mc-comment">
+                            {thread.tag && step !== 'asked' && (
+                              <p className="mc-comment lw-in">
                                 <span className="mc-who">{thread.tag.who}</span>
                                 <Mention text={thread.tag.text} />
                               </p>
                             )}
-                            {step === 'asked' && (
+                            {step === 'asked' && thread.tag && (
+                              <div className="mc-compose">
+                                <p className="mc-field" aria-label={`'s reply`}>
+                                  <Mention text={reply.slice(0, typed)} />
+                                  {typed < reply.length && <span className="mc-caret" aria-hidden="true" />}
+                                </p>
+                                <button type="button" className="mc-send-round" aria-label="Send" disabled={typed < reply.length} onClick={() => setStep('working')}>
+                                  <Ico d={ARROW_UP} heavy small />
+                                </button>
+                              </div>
+                            )}
+                            {step === 'asked' && !thread.tag && (
                               <button type="button" className="mc-send" onClick={() => setStep('working')}>
                                 Send to Claude
                               </button>
@@ -406,6 +440,7 @@ const CHEVRON_RIGHT = 'M10 7l5 5-5 5';
 const SHARE = 'M12 15V3 M8 7l4-4 4 4 M5 11v7a3 3 0 003 3h8a3 3 0 003-3v-7';
 const LIST = 'M9 6h11 M9 12h11 M9 18h11 M4 6h.01 M4 12h.01 M4 18h.01';
 const GLOBE = 'M12 3a9 9 0 100 18 9 9 0 000-18z M3 12h18 M12 3c3 3 3 15 0 18 M12 3c-3 3-3 15 0 18';
+const ARROW_UP = 'M12 19V5 M6 11l6-6 6 6';
 const PLUS = 'M12 5v14 M5 12h14';
 const RELOAD = 'M20 12a8 8 0 11-2.6-5.9 M20 4v5h-5';
 const SCREEN = 'M4 6a2 2 0 012-2h12a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2z M9 21h6';

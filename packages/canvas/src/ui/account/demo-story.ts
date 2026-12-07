@@ -1,16 +1,12 @@
 // Written by fixtures/demo.ts: the change on the demo canvas that the landing page tells. Do not edit by hand.
 export const STORY = {
-  "thread": "th_coinBalance01",
-  "who": "Michel",
-  "screen": "Home",
-  "ask": "The balance should be the first thing you see. Bigger, with the buttons right under it",
-  "tag": {
-    "who": "Jip",
-    "text": "@claude please update"
-  },
-  "reply": "The balance is now the headline, with this month’s line under it and Send and Request right below.",
-  "before": "/demo/images/423560a13778c59098418fb6178b0d17",
-  "after": "/demo/images/5dd60908182c2240b413b9af6f7abb5f"
+  "thread": "th_coinFreeze001",
+  "who": "Teo",
+  "screen": "Card",
+  "ask": "If I lose my card, Freeze shouldn’t be a switch at the bottom @claude",
+  "reply": "Freeze is now the first of three round buttons under the card, beside Details and PIN; the switch is gone.",
+  "before": "/demo/images/3a0c03654501bc99127401e817f409cd",
+  "after": "/demo/images/7e4230f7af55ff354599a5dae3a1c4f0"
 } as const;
 
 /** The drawn canvas in the landing page's window: each branch's screens and its one thread. */
@@ -32,6 +28,7 @@ export const PANE = [
       }
     ],
     "thread": {
+      "id": "th_coinBalance01",
       "who": "Michel",
       "ask": "The balance should be the first thing you see. Bigger, with the buttons right under it",
       "tag": {
@@ -65,6 +62,7 @@ export const PANE = [
       }
     ],
     "thread": {
+      "id": "th_coinPeople001",
       "who": "Teo",
       "ask": "Put the people I pay most above the amount, and say on the button who gets it @claude",
       "tag": null,
@@ -95,6 +93,7 @@ export const PANE = [
       }
     ],
     "thread": {
+      "id": "th_coinDayCards1",
       "who": "Michel",
       "ask": "Give each day its own card with its total, and show me what this week cost",
       "tag": {

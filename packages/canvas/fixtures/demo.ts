@@ -245,7 +245,8 @@ await addVersion(main.id, 0);
 at(41);
 const FREEZE = 'th_coinFreeze001';
 const freezeAsk = open(FREEZE, TEO, main.id, 'Card', 'card', 'Card.freeze', 'If I lose my card, Freeze shouldn’t be a switch at the bottom @claude');
-await claude(FREEZE, freezeAsk, main.id, 1, 'Freeze is now the first of three round buttons under the card, beside Details and PIN; the switch is gone.');
+const freezeReply = 'Freeze is now the first of three round buttons under the card, beside Details and PIN; the switch is gone.';
+await claude(FREEZE, freezeAsk, main.id, 1, freezeReply);
 
 
 // Michel: the balance, and Jip hands it to Claude. The thread the landing page opens on.
@@ -306,9 +307,9 @@ for (const [hash, data] of images) {
 }
 console.log(`${images.size} images, ${(bytes / 1e6).toFixed(1)} MB, in ${OUT}`);
 
-// The change the landing page tells: the balance, before and after.
+// The change the landing page tells: Teo's Freeze on the card, before and after (the pane above tells the balance).
 const framesOf = (laneId: string, key: string) => Object.values(state.frames).filter((f) => f.laneId === laneId && subjectKey(f.subject) === key).sort((a, b) => a.capturedAt - b.capturedAt);
-const balanceFrames = framesOf(main.id, 'screen:Home/balance');
+const cardFrames = framesOf(main.id, 'screen:Card/card');
 const src = (f: Frame) => `/demo/images/${f.image.hash}`;
 
 // The drawn canvas in the landing page's window: per branch, three screens in light, and the one thread asked there,
@@ -319,7 +320,7 @@ const paneThread = (laneId: string, who: string, ask: Comment, tag: Comment | nu
   const box = frames[0]!.regions?.find((r) => r.identifier === element)?.frame;
   if (!box) throw new Error(`No ${element} on the first still of ${PANE_SCREENS[screen]![0]}`);
   const round = (n: number) => Math.round(n * 1000) / 1000;
-  return { who, ask: ask.text, tag: tag && tag.author.kind === 'person' ? { who: tag.author.name, text: tag.text } : null, reply, screen, before: src(frames[0]!), after: src(frames.at(-1)!), pin: { x: round((box.x + box.width) / 390), y: round(box.y / 844) } };
+  return { id: ask.threadId, who, ask: ask.text, tag: tag && tag.author.kind === 'person' ? { who: tag.author.name, text: tag.text } : null, reply, screen, before: src(frames[0]!), after: src(frames.at(-1)!), pin: { x: round((box.x + box.width) / 390), y: round(box.y / 844) } };
 };
 const pane = [
   { branch: 'main', laneId: main.id, thread: paneThread(main.id, 'Michel', balanceAsk, balanceTag, balanceReply, 0, 'Home.balance') },
@@ -331,14 +332,13 @@ await writeFile(
   `// Written by fixtures/demo.ts: the change on the demo canvas that the landing page tells. Do not edit by hand.
 export const STORY = ${JSON.stringify(
     {
-      thread: BALANCE,
-      who: 'Michel',
-      screen: 'Home',
-      ask: balanceAsk.text,
-      tag: { who: 'Jip', text: balanceTag.text },
-      reply: balanceReply,
-      before: `/demo/images/${balanceFrames[0]!.image.hash}`,
-      after: `/demo/images/${balanceFrames.at(-1)!.image.hash}`,
+      thread: FREEZE,
+      who: 'Teo',
+      screen: 'Card',
+      ask: freezeAsk.text,
+      reply: freezeReply,
+      before: `/demo/images/${cardFrames[0]!.image.hash}`,
+      after: `/demo/images/${cardFrames.at(-1)!.image.hash}`,
     },
     null,
     2,
