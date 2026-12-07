@@ -68,7 +68,8 @@ test('the Node hooks start with an empty environment: NODE_OPTIONS and PATH from
   const env = { PATH: `${evil}:/usr/bin:/bin`, NODE_OPTIONS: `--require ${join(evil, 'evil.cjs')}`, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://127.0.0.1:9' };
   await run([join(BIN, 'node-hook.sh'), 'hook.mjs', '3000', 'tools', `--avec-home=${home}`, `--avec-daemon=${daemon}`], env, JSON.stringify({ hook_event_name: 'Stop', session_id: 's' }));
   assert.equal(got.length, 1, 'the hook reached the daemon directly');
-  assert.match(got[0]!.url ?? '', /^\/hooks\?tools=1&sent=\d+&wait=3000$/);
+  // It names the plugin it runs: a chat keeps the plugin it started with, so the daemon can tell one from before an update.
+  assert.match(got[0]!.url ?? '', /^\/hooks\?tools=1&sent=\d+&wait=3000&plugin=\d+\.\d+\.\d+$/);
   assert.ok(!existsSync(join(evil, 'ran')), 'NODE_OPTIONS ran nothing');
   assert.ok(!existsSync(join(evil, 'planted-node')), 'the node on the project’s PATH never ran');
   assert.equal(await run([join(BIN, 'node-hook.sh'), '../../evil.mjs'], env, ''), 0, 'only the plugin’s own scripts start');

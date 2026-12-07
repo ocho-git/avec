@@ -7,6 +7,7 @@ import type { Lane } from '@avec/protocol';
 import type { Lanes } from './lanes.ts';
 import { readMap } from './capture/flows.ts';
 import { CODEX_VERSION } from './codex/rpc.ts';
+import { claudeApp, laneChat, NO_COMMANDS_LINE, STALE_WORDS, staleChat } from './chat-plugin.ts';
 
 export interface Check { name: string; ok: boolean; detail: string; /** About this Mac, not the project: shown, but never blocks "ready". */ machine?: boolean }
 
@@ -86,7 +87,8 @@ export function readiness(lanes: Lanes, cwd: string, webStatus?: (lane: Lane) =>
   const map = readMap(lane.repoRoot);
   const frameIds = Object.values(state.current[lane.id] ?? {});
   const providers = (['claude', 'codex'] as const).map((agent) => {
-    const linked = !!store.meta(agent === 'codex' ? `codex-desktop:${lane.id}` : `native:${lane.id}:claude`);
+    // A Claude chat without the mod is linked by typing in it (`binding:`), as one with it is through the mod.
+    const linked = agent === 'codex' ? !!store.meta(`codex-desktop:${lane.id}`) : !!(store.meta(`native:${lane.id}:claude`) || store.meta(`binding:${lane.id}:claude`));
     const work = lanes.work.get(lane.id, agent);
     const replies = Object.values(state.comments).filter((c) => c.author.kind === 'agent' && c.author.agent === agent && own(state.threads, c.threadId)?.anchor.laneId === lane.id && c.reply?.readReceipt && c.reply.commentIds?.some((id) => work?.commentIds.includes(id)));
     const hook = Object.values(state.turns).filter((t) => t.laneId === lane.id && (t.agent ?? 'claude') === agent).at(-1);
@@ -98,7 +100,7 @@ export function readiness(lanes: Lanes, cwd: string, webStatus?: (lane: Lane) =>
   const webCurrent = new Set(Object.values(state.frames).filter(f=>f.laneId===lane.id && f.source==='web' && f.versionId===state.laneVersions[lane.id]?.at(-1)).map(f=>JSON.stringify(f.subject))).size;
   const checks: Check[] = [
     { name: 'Project', ok: true, detail: lane.title },
-    { name: 'Chat', ok: providers.some((p) => p.linked), detail: providers.filter((p) => p.linked).map((p) => p.agent).join(', ') || 'Run avec connect codex inside your Codex chat, or /avec-connect in Claude.' },
+    { name: 'Chat', ok: providers.some((p) => p.linked), detail: providers.filter((p) => p.linked).map((p) => p.agent).join(', ') || 'Send a message in a Claude chat in this project, or run avec connect codex inside your Codex chat.' },
     { name: 'Screen map', ok: !!map && !('problems' in map), detail: !map ? 'Ask your agent to prepare the project’s native previews or web routes in .avec/map.json.' : 'problems' in map ? map.problems.join('; ') : `${map.map.screens.length} screens` },
     ...(web ? [{ name: 'Live web pages', ok: web.running && !web.note, detail: web.note ?? (web.running ? 'Interactive pages connected. History snapshots are captured separately.' : 'Run avec web start.') }] : []),
     ...(web ? [{name:'Application data',ok:!!web.discovery?.checks.length && web.discovery.checks.every(c=>c.ok),detail:web.discovery?.checks.length ? web.discovery.checks.map(c=>`${c.title}: ${c.ok ? 'ready' : c.message ?? 'unavailable'}`).join('; ') : 'Not checked. Ask your agent to configure read-only checks in .avec/pages.json.'}] : []),
@@ -106,6 +108,12 @@ export function readiness(lanes: Lanes, cwd: string, webStatus?: (lane: Lane) =>
     { name: 'Comment round trip', ok: providers.some((p) => p.linked && p.replyVerified), detail: 'Verified only after a linked agent reads a test comment and replies with its receipt.' },
   ];
   const ready = checks.every((c) => c.ok);
+  // Said, never blocking: the lane's chat runs a plugin from before an update; or this Mac's Claude runs Avec's
+  // hooks but never registered its commands (an older app, or mods turned off).
+  const chat = laneChat(store, lane.id);
+  if (chat && staleChat(store, chat)) checks.push({ name: 'Claude chat', ok: false, detail: STALE_WORDS.join(' · '), machine: true });
+  const app = claudeApp(store);
+  if (app.hooks && !app.commands) checks.push({ name: 'Claude app', ok: false, detail: NO_COMMANDS_LINE.replace(/^Claude app: /, ''), machine: true });
   checks.push(...machine({ ios: (lane.platforms ?? [lane.platform]).includes('ios') }));
   return { laneId: lane.id, ready, checks, providers, capture };
 }

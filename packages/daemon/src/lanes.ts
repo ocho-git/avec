@@ -19,6 +19,7 @@ import type { Store } from './store.ts';
 import { WorkQueue, type WorkBatch } from './work.ts';
 import { platformsAt, prepareWeb } from './project.ts';
 import { syncWebRoutes } from './routes.ts';
+import { hasMod } from './chat-plugin.ts';
 
 export { newId };
 const system: Actor = { kind: 'system' };
@@ -837,6 +838,7 @@ export class Lanes {
         session.baseTree = this.snap(lane);
         this.#startProof(e, session.agent);
         this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
+        if (session.agent === 'claude' && !e.managed && !this.#woken.has(e.session_id)) this.#claimChat(lane.id, e.session_id);
         const waiting = offer ? this.#offerHook(lane.id, actor, e.session_id) : this.#takeText(lane.id, actor, e.session_id);
         this.#watched(e.session_id); // After the words are handed over: they mark the project, and the plugin watches from now.
         const selection = this.#woken.has(e.session_id) ? undefined : this.#selectionLine(lane.id, e.session_id);
@@ -1163,6 +1165,20 @@ export class Lanes {
     const delivery = this.#render(this.waitingFor(laneId, agent).filter((c) => !pending.has(c.id)), { notes, mode, agent });
     this.#sayHeld(laneId, agent, delivery.held, mode);
     return { comments: delivery.comments, notes, key, delivery };
+  }
+
+  /**
+   * A Claude chat with no mod (an older app, or mods off) links by typing: the chat a person last typed in is the
+   * lane's chat, as it is with the mod (native.ts `start`). A delivery on its way to another chat finishes there first.
+   * A chat with the mod links through it, and is left to it.
+   */
+  #claimChat(laneId: Id, sessionId: string): void {
+    if (hasMod(this.store, sessionId)) return;
+    const work = this.work.get(laneId, 'claude');
+    if (work && !this.work.finished(work, 'claude') && work.sessionId !== sessionId) return;
+    const native = this.store.meta(`native:${laneId}:claude`);
+    if (native && native !== sessionId) { this.store.setMeta(`native:${laneId}:claude`, ''); this.store.setMeta(`native-seen:${laneId}:claude`, ''); }
+    if (this.store.meta(`binding:${laneId}:claude`) !== sessionId) this.store.setMeta(`binding:${laneId}:claude`, sessionId);
   }
 
   /**

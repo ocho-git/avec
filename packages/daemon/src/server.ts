@@ -28,7 +28,8 @@ import { Conversations, type CodexConnect } from './conversations.ts';
 import { Approvals } from './approvals.ts';
 import { Iterations, type TakeAgent } from './iterate.ts';
 import { newId } from './ids.ts';
-import { chatWords, nativeMessage, NativeStreams, nativeUnsent, noteMode } from './native.ts';
+import { chatWords, connectClaude, nativeMessage, NativeStreams, nativeUnsent, noteConnectCall, noteMode } from './native.ts';
+import { notePlugin, staleNotice } from './chat-plugin.ts';
 import { SourceRefresh, assertCaptureTree } from './refresh.ts';
 import { readiness } from './readiness.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
@@ -944,6 +945,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const result = await conversations.command({ id: newId('connect'), target: { laneId: lane.id, agent: 'codex' }, action: 'link', threadId: String(body.thread ?? '') }, me);
         return json(res, result.ok ? 200 : 400, result);
       }
+      // `avec connect claude`, the owner's, from inside a chat: that chat becomes the lane's chat, with or without the mod.
+      if (req.method === 'POST' && url.pathname === '/connect/claude') {
+        const body = await readJson(req);
+        const result = connectClaude(store, lanes, String(body.cwd ?? ''), body.session);
+        conversations.refreshNative(lanes.laneAt(String(body.cwd ?? ''))!.id);
+        lanes.refreshListening();
+        return json(res, 200, result);
+      }
       if (req.method === 'POST' && url.pathname === '/delivery') {
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
@@ -1015,7 +1024,19 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           else if (payload.hook_event_name === 'UserPromptSubmit') await lanes.readFirst(payload.cwd, true).catch(() => undefined);
         }
         if ((payload.hook_event_name === 'Stop' || payload.hook_event_name === 'StopFailure') && payload.session_id) runs.chatStopped(payload.session_id);
-        const { answer, ack, nack } = lanes.hook(payload);
+        // A Claude chat's turn names the plugin it runs (none: one from before this Avec). A chat that started before an
+        // update is told so once, in a line its own hooks show, whatever plugin it runs.
+        const claudeTurn = (payload.agent ?? 'claude') === 'claude' && !!payload.session_id && ['UserPromptSubmit', 'Stop', 'StopFailure'].includes(payload.hook_event_name ?? '') && !!lanes.laneAt(String(payload.cwd ?? ''));
+        if (claudeTurn) notePlugin(store, payload.session_id!, url.searchParams.get('plugin'));
+        // `avec connect claude` run by a chat: its own tool call says which chat it is, should the command not know.
+        if (payload.hook_event_name === 'PreToolUse' && payload.session_id && (payload.agent ?? 'claude') === 'claude') {
+          const at = lanes.laneAt(String(payload.cwd ?? ''));
+          if (at) noteConnectCall(at.id, payload.session_id, payload.tool_input?.command);
+        }
+        const hooked = lanes.hook(payload);
+        const { ack, nack } = hooked;
+        const stale = claudeTurn && payload.hook_event_name === 'UserPromptSubmit' && !payload.managed ? staleNotice(store, payload.session_id!) : undefined;
+        const answer = stale ? { ...(hooked.answer ?? {}), systemMessage: stale } : hooked.answer;
         const sent = Number(url.searchParams.get('sent')), wait = Number(url.searchParams.get('wait'));
         if (payload.session_id && sent && wait && Date.now() - sent > wait - 500 && (payload.hook_event_name === 'PreToolUse' || payload.hook_event_name === 'PostToolUse' || payload.hook_event_name === 'PostToolUseFailure')) lanes.late(payload.session_id);
         if (!answer) return void res.writeHead(200).end(); // An empty 2xx injects nothing.

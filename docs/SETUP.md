@@ -43,7 +43,7 @@ Then run every command below as `npx --prefix <path to avec> avec …` instead o
 
 ## 2. Add the project
 
-- **Claude Code:** open a chat in the app's project and type `/avec`. It starts Avec if needed, adds the project and opens its canvas: beside the chat in the desktop app's Browser pane, or in your browser. The chat links by itself, and the chat you last typed in is the one that gets comments. An older Claude Code needs a new chat before Avec's tools appear.
+- **Claude Code:** open a chat in the app's project and type `/avec`. It starts Avec if needed, adds the project and opens its canvas: beside the chat in the desktop app's Browser pane, or in your browser. The chat links by itself, and the chat you last typed in is the one that gets comments. An older Claude Code needs a new chat before Avec's tools appear. Where the app has no `/avec` (a Claude Code before 2.1.287, or before 2.1.286 in the desktop app, or mods refused by managed settings), use `avec setup claude` below: the chat still links when you send it a message.
 - **Codex:** in the project, run `avec setup codex`. Setup run inside a Codex chat links that chat; otherwise run `avec connect codex <chat-id>`. Trust Avec's hooks when Codex asks, then start a new chat or restart the app; the hooks don't fire in a chat that was open before.
 - From a terminal, `avec setup claude` (or `codex`) in the project does the same as `/avec` and also starts Avec at login (`--no-launch-agent` skips that). Running it again repairs it.
 - Until the plugin's tools load, `avec context` and `avec reply` on the command line do the same.

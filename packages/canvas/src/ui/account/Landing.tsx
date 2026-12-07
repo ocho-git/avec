@@ -17,7 +17,7 @@ export const INSTALL = 'curl -fsSL https://github.com/ocho-git/avec/releases/lat
 export const PROMPT = `Set up Avec for this app.
 
 1. Install Avec: run \`${INSTALL}\`. It downloads the newest version, checks the download, adds avec to the PATH in ~/.zshrc, starts it at login and installs the Claude plugin. It says each of these as it does it.
-2. Tell me to type /avec in this chat. It adds this project and opens its canvas.
+2. Run \`avec setup claude\` in this project, then \`avec open\`. That adds this project and opens its canvas.
 3. Make this app canvas-ready by following the canvas-ready skill that came with the Avec plugin.
 4. Tell me to click Share in the project's canvas when I want others to see it.`;
 
