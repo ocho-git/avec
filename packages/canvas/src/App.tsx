@@ -2,7 +2,7 @@ import { own, DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf,
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { checkoutFrames, CHECKOUT_FILTERS, liveAmong, sharedCheckouts, whoOf, type CheckoutFilter } from './model/together.ts';
+import { checkoutFrames, CHECKOUT_FILTERS, compareWithBase, liveAmong, sharedCheckouts, whoOf, type CheckoutFilter } from './model/together.ts';
 import { barTitle, firstProject, projectId, projectStorage, projectUrl, switcherProjects } from './model/projects.ts';
 import { friendFirstLook, friendLevelChanged } from './model/friend.ts';
 import { LocalHome } from './ui/account/LocalHome.tsx';
@@ -13,6 +13,7 @@ import { ConversationsPanel } from './ui/ConversationsPanel.tsx';
 import { macOf } from './model/agentpresence.ts';
 import { SharePane } from './ui/SharePane.tsx';
 import { ShortcutSheet } from './ui/ShortcutSheet.tsx';
+import { CompareSheet, type CompareMode } from './ui/CompareSheet.tsx';
 import { Takes } from './ui/Takes.tsx';
 import { iterationLine, iterationsOn, lastPicked, openIterations, pickedLine } from './model/takes.ts';
 import { useRailMotion } from './ui/rail-morph.ts';
@@ -313,6 +314,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const [checkoutFilter, setCheckoutFilter] = useState<CheckoutFilter>(() => { const v = storage.getItem('checkouts'); return v === 'all' || v === 'one' ? v : 'screens'; });
   // In a repository's rows: whose each variant is, its branch and how far from the base (model/together.ts).
   const who = useMemo(() => (picked === null && checkouts.length > 1 && checkoutFilter !== 'one' ? (f: Frame) => whoOf(state, f, (id) => personName(state, id, names)) : undefined), [state, revs.lanes, revs.versions, picked, checkouts, checkoutFilter, names]);
+  // In a repository's rows, a variant is compared with its row's base (slice 5), not with its own version before.
+  const againstBase = useMemo(() => (who ? (f: Frame) => compareWithBase(state, f, (id) => personName(state, id, names)) : undefined), [who, state, revs.frames, names]);
+  // A variant shown beside its base, large, over the canvas; or as a wipe there.
+  const [sideBySide, setSideBySide] = useState<{ frameId: Id; mode: CompareMode } | null>(null);
   const frames = useMemo(() => {
     if (!laneId || !lane) return [];
     // Rows of a repository show its newest stills; an older version of this checkout is this checkout's alone.
@@ -470,16 +475,21 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
 
   const compares = useMemo(() => {
     const out = new Map<Id, Compare>();
-    // Diff: every still that changed, shown against the one before it. Otherwise only those turned on one by one.
-    const ids: Iterable<Id> = tool === 'diff' ? layout.frames.filter((p) => p.frame.change).map((p) => p.frame.id) : comparing;
+    // Diff: every still that changed, shown against the one before it, and in a repository's rows every variant
+    // against its base. Otherwise only those turned on one by one.
+    const ids: Iterable<Id> = tool === 'diff' ? layout.frames.filter((p) => p.frame.change || againstBase?.(p.frame)).map((p) => p.frame.id) : comparing;
     for (const id of ids) {
       const frame = state.frames[id];
-      const c = frame ? compareFor(state, frame) : null;
-      if (c) out.set(id, { frameId: id, ...c });
+      const base = frame ? againstBase?.(frame) : null;
+      if (base) out.set(id, { frameId: id, before: base.before, label: base.label, after: base.after, marks: base.marks, note: base.unknown ? 'Not compared yet' : undefined });
+      else {
+        const c = frame ? compareFor(state, frame) : null;
+        if (c) out.set(id, { frameId: id, ...c });
+      }
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [comparing, tool, layout, state, rev]);
+  }, [comparing, tool, layout, state, rev, againstBase]);
   const toggleCompare = useCallback((frameId: Id, on?: boolean) => {
     setComparing((now) => {
       const next = new Set(now);
@@ -1417,11 +1427,19 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         case 'KeyF':
           switchView('flows');
           break;
-        case 'KeyC':
-          // Before and after on the selected still.
-          if (!selectedFrame?.frame.change) return;
+        case 'KeyC': {
+          // Before and after on the selected still; a variant in a repository's rows against its base. With Shift,
+          // a variant beside its base.
+          const variant = selectedFrame ? againstBase?.(selectedFrame.frame) : null;
+          if (e.shiftKey) {
+            if (!variant || !selectedFrame) return;
+            setSideBySide({ frameId: selectedFrame.frame.id, mode: 'side' });
+            break;
+          }
+          if (!selectedFrame || !(selectedFrame.frame.change || variant)) return;
           toggleCompare(selectedFrame.frame.id);
           break;
+        }
         case 'KeyD':
           setTool('diff');
           break;
@@ -1519,6 +1537,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             setHelpOpen(false);
             break;
           }
+          if (sideBySide) {
+            setSideBySide(null);
+            break;
+          }
           // The panel first (a thread closes and leaves its stills as they are), then before and after.
           if (draft) setDraft(null);
           else if (tool !== 'select') setTool('select');
@@ -1532,7 +1554,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim, helpOpen, hs, huddle, roomApi, canvasId, layout, select, rows, inboxFilter, showResolved, openThreadFromList, selectedThread, propose, panels, side, rightTab, mayChange, mayRemove]);
+  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, againstBase, sideBySide, switchView, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim, helpOpen, hs, huddle, roomApi, canvasId, layout, select, rows, inboxFilter, showResolved, openThreadFromList, selectedThread, propose, panels, side, rightTab, mayChange, mayRemove]);
 
 
   // What the open panel belongs to: it floats 20 px right of that (a still, a picture, a drawing, a spot), never
@@ -2090,6 +2112,12 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               iterations={laneId ? iterationsOn(state, laneId, selectedFrame.frame.subject.screenId) : []}
               onAskTakes={lane && !selectedFrame.frame.web ? (prompt, count) => askTakes(selectedFrame.frame.subject.screenId, selectedFrame.frame.subject.stateId, prompt, count) : undefined}
               onOpenTakes={setTakesOpen}
+              against={againstBase?.(selectedFrame.frame) ? {
+                label: againstBase(selectedFrame.frame)!.label,
+                wipe: comparing.has(selectedFrame.frame.id),
+                onWipe: () => toggleCompare(selectedFrame.frame.id),
+                onSideBySide: () => setSideBySide({ frameId: selectedFrame.frame.id, mode: 'side' }),
+              } : undefined}
             />
           ) : null}
         </Anchored>
@@ -2239,6 +2267,29 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         <Takes state={state} iteration={state.iterations[takesOpen]} map={map} imageBase={imageBase} propose={propose} say={say} onClose={() => setTakesOpen(null)} />
       )}
       {helpOpen && <ShortcutSheet onClose={() => setHelpOpen(false)} room={room} />}
+      {(() => {
+        // A variant beside its base: only while it is still one (a still that comes to match its base closes it).
+        const frame = sideBySide ? state.frames[sideBySide.frameId] : undefined;
+        const against = frame ? againstBase?.(frame) : null;
+        const variantLane = frame ? state.lanes[frame.laneId] : undefined;
+        const baseOwner = against ? state.lanes[against.before.laneId]?.owner : undefined;
+        if (!sideBySide || !frame || !against || !variantLane || !baseOwner) return null;
+        const screen = map?.screens.find((s) => s.id === frame.subject.screenId)?.title ?? frame.title;
+        const lines = frameLines(frame, map, state.versions[frame.versionId], screen);
+        return (
+          <CompareSheet
+            frame={frame}
+            compare={against}
+            title={[screen, lines.title !== screen ? lines.title : '', lines.state].filter(Boolean).join(' · ')}
+            people={{ base: { id: baseOwner, name: personName(state, baseOwner, names) }, variant: { id: variantLane.owner, name: personName(state, variantLane.owner, names) } }}
+            distance={who?.(frame)?.line ?? variantLane.branch}
+            imageBase={imageBase}
+            mode={sideBySide.mode}
+            onMode={(mode) => setSideBySide({ frameId: frame.id, mode })}
+            onClose={() => setSideBySide(null)}
+          />
+        );
+      })()}
       {hs.status === 'joined' && huddleOptions.facesOnCursors && <LiveHuddle huddle={huddle}>{(hs) => <ScreenPips state={hs} onStop={() => void huddle.setSharing(false)} />}</LiveHuddle>}
       {hs.status === 'joined' && !huddleOptions.facesOnCursors && <LiveHuddle huddle={huddle}>{(hs) => <FaceCluster state={hs} tint={huddleOptions.tint} onReframe={() => huddle.reframe()} onStopSharing={() => void huddle.setSharing(false)} onMutePerson={(id, muted) => huddle.setPersonMuted(id, muted)} controls={{ muted: hs.muted, camera: hs.camera, sharing: hs.sharing, onMute: (m) => void huddle.setMuted(m), onCamera: (on) => void huddle.setCamera(on), onShare: (on) => void huddle.setSharing(on), onLeave: () => void huddle.leave(), state: hs, options: huddleOptions, onSameRoom: (on) => huddle.setSameRoom(on), onOptions: chooseHuddleOptions, onFloat: canFloat() ? () => void float() : undefined }} />}</LiveHuddle>}
       {hs.status === 'joined' && floatAt && <LiveHuddle huddle={huddle}>{(hs) => <FloatStrip target={floatAt} state={hs} onMute={(m) => void huddle.setMuted(m)} />}</LiveHuddle>}

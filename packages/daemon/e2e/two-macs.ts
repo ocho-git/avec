@@ -18,7 +18,7 @@ import { WebSocket } from 'ws';
 import { apply, emptyState } from '@avec/protocol';
 import { heldChange, heldLine, requestLine, requestState } from '../../canvas/src/model/asks.ts';
 import { firstProject, projectLabel } from '../../canvas/src/model/projects.ts';
-import { checkoutFrames, distanceOf, whoOf } from '../../canvas/src/model/together.ts';
+import { checkoutFrames, compareWithBase, distanceOf, whoOf } from '../../canvas/src/model/together.ts';
 
 const REPO = new URL('../../../', import.meta.url).pathname;
 const CLI = join(REPO, 'packages/cli/src/main.ts');
@@ -428,6 +428,9 @@ try {
   const firstCompared = await comparedIn(() => true, 'her Mac compares her still with his');
   const rowsNow = (filter: 'screens' | 'all') => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return checkoutFrames(st, st.lanes[herLaneInRoom], filter) ?? []; };
   check('her Mac compares her Kitchen with his through the room, and her changed screen is a variant beside his', !!firstCompared && firstCompared.op.ratio > 0 && rowsNow('screens').some((f) => f.laneId === herLaneInRoom), JSON.stringify(firstCompared?.op ?? annaMac.log().slice(-800)));
+  // Compare (slice 5): her variant opens against his base still, named by whose each side is, with where they differ.
+  const variantNow = (() => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); const f = rowsNow('screens').find((x) => x.laneId === herLaneInRoom); return f ? compareWithBase(st, f, (id) => (id === st.lanes[herLaneInRoom]!.owner ? 'Anna' : 'Jip')) : null; })();
+  check('her variant compares against his base still, Anna against Jip · main', !!variantNow && variantNow.before.laneId === laneId && variantNow.label === 'Jip · main' && variantNow.after.startsWith('Anna · '), JSON.stringify(variantNow && { before: variantNow.before.laneId, label: variantNow.label, after: variantNow.after, unknown: variantNow.unknown, boxes: variantNow.marks.boxes.length }));
   // She brings her button to what his says: her next still matches his, and adds nothing to the row.
   // What his still shows is what his preview serves (from the copy he approved), not his folder as it is now.
   const served = await fetch(`http://127.0.0.1:${kitchen.webPort}/`).then((r) => r.text(), () => '');

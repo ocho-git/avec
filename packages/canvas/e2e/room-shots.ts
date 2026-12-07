@@ -146,7 +146,7 @@ try {
     for (const f of newest.values()) {
       if (f.laneId === lane.id) continue;
       const base = newest.get(`${lane.id} ${f.key}`);
-      if (base) log.push(extra({ type: 'frame.compared', laneId: f.laneId, frameId: f.id, baseFrameId: base.id, ratio: base.hash === f.hash ? 0 : 0.18, boxes: [], moved: [] }, { kind: 'system' }));
+      if (base) log.push(extra({ type: 'frame.compared', laneId: f.laneId, frameId: f.id, baseFrameId: base.id, ratio: base.hash === f.hash ? 0 : 0.18, boxes: base.hash === f.hash ? [] : [{ x: 24, y: 300, width: 354, height: 120 }], moved: [] }, { kind: 'system' }));
     }
     // Who and how far (slice 4): each other checkout's versions say how far it is from its Mac's main.
     const distances = [{ ahead: 3, behind: 1, files: 4 }, { ahead: 1, behind: 0, files: 2 }, { ahead: 0, behind: 2, files: 0 }];
@@ -180,6 +180,32 @@ try {
           await page.waitForTimeout(600);
           console.log(`who ${width}: ${JSON.stringify(await page.evaluate(() => ({ faces: [...document.querySelectorAll('.group-faces')].map((n) => n.getAttribute('title')).slice(0, 4), lines: [...document.querySelectorAll('.frame-distance')].map((n) => n.textContent).slice(0, 6) })))}`);
           await page.screenshot({ path: join(out, `${label}-who-${width}.png`) });
+        }
+        if (filter === 'screens') {
+          // Compare (slice 5): a variant selected, its wipe against the base on the canvas, then beside the base.
+          const variant = page.locator('.frame:has(.frame-who)').first();
+          // The surface takes the pointer: clicked where the still's title is drawn.
+          const titleAt = await variant.locator('.frame-title').boundingBox();
+          if (titleAt) await page.mouse.click(titleAt.x + 4, titleAt.y + titleAt.height / 2);
+          await page.waitForTimeout(400);
+          await page.locator('.panel-compare button', { hasText: 'Wipe' }).click();
+          await page.waitForTimeout(300);
+          const box = await variant.locator('.frame-still').boundingBox();
+          if (box) { await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.5); await page.waitForTimeout(400); }
+          console.log(`compare wipe ${width}: ${JSON.stringify(await page.evaluate(() => ({ labels: [...document.querySelectorAll('.frame[data-comparing] .wipe-labels span')].map((n) => n.textContent), panel: document.querySelector('.panel-compare')?.textContent })))}`);
+          await page.screenshot({ path: join(out, `${label}-compare-wipe-${width}.png`) });
+          await page.locator('.panel-compare button', { hasText: 'Side by side' }).click();
+          await page.waitForTimeout(700);
+          console.log(`compare side ${width}: ${JSON.stringify(await page.evaluate(() => ({ title: document.querySelector('.compare-sheet h2')?.textContent, sides: [...document.querySelectorAll('.compare-side figcaption')].map((n) => n.textContent), boxes: document.querySelectorAll('.compare-boxes rect').length })))}`);
+          await page.screenshot({ path: join(out, `${label}-compare-side-${width}.png`) });
+          await page.locator('.compare-sheet [role="radio"]', { hasText: 'Wipe' }).click();
+          await page.waitForTimeout(500);
+          const sheet = await page.locator('.compare-sheet .takes-wipe').boundingBox();
+          if (sheet) { await page.mouse.move(sheet.x + sheet.width * 0.4, sheet.y + sheet.height * 0.5); await page.waitForTimeout(300); }
+          await page.screenshot({ path: join(out, `${label}-compare-sheet-wipe-${width}.png`) });
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(300);
+          console.log(`compare closed ${width}: ${await page.locator('.compare-sheet').count()}`);
         }
         await page.close();
       }
