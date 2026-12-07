@@ -4,6 +4,7 @@ import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
 import { randomUUID } from 'node:crypto';
 import { autoUpdate, thisInstall } from './update.ts';
+import { connectHint, hasCommands, hasMod, laneChat, noteMod, STALE_WORDS, staleChat } from './chat-plugin.ts';
 
 /** Doctor pings waiting for a chat's answer, by id. */
 const pings = new Map<string, { laneId: string; done: (session: string) => void }>();
@@ -14,7 +15,8 @@ const daemonVersion = (): string => (version ??= thisInstall().version);
 
 /** How long the linked chat may stay silent before a new chat may take its place. */
 export const STALE_MS = 30_000;
-const OTHER_CHAT = 'Another chat is linked to Avec here. Type /avec-connect to use this one.';
+/** Said to a chat when another one has the lane: how to take it names a command only where this chat has it. */
+export const otherChat = (commands: boolean): string => `Another chat is linked to Avec here. To use this one, ${connectHint(commands).replace(' in it', ' in this chat')}.`;
 
 /** What the chat's status line says about this lane: how many comments wait, whether you held them, screens updating. */
 export interface NativeStatus { waiting: number; held: boolean; updating: boolean; branch?: string; firstBuildWaits?: boolean }
@@ -32,7 +34,11 @@ export function nativeStatus(store: Store, lanes: Lanes, laneId: string): Native
 /** Where the project's Claude chat stands, for the canvas chip, in the status line's words; null: no chat linked lately. */
 export function chatWords(store: Store, lanes: Lanes, laneId: string): string[] | null {
   const seen = Number(store.meta(`native-seen:${laneId}:claude`) ?? 0);
-  if (!store.meta(`native:${laneId}:claude`) || Date.now() - seen > STALE_MS) return null;
+  const linked = !!store.meta(`native:${laneId}:claude`) && Date.now() - seen <= STALE_MS;
+  // The lane's chat runs a plugin from before an update: that is what it says, linked or not, while the chat is open.
+  const chat = laneChat(store, laneId);
+  if (chat && staleChat(store, chat) && (linked || lanes.sessionOpen(chat))) return [...STALE_WORDS];
+  if (!linked) return null;
   return chatStatusWords({ linked: true, ...nativeStatus(store, lanes, laneId) });
 }
 
@@ -57,6 +63,7 @@ function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<str
   const session = String(body.session ?? '');
   if (!/^[a-zA-Z0-9_-]{6,100}$/.test(session)) throw new Error('Missing chat identity.');
   noteMode(lanes, session, body.mode);
+  noteMod(store, session, body.commands);
   const key = `native:${lane.id}:claude`;
   const bound = store.meta(key);
   const action = body.action;
@@ -77,7 +84,7 @@ function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<str
     if (bound && bound !== session && action === 'hello') {
       // A new chat takes over from one that has gone quiet: it polls every 1.5 s while open.
       const seen = Number(store.meta(`native-seen:${lane.id}:claude`) ?? 0);
-      if (busy || Date.now() - seen < STALE_MS) return { connected: false, note: OTHER_CHAT };
+      if (busy || Date.now() - seen < STALE_MS) return { connected: false, note: otherChat(hasCommands(store, session)) };
     }
     if (bound && bound !== session && busy) throw new Error('Finish or review the current canvas batch before switching chats.');
     store.setMeta(key, session);
@@ -91,6 +98,8 @@ function nativeAnswer(store: Store, lanes: Lanes, base: string, body: Record<str
     const work = lanes.work.get(lane.id, 'claude');
     if (!work || lanes.work.finished(work, 'claude')) {
       store.setMeta(key, session);
+      // A chat without the mod that had the lane by typing (lanes.ts `#claimChat`) has it no longer.
+      if (store.meta(`binding:${lane.id}:claude`)) store.setMeta(`binding:${lane.id}:claude`, '');
       return { ...nativeAnswer(store, lanes, base, body), took: true };
     }
   }
@@ -232,4 +241,29 @@ export class NativeStreams {
     clearTimeout(this.#timer);
     for (const [stream, close] of [...this.#open]) { close(); stream.end(); }
   }
+}
+
+/**
+ * `avec connect claude`, run by the owner from inside the chat itself: that chat becomes the lane's chat, with or
+ * without the mod. Only linking: comments paused stay paused until `avec resume`. The chat is the one the command
+ * names (Claude Code gives the commands a chat runs its id, `CLAUDE_CODE_SESSION_ID`), and only one this lane knows.
+ */
+export function connectClaude(store: Store, lanes: Lanes, cwd: string, named: unknown): { linked: true; lane: string; paused: boolean; commands: boolean } {
+  const lane = lanes.laneAt(cwd);
+  if (!lane) throw new Error('This folder is not an Avec project. Run avec setup claude in it first.');
+  const session = typeof named === 'string' && /^[a-zA-Z0-9_-]{6,100}$/.test(named) && lanes.knowsSession(named, lane.id) ? named : undefined;
+  if (!session) throw new Error('Run avec connect claude from inside the Claude chat you want linked, in this project: the chat names itself to the command.');
+  const work = lanes.work.get(lane.id, 'claude');
+  if (work && work.phase === 'sending' && work.sessionId !== session) throw new Error('Finish or review the current canvas batch before switching chats.');
+  const key = `native:${lane.id}:claude`, binding = `binding:${lane.id}:claude`;
+  if (hasMod(store, session)) {
+    store.setMeta(key, session);
+    store.setMeta(`native-seen:${lane.id}:claude`, String(Date.now()));
+    if (store.meta(binding)) store.setMeta(binding, '');
+    lanes.nativeSeen(lane.id);
+  } else {
+    if (store.meta(key)) { store.setMeta(key, ''); store.setMeta(`native-seen:${lane.id}:claude`, ''); }
+    store.setMeta(binding, session);
+  }
+  return { linked: true, lane: lane.title, paused: work?.phase === 'paused', commands: hasCommands(store, session) };
 }

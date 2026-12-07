@@ -23,7 +23,7 @@ case "$node" in /*) [ -x "$node" ] || node= ;; *) node= ;; esac
 # session and token, which agent it is, whether Avec started it, how Claude Code was started. The working folder is
 # passed as it is (the scripts send it to the daemon, which judges it). Nothing else reaches them.
 keep=
-for name in AVEC_SESSION AVEC_TOKEN AVEC_AGENT AVEC_MANAGED AVEC_WOKEN CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CLAUDE_CODE_ENTRYPOINT MCP_TOOL_TIMEOUT; do
+for name in AVEC_SESSION AVEC_TOKEN AVEC_AGENT AVEC_MANAGED AVEC_WOKEN CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_KIND MCP_TOOL_TIMEOUT; do
   eval "value=\${$name-}"
   case "$value" in ''|*[!A-Za-z0-9_.:-]*) ;; *) keep="$keep $name=$value" ;; esac
 done

@@ -117,6 +117,8 @@ test('install, start, update, roll back, and go back by itself from a version th
   const updated = await avec('update');
   assert.equal(updated.status, 0, updated.stderr);
   assert.match(updated.stdout, /Updated Avec 1\.0\.0 to 2\.0\.0\./);
+  // Open chats keep the plugin they started with: said once, with the two ways to move on.
+  assert.match(updated.stdout, /Open Claude chats keep the plugin they started with: open a new chat, or type \/reload-plugins in one, to use the new plugin\./);
   assert.doesNotMatch(updated.stdout, /checksum alone/, 'a trusted key: the signature was checked');
   assert.match(current(), /avec-2\.0\.0-/);
   assert.match(readlinkSync(join(prefix, 'previous')), /avec-1\.0\.0-/);

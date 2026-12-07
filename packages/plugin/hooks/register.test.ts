@@ -19,17 +19,20 @@ interface World {
   known?: string[]
   env?: Record<string, string>
   started?: () => void
+  /** This app refuses the mod's commands (an older app): the rest of the mod still runs. */
+  noCommands?: boolean
 }
 
 /** Everything beneath the plugin, as a Mac with a daemon on it would answer. */
 const world = async ($: T[0], on: T[1], w: World = {}, cwd = '/repo', sessionId = 'chat-aaaaaa') => {
+  const bodies: Record<string, unknown>[] = []
   const calls: string[] = [], urls: string[] = [], ran: string[][] = [], spawned: string[][] = [], inputs: string[] = [], submitted: string[] = [], shown: (string | undefined)[] = []
   const clock = mock.clock(on)
   mock.env(on, w.env ?? {})
   mock.store(on, { projects: w.known ?? ['/repo'] })
   on('session.id', () => ({ value: sessionId }))
   on('session.cwd', (() => ({ value: cwd })) as never)
-  on('command.register', () => ({ value: {} }))
+  on('command.register', () => { if (w.noCommands) throw new Error('No commands here.'); return { value: {} } })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', ($, e) => { submitted.push(e.text); return { text: e.text } })
   on('ui.status', ((_: unknown, e: { text?: string }) => { shown.push(e.text); return { value: undefined } }) as never)
@@ -56,6 +59,7 @@ const world = async ($: T[0], on: T[1], w: World = {}, cwd = '/repo', sessionId 
     urls.push(e.url)
     if (w.up && !w.up()) throw new Error('connection refused')
     const body = JSON.parse(String(e.init?.body ?? '{}')) as { action?: string }
+    bodies.push(body)
     const what = e.url.includes('/native/wait') ? 'wait-once' : String(body.action)
     calls.push(what)
     const given = w.daemon?.[what]
@@ -72,7 +76,7 @@ const world = async ($: T[0], on: T[1], w: World = {}, cwd = '/repo', sessionId 
     return { value: { code: w.stream?.code ?? 0 } }
   } as never)
   await $.session.start({ cwd, surface: 'terminal', isInteractive: true } as never)
-  return { clock, calls, urls, ran, spawned, inputs, submitted, shown, logs }
+  return { clock, calls, urls, ran, spawned, inputs, submitted, shown, logs, bodies }
 }
 const starts = (ran: string[][]) => ran.filter((argv) => !argv[0]!.startsWith('/usr/bin/'))
 
@@ -162,6 +166,13 @@ test('a chat that started while Avec was down keeps asking, and links once it is
   expect(w.shown.at(-1)).toBe('Avec · linked')
 })
 
+test('where the app refuses Avec\'s commands, the chat still links, tells the daemon, and never names a command', async ($, on) => {
+  const w = await world($, on, { noCommands: true, daemon: { hello: { connected: false, note: 'Another chat is linked to Avec here.' } } })
+  expect(w.bodies[0]?.commands).toBe(false)
+  expect(w.shown.at(-1)).toBe('Avec · in use by another chat · run avec connect claude here')
+  expect(w.shown.every((line) => !/\/avec/.test(line ?? ''))).toBe(true)
+})
+
 test('a chat that lost the lane stops saying linked', async ($, on) => {
   const w = await world($, on, { daemon: { poll: { connected: false } }, stream: { lines: ['{"t":"work"}\n'] } })
   await w.clock.advance(1500)
@@ -181,6 +192,10 @@ test('the status line says what Avec is doing, or the one reason it is not and w
   expect(statusLine({ project: true, connected: false, otherChat: true })).toBe('Avec · in use by another chat · type /avec-connect')
   expect(statusLine({ project: true, connected: true, version: '0.5.0', mine: '0.5.0' })).toBe('Avec · linked')
   expect(statusLine({ project: true, connected: true, status: { waiting: 3, held: true, updating: true } })).toBe('Avec · linked · paused · 3 comments waiting · type /avec-resume · screens updating')
+  // Where this app did not register Avec's commands, nothing says to type one.
+  expect(statusLine({ project: true, connected: false, commands: false })).toBe('Avec · not linked · send a message here to link')
+  expect(statusLine({ project: true, connected: false, otherChat: true, commands: false })).toBe('Avec · in use by another chat · run avec connect claude here')
+  expect(statusLine({ project: true, connected: true, commands: false, status: { waiting: 1, held: true } })).toBe('Avec · linked · paused · 1 comment waiting · run avec resume')
 })
 
 test('a refusal is told apart, and a stale update hold lapses', () => {

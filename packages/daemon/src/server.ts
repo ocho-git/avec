@@ -28,7 +28,8 @@ import { Conversations, type CodexConnect } from './conversations.ts';
 import { Approvals } from './approvals.ts';
 import { Iterations, type TakeAgent } from './iterate.ts';
 import { newId } from './ids.ts';
-import { chatWords, nativeMessage, NativeStreams, nativeUnsent, noteMode } from './native.ts';
+import { chatWords, connectClaude, nativeMessage, NativeStreams, nativeUnsent, noteMode } from './native.ts';
+import { notePlugin, staleNotice } from './chat-plugin.ts';
 import { SourceRefresh, assertCaptureTree } from './refresh.ts';
 import { readiness } from './readiness.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
@@ -944,6 +945,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const result = await conversations.command({ id: newId('connect'), target: { laneId: lane.id, agent: 'codex' }, action: 'link', threadId: String(body.thread ?? '') }, me);
         return json(res, result.ok ? 200 : 400, result);
       }
+      // `avec connect claude`, the owner's, from inside a chat: that chat becomes the lane's chat, with or without the mod.
+      if (req.method === 'POST' && url.pathname === '/connect/claude') {
+        const body = await readJson(req);
+        const result = connectClaude(store, lanes, String(body.cwd ?? ''), body.session);
+        conversations.refreshNative(lanes.laneAt(String(body.cwd ?? ''))!.id);
+        lanes.refreshListening();
+        return json(res, 200, result);
+      }
       if (req.method === 'POST' && url.pathname === '/delivery') {
         const body = await readJson(req);
         const lane = lanes.laneAt(String(body.cwd ?? ''));
@@ -1005,7 +1014,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (req.method === 'POST' && url.pathname === '/hooks') {
         // Only the plugin's hook set that reports every tool call says `tools` (lanes.ts vouches for a turn by it). A
         // tool call's hook answered after the hook gave up waiting counts as one Avec may not have seen in time.
-        const payload = { ...((await readJson(req)) as HookPayload), avec_tools: url.searchParams.get('tools') === '1' };
+        const said = (name: string) => { const v = url.searchParams.get(name); return v && /^[a-z0-9-]{1,40}$/.test(v) ? v : undefined; };
+        const payload = { ...((await readJson(req)) as HookPayload), avec_tools: url.searchParams.get('tools') === '1', avec_entry: said('entry'), avec_kind: said('kind') };
         // A turn's start and end read its working copy, and at the end every worktree of a marked repository: read off
         // the event loop first, so the daemon is not blocked hashing them (lanes.ts `prepare`).
         if (['UserPromptSubmit', 'Stop', 'StopFailure'].includes(payload.hook_event_name ?? '') && typeof payload.cwd === 'string') {
@@ -1015,7 +1025,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           else if (payload.hook_event_name === 'UserPromptSubmit') await lanes.readFirst(payload.cwd, true).catch(() => undefined);
         }
         if ((payload.hook_event_name === 'Stop' || payload.hook_event_name === 'StopFailure') && payload.session_id) runs.chatStopped(payload.session_id);
-        const { answer, ack, nack } = lanes.hook(payload);
+        // A Claude chat's turn names the plugin it runs (none: one from before this Avec). A chat that started before an
+        // update is told so once, in a line its own hooks show, whatever plugin it runs.
+        const claudeTurn = (payload.agent ?? 'claude') === 'claude' && !!payload.session_id && ['UserPromptSubmit', 'Stop', 'StopFailure'].includes(payload.hook_event_name ?? '') && !!lanes.laneAt(String(payload.cwd ?? ''));
+        if (claudeTurn) notePlugin(store, payload.session_id!, url.searchParams.get('plugin'));
+        // A chat that closed says so (its SessionEnd): the lane's link by typing lapses at once (lanes.ts `bindingLive`).
+        if (payload.hook_event_name === 'SessionEnd' && payload.session_id) lanes.sessionEnded(payload.session_id, payload);
+        const hooked = lanes.hook(payload);
+        const { ack, nack } = hooked;
+        const stale = claudeTurn && payload.hook_event_name === 'UserPromptSubmit' && !payload.managed ? staleNotice(store, payload.session_id!) : undefined;
+        const answer = stale ? { ...(hooked.answer ?? {}), systemMessage: stale } : hooked.answer;
         const sent = Number(url.searchParams.get('sent')), wait = Number(url.searchParams.get('wait'));
         if (payload.session_id && sent && wait && Date.now() - sent > wait - 500 && (payload.hook_event_name === 'PreToolUse' || payload.hook_event_name === 'PostToolUse' || payload.hook_event_name === 'PostToolUseFailure')) lanes.late(payload.session_id);
         if (!answer) return void res.writeHead(200).end(); // An empty 2xx injects nothing.
