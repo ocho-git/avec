@@ -95,6 +95,8 @@ export function validateMap(input: unknown): string[] {
   const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 
   if (!isObject(input)) return ['The map must be a JSON object.'];
+  /** A relative path that stays in the checkout: no leading slash, no `..`, no backslash. */
+  const inside = (v: string) => !v.startsWith('/') && !v.startsWith('~') && !v.includes('\\') && !v.includes('\0') && !v.split('/').includes('..');
   if (input.version !== 1) problems.push('"version" must be 1.');
   if (!isObject(input.app) || !isText(input.app.name)) problems.push('"app.name" is missing.');
   for (const key of ['screens', 'transitions', 'flows'] as const) {
@@ -104,6 +106,8 @@ export function validateMap(input: unknown): string[] {
 
   const map = input as unknown as ScreenMap;
   if (map.app.appearances !== undefined && (!Array.isArray(map.app.appearances) || !map.app.appearances.length || map.app.appearances.length > 2 || new Set(map.app.appearances).size !== map.app.appearances.length || map.app.appearances.some(a => a !== 'light' && a !== 'dark'))) problems.push('app.appearances must contain light, dark, or both.');
+  if (map.app.project !== undefined && (typeof map.app.project !== 'string' || !map.app.project || !inside(map.app.project))) problems.push('"app.project" must be a path inside the checkout, relative to its root.');
+  for (const key of ['scheme', 'bundleId'] as const) if (map.app[key] !== undefined && (typeof map.app[key] !== 'string' || /[\0\n\r]/.test(map.app[key]!))) problems.push(`"app.${key}" must be a name.`);
   if (map.app.web !== undefined) {
     const web = map.app.web;
     if (!isObject(web)) return [...problems, '"app.web" must be an object.'];
@@ -114,6 +118,12 @@ export function validateMap(input: unknown): string[] {
     if (web.theme !== undefined && (!isObject(web.theme) || Object.entries(web.theme).some(([k,v]) => !['storageKey','lightClass','darkClass','attribute'].includes(k) || typeof v !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]{0,79}$/.test(v)))) problems.push('app.web.theme needs simple storageKey, lightClass, darkClass or attribute names.');
     for (const key of ['command', 'build'] as const) if (web[key] !== undefined && (!Array.isArray(web[key]) || !web[key]!.length || web[key]!.some(v => typeof v !== 'string' || !v || v.includes('\0')))) problems.push(`"app.web.${key}" must be a nonempty list of command arguments.`);
     if (web.cwd !== undefined && (typeof web.cwd !== 'string' || web.cwd.startsWith('/') || web.cwd.split(/[\\/]/).includes('..'))) problems.push('"app.web.cwd" must stay inside the checkout.');
+    // A command's program by a relative path stays in the checkout; one by a full path is an installed program (which
+    // folder it names is checked as it starts, runs.ts `checkCommand`), never a climb.
+    for (const key of ['command', 'build'] as const) {
+      const first = web[key]?.[0];
+      if (typeof first === 'string' && first.includes('/') && (first.startsWith('/') ? first.split('/').includes('..') : !inside(first))) problems.push(`"app.web.${key}" must run a program inside the checkout, by a relative path, or an installed one by its full path.`);
+    }
     if (web.discover !== undefined && typeof web.discover !== 'boolean') problems.push('"app.web.discover" must be true or false.');
     if (web.exclude !== undefined && (!Array.isArray(web.exclude) || web.exclude.some(p => typeof p !== 'string' || !/^\/(?!\/)/.test(p) || /[\\\x00-\x20]/.test(p) || p.length > 2048))) problems.push('"app.web.exclude" must list route paths (use /section/* for a subtree).');
   }
@@ -123,6 +133,7 @@ export function validateMap(input: unknown): string[] {
   }
   const screens = new Map<string, Set<string>>();
   for (const [i, screen] of map.screens.entries()) {
+    if (isObject(screen) && screen.source !== undefined && (typeof screen.source !== 'string' || !inside(screen.source))) problems.push(`The source of "${String(screen.id)}" must be a path inside the checkout.`);
     if (!isObject(screen) || !isText(screen.id) || !isText(screen.title)) {
       problems.push(`Screen ${i + 1} needs an "id" and a "title".`);
       continue;

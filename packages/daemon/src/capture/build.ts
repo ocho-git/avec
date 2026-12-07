@@ -1,9 +1,10 @@
 // Builds the lane's app for the simulator and installs it, so flows are walked on what the code is now.
-import { execFile } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Lane, ScreenMap } from '@avec/protocol';
+import { readMap } from './flows.ts';
 import { coverageSettings } from './coverage.ts';
 import type { Simulator } from './simulator.ts';
 
@@ -23,12 +24,13 @@ export function stopBuilds(laneId: string): void {
  * The build carries the compiler's coverage counters, so a still can say which code drew it (coverage.ts).
  */
 /** Where a process on a lane's code starts (runs.ts `exec`): the live folder, or Avec's private copy while guarded. */
-export type Exec = (lane: Lane, start: (root: string) => Promise<unknown>) => Promise<unknown>;
-const live: Exec = (lane, start) => start(lane.repoRoot);
+export type Exec = (lane: Lane, start: (root: string, keep: (child: ChildProcess) => void) => Promise<unknown>) => Promise<unknown>;
+const live: Exec = (lane, start) => start(lane.repoRoot, () => {});
 
 export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, sim: Simulator, target: { scheme?: string; bundleId?: string } = map.app, exec: Exec = live): Promise<{ seconds: number; app: string; root: string } | undefined> {
   const { project } = map.app;
-  const { scheme, bundleId } = target;
+  const { scheme } = target;
+  let wanted = target.bundleId;
   if (!project || !scheme) return undefined;
   // Builds from the private copy (a guarded project) keep a derived folder of their own: going in and out of the
   // guard would otherwise rebuild everything each way (measured: 27 s against 2 s on a small app with pods).
@@ -40,11 +42,24 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
   let root = lane.repoRoot;
   try {
     // The stop is registered above, before the gate hashes the copy: a stop meanwhile is seen here.
-    await exec(lane, (at) => {
+    await exec(lane, (at, keep) => {
       if (abort.signal.aborted) throw new Error('stopped');
       root = at;
-      if (at !== lane.repoRoot) derived = join(home, 'derived', `${lane.id}-guarded`);
-      return run('xcodebuild', ['build', '-project', join(at, project), '-scheme', scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal });
+      // What builds is read from the folder the gate handed over: while guarded, the copy whose tree the owner
+      // approved, never the live map a chat may be editing.
+      let build = { project, scheme };
+      if (at !== lane.repoRoot) {
+        derived = join(home, 'derived', `${lane.id}-guarded`);
+        const read = readMap(at);
+        if (!read || 'problems' in read) throw new Error('The screen map in the approved project is missing or broken, and it names the app to build.');
+        const inner = target === map.app ? read.map.app : read.map.app.previewHost;
+        if (!read.map.app.project || !inner?.scheme) throw new Error('The screen map in the approved project names no project and scheme to build.');
+        build = { project: read.map.app.project, scheme: inner.scheme };
+        wanted = inner.bundleId;
+      }
+      const started = run('xcodebuild', ['build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal });
+      keep(started.child);
+      return started;
     });
   } catch (error) {
     if (abort.signal.aborted) throw new Error('The build was stopped: the project is guarded.');
@@ -61,9 +76,9 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
   let app: string | undefined;
   for (const name of apps) {
     const { stdout } = await run('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', join(products, name, 'Info.plist')]).catch(() => ({ stdout: '' }));
-    if (!bundleId || stdout.trim() === bundleId) { app = join(products, name); break; }
+    if (!wanted || stdout.trim() === wanted) { app = join(products, name); break; }
   }
-  if (!app) throw new Error(`The build finished but no app${bundleId ? ` with bundle id ${bundleId}` : ''} was found in ${products}.`);
+  if (!app) throw new Error(`The build finished but no app${wanted ? ` with bundle id ${wanted}` : ''} was found.`);
   await sim.install(app);
   return { seconds: Math.round((Date.now() - started) / 1000), app, root };
 }

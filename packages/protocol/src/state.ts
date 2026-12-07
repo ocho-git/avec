@@ -109,6 +109,9 @@ export interface RunWait {
   /** What changed since the last approved tree, by path: its Mac's owner alone is sent these (share.ts `forViewer`). */
   changed?: string[];
   changedMore?: number;
+  /** Every change since the last yes (up to MAX_CHANGES), and how many there were: the owner's alone (share.ts). */
+  changes?: { path: string; how: 'added' | 'removed' | 'changed' | 'mode' }[];
+  changeCount?: number;
   at: Time;
   allowedAt?: Time;
   allowedBy?: Id;
@@ -471,7 +474,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       (state.runs ??= {})[op.laneId] = {
         laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.others?.length ? { others: op.others.slice(0, 20) } : {}), ...(op.firstBuild ? { firstBuild: true as const } : {}), ...(op.mine ? { mine: true as const } : {}), ...(op.since !== undefined ? { since: op.since } : {}),
         ...(op.also?.length ? { also: op.also.slice(0, 50) } : {}), ...(op.unread ? { unread: op.unread.slice(0, 300) } : {}), ...(op.working ? { working: true as const } : {}), ...(op.closes ? { closes: true as const } : {}), ...(op.again ? { again: true as const } : {}), at: entry.at,
-        ...(op.guarded ? { guarded: true as const } : {}), ...(op.tree ? { tree: op.tree } : {}), ...(op.changed?.length ? { changed: op.changed.slice(0, 30).map((p) => p.slice(0, 300)) } : {}), ...(op.changedMore ? { changedMore: op.changedMore } : {}),
+        ...(op.guarded ? { guarded: true as const } : {}), ...(op.tree ? { tree: op.tree } : {}), ...(op.changed?.length ? { changed: op.changed.slice(0, 30).map((p) => p.slice(0, 300)) } : {}), ...(op.changedMore ? { changedMore: op.changedMore } : {}), ...(op.changes?.length ? { changes: op.changes.slice(0, 500).map((c) => ({ path: c.path.slice(0, 300), how: c.how })) } : {}), ...(op.changeCount ? { changeCount: op.changeCount } : {}),
         ...(op.declined ? { declinedAt: entry.at, declinedBy: op.declined } : {}),
       };
       break;

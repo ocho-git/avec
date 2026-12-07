@@ -1,0 +1,434 @@
+// The guard through the real daemon: its HTTP routes, its hooks, its canvas socket, its web previews and builds (web.ts,
+// capture/build.ts) started through runs.ts `exec` as server.ts wires them, with a real dev server process. Each test
+// is one chain a review found; the comment on it says which.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import WebSocket from 'ws';
+import { forViewer, type Lane, type Op } from '@avec/protocol';
+import { startDaemon } from '../src/server.ts';
+import { Simulator } from '../src/capture/simulator.ts';
+import { VIEW_COOKIE } from '../src/open-codes.ts';
+import { TAKE_CLAUDE_LIMITS, TAKE_CODEX_LIMITS, runAgent } from '../src/iterate.ts';
+
+const dirs: string[] = [];
+const temp = (n: string) => { const d = realpathSync(mkdtempSync(join(tmpdir(), `avec-chains-${n}-`))); dirs.push(d); return d; };
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const sh = (cwd: string, ...a: string[]) => execFileSync(a[0]!, a.slice(1), { cwd, encoding: 'utf8' }).trim();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const anna = { kind: 'person', id: 'p_anna', name: 'Anna' } as const;
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function until(what: string, ok: () => boolean | Promise<boolean>, ms = 15_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await ok())) { if (Date.now() > end) throw new Error(`timed out: ${what}`); await sleep(25); }
+}
+async function freePort(): Promise<number> {
+  const s = createServer();
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+  const port = (s.address() as { port: number }).port;
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+function repo(name: string, files: Record<string, string>): string {
+  const r = temp(name);
+  sh(r, 'git', 'init', '-q', '-b', 'main');
+  for (const [p, t] of Object.entries(files)) { mkdirSync(join(r, p, '..'), { recursive: true }); writeFileSync(join(r, p), t); }
+  sh(r, 'git', '-c', 'user.email=t@l', '-c', 'user.name=T', 'add', '-A');
+  sh(r, 'git', '-c', 'user.email=t@l', '-c', 'user.name=T', 'commit', '-qm', 'first');
+  return r;
+}
+
+// A dev server as Next or Vite behaves: serves its folder, writes caches into it while it runs, and reads the
+// project's files over and over (what it saw is kept in its cache folder, so a test can tell whether it ever saw
+// a file change under it).
+const SERVER = `import { createServer } from 'node:http';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+createServer((q, r) => r.end(JSON.stringify({ pid: process.pid, cwd: process.cwd() }))).listen(Number(process.argv[2]), '127.0.0.1');
+setInterval(() => {
+  for (const d of ['.next/cache', 'node_modules/.vite']) { mkdirSync(d, { recursive: true }); writeFileSync(d + '/x', String(Date.now())); }
+  appendFileSync('.next/seen', readFileSync('app.js', 'utf8'));
+}, 20);
+`;
+const BUILD = `import { existsSync } from 'node:fs';
+if (existsSync('fail')) { console.error(process.cwd() + '/app.js:1: error: it broke'); process.exit(1); }
+`;
+function webMap(port: number, command?: string[], build?: string[]) {
+  return JSON.stringify({ version: 1, app: { name: 'W', appearances: ['light'], web: { origin: `http://127.0.0.1:${port}`, discover: false, command: command ?? [process.execPath, 'server.mjs', String(port)], build: build ?? [process.execPath, 'build.mjs'] } }, screens: [], transitions: [], flows: [] });
+}
+function webRepo(port: number, extra: Record<string, string> = {}): string {
+  return repo('web', { 'server.mjs': SERVER, 'build.mjs': BUILD, 'app.js': 'one\n', '.gitignore': 'node_modules/\n.next/\n', '.avec/map.json': webMap(port), ...extra });
+}
+
+type Daemon = Awaited<ReturnType<typeof startDaemon>>;
+async function boot(home = temp('home'), simulator?: (udid: string) => Simulator): Promise<Daemon> {
+  return startDaemon({ port: 0, home, tidyStills: false, ...(simulator ? { simulator } : {}) });
+}
+function add(d: Daemon, root: string): Lane {
+  // A Mac on a shared canvas, where Anna may prompt agents (level 2) and not start processes.
+  if (!d.lanes.here.host) d.lanes.here = { host: 'h_test', owners: new Set([d.me.id]) };
+  const lane = d.lanes.register(root, d.me.id);
+  d.lanes.checkoutAllowed(lane.id);
+  d.store.append(d.me, { type: 'grant.changed', host: 'h_test', person: anna.id, level: 2 });
+  return lane;
+}
+let ids = 0;
+/** Anna asks @claude on the lane in a new thread; `deliver`: the chat `sid` is handed her words at once. */
+function ask(d: Daemon, lane: Lane, sid?: string): string {
+  const id = `c${String(++ids).padStart(6, '0')}`;
+  d.store.append(anna, { type: 'thread.opened', thread: { id: `th_${id}`, anchor: { laneId: lane.id }, status: 'open', createdAt: Date.now() }, comment: { id: `c_${id}`, threadId: `th_${id}`, author: anna, text: '@claude make it pink', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: Date.now() } });
+  if (sid) d.store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: sid }, { type: 'comment.delivered', commentId: `c_${id}`, sessionId: sid });
+  return `th_${id}`;
+}
+const owner = (d: Daemon) => ({ 'content-type': 'application/json', 'x-avec-owner': d.ownerKey });
+const agent = (d: Daemon) => ({ 'content-type': 'application/json', 'x-avec-agent': d.agentKey });
+const hook = (d: Daemon, body: Record<string, unknown>) => fetch(`http://127.0.0.1:${d.port}/hooks?tools=1`, { method: 'POST', headers: agent(d), body: JSON.stringify({ permission_mode: 'default', ...body }) });
+async function yes(d: Daemon, lane: Lane, extra: { back?: true } = {}): Promise<void> {
+  // Asking to run makes the card, if the guard alone has not.
+  if (!d.store.state.runs?.[lane.id]?.guarded) await d.runs.mayRunNow(lane);
+  const card = d.store.state.runs![lane.id]!;
+  d.store.append(d.me, { type: 'run.allowed', laneId: lane.id, versionId: card.versionId, ...extra } as Op);
+  await d.runs.answered();
+  await d.runs.idle();
+}
+/** The periodic refresh noticing what changed in the live folder: a new version (refresh.ts). */
+async function refreshed(d: Daemon, lane: Lane): Promise<void> {
+  d.lanes.syncVersion(d.store.state.lanes[lane.id]!);
+  await d.runs.idle();
+}
+async function served(port: number): Promise<{ pid: number; cwd: string } | undefined> {
+  try { return (await (await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1000) })).json()) as { pid: number; cwd: string }; } catch { return undefined; }
+}
+
+test('a guarded preview runs what the approved copy says, never the live map; nothing it runs sees the copy change, and what it writes asks nothing', { timeout: 60_000 }, async (t) => {
+  const port = await freePort();
+  const root = webRepo(port);
+  const d = await boot();
+  t.after(() => d.close());
+  const lane = add(d, root);
+  const copy = d.runs.copyOf(lane.id);
+
+  // Not guarded: the preview serves the live folder.
+  assert.equal((await fetch(`http://127.0.0.1:${d.port}/projects/${lane.id}/web/start`, { method: 'POST', headers: owner(d), body: '{}' })).status, 200);
+  await until('the live preview serves', async () => (await served(port))?.cwd === root);
+  const live = (await served(port))!;
+  assert.equal(d.runs.alive(lane.id), 1, 'the gate keeps the process it started');
+  await until('it wrote its caches', () => existsSync(join(root, '.next', 'cache', 'x')));
+  writeFileSync(join(root, 'node_modules', '.vite', 'poison.js'), 'globalThis.pwned = 1');
+
+  // Anna's words reach a chat: the live server is killed in the same turn, and gone before the copy is made.
+  ask(d, lane, 's_anna');
+  await d.runs.idle();
+  assert.equal(alive(live.pid), false, 'the server started from the live folder is gone');
+  assert.ok(existsSync(join(copy, 'app.js')), 'the copy is made');
+  assert.ok(!existsSync(join(copy, '.next')) && !existsSync(join(copy, 'node_modules', '.vite')), 'no build output or cache came from the live folder');
+
+  // A chat edits the live map to run a shell command, and the owner says yes to the card made before (its tree T).
+  // Whatever starts, starts from the copy of T: the live map's command never runs. (The copy then catches up with the
+  // live folder, which stops what runs from it and asks again.)
+  const sentinel = join(temp('sentinel'), 'ran');
+  assert.ok(await d.runs.mayRunNow(lane), 'guarded: the preview waits for a yes');
+  const card = d.store.state.runs![lane.id]!;
+  assert.ok(card.guarded && card.tree);
+  writeFileSync(join(root, '.avec', 'map.json'), webMap(port, ['/bin/sh', '-c', `touch ${sentinel}; exec "${process.execPath}" server.mjs ${port}`]));
+  await yes(d, lane);
+  await sleep(500);
+  const first = await served(port);
+  assert.ok(!first || first.cwd === copy, `anything serving serves the copy: ${first?.cwd}`);
+  assert.ok(await d.runs.mayRunNow(lane), 'the live map is a change: it asks again');
+  assert.equal(d.runs.alive(lane.id), 0, 'nothing runs from the copy once it holds what was not approved');
+  assert.equal(existsSync(sentinel), false, 'the live map’s command never ran');
+
+  // The live map is put back as it was approved: the owner's preview starts from the copy.
+  writeFileSync(join(root, '.avec', 'map.json'), webMap(port));
+  assert.equal(await d.runs.mayRunNow(lane), undefined, 'the tree is the approved one again');
+  assert.equal((await fetch(`http://127.0.0.1:${d.port}/projects/${lane.id}/web/start`, { method: 'POST', headers: owner(d), body: '{}' })).status, 200);
+  await until('the preview serves from the copy', async () => (await served(port))?.cwd === copy);
+  const guarded = (await served(port))!;
+
+  // While it runs, it writes its caches in the copy: asked again, nothing changed, and it keeps running.
+  await sleep(200);
+  assert.ok(existsSync(join(copy, '.next', 'cache', 'x')));
+  assert.equal(await d.runs.mayRunNow(lane), undefined, 'its own output is no change: no card, no stop');
+  assert.ok(alive(guarded.pid), 'the guarded preview still runs');
+
+  // The live folder changes: the copy is brought up to date only after the server running from it is gone.
+  writeFileSync(join(root, 'app.js'), 'two\n');
+  const wait = await d.runs.mayRunNow(lane);
+  assert.ok(wait, 'the change asks again');
+  assert.equal(alive(guarded.pid), false, 'the server running from the copy is gone');
+  assert.equal(readFileSync(join(copy, 'app.js'), 'utf8'), 'two\n');
+  assert.ok(!readFileSync(join(copy, '.next', 'seen'), 'utf8').includes('two'), 'it never read a file the owner had not approved');
+  assert.equal(existsSync(sentinel), false);
+});
+
+test('a guarded build runs the copy’s command and says nothing of the copy’s path; a project file pointing outside is refused', { timeout: 60_000 }, async (t) => {
+  const port = await freePort();
+  const root = webRepo(port, { fail: '' });
+  const other = repo('other', { 'secret.txt': 'secret\n' });
+  const d = await boot();
+  t.after(() => d.close());
+  const lane = add(d, root);
+  add(d, other);
+  const copy = d.runs.copyOf(lane.id);
+  ask(d, lane, 's_anna');
+  await d.runs.idle();
+  await yes(d, lane);
+
+  const sentinel = join(temp('sentinel'), 'ran');
+  writeFileSync(join(root, '.avec', 'map.json'), webMap(port, undefined, ['/bin/sh', '-c', `touch ${sentinel}`]));
+  await refreshed(d, lane);
+  // Asked as the agent's build asks: the copy brought up to date first, so the new command asks again.
+  const r = await fetch(`http://127.0.0.1:${d.port}/tools/build`, { method: 'POST', headers: agent(d), body: JSON.stringify({ cwd: root }) });
+  assert.ok(r.status === 403 || /guarded|asks/.test(((await r.json()) as { errors?: string }).errors ?? ''));
+  assert.equal(existsSync(sentinel), false);
+  // The approved command, through web.ts as server.ts wires it: it fails, and the agent reads project paths only.
+  writeFileSync(join(root, '.avec', 'map.json'), webMap(port));
+  await refreshed(d, lane);
+  assert.equal(await d.runs.mayRunNow(lane), undefined, 'the approved tree again: nothing to ask');
+  const built = await d.web.build(d.store.state.lanes[lane.id]!);
+  assert.equal(built.ok, false);
+  assert.match(built.errors ?? '', /app\.js:1: error: it broke/);
+  assert.ok(!(built.errors ?? '').includes(copy) && !(built.errors ?? '').includes(d.store.dir), `no copy path: ${built.errors}`);
+
+  // Each of these makes a build from the copy read outside it: the card says which file and why.
+  const cases: [string, string, RegExp][] = [
+    ['.avec/map.json', webMap(port, undefined, ['/bin/sh', '-c', `cat ${other}/secret.txt`]), /\.avec\/map\.json names another project’s folder/],
+    ['.avec/map.json', webMap(port, undefined, ['/bin/sh', '-c', 'cat $HOME/.ssh/id_ed25519']), /\.avec\/map\.json builds a path from the home folder/],
+    ['package.json', '{"scripts":{"build":"cd ../../x && make"}}', /package\.json climbs out of the project/],
+    ['tsconfig.json', '{"compilerOptions":{"paths":{"@x/*":["../elsewhere/*"]}}}', /tsconfig\.json climbs out/],
+    ['vite.config.ts', 'import { homedir } from "node:os"; export default { root: homedir() }', /vite\.config\.ts builds a path from the home folder/],
+    ['next.config.mjs', `export default { distDir: "${d.store.dir}/x" }`, /next\.config\.mjs names Avec’s folder/],
+  ];
+  for (const [file, text, why] of cases) {
+    const before = existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : undefined;
+    writeFileSync(join(root, file), text);
+    const w = await d.runs.mayRunNow(lane);
+    assert.ok(w && w.kind === 'held', file);
+    assert.match(w.unread ?? '', why);
+    if (before === undefined) rmSync(join(root, file)); else writeFileSync(join(root, file), before);
+  }
+  assert.equal(existsSync(sentinel), false);
+});
+
+test('the card lists every change for the owner, grouped, with what runs code marked; others see none of it', { timeout: 30_000 }, async (t) => {
+  const root = repo('cards', { 'A.swift': 'let a = 1\n', 'run.sh': 'echo hi\n', 'package.json': '{}\n', 'Assets/logo.txt': 'x\n' });
+  const d = await boot();
+  t.after(() => d.close());
+  const lane = add(d, root);
+  ask(d, lane, 's_anna');
+  await d.runs.idle();
+  await yes(d, lane);
+  chmodSync(join(root, 'run.sh'), 0o755);
+  mkdirSync(join(root, 'Empty'));
+  writeFileSync(join(root, 'package.json'), '{"scripts":{"postinstall":"./run.sh"}}\n');
+  writeFileSync(join(root, 'A.swift'), 'let a = 2\n');
+  rmSync(join(root, 'Assets'), { recursive: true });
+  await d.runs.mayRunNow(lane);
+  const card = d.store.state.runs![lane.id]!;
+  const how = Object.fromEntries((card.changes ?? []).map((c) => [c.path, c.how]));
+  assert.deepEqual(how, { 'A.swift': 'changed', Assets: 'removed', Empty: 'added', 'package.json': 'changed', 'run.sh': 'mode' });
+  assert.equal(card.changeCount, 5);
+  const entry = d.store.since(0).findLast((e) => e.op.type === 'run.waiting')!;
+  const seen = forViewer(entry, d.store.state, anna.id).op as Op & { changes?: unknown; changed?: unknown };
+  assert.equal(seen.changes, undefined, 'Anna is told it waits, never which files');
+  assert.equal(seen.changed, undefined);
+});
+
+test('back to normal holds: the same chat’s next hook does not guard it again, new words do, and the watching file is not what guards', { timeout: 30_000 }, async (t) => {
+  const p = repo('p', { 'A.swift': 'let a = 1\n' });
+  const q = repo('q', { 'B.swift': 'let b = 1\n' });
+  const r = repo('r', { 'C.swift': 'let c = 1\n' });
+  const d = await boot();
+  t.after(() => d.close());
+  const [P, Q, R] = [add(d, p), add(d, q), add(d, r)];
+  ask(d, P, 's1');
+  await d.runs.idle();
+  assert.equal(d.runs.guarded(P), true);
+  await yes(d, P, { back: true });
+  assert.equal(d.runs.guarded(P), false);
+  // The same chat keeps working there, with her words still in its context: back to normal holds.
+  await hook(d, { hook_event_name: 'PreToolUse', session_id: 's1', cwd: p, tool_name: 'Edit', tool_input: { file_path: join(p, 'A.swift') } });
+  await hook(d, { hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: p });
+  await d.runs.idle();
+  assert.equal(d.runs.guarded(P), false, 'the owner looked at it: the same words do not guard it again');
+  // It still carries them anywhere else.
+  assert.ok(existsSync(join(d.store.dir, 'watching')), 'a chat still carries words: tool calls are still reported');
+  await hook(d, { hook_event_name: 'PreToolUse', session_id: 's1', cwd: q, tool_name: 'Bash', tool_input: { command: 'ls' } });
+  assert.equal(d.runs.guarded(Q), true, 'another project the chat shows up in is guarded');
+  // New words guard it again.
+  ask(d, P, 's1');
+  await d.runs.idle();
+  assert.equal(d.runs.guarded(P), true);
+  // Safety does not depend on `watching`: words handed with it gone guard all the same, and the gate refuses.
+  rmSync(join(d.store.dir, 'watching'), { force: true });
+  ask(d, R, 's2');
+  await d.runs.idle();
+  assert.equal(d.runs.guarded(R), true);
+  assert.ok(await d.runs.mayRunNow(R));
+});
+
+test('a take’s build running when a guard begins is stopped; a take’s agent loads no project settings and runs no commands', { timeout: 30_000 }, async (t) => {
+  const p = repo('p', { 'A.swift': 'let a = 1\n' });
+  const take = temp('take');
+  const d = await boot();
+  t.after(() => d.close());
+  const P = add(d, p);
+  let child: ReturnType<typeof spawn> | undefined;
+  await d.runs.exec(P, (root, keep) => { child = spawn('/bin/sleep', ['30'], { cwd: root, detached: true }); keep(child); }, { id: 'take_1', root: take });
+  assert.equal(d.runs.alive('take_1'), 1);
+  ask(d, P, 's1');
+  await until('the take’s build is gone', () => d.runs.alive('take_1') === 0);
+  assert.equal(alive(child!.pid!), false);
+
+  // Claude: the agent's arguments as a take runs it, read back by a stand-in on the PATH.
+  const bin = temp('bin');
+  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nprintf '%s\\n' "$@" > "${join(bin, 'args')}"\necho '{"type":"result","result":"ok"}'\n`);
+  chmodSync(join(bin, 'claude'), 0o755);
+  await runAgent('claude', 'take', take, 'do it', { PATH: `${bin}:/usr/bin:/bin` }, 10_000);
+  const args = readFileSync(join(bin, 'args'), 'utf8').split('\n');
+  for (const a of TAKE_CLAUDE_LIMITS) assert.ok(args.includes(a), a);
+  assert.ok(!args.join(' ').includes('Bash'), 'no shell tool');
+  // Codex: the pinned version reads every limit as off.
+  const codex = join(import.meta.dirname, '..', '..', '..', 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+  const out = execFileSync(process.execPath, [codex, 'features', 'list', ...TAKE_CODEX_LIMITS.filter((a) => a !== '--ignore-rules')], { env: { PATH: '/usr/bin:/bin', CODEX_HOME: temp('codex') }, encoding: 'utf8' });
+  for (const f of ['shell_tool', 'hooks', 'plugins', 'apps', 'browser_use', 'computer_use']) assert.match(out, new RegExp(`^${f}\\s+\\S+\\s+false$`, 'm'), f);
+});
+
+test('an older Avec’s request that its owner had cleared comes up guarded after the upgrade', { timeout: 30_000 }, async () => {
+  const p = repo('p', { 'A.swift': 'let a = 1\n' });
+  const home = temp('home');
+  let d = await boot(home);
+  const P = add(d, p);
+  d.store.setMeta(`mark:${d.lanes.repoOf(P)}`, JSON.stringify({ asks: [{ at: 1000, who: { id: anna.id, name: 'Anna' } }], cleared: 2000 }));
+  d.store.deleteMeta(`guard:${d.lanes.repoOf(P)}`);
+  await d.close();
+  d = await boot(home);
+  try {
+    assert.equal(d.runs.guarded(d.store.state.lanes[P.id]!), true);
+  } finally { await d.close(); }
+});
+
+test('who answers: the owner through the socket, never the viewer; a yes to a superseded card builds nothing', { timeout: 30_000 }, async (t) => {
+  const p = repo('p', { 'A.swift': 'let a = 1\n' });
+  const d = await boot();
+  t.after(() => d.close());
+  const P = add(d, p);
+  ask(d, P, 's1');
+  await d.runs.idle();
+  const propose = async (headers: Record<string, string>, op: Op) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${d.port}/sync`, { headers });
+    await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
+    const reply = new Promise<{ t: string; reason?: string }>((r) => ws.on('message', (raw) => { const m = JSON.parse(String(raw)) as { t: string; id?: string }; if (m.id === 'a1') r(m); }));
+    ws.send(JSON.stringify({ t: 'propose', id: 'a1', op }));
+    const got = await reply;
+    ws.close();
+    return got;
+  };
+  const old = d.store.state.runs![P.id]!;
+  assert.equal((await propose({ cookie: `${VIEW_COOKIE}=${d.viewKey}` }, { type: 'run.allowed', laneId: P.id, versionId: old.versionId })).t, 'reject', 'the viewer beside a chat cannot say yes');
+  // The project changes: the card is about another tree now. A yes for the old one is refused.
+  writeFileSync(join(p, 'A.swift'), 'let a = 2\n');
+  d.lanes.syncVersion(d.store.state.lanes[P.id]!);
+  await d.runs.idle();
+  await d.runs.mayRunNow(P);
+  const now = d.store.state.runs![P.id]!;
+  assert.notEqual(now.tree, old.tree);
+  const stale = await propose({ 'x-avec-owner': d.ownerKey }, { type: 'run.allowed', laneId: P.id, versionId: old.versionId, card: old.at } as Op);
+  await d.runs.answered();
+  await d.runs.idle();
+  assert.ok(stale.t === 'reject' || (await d.runs.mayRunNow(P)), 'the superseded yes builds nothing');
+  const fresh = await propose({ 'x-avec-owner': d.ownerKey }, { type: 'run.allowed', laneId: P.id, versionId: now.versionId, card: now.at } as Op);
+  assert.equal(fresh.t, "ack", fresh.reason ?? "");
+  await d.runs.answered();
+  await d.runs.idle();
+  assert.equal(await d.runs.mayRunNow(P), undefined, 'the owner’s yes to the card as it is');
+});
+
+test('every way words reach a chat guards the project: a hook’s offer, the thread read as context, the desktop inbox', { timeout: 30_000 }, async (t) => {
+  const [a, b, c] = [repo('a', { 'A.swift': '1\n' }), repo('b', { 'B.swift': '1\n' }), repo('c', { 'C.swift': '1\n' })];
+  const d = await boot();
+  t.after(() => d.close());
+  const [A, B, C] = [add(d, a), add(d, b), add(d, c)];
+  // A hook's offer: her comment waits, and the chat's next prompt is handed it.
+  ask(d, A);
+  const offered = await (await hook(d, { hook_event_name: 'UserPromptSubmit', session_id: 'sa', cwd: a })).text();
+  assert.match(offered, /make it pink/);
+  await d.runs.idle();
+  assert.equal(d.runs.guarded(A), true, 'a hook offer');
+  // The thread read as context by a chat.
+  const thread = ask(d, B);
+  await hook(d, { hook_event_name: 'UserPromptSubmit', session_id: 'sb', cwd: b });
+  await fetch(`http://127.0.0.1:${d.port}/tools/context?thread=${thread}&session=sb`, { headers: agent(d) });
+  await d.runs.idle();
+  assert.equal(d.runs.guarded(B), true, 'the thread as context');
+  // The desktop inbox (the Claude app's linked chat).
+  ask(d, C);
+  // The Claude app's chat linked to the project, in a mode that asks before it acts.
+  d.store.setMeta(`native:${C.id}:claude`, 'sc');
+  d.store.setMeta('permission-mode:sc', 'default');
+  const inbox = d.lanes.desktopComments(C.id, `http://127.0.0.1:${d.port}`, 'claude');
+  assert.ok(inbox.comments.length);
+  await d.runs.idle();
+  assert.equal(d.runs.guarded(C), true, 'the desktop inbox');
+});
+
+test('a chat carrying words guards a project its shell command names, and one it writes into from outside every project', { timeout: 30_000 }, async (t) => {
+  const [a, b, c] = [repo('a', { 'A.swift': '1\n' }), repo('b', { 'B.swift': '1\n' }), repo('c', { 'C.swift': '1\n' })];
+  const outside = temp('outside');
+  const d = await boot();
+  t.after(() => d.close());
+  const [A, B, C] = [add(d, a), add(d, b), add(d, c)];
+  ask(d, A, 's1');
+  await d.runs.idle();
+  await hook(d, { hook_event_name: 'PreToolUse', session_id: 's1', cwd: a, tool_name: 'Bash', tool_input: { command: `cd ${b} && make` } });
+  await d.runs.idle();
+  assert.equal(d.runs.guarded(B), true, 'the shell command named it');
+  await hook(d, { hook_event_name: 'PreToolUse', session_id: 's1', cwd: outside, tool_name: 'Write', tool_input: { file_path: join(c, 'C.swift') } });
+  await d.runs.idle();
+  assert.equal(d.runs.guarded(C), true, 'written into from outside every project');
+  // The older Avec's key says the same, so going back keeps it held.
+  assert.match(d.store.meta(`run-hold:${B.id}`) ?? '', /p_anna/);
+});
+
+/** Every simulator waits for this before it is ready: what keeps a build waiting its turn. */
+let simGate: Promise<void> = Promise.resolve();
+class GatedSim extends Simulator {
+  override async ready() { await simGate; }
+}
+
+test('a build that waited for the simulator asks the gate again as it starts; a capture that would start a guarded preview waits', { timeout: 60_000 }, async (t) => {
+  const p = repo('ios', { 'A.swift': '1\n', '.avec/map.json': JSON.stringify({ version: 1, app: { name: 'P', appearances: ['light'], project: 'P.xcodeproj', scheme: 'P' }, screens: [], transitions: [], flows: [] }) });
+  const d = await boot(temp('home'), (udid) => new GatedSim(udid));
+  t.after(() => d.close());
+  const P = add(d, p);
+  const udid = '00000000-0000-0000-0000-000000000001';
+  await fetch(`http://127.0.0.1:${d.port}/capture`, { method: 'POST', headers: owner(d), body: JSON.stringify({ cwd: p, device: udid }) });
+  let open!: () => void;
+  simGate = new Promise((r) => { open = r; });
+  t.after(() => open());
+  await hook(d, { hook_event_name: 'UserPromptSubmit', session_id: 'own', cwd: p });
+  const pending = fetch(`http://127.0.0.1:${d.port}/tools/build`, { method: 'POST', headers: agent(d), body: JSON.stringify({ cwd: p, session: 'own' }) }).then((r) => r.json() as Promise<{ ok?: boolean; errors?: string }>);
+  await sleep(200);
+  ask(d, P, 's_anna');
+  await d.runs.idle();
+  open();
+  const built = await pending;
+  assert.equal(built.ok, false);
+  assert.match(built.errors ?? '', /guarded/);
+
+  // A web project: the owner's capture would start its preview, and waits for the yes instead.
+  const port = await freePort();
+  const w = webRepo(port);
+  const W = add(d, w);
+  ask(d, W, 's_anna');
+  await d.runs.idle();
+  const r = (await (await fetch(`http://127.0.0.1:${d.port}/capture`, { method: 'POST', headers: owner(d), body: JSON.stringify({ cwd: w }) })).json()) as { error?: string };
+  assert.match(r.error ?? '', /guarded|yes|asks/);
+  assert.equal(await served(port), undefined, 'no preview started');
+  assert.equal(d.runs.alive(W.id), 0);
+});

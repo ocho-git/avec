@@ -15,7 +15,7 @@ import {
   admit, own, parseClientMessage, subjectKey,
   type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type ServerMessage, type Take,
 } from '@avec/protocol';
-import { buildAndInstall, stopBuilds } from './capture/build.ts';
+import { buildAndInstall, stopBuilds, type Exec } from './capture/build.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
@@ -272,7 +272,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
 
   /** Where a process on the lane's code starts (runs.ts `exec`): the live folder, or its private copy while guarded. */
-  const execIn = (lane: Lane, start: (root: string) => Promise<unknown>) => runs.exec(lane, start);
+  const execIn: Exec = (lane, start) => runs.exec(lane, start);
   /** The same, with a marked repository read off the event loop first. */
   async function gateSoon(lane: Lane, serve = false): Promise<void> {
     const wait = await runs.mayRunNow(lane, serve, true);
@@ -447,6 +447,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // Changes made for someone below level 3 here: nothing builds or serves them until a yes (runs.ts).
   // A preview's server starts only if the gate still says so as it spawns: the start may have waited on its port.
   web.exec = (lane, start) => runs.exec(lane, start);
+  web.checkCommand = (lane, root, argv) => runs.checkCommand(lane, root, argv);
   const runs = new Runs(store, lanes, {
     stopPreview: (lane) => {
       // A build of it already running stops too, and so does a capture of its web preview.
@@ -458,6 +459,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       void web.stop(lane.id);
       return true;
     },
+    stopTake: (takeId) => { stopBuilds(takeId); web.stopBuilds(takeId); },
     run: (lane, preview) => {
       lanes.syncMap(lane);
       if (preview) void web.start(lane).then(() => requestCapture(lane), (error) => console.error(`${new Date().toISOString()} the preview did not start again: ${error instanceof Error ? error.message : error}`));

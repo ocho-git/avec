@@ -3,6 +3,8 @@
 // whose edits), at most one note when something stands in the way, and the answers. Pure, so every state can be
 // rendered and tested from plain input.
 
+import { CHANGE_GROUP_LABEL, changeGroup, runsCode, type Change, type ChangeGroup, type ChangeHow } from '@avec/protocol';
+
 export type HoldAction = 'firstBuild' | 'decline' | 'build' | 'buildThis' | 'back' | 'buildAfter' | 'recheck';
 
 export interface HoldInput {
@@ -49,6 +51,19 @@ export interface HoldInput {
   guarded?: boolean;
   changed?: readonly string[];
   changedMore?: number;
+  /** Every change (up to MAX_CHANGES) and how many there were: the owner's alone, listed in full on the card. */
+  changes?: readonly Change[];
+  changeCount?: number;
+}
+
+/** One group of a guarded card's changes: Source, Configuration, Packages, Other files. */
+export interface ChangeList {
+  group: ChangeGroup;
+  label: string;
+  count: number;
+  /** How many of them decide what runs when it builds. */
+  runs: number;
+  items: { path: string; how: ChangeHow; runs: boolean }[];
 }
 
 export interface HoldNote {
@@ -65,6 +80,8 @@ export interface HoldView {
   meta?: string;
   notes: HoldNote[];
   actions: HoldAction[];
+  /** A guarded card's changes, grouped, for its Mac's owner: every path, with the ones that decide what runs marked. */
+  changes?: { groups: ChangeList[]; total: number; runs: number; more: number };
 }
 
 export const HOLD_LABEL: Record<HoldAction, string> = {
@@ -169,9 +186,23 @@ export function changedLine(paths: readonly string[], more = 0): string {
  * last approved tree; Build this, Don't build, Back to normal. The owner's own edits ask too, so the title is about
  * the project, not about whose change it is.
  */
+/** The changes grouped for the card: code that decides what runs first in each group, then by path. */
+export function changeLists(changes: readonly Change[], count = changes.length): HoldView['changes'] {
+  const order: ChangeGroup[] = ['config', 'source', 'packages', 'other'];
+  const groups = order.map((group) => {
+    const items = changes.filter((c) => changeGroup(c.path) === group).map((c) => ({ path: c.path, how: c.how, runs: runsCode(c.path) }));
+    items.sort((a, b) => Number(b.runs) - Number(a.runs) || (a.path < b.path ? -1 : 1));
+    return { group, label: CHANGE_GROUP_LABEL[group], count: items.length, runs: items.filter((i) => i.runs).length, items };
+  }).filter((g) => g.count > 0);
+  return { groups, total: count, runs: groups.reduce((n, g) => n + g.runs, 0), more: Math.max(0, count - changes.length) };
+}
+
 function guardedView(input: HoldInput, before: HoldNote[], answers: boolean): HoldView {
   const notes = [...before];
-  if (input.changed?.length) notes.unshift({ tone: 'wait', text: `Changed: ${changedLine(input.changed, input.changedMore)}` });
+  const changes = input.changes?.length ? changeLists(input.changes, input.changeCount) : undefined;
+  if (changes?.runs) notes.unshift({ tone: 'warn', text: `${changes.runs} of the changes decide what runs when it builds.` });
+  if (changes) notes.unshift({ tone: 'wait', text: `${changes.total} change${changes.total === 1 ? '' : 's'} since your last yes.` });
+  else if (input.changed?.length) notes.unshift({ tone: 'wait', text: `Changed: ${changedLine(input.changed, input.changedMore)}` });
   if (input.firstBuild) notes.unshift({ tone: 'wait', text: `Its build commands haven’t run on ${input.mac} yet. You can allow just the first build.` });
   const meta = [`Guarded since ${input.whose} request`, input.asked].filter(Boolean).join(' · ');
   const first = input.firstBuild && !input.unread ? ['firstBuild' as const] : [];
@@ -180,12 +211,14 @@ function guardedView(input: HoldInput, before: HoldNote[], answers: boolean): Ho
       quiet: true,
       title: `${input.declinedBy ?? 'You'} said no to ${input.where} as it is now`,
       meta,
+      ...(changes ? { changes } : {}),
       notes: [{ tone: 'wait', text: input.unread ? 'Nothing in it builds. Go back to normal once you’ve looked at it.' : 'Nothing in it builds. Build it after all, or go back to normal once you’ve looked at it.' }, ...notes],
       actions: answers ? [...first, 'back', ...(input.unread ? (input.mayRecheck ? ['recheck' as const] : []) : ['buildAfter' as const])] : [],
     };
   }
   return {
     quiet: false,
+    ...(changes ? { changes } : {}),
     title: input.unread ? `Avec can’t read ${input.where}` : input.take ? `Build take ${input.take} as it is?` : `Build ${input.where} as it is now?`,
     meta,
     notes,

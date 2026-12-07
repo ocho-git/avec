@@ -22,15 +22,16 @@
 //
 // `mayRun` is the gate every build, capture, preview start, live screen and take asks; `exec` is where a process
 // starts. Only the Mac's owner answers (`run.allowed`, `run.declined`).
-import { own, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { MAX_CHANGES, own, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gitForCopy } from './git.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
-import { CopyRefused, changedPaths, ensurePrivateDir, hashTree, syncCopy, under, walk, writeGit } from './tree.ts';
+import { CopyRefused, changedPaths, ensurePrivateDir, hashTree, pointsOutside, syncCopy, under, walk, writeGit, type Forbidden } from './tree.ts';
 
 const system = { kind: 'system' } as const;
 
@@ -94,7 +95,11 @@ export function definesAvecServer(root: string): boolean {
 interface Guard { since: number; people: Who[]; roots: string[] }
 
 /** A chat that was handed such words: whose, and the repositories it has been seen working in. Wording and reach only. */
-interface Source { people: Who[]; repos: Record<string, number> }
+/**
+ * A chat that was handed someone's words: who, and each project it was seen in. `cleared`: projects the owner put back
+ * to normal since, which the same words never guard again (only new words do).
+ */
+interface Source { people: Who[]; repos: Record<string, number>; cleared?: Record<string, number> }
 
 /** A worktree's (or a take's) copy as last hashed: its tree and every file's digest, or why it could not be read. */
 interface Current { hash?: string; files?: Map<string, string>; unread?: string }
@@ -122,6 +127,8 @@ export function agentWaitLine(wait: Exclude<Wait, { kind: 'first' }>): string {
 export interface RunsOptions {
   /** Stops whatever runs the lane's code now: its web preview (starting or running) and any build. Says whether a preview was. */
   stopPreview(lane: Lane): boolean;
+  /** Stops a take's build that is running now (its abort, so it says why); its processes are killed besides. */
+  stopTake?(takeId: Id): void;
   /** Builds the lane and takes its stills as after any turn, and starts its web preview again if `preview`. */
   run(lane: Lane, preview: boolean): void;
   /** Every process started on a project's code, for tests: where, and the copy's tree when guarded. */
@@ -244,11 +251,21 @@ export class Runs {
     if (same) return;
     this.store.setMeta(`guard:${repo}`, JSON.stringify(g));
     this.#syncWatch();
-    for (const each of this.#covered(lane)) {
+    const covered = this.#covered(lane);
+    for (const each of covered) {
       this.#writeOld(each, g);
       this.#stop(each);
-      void this.#refresh(each);
     }
+    // Whatever runs from these projects' folders now, previews, builds and takes' builds among them, is killed in
+    // this same turn: nothing started from the live folder keeps running once someone's words reach it. The copy is
+    // brought up to date only once they are gone (`prepare`).
+    const ids = new Set(covered.map((l) => l.id));
+    for (const [id, owner] of this.#ownerOf) {
+      if (!ids.has(owner)) continue;
+      if (id !== owner) this.#options.stopTake?.(id);
+      this.#kill(id);
+    }
+    for (const each of covered) void this.#refresh(each);
   }
 
   /** The guard as the Avec before this one reads it (`run-hold:<lane>`), so going back keeps the project held. */
@@ -260,10 +277,12 @@ export class Runs {
 
   /**
    * The marker file the plugin's tool hooks look for before they start at all (`watching` in the daemon's folder):
-   * there while any project on this Mac is guarded, so tool calls cost next to nothing otherwise. Wording only.
+   * there while any project on this Mac is guarded, or any chat carries someone's words (it guards each project it is
+   * seen in next), so tool calls cost next to nothing otherwise. Nothing is safe only because of it: the gate reads
+   * the guard, never this file, and every route a build or a preview takes asks the gate.
    */
   #syncWatch(): void {
-    const on = this.#guards().length > 0;
+    const on = this.#guards().length > 0 || this.store.metaPrefixed('held-source:').length > 0;
     const file = join(this.store.dir, 'watching');
     const stamp = () => { try { const s = statSync(file); return `${s.ino}:${s.mtimeMs}`; } catch { return undefined; } };
     try {
@@ -290,7 +309,8 @@ export class Runs {
       const people: Who[] = [];
       let since = Date.now();
       const mark = read<{ asks?: { at: number; who: Who }[]; cleared?: number }>(this.store.meta(`mark:${repo}`));
-      for (const a of mark?.asks ?? []) if (a.at > (mark?.cleared ?? -1)) { people.push(a.who); since = Math.min(since, a.at); }
+      // Under this Avec's rule words once handed stay in the chat: a mark cleared since still guards.
+      for (const a of mark?.asks ?? []) { people.push(a.who); since = Math.min(since, a.at); }
       const raw = this.store.meta(`run-hold:${lane.id}`);
       const old = read<{ by?: Who; also?: Who[]; since?: number }>(raw);
       if (old?.by) { people.push(old.by, ...(old.also ?? [])); since = Math.min(since, old.since ?? since); }
@@ -314,7 +334,10 @@ export class Runs {
     if (sessionId) {
       const known = this.#source(sessionId);
       const repo = this.lanes.repoOf(lane);
-      this.store.setMeta(`held-source:${sessionId}`, JSON.stringify({ people: unique([...(known?.people ?? []), ...people]), repos: { ...known?.repos, [repo]: known?.repos[repo] ?? Date.now() } } satisfies Source));
+      // New words: the project is guarded again even if the owner had put it back to normal.
+      const cleared = { ...known?.cleared };
+      delete cleared[repo];
+      this.store.setMeta(`held-source:${sessionId}`, JSON.stringify({ people: unique([...(known?.people ?? []), ...people]), repos: { ...known?.repos, [repo]: known?.repos[repo] ?? Date.now() }, cleared } satisfies Source));
     }
     this.#guard(lane, people);
   }
@@ -332,7 +355,7 @@ export class Runs {
 
   #source(sessionId: string | undefined): Source | undefined {
     const kept = sessionId ? read<Partial<Source> & { people: Who[] }>(this.store.meta(`held-source:${sessionId}`)) : undefined;
-    return kept ? { people: kept.people, repos: kept.repos ?? {} } : undefined;
+    return kept ? { people: kept.people, repos: kept.repos ?? {}, cleared: kept.cleared ?? {} } : undefined;
   }
 
   /** A chat that was handed such words shows in another project (a hook, a tool call, a build request): that one is guarded too. */
@@ -340,6 +363,8 @@ export class Runs {
     const source = this.#source(sessionId);
     if (!source || !this.#local(lane.id)) return;
     const repo = this.lanes.repoOf(lane);
+    // The owner put this project back to normal after these words: they do not guard it again.
+    if (source.cleared?.[repo] !== undefined) return;
     if (source.repos[repo] === undefined) this.store.setMeta(`held-source:${sessionId}`, JSON.stringify({ ...source, repos: { ...source.repos, [repo]: Date.now() } } satisfies Source));
     this.#guard(lane, source.people);
   }
@@ -393,14 +418,18 @@ export class Runs {
       const copy = this.copyOf(id);
       try {
         await ensurePrivateDir(this.#dir());
-        const synced = await syncCopy(live, copy, this.#file(id, 'copy'), { git: 'all', folders: this.#nested(live) }, () => { if (!take) this.#stop(lane); });
+        // Nothing started from the live folder runs on while its copy is made (a guard that just began killed them).
+        if ([...this.#alive.get(id) ?? []].some((c) => this.#startedIn.get(c) !== copy)) { this.#kill(id); await this.#gone(id); }
+        // Nothing started from the copy sees it change: it is stopped, and gone, before the first file does.
+        const before = async () => { if (!take) this.#stop(lane); this.#kill(id); await this.#gone(id); };
+        const synced = await syncCopy(live, copy, this.#file(id, 'copy'), { git: 'all', folders: this.#nested(live), outputs: true }, before, this.#forbid(lane, id));
         let git: ReturnType<typeof gitForCopy>;
         try { git = gitForCopy(live); } catch { git = undefined; }
         await writeGit(copy, git);
         // The copy as the update left it, with its own `.git` read again: one walk fewer.
         const entries = new Map(synced.entries);
         for (const [rel, e] of await walk(copy, { git: 'none', only: '.git' })) entries.set(rel, e);
-        const hashed = await hashTree(copy, this.#file(id, 'hash'), { git: 'none' }, entries);
+        const hashed = await hashTree(copy, this.#file(id, 'hash'), { git: 'none', outputs: true }, entries);
         this.#current.set(id, { hash: hashed.hash, files: hashed.files });
         if (!existsSync(this.#file(id, 'approved')) && !existsSync(this.#file(id, 'base'))) await saveJson(this.#file(id, 'base'), Object.fromEntries(hashed.files));
       } catch (error) {
@@ -480,22 +509,22 @@ export class Runs {
    * it registered its abort before this) and refused unless that tree is approved; the copy stays as it is until
    * `start`'s promise settles.
    */
-  exec<T>(lane: Lane, start: (root: string) => T | Promise<T>, take?: { id: Id; root: string }): Promise<T> {
+  exec<T>(lane: Lane, start: (root: string, keep: (child: ChildProcess) => void) => T | Promise<T>, take?: { id: Id; root: string }): Promise<T> {
+    const id = take?.id ?? lane.id;
     if (!this.#guardOf(lane)) {
       const root = take?.root ?? lane.repoRoot;
       try {
-        this.#options.executed?.(take?.id ?? lane.id, root, undefined);
-        return Promise.resolve(start(root));
+        this.#options.executed?.(id, root, undefined);
+        return Promise.resolve(start(root, this.#keep(id, lane.id, root)));
       } catch (error) {
         return Promise.reject(error);
       }
     }
-    const id = take?.id ?? lane.id;
     return this.#lock(id, async () => {
       const copy = this.copyOf(id);
       let hashed: Awaited<ReturnType<typeof hashTree>>;
       try {
-        hashed = await hashTree(copy, this.#file(id, 'hash'), { git: 'none' });
+        hashed = await hashTree(copy, this.#file(id, 'hash'), { git: 'none', outputs: true });
       } catch {
         throw new Error('Avec’s copy of this project is not ready. Build again.');
       }
@@ -506,9 +535,72 @@ export class Runs {
         throw new Error('This project changed since its tree was approved, so it asks again on the canvas.');
       }
       this.#options.executed?.(id, copy, tree);
-      return await start(copy);
+      // What it says back names the project, never the copy: the agent reads it.
+      try {
+        return scrubbed(await start(copy, this.#keep(id, lane.id, copy)), copy);
+      } catch (error) {
+        throw scrubbed(error, copy);
+      }
     });
   }
+
+  /**
+   * Refuses a command (a preview's server, a build) that would read or run something outside the folder it starts in,
+   * while the project is guarded: the live folder or Avec's by full path, another project, the home folder, a climb.
+   */
+  checkCommand(lane: Lane, root: string, argv: readonly string[]): void {
+    if (!this.#guardOf(lane) || root === lane.repoRoot) return;
+    const forbid: Forbidden = { live: realOf(lane.repoRoot), ...this.#forbid(lane, lane.id) };
+    for (const arg of argv) {
+      const why = pointsOutside(arg, '', forbid) ?? (arg.includes(lane.repoRoot) ? 'names the project’s own folder by its full path' : undefined);
+      if (why) throw new Error(`Its command ${why}, so it would run something outside the approved project. Make the path relative to the project.`);
+    }
+  }
+
+  /** What a copy's files and commands may never name: Avec's folder, and every other project and copy on this Mac. */
+  #forbid(lane: Lane, id: Id): Omit<Forbidden, 'live'> {
+    const own = this.copyOf(id);
+    const others = this.#lanes().filter((l) => l.id !== lane.id && !nests(l.repoRoot, lane.repoRoot) && !nests(lane.repoRoot, l.repoRoot)).map((l) => realOf(l.repoRoot));
+    return { avec: realOf(this.store.dir), others: [...others, ...this.#copies().filter((c) => c !== own)] };
+  }
+  #copies(): string[] {
+    return [...this.#ownerOf.keys(), ...this.#lanes().map((l) => l.id)].map((id) => this.copyOf(id));
+  }
+
+  // What runs from a project's folders: every process `exec` started, until it exits.
+  #alive = new Map<Id, Set<ChildProcess>>();
+  #startedIn = new WeakMap<ChildProcess, string>();
+  /** The lane a take (or lane) id belongs to. */
+  #ownerOf = new Map<Id, Id>();
+  #keep(id: Id, laneId: Id, root: string): (child: ChildProcess) => void {
+    return (child) => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      this.#ownerOf.set(id, laneId);
+      const set = this.#alive.get(id) ?? new Set();
+      this.#alive.set(id, set.add(child));
+      this.#startedIn.set(child, root);
+      const done = () => { set.delete(child); if (!set.size && this.#alive.get(id) === set) { this.#alive.delete(id); this.#ownerOf.delete(id); } };
+      child.once('exit', done);
+      child.once('error', done);
+    };
+  }
+  /** Kills, at once, every process started from the lane's (or take's) folders, with their process groups. */
+  #kill(id: Id): void {
+    for (const child of this.#alive.get(id) ?? []) {
+      try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* not a group of its own */ }
+      try { child.kill('SIGKILL'); } catch { /* gone */ }
+    }
+  }
+  /** Resolves once none of them is alive; refuses to go on after 15 s. */
+  async #gone(id: Id): Promise<void> {
+    const deadline = Date.now() + 15_000;
+    while (this.#alive.get(id)?.size) {
+      if (Date.now() > deadline) throw new CopyRefused('A process started from this project is still running, so Avec does not change its copy under it.');
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+  /** How many processes started from the lane's (or take's) folders are alive now: for tests. */
+  alive(id: Id): number { return this.#alive.get(id)?.size ?? 0; }
 
   /** Stops what runs the lane's code, remembering to start its preview again with what an answer lets through. */
   #stop(lane: Lane): void {
@@ -560,7 +652,8 @@ export class Runs {
     if (card?.guarded && card.tree === cur.hash && card.unread === cur.unread && names(card, guard.people) && card.since === guard.since && !!card.firstBuild === first && (no ? runDeclined(card) : runOpen(card))) return;
     this.store.append(system, {
       type: 'run.waiting', laneId: lane.id, versionId, ...named(guard.people), since: guard.since, guarded: true,
-      ...(cur.hash ? { tree: cur.hash } : {}), ...(changed.length ? { changed: changed.slice(0, 30), ...(changed.length > 30 ? { changedMore: changed.length - 30 } : {}) } : {}),
+      // Every change for the owner's yes (`changes`, grouped on the card); `changed` for canvases before it.
+      ...(cur.hash ? { tree: cur.hash } : {}), ...(changed.length ? { changed: changed.slice(0, 30).map((c) => c.path), ...(changed.length > 30 ? { changedMore: changed.length - 30 } : {}), changes: changed.slice(0, MAX_CHANGES), changeCount: changed.length } : {}),
       ...(first ? { firstBuild: true as const } : {}), ...(no ? { declined: no } : {}), ...(cur.unread ? { unread: cur.unread } : {}), closes: true,
     });
   }
@@ -753,6 +846,17 @@ export class Runs {
     for (const [key, guard] of this.#guards()) {
       if (repos.has(key) || this.#roots(key, guard).some((root) => all.some((l) => nests(root, l.repoRoot)))) this.store.deleteMeta(`guard:${key}`);
     }
+    // The chats that carried words here carry them no more into these projects: only new words guard them again.
+    const at = Date.now();
+    for (const [key, value] of this.store.metaPrefixed('held-source:')) {
+      const source = read<Source>(value);
+      if (!source?.repos) continue;
+      const hit = Object.keys(source.repos).filter((r) => repos.has(r));
+      if (!hit.length) continue;
+      const repos2 = { ...source.repos };
+      for (const r of hit) delete repos2[r];
+      this.store.setMeta(key, JSON.stringify({ ...source, repos: repos2, cleared: { ...source.cleared, ...Object.fromEntries(hit.map((r) => [r, at])) } } satisfies Source));
+    }
     // A guard that still covers one of them (an outer project guarded on its own) stays.
     for (const each of all) {
       this.store.deleteMeta(`guard-no:${each.id}`);
@@ -861,4 +965,17 @@ function read<T>(text: string | undefined): T | undefined {
   } catch {
     return undefined;
   }
+}
+
+function realOf(path: string): string {
+  try { return realpathSync(path); } catch { return path; }
+}
+
+/** The copy's path taken out of what a process said (an error, a build's output): the project's own paths instead. */
+function scrubbed<T>(value: T, copy: string): T {
+  const real = realOf(copy);
+  const clean = (text: string) => text.split(`${real}/`).join('').split(`${copy}/`).join('').split(real).join('.').split(copy).join('.');
+  if (value instanceof Error) { value.message = clean(value.message); if (value.stack) value.stack = clean(value.stack); return value; }
+  if (value && typeof value === 'object' && typeof (value as { errors?: unknown }).errors === 'string') return { ...value, errors: clean((value as unknown as { errors: string }).errors) };
+  return value;
 }

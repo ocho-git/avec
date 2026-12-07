@@ -249,7 +249,7 @@ test('a link out of the project, or a project file naming its own full path, is 
   mkdirSync(join(lane.repoRoot, 'App.xcodeproj'));
   writeFileSync(join(lane.repoRoot, 'App.xcodeproj', 'project.pbxproj'), `path = "${lane.repoRoot}/A.swift";\n`);
   const again = await runs.mayRunNow(lane);
-  assert.match(again && again.kind === 'held' ? again.unread ?? '' : '', /names the project’s folder by its full path/);
+  assert.match(again && again.kind === 'held' ? again.unread ?? '' : '', /names the project’s own folder by its full path/);
 });
 
 test('a chat handed someone’s words that works in another project guards that one too', async () => {

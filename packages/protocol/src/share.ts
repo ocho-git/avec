@@ -30,10 +30,10 @@ export function forShare(entry: LogEntry): LogEntry | undefined {
  */
 export function forViewer(entry: LogEntry, state: CanvasState, person: Id): LogEntry {
   const { op } = entry;
-  if (op.type !== 'run.waiting' || (!op.unread && !op.changed)) return entry;
+  if (op.type !== 'run.waiting' || (!op.unread && !op.changed && !op.changes)) return entry;
   const lane = state.lanes[op.laneId] ?? state.lanes[laneOfTake(state, op.laneId) ?? ''];
   if (lane && lane.owner === person) return entry;
-  const { unread: _unread, changed: _changed, changedMore: _more, ...rest } = op;
+  const { unread: _unread, changed: _changed, changedMore: _more, changes: _changes, changeCount: _count, ...rest } = op;
   return { ...entry, op: rest };
 }
 

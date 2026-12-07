@@ -11,6 +11,7 @@
 // of their own (worktrees inside the project). The copy's own `.git` is written by Avec (`writeGit`) and hashed.
 // The per-file cache keys each file by device, inode, size, mtime and ctime (nanoseconds): a hint only. Any of them
 // different and the file is read again; ctime is not something a process can set back.
+import type { Change } from '@avec/protocol';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createReadStream, type BigIntStats } from 'node:fs';
@@ -29,9 +30,29 @@ const kindOf = (s: BigIntStats): Kind | undefined => (s.isDirectory() ? 'dir' : 
  * folder), only the copy's own at its root (bringing the copy up to date: one planted deeper is removed), or none (the
  * copy's hash). `folders`: lanes of their own inside the project, relative to its root.
  */
-export interface Skip { git?: 'all' | 'root' | 'none'; folders?: readonly string[]; /** Only this entry at the root. */ only?: string }
+export interface Skip {
+  git?: 'all' | 'root' | 'none'; folders?: readonly string[]; /** Only this entry at the root. */ only?: string;
+  /** Leave out what builds and servers write (`isOutput`): never copied from the live folder, never hashed, kept in the copy. */
+  outputs?: boolean;
+}
+
+/**
+ * Folders builds and dev servers write into: caches and output. A guarded build starts from clean ones of its own in
+ * the copy, never from the live folder's (which a chat could have poisoned), and what it writes there is never part of
+ * the tree the owner approves, so a running server does not change what it is checked against.
+ */
+const OUTPUT_ANYWHERE = new Set(['.next', '.turbo', '.svelte-kit', '.nuxt', '.output', '.parcel-cache', '.angular', '.expo', '.vercel', '.netlify', 'DerivedData', '.build', '.swiftpm', 'xcuserdata']);
+const OUTPUT_OUTSIDE_PACKAGES = new Set(['dist', 'build', 'out', 'coverage']);
+export function isOutput(rel: string, name: string): boolean {
+  if (OUTPUT_ANYWHERE.has(name)) return true;
+  if (/(?:^|\/)node_modules\/\.(?:vite|cache|vitest)$/.test(rel)) return true;
+  if (!OUTPUT_OUTSIDE_PACKAGES.has(name)) return false;
+  const parts = rel.split('/');
+  return !parts.includes('node_modules') && !parts.includes('Pods');
+}
 function skipped(rel: string, name: string, skip: Skip): boolean {
   if (skip.only !== undefined && !rel.includes('/') && rel !== skip.only) return true;
+  if (skip.outputs && isOutput(rel, name)) return true;
   if (name === '.git' && (skip.git ?? 'all') !== 'none' && (skip.git !== 'root' || rel === '.git')) return true;
   return !!skip.folders?.includes(rel);
 }
@@ -111,7 +132,9 @@ export async function hashTree(root: string, cachePath?: string, skip: Skip = {}
   const paths = [...entries.keys()].sort();
   await pool(paths, 32, async (rel) => {
     const e = entries.get(rel)!;
-    if (e.kind === 'dir') return void files.set(rel, 'dir');
+    // A mode other than the usual rides along, so a file made executable shows on the card as changed.
+    const mode = e.perm === (e.kind === 'dir' ? 0o755 : 0o644) ? '' : ` mode ${e.perm.toString(8)}`;
+    if (e.kind === 'dir') return void files.set(rel, `dir${mode}`);
     if (e.kind === 'link') return void files.set(rel, `link:${await readlink(join(root, rel))}`);
     const hit = cache.get(rel);
     let digest: string;
@@ -124,7 +147,7 @@ export async function hashTree(root: string, cachePath?: string, skip: Skip = {}
       read++;
       bytes += Number(e.key.split(':')[2]);
     }
-    files.set(rel, digest);
+    files.set(rel, `${digest}${mode}`);
     const ctime = BigInt(e.key.split(':')[4]!);
     if (wallNs - ctime > 1_000_000_000n) keep[rel] = [e.key, digest];
   });
@@ -140,19 +163,50 @@ export async function hashTree(root: string, cachePath?: string, skip: Skip = {}
 }
 
 /** Paths that differ between two hashes' files: added, changed or removed, in path order. */
-export function changedPaths(from: ReadonlyMap<string, string> | Record<string, string>, to: ReadonlyMap<string, string>): string[] {
+export function changedPaths(from: ReadonlyMap<string, string> | Record<string, string>, to: ReadonlyMap<string, string>): Change[] {
   const a = from instanceof Map ? from : new Map(Object.entries(from));
-  const out = new Set<string>();
-  for (const [p, d] of to) if (d !== 'dir' && a.get(p) !== d) out.add(p);
-  for (const [p, d] of a) if (d !== 'dir' && !to.has(p)) out.add(p);
-  return [...out].sort();
+  const out: Change[] = [];
+  const bare = (d: string) => d.replace(/ mode \d+$/, '');
+  for (const [p, d] of to) {
+    const was = a.get(p);
+    if (was === undefined) out.push({ path: p, how: 'added' });
+    else if (was !== d) out.push({ path: p, how: bare(was) === bare(d) ? 'mode' : 'changed' });
+  }
+  for (const p of a.keys()) if (!to.has(p)) out.push({ path: p, how: 'removed' });
+  // A folder added or removed whole is one change, not one for it and one for everything in it.
+  const whole = new Set(out.filter((c) => c.how !== 'changed' && c.how !== 'mode' && (to.get(c.path) ?? a.get(c.path))?.startsWith('dir')).map((c) => `${c.how}\0${c.path}`));
+  const inside = (c: Change) => { for (let p = c.path; p.includes('/');) { p = p.slice(0, p.lastIndexOf('/')); if (whole.has(`${c.how}\0${p}`)) return true; } return false; };
+  return out.filter((c) => !inside(c)).sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
 }
 
 /** Why a copy cannot be used: said on the card in plain words. */
 export class CopyRefused extends Error {}
 
-/** Files in which a project names a folder by its full path: a build reading them would read the live folder. */
-const NAMES_PATHS = /(?:\.pbxproj|\.xcworkspacedata|\.xcscheme|\.xcconfig|\.xcfilelist|(?:^|\/)Package\.swift|(?:^|\/)Podfile|(?:^|\/)package\.json|(?:^|\/)project\.yml)$/;
+/**
+ * Files that tell a build or a server where to read: project files, package and tool configuration, Avec's own map.
+ * One that names a place outside the copy would have a build from the copy read (or run) it.
+ */
+export const NAMES_PATHS = /(?:\.pbxproj|\.xcworkspacedata|\.xcscheme|\.xcconfig|\.xcfilelist|(?:^|\/)Package\.swift|(?:^|\/)Podfile|(?:^|\/)package\.json|(?:^|\/)project\.yml|(?:^|\/)\.avec\/map\.json|(?:^|\/)tsconfig[^/]*\.json|(?:^|\/)jsconfig\.json|(?:^|\/)(?:vite|vitest|next|nuxt|svelte|astro|webpack|rollup|babel|postcss|tailwind|metro|esbuild|tsup|remix)\.config\.[cm]?[jt]s|(?:^|\/)\.npmrc|(?:^|\/)\.yarnrc(?:\.yml)?|(?:^|\/)Makefile)$/;
+
+/** Places a build from a copy must never be pointed at, beside the climbs and home-relative paths found in the text. */
+export interface Forbidden { live: string; /** Avec's own folder (the copies among it). */ avec: string; /** Other projects on this Mac. */ others: readonly string[] }
+
+/**
+ * Whether text a build reads (a project file, a command's arguments) points outside the copy: the live folder or
+ * Avec's own by full path, another project's folder, a path built from the home folder, or a relative path that climbs
+ * above the copy (`from`: the file's folder in the copy, relative to its root). Says which, in plain words.
+ */
+export function pointsOutside(text: string, from: string, forbid: Forbidden): string | undefined {
+  for (const [place, name] of [[forbid.live, 'the project’s own folder'], [forbid.avec, 'Avec’s folder'], ...forbid.others.map((o) => [o, 'another project’s folder'] as const)] as const) {
+    if (place && (text.includes(`${place}/`) || text.includes(`${place}"`) || text.includes(`${place}'`) || text.endsWith(place) || new RegExp(`${place.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[\\s;,)\]]|$)`).test(text))) return `names ${name} by its full path`;
+  }
+  if (/\$\{?HOME\b|(?:^|[\s"'=:(,])~\/|\bhomedir\s*\(|process\.env\.HOME\b|\$\(HOME\)/.test(text)) return 'builds a path from the home folder';
+  for (const m of text.matchAll(/(?:^|[\s"'=:(,`])((?:\.\.\/)+[^\s"',)`;]*)/g)) {
+    const to = normalize(join(from || '.', m[1]!));
+    if (to === '..' || to.startsWith(`..${sep}`)) return `climbs out of the project (${m[1]!.slice(0, 80)})`;
+  }
+  return undefined;
+}
 
 interface CopyState { v: 1; files: Record<string, { live: string; copy: string }>; abs?: string[] }
 
@@ -164,12 +218,12 @@ interface CopyState { v: 1; files: Record<string, { live: string; copy: string }
  * Refuses, with a plain line: a link that leads out of the copy (an absolute one, or one that climbs above it), and a
  * project file that names the live folder by its full path.
  */
-export async function syncCopy(live: string, copy: string, statePath: string, skip: Skip, before?: () => Promise<void> | void): Promise<{ changed: number; removed: number; entries: Map<string, Entry> }> {
+export async function syncCopy(live: string, copy: string, statePath: string, skip: Skip, before?: () => Promise<void> | void, forbid?: Omit<Forbidden, 'live'>): Promise<{ changed: number; removed: number; entries: Map<string, Entry> }> {
   await ensurePrivateDir(dirname(copy));
   await ensurePrivateDir(copy);
   let state: CopyState;
   try { state = JSON.parse(await readFile(statePath, 'utf8')) as CopyState; if (state.v !== 1 || !state.files) throw new Error(); } catch { state = { v: 1, files: {} }; }
-  const [want, have] = await Promise.all([walk(live, skip), walk(copy, { git: 'root' })]);
+  const [want, have] = await Promise.all([walk(live, skip), walk(copy, { git: 'root', outputs: skip.outputs })]);
   // A link that leads out of the project is refused before anything changes.
   for (const [rel, w] of want) {
     if (w.kind !== 'link') continue;
@@ -245,18 +299,32 @@ export async function syncCopy(live: string, copy: string, statePath: string, sk
     state.files[rel] = { live: w.key, copy: e.key };
     if (w.kind === 'file' && NAMES_PATHS.test(rel)) {
       const text = await readFile(join(copy, rel), 'utf8').catch(() => '');
-      if (text.includes(realLive) || text.includes(live)) abs.add(rel); else abs.delete(rel);
+      // Inside installed packages only the full path counts: their own files climb about among themselves.
+      const why = rel.split('/').includes('node_modules') || rel.startsWith('Pods/')
+        ? (text.includes(realLive) || text.includes(live) ? 'names the project’s own folder by its full path' : undefined)
+        : pointsOutside(text, readFrom(rel), { live: realLive, avec: forbid?.avec ?? '', others: forbid?.others ?? [] }) ?? (text.includes(live) ? 'names the project’s own folder by its full path' : undefined);
+      for (const a of [...abs]) if (a.split('\0')[0] === rel) abs.delete(a);
+      if (why) abs.add(`${rel}\0${why}`);
     }
   }
   for (const rel of Object.keys(state.files)) if (!want.has(rel)) delete state.files[rel];
-  for (const rel of [...abs]) if (!want.has(rel)) abs.delete(rel);
+  for (const a of [...abs]) if (!want.has(a.split('\0')[0]!) || !a.includes('\0')) abs.delete(a);
   state.abs = [...abs];
   await writeState(statePath, state);
-  if (abs.size) throw new CopyRefused(`${[...abs][0]} names the project’s folder by its full path, so a build from Avec’s copy would read live files. Make the path relative.`);
+  if (abs.size) {
+    const [rel, why] = [...abs].sort()[0]!.split('\0');
+    throw new CopyRefused(`${rel} ${why}, so a build from Avec’s copy would read files outside it. Make the path relative to the project.`);
+  }
   await checkLinks(copy, [...want].filter(([, w]) => w.kind === 'link').map(([rel]) => rel));
   return { changed: make.size, removed: remove.size, entries: now };
 }
 
+/** The folder a file's relative paths start from: an Xcode project's or workspace's are the folder holding it. */
+function readFrom(rel: string): string {
+  const parts = rel.split('/');
+  const at = parts.findIndex((p) => /\.(?:xcodeproj|xcworkspace)$/.test(p));
+  return at >= 0 ? parts.slice(0, at).join('/') : parentOf(rel);
+}
 const parentOf = (rel: string) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
 
 /**

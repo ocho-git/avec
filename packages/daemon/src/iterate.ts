@@ -328,14 +328,30 @@ export class Iterations {
 
 
 /**
+ * What a take's Claude may not load: the project's settings (its hooks run shell commands) and its MCP servers.
+ * Checked against Claude Code 2.1.331's `--help`.
+ */
+export const TAKE_CLAUDE_LIMITS = ['--setting-sources', 'user', '--strict-mcp-config'] as const;
+/**
+ * What a take's Codex may not do, whoever asked for the take: run commands at all (no shell tool, so no install or
+ * build outside the guarded path), run hooks, plugins, apps or MCP servers, or ask anyone to approve anything. Codex's
+ * own default for `exec` is a read-only sandbox with approval `never` (developers.openai.com/codex/noninteractive);
+ * a take needs `workspace-write` to edit, so the shell goes instead. Pinned to @openai/codex 0.169.1, where
+ * `features list` shows each of these off; command-line flags win over any project's `.codex/config.toml`.
+ */
+export const TAKE_CODEX_LIMITS = ['--disable', 'shell_tool', '--disable', 'hooks', '--disable', 'plugins', '--disable', 'apps', '--disable', 'browser_use', '--disable', 'computer_use', '-c', 'mcp_servers={}', '-c', 'approval_policy="never"', '-c', 'sandbox_workspace_write.network_access=false', '--ignore-rules'] as const;
+
+/**
  * Runs the agent once, headless, in `cwd`, and returns its last message. A take may edit files and read; it
- * may not run commands (Claude) or only inside its folder, with no network (Codex's sandbox). Nobody can
+ * may not run commands, with either agent. Nobody can
  * approve a tool from here, so nothing that needs approval is offered.
  */
 export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: string, prompt: string, env: Record<string, string>, timeout: number, model?: string, signal?: AbortSignal): Promise<string> {
   if (agent === 'claude') {
     // Medium effort: a take is one focused change, and three of them run at once.
-    const args = ['-p', '--output-format', 'json', '--model', model ?? DEFAULT_CLAUDE_MODEL, '--effort', 'medium', '--permission-mode', step === 'plan' ? 'default' : 'acceptEdits', '--tools', step === 'plan' ? '' : 'Read,Edit,Write,Glob,Grep'];
+    // No shell tool, and none of the project's own settings: its hooks are shell commands a chat may have written, and
+    // its MCP servers are programs. Only the owner's own settings load (`--setting-sources user`).
+    const args = ['-p', '--output-format', 'json', '--model', model ?? DEFAULT_CLAUDE_MODEL, '--effort', 'medium', '--permission-mode', step === 'plan' ? 'default' : 'acceptEdits', '--tools', step === 'plan' ? '' : 'Read,Edit,Write,Glob,Grep', ...TAKE_CLAUDE_LIMITS];
     if (step === 'plan') args.push('--no-session-persistence');
     const out = await spawnWith('claude', args, cwd, prompt, env, timeout, signal);
     let parsed: unknown;
@@ -352,7 +368,7 @@ export async function runAgent(agent: TakeAgent, step: 'plan' | 'take', cwd: str
   if (agent === 'codex') {
     const file = join(tmpdir(), `avec-take-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
     try {
-      await spawnWith(process.execPath, [await codexReady(), 'exec', ...(model ? ['-m', model] : []), '-s', step === 'plan' ? 'read-only' : 'workspace-write', '--skip-git-repo-check', '-o', file, '-'], cwd, prompt, { ...env, AVEC_MANAGED: '1' }, timeout, signal);
+      await spawnWith(process.execPath, [await codexReady(), 'exec', ...(model ? ['-m', model] : []), '-s', step === 'plan' ? 'read-only' : 'workspace-write', ...TAKE_CODEX_LIMITS, '--skip-git-repo-check', '-o', file, '-'], cwd, prompt, { ...env, AVEC_MANAGED: '1' }, timeout, signal);
       return existsSync(file) ? readFileSync(file, 'utf8') : '';
     } finally {
       rmSync(file, { force: true });

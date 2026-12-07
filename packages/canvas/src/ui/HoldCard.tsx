@@ -13,6 +13,7 @@ export function HoldCard({ view, onAction }: { view: HoldView; onAction: (action
             {note.text}
           </p>
         ))}
+        {view.changes && <ChangeLists changes={view.changes} />}
       </div>
       {view.actions.length > 0 && (
         <div className="hold-card-actions">
@@ -23,6 +24,36 @@ export function HoldCard({ view, onAction }: { view: HoldView; onAction: (action
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+const HOW: Record<string, string> = { added: 'added', removed: 'removed', changed: '', mode: 'mode only' };
+
+/**
+ * Every changed path, grouped, each group folded until opened (Configuration open when something in it decides what
+ * runs). What decides what runs is marked, so the owner reads those before saying yes.
+ */
+function ChangeLists({ changes }: { changes: NonNullable<HoldView['changes']> }) {
+  return (
+    <div className="hold-changes">
+      {changes.groups.map((g) => (
+        <details key={g.group} className="hold-changes-group" open={g.runs > 0 || undefined}>
+          <summary>
+            <span>{g.label}</span>
+            <span className="hold-changes-count">{g.count}{g.runs ? ` · ${g.runs} run${g.runs === 1 ? 's' : ''} code` : ''}</span>
+          </summary>
+          <ul>
+            {g.items.map((item) => (
+              <li key={item.path} data-runs={item.runs || undefined}>
+                <span className="hold-changes-path" title={item.path}>{item.path}</span>
+                {(item.runs || HOW[item.how]) && <span className="hold-changes-how">{[HOW[item.how], item.runs ? 'runs code' : ''].filter(Boolean).join(' · ')}</span>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ))}
+      {changes.more > 0 && <p className="hold-changes-more">and {changes.more} more not listed</p>}
     </div>
   );
 }
