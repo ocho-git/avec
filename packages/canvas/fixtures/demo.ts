@@ -6,7 +6,7 @@
 // screens, and Claude answering the comments it is tagged in with one line and a new version.
 //
 //   main            Coin as it stands: Freeze as a round button under the card (v2), the balance as the headline (v3)
-//   send-redesign   Teo's branch: recent people above the amount, quick amounts, a button that says who gets it
+//   send-redesign   Teo's branch: recent people above the amount, a button that says who gets it
 //   activity-list   Michel's branch: each day in its own card with its total, and this week's spending as bars
 //
 // Writes public/demo/log.json, public/demo/images/<hash> (WebP stills named by the hash of their bytes), and
@@ -93,7 +93,7 @@ const LANES: { lane: Lane; versions: { v: number; summary: string; turn: boolean
     lane: { id: 'lane_coin_send', title: 'Coin', platform: 'web', repoRoot: '~/Developer/coin-send-redesign', branch: 'send-redesign', owner: 'p_teo', agent: 'claude', createdAt: START, project: 'lane_coin_main' },
     versions: [
       { v: 1, summary: 'Branched from main', turn: false },
-      { v: 2, summary: 'Recent people above the amount, quick amounts, a button that says who gets it', turn: true },
+      { v: 2, summary: 'Recent people above the amount, a button that says who gets it', turn: true },
     ],
   },
   {
@@ -252,10 +252,10 @@ await claude(FREEZE, freezeAsk, main.id, 1, freezeReply);
 // Michel: the balance, and Jip hands it to Claude. The thread the landing page opens on.
 at(26);
 const BALANCE = 'th_coinBalance01';
-const balanceAsk = open(BALANCE, MICHEL, main.id, 'Home', 'balance', 'Home.balance', 'The balance should be the first thing you see. Bigger, with the buttons right under it');
+const balanceAsk = open(BALANCE, MICHEL, main.id, 'Home', 'balance', 'Home.balance', 'Make the balance the whole top of Home: bigger, with how it moved this month, and Send and Request right under it. The tiles can go');
 at(3);
 const balanceTag = say(BALANCE, JIP, '@claude please update');
-const balanceReply = 'The balance is now the headline, with this month’s line under it and Send and Request right below.';
+const balanceReply = 'The balance now fills the top with this month’s line under it, Send and Request right below, and the tiles are gone.';
 await claude(BALANCE, [balanceAsk, balanceTag], main.id, 2, balanceReply);
 
 // People talking to each other: no agent tagged.
@@ -278,7 +278,7 @@ await addVersion(send.id, 0);
 at(7);
 const PEOPLE = 'th_coinPeople001';
 const peopleAsk = open(PEOPLE, TEO, send.id, 'Send', 'amount', 'Send.to', 'Put the people I pay most above the amount, and say on the button who gets it @claude');
-const peopleReply = 'Recent people sit above the amount with Lena ticked, quick amounts below it, and the button says “Send €24 to Lena”.';
+const peopleReply = 'Recent people sit above the amount with Lena ticked, and the button says “Send €24 to Lena”.';
 await claude(PEOPLE, peopleAsk, send.id, 1, peopleReply);
 
 // Michel's branch.

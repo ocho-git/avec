@@ -1,9 +1,13 @@
-# Every push and pull request: the same checks as before a commit. On macOS, as Avec runs. The plugin's own
-# validation and `npm run e2e:claude` need a Claude Code login and stay out of CI.
+# Pushes to main and every pull request: the same checks as before a commit, on macOS, as Avec runs. A newer run on
+# the same ref cancels the older one. The plugin's own validation and `npm run e2e:claude` need a Claude Code login and stay out of CI.
 name: Check
 on:
   push:
+    branches: [main]
   pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

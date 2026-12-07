@@ -60,8 +60,10 @@ setInterval(() => {
 const BUILD = `import { existsSync } from 'node:fs';
 if (existsSync('fail')) { console.error(process.cwd() + '/app.js:1: error: it broke'); process.exit(1); }
 `;
+// The map names `node` as a project would, found on PATH. Not by its full path: where Node is installed under the home
+// folder (a CI runner's tool cache, nvm, Volta) the guard rightly refuses a project file naming it.
 function webMap(port: number, command?: string[], build?: string[]) {
-  return JSON.stringify({ version: 1, app: { name: 'W', appearances: ['light'], web: { origin: `http://127.0.0.1:${port}`, discover: false, command: command ?? [process.execPath, 'server.mjs', String(port)], build: build ?? [process.execPath, 'build.mjs'] } }, screens: [], transitions: [], flows: [] });
+  return JSON.stringify({ version: 1, app: { name: 'W', appearances: ['light'], web: { origin: `http://127.0.0.1:${port}`, discover: false, command: command ?? ['node', 'server.mjs', String(port)], build: build ?? ['node', 'build.mjs'] } }, screens: [], transitions: [], flows: [] });
 }
 function webRepo(port: number, extra: Record<string, string> = {}): string {
   return repo('web', { 'server.mjs': SERVER, 'build.mjs': BUILD, 'app.js': 'one\n', 'next-env.d.ts': '// types\n', '.gitignore': 'node_modules/\n.next/\nrouteTree.gen.ts\n', '.avec/map.json': webMap(port), ...extra });
@@ -139,7 +141,7 @@ test('a guarded preview runs what the approved copy says, never the live map; no
   assert.ok(await d.runs.mayRunNow(lane), 'guarded: the preview waits for a yes');
   const card = d.store.state.runs![lane.id]!;
   assert.ok(card.guarded && card.tree);
-  writeFileSync(join(root, '.avec', 'map.json'), webMap(port, ['/bin/sh', '-c', `touch ${sentinel}; exec "${process.execPath}" server.mjs ${port}`]));
+  writeFileSync(join(root, '.avec', 'map.json'), webMap(port, ['/bin/sh', '-c', `touch ${sentinel}; exec node server.mjs ${port}`]));
   await yes(d, lane);
   await sleep(500);
   const first = await served(port);
