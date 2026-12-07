@@ -312,6 +312,6 @@ Both parts, joined on one branch and not yet released. Part 1 is the other threa
 - The app showing turns a headless run added (note 15). Jip.
 - Chrome and Safari reaching the local daemon from avec.dev (note 14). Jip, before one address is reconsidered.
 - A real signed release, a real self-update and a real roll-back: the whole chain passed a dry run with a throwaway key and the real built archives (`docs/RELEASING.md`), against a stand-in for GitHub, not GitHub. Needs the release key (Jip, `npm run release:key`) and a release; an Intel build needs an Intel Mac.
-- The self-update under the LaunchAgent (that launchd lets the detached updater outlive the daemon it stops). Jip's Mac, after the first signed release.
+- The self-update under the LaunchAgent, end to end. On 7 December a real launchd job (throwaway label) showed a detached child outliving both the job's clean exit and a bootout, which is what the updater needs; the full update under launchd waits for the first signed release.
 - The one-click share approval: that browsers send the local canvas's origin as the referrer. Jip, one share.
 - The emailed invite that signs the friend in (spike 16): not built.

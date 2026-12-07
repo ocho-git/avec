@@ -46,7 +46,8 @@ test('the daemon lock is taken once, and taken over from a process that is gone'
 test('avec stop leaves a hold that avec start lifts; two daemons started at once leave one running', async () => {
   const home = mkdtempSync(join(tmpdir(), 'avec-stop-'));
   const port = await freePort();
-  const env: NodeJS.ProcessEnv = { ...process.env, AVEC_HOME: home, AVEC_PORT: String(port), AVEC_NO_UPDATE_CHECK: '1' };
+  // A scratch HOME too: nothing here may reach the owner's own LaunchAgents.
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, AVEC_HOME: home, AVEC_PORT: String(port), AVEC_NO_UPDATE_CHECK: '1' };
   delete env.AVEC_DAEMON;
   const daemons: ReturnType<typeof spawn>[] = [];
   try {
@@ -62,7 +63,7 @@ test('avec stop leaves a hold that avec start lifts; two daemons started at once
     let up = false;
     for (let i = 0; i < 50 && !up; i++) { up = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false); if (!up) await new Promise((r) => setTimeout(r, 100)); }
     assert.ok(up, 'the other one serves');
-    const started = await run(process.execPath, [cli, 'start'], { env });
+    const started = await run(process.execPath, [cli, 'start', '--no-keep-alive'], { env });
     assert.match(started.stdout, /already running/);
     assert.equal(existsSync(join(home, 'held')), false, 'a start on purpose lifts the hold');
     await run(process.execPath, [cli, 'stop'], { env });

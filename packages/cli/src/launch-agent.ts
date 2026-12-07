@@ -1,34 +1,53 @@
-// An optional LaunchAgent that starts the daemon at login and again if it crashes. A clean stop stays stopped.
+// The LaunchAgent `avec start` installs and `avec stop` removes: launchd starts the daemon at login and again if it
+// stops unexpectedly, after a pause that grows when it keeps failing. A clean stop stays stopped.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export const LABEL = 'dev.avec.daemon';
+export const DEFAULT_LABEL = 'dev.avec.daemon';
+/** Another label only for tests, so a real launchd round trip never touches the owner's own agent. */
+export const label = (): string => process.env.AVEC_LAUNCH_LABEL || DEFAULT_LABEL;
 
 export function launchAgentFile(): string {
-  return join(homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
+  return join(homedir(), 'Library', 'LaunchAgents', `${label()}.plist`);
 }
 
 const xml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const service = () => `gui/${process.getuid?.() ?? 501}/${LABEL}`;
 const domain = () => `gui/${process.getuid?.() ?? 501}`;
+const service = () => `${domain()}/${label()}`;
+const launchctl = (...args: string[]) => spawnSync('launchctl', args, { stdio: 'ignore' }).status === 0;
 
 export interface AgentSpec {
+  /** A Node that lasts: the release's `current/bin/node`, or the stable path of the Node `avec start` ran with. */
   node: string;
+  /** The CLI by a path that lasts: the release's `current/...`, or this checkout's own `main.ts`. */
   script: string;
   home: string;
   port: number;
   path: string;
 }
 
+/**
+ * What the LaunchAgent runs, by paths that outlast an update or a rollback: a release's `current` link (never the
+ * versioned folder it points at) with its own Node; from source, the checkout's CLI with the Node it ran with.
+ */
+export function agentSpecFor(install: { kind: 'release' | 'source'; prefix?: string }, source: { node: string; script: string }, rest: Pick<AgentSpec, 'home' | 'port' | 'path'>): AgentSpec {
+  if (install.kind === 'release' && install.prefix) {
+    const current = join(install.prefix, 'current');
+    return { node: join(current, 'bin', 'node'), script: join(current, 'packages', 'cli', 'src', 'main.ts'), ...rest };
+  }
+  return { ...source, ...rest };
+}
+
 export function launchAgentPlist(spec: AgentSpec): string {
-  const env: Record<string, string> = { PATH: spec.path, AVEC_HOME: spec.home, AVEC_PORT: String(spec.port) };
+  const env: Record<string, string> = { PATH: spec.path, HOME: homedir(), AVEC_HOME: spec.home, AVEC_PORT: String(spec.port) };
+  if (label() !== DEFAULT_LABEL) env.AVEC_LAUNCH_LABEL = label();
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>${LABEL}</string>
+  <key>Label</key><string>${xml(label())}</string>
   <key>ProgramArguments</key>
   <array>
     <string>${xml(spec.node)}</string>
@@ -42,6 +61,7 @@ ${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</str
   <key>WorkingDirectory</key><string>${xml(spec.home)}</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>10</integer>
   <key>StandardOutPath</key><string>${xml(join(spec.home, 'daemon.log'))}</string>
   <key>StandardErrorPath</key><string>${xml(join(spec.home, 'daemon.log'))}</string>
 </dict>
@@ -76,13 +96,13 @@ export function launchAgentServes(home: string, port: number): boolean {
 
 /** Loads it if it is not loaded, then starts it if it is not running. */
 export function loadLaunchAgent(): boolean {
-  const loaded = spawnSync('launchctl', ['bootstrap', domain(), launchAgentFile()], { stdio: 'ignore' }).status === 0;
-  return spawnSync('launchctl', ['kickstart', service()], { stdio: 'ignore' }).status === 0 || loaded;
+  const loaded = launchctl('bootstrap', domain(), launchAgentFile());
+  return launchctl('kickstart', service()) || loaded;
 }
 
 /** Unloads it, which also stops the daemon it started. It still loads at the next login. */
 export function unloadLaunchAgent(): boolean {
-  return spawnSync('launchctl', ['bootout', service()], { stdio: 'ignore' }).status === 0;
+  return launchctl('bootout', service());
 }
 
 /** Unloads it and removes it, so nothing starts the daemon at login. */
@@ -92,4 +112,33 @@ export function removeLaunchAgent(): boolean {
   unloadLaunchAgent();
   rmSync(file, { force: true });
   return true;
+}
+
+/** True in a daemon launchd started from this LaunchAgent: launchd names the job in XPC_SERVICE_NAME. */
+export const runByLaunchd = (env: NodeJS.ProcessEnv = process.env): boolean => env.XPC_SERVICE_NAME === label();
+
+export const RESTART_WINDOW_MS = 10 * 60_000;
+/**
+ * How long a daemon launchd starts again waits first, from its recent starts: none for the first three in ten
+ * minutes, then 10 s, doubling, at most 5 minutes. launchd's own 10 s pause comes on top. A clean stop clears them.
+ */
+export function restartDelay(starts: number[], now: number): { delayMs: number; starts: number[] } {
+  const recent = [...starts.filter((t) => Number.isFinite(t) && now - t < RESTART_WINDOW_MS && t <= now), now];
+  const extra = recent.length - 3;
+  return { delayMs: extra <= 0 ? 0 : Math.min(300_000, 10_000 * 2 ** (extra - 1)), starts: recent };
+}
+
+const STARTS_FILE = 'launchd-starts.json';
+/** Notes this start and waits as long as `restartDelay` says. */
+export async function pauseBeforeRestart(home: string, log: (line: string) => void, now = Date.now()): Promise<void> {
+  let starts: number[] = [];
+  try { const read = JSON.parse(readFileSync(join(home, STARTS_FILE), 'utf8')); if (Array.isArray(read)) starts = read.filter((t) => typeof t === 'number'); } catch { /* None yet. */ }
+  const next = restartDelay(starts, now);
+  writeFileSync(join(home, STARTS_FILE), JSON.stringify(next.starts) + '\n', { mode: 0o600 });
+  if (!next.delayMs) return;
+  log(`launchd started Avec ${next.starts.length} times in ten minutes; waiting ${next.delayMs / 1000} s before this start.`);
+  await new Promise((r) => setTimeout(r, next.delayMs));
+}
+export function clearRestarts(home: string): void {
+  rmSync(join(home, STARTS_FILE), { force: true });
 }
