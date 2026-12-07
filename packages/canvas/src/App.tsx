@@ -2,7 +2,7 @@ import { own, DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf,
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { checkoutFrames, CHECKOUT_FILTERS, compareWithBase, liveAmong, sharedCheckouts, whoOf, type CheckoutFilter } from './model/together.ts';
+import { askMineLane, checkoutFrames, CHECKOUT_FILTERS, compareWithBase, liveAmong, sharedCheckouts, whoOf, type CheckoutFilter } from './model/together.ts';
 import { barTitle, firstProject, projectId, projectStorage, projectUrl, switcherProjects } from './model/projects.ts';
 import { friendFirstLook, friendLevelChanged } from './model/friend.ts';
 import { LocalHome } from './ui/account/LocalHome.tsx';
@@ -919,6 +919,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       names,
     };
   }, [room, roomMe, directory, you, online, source]);
+  // Ask mine instead: on someone else's checkout, the viewer's own of the same project, the opened one first.
+  const me = viewer.me;
+  const askMine = selectedThread && me !== null ? askMineLane(state, selectedThread, (l) => ownsLane(l, me, viewer.here), lane?.id) : null;
   // A shared canvas's projects, every Mac's, named apart where two have the same title; and opening another.
   // The demo (the fixture) lists its branches the same way, so each of them can be opened there too.
   const switching = room || source === 'fixture';
@@ -1344,6 +1347,12 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       setSide(null);
     }
   }, [follow, narrow]);
+  // A thread on another checkout (Ask mine instead's links): that checkout opens, at the thread, as from a link to it.
+  const openThreadAnywhere = useCallback((threadId: Id, laneId?: Id) => {
+    const other = laneId ?? state.threads[threadId]?.anchor.laneId;
+    if (!other || other === lane?.id) return openThreadFromList(threadId);
+    location.hash = linkHash({ kind: 'thread', laneId: other, threadId });
+  }, [state, lane, openThreadFromList]);
 
   // Back from a jump to the still the thread is about.
   const backToThreadStill = useCallback(() => {
@@ -2010,6 +2019,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               comparing={comparing}
               onCopyLink={copyLink}
               mayChange={mayChange(selectedThread.id)}
+              askMine={askMine}
+              onOpenThread={openThreadAnywhere}
             />
           ) : <CommentsPanel rows={rows} needs={needs} needed={needed} filter={inboxFilter} onFilter={setInboxFilter} showResolved={showResolved} onShowResolved={setShowResolved} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
         )}
@@ -2085,6 +2096,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               onBack={selection?.kind === 'thread' && selection.beside ? backToThreadStill : undefined}
               onCopyLink={copyLink}
               mayChange={mayChange(selectedThread.id)}
+              askMine={askMine}
+              onOpenThread={openThreadAnywhere}
             />
           ) : selectedMedia ? (
             <MediaPanel media={selectedMedia} now={now} onDelete={mayRemove(selectedMedia.author) ? () => void deleteMedia(selectedMedia.id) : undefined} onClose={() => setSelection(null)} />

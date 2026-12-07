@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { apply, emptyState, type Actor, type Frame, type Lane, type Op } from '@avec/protocol';
-import { checkoutFrames, compareWithBase, distanceLine, distanceOf, liveAmong, rowFaces, sharedCheckouts, whoOf } from '../src/model/together.ts';
+import { askedInstead, askMineAnchor, askMineLane, askMineText, checkoutFrames, compareWithBase, distanceLine, distanceOf, liveAmong, rowFaces, sharedCheckouts, whoOf } from '../src/model/together.ts';
 
 const sys: Actor = { kind: 'system' };
 function canvas() {
@@ -131,4 +131,33 @@ test('compare: a variant against its row’s base, with where its Mac found them
   const newer = still(his.id, 'Home', 'c');
   const again = compareWithBase(state, portHome, names)!;
   assert.deepEqual([again.before.id, again.unknown], [newer.id, true]);
+});
+
+test('Ask mine instead: the asker’s own checkout of that project, the same screen, nothing borrowed from the other lane', () => {
+  const { state, log, lane } = canvas();
+  const anna: Actor = { kind: 'person', id: 'p_anna', name: 'Anna' };
+  const his = lane('lane_his', 'p_jip', 'main');
+  const hers = lane('lane_hers', 'p_anna', 'main');
+  const port = lane('lane_port', 'p_anna', 'anna/port');
+  lane('lane_else', 'p_anna', 'main', { repo: 'cv_other' });
+  const web = { path: '/menu', viewport: { width: 390, height: 844 }, scroll: { x: 0, y: 0 }, rect: { x: 1, y: 2, width: 3, height: 4 }, mode: 'saved' as const, referenceFrameId: 'f_his1', versionId: 'v_his' };
+  log({ type: 'thread.opened', thread: { id: 'th_his', anchor: { laneId: his.id, screenId: 'Menu', stateId: 'default', element: 'menu.send', appearance: 'dark', web }, status: 'open', createdAt: 1 }, comment: { id: 'c_his', threadId: 'th_his', author: { kind: 'person', id: 'p_jip', name: 'Jip' }, text: '@claude make Send blue', mentions: [], createdAt: 1 } });
+  const thread = state.threads['th_his']!;
+  const annas = (l: Lane) => l.owner === 'p_anna';
+  assert.equal(askMineLane(state, thread, annas)?.id, hers.id, 'her oldest checkout of the project');
+  assert.equal(askMineLane(state, thread, annas, port.id)?.id, port.id, 'the one she has open');
+  assert.equal(askMineLane(state, thread, (l) => l.owner === 'p_jip'), null, 'his own thread: nothing to ask instead');
+  assert.equal(askMineLane(state, thread, (l) => l.owner === 'p_bo'), null, 'no checkout of hers');
+  log({ type: 'lane.registered', lane: { ...hers, retiredAt: 5 } });
+  log({ type: 'lane.registered', lane: { ...port, retiredAt: 5 } });
+  assert.equal(askMineLane(state, thread, annas), null, 'a retired checkout is not one');
+  assert.equal(askMineText(state, thread), '@claude make Send blue');
+  // On her checkout without the page: the screen and element, no web place.
+  assert.deepEqual(askMineAnchor(state, thread.anchor, port.id), { laneId: port.id, screenId: 'Menu', stateId: 'default', element: 'menu.send', appearance: 'dark' });
+  // With it: the place on a live page, never his still or version.
+  log({ type: 'map.updated', laneId: port.id, map: { version: 1, app: { name: 'Kitchen' }, screens: [{ id: 'Menu', title: 'Menu', states: [{ id: 'default', title: 'Default', web: { path: '/menu' } }] }], transitions: [], flows: [] } as never });
+  const { referenceFrameId: _f, versionId: _v, ...place } = web;
+  assert.deepEqual(askMineAnchor(state, thread.anchor, port.id).web, { ...place, mode: 'live' });
+  log({ type: 'thread.opened', thread: { id: 'th_hers', anchor: { laneId: port.id, screenId: 'Menu' }, status: 'open', createdAt: 2, askedFrom: 'th_his' }, comment: { id: 'c_hers', threadId: 'th_hers', author: anna, text: 'make Send blue', mentions: [], createdAt: 2 } });
+  assert.deepEqual(askedInstead(state, 'th_his').map((t) => t.id), ['th_hers']);
 });

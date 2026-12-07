@@ -252,6 +252,38 @@ try {
         await page.close();
       }
     }
+    // Ask mine instead (slice 6): the three as checkouts of one repository; as Anna, on Jip's thread about Send.
+    for (const e of log) if (e.op.type === 'lane.registered') (e.op as { lane: { repo?: string } }).lane.repo = CANVAS;
+    viewer = { id: anna.id, name: 'Anna' };
+    for (const width of [390, 1280]) {
+      const page = await browser.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });
+      await open(page, ['Bo'], '#lane=lane_coin_main&thread=th_coinPick00001');
+      const list = page.locator('.rail-right .bar-comments');
+      if (width === 1280 && (await list.getAttribute('aria-pressed')) !== 'true') await list.click();
+      await page.waitForTimeout(700);
+      console.log(`ask mine ${width}: ${JSON.stringify({ button: await page.locator('.ask-mine-open').count() })}`);
+      await page.screenshot({ path: join(out, `${label}-ask-mine-${width}.png`) });
+      if (await page.locator('.ask-mine-open').count()) {
+        await page.locator('.ask-mine-open').click();
+        await page.waitForTimeout(400);
+        console.log(`ask mine open ${width}: ${JSON.stringify(await page.evaluate(() => ({ head: document.querySelector('.ask-mine-head span')?.textContent, text: (document.querySelector('.ask-mine textarea') as HTMLTextAreaElement | null)?.value, hint: document.querySelector('.ask-mine .composer')?.textContent })))}`);
+        await page.screenshot({ path: join(out, `${label}-ask-mine-open-${width}.png`) });
+      }
+      await page.close();
+    }
+    // Once asked: hers links back, and the original lists it.
+    log.push(extra({ type: 'thread.opened', thread: { id: 'th_anna_asked', anchor: { laneId: 'lane_anna_port', screenId: 'Send' }, status: 'open', createdAt: at + 10_010, askedFrom: 'th_coinPick00001' }, comment: { id: 'cm_anna_asked', threadId: 'th_anna_asked', author: anna, text: 'Choosing who to pay is one tap too many. @claude', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: at + 10_010 } }, anna));
+    for (const [id, file, laneId] of [['th_anna_asked', 'asked', 'lane_anna_port'], ['th_coinPick00001', 'original', 'lane_coin_main']] as const) {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });
+      await open(page, ['Bo'], `#lane=${laneId}&thread=${id}`);
+      const list = page.locator('.rail-right .bar-comments');
+      if ((await list.getAttribute('aria-pressed')) !== 'true') await list.click();
+      await page.waitForTimeout(700);
+      console.log(`ask mine ${file}: ${JSON.stringify(await page.locator('.thread-links').allTextContents())}`);
+      await page.screenshot({ path: join(out, `${label}-ask-mine-${file}-1280.png`) });
+      await page.close();
+    }
+    viewer = { id: jip.id, name: 'Jip' };
     // The demo on the front page (the fixture, no room): its three branches are opened from the same switcher.
     for (const width of [390, 1280]) {
       const page = await browser.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });

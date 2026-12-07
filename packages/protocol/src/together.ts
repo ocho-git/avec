@@ -1,7 +1,7 @@
 // One repository, several checkouts on one canvas (docs/PLAN.md "Two people, one project"): which checkout is the
 // base, which stills are its, and which of another checkout's stills differ from it. The Mac that compares and the
 // page that shows the rows read the same rules.
-import { subjectKey, type Frame, type Lane } from './records.ts';
+import { subjectKey, type Frame, type Id, type Lane } from './records.ts';
 import type { CanvasState } from './state.ts';
 
 /** The branches a repository's base is taken from. */
@@ -41,6 +41,18 @@ export function baseHeadOf(state: CanvasState, repo: string): string | undefined
     if (head) return head;
   }
   return undefined;
+}
+
+/**
+ * Whether a thread on `laneId` may say it was asked instead of `from` (Ask mine instead, slice 6): `from` is a thread
+ * on another checkout of the same repository, and `laneId` is a checkout of it that `owns` says is the asker's own.
+ * The link never points another person's agent at anything: the new thread is on the asker's lane alone.
+ */
+export function mayAskInstead(state: CanvasState, from: Id, laneId: Id, owns: (lane: Lane) => boolean): boolean {
+  const original = state.threads[from];
+  const theirs = state.lanes[original?.anchor.laneId ?? ''];
+  const mine = state.lanes[laneId];
+  return !!original && !!theirs?.repo && !!mine && !mine.retiredAt && mine.id !== theirs.id && mine.repo === theirs.repo && owns(mine);
 }
 
 /** The base's newest still of each subject. */

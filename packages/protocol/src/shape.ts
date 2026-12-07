@@ -56,7 +56,7 @@ const comment = obj({
   id: id, threadId: id, author: actor, text: text(4000), mentions: arr(obj({ kind: str })), createdAt: num,
   'reply?': obj({ status: str, 'commentIds?': arr(id), 'readReceipt?': id, 'turnId?': id, 'versionId?': id, 'commit?': str }),
 });
-const thread = obj({ id: id, anchor, status: (v) => v === 'open' || v === 'resolved', createdAt: num, 'versionId?': id, 'reopenedAt?': num, 'statusAt?': num, 'releasedAt?': num, 'agentReleased?': bool, 'strokes?': arr(id) });
+const thread = obj({ id: id, anchor, status: (v) => v === 'open' || v === 'resolved', createdAt: num, 'versionId?': id, 'reopenedAt?': num, 'statusAt?': num, 'releasedAt?': num, 'agentReleased?': bool, 'strokes?': arr(id), 'askedFrom?': id });
 const lane = obj({ id: id, title: text(200), platform: text(10), 'platforms?': arr(text(10)), repoRoot: text(1000), branch: text(300), 'owner?': str, 'host?': str, 'agent?': str, createdAt: num, 'project?': id, 'retiredAt?': num, 'repo?': text(64) });
 /** A whole number, zero or more. */
 const count: Check = (v) => Number.isInteger(v) && (v as number) >= 0;

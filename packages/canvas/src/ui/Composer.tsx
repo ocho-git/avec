@@ -22,16 +22,18 @@ interface ComposerProps {
   agentGets?: AgentKind | undefined;
   /** The lane it goes to, to say when nobody there is listening. */
   laneId?: string | undefined;
+  /** What the field starts with when nothing is drafted: a request repeated from another thread, to read and change. */
+  initial?: string;
 }
 
 const drafts = new Map<string, string>();
 
 /** One field and a send button. A quiet line under it says who will read it. */
-export function Composer({ placeholder, agent, onSend, autoFocus, action, draftKey: rawDraftKey, agentGets, laneId }: ComposerProps) {
+export function Composer({ placeholder, agent, onSend, autoFocus, action, draftKey: rawDraftKey, agentGets, laneId, initial = '' }: ComposerProps) {
   const dir = useDirectory();
   const listening = useListening();
   const draftKey = `${laneId ?? ''}:${rawDraftKey}`;
-  const [text, setText] = useState(() => drafts.get(draftKey) ?? '');
+  const [text, setText] = useState(() => drafts.get(draftKey) ?? initial);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -40,8 +42,9 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
   const [pick, setPick] = useState(0);
 
   useEffect(() => {
-    setText(drafts.get(draftKey) ?? '');
+    setText(drafts.get(draftKey) ?? initial);
     setError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey]);
 
   useEffect(() => {

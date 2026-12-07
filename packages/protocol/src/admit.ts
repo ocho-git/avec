@@ -7,6 +7,7 @@ import { judgedAs, levelOn, mayChangeThread, mayRemoveMark, ownsLane, type Here 
 import { deviceKeyOf, deviceSigOf } from './signing.ts';
 import { laneOfTake, runDeclined, runOpen } from './state.ts';
 import { parseMentions } from './text.ts';
+import { mayAskInstead } from './together.ts';
 
 /**
  * Checks an op proposed by a canvas and rebuilds it from the parts a person may set.
@@ -31,9 +32,12 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       const versionId = anchor.web?.versionId ?? state.laneVersions[anchor.laneId]?.at(-1);
       // Drawings the comment is about: only ones that exist, and not more than a handful.
       const drawn = Array.isArray(proposed.thread.strokes) ? proposed.thread.strokes.filter((id): id is string => typeof id === 'string' && !!state.strokes[id]).slice(0, 20) : [];
+      // Ask mine instead: only on the asker's own checkout of the same repository as the thread it repeats.
+      const from = proposed.thread.askedFrom;
+      if (from !== undefined && (me.kind !== 'person' || !idOk(from) || !mayAskInstead(state, from, anchor.laneId, (lane) => ownsLane(lane, judged, here)))) return 'Ask mine instead opens a thread on your own checkout of the same project.';
       return {
         type: 'thread.opened',
-        thread: { id: proposed.thread.id, anchor, status: 'open', ...(versionId ? { versionId } : {}), ...(drawn.length ? { strokes: drawn } : {}), createdAt: now },
+        thread: { id: proposed.thread.id, anchor, status: 'open', ...(versionId ? { versionId } : {}), ...(drawn.length ? { strokes: drawn } : {}), ...(from !== undefined ? { askedFrom: from } : {}), createdAt: now },
         comment: { id: proposed.comment.id, threadId: proposed.thread.id, author: me, text: body, mentions: parseMentions(body), createdAt: now },
       };
     }

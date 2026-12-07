@@ -1,7 +1,7 @@
 // A repository with several checkouts on the canvas, by screen (docs/PLAN.md "Two people, one project", slice 3):
 // each screen's base still, from the default branch's checkout, with a variant beside it from each checkout whose still
 // differs. The lane filter picks this, every checkout's stills, or one checkout as it was before.
-import { baseFrameOf, baseHeadOf, baseLane, checkoutsOf, differsFromBase, subjectKey, type CanvasState, type Frame, type Lane, type VersionBase } from '@avec/protocol';
+import { baseFrameOf, baseHeadOf, baseLane, checkoutsOf, commentsOf, differsFromBase, mayAskInstead, subjectKey, type Anchor, type CanvasState, type Frame, type Lane, type Thread, type VersionBase } from '@avec/protocol';
 import { framesAsOf, mergeBoxes, type ChangeMarks } from './versions.ts';
 
 /** `screens`: the base and what differs from it; `all`: every checkout's stills; `one`: the opened checkout alone. */
@@ -128,4 +128,45 @@ export function compareWithBase(state: CanvasState, frame: Frame, ownerName: (id
     marks: known ? mergeBoxes(said.boxes, size) : { boxes: [], most: false },
     unknown: !known,
   };
+}
+
+/**
+ * Ask mine instead (slice 6): the viewer's own checkout to repeat a thread on someone else's checkout of the same
+ * project, the opened one first when it is theirs. Null when the thread is on one of theirs already, is a note in empty
+ * space (no screen to repeat it on), or they have no other checkout of that project. Never another person's lane: the
+ * new thread is the asker's own, on their own lane, and only their own agent can be tagged in it.
+ */
+export function askMineLane(state: CanvasState, thread: Thread, owns: (lane: Lane) => boolean, openedLaneId?: string): Lane | null {
+  const theirs = state.lanes[thread.anchor.laneId];
+  if (!theirs?.repo || owns(theirs) || !thread.anchor.screenId) return null;
+  const mine = Object.values(state.lanes)
+    .filter((lane) => mayAskInstead(state, thread.id, lane.id, owns))
+    .sort((a, b) => Number(b.id === openedLaneId) - Number(a.id === openedLaneId) || a.createdAt - b.createdAt);
+  return mine[0] ?? null;
+}
+
+/**
+ * Where the repeated thread points on the asker's checkout: the same screen, state, element, appearance and size. A web
+ * page's place comes too, as a live page, only when that checkout's map has the page: a still or version of the other
+ * lane is never borrowed.
+ */
+export function askMineAnchor(state: CanvasState, anchor: Anchor, laneId: string): Anchor {
+  const out: Anchor = { laneId };
+  for (const key of ['appearance', 'screenId', 'stateId', 'element', 'size'] as const) if (anchor[key] !== undefined) (out as unknown as Record<string, unknown>)[key] = anchor[key];
+  const recipe = state.maps[laneId]?.screens.find((s) => s.id === anchor.screenId)?.states.find((s) => s.id === anchor.stateId)?.web;
+  if (anchor.web && recipe) {
+    const { referenceFrameId: _f, versionId: _v, ...web } = anchor.web;
+    out.web = { ...web, mode: 'live' };
+  }
+  return out;
+}
+
+/** The text a repeated thread starts with: the original's first comment, for the asker to read and change before sending. */
+export function askMineText(state: CanvasState, thread: Thread): string {
+  return commentsOf(state, thread.id)[0]?.text ?? '';
+}
+
+/** Threads repeated from this one on other checkouts, oldest first. */
+export function askedInstead(state: CanvasState, threadId: string): Thread[] {
+  return Object.values(state.threads).filter((t) => t.askedFrom === threadId).sort((a, b) => a.createdAt - b.createdAt);
 }
