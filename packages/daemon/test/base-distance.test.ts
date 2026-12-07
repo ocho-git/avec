@@ -136,3 +136,17 @@ test('a branch squashed into main is still ahead, and landed: every file it chan
   const edited = (await baseDistance(root, snapshot(root)))!;
   assert.equal(edited.landed, undefined);
 });
+
+test('Avec’s own ignore file, added and never committed, is not counted; one the project has and changes is', async (t) => {
+  const root = repo(t);
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(join(root, '.avec'));
+  writeFileSync(join(root, '.avec/.gitignore'), 'context/\n');
+  assert.equal((await baseDistance(root, snapshot(root)))!.files, 0);
+  writeFileSync(join(root, 'A.swift'), 'let a = 2\n');
+  assert.equal((await baseDistance(root, snapshot(root)))!.files, 1);
+  sh(root, 'checkout', '-q', '--', 'A.swift');
+  commit(root, '.avec/.gitignore', 'context/\n');
+  writeFileSync(join(root, '.avec/.gitignore'), 'context/\nmore/\n');
+  assert.equal((await baseDistance(root, snapshot(root)))!.files, 1);
+});
