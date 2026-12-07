@@ -45,6 +45,9 @@ export function noteMod(store: Store, session: string, commands: unknown): void 
   let heard = modHeard.get(store);
   if (!heard) modHeard.set(store, (heard = new Map()));
   heard.set(session, Date.now());
+  // The mod's beat says nothing about its commands: what it said last stands (a mod from before this Avec never
+  // says, and always registered them).
+  if (commands === undefined && store.meta(`chat-mod:${session}`)) return;
   const ok = commands !== false;
   setOnce(store, `chat-mod:${session}`, ok ? 'commands' : 'no-commands');
   if (ok) setOnce(store, 'claude-commands-seen', String(Math.floor(Date.now() / 3_600_000) * 3_600_000));
@@ -59,7 +62,7 @@ const modHeard = new WeakMap<Store, Map<string, number>>();
 export const hasMod = (store: Store, session: string | undefined): boolean => !!session && Date.now() - (modHeard.get(store)?.get(session) ?? 0) < MOD_QUIET_MS;
 
 /** What this Mac keeps per chat, kept a day past its last sign of life (lanes.ts `#remember`). */
-const PER_CHAT = ['chat-plugin:', 'chat-mod:', 'chat-told:', 'chat-ended:'];
+const PER_CHAT = ['chat-plugin:', 'chat-mod:', 'chat-told:', 'chat-ended:', 'session-lane:', 'permission-mode:'];
 export const CHAT_KEPT_MS = 24 * 60 * 60_000;
 const pruned = new WeakMap<Store, number>();
 /** Drops what is kept for chats gone a day: at most once an hour. */
@@ -68,11 +71,15 @@ export function pruneChats(store: Store, now = Date.now(), force = false): void 
   pruned.set(store, now);
   for (const prefix of PER_CHAT) for (const [key] of store.metaPrefixed(prefix)) {
     const session = key.slice(prefix.length);
+    // A Codex thread is not a Claude chat: it keeps what it has.
+    if (session.startsWith('codex:')) continue;
     if (now - Number(store.meta(`last-seen:${session}`) ?? 0) < CHAT_KEPT_MS) continue;
     store.deleteMeta(key);
     written.get(store)?.delete(key);
     modHeard.get(store)?.delete(session);
   }
+  // Last, the signs of life the others were judged by.
+  for (const [key, value] of store.metaPrefixed('last-seen:')) if (now - Number(value) >= CHAT_KEPT_MS) store.deleteMeta(key);
 }
 /** Whether /avec-connect and /avec-resume exist in this chat. */
 export const hasCommands = (store: Store, session: string | undefined): boolean => !!session && store.meta(`chat-mod:${session}`) === 'commands';

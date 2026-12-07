@@ -1030,7 +1030,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const claudeTurn = (payload.agent ?? 'claude') === 'claude' && !!payload.session_id && ['UserPromptSubmit', 'Stop', 'StopFailure'].includes(payload.hook_event_name ?? '') && !!lanes.laneAt(String(payload.cwd ?? ''));
         if (claudeTurn) notePlugin(store, payload.session_id!, url.searchParams.get('plugin'));
         // A chat that closed says so (its SessionEnd): the lane's link by typing lapses at once (lanes.ts `bindingLive`).
-        if (payload.hook_event_name === 'SessionEnd' && payload.session_id && /^[a-zA-Z0-9_-]{6,100}$/.test(payload.session_id)) store.setMeta(`chat-ended:${payload.session_id}`, String(Date.now()));
+        if (payload.hook_event_name === 'SessionEnd' && payload.session_id) lanes.sessionEnded(payload.session_id, payload);
         const hooked = lanes.hook(payload);
         const { ack, nack } = hooked;
         const stale = claudeTurn && payload.hook_event_name === 'UserPromptSubmit' && !payload.managed ? staleNotice(store, payload.session_id!) : undefined;

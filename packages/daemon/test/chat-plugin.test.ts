@@ -2,7 +2,8 @@
 // told plainly, linking still works with no typed command, and nothing tells it to type one.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -192,4 +193,79 @@ test('doctor says when hooks arrive but the commands never registered, and when 
   assert.ok(lines().includes('Chat: claude'));
   native('mod-chat', 'hello');
   assert.ok(!lines().some((l) => l.startsWith('Claude app')));
+});
+
+test('a chat linked by typing stays linked while it waits idle, however long, and is offered comments before any other waiting chat', async (t) => {
+  const { store, lanes, lane, comment, prompt, stop } = setup(t);
+  prompt('chat-b'); stop('chat-b');
+  prompt('chat-a', { avec_entry: 'cli' }); stop('chat-a');
+  assert.equal(store.meta(`binding:${lane.id}:claude`), 'chat-a');
+  const a = lanes.wait('chat-a');
+  const b = lanes.wait('chat-b'); // Heard from last.
+  t.after(() => { a.cancel(); b.cancel(); });
+  lanes.bindingQuietMs = 0;
+  assert.equal(lanes.bindingLive(lane.id, 'claude'), true, 'a chat holding its idle wait is open');
+  comment('@claude Make the title bigger');
+  const got = await Promise.race([a.result, new Promise<{ status: number }>((r) => setTimeout(() => r({ status: 0 }), 1000))]) as { status: number; text?: string };
+  assert.equal(got.status, 200, 'the linked chat is offered them');
+  assert.match(got.text ?? '', /Make the title bigger/);
+});
+
+test('a run nobody types in is handed nothing; a chat’s end heard from another process of it is not its end', (t) => {
+  const { store, lanes, lane, comment, prompt, stop } = setup(t);
+  comment('@claude Make the title bigger');
+  assert.equal(prompt('print-run', { avec_entry: 'sdk-cli' })?.hookSpecificOutput?.additionalContext, undefined);
+  assert.equal(prompt('bg-run', { avec_entry: 'cli', avec_kind: 'bg' })?.hookSpecificOutput?.additionalContext, undefined);
+  prompt('chat-c', { avec_entry: 'cli' }); stop('chat-c');
+  // `claude -p --resume` with the chat's id ends: the chat is still open.
+  lanes.sessionEnded('chat-c', { avec_entry: 'sdk-cli' }, 0);
+  assert.equal(store.meta('chat-ended:chat-c'), undefined);
+  // A second terminal's end while the chat waits idle.
+  const waiting = lanes.wait('chat-c');
+  lanes.sessionEnded('chat-c', { avec_entry: 'cli' }, 0);
+  assert.equal(store.meta('chat-ended:chat-c'), undefined);
+  assert.equal(lanes.bindingLive(lane.id, 'claude'), true);
+  // The chat itself closes: its wait drops, then its end counts.
+  waiting.cancel();
+  lanes.sessionEnded('chat-c', { avec_entry: 'cli' }, 0);
+  assert.ok(store.meta('chat-ended:chat-c'));
+  assert.equal(lanes.bindingLive(lane.id, 'claude'), false);
+});
+
+test('the mod’s beat does not change what it said about its commands, and a day-old chat’s session keys go too', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
+  const { store } = setup(t);
+  noteMod(store, 'plain-mod', false);
+  noteMod(store, 'plain-mod', undefined); // The beat says nothing.
+  assert.equal(store.meta('chat-mod:plain-mod'), 'no-commands');
+  noteMod(store, 'old-mod', undefined); // A mod from before this Avec never says: it registered them.
+  assert.equal(store.meta('chat-mod:old-mod'), 'commands');
+  for (const key of ['last-seen:gone', 'session-lane:gone', 'permission-mode:gone', 'permission-mode:codex:thread-1']) store.setMeta(key, key.startsWith('last-seen') ? String(Date.now()) : 'x');
+  t.mock.timers.tick(CHAT_KEPT_MS + 1);
+  pruneChats(store, Date.now(), true);
+  for (const key of ['last-seen:gone', 'session-lane:gone', 'permission-mode:gone']) assert.equal(store.meta(key), undefined, key);
+  assert.equal(store.meta('permission-mode:codex:thread-1'), 'x', 'a Codex thread keeps its mode');
+});
+
+test('hook.mjs says a claude -p run started inside a chat is one-shot, though it inherits the chat’s entry point', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'avec-oneshot-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const seen: string[] = [];
+  const server = createServer((req, res) => { seen.push(req.url ?? ''); req.resume(); req.on('end', () => res.end()); });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const port = (server.address() as { port: number }).port;
+  const hook = new URL('../../plugin/bin/hook.mjs', import.meta.url).pathname;
+  // A stand-in `claude` run with -p, from a chat whose entry point it inherits (it stays the hook's parent).
+  const claude = join(dir, 'claude');
+  writeFileSync(claude, `#!/bin/sh\n"${process.execPath}" "${hook}" 2000 --avec-home=${dir} --avec-daemon=http://127.0.0.1:${port}\nexit $?\n`, { mode: 0o755 });
+  const run = (args: string[]) => new Promise<void>((r) => {
+    const child = spawn(claude, args, { env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }, stdio: ['pipe', 'ignore', 'ignore'] });
+    child.stdin.end(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: `session-${args.length}`, cwd: dir }));
+    child.on('exit', () => r());
+  });
+  await run(['-p', 'hello']);
+  await run([]);
+  assert.match(seen[0] ?? '', /entry=sdk-cli/);
+  assert.match(seen[1] ?? '', /entry=claude-desktop/);
 });

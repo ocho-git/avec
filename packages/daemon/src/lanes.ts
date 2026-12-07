@@ -134,6 +134,10 @@ export class Lanes {
   /** How long a folder that is not a checkout is taken at its word. */
   notRepoMs = 30_000;
   #waiters = new Map<string, Waiter>();
+  /** When each session last began an idle wait. */
+  #waited = new Map<string, number>();
+  /** Sessions whose latest hook came from a run nobody types in (`chatKind`). */
+  #headless = new Set<string>();
   /** A waiter that answers "nothing yet" asks again at once. For this long after, its lane still counts as listening. */
   graceMs = 5_000;
   /** Per lane: when a waiter last let go. */
@@ -836,6 +840,8 @@ export class Lanes {
     // The session is working again: whatever was offered to it arrived.
     this.#ack(e.session_id);
     this.#remember(e.session_id);
+    // A run nobody types in is handed nothing (`#gather`); what the latest hook of the session says counts.
+    if (chatKind(e) === 'headless') this.#headless.add(e.session_id); else if (e.hook_event_name === 'UserPromptSubmit') this.#headless.delete(e.session_id);
     // A closed chat that is resumed keeps its id: it is open again.
     if (e.hook_event_name !== 'SessionEnd' && this.store.meta(`chat-ended:${e.session_id}`)) this.store.deleteMeta(`chat-ended:${e.session_id}`);
     // Wherever the chat shows itself, a held one is seen: here, and in any other project its shell command names.
@@ -1163,6 +1169,8 @@ export class Lanes {
    * canvas, while the session runs in a mode not known to ask before it acts (`ASKING_MODES`).
    */
   #gather(laneId: Id, agent: AgentKind, sessionId: string): { comments: Comment[]; notes: string[]; key: string; delivery: Delivery } | undefined {
+    // `claude -p`, the SDK, a background session: nobody reads what it is handed. A woken turn is Avec's own.
+    if (this.#headless.has(sessionId) && !this.#woken.has(sessionId)) return undefined;
     // A linked chat that is open owns delivery. Once it has been quiet for a while it is closed, and the hooks
     // and a woken turn deliver again: otherwise a lane linked once would get nothing for good.
     if (this.nativeActive(laneId, agent)) return undefined;
@@ -1281,9 +1289,11 @@ export class Lanes {
       if (this.store.state.held?.[`${laneId}:${agent}`]) this.#sayHeld(laneId, agent, [], undefined);
       return;
     }
+    // The chat linked by typing first, while it is open; else the one heard from last.
+    const bound = this.bindingLive(laneId, agent) ? this.store.meta(`binding:${laneId}:${agent}`) : undefined;
     const idle = [...this.#sessions]
-      .filter(([id, session]) => session.laneId === laneId && session.agent === agent && this.#waiters.has(id))
-      .sort((a, b) => b[1].lastSeen - a[1].lastSeen)[0];
+      .filter(([id, session]) => session.laneId === laneId && session.agent === agent && this.#waiters.has(id) && !this.#headless.has(id))
+      .sort((a, b) => Number(b[0] === bound) - Number(a[0] === bound) || b[1].lastSeen - a[1].lastSeen)[0];
     const offered = idle ? this.#offerText(laneId, agent, idle[0], this.ackMs) : undefined;
     if (!idle || !offered) {
       // Nobody idle, or what waits is held from the idle chat: the comments go out at the next prompt or the next
@@ -1326,6 +1336,9 @@ export class Lanes {
     if (!session || !this.isLocal(own(this.store.state.lanes, session.laneId))) return { result: Promise.resolve({ status: 410 }), cancel: () => {} };
     if (this.nativeActive(session.laneId, session.agent)) return { result: Promise.resolve({ status: 410 }), cancel: () => {} };
     this.#waiters.get(sessionId)?.finish({ status: 409 }); // One waiter per session.
+    // Idle and listening: a chat linked by typing stays linked while it waits (`bindingLive`). Not a sign that a turn
+    // is alive, which only its hooks and tools give.
+    this.#waited.set(sessionId, Date.now());
     const laneId = session.laneId;
     let waiter!: Waiter;
     const result = new Promise<WaitResult>((resolve) => {
@@ -1381,6 +1394,18 @@ export class Lanes {
     if (this.sessionLane(sessionId) === laneId) return true;
     if (this.#woken.has(sessionId) && [...this.#inFlight.values()].some((f) => f.sessionId === sessionId && f.laneId === laneId)) return true;
     return (['claude', 'codex'] as const).some((agent) => this.store.meta(`native:${laneId}:${agent}`) === sessionId || this.store.meta(`binding:${laneId}:${agent}`) === sessionId);
+  }
+
+  /**
+   * A chat said it closed (its SessionEnd). Another process with the same id says so too (`claude -p --resume`, a
+   * second terminal), while the chat itself is still open: a headless one is not heard, and the end counts only if,
+   * a moment later, the session holds no long poll and runs no turn (closing drops its poll).
+   */
+  sessionEnded(sessionId: string, e: Pick<HookPayload, 'avec_entry' | 'avec_kind'>, afterMs = 3000): void {
+    if (!/^[a-zA-Z0-9_-]{6,100}$/.test(sessionId) || chatKind(e) === 'headless') return;
+    const end = () => { if (!this.#waiters.has(sessionId) && this.#runningHere(sessionId) === undefined) this.store.setMeta(`chat-ended:${sessionId}`, String(Date.now())); };
+    if (afterMs <= 0) return end();
+    setTimeout(end, afterMs).unref();
   }
 
   /** Whether something has this session open now: it is listening, or a turn of it is running. */
@@ -1488,7 +1513,10 @@ export class Lanes {
     if (!bound) return false;
     // A chat linked through the mod as well is open while the mod is.
     if (this.store.meta(`native:${laneId}:${agent}`) === bound) return this.nativeActive(laneId, agent);
-    return !this.store.meta(`chat-ended:${bound}`) && Date.now() - this.lastSign(bound) < this.bindingQuietMs;
+    // Holding its idle wait, or between two of them (it asks again every 25 s), unless it said it closed since.
+    if (this.#waiters.has(bound)) return true;
+    if (this.store.meta(`chat-ended:${bound}`)) return false;
+    return Date.now() - (this.#waited.get(bound) ?? 0) < 60_000 || Date.now() - this.lastSign(bound) < this.bindingQuietMs;
   }
 
   /** How long a linked chat may stay quiet and still count as open: it polls every 1.5 s while it is (native.ts). */
