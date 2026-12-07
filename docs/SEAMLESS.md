@@ -260,6 +260,38 @@ Track B comes before setup because it changes what setup has to install.
 4. **The default pace:** picked by itself (as they come when idle, at a pause while you type)? I would say yes.
 5. **Worktree sessions become lanes by themselves?** I would say yes; it is the plan's step 5 with almost no interface to design.
 
+## Where Part 2 stands (7 December 2026)
+
+"Jip's checks" are the two-minute steps in spike notes 9, 10, 12, 14 and 15.
+
+| Item | State | Blocked by |
+| --- | --- | --- |
+| A · one-line install | Done (`install.sh`) | A published release, and the npm and GitHub names, before strangers can use it |
+| A · `/avec`: start, register, platform, simulator, canvas beside the chat | Done; not seen in a real chat | Jip's checks 9, 10, 12; a scripted headless check now covers the hooks and delivery (below) |
+| A · first build asks once | Done | Nothing |
+| A · a teammate's setup from the committed project | Partly: built, never tried by a second person | A second person and Mac |
+| A · versions on every connection, `avec doctor` round trip | Done | Nothing |
+| A · updates by themselves, `avec rollback` | Done, quiet until signed | Jip's release signing key, then a release |
+| B1 · one conversation: side panel, headless continue | Done | Jip's check 15 (the app showing turns a headless run added) |
+| B1 · worktree sessions as lanes | Done; the project page does not list them under their project yet | Nothing |
+| B2 · a version every turn, hand edits through git | Done | Nothing |
+| B2 · `show_on_canvas` | Not started | Nothing |
+| B3 · selection travels with the next prompt | Not started | Nothing |
+| B4 · three-part quiet delivery, quiet tool rows, status line | Done; not seen in a real chat | Jip's check 9; the scripted check covers what the CLI can show |
+| B4 · bursts as one line | Done | Nothing |
+| B4 · pace per lane, the band, the pane | Not started (decided: not now) | Nothing |
+| B5 · Codex | Partly (`docs/build/C1-codex.md`) | A Codex restart to see its hooks run |
+| C · Share in one button | Done | Jip's one share (the referrer) |
+| C · the friend's page names the project before sign-in | Partly: the title and preview card do; no picture of the screens on the page itself | Nothing |
+| C · one email invite that signs in | Not started | A Firebase service-account key as a Worker secret |
+| C · land on what changed, one hint | Not started | Nothing |
+| C · one address once shared | Not now | Jip's check 14 |
+| C · held stream instead of the poll | Done | Nothing |
+| Robust · status line and canvas chip in the same words | Partly | Nothing |
+| Robust · "Claude is not reporting" with a Fix button | Not started | Nothing |
+| Robust · checked on every push | Not started: no workflow in the repository | Nothing to write it; it runs once pushed |
+| Robust · `avec doctor --report` | Not started | Nothing |
+
 ## What was built (1 December 2026, version 0.5.0)
 
 Both parts, joined on one branch and not yet released. Part 1 is the other thread's work (its notes are in `docs/OPEN.md` and the commit history); Part 2 is below.
