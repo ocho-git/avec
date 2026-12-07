@@ -11,10 +11,10 @@
 // HEAD and branch, its shared git folder) are read from the files directly.
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { type Stats, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { type Stats, chmodSync, closeSync, constants, fstatSync, openSync, readSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { ChangedFile } from '@avec/protocol';
+import { DEFAULT_BRANCHES, MAX_DISTANCE, type ChangedFile } from '@avec/protocol';
 
 /** Git by absolute path: never whichever `git` comes first on the daemon's PATH. */
 export const GIT = ['/opt/homebrew/bin/git', '/usr/local/bin/git', '/usr/bin/git'].find((path) => existsSync(path)) ?? '/usr/bin/git';
@@ -36,7 +36,27 @@ function gitHome(): string {
 const sha = (text: string) => createHash('sha1').update(text).digest('hex').slice(0, 20);
 /** A path as the disk names it: links resolved, and each folder's own case (a Mac's disk ignores case). */
 const real = (path: string) => { try { return realpathSync.native(path); } catch { return path; } };
-const read = (path: string) => { try { return readFileSync(path, 'utf8'); } catch { return undefined; } };
+/** The most a ref, HEAD, `commondir` or `gitdir` file holds: a commit id or a path. */
+const SMALL_FILE = 4096;
+/** The most `packed-refs` and a config file may be: many tags, still never the size of the disk. */
+const LIST_FILE = 64_000_000;
+/**
+ * A file of the project's git folder as text, if it is a regular file no larger than `limit`: undefined for anything
+ * else. A ref that is a FIFO would hang the daemon and one linked to `/dev/zero` would fill its memory, so the file is
+ * opened without waiting and without following a link (unless `follow`), and checked on the open file itself.
+ */
+function read(path: string, limit = SMALL_FILE, follow = false): string | undefined {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (follow ? 0 : constants.O_NOFOLLOW)); } catch { return undefined; }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > limit) return undefined;
+    const buffer = Buffer.alloc(st.size);
+    let got = 0;
+    while (got < st.size) { const n = readSync(fd, buffer, got, st.size - got, got); if (!n) break; got += n; }
+    return buffer.subarray(0, got).toString('utf8');
+  } catch { return undefined; } finally { closeSync(fd); }
+}
 const inside = (path: string, dir: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
 /** The user's own global ignore file, found by Avec itself (git is not asked: it would read their settings and HOME). */
@@ -44,7 +64,7 @@ const globalExcludes = (() => {
   const user = homedir();
   const xdg = process.env.XDG_CONFIG_HOME && isAbsolute(process.env.XDG_CONFIG_HOME) ? process.env.XDG_CONFIG_HOME : join(user, '.config');
   for (const file of [join(user, '.gitconfig'), join(xdg, 'git', 'config')]) {
-    const text = read(file);
+    const text = read(file, LIST_FILE, true);
     if (!text) continue;
     let section = '';
     for (const raw of text.split('\n')) {
@@ -96,7 +116,7 @@ const EMPTY: Record<Format, string> = { sha1: '4b825dc642cb6eb9a060e54bf8d69288f
 function formatOf(common: string): Format {
   let section = '';
   let format: string | undefined;
-  for (const raw of (read(join(common, 'config')) ?? '').split('\n')) {
+  for (const raw of (read(join(common, 'config'), LIST_FILE) ?? '').split('\n')) {
     const line = raw.trim();
     const head = /^\[\s*([A-Za-z0-9.-]+)\s*\]/.exec(line);
     if (head) { section = head[1]!.toLowerCase(); continue; }
@@ -139,7 +159,7 @@ export function locate(root: string): Located | undefined {
     const stat = statSync(dotgit);
     if (stat.isDirectory()) gitDir = dotgit;
     else if (stat.isFile()) {
-      const target = /^gitdir:\s*(.+?)\s*$/m.exec(read(dotgit) ?? '')?.[1];
+      const target = /^gitdir:\s*(.+?)\s*$/m.exec(read(dotgit, SMALL_FILE, true) ?? '')?.[1];
       if (target) gitDir = resolve(root, target);
     }
   } catch { return undefined; }
@@ -181,7 +201,12 @@ function validRef(ref: string): boolean {
 }
 const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
-/** The commit a ref names, from the loose ref files and `packed-refs`. A reftable repository is asked in a locked-down git. */
+/**
+ * The commit a ref names, from the loose ref files and `packed-refs`. A reftable repository is asked in a locked-down
+ * git in the project's own git folder: the one place its config is read, since git reads a reftable only by opening
+ * the repository that holds it, and Avec's repository cannot borrow another's refs as it borrows objects. Every
+ * setting that could run something is fixed in the environment, which wins over that config (`lockedGit`).
+ */
 function resolveRef(at: Located, ref: string, depth = 0): string | undefined {
   if (depth > 5 || !validRef(ref)) return undefined;
   if (existsSync(join(at.common, 'reftable'))) {
@@ -193,7 +218,7 @@ function resolveRef(at: Located, ref: string, depth = 0): string | undefined {
     if (loose.startsWith('ref: ')) return resolveRef(at, loose.slice(5).trim(), depth + 1);
     if (OID.test(loose)) return loose;
   }
-  for (const line of (read(join(at.common, 'packed-refs')) ?? '').split('\n')) {
+  for (const line of (read(join(at.common, 'packed-refs'), LIST_FILE) ?? '').split('\n')) {
     const [oid, name] = line.trim().split(' ');
     if (name === ref && oid && OID.test(oid)) return oid;
   }
@@ -235,7 +260,7 @@ export function gitForCopy(root: string): { head: string; refs: Record<string, s
   const refs: Record<string, string> = {};
   if (branch && commit) refs[`refs/heads/${branch}`] = commit;
   if (!existsSync(join(at.common, 'reftable'))) {
-    for (const line of (read(join(at.common, 'packed-refs')) ?? '').split('\n')) {
+    for (const line of (read(join(at.common, 'packed-refs'), LIST_FILE) ?? '').split('\n')) {
       const [oid, name] = line.trim().split(' ');
       if (name?.startsWith('refs/tags/') && validRef(name) && oid && OID.test(oid)) refs[name] = oid;
     }
@@ -281,8 +306,11 @@ export function headSubject(root: string): string {
  * filter, a hook (the hooks path is nowhere), a pager, a signature check or a fetch.
  */
 function lockedGit(gitDir: string, args: string[]): string {
-  return execFileSync(GIT, ['--no-pager', ...args], { cwd: gitDir, env: cleanEnv({ GIT_DIR: gitDir }), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  return execFileSync(GIT, ['--no-pager', ...args], { cwd: gitDir, env: cleanEnv({ GIT_DIR: gitDir }), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: LOCKED_TIMEOUT_MS, maxBuffer: 1_000_000 }).trim();
 }
+
+/** A ref read from the project's own git takes no longer than this, or says nothing. */
+const LOCKED_TIMEOUT_MS = 5_000;
 
 /** Removes the refs older Avecs kept in the project's own repository for a lane. */
 export function dropOldRefs(root: string, prefix: string): void {
@@ -309,7 +337,7 @@ function avecRepoOf(at: Located): { repo: string; format: Format; project?: stri
   const format = formatOf(at.common);
   const dir = join(gitHome(), 'repos', `${sha(at.common)}${format === 'sha256' ? '-sha256' : ''}.git`);
   ensureRepo(dir, format);
-  if (read(join(dir, 'project')) !== at.common) writeFileSync(join(dir, 'project'), at.common);
+  if (read(join(dir, 'project')) !== at.common) { rmSync(join(dir, 'project'), { force: true }); writeFileSync(join(dir, 'project'), at.common); }
   return { repo: dir, format, project: at.common };
 }
 /** Makes Avec's repository if needed, and puts back anything in it that is not Avec's. Run before every command. */
@@ -320,7 +348,8 @@ function ensureRepo(dir: string, format: Format): void {
     writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/avec\n');
   }
   const want = config(format);
-  if (read(join(dir, 'config')) !== want) writeFileSync(join(dir, 'config'), want);
+  // A link or anything but a plain file is replaced, never written through.
+  if (read(join(dir, 'config')) !== want) { rmSync(join(dir, 'config'), { force: true }); writeFileSync(join(dir, 'config'), want); }
   // Nothing else in it is Avec's to read: attributes, grafts, alternates, hooks, a worktree's own config.
   for (const extra of ['kept', 'info', 'hooks', 'config.worktree', join('objects', 'info', 'alternates'), join('objects', 'info', 'http-alternates'), 'shallow', 'commondir']) {
     if (existsSync(join(dir, extra))) rmSync(join(dir, extra), { recursive: true, force: true });
@@ -373,9 +402,9 @@ export function avecGit(root: string, args: string[], options: { work?: boolean;
 }
 
 /** The same, off the event loop. */
-export function avecGitAsync(root: string, args: string[], options: { work?: boolean; env?: Record<string, string>; input?: string; maxBuffer?: number } = {}): Promise<string> {
+export function avecGitAsync(root: string, args: string[], options: { work?: boolean; env?: Record<string, string>; input?: string; maxBuffer?: number; timeout?: number } = {}): Promise<string> {
   const { env } = avecEnv(root, options.work === true, options.env);
-  return execAsync({ args, env, cwd: options.work ? root : gitHome(), ...(options.input !== undefined ? { input: options.input } : {}) }, options.maxBuffer);
+  return execAsync({ args, env, cwd: options.work ? root : gitHome(), ...(options.input !== undefined ? { input: options.input } : {}) }, options.maxBuffer, options.timeout);
 }
 
 // Snapshots
@@ -394,10 +423,10 @@ function execSync(step: Step, maxBuffer = 500_000_000): string {
   repair(step);
   return execFileSync(GIT, ['--no-pager', ...step.args], { cwd: step.cwd, env: step.env, encoding: 'utf8', input: step.input, maxBuffer, stdio: [step.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
 }
-function execAsync(step: Step, maxBuffer = 500_000_000): Promise<string> {
+function execAsync(step: Step, maxBuffer = 500_000_000, timeout = 0): Promise<string> {
   repair(step);
   return new Promise((done, fail) => {
-    const child = execFile(GIT, ['--no-pager', ...step.args], { cwd: step.cwd, env: step.env, encoding: 'utf8', maxBuffer }, (error, stdout, stderr) => {
+    const child = execFile(GIT, ['--no-pager', ...step.args], { cwd: step.cwd, env: step.env, encoding: 'utf8', maxBuffer, timeout }, (error, stdout, stderr) => {
       if (error) return fail(Object.assign(error, { stderr, stdout }));
       done(stdout);
     });
@@ -954,28 +983,53 @@ export function mergeBase(root: string, a: string, b: string): string {
   return avecGit(root, ['merge-base', a, b]).trim();
 }
 
+/** How far a version is from the base (protocol `VersionBase`), as `baseDistance` measures it. */
+export interface Distance { branch: string; commit: string; against?: 'room'; head: string; ahead: number; behind: number; files: number }
+
+/** Each git command measuring a distance takes no longer than this: a branch far from main on a huge repository says nothing. */
+const DISTANCE_TIMEOUT_MS = 20_000;
+/** Distances already measured, by the version's HEAD, what it was measured against (whose, which branch, which commit) and its tree. */
+const distances = new Map<string, Distance>();
+const KEPT_DISTANCES = 500;
+
 /**
- * How far the checkout is from its own copy of the default branch (docs/PLAN.md "Two people, one project", slice 4):
- * the first of main, master and trunk this checkout has, as a local branch or else as `origin`'s; commits ahead and
- * behind from HEAD, and files that differ between where they part and the version's tree (edits not committed
- * included). Read from the project's ref files and objects, as everything here is; undefined when there is no default
- * branch, no commit yet, or git cannot say.
+ * How far a version is from the base (docs/PLAN.md "Two people, one project", slice 4): commits ahead and behind from
+ * HEAD, and files that differ between where they part and the version's tree (edits not committed included).
+ * Measured against `room` (the commit of the base checkout the room picked, on its `branch`) when this Mac has that
+ * commit; else against this checkout's own copy of the default branch: the first of main, master and trunk it has,
+ * as a local branch or else as `origin`'s. Off the event loop, each command with a time limit, and kept, so a version
+ * of the same HEAD and tree is not measured twice. Undefined when there is nothing to measure against, no commit yet,
+ * or git cannot say in time.
  */
-export function baseDistance(root: string, tree: string): { branch: string; commit: string; ahead: number; behind: number; files: number } | undefined {
+export async function baseDistance(root: string, tree: string, room?: { branch: string; commit: string }): Promise<Distance | undefined> {
   try {
     const at = locate(root);
     const head = headOf(root).commit;
     if (!at || !head) return undefined;
-    for (const branch of ['main', 'master', 'trunk']) {
+    const git = (args: string[]) => avecGitAsync(root, args, { timeout: DISTANCE_TIMEOUT_MS, maxBuffer: 50_000_000 });
+    const has = async (commit: string) => { try { return (await git(['cat-file', '-t', commit])).trim() === 'commit'; } catch { return false; } };
+    let against: { branch: string; commit: string; room?: true } | undefined;
+    if (room && DEFAULT_BRANCHES.includes(room.branch) && OID.test(room.commit) && await has(room.commit)) against = { ...room, room: true };
+    for (const branch of DEFAULT_BRANCHES) {
+      if (against) break;
       const commit = resolveRef(at, `refs/heads/${branch}`) ?? resolveRef(at, `refs/remotes/origin/${branch}`);
-      if (!commit) continue;
-      const parted = mergeBase(root, head, commit);
-      if (!OID.test(parted)) return undefined;
-      const count = (range: string) => Number(avecGit(root, ['rev-list', '--count', range]).trim());
-      const files = diffTrees(root, `${parted}^{tree}`, tree).length;
-      return { branch, commit, ahead: count(`${commit}..${head}`), behind: count(`${head}..${commit}`), files };
+      if (commit) against = { branch, commit };
     }
-  } catch { /* Shallow, unrelated histories, a missing object: nothing said. */ }
+    if (!against) return undefined;
+    const key = `${head}>${against.room ? 'room' : 'own'}:${against.branch}:${against.commit}>${tree}`;
+    const kept = distances.get(key);
+    if (kept) return kept;
+    const parted = (await git(['merge-base', head, against.commit])).trim();
+    if (!OID.test(parted)) return undefined;
+    const count = async (range: string) => Math.min(MAX_DISTANCE, Number((await git(['rev-list', '--count', range])).trim()));
+    const files = (await git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', `${parted}^{tree}`, tree])).split('\0').filter(Boolean).length;
+    const [ahead, behind] = await Promise.all([count(`${against.commit}..${head}`), count(`${head}..${against.commit}`)]);
+    if (!Number.isInteger(ahead) || !Number.isInteger(behind)) return undefined;
+    const found: Distance = { branch: against.branch, commit: against.commit, ...(against.room ? { against: 'room' as const } : {}), head, ahead, behind, files: Math.min(MAX_DISTANCE, files) };
+    distances.set(key, found);
+    if (distances.size > KEPT_DISTANCES) distances.delete(distances.keys().next().value!);
+    return found;
+  } catch { /* Shallow, unrelated histories, a missing object, too slow: nothing said. */ }
   return undefined;
 }
 

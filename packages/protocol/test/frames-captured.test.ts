@@ -92,5 +92,11 @@ test('a version’s distance from the default branch is whole numbers, a commit 
   const version = (base: unknown) => ({ type: 'version.created', version: { id: 'v_aaaaaaaa', laneId: 'lane_aaaaaaaa', n: 1, kind: 'turn', tree: 't', files: [], summary: '', createdAt: 1, base } });
   const good = { branch: 'main', commit: 'a'.repeat(40), ahead: 3, behind: 0, files: 2 };
   assert.equal(badShape(version(good)), undefined);
-  for (const bad of [{ ...good, ahead: -1 }, { ...good, files: 1.5 }, { ...good, commit: '../x' }, { ...good, branch: 'x'.repeat(301) }]) assert.ok(badShape(version(bad)), JSON.stringify(bad));
+  assert.equal(badShape(version({ ...good, against: 'room', head: 'b'.repeat(64), ahead: 10_000_000 })), undefined, 'the most it counts to, a sha256 head');
+  const bads = [{ ...good, ahead: -1 }, { ...good, files: 1.5 }, { ...good, commit: '../x' }, { ...good, branch: 'x'.repeat(301) }, { ...good, branch: 'develop' },
+    { ...good, behind: 10_000_001 }, { ...good, files: 1e300 }, { ...good, against: 'mine' }, { ...good, head: 'HEAD' }];
+  for (const bad of bads) assert.ok(badShape(version(bad)), JSON.stringify(bad));
+  const measured = (base: unknown) => ({ type: 'version.measured', laneId: 'lane_aaaaaaaa', versionId: 'v_aaaaaaaa', base });
+  assert.equal(badShape(measured(good)), undefined);
+  for (const bad of bads) assert.ok(badShape(measured(bad)), JSON.stringify(bad));
 });

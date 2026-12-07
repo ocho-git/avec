@@ -64,15 +64,23 @@ export function distanceOf(state: CanvasState, laneId: string): VersionBase | un
 }
 
 /**
- * A variant's line under its picture: its branch and how far it is from the default branch, in the fewest words.
+ * A variant's line under its picture: its branch and how far it is from the base, in the fewest words.
  * "send-redesign · 3 ahead, 1 behind · 4 files"; "main · up to date"; just the branch when its Mac did not say.
+ * `ownMain`: measured against its Mac's own main, which is not the commit the row's base is at, so the line says so.
  */
-export function distanceLine(lane: Lane, base: VersionBase | undefined): string {
+export function distanceLine(lane: Lane, base: VersionBase | undefined, ownMain = false): string {
   if (!base) return lane.branch;
   const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
   const commits = [base.ahead ? `${base.ahead} ahead` : '', base.behind ? `${base.behind} behind` : ''].filter(Boolean).join(', ');
   const parts = [commits, base.files ? plural(base.files, 'file') : ''].filter(Boolean);
-  return [lane.branch, parts.length ? parts.join(' · ') : lane.branch === base.branch ? 'up to date' : `same as ${base.branch}`].join(' · ');
+  const line = [lane.branch, parts.length ? parts.join(' · ') : lane.branch === base.branch ? 'up to date' : `same as ${base.branch}`];
+  return [...line, ...(ownMain ? [`from own ${base.branch}`] : [])].join(' · ');
+}
+
+/** The commit the room's base checkout is at, as its own newest measured version says. */
+export function baseHead(state: CanvasState, repo: string): string | undefined {
+  const base = baseLane(state, repo);
+  return base ? distanceOf(state, base.id)?.head : undefined;
 }
 
 /** Who a still in a repository's rows is from: undefined for the base's own, whose row it is. */
@@ -82,7 +90,11 @@ export interface Who { id: string; name: string; line: string }
 export function whoOf(state: CanvasState, frame: Frame, ownerName: (id: string) => string): Who | undefined {
   const lane = state.lanes[frame.laneId];
   if (!lane?.repo || baseLane(state, lane.repo)?.id === lane.id) return undefined;
-  return { id: lane.owner, name: ownerName(lane.owner), line: distanceLine(lane, distanceOf(state, lane.id)) };
+  const base = distanceOf(state, lane.id);
+  // Not measured against the room's base, and the base is somewhere else: its own main may be stale, so said.
+  const head = baseHead(state, lane.repo);
+  const ownMain = !!base && base.against !== 'room' && !!head && head !== base.commit;
+  return { id: lane.owner, name: ownerName(lane.owner), line: distanceLine(lane, base, ownMain) };
 }
 
 /** The faces of a row: each person with a variant in it, once, in the order their variants come. */

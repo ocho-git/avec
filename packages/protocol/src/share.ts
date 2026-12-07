@@ -145,6 +145,9 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       return mine(op.frame.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'lane.seen':
       return 'Only the room says when it first saw a lane.';
+    case 'version.measured':
+      // Only about a version of its own lane, which it holds already.
+      return mine(op.laneId) && state.versions[op.versionId]?.laneId === op.laneId ? accept(op) : 'Not a version of this Mac.';
     case 'frame.compared':
       // Only about a still of its own lane, which it holds already.
       return mine(op.laneId) && state.frames[op.frameId]?.laneId === op.laneId ? accept(op) : 'Not a still of this Mac.';

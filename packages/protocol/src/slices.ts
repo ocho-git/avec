@@ -20,7 +20,7 @@ export function touches(op: Op): readonly Slice[] {
     case 'agent.message': return ['activity'];
     case 'approval.needed': case 'approval.answered': return ['approvals'];
     case 'turn.ended': return ['turns', 'activity'];
-    case 'version.created': return ['versions'];
+    case 'version.created': case 'version.measured': return ['versions'];
     case 'map.updated': return ['maps'];
     case 'frame.captured': case 'frames.captured': case 'frame.compared': return ['frames'];
     case 'build.published': return ['builds'];

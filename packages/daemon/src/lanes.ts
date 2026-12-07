@@ -7,7 +7,7 @@ import sharp from 'sharp';
 import {
   asksIn, capReply, commentsOf, mayReachAgent, overlayProgress, own,
   type Actor, type AgentKind, type CanvasState, type Comment, type ElementRegion, type Frame, type Here, type Id, type Lane, type LogEntry, type ReplyStatus, type SelectedPick, type Thread,
-  type VersionBase,
+  type VersionBase, baseLane,
 } from '@avec/protocol';
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
@@ -22,11 +22,6 @@ import { platformsAt, prepareWeb } from './project.ts';
 import { syncWebRoutes } from './routes.ts';
 import { hasMod } from './chat-plugin.ts';
 
-/** A version's distance from its Mac's own default branch, as a field to spread (git.ts `baseDistance`). */
-function baseOf(root: string, tree: string): { base?: VersionBase } {
-  const base = baseDistance(root, tree);
-  return base ? { base } : {};
-}
 
 export { newId };
 const system: Actor = { kind: 'system' };
@@ -404,8 +399,9 @@ export class Lanes {
     const firstVersion = newId('v');
     this.store.append(system, {
       type: 'version.created',
-      version: { id: firstVersion, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), files: [], summary: headSubject(root), createdAt: Date.now(), ...baseOf(root, tree) },
+      version: { id: firstVersion, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), files: [], summary: headSubject(root), createdAt: Date.now() },
     });
+    this.measure(lane, firstVersion, tree);
     this.syncMap(lane);
     // The card on the canvas, at once: nothing has to ask to build first for the owner to be asked. Not for a worktree
     // whose build is what its allowed project already runs (`newCheckout`): there is nothing to ask.
@@ -441,6 +437,37 @@ export class Lanes {
     return Math.max(turn?.startedAt ?? 0, turn?.edits?.at(-1)?.at ?? 0, this.#sessions.get(sessionId)?.lastSeen ?? 0, this.#touched.get(sessionId) ?? 0, Number(this.store.meta(`last-seen:${sessionId}`) ?? 0));
   }
 
+  /** Versions being measured (`measure`), for `measured` to wait on. */
+  #measuring = new Set<Promise<void>>();
+
+  /**
+   * How far a new version is from the base, measured off the event loop and said afterwards (`version.measured`):
+   * against the room's base checkout's commit when this Mac has it, else its own default branch (git.ts `baseDistance`).
+   */
+  measure(lane: Lane, versionId: Id, tree: string): void {
+    const state = this.store.state;
+    const base = lane.repo ? baseLane(state, lane.repo) : undefined;
+    let room: { branch: string; commit: string } | undefined;
+    if (base && base.id !== lane.id) {
+      const ids = state.laneVersions[base.id] ?? [];
+      for (let i = ids.length - 1; i >= 0 && !room; i--) {
+        const head = state.versions[ids[i]!]?.base?.head;
+        if (head) room = { branch: base.branch, commit: head };
+      }
+    }
+    const job = baseDistance(lane.repoRoot, tree, room).then((found) => {
+      if (!found || !this.store.state.versions[versionId]) return;
+      const base: VersionBase = { branch: found.branch, commit: found.commit, ...(found.against ? { against: found.against } : {}), head: found.head, ahead: found.ahead, behind: found.behind, files: found.files };
+      try { this.store.append(system, { type: 'version.measured', laneId: lane.id, versionId, base }); } catch { /* Closed meanwhile. */ }
+    }, () => undefined).finally(() => { this.#measuring.delete(job); });
+    this.#measuring.add(job);
+  }
+
+  /** Once every version made so far is measured (tests). */
+  async measured(): Promise<void> {
+    while (this.#measuring.size) await Promise.all([...this.#measuring]);
+  }
+
   /**
    * Makes a version of the working copy as it is now, when it differs from the newest version and no turn made
    * the difference: commits, a pull, edits by hand. Returns the new version's id, if one was made.
@@ -461,8 +488,9 @@ export class Lanes {
     const n = versions.length + 1, id = newId('v');
     this.store.append(system, {
       type: 'version.created',
-      version: { id, laneId: lane.id, n, kind: 'commit', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`), files, summary: headSubject(lane.repoRoot), createdAt: Date.now(), ...baseOf(lane.repoRoot, tree) },
+      version: { id, laneId: lane.id, n, kind: 'commit', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`), files, summary: headSubject(lane.repoRoot), createdAt: Date.now() },
     });
+    this.measure(lane, id, tree);
     for (const turn of running) { const session = this.#sessions.get(turn.sessionId); if (session?.baseTree) session.baseTree = tree; }
     return id;
   }
@@ -972,9 +1000,10 @@ export class Lanes {
       type: 'version.created',
       version: {
         id, laneId: lane.id, n, kind: 'turn', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`),
-        sessionId, ...(turn ? { turnId: turn.id } : {}), files, summary, createdAt: Date.now(), ...baseOf(lane.repoRoot, tree),
+        sessionId, ...(turn ? { turnId: turn.id } : {}), files, summary, createdAt: Date.now(),
       },
     });
+    this.measure(lane, id, tree);
     return id;
   }
 

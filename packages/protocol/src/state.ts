@@ -289,6 +289,13 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
         (state.current[frame.laneId] ??= {})[subjectKey(frame.subject)] = frame.id;
       }
       break;
+    case 'version.measured': {
+      // Its own Mac's word on its own version: never a person's, never about another lane's.
+      const version = state.versions[op.versionId];
+      if (entry.actor.kind !== 'system' || version?.laneId !== op.laneId) break;
+      state.versions[op.versionId] = { ...version, base: op.base };
+      break;
+    }
     case 'frame.compared': {
       // Its own Mac's word on its own still: never a person's, never about another lane's.
       if (entry.actor.kind !== 'system' || state.frames[op.frameId]?.laneId !== op.laneId) break;

@@ -82,12 +82,19 @@ export interface Version {
 export interface VersionBase {
   /** `main`, `master` or `trunk`. */
   branch: string;
-  /** The default branch's commit it was measured against. */
+  /** The commit it was measured against: the room's base checkout's, or else its own copy of the default branch. */
   commit: string;
+  /** `room`: measured against the commit of the base checkout the room picked; absent, its Mac's own default branch. */
+  against?: 'room';
+  /** This version's own HEAD commit: what other checkouts are measured against when this one is the base. */
+  head?: string;
   ahead: number;
   behind: number;
   files: number;
 }
+
+/** The most a distance counts to (commits, files): enough for any real repository, and never a huge number. */
+export const MAX_DISTANCE = 10_000_000;
 
 export interface Rect {
   x: number;

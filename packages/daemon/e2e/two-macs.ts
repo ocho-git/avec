@@ -18,7 +18,7 @@ import { WebSocket } from 'ws';
 import { apply, emptyState } from '@avec/protocol';
 import { heldChange, heldLine, requestLine, requestState } from '../../canvas/src/model/asks.ts';
 import { firstProject, projectLabel } from '../../canvas/src/model/projects.ts';
-import { checkoutFrames, whoOf } from '../../canvas/src/model/together.ts';
+import { checkoutFrames, distanceOf, whoOf } from '../../canvas/src/model/together.ts';
 
 const REPO = new URL('../../../', import.meta.url).pathname;
 const CLI = join(REPO, 'packages/cli/src/main.ts');
@@ -444,9 +444,11 @@ try {
   check('every checkout\'s stills are one choice away (All checkouts)', rowsNow('all').some((f) => f.laneId === herLaneInRoom));
   // Who and how far (slice 4): her versions carry how far her checkout is from her own main, and the page names her
   // variants by it; his, the base, name nobody.
-  const herBase = versionsOf(herLaneInRoom).map((v: any) => v.base).filter(Boolean).at(-1);
+  // Measured after each version is made (`version.measured`), against his base's commit when her Mac has it.
+  const measuredBase = () => { const s = emptyState(); for (const e of room10.entries()) apply(s, e); return distanceOf(s, herLaneInRoom); };
+  const herBase = await until('her version measured', () => measuredBase() ?? false, 20_000).catch(() => undefined);
   fact(`her newest version says ${JSON.stringify(herBase)}`);
-  check('her versions say how far her checkout is from her main', herBase?.branch === 'main' && Number.isInteger(herBase.ahead) && Number.isInteger(herBase.behind) && Number.isInteger(herBase.files), JSON.stringify(herBase));
+  check('her versions say how far her checkout is from the base', herBase?.branch === 'main' && Number.isInteger(herBase.ahead) && Number.isInteger(herBase.behind) && Number.isInteger(herBase.files), JSON.stringify(herBase));
   const st = emptyState(); for (const e of room10.entries()) apply(st, e);
   const all = checkoutFrames(st, st.lanes[herLaneInRoom], 'all') ?? [];
   const whose = all.map((f) => whoOf(st, f, (id) => (id === st.lanes[herLaneInRoom]!.owner ? 'Anna' : 'Jip')));
