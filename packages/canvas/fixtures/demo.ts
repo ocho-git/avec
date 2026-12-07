@@ -5,12 +5,12 @@
 // picture changed, and writes the log a real canvas would have: two made-up people, Mira and Teo, commenting on the
 // screens, and Claude answering the comments it is tagged in with one line and a new version.
 //
-//   main            Coin as it stands: Freeze as a tile under the card (v2), the balance as the hero (v3)
-//   send-redesign   Teo's branch: recent people above the amount, quick amounts, keys as tiles
+//   main            Coin as it stands: Freeze as a round button under the card (v2), the balance as the headline (v3)
+//   send-redesign   Teo's branch: recent people above the amount, quick amounts, a button that says who gets it
 //   activity-list   Mira's branch: each day in its own card with its total, and this week's spending as bars
 //
 // Writes public/demo/log.json, public/demo/images/<hash> (WebP stills named by the hash of their bytes), and
-// src/ui/account/demo-story.ts, the change the landing page shows. Everything in public/demo is replaced.
+// src/ui/account/demo-story.ts, the change the landing page shows and the drawn canvas in its window. Everything in public/demo is replaced.
 import { createHash } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -84,15 +84,15 @@ const LANES: { lane: Lane; versions: { v: number; summary: string; turn: boolean
     lane: { id: 'lane_coin_main', title: 'Coin', platform: 'web', repoRoot: '~/Developer/coin', branch: 'main', owner: 'p_mira', agent: 'claude', createdAt: START },
     versions: [
       { v: 1, summary: 'Home, send, request, activity, card, pots and you', turn: false },
-      { v: 2, summary: 'Freeze as the first tile under the card', turn: true },
-      { v: 3, summary: 'Balance at 76pt as the hero, Send and Request right under it', turn: true },
+      { v: 2, summary: 'Freeze as the first round button under the card', turn: true },
+      { v: 3, summary: 'The balance as the headline, a month’s line under it, Send and Request right below', turn: true },
     ],
   },
   {
     lane: { id: 'lane_coin_send', title: 'Coin', platform: 'web', repoRoot: '~/Developer/coin-send-redesign', branch: 'send-redesign', owner: 'p_teo', agent: 'claude', createdAt: START, project: 'lane_coin_main' },
     versions: [
       { v: 1, summary: 'Branched from main', turn: false },
-      { v: 2, summary: 'Recent people above the amount, quick amounts, keys as tiles', turn: true },
+      { v: 2, summary: 'Recent people above the amount, quick amounts, a button that says who gets it', turn: true },
     ],
   },
   {
@@ -272,7 +272,8 @@ await addVersion(send.id, 0);
 at(7);
 const PEOPLE = 'th_coinPeople001';
 const peopleAsk = open(PEOPLE, TEO, send.id, 'Send', 'amount', 'Send.to', 'Put the people I pay most above the amount, and say on the button who gets it @claude');
-await claude(PEOPLE, peopleAsk, send.id, 1, 'Recent people sit above the amount with Lena ticked, quick amounts below it, and the button says “Send €24 to Lena”.');
+const peopleReply = 'Recent people sit above the amount with Lena ticked, quick amounts below it, and the button says “Send €24 to Lena”.';
+await claude(PEOPLE, peopleAsk, send.id, 1, peopleReply);
 
 // Mira's branch.
 at(22);
@@ -281,7 +282,8 @@ await addVersion(activity.id, 0);
 at(6);
 const CARDS = 'th_coinDayCards1';
 const cardsAsk = open(CARDS, MIRA, activity.id, 'Activity', 'all', 'Activity.day.today', 'Give each day its own card with its total, and show me what this week cost @claude');
-await claude(CARDS, cardsAsk, activity.id, 1, 'Each day is a card with its total; this week’s spending sits on top as bars, today lit.');
+const cardsReply = 'Each day is a card with its total; this week’s spending sits on top as bars, today lit.';
+await claude(CARDS, cardsAsk, activity.id, 1, cardsReply);
 
 // It must replay as a canvas.
 const state = replay(out);
@@ -298,7 +300,25 @@ for (const [hash, data] of images) {
 console.log(`${images.size} images, ${(bytes / 1e6).toFixed(1)} MB, in ${OUT}`);
 
 // The change the landing page tells: the balance, before and after.
-const balanceFrames = Object.values(state.frames).filter((f) => f.laneId === main.id && subjectKey(f.subject) === 'screen:Home/balance').sort((a, b) => a.capturedAt - b.capturedAt);
+const framesOf = (laneId: string, key: string) => Object.values(state.frames).filter((f) => f.laneId === laneId && subjectKey(f.subject) === key).sort((a, b) => a.capturedAt - b.capturedAt);
+const balanceFrames = framesOf(main.id, 'screen:Home/balance');
+const src = (f: Frame) => `/demo/images/${f.image.hash}`;
+
+// The drawn canvas in the landing page's window: per branch, three screens in light, and the one thread asked there,
+// with its still before and after and where on the screen it was asked (a fraction of the still's width and height).
+const PANE_SCREENS = [['Home', 'screen:Home/balance'], ['Send', 'screen:Send/amount'], ['Activity', 'screen:Activity/all']] as const;
+const paneThread = (laneId: string, who: string, ask: Comment, reply: string, screen: number, element: string) => {
+  const frames = framesOf(laneId, PANE_SCREENS[screen]![1]);
+  const box = frames[0]!.regions?.find((r) => r.identifier === element)?.frame;
+  if (!box) throw new Error(`No ${element} on the first still of ${PANE_SCREENS[screen]![0]}`);
+  const round = (n: number) => Math.round(n * 1000) / 1000;
+  return { who, ask: ask.text, reply, screen, before: src(frames[0]!), after: src(frames.at(-1)!), pin: { x: round((box.x + box.width) / 390), y: round(box.y / 844) } };
+};
+const pane = [
+  { branch: 'main', laneId: main.id, thread: paneThread(main.id, 'Mira', balanceAsk, balanceReply, 0, 'Home.balance') },
+  { branch: 'send-redesign', laneId: send.id, thread: paneThread(send.id, 'Teo', peopleAsk, peopleReply, 1, 'Send.to') },
+  { branch: 'activity-list', laneId: activity.id, thread: paneThread(activity.id, 'Mira', cardsAsk, cardsReply, 2, 'Activity.day.today') },
+].map(({ branch, laneId, thread }) => ({ branch, screens: PANE_SCREENS.map(([title, key]) => ({ title, src: src(framesOf(laneId, key).at(-1)!) })), thread }));
 await writeFile(
   STORY,
   `// Written by fixtures/demo.ts: the change on the demo canvas that the landing page tells. Do not edit by hand.
@@ -315,6 +335,9 @@ export const STORY = ${JSON.stringify(
     null,
     2,
   )} as const;
+
+/** The drawn canvas in the landing page's window: each branch's screens and its one thread. */
+export const PANE = ${JSON.stringify(pane, null, 2)} as const;
 `,
 );
 console.log(`The landing page's change: ${STORY}`);
