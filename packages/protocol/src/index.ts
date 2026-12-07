@@ -19,3 +19,4 @@ export * from './shape.ts';
 export * from './slices.ts';
 export * from './status-words.ts';
 export * from './changes.ts';
+export * from './together.ts';

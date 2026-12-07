@@ -1,6 +1,6 @@
 // Everything that happens on a canvas is one of these, appended to one log per canvas.
 // The local daemon holds the log in private mode; the shared room will hold the same log later.
-import type { AgentKind, Actor, Comment, Frame, Id, Lane, Level, Media, Stroke, Take, Thread, Time, Version } from './records.ts';
+import type { AgentKind, Actor, Comment, Frame, Id, Lane, Level, Media, Rect, Stroke, Take, Thread, Time, Version } from './records.ts';
 import type { ScreenMap } from './map.ts';
 import type { DeviceKey, DeviceSig } from './signing.ts';
 
@@ -37,6 +37,13 @@ export type Op =
    * and each of `frames` holds only what is its own. `framesOf` gives the whole frames.
    */
   | { type: 'frames.captured'; common: Partial<Frame>; frames: Partial<Frame>[] }
+  /**
+   * The Mac that took a still says how it differs from its repository's base still of the same subject (the default
+   * branch's checkout, `baseFrames`): the share of pixels, where (points), and the element regions that moved or are
+   * only in one of them. A still that matches its base adds nothing to its row on the canvas. Said again when the base
+   * changes.
+   */
+  | { type: 'frame.compared'; laneId: Id; frameId: Id; baseFrameId: Id; ratio: number; boxes: Rect[]; moved: string[] }
   /**
    * The lane's app, built for the simulator at that version, is in the room's storage for others to pull and run.
    * `sha256` is the hex hash of the zip that was uploaded. A Mac that pulls it checks the bytes against it, and

@@ -160,6 +160,13 @@ test('a host speaks for its own lanes and its own owner only', () => {
   const at = (op: Op, actor: Actor = { kind: 'system' }): LogEntry => ({ seq: 99, at: 5000, actor, op });
   const other = (entry: LogEntry) => fromHost(entry, state, 'host_other', anna);
   assert.equal(typeof other(at({ type: 'frame.captured', frame: frame('f_evil01') })), 'string', 'a still for another Mac\'s lane');
+  // How a still differs from its base is said by the Mac that took it, about a still it holds, and by nobody else.
+  const still = Object.values(state.frames).find((f) => f.laneId === 'lane_zwaailicht')!;
+  const compared = (frameId: string, laneId = 'lane_zwaailicht'): Op => ({ type: 'frame.compared', laneId, frameId, baseFrameId: 'f_base001', ratio: 0.1, boxes: [], moved: [] });
+  assert.equal(typeof other(at(compared(still.id))), 'string', 'another Mac\'s still');
+  assert.equal(typeof fromHost(at(compared('f_nothere')), state, 'host_mac', jip), 'string', 'a still its Mac does not hold');
+  assert.equal(typeof fromHost(at({ ...compared(still.id), ratio: 2 } as Op), state, 'host_mac', jip), 'string', 'a share of pixels over 1');
+  assert.equal(typeof fromHost(at(compared(still.id)), state, 'host_mac', jip), 'object', 'its own still');
   assert.equal(typeof other(at({ type: 'lane.registered', lane: { ...w.lane, title: 'taken over' } })), 'string', 'another Mac\'s lane');
   assert.equal(typeof other(at({ type: 'turn.ended', laneId: 'lane_zwaailicht', sessionId: 's1', summary: 'x' })), 'string');
   const as = (op: Op, author: Actor): Op => (op.type === 'comment.added' ? { ...op, comment: { ...op.comment, author } } : op);

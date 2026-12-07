@@ -73,6 +73,8 @@ const frame = obj({
 });
 /** At most this many regions and change boxes in a still's details, and this long each of a region's texts. */
 export const MAX_DETAIL_REGIONS = 5000, MAX_DETAIL_BOXES = 2000, MAX_REGION_TEXT = 2000;
+/** At most this many moved regions named in one `frame.compared`. */
+export const MAX_COMPARED_MOVED = 200;
 const regionTexts = ['label', 'value', 'identifier', 'parent', 'component', 'source', 'classes'] as const;
 
 /**
@@ -149,6 +151,7 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
     common: isObject,
     frames: (v) => Array.isArray(v) && v.length > 0 && v.length <= MAX_FRAMES_AT_ONCE && v.every(isObject),
   },
+  'frame.compared': { laneId: id, frameId: id, baseFrameId: id, ratio: (v) => num(v) && (v as number) >= 0 && (v as number) <= 1, boxes: (v) => Array.isArray(v) && v.length <= MAX_DETAIL_BOXES && v.every(rect), moved: (v) => Array.isArray(v) && v.length <= MAX_COMPARED_MOVED && v.every((m) => typeof m === 'string' && m.length <= MAX_REGION_TEXT) },
   'build.published': { laneId: id, versionId: id, bundleId: str, bytes: num, 'sha256?': str },
   'thread.opened': { thread, comment },
   'comment.added': { comment },

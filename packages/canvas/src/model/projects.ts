@@ -1,4 +1,4 @@
-import type { Lane } from '@avec/protocol';
+import { DEFAULT_BRANCHES, type Lane } from '@avec/protocol';
 
 /** Old discussion links select their lane too; an explicit destination wins over the current tab's project. */
 export function projectId(search: string, hash: string): string | undefined {
@@ -31,7 +31,6 @@ export function roomProjects(lanes: Record<string, Lane>): Lane[] {
   return Object.values(lanes).filter((lane) => !lane.project && !lane.retiredAt).sort((a, b) => a.title.localeCompare(b.title) || a.createdAt - b.createdAt);
 }
 
-const DEFAULT_BRANCHES = ['main', 'master', 'trunk'];
 
 /**
  * What a shared canvas opens on when the link names no project: the checkouts of the canvas's own repository first
