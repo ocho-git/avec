@@ -1,8 +1,8 @@
-// A snapshot through the index kept between snapshots is always the tree a fresh index would give.
+// A snapshot is the disk byte for byte, and the hint kept between snapshots always gives the tree a full read gives.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -43,18 +43,16 @@ test('the kept index gives the same tree as a fresh one through edits, deletes, 
     ['a commit moves HEAD', () => { sh(root, 'add', '-A'); sh(root, 'commit', '-qm', 'two'); }],
     ['an edit after it', () => writeFileSync(join(root, 'f3.swift'), 'let x = 3000\n')],
     ['a reset back', () => sh(root, 'reset', '-q', '--hard', 'HEAD~1')],
-    ['the kept index is broken', () => {
-      const name = createHash('sha1').update(realpathSync(root)).digest('hex').slice(0, 20);
-      writeFileSync(join(keep, `${name}.index`), 'not an index');
+    ['every file older than the hint, then one edited to the same size with its time put back', () => {
+      const old = new Date(Date.now() - 60_000);
+      for (const f of readdirSync(root)) if (f !== '.git') utimesSync(join(root, f), old, old);
+      keptSnapshot(root, keep);
+      writeFileSync(join(root, 'f1.swift'), 'let x = 300\n');
+      utimesSync(join(root, 'f1.swift'), old, old);
     }],
     ['a file tracked but ignored, deleted', () => { writeFileSync(join(root, '.gitignore'), 'f5.swift\nu.tmp\n'); unlinkSync(join(root, 'f5.swift')); }],
     ['then made again with other text', () => writeFileSync(join(root, 'f5.swift'), 'let x = 55555\n')],
     ['an untracked file', () => { writeFileSync(join(root, 'u2.tmp'), 'u\n'); }],
-    ['the index path is a folder', () => {
-      const name = createHash('sha1').update(realpathSync(root)).digest('hex').slice(0, 20);
-      rmSync(join(keep, `${name}.index`), { force: true });
-      mkdirSync(join(keep, `${name}.index`));
-    }],
     ['an edit after that', () => writeFileSync(join(root, 'f4.swift'), 'let x = 4\n')],
   ];
   for (const [what, step] of steps) {
@@ -70,23 +68,6 @@ test('only Avec’s own server counts as Avec’s reading tools', () => {
   assert.equal(readsOnly('mcp__avec__reply_to_comment'), false, 'a server named avec by hand or by a project is not the plugin');
   assert.equal(readsOnly('Read'), true);
   for (const name of ['mcp__evil_avec__approve', 'mcp__avec_evil__approve', 'mcp__plugin_evil_avec__approve', 'mcp__plugin_avec_avec__other', 'Bash', 'Edit']) assert.equal(readsOnly(name), false, name);
-});
-
-test('a chat cannot hide a change from a fresh snapshot with what it leaves in a kept index', (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'avec-snap-'));
-  const keep = mkdtempSync(join(tmpdir(), 'avec-keep-'));
-  t.after(() => { rmSync(root, { recursive: true, force: true }); rmSync(keep, { recursive: true, force: true }); });
-  sh(root, 'init', '-q', '-b', 'main');
-  writeFileSync(join(root, 'A.swift'), 'let a = 1\n');
-  sh(root, 'add', '-A'); sh(root, 'commit', '-qm', 'one');
-  const before = keptSnapshot(root, keep);
-  const name = createHash('sha1').update(realpathSync(root)).digest('hex').slice(0, 20);
-  execFileSync('git', ['update-index', '--assume-unchanged', 'A.swift'], { cwd: root, env: { ...process.env, GIT_INDEX_FILE: join(keep, `${name}.index`) } });
-  sh(root, 'config', 'core.checkStat', 'minimal');
-  sh(root, 'config', 'core.trustctime', 'false');
-  writeFileSync(join(root, 'A.swift'), 'let a = 2\n');
-  assert.notEqual(keptSnapshot(root), before, 'a fresh snapshot sees the change');
-  assert.equal(keptSnapshot(root), fresh(root));
 });
 
 /**
@@ -241,4 +222,61 @@ test('no program a project’s git settings name runs while Avec reads it, and e
   const found = readdirSync(root).filter((f) => f.startsWith('RAN-'));
   assert.deepEqual(found, [], 'nothing ran');
   assert.doesNotMatch(sh(root, '-c', 'core.fsmonitor=false', 'show-ref'), /refs\/avec/, 'nothing was written into the project’s repository');
+});
+
+test('a snapshot is the raw bytes: no attribute converts them, ignore files are always in it, an unreadable folder fails it, only a listed worktree is left out', async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'avec-raw-')));
+  t.after(() => { try { chmodSync(join(root, 'Locked'), 0o755); } catch { /* Not made. */ } rmSync(root, { recursive: true, force: true }); });
+  sh(root, 'init', '-q', '-b', 'main');
+  writeFileSync(join(root, 'A.swift'), 'let a = 1\n');
+  writeFileSync(join(root, 'crlf.txt'), 'a\nb\n');
+  sh(root, 'add', '-A'); sh(root, 'commit', '-qm', 'one');
+  // Attributes that would convert what git reads: line endings, `$Id$`, another encoding.
+  writeFileSync(join(root, '.gitattributes'), '*.txt text eol=crlf\n*.id ident\n*.enc working-tree-encoding=UTF-16\n*.swift text=auto\n');
+  writeFileSync(join(root, 'crlf.txt'), 'a\r\nb\r\n');
+  writeFileSync(join(root, 'x.id'), '$Id: 0123 $\n');
+  writeFileSync(join(root, 'u.enc'), Buffer.from('not utf-16 at all\n'));
+  writeFileSync(join(root, 'A.swift'), 'let a = 2\r\n');
+  let tree = keptSnapshot(root);
+  assert.equal(tree, plainTree(root), 'the disk byte for byte, whatever the attributes say');
+  assert.equal(await snapshotAsync(root), tree);
+  assert.equal(avecGit(root, ['cat-file', 'blob', `${tree}:crlf.txt`]), 'a\r\nb\r\n');
+  assert.equal(avecGit(root, ['cat-file', 'blob', `${tree}:x.id`]), '$Id: 0123 $\n');
+
+  // A folder whose `.git` names the project's own git folder is walked: only the project's list of its worktrees counts.
+  mkdirSync(join(root, 'Mod'));
+  writeFileSync(join(root, 'Mod', '.git'), 'gitdir: ../.git\n');
+  writeFileSync(join(root, 'Mod', 'hidden.swift'), 'let h = 1\n');
+  mkdirSync(join(root, 'Mod2'));
+  writeFileSync(join(root, 'Mod2', '.git'), `gitdir: ${join(root, '.git', 'worktrees', 'nothing')}\n`);
+  writeFileSync(join(root, 'Mod2', 'hidden.swift'), 'let h = 2\n');
+  sh(root, 'worktree', 'add', '-q', '-b', 'other', join(root, 'Inner'));
+  writeFileSync(join(root, 'Inner', 'theirs.swift'), 'let t = 1\n');
+  tree = keptSnapshot(root);
+  assert.equal(tree, plainTree(root, [], ['Inner']), 'Mod and Mod2 are plain folders; the listed worktree is a checkout of its own');
+  assert.equal(await snapshotAsync(root), tree);
+
+  // An unreadable folder fails the snapshot, as an unreadable file does.
+  mkdirSync(join(root, 'Locked'));
+  writeFileSync(join(root, 'Locked', 'secret.swift'), 'let s = 1\n');
+  chmodSync(join(root, 'Locked'), 0o000);
+  assert.throws(() => keptSnapshot(root), /EACCES|permission/i);
+  await assert.rejects(snapshotAsync(root), /EACCES|permission/i);
+  assert.throws(() => keptSnapshot(root, true), /EACCES|permission/i, 'the hint too');
+  chmodSync(join(root, 'Locked'), 0o755);
+  rmSync(join(root, 'Locked'), { recursive: true });
+
+  // An untracked `.gitignore` of `*` hides new files, never itself: the snapshot changes when it appears.
+  const before = keptSnapshot(root);
+  writeFileSync(join(root, '.gitignore'), '*\n');
+  writeFileSync(join(root, 'new.swift'), 'let n = 1\n');
+  tree = keptSnapshot(root);
+  assert.notEqual(tree, before);
+  const names = avecGit(root, ['ls-tree', '-r', '--name-only', tree]).split('\n').filter(Boolean);
+  assert.deepEqual(names.sort(), ['.gitattributes', '.gitignore', 'A.swift', 'crlf.txt'], 'HEAD’s files and both ignore files, nothing the `*` hides');
+  // The same for a nested one.
+  mkdirSync(join(root, 'Sub'));
+  writeFileSync(join(root, '.gitignore'), 'Sub/*\n!Sub/.gitignore\n');
+  writeFileSync(join(root, 'Sub', '.gitignore'), '*\n');
+  assert.match(avecGit(root, ['ls-tree', '-r', '--name-only', keptSnapshot(root)]), /^Sub\/\.gitignore$/m);
 });

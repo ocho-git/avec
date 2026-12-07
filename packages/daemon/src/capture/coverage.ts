@@ -263,6 +263,17 @@ export class Records {
     writeFileSync(this.#file('ran', subject), JSON.stringify({ tree, ran: read.ran } satisfies Record_));
     if (!existsSync(this.#file('all', tree))) writeFileSync(this.#file('all', tree), JSON.stringify(read.all));
   }
+  /** Every tree a still of this lane was drawn from: kept in Avec's repository while the record is (git.ts `tidyAvecRepo`). */
+  trees(): string[] {
+    const trees = new Set<string>();
+    let names: string[] = [];
+    try { names = readdirSync(this.#dir); } catch { return []; }
+    for (const name of names) {
+      if (name.startsWith('all-')) trees.add(name.slice(4, -'.json'.length));
+      else if (name.startsWith('ran-')) try { trees.add((JSON.parse(readFileSync(join(this.#dir, name), 'utf8')) as Record_).tree); } catch { /* Half written: its tree is in an `all-` name too. */ }
+    }
+    return [...trees];
+  }
   /** Forgets a still's record, so it is retaken at the next change. */
   drop(subject: string): void {
     rmSync(this.#file('ran', subject), { force: true });

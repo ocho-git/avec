@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from 'node:stream';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
-import { GIT, useGitHome } from './git.ts';
+import { GIT, avecGitBytes, useGitHome } from './git.ts';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -235,6 +235,29 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const daily = setInterval(() => void tidy(), 86_400_000);
     daily.unref();
   }
+  // The refs older Avecs kept in the projects' own repositories, removed once.
+  const oldRefs = setTimeout(() => { try { lanes.dropOldRefsOnce(); } catch { /* Tried again at the next start. */ } }, 3000);
+  oldRefs.unref();
+  // Avec's copies of the projects' files: what no version, card, take or still needs is cleared, off the event loop.
+  let tidying = false;
+  const tidyGit = async (): Promise<void> => {
+    if (tidying) return;
+    tidying = true;
+    try {
+      const done = await lanes.tidyRepos(runs.keptVersions());
+      if (done.dropped) console.log(`${new Date().toISOString()} cleared the files of ${done.dropped} old version${done.dropped === 1 ? '' : 's'} from Avec’s copies of ${done.repos} project${done.repos === 1 ? '' : 's'}`);
+    } catch (error) {
+      console.error(`${new Date().toISOString()} could not tidy Avec’s copies of the projects: ${error instanceof Error ? error.message : error}`);
+    } finally {
+      tidying = false;
+    }
+  };
+  if (options.tidyStills !== false) {
+    const first = setTimeout(() => void tidyGit(), 600_000);
+    first.unref();
+    const often = setInterval(() => void tidyGit(), 6 * 3_600_000);
+    often.unref();
+  }
 
 
   /**
@@ -412,8 +435,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const shot = await capturePreviews(store, takeLane, map, sim, undefined, lane.id);
       return { frames: shot.frames.length, problems: shot.problems };
     });
-    if (runs.holdTake(lane, take, shoot)) return Promise.resolve({ frames: 0, problems: ['Its build waits for the yes of this Mac’s owner.'] });
-    return shoot();
+    // A marked project's worktrees are read off the event loop first (runs.ts `prepare`).
+    return runs.prepare(lane).catch(() => undefined).then(() => runs.holdTake(lane, take, shoot) ? { frames: 0, problems: ['Its build waits for the yes of this Mac’s owner.'] } : shoot());
   }
   // Changes made for someone below level 3 here: nothing builds or serves them until a yes (runs.ts).
   // A preview's server starts only if the gate still says so as it spawns: the start may have waited on its port.
@@ -854,7 +877,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
       // How much the stills take, and what clearing old ones would free. For `avec status`.
       if (req.method === 'GET' && url.pathname === '/update') return json(res, 200, update.status() ?? { current: update.install.version, available: false, kind: update.install.kind });
-      if (req.method === 'GET' && url.pathname === '/stills') return json(res, 200, stillsStatus());
+      if (req.method === 'GET' && url.pathname === '/stills') return json(res, 200, { ...stillsStatus(), git: await avecGitBytes() });
       // Browsers that may answer for this Mac's owner from the shared canvas. Trusted here only, by the owner.
       if (req.method === 'GET' && url.pathname === '/devices') return json(res, 200, { devices: devices.list() });
       const deviceRoute = /^\/devices\/(dv_[0-9a-f]{24})\/(trust|remove)$/.exec(url.pathname);

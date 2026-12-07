@@ -1,6 +1,6 @@
 // Lanes and their attached agent sessions: turn snapshots in, comments out.
 // Consolidates spikes 1 and 2 (docs/spikes/1-turn-snapshot.md, 2-comment-wake.md).
-import { closeSync, existsSync, realpathSync, rmSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, realpathSync, rmSync, fstatSync, statSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import sharp from 'sharp';
@@ -11,7 +11,7 @@ import {
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
 import { sameBuildInputs } from './build-inputs.ts';
-import { avecGitHome, commonDir, currentBranch, diffTrees, dropRefs, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync } from './git.ts';
+import { avecGitHome, avecRepoFor, commonDir, currentBranch, diffTrees, dropOldRefs, dropRefs, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync, tidyAvecRepo } from './git.ts';
 import { newId } from './ids.ts';
 import { STALE_MS } from './native.ts';
 import { describeAnchor, heldFor, renderDelivery, type Delivery } from './delivery.ts';
@@ -92,6 +92,9 @@ const statuses: readonly ReplyStatus[] = ['done', 'partly', 'not_done', 'questio
 /** Said to an agent that replies without having read the thread. */
 export const READ_FIRST = 'Read the thread first with read_comment_context: a reply answers a read.';
 
+/** Versions per lane whose files Avec keeps whatever else holds them (`tidyRepos`). */
+const KEEP_VERSIONS = 50;
+
 export class Lanes {
   readonly store: Store;
   /** How long one long poll is held before answering "nothing yet". */
@@ -165,6 +168,8 @@ export class Lanes {
   #ready = new Map<Id, string>();
   /** One read in flight per repository: every decision waiting on it gets the same trees. */
   #reading = new Map<string, Promise<void>>();
+  /** The read that starts once the running one ends, for the decisions that asked while it ran. */
+  #queued = new Map<string, Promise<void>>();
 
   /**
    * Reads the working copies afresh off the event loop, for the decision the caller makes next (`snap`): a marked
@@ -175,8 +180,16 @@ export class Lanes {
     const live = lanes.filter((l) => !l.retiredAt && existsSync(l.repoRoot));
     if (!live.length) return Promise.resolve();
     const key = this.repoOf(live[0]!);
+    // A read already running began before this decision asked: what changed since would be missed. The decision
+    // waits for one that starts after it, shared with every other decision that asks meanwhile.
     const running = this.#reading.get(key);
-    if (running) return running;
+    if (running) {
+      const queued = this.#queued.get(key);
+      if (queued) return queued;
+      const after = running.catch(() => undefined).then(() => { this.#queued.delete(key); return this.prepare(lanes); });
+      this.#queued.set(key, after);
+      return after;
+    }
     const read = (async () => {
       const trees: [Id, string | undefined][] = [];
       // A few at a time: each is git hashing every file of a worktree.
@@ -188,6 +201,80 @@ export class Lanes {
     })().finally(() => this.#reading.delete(key));
     this.#reading.set(key, read);
     return read;
+  }
+
+  /**
+   * Keeps Avec's repositories from only growing (git.ts `tidyAvecRepo`): each lane's newest versions are kept, and
+   * any in `needed` (a card's, a yes's), the versions takes start from and are, the takes of each lane's last ten
+   * iterations, and every tree a still was drawn from. Older versions keep their place in the log; their files go.
+   */
+  async tidyRepos(needed: Set<Id>): Promise<{ repos: number; dropped: number }> {
+    const state = this.store.state;
+    const keepTakes = new Set<Id>();
+    const ended: Record<Id, Id[]> = {};
+    for (const it of Object.values(state.iterations)) {
+      if (it.status === 'planning' || it.status === 'running' || it.status === 'ready') {
+        keepTakes.add(it.id);
+        if (it.fromVersionId) needed.add(it.fromVersionId);
+        for (const take of it.takes) if (take.versionId) needed.add(take.versionId);
+      } else (ended[it.laneId] ??= []).push(it.id);
+    }
+    for (const ids of Object.values(ended)) for (const id of ids.slice(-10)) keepTakes.add(id);
+    const byRepo = new Map<string, Lane[]>();
+    for (const lane of Object.values(state.lanes)) {
+      if (!this.isLocal(lane) || lane.retiredAt || !existsSync(lane.repoRoot)) continue;
+      let repo: string;
+      try { repo = avecRepoFor(lane.repoRoot); } catch { continue; }
+      byRepo.set(repo, [...(byRepo.get(repo) ?? []), lane]);
+    }
+    let dropped = 0;
+    for (const lanes of byRepo.values()) {
+      const kept = new Map<Id, Set<number>>();
+      for (const lane of lanes) {
+        const versions = (state.laneVersions[lane.id] ?? []).map((id) => state.versions[id]).filter((v) => v !== undefined);
+        const ns = new Set(versions.slice(-KEEP_VERSIONS).map((v) => v.n));
+        for (const v of versions) if (needed.has(v.id)) ns.add(v.n);
+        kept.set(lane.id, ns);
+      }
+      const keep = (ref: string): boolean => {
+        const version = /^refs\/avec\/([^/]+)\/(\d+)$/.exec(ref);
+        if (version) {
+          const ns = kept.get(version[1]!);
+          if (ns) return ns.has(Number(version[2]));
+          return !state.lanes[version[1]!]?.retiredAt;
+        }
+        const take = /^refs\/avec\/takes\/([^/]+)\//.exec(ref);
+        if (take) return keepTakes.has(take[1]!);
+        return true;
+      };
+      const trees = lanes.flatMap((l) => new Records(this.store.dir, l.id).trees());
+      try {
+        dropped += (await tidyAvecRepo(lanes[0]!.repoRoot, keep, trees)).dropped;
+      } catch (error) {
+        console.error(`${new Date().toISOString()} ${lanes[0]!.title}: Avec could not tidy its copy of the project: ${error instanceof Error ? error.message.split('\n')[0] : error}`);
+      }
+    }
+    return { repos: byRepo.size, dropped };
+  }
+
+  /**
+   * Removes the refs Avecs before 876e81e kept in each project's own repository (`refs/avec/`), once per repository,
+   * by a git that runs nothing of the project's. Their versions live in Avec's own repositories now.
+   */
+  dropOldRefsOnce(): void {
+    const done = new Set<string>();
+    for (const lane of Object.values(this.store.state.lanes)) {
+      if (!this.isLocal(lane) || lane.retiredAt || !existsSync(lane.repoRoot)) continue;
+      const repo = this.repoOf(lane);
+      if (done.has(repo) || this.store.meta(`old-refs-dropped:${repo}`) !== undefined) continue;
+      done.add(repo);
+      try {
+        dropOldRefs(lane.repoRoot, 'refs/avec/');
+        this.store.setMeta(`old-refs-dropped:${repo}`, String(Date.now()));
+      } catch (error) {
+        console.error(`${new Date().toISOString()} ${lane.title}: could not remove the refs an older Avec kept in the project: ${error instanceof Error ? error.message.split('\n')[0] : error}`);
+      }
+    }
   }
 
   /** The working copy as a tree through the index kept for it, a hint only of what changed. */
@@ -370,9 +457,52 @@ export class Lanes {
   notLanes: string[] = [join(homedir(), '.avec', 'takes')];
   /** Each checkout's shared git folder, as git said: worktrees of one repository share it. */
   #commonDirs = new Map<string, string | undefined>();
-  /** The repository a lane belongs to: its shared git folder, which every worktree of it has, inside or outside its folder. */
+  /**
+   * The repository a lane belongs to: its shared git folder, which every worktree of it has, inside or outside its
+   * folder, named as the disk names it (links resolved, the folder's own case), with its device and inode kept beside.
+   *
+   * Kept per lane in the store. When it changes (a `.git` file or `commondir` now points elsewhere) while the
+   * repository it was is marked, the lane stays in the marked one, after a restart too, and says its git folder
+   * changed (`gitMoved`): what a chat writes into a git folder never moves a lane out from under its mark.
+   */
   repoOf(lane: Lane): string {
-    return this.#commonDir(lane.repoRoot) ?? lane.repoRoot;
+    const now = this.#commonDir(lane.repoRoot) ?? lane.repoRoot;
+    const kept = this.#repoKeys.get(lane.id) ?? (JSON.parse(this.store.meta(`repo-of:${lane.id}`) ?? 'null') as { key: string; dev: number; ino: number } | null);
+    if (kept && kept.key !== now) {
+      if (this.keepsRepo(kept.key)) {
+        this.#repoKeys.set(lane.id, kept);
+        let same = false;
+        try { const s = statSync(now); same = s.dev === kept.dev && s.ino === kept.ino && kept.ino !== 0; } catch { /* Gone: moved. */ }
+        // The same folder by another path is the same repository; any other folder is a move.
+        if (same) this.#gitMoved.delete(lane.id);
+        else this.#gitMoved.add(lane.id);
+        return kept.key;
+      }
+    } else if (kept) {
+      this.#repoKeys.set(lane.id, kept);
+      this.#gitMoved.delete(lane.id);
+      return now;
+    }
+    let id = { dev: 0, ino: 0 };
+    try { const s = statSync(now); id = { dev: s.dev, ino: s.ino }; } catch { /* Not there: the path alone. */ }
+    const key = { key: now, ...id };
+    this.#repoKeys.set(lane.id, key);
+    this.#gitMoved.delete(lane.id);
+    this.store.setMeta(`repo-of:${lane.id}`, JSON.stringify(key));
+    return now;
+  }
+  #repoKeys = new Map<Id, { key: string; dev: number; ino: number }>();
+  #gitMoved = new Set<Id>();
+  /** Set by runs.ts: whether a repository has requests waiting, so a lane cannot leave it. */
+  keepsRepo: (key: string) => boolean = () => false;
+  /** Whether the lane's git folder changed while its repository was marked: it stays held, and its card says so. */
+  gitMoved(lane: Lane): boolean {
+    this.repoOf(lane);
+    return this.#gitMoved.has(lane.id);
+  }
+  /** Reads every checkout's shared git folder afresh next time (a chat may have changed where it points). */
+  forgetRepos(): void {
+    this.#commonDirs.clear();
   }
   #commonDir(root: string): string | undefined {
     if (!this.#commonDirs.has(root)) {

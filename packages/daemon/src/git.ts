@@ -11,9 +11,9 @@
 // HEAD and branch, its shared git folder) are read from the files directly.
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { type Stats, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ChangedFile } from '@avec/protocol';
 
 /** Git by absolute path: never whichever `git` comes first on the daemon's PATH. */
@@ -34,7 +34,8 @@ function gitHome(): string {
 }
 
 const sha = (text: string) => createHash('sha1').update(text).digest('hex').slice(0, 20);
-const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+/** A path as the disk names it: links resolved, and each folder's own case (a Mac's disk ignores case). */
+const real = (path: string) => { try { return realpathSync.native(path); } catch { return path; } };
 const read = (path: string) => { try { return readFileSync(path, 'utf8'); } catch { return undefined; } };
 const inside = (path: string, dir: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
@@ -83,8 +84,29 @@ const FIXED: [string, string][] = [
   ['advice.detachedHead', 'false'], ['user.name', 'Avec'], ['user.email', 'avec@localhost'],
 ];
 
-/** Avec's own repository's config, written by Avec and put back whenever it is found changed. */
-const CONFIG = `[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfilemode = true\n\tsymlinks = true\n\tignorecase = ${mac}\n\tprecomposeunicode = ${mac}\n\tlogallrefupdates = false\n[gc]\n\tauto = 0\n`;
+/** Avec's own repository's config, written by Avec and put back before every command if anything changed it. */
+const config = (format: Format) => `[core]\n\trepositoryformatversion = ${format === 'sha256' ? 1 : 0}\n\tbare = false\n\tfilemode = true\n\tsymlinks = true\n\tignorecase = ${mac}\n\tprecomposeunicode = ${mac}\n\tlogallrefupdates = false\n[gc]\n\tauto = 0\n${format === 'sha256' ? '[extensions]\n\tobjectformat = sha256\n' : ''}`;
+
+/** A repository's object format. */
+type Format = 'sha1' | 'sha256';
+/** The empty tree in each format: where Avec's git reads attributes from, so no `.gitattributes` names a filter, a diff driver or a conversion. */
+const EMPTY: Record<Format, string> = { sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904', sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321' };
+
+/** The project's object format, read from its shared config file as text. Anything but sha1 or sha256 is refused. */
+function formatOf(common: string): Format {
+  let section = '';
+  let format: string | undefined;
+  for (const raw of (read(join(common, 'config')) ?? '').split('\n')) {
+    const line = raw.trim();
+    const head = /^\[\s*([A-Za-z0-9.-]+)\s*\]/.exec(line);
+    if (head) { section = head[1]!.toLowerCase(); continue; }
+    const kv = /^objectformat\s*=\s*"?([A-Za-z0-9]+)"?\s*$/i.exec(line);
+    if (section === 'extensions' && kv) format = kv[1]!.toLowerCase();
+  }
+  if (!format || format === 'sha1') return 'sha1';
+  if (format === 'sha256') return 'sha256';
+  throw new Error(`Avec does not support ${format} repositories.`);
+}
 
 /** An environment built from scratch: nothing the daemon was started with (PATH, GIT_*, proxies, HOME) reaches git. */
 function cleanEnv(extra: Record<string, string>): Record<string, string> {
@@ -150,12 +172,18 @@ export function isLinkedWorktree(root: string): boolean {
   return !!at && at.gitDir !== at.common;
 }
 
-const REF = /^refs\/(?!.*(?:\.\.|\/\.|\0|\\))[^\s~^:?*[]+$/;
+/** A ref name git itself would take (`git check-ref-format`): nothing that climbs out of the refs folder or reads oddly. */
+function validRef(ref: string): boolean {
+  if (!ref.startsWith('refs/') || ref.length > 1024) return false;
+  if (/[\x00-\x20\x7f~^:?*[\\]/.test(ref) || ref.includes('..') || ref.includes('@{') || ref.includes('//')) return false;
+  if (ref.endsWith('/') || ref.endsWith('.') || ref === '@') return false;
+  return ref.split('/').every((part) => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock'));
+}
 const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 /** The commit a ref names, from the loose ref files and `packed-refs`. A reftable repository is asked in a locked-down git. */
 function resolveRef(at: Located, ref: string, depth = 0): string | undefined {
-  if (depth > 5 || !REF.test(ref)) return undefined;
+  if (depth > 5 || !validRef(ref)) return undefined;
   if (existsSync(join(at.common, 'reftable'))) {
     try { return lockedGit(at.gitDir, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]) || undefined; } catch { return undefined; }
   }
@@ -176,9 +204,19 @@ function resolveRef(at: Located, ref: string, depth = 0): string | undefined {
 export function headOf(root: string): { branch?: string; commit?: string } {
   const at = locate(root);
   if (!at) throw new Error(`${root} is not a git checkout.`);
+  // A reftable repository's HEAD file names a placeholder: its own git says where HEAD points.
+  if (existsSync(join(at.common, 'reftable'))) {
+    let ref = '';
+    try { ref = lockedGit(at.gitDir, ['symbolic-ref', '-q', 'HEAD']); } catch { /* Detached, or no git answer. */ }
+    let commit = '';
+    try { commit = lockedGit(at.gitDir, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']); } catch { /* No commits yet. */ }
+    const branch = ref && validRef(ref) && ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : undefined;
+    return { ...(branch ? { branch } : {}), ...(OID.test(commit) ? { commit } : {}) };
+  }
   const text = read(join(at.gitDir, 'HEAD'))?.trim() ?? '';
   if (text.startsWith('ref: ')) {
     const ref = text.slice(5).trim();
+    if (!validRef(ref)) return {};
     const commit = resolveRef(at, ref);
     return { ...(ref.startsWith('refs/heads/') ? { branch: ref.slice('refs/heads/'.length) } : {}), ...(commit ? { commit } : {}) };
   }
@@ -217,28 +255,40 @@ export function dropOldRefs(root: string, prefix: string): void {
   const at = locate(root);
   if (!at) return;
   const refs = lockedGit(at.common, ['for-each-ref', '--format=%(refname)', prefix]).split('\n').filter(Boolean);
-  for (const ref of refs) lockedGit(at.common, ['update-ref', '--no-deref', '-d', ref]);
+  if (refs.length) execFileSync(GIT, ['--no-pager', 'update-ref', '--no-deref', '--stdin'], { cwd: at.common, env: cleanEnv({ GIT_DIR: at.common }), input: refs.map((r) => `delete ${r}\n`).join(''), stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
 // Avec's own repository for a project
 
 /** Avec's repository for a project, made if needed and its config put back if anything changed it. */
-function avecRepoOf(at: Located): string {
-  // A take's worktree is a worktree of Avec's own repository already.
-  if (inside(at.common, real(gitHome()))) return at.common;
-  const dir = join(gitHome(), 'repos', `${sha(at.common)}.git`);
-  ensureRepo(dir);
-  return dir;
+function avecRepoOf(at: Located): { repo: string; format: Format; project?: string } {
+  // A take's worktree is a worktree of Avec's own repository already: repaired the same way, and reading the
+  // project's objects too (a take of an unchanged version has its files only there). The project is the one whose
+  // folder names this repository: a `project` file naming any other is not followed.
+  if (inside(at.common, real(gitHome()))) {
+    const format: Format = at.common.endsWith('-sha256.git') ? 'sha256' : 'sha1';
+    ensureRepo(at.common, format);
+    const project = read(join(at.common, 'project'))?.trim();
+    const named = project && isAbsolute(project) && `${sha(project)}${format === 'sha256' ? '-sha256' : ''}.git` === basename(at.common);
+    return { repo: at.common, format, ...(named ? { project } : {}) };
+  }
+  const format = formatOf(at.common);
+  const dir = join(gitHome(), 'repos', `${sha(at.common)}${format === 'sha256' ? '-sha256' : ''}.git`);
+  ensureRepo(dir, format);
+  if (read(join(dir, 'project')) !== at.common) writeFileSync(join(dir, 'project'), at.common);
+  return { repo: dir, format, project: at.common };
 }
-function ensureRepo(dir: string): void {
+/** Makes Avec's repository if needed, and puts back anything in it that is not Avec's. Run before every command. */
+function ensureRepo(dir: string, format: Format): void {
   if (!existsSync(join(dir, 'HEAD'))) {
     mkdirSync(join(dir, 'objects'), { recursive: true });
     mkdirSync(join(dir, 'refs', 'heads'), { recursive: true });
     writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/avec\n');
   }
-  if (read(join(dir, 'config')) !== CONFIG) writeFileSync(join(dir, 'config'), CONFIG);
+  const want = config(format);
+  if (read(join(dir, 'config')) !== want) writeFileSync(join(dir, 'config'), want);
   // Nothing else in it is Avec's to read: attributes, grafts, alternates, hooks, a worktree's own config.
-  for (const extra of ['info', 'hooks', 'config.worktree', join('objects', 'info', 'alternates'), join('objects', 'info', 'http-alternates'), 'shallow', 'commondir']) {
+  for (const extra of ['kept', 'info', 'hooks', 'config.worktree', join('objects', 'info', 'alternates'), join('objects', 'info', 'http-alternates'), 'shallow', 'commondir']) {
     if (existsSync(join(dir, extra))) rmSync(join(dir, extra), { recursive: true, force: true });
   }
   if (existsSync(join(dir, 'worktrees'))) {
@@ -260,16 +310,18 @@ export function avecGitHome(): string {
 function avecEnv(root: string, work: boolean, extra: Record<string, string> = {}): { env: Record<string, string>; at: Located; repo: string } {
   const at = locate(root);
   if (!at) throw new Error(`${root} is not a git checkout.`);
-  const repo = avecRepoOf(at);
+  const { repo, format, project } = avecRepoOf(at);
   // The project's commits and trees, read as plain object files: nothing in them runs, and nothing is fetched.
-  const objects: Record<string, string> = repo === at.common ? {} : { GIT_ALTERNATE_OBJECT_DIRECTORIES: join(at.common, 'objects') };
-  return { env: cleanEnv({ GIT_DIR: repo, ...(work ? { GIT_WORK_TREE: root } : {}), ...objects, ...extra }), at, repo };
+  const objects: Record<string, string> = project ? { GIT_ALTERNATE_OBJECT_DIRECTORIES: join(project, 'objects') } : {};
+  // Attributes from the empty tree: whatever a config file says (even one written since the repair above), no
+  // `.gitattributes` names a filter, a diff driver or a conversion for git to apply.
+  return { env: cleanEnv({ GIT_DIR: repo, GIT_ATTR_SOURCE: EMPTY[format], ...(work ? { GIT_WORK_TREE: root } : {}), ...objects, ...extra }), at, repo };
 }
 
 /** A git command in Avec's repository of the checkout at `root`. `work`: with that folder as its work tree (no index unless given). */
 export function avecGit(root: string, args: string[], options: { work?: boolean; env?: Record<string, string>; input?: string | Buffer; maxBuffer?: number } = {}): string {
   const { env } = avecEnv(root, options.work === true, options.env);
-  return execFileSync(GIT, ['--no-pager', ...args], { cwd: options.work ? root : gitHome(), env, encoding: 'utf8', input: options.input, maxBuffer: options.maxBuffer ?? 200_000_000, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+  return execSync({ args, env, cwd: options.work ? root : gitHome(), ...(options.input !== undefined ? { input: options.input } : {}) }, options.maxBuffer);
 }
 
 /** The same, off the event loop. */
@@ -280,12 +332,22 @@ export function avecGitAsync(root: string, args: string[], options: { work?: boo
 
 // Snapshots
 
-interface Step { args: string[]; env: Record<string, string>; cwd: string; input?: string }
+interface Step { args: string[]; env: Record<string, string>; cwd: string; input?: string | Buffer }
+/** A breath for the event loop between parts of a long walk; nothing runs. */
+interface Pause { pause: true }
+type Steps<T = string> = Generator<Step | Pause, T, string>;
 
-function execSync(step: Step): string {
-  return execFileSync(GIT, ['--no-pager', ...step.args], { cwd: step.cwd, env: step.env, encoding: 'utf8', input: step.input, maxBuffer: 500_000_000, stdio: [step.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+/** The one runner for git in Avec's repositories: each command finds the repository put back as Avec wrote it. */
+function repair(step: Step): void {
+  const dir = step.env.GIT_DIR;
+  if (dir && inside(dir, real(gitHome()))) ensureRepo(dir, dir.endsWith('-sha256.git') ? 'sha256' : 'sha1');
+}
+function execSync(step: Step, maxBuffer = 500_000_000): string {
+  repair(step);
+  return execFileSync(GIT, ['--no-pager', ...step.args], { cwd: step.cwd, env: step.env, encoding: 'utf8', input: step.input, maxBuffer, stdio: [step.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
 }
 function execAsync(step: Step, maxBuffer = 500_000_000): Promise<string> {
+  repair(step);
   return new Promise((done, fail) => {
     const child = execFile(GIT, ['--no-pager', ...step.args], { cwd: step.cwd, env: step.env, encoding: 'utf8', maxBuffer }, (error, stdout, stderr) => {
       if (error) return fail(Object.assign(error, { stderr, stdout }));
@@ -296,12 +358,11 @@ function execAsync(step: Step, maxBuffer = 500_000_000): Promise<string> {
   });
 }
 
-type Steps = Generator<Step, string, string>;
-
 /** Runs the steps one after another, here. */
-function drive(steps: Steps): string {
+function drive<T>(steps: Steps<T>): T {
   let next = steps.next();
   while (!next.done) {
+    if ('pause' in next.value) { next = steps.next(''); continue; }
     let out: string;
     try { out = execSync(next.value); } catch (error) { next = steps.throw(error); continue; }
     next = steps.next(out);
@@ -309,9 +370,10 @@ function drive(steps: Steps): string {
   return next.value;
 }
 /** Runs the steps one after another, off the event loop. */
-async function driveAsync(steps: Steps): Promise<string> {
+async function driveAsync<T>(steps: Steps<T>): Promise<T> {
   let next = steps.next();
   while (!next.done) {
+    if ('pause' in next.value) { await new Promise((r) => setImmediate(r)); next = steps.next(''); continue; }
     let out: string;
     try { out = await execAsync(next.value); } catch (error) { next = steps.throw(error); continue; }
     next = steps.next(out);
@@ -319,93 +381,156 @@ async function driveAsync(steps: Steps): Promise<string> {
   return next.value;
 }
 
+/** What a file looked like when it was last hashed, for the hint snapshots only. */
+interface Seen { size: number; mtime: number; ctime: number; ino: number; mode: number; oid: string }
+const seen = new Map<string, Map<string, Seen>>();
+
 /**
- * The working copy as a tree: every file on disk that is not ignored, and every file HEAD tracks, `.git` folders left
- * out. A git repository inside it (a submodule, a nested clone) is read as plain folders, so a change inside it is a
- * change; a worktree of the same repository inside it is a checkout of its own and is left out.
+ * The working copy as a tree, byte for byte as it is on disk: every file that is not ignored, every file HEAD tracks,
+ * and every `.gitignore` and `.gitattributes` whatever the ignore rules say, `.git` folders left out. Avec walks the
+ * folders itself and has git hash each file's raw bytes (`hash-object --no-filters`): no attribute (`text`, `eol`,
+ * `ident`, `working-tree-encoding`, a filter) changes what is read, and a folder that cannot be read fails the
+ * snapshot, as a file that cannot be read does. Git only says which paths the ignore rules match.
  *
- * By default through a brand-new index, which every file is hashed into: nothing a chat left anywhere can hide a
- * change. With `keep`, through an index kept between snapshots in Avec's repository (or in that folder), so git
- * rehashes only files whose size or time changed: a hint for what changed, never what decides whether something may
- * run. It is reset to HEAD each time, and taken afresh when it cannot be used.
+ * A git repository inside it (a submodule, a nested clone, a folder with any `.git` in it) is read as plain folders,
+ * so a change inside it is a change. Only a folder the project's own shared git folder lists as one of its worktrees
+ * (`worktrees/<name>/gitdir`) is left out, as a checkout of its own: never because of what the folder itself says.
+ *
+ * By default every file is hashed. With `keep`, a file whose size, times and inode are what they were when Avec last
+ * hashed it here is not hashed again: a hint for what changed, never what decides whether something may run.
  */
 export function snapshot(root: string, keep?: string | true): string {
-  const run = (index: string, reuse: boolean) => drive(snapshotSteps(root, index, reuse));
-  return withIndex(root, keep, run);
+  return drive(snapshotSteps(root, !!keep));
 }
 
-/** The same, off the event loop. Always through a fresh index: it is what decisions use. */
-export async function snapshotAsync(root: string): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), 'avec-index-'));
-  try {
-    return await driveAsync(snapshotSteps(root, join(dir, 'index'), false));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+/** The same, off the event loop. Every file hashed: it is what decisions use. */
+export function snapshotAsync(root: string): Promise<string> {
+  return driveAsync(snapshotSteps(root, false));
 }
 
-function withIndex(root: string, keep: string | true | undefined, run: (index: string, reuse: boolean) => string): string {
-  if (keep) {
-    let index: string;
-    if (keep === true) {
-      const { repo } = avecEnv(root, false);
-      index = join(repo, 'kept', `${sha(real(root))}.index`);
-    } else index = join(keep, `${sha(real(root))}.index`);
-    try {
-      mkdirSync(dirname(index), { recursive: true });
-      if (existsSync(index) && !statSync(index).isFile()) rmSync(index, { recursive: true, force: true });
-      return run(index, existsSync(index));
-    } catch {
-      // A kept index that cannot be used is dropped, and this snapshot is taken afresh.
-      try { rmSync(index, { recursive: true, force: true }); rmSync(`${index}.lock`, { force: true }); for (const f of readdirSync(dirname(index))) if (f.startsWith(`${index.split(sep).pop()}-`)) rmSync(join(dirname(index), f), { recursive: true, force: true }); } catch { /* Left as it is. */ }
+const nfc = mac ? (s: string) => s.normalize('NFC') : (s: string) => s;
+const ALWAYS = new Set(['.gitignore', '.gitattributes']);
+
+/** The folders a repository's shared git folder lists as its own worktrees, and Avec's takes: checkouts of their own. */
+function ownCheckouts(commons: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const common of new Set(commons)) {
+    let names: string[] = [];
+    try { names = readdirSync(join(common, 'worktrees')); } catch { continue; }
+    for (const name of names) {
+      const gitdir = read(join(common, 'worktrees', name, 'gitdir'))?.trim();
+      if (!gitdir) continue;
+      const file = resolve(join(common, 'worktrees', name), gitdir);
+      if (basename(file) === '.git') out.add(real(dirname(file)));
     }
   }
-  const dir = mkdtempSync(join(tmpdir(), 'avec-index-'));
-  try {
-    return run(join(dir, 'index'), false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  return out;
 }
 
-function* snapshotSteps(root: string, index: string, reuse: boolean): Steps {
+interface File { path: string; abs: string; mode: string; stat: Stats; oid?: string; link?: boolean }
+
+function* snapshotSteps(root: string, hint: boolean): Steps {
   const { env, at, repo } = avecEnv(root, false);
   const head = headOf(root).commit;
-  return yield* walk(root, at, repo, env, head, index, reuse);
-}
+  const started = Date.now();
+  const cache = hint ? seen.get(repo) : undefined;
+  const tmp = mkdtempSync(join(tmpdir(), 'avec-index-'));
+  try {
+    const none = join(tmp, 'none');
+    const step = (cwd: string, args: string[], input?: string | Buffer, extra: Record<string, string> = {}): Step =>
+      ({ args, env: { ...env, GIT_WORK_TREE: cwd, GIT_INDEX_FILE: join(tmp, 'index'), ...extra }, cwd, ...(input !== undefined ? { input } : {}) });
+    const files = new Map<string, File>();
+    const add = (path: string, abs: string, stat: Stats) => {
+      const key = mac ? nfc(path).toLowerCase() : path;
+      if (files.has(key)) return;
+      const link = stat.isSymbolicLink();
+      const mode = link ? '120000' : stat.mode & 0o100 ? '100755' : '100644';
+      const was = cache?.get(abs);
+      const same = was && was.size === stat.size && was.mtime === stat.mtimeMs && was.ctime === stat.ctimeMs && was.ino === stat.ino && was.mode === stat.mode;
+      files.set(key, { path, abs, mode, stat, link, ...(same ? { oid: was.oid } : {}) });
+    };
 
-/** One folder's tree, with the repositories inside it walked as folders of their own. */
-function* walk(dir: string, top: Located, repo: string, base: Record<string, string>, head: string | undefined, index: string, reuse: boolean): Steps {
-  const env = { ...base, GIT_WORK_TREE: dir, GIT_INDEX_FILE: index };
-  const step = (args: string[], input?: string): Step => ({ args, env, cwd: dir, ...(input !== undefined ? { input } : {}) });
-  if (head) {
-    if (reuse) {
-      try { yield step(['read-tree', '-m', head]); } catch { rmSync(index, { force: true }); yield step(['read-tree', head]); }
-    } else yield step(['read-tree', head]);
-    // Submodules HEAD records are read as the folders they are, below.
-    const links = (yield step(['ls-files', '-s', '-z'])).split('\0').filter((l) => l.startsWith('160000 ')).map((l) => l.slice(l.indexOf('\t') + 1));
-    if (links.length) yield step(['update-index', '--force-remove', '-z', '--stdin'], links.map((p) => `${p}\0`).join(''));
-  }
-  // Repositories inside the folder: git names each as a folder, and reads nothing in it.
-  const nested = (yield step(['ls-files', '-o', '--exclude-standard', '-z'])).split('\0').filter((p) => p.endsWith('/')).map((p) => p.slice(0, -1));
-  const walked: string[] = [];
-  for (const rel of nested) {
-    const inner = locate(join(dir, rel));
-    // A worktree of the same repository (or a take's, in Avec's own) is a checkout of its own: never part of this tree.
-    if (!inner || inner.common === top.common || inside(inner.common, real(gitHome()))) continue;
-    walked.push(rel);
-  }
-  yield step(['add', '-A', '--', '.', ...nested.map((rel) => `:(exclude,literal)${rel}`)]);
-  if (walked.length) {
-    for (const rel of walked) {
-      const subIndex = `${index}-${sha(rel)}`;
-      const sub = yield* walk(join(dir, rel), top, repo, base, undefined, subIndex, reuse && existsSync(subIndex));
-      if (!reuse) rmSync(subIndex, { force: true });
-      const entries = (yield step(['ls-tree', '-r', '-z', '--full-tree', sub])).split('\0').filter(Boolean);
-      if (entries.length) yield step(['update-index', '-z', '--index-info'], entries.map((e) => { const tab = e.indexOf('\t'); return `${e.slice(0, tab)}\t${rel}/${e.slice(tab + 1)}\0`; }).join(''));
+    // HEAD's files that are still there, first, so a path keeps HEAD's spelling.
+    if (head) {
+      for (const entry of (yield step(root, ['ls-tree', '-r', '-z', '--full-tree', head])).split('\0')) {
+        const tab = entry.indexOf('\t');
+        if (tab < 0 || entry.startsWith('160000 ')) continue;
+        const path = entry.slice(tab + 1);
+        const abs = join(root, path);
+        let stat;
+        try { stat = lstatSync(abs); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') continue;
+          throw error;
+        }
+        if (stat.isFile() || stat.isSymbolicLink()) add(path, abs, stat);
+      }
     }
+
+    const skip = ownCheckouts([at.common, repo]);
+    const avecs = real(gitHome());
+    let count = 0;
+    // One folder with its own ignore rules: the project's, or a repository inside it.
+    const scope = function* (dir: string, prefix: string): Steps<void> {
+      const out = yield step(dir, ['ls-files', '-o', '-i', '--exclude-standard', '--directory', '-z'], undefined, { GIT_INDEX_FILE: none });
+      const ignored = new Set(out.split('\0').filter(Boolean).map(nfc));
+      // Git names a folder whose files are all ignored and then its files too: that one is walked (its ignore files
+      // are in the tree). A folder a rule hides itself is named alone, and left out.
+      const entered = new Set<string>();
+      for (const path of ignored) for (let i = path.indexOf('/'); i >= 0 && i < path.length - 1; i = path.indexOf('/', i + 1)) entered.add(path.slice(0, i + 1));
+      const nested: [string, string][] = [];
+      const stack: [string, string][] = [[dir, '']];
+      while (stack.length) {
+        const [abs, rel] = stack.pop()!;
+        // A folder that cannot be read fails the snapshot: what is in it is not known.
+        const names = readdirSync(abs);
+        if (rel && names.includes('.git')) {
+          const own = real(abs);
+          if (!skip.has(own) && !inside(own, avecs)) nested.push([abs, `${prefix}${rel}/`]);
+          continue;
+        }
+        for (const raw of names) {
+          if (raw === '.git') continue;
+          if (++count % 500 === 0) yield { pause: true };
+          const name = nfc(raw);
+          const path = rel ? `${rel}/${name}` : name;
+          const child = join(abs, raw);
+          const stat = lstatSync(child);
+          if (stat.isDirectory()) { if (!ignored.has(`${path}/`) || entered.has(`${path}/`)) stack.push([child, path]); }
+          else if ((stat.isFile() || stat.isSymbolicLink()) && (!ignored.has(path) || ALWAYS.has(name))) add(prefix + path, child, stat);
+        }
+      }
+      for (const [abs, path] of nested) yield* scope(abs, path);
+    };
+    yield* scope(root, '');
+
+    // Raw bytes: a link's target, and every file as it is. A path git cannot take on a line is copied first.
+    const todo = [...files.values()].filter((f) => !f.oid);
+    if (todo.length) {
+      const sources = todo.map((f, i) => {
+        if (!f.link && !f.abs.includes('\n')) return f.abs;
+        const copy = join(tmp, `raw-${i}`);
+        writeFileSync(copy, f.link ? readlinkSync(f.abs, { encoding: 'buffer' }) : readFileSync(f.abs));
+        return copy;
+      });
+      const oids = (yield step(root, ['hash-object', '-w', '--no-filters', '--stdin-paths'], sources.map((s) => `${s}\n`).join(''))).split('\n');
+      todo.forEach((f, i) => {
+        const oid = oids[i]?.trim();
+        if (!oid || !OID.test(oid)) throw new Error(`Avec could not read ${f.path}.`);
+        f.oid = oid;
+      });
+    }
+    if (files.size) yield step(root, ['update-index', '-z', '--index-info'], [...files.values()].map((f) => `${f.mode} ${f.oid}\t${f.path}\0`).join(''));
+    const tree = (yield step(root, ['write-tree'])).trim();
+    if (hint) {
+      const next = new Map<string, Seen>();
+      // A file changed in the last two seconds may change again within the same time stamp: hashed next time too.
+      for (const f of files.values()) if (f.stat.mtimeMs < started - 2000) next.set(f.abs, { size: f.stat.size, mtime: f.stat.mtimeMs, ctime: f.stat.ctimeMs, ino: f.stat.ino, mode: f.stat.mode, oid: f.oid! });
+      seen.set(repo, next);
+    }
+    return tree;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
-  return (yield step(['write-tree'])).trim();
 }
 
 /** Files that differ between two trees. */
@@ -447,6 +572,86 @@ export function addAvecWorktree(root: string, dir: string, commit: string): void
 export function removeAvecWorktree(root: string, dir: string): void {
   try { avecGit(root, ['worktree', 'remove', '--force', dir]); } catch { rmSync(dir, { recursive: true, force: true }); }
   try { avecGit(root, ['worktree', 'prune']); } catch { /* Nothing to prune. */ }
+}
+
+/**
+ * Applies a patch between two of Avec's trees to the working copy only (the person's index and branch are left
+ * alone): applied blob to blob in a fresh index over the working copy as it is, then each changed file written byte
+ * for byte by Avec. Git never writes the folder, so no attribute converts or filters what lands there (git's own
+ * `apply` cannot run with attributes switched off). A path outside the folder, in a `.git`, or through a link is
+ * refused, and nothing is written.
+ */
+export async function applyToWorkTree(root: string, patch: string): Promise<void> {
+  if (!patch.trim()) return;
+  const tree = await snapshotAsync(root);
+  const dir = mkdtempSync(join(tmpdir(), 'avec-apply-'));
+  try {
+    const env = { GIT_INDEX_FILE: join(dir, 'index') };
+    await avecGitAsync(root, ['read-tree', tree], { env });
+    await avecGitAsync(root, ['apply', '--cached', '--whitespace=nowarn', '-'], { env, input: patch });
+    const next = (await avecGitAsync(root, ['write-tree'], { env })).trim();
+    const parts = (await avecGitAsync(root, ['diff-tree', '-r', '-z', '--no-renames', tree, next])).split('\0');
+    const changes: { mode: string; oid: string; status: string; path: string }[] = [];
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const head = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) (\w)/.exec(parts[i]!);
+      if (!head) throw new Error('git gave a change Avec could not read.');
+      changes.push({ mode: head[2]!, oid: head[4]!, status: head[5]!, path: parts[i + 1]! });
+    }
+    // Every path checked before anything is written.
+    for (const change of changes) {
+      const segments = change.path.split('/');
+      if (isAbsolute(change.path) || segments.some((s) => s === '' || s === '.' || s === '..' || s.toLowerCase() === '.git')) throw new Error(`${change.path} is not a path Avec writes.`);
+      let at = root;
+      for (const segment of segments.slice(0, -1)) {
+        at = join(at, segment);
+        try { if (lstatSync(at).isSymbolicLink()) throw new Error(`${change.path} goes through a link.`); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }
+    }
+    const { env: base } = avecEnv(root, false);
+    for (const change of changes) {
+      const file = join(root, change.path);
+      if (change.status === 'D' || change.mode === '000000') { rmSync(file, { force: true }); continue; }
+      const bytes = execFileSync(GIT, ['--no-pager', 'cat-file', 'blob', change.oid], { cwd: gitHome(), env: base, maxBuffer: 500_000_000, stdio: ['ignore', 'pipe', 'pipe'] });
+      mkdirSync(dirname(file), { recursive: true });
+      try { if (lstatSync(file).isSymbolicLink() || change.mode === '120000') rmSync(file, { force: true }); } catch { /* New. */ }
+      if (change.mode === '120000') symlinkSync(bytes.toString(), file);
+      else { writeFileSync(file, bytes); chmodSync(file, change.mode === '100755' ? 0o755 : 0o644); }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Keeps Avec's repository for a project from only growing: drops every ref under `refs/avec/` that `keep` does not
+ * want, points a ref at each tree in `trees` (what stills were drawn from), then packs what is kept and removes what
+ * nothing reaches and nothing has touched for an hour (a snapshot being taken now is never touched). Off the event
+ * loop.
+ */
+export async function tidyAvecRepo(root: string, keep: (ref: string) => boolean, trees: string[], expire = '1.hour.ago'): Promise<{ dropped: number }> {
+  const refs = (await avecGitAsync(root, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/avec/'])).split('\n').filter(Boolean).map((l) => l.split(' ') as [string, string]);
+  const want = new Set(trees.filter((t) => OID.test(t)));
+  const lines: string[] = [];
+  for (const [ref] of refs) {
+    if (ref.startsWith('refs/avec/stills/')) { if (!want.delete(ref.slice('refs/avec/stills/'.length))) lines.push(`delete ${ref}`); continue; }
+    if (!keep(ref)) lines.push(`delete ${ref}`);
+  }
+  for (const tree of want) {
+    try { if ((await avecGitAsync(root, ['cat-file', '-t', tree])).trim() === 'tree') lines.push(`update refs/avec/stills/${tree} ${tree}`); } catch { /* Gone already. */ }
+  }
+  if (lines.length) await avecGitAsync(root, ['update-ref', '--stdin'], { input: `${lines.join('\n')}\n` });
+  // Only Avec's own objects are packed (`-l`): the project's, read through alternates, stay where they are.
+  await avecGitAsync(root, ['repack', '-A', '-d', '-l', '-q', `--unpack-unreachable=${expire}`]);
+  await avecGitAsync(root, ['prune', `--expire=${expire}`]);
+  return { dropped: lines.filter((l) => l.startsWith('delete ')).length };
+}
+
+/** How much room Avec's repositories take on disk, all projects together. */
+export function avecGitBytes(): Promise<{ bytes: number; repos: number }> {
+  const dir = join(gitHome(), 'repos');
+  let repos = 0;
+  try { repos = readdirSync(dir).filter((n) => n.endsWith('.git')).length; } catch { return Promise.resolve({ bytes: 0, repos: 0 }); }
+  return new Promise((done) => execFile('/usr/bin/du', ['-sk', dir], { env: { PATH: '/usr/bin:/bin' } }, (error, out) => done({ bytes: error ? 0 : Number.parseInt(out, 10) * 1024, repos })));
 }
 
 /** The commit two commits share, in Avec's repository reading the project's objects. */

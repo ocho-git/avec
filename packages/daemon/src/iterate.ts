@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { levelOn, type Actor, type Here, type Id, type Iteration, type Lane, type LogEntry, type MapScreen, type ScreenMap, type Take } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
-import { addAvecWorktree, avecGitAsync, commitOf, diffTrees, keepTree, removeAvecWorktree, snapshot } from './git.ts';
+import { addAvecWorktree, applyToWorkTree, avecGitAsync, commitOf, diffTrees, keepTree, removeAvecWorktree, snapshot } from './git.ts';
 import { quote } from './delivery.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
@@ -321,13 +321,11 @@ export class Iterations {
 }
 
 async function applyPatch(root: string, patch: string): Promise<void> {
-  if (!patch.trim()) return;
-  // Applied by Avec's repository with the project's folder as its work tree: the working copy only, through none of
-  // the project's settings.
+  // Applied in Avec's repository and written by Avec: the working copy only, through none of the project's settings.
   try {
-    await avecGitAsync(root, ['apply', '--whitespace=nowarn', '-'], { work: true, input: patch });
+    await applyToWorkTree(root, patch);
   } catch (error) {
-    throw new Error(String((error as { stderr?: string }).stderr ?? '').trim() || 'git apply failed');
+    throw new Error(String((error as { stderr?: string }).stderr ?? '').trim() || (error instanceof Error ? error.message : 'git apply failed'));
   }
 }
 

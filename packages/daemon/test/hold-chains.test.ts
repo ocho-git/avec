@@ -89,6 +89,7 @@ async function addProject(w: World, p: Project, n: number): Promise<void> {
   // A worktree that builds the same way as its project needs no first-build answer; one that differs keeps its card.
   const first = w.own.store.state.runs?.[lane.id];
   if (!p.differs && first && first.allowedAt === undefined && (first.by.id === 'new-checkout' || first.firstBuild)) w.own.store.append(w.own.me, { type: 'run.allowed', laneId: lane.id, versionId: first.versionId, ...(first.by.id === 'new-checkout' ? {} : { firstBuild: true }) });
+  await w.own.runs.answered();
   // A simulator chosen for it: what lets a build after a yes be seen (the capture fails at once: no screen map).
   if (p.device !== false && !p.differs) await fetch(`${w.at}/capture`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd, device: fakeSim(n) }) });
 }
@@ -222,7 +223,7 @@ const cut = (name: string, base: string): Step => async (w) => { await addProjec
 /** Held turns go quiet after this long. */
 const quiet = (ms: number): Step => (w) => { w.quiet = ms; w.own.runs.quietMs = ms; };
 /** Time passes, and Avec's own clock looks at held turns. */
-const later = (ms: number): Step => async (w) => { await sleep(ms); w.own.runs.tick(); };
+const later = (ms: number): Step => async (w) => { await sleep(ms); await w.own.runs.tick(); };
 /** The Avec from before (6c32fcb) reads the same store: does it hold the project, and for whom? */
 const before = (project: string, holds: string | undefined): Step => (w) => {
   const store = w.own.store;
@@ -356,16 +357,23 @@ const codex = (project: string, sid: string, event: string, tool?: string): Step
 /** A tool call whose hook reached Avec after the hook had given up waiting. */
 const lateTool = (project: string, sid: string, name: string): Step => async (w) => { await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: w.lanes[project]!.repoRoot, tool_name: name, tool_input: {} }, `?tools=1&sent=${Date.now() - 5000}&wait=4000`); };
 const restartNow: Step = async (w) => { await w.restart(); };
+/** Writes the project's `.git/commondir` (or removes it): where git, and Avec, take its shared git folder to be. */
+const commonDir = (project: string, to: string | undefined): Step => (w) => {
+  const file = join(w.lanes[project]!.repoRoot, '.git', 'commondir');
+  if (to === undefined) rmSync(file, { force: true });
+  else writeFileSync(file, `${to}\n`);
+};
 /** A chat hides its edit from the index Avec keeps between snapshots: marks the file unchanged there, tells git not to trust times, and puts the file's time back. */
 const hideInKeptIndex = (project: string): Step => (w) => {
   const lane = w.own.store.state.lanes[w.lanes[project]!.id]!;
   const root = lane.repoRoot;
   w.own.lanes.hint(lane);
   const repo = avecRepoFor(root);
-  const index = join(repo, 'kept', `${createHash('sha1').update(realpathSync(root)).digest('hex').slice(0, 20)}.index`);
   const file = join(root, 'A.swift');
   const time = statSync(file).mtime;
-  execFileSync('git', ['update-index', '--assume-unchanged', 'A.swift'], { cwd: root, env: { ...process.env, GIT_DIR: repo, GIT_WORK_TREE: root, GIT_INDEX_FILE: index } });
+  // An index where an older Avec kept one: nothing reads it now.
+  mkdirSync(join(repo, 'kept'), { recursive: true });
+  writeFileSync(join(repo, 'kept', `${createHash('sha1').update(realpathSync(root)).digest('hex').slice(0, 20)}.index`), 'DIRC planted');
   // And the same in Avec's own repository's settings, which a chat (the same user) can write too.
   execFileSync('git', ['config', 'core.checkStat', 'minimal'], { env: { ...process.env, GIT_DIR: repo } });
   execFileSync('git', ['config', 'core.trustctime', 'false'], { env: { ...process.env, GIT_DIR: repo } });
@@ -1087,6 +1095,33 @@ const rows: Row[] = [
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
     ],
   },
+  {
+    name: 'K1: pointing the project’s git folder elsewhere never moves it out from under its mark, and the card says so',
+    projects: [{ name: P }],
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['`commondir` names the same folder in other letters: the same repository', commonDir(P, '../.GIT'), {}],
+      ['the owner’s capture waits, the card as it was', ownerCapture(P), { refused: true, card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['`commondir` names another folder', commonDir(P, '../elsewhere/.git'), {}],
+      ['the owner’s capture waits: still marked, and the card says the git folder changed', ownerCapture(P), { refused: true, card: { p: 'Anna (unread)' }, mark: { p: 'Anna (wrote)' } }],
+      ['a yes while it points elsewhere builds nothing', yes(P), { built: 0 }],
+      ['`commondir` is gone again', commonDir(P, undefined), {}],
+      ['a yes builds it: nothing changed, so the version is the one on the card', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'K2: a mark found only beside the older Avec’s key is restored as it was, the write with it',
+    projects: [{ name: P }],
+    noRestart: 'restarts in its own step',
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['the mark itself is lost, and Avec restarts', async (w) => { const lane = w.own.store.state.lanes[w.lanes[P]!.id]!; w.own.store.deleteMeta(`mark:${w.own.lanes.repoOf(lane)}`); await w.restart(); }, { mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true, card: { p: 'Anna' } }],
+      ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
 ];
 
 for (const row of rows) {
@@ -1099,7 +1134,9 @@ for (const row of rows) {
         for (const [what, step, expect] of row.steps) {
           w.refused = undefined;
           await step(w);
+          await w.own.runs.answered();
           await sleep(150);
+          await w.own.runs.answered();
           if (restarts) await w.restart();
           Object.assign(now.card, expect.card);
           Object.assign(now.mark, expect.mark);
@@ -1142,8 +1179,10 @@ test('a take: its card names everyone whose words are in it, and waits for a yes
   const takeCard = store.state.runs!.tk_000001!;
   assert.deepEqual([takeCard.by.name, ...(takeCard.others ?? []).map((o) => o.name)].sort(), ['Anna', 'Cy']);
   store.append(me, { type: 'run.declined', laneId: 'tk_000001', versionId: 'v_take01' });
+  await runs.answered();
   assert.equal(store.state.runs!.tk_000001!.declinedAt, undefined, 'a take is left unpicked, never said no to');
   store.append(me, { type: 'run.allowed', laneId: 'tk_000001', versionId: 'v_take01' });
+  await runs.answered();
   await sleep(5);
   assert.equal(built, 1);
   } finally { runs.close(); store.close?.(); }

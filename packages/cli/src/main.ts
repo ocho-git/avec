@@ -461,10 +461,11 @@ try {
       console.log(state ? `Running on ${base}: ${state.lanes} project${state.lanes === 1 ? '' : 's'}. ${state.listening ? 'A chat is listening for comments.' : 'No chat is listening: open Claude Code in a project to pick up comments.'}` : 'Not running.');
       const update = newerAvec(state);
       if (update) console.log(update);
-      const stills = state ? ((await fetch(`${base}/stills`, { headers: ownerHeaders(), signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.json() : undefined), () => undefined)) as { stills: number; tiles: number; bytes: number; files: number; keepDays: number | null; old: { stills: number; bytes: number } } | undefined) : undefined;
+      const stills = state ? ((await fetch(`${base}/stills`, { headers: ownerHeaders(), signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.json() : undefined), () => undefined)) as { stills: number; tiles: number; bytes: number; files: number; keepDays: number | null; old: { stills: number; bytes: number }; git?: { bytes: number; repos: number } } | undefined) : undefined;
       if (stills) {
         const mb = (n: number) => `${(n / 1e6).toFixed(1)} MB`;
         console.log(`Screens: ${stills.stills} kept, ${mb(stills.bytes)}.${stills.files ? ` ${stills.files} still to move over.` : ''}`);
+        if (stills.git?.repos) console.log(`Avec’s copies of your projects’ versions: ${mb(stills.git.bytes)} for ${stills.git.repos} project${stills.git.repos === 1 ? '' : 's'}. Each project keeps its last 50 versions and what a card, a take or a screen still needs; the rest is cleared every 6 hours.`);
         if (stills.old.stills) console.log(stills.keepDays ? `Screens older than ${stills.keepDays} days that nothing shows any more are cleared daily; ${stills.old.stills} are waiting (${mb(stills.old.bytes)}).` : `${stills.old.stills} screens are older than 30 days and shown nowhere; clearing them would free ${mb(stills.old.bytes)}. To clear such screens daily, set "keepStillsDays": 30 in settings.json.`);
       }
       break;
