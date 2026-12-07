@@ -1250,9 +1250,23 @@ export class Lanes {
     let settled = false;
     this.#waiters.get(sessionId)!.finish({
       status: 200, text: offered.text,
-      ack: () => { if (!settled) { settled = true; this.#ack(sessionId); } },
+      ack: () => { if (!settled) { settled = true; this.#ack(sessionId); this.#resumed(sessionId, laneId); } },
       nack: () => { if (!settled) { settled = true; this.#nack(sessionId); } },
     });
+  }
+
+  /**
+   * An idle chat took comments through its Stop hook's long poll: its blocked Stop continues the same turn with no
+   * UserPromptSubmit, so the turn starts here, as for Codex. Until its next Stop the chat counts as working: what it
+   * changes is one change, and a card held for its owner waits for it to finish.
+   */
+  #resumed(sessionId: string, laneId: Id): void {
+    const lane = own(this.store.state.lanes, laneId);
+    const session = this.#sessions.get(sessionId);
+    if (!lane || !session || this.#runningHere(sessionId)) return;
+    session.baseTree = this.snap(lane);
+    this.#watched(sessionId);
+    this.store.append({ kind: 'agent', agent: session.agent, laneId, sessionId }, { type: 'turn.started', turnId: newId('turn'), laneId, sessionId });
   }
 
   /**

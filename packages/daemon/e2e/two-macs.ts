@@ -15,6 +15,8 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
+import { apply, emptyState } from '@avec/protocol';
+import { heldChange, heldLine, requestLine, requestState } from '../../canvas/src/model/asks.ts';
 
 const REPO = new URL('../../../', import.meta.url).pathname;
 const CLI = join(REPO, 'packages/cli/src/main.ts');
@@ -286,6 +288,12 @@ try {
   await claude.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'toolu_one', tool_input: { file_path: join(kitchen.root, 'Button.txt') } });
   writeFileSync(join(kitchen.root, 'Button.txt'), 'Order now\n');
   await claude.hook('PostToolUse', { tool_name: 'Edit', tool_use_id: 'toolu_one', tool_input: { file_path: join(kitchen.root, 'Button.txt') }, tool_response: { ok: true } });
+  // A second edit in the same turn: a second version of the same change, which must not make a second card.
+  await sleep(1200);
+  await claude.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'toolu_two', tool_input: { file_path: join(kitchen.root, 'Button.txt') } });
+  writeFileSync(join(kitchen.root, 'Button.txt'), 'Order now!\n');
+  await claude.hook('PostToolUse', { tool_name: 'Edit', tool_use_id: 'toolu_two', tool_input: { file_path: join(kitchen.root, 'Button.txt') }, tool_response: { ok: true } });
+  await sleep(1200);
   const reply = await claude.tool('POST', '/tools/reply', { thread: hello.thread.id, receipt: context.receipt, status: 'done', text: 'The button now says Order now.', agent: 'claude', session: claude.session });
   check('the stub chat reads the thread and replies', typeof context.receipt === 'string' && !reply.error, JSON.stringify(reply).slice(0, 300));
   await claude.hook('Stop', { stop_hook_active: false, last_assistant_message: 'Done.' });
@@ -298,12 +306,30 @@ try {
   check('the owner\'s Mac holds the change for his yes, naming her', card.op.by?.name === 'Anna' || (card.op.others ?? []).some((o: any) => o.name === 'Anna'), JSON.stringify(card.op));
   const annaReply = await annaRoom.find('the chat\'s reply', (e) => e.op.type === 'comment.added' && e.op.comment.threadId === hello.thread.id && e.op.comment.author.kind === 'agent');
   check('the friend sees the reply, one line', !annaReply.op.comment.text.includes('\n'), annaReply.op.comment.text);
-  const annaCard = annaRoom.ops('run.waiting').find((e) => e.op.versionId === card.op.versionId);
-  console.log(`  the friend's page ${annaCard ? 'also shows' : 'does not show'} the hold card`);
+  // One card for one change: asked at most once while the chat still works on it (with no yes to give), and once more,
+  // in the same place, when it stops. Never once per version.
+  const asked = jipLocal.ops('run.waiting').filter((e) => e.op.laneId === jipLane.id && e.op.by?.id !== 'new-checkout');
+  check('one card for one change: at most once while the chat works, then once when it stops', asked.filter((e) => e.op.working).length <= 1 && asked.filter((e) => !e.op.working).length === 1 && !card.op.working, asked.map((e) => `${e.op.versionId}${e.op.working ? ' (working)' : ''}`).join(', '));
+  // The friend: status only, from the room's log as her page has it.
+  const herView = (upTo?: (e: any) => boolean) => {
+    const state = emptyState();
+    for (const e of annaRoom.entries()) { apply(state, e); if (upTo?.(e)) break; }
+    const viewer = { me: anna.id ?? null, here: {}, online: null, names: new Map(members.members.map((m: any) => [m.id, m.name])) };
+    const lane = state.lanes[laneId];
+    const held = heldChange(state, lane, viewer);
+    const r = requestState(state, hello.thread.id, viewer);
+    return { lane: held && heldLine(held.owner, held.answer), thread: r && requestLine(r) };
+  };
+  await until('the friend\'s page has the card', () => annaRoom.ops('run.waiting').find((e) => e.op.versionId === card.op.versionId));
+  const waitingForHim = herView();
+  check('the friend sees "Waiting for Jip’s yes" on her request\'s thread and on the project, no card', waitingForHim.lane === 'Waiting for Jip’s yes' && waitingForHim.thread === 'Waiting for Jip’s yes', JSON.stringify(waitingForHim));
 
   // 6. Yes on the owner's page: exactly that version builds (the stub build) and its still reaches the friend.
   const yes = await jipLocal.propose({ type: 'run.allowed', laneId: jipLane.id, versionId: card.op.versionId });
   check('the owner says yes on his page', yes.t === 'ack', JSON.stringify(yes));
+  await annaRoom.find('the owner\'s yes', (e) => e.op.type === 'run.allowed' && e.op.versionId === card.op.versionId);
+  const saidYes = herView((e) => e.op.type === 'run.allowed' && e.op.versionId === card.op.versionId);
+  check('then "Jip said yes · building"', saidYes.lane === 'Jip said yes · building' && saidYes.thread === 'Jip said yes · building', `${JSON.stringify(saidYes)} ${JSON.stringify(annaRoom.entries().filter((e) => e.op.type.startsWith('run.')).map((e) => ({ seq: e.seq, origin: e.origin, actor: e.actor.kind, ...e.op, signed: undefined })))}`);
   const built = await annaRoom.find('the new still', (e) => e.op.type === 'frame.captured' && e.op.frame.laneId === laneId && e.op.frame.versionId !== frame.op.frame.versionId, 60_000);
   check('the friend sees the result: a still of the version the yes let through', built.op.frame.versionId === card.op.versionId, `${built.op.frame.versionId} vs ${card.op.versionId}`);
 

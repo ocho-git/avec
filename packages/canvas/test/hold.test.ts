@@ -20,10 +20,12 @@ test('your own edits are a fact on the one line; a first build is a note with an
   assert.deepEqual(view.actions, ['firstBuild', 'decline', 'build']);
 });
 
-test('a chat still working is a note that sorts itself out; the answers stay', () => {
+test('a chat still working is a note; a yes waits until it stops, a no does not', () => {
   const view = holdView({ ...base, working: true });
-  assert.deepEqual(view.notes, [{ tone: 'wait', text: 'A chat is still working in this project. This asks again when it stops.' }]);
-  assert.deepEqual(view.actions, ['decline', 'build']);
+  assert.deepEqual(view.notes, [{ tone: 'wait', text: 'A chat is still working in this project. You can answer when it stops.' }]);
+  assert.deepEqual(view.actions, ['decline']);
+  assert.match(view.title, /^.+ in .+$/);
+  assert.doesNotMatch(view.title, /is ready/);
 });
 
 test('a change Avec could not read says why in plain words, and what to do if it stays that way', () => {
@@ -62,8 +64,8 @@ test('a new worktree, a queued yes and a yes not taken', () => {
 
 test('asked again after a yes says so, before anything else', () => {
   const view = holdView({ ...base, again: true, working: true });
-  assert.deepEqual(view.notes.map((n) => n.text), ['Changed since you said yes, so it asks again.', 'A chat is still working in this project. This asks again when it stops.']);
-  assert.deepEqual(view.actions, ['decline', 'build']);
+  assert.deepEqual(view.notes.map((n) => n.text), ['Changed since you said yes, so it asks again.', 'A chat is still working in this project. You can answer when it stops.']);
+  assert.deepEqual(view.actions, ['decline']);
 });
 
 test('a change Avec cannot read offers no build: Don’t build and Try again (on the Mac’s own page)', () => {

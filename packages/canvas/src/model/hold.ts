@@ -12,6 +12,8 @@ export interface HoldInput {
   whose: string;
   /** The worktrees a yes builds: "Checkout", "Checkout and Onboarding". */
   where: string;
+  /** The name already shown above the card (the home list's project heading): left out of the title when it is all `where` says. */
+  shownAbove?: string;
   /** "this Mac", "Bo’s Mac". */
   mac: string;
   /** The letter of a take, when the change is one. */
@@ -28,7 +30,7 @@ export interface HoldInput {
   again?: boolean;
   /** Why Avec could not read the change, as the Mac says it. */
   unread?: string;
-  /** A chat's tool that may change files was still running when this was asked. */
+  /** A chat still works on the change: the card is there once, and its yes waits until the chat stops. */
   working?: boolean;
   /** The project's own dev server keeps reloading these edits: Avec did not start it, so cannot stop it. */
   ownServer?: boolean;
@@ -73,6 +75,7 @@ export function holdView(input: HoldInput): HoldView {
   const notes: HoldNote[] = [];
   const answers = !input.untrusted;
   const what = input.take ? `take ${input.take}` : 'change';
+  const inWhere = input.shownAbove !== undefined && input.shownAbove === input.where ? '' : ` in ${input.where}`;
 
   if (input.kind === 'queued') {
     return { quiet: true, title: `Building when ${input.agent === 'codex' ? 'Codex' : 'Claude'} finishes`, meta: `${input.whose} ${what} in ${input.where}`, notes, actions: [] };
@@ -97,7 +100,7 @@ export function holdView(input: HoldInput): HoldView {
     const plain = where ? why.replace(/^The project’s /, `${where}’s `) : why;
     notes.push({ tone: 'warn', text: `Avec can’t read the change. ${plain.replace(/([^.])$/, '$1.')} Nothing builds until it can. ${fix}` });
   }
-  if (input.working && input.kind === 'waiting') notes.push({ tone: 'wait', text: 'A chat is still working in this project. This asks again when it stops.' });
+  if (input.working && input.kind === 'waiting') notes.push({ tone: 'wait', text: 'A chat is still working in this project. You can answer when it stops.' });
   if (input.ownServer) notes.push({ tone: 'warn', text: 'Your own dev server keeps reloading these edits. Stop it until you answer: Avec only stops what it started.' });
   if (input.untrusted) notes.push({ tone: 'wait', text: input.untrusted });
 
@@ -131,10 +134,11 @@ export function holdView(input: HoldInput): HoldView {
   if (input.firstBuild) notes.unshift({ tone: 'wait', text: `Its build commands haven’t run on ${input.mac} yet. You can allow just the first build.` });
   return {
     quiet: false,
-    title: input.unread ? `Avec can’t read ${input.whose} ${what} in ${input.where}` : `${input.whose} ${what} is ready in ${input.where}`,
+    title: input.unread ? `Avec can’t read ${input.whose} ${what}${inWhere}` : input.working ? `${input.whose} ${what}${inWhere}` : `${input.whose} ${what} is ready${inWhere}`,
     meta: facts.filter(Boolean).join(' · ') || undefined,
     notes,
     // Unreadable: nothing would build, so the main answer is not offered; Try again reads it again.
-    actions: answers ? (input.unread ? [...(input.take ? [] : ['decline' as const]), ...(input.mayRecheck ? ['recheck' as const] : [])] : [...(input.firstBuild ? ['firstBuild' as const] : []), ...(input.take ? [] : ['decline' as const]), 'build']) : [],
+    // While a chat still works on it, only Don't build (and the first build alone): a yes waits until it stops.
+    actions: answers ? (input.unread ? [...(input.take ? [] : ['decline' as const]), ...(input.mayRecheck ? ['recheck' as const] : [])] : [...(input.firstBuild ? ['firstBuild' as const] : []), ...(input.take ? [] : ['decline' as const]), ...(input.working ? [] : ['build' as const])]) : [],
   };
 }

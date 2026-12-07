@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { apply, emptyState, type Actor, type Lane, type Op } from '@avec/protocol';
-import { asksIn, grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, requestLine, requestState, waitingOnMe, type Viewer } from '../src/model/asks.ts';
+import { asksIn, grantsOn, heldChange, heldLine, laneOffline, mayPrompt, newlyRaised, othersRunning, requestLine, requestState, waitingOnMe, type Viewer } from '../src/model/asks.ts';
 import { threadRows } from '../src/model/inbox.ts';
 
 type Person = Actor & { kind: 'person' };
@@ -97,4 +97,42 @@ test('a held request: the owner is told why and what to do, anyone else that it 
   add({ kind: 'system' }, { type: 'delivery.held', laneId: 'lane_zw', agent: 'claude', commentIds: ['c_h1'], note: 'Avec does not know yet whether the chat asks before it acts.' });
   const unknown = requestState(state, 'th_h1', as('p_jip'));
   assert.match((unknown && requestLine(unknown)) ?? '', /^Held: Avec does not know yet whether your chat asks before it acts\. Send a message in it, or answer here\.$/);
+});
+
+test('a held change, for whoever asked: "Waiting for Jip’s yes" on her thread and the lane, then his answer; the owner has the card', () => {
+  const { state, add, say } = canvas();
+  add(jip, { type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 2 });
+  say(anna, 'a1', '@claude make it pink');
+  say(anna, 'a0', '@claude an older one');
+  add({ kind: 'system' }, { type: 'comment.delivered', commentId: 'c_a0', sessionId: 's0' } as Op);
+  add({ kind: 'system' }, { type: 'comment.delivered', commentId: 'c_a1', sessionId: 's1' } as Op);
+  const delivered = state.delivered['c_a1']!.at;
+  add({ kind: 'system' }, { type: 'run.waiting', laneId: 'lane_zw', versionId: 'v1', by: { id: 'p_anna', name: 'Anna' }, since: delivered, working: true });
+
+  const line = (who: string, th = 'th_a1') => { const r = requestState(state, th, as(who)); return r && requestLine(r); };
+  assert.equal(line('p_anna'), 'Waiting for Jip’s yes', 'while the chat still works, too');
+  const held = heldChange(state, lane, as('p_anna'));
+  assert.equal(held && heldLine(held.owner, held.answer), 'Waiting for Jip’s yes', 'on the lane');
+  assert.equal(heldChange(state, lane, as('p_jip')), null, 'the owner has the card instead');
+  assert.equal(line('p_jip'), null, 'and the usual line on the thread');
+  assert.equal(line('p_anna', 'th_a0'), null, 'a request from before the change is not in it');
+  assert.equal(heldChange(state, lane, as('p_bo')) && heldLine('Jip', 'waiting'), 'Waiting for Jip’s yes', 'anyone else sees the lane line, never the card');
+  assert.equal(line('p_bo'), 'Waiting for Jip’s yes', 'and on the thread of the request in it');
+
+  add({ kind: 'system' }, { type: 'run.waiting', laneId: 'lane_zw', versionId: 'v2', by: { id: 'p_anna', name: 'Anna' }, since: delivered });
+  // The owner's answers, as the room has them from his Mac (born there, checked there).
+  const fromMac = (op: Op) => apply(state, { seq: state.seq + 1, at: state.seq + 5000, actor: jip, op, origin: { host: 'host_mac', seq: state.seq + 1 } });
+  fromMac({ type: 'run.allowed', laneId: 'lane_zw', versionId: 'v2' });
+  assert.equal(line('p_anna'), 'Jip said yes · building');
+  add({ kind: 'system' }, { type: 'run.closed', laneId: 'lane_zw' });
+  assert.equal(line('p_anna'), null, 'built: the usual line again');
+  assert.equal(heldChange(state, lane, as('p_anna')), null);
+
+  add({ kind: 'system' }, { type: 'run.waiting', laneId: 'lane_zw', versionId: 'v3', by: { id: 'p_anna', name: 'Anna' }, since: delivered });
+  fromMac({ type: 'run.declined', laneId: 'lane_zw', versionId: 'v3' });
+  assert.equal(line('p_anna'), 'Jip said no');
+
+  // A new worktree's first build is the owner's own: nobody else is told it waits.
+  add({ kind: 'system' }, { type: 'run.waiting', laneId: 'lane_zw', versionId: 'v4', by: { id: 'new-checkout', name: 'zwaailicht' } });
+  assert.equal(heldChange(state, lane, as('p_anna')), null);
 });

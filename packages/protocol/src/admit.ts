@@ -179,6 +179,8 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       const back = proposed.type === 'run.allowed' && !firstOnly && proposed.back === true;
       const open = firstOnly ? run.firstBuild === true && run.allowedAt === undefined : back ? runDeclined(run) : proposed.type === 'run.allowed' ? runOpen(run) || runDeclined(run) : runOpen(run);
       if (!open) return 'That change is not the one waiting any more.';
+      // While a chat still works on the change, a yes would be for a version it is still changing: asked again when it stops.
+      if (proposed.type === 'run.allowed' && !firstOnly && !back && run.working && runOpen(run)) return 'A chat is still working on this change. Answer when it stops.';
       const signed = deviceSigOf(proposed.signed);
       // Bound to the card it was given on, as it was then. A signed answer says so itself (the signature covers it);
       // one from the Mac's own page, taken at once, is for the card as it is now.

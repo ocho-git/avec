@@ -183,6 +183,10 @@ test('a comment tagged for the agent wakes the idle session, once', async () => 
   assert.equal((await fetch(`${base}/wait?session=s1`, { headers: agent() })).status, 204, 'the same comment is not delivered twice');
   // The delivery is logged from inside the comment's own notification. A canvas must still get entries in order.
   assert.deepEqual(c.seqs, c.seqs.map((_, i) => i + 1), 'entries reach a canvas in order, with no gaps');
+  // Taking the comment continued the chat's turn (its Stop was blocked): it is working until it stops again.
+  assert.ok(daemon.store.state.running['s1'], 'the woken chat counts as working');
+  await hook('Stop', 's1');
+  assert.equal(daemon.store.state.running['s1'], undefined, 'and stops at its next Stop');
   c.close();
 });
 

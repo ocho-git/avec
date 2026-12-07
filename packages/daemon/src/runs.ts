@@ -802,6 +802,11 @@ export class Runs {
     // Said yes to these very versions, waiting for a turn to end: the card says so as it is.
     if (same && card.allowedAt !== undefined && mark.yes && sameVersions(mark.yes.versions, want.versions)) return;
     const no = mark.no;
+    // One card for one change: while a chat still works on it, the card is asked once, not again as each version
+    // lands. It is asked again, in the same place, once the chat stops, and only then can it be said yes to, so no yes
+    // is ever given to a version the chat is still changing.
+    if (card && runOpen(card) && card.working && want.working && card.by.id !== NEW_CHECKOUT_BY && names(card, want.people) && !!card.mine === want.mine
+      && !no && !!card.firstBuild === first && card.unread === want.unread && sameLanes(card.also, also)) return;
     // Asked again after a yes: the yes no longer covers what would be built. Kept on the card until it is answered.
     const repo = this.lanes.repoOf(lane);
     const again = (!!card && card.by.id !== NEW_CHECKOUT_BY && card.allowedAt !== undefined && !card.back) || this.#againAfterYes.has(repo) || (!!card?.again && runOpen(card) && !no);
@@ -1202,4 +1207,10 @@ function read<T>(text: string | undefined): T | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The same worktrees, whatever versions they are at. */
+function sameLanes(a: readonly { laneId: Id }[] | undefined, b: readonly { laneId: Id }[]): boolean {
+  const x = new Set((a ?? []).map((e) => e.laneId));
+  return x.size === b.length && b.every((e) => x.has(e.laneId));
 }
