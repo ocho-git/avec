@@ -272,6 +272,10 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             return false;
           }
         },
+        sendSelected(laneId: string, text: string | null): boolean {
+          if (!live || !socket) return false;
+          try { socket.send(JSON.stringify({ t: 'selected', laneId, text } satisfies ClientMessage)); return true; } catch { return false; }
+        },
         sendPresence(presence: Presence): boolean {
           if (!live || !socket) return false;
           try {

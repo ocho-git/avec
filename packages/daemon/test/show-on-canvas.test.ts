@@ -35,3 +35,30 @@ test('the chat shows a screen or a thread on the open canvas, and a wrong name s
   await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual(got, [{ t: 'show', laneId: lane.id, screenId: 'Checkout' }]);
 });
+
+test('what the owner selected rides along with the chat’s next prompt, once per selection', async (t) => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'avec-selected-')));
+  const root = join(scratch, 'project');
+  mkdirSync(root);
+  execFileSync('git', ['init', '-q', '-b', 'main', root]);
+  writeFileSync(join(root, 'A.swift'), 'let a = 1\n');
+  const own = await startDaemon({ port: 0, home: join(scratch, 'home'), tidyStills: false });
+  t.after(async () => { await own.close(); rmSync(scratch, { recursive: true, force: true }); });
+  const lane = own.lanes.register(root, own.me.id);
+  const ws = new WebSocket(`ws://127.0.0.1:${own.port}/sync`, { headers: { 'x-avec-owner': own.ownerKey } });
+  await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
+  t.after(() => ws.close());
+  const prompt = async (sid: string) => {
+    const r = await fetch(`http://127.0.0.1:${own.port}/hooks?tools=1`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: sid, cwd: root, permission_mode: 'default', prompt: 'make this bigger' }) });
+    const text = await r.text();
+    await fetch(`http://127.0.0.1:${own.port}/hooks?tools=1`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-agent': own.agentKey }, body: JSON.stringify({ hook_event_name: 'Stop', session_id: sid, cwd: root, permission_mode: 'default' }) });
+    return text ? (JSON.parse(text).hookSpecificOutput?.additionalContext as string) : '';
+  };
+  ws.send(JSON.stringify({ t: 'selected', laneId: lane.id, text: 'Checkout › Pay button (PayButton.swift) ' }));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(await prompt('s1'), 'Avec · selected on the canvas: "Checkout › Pay button (PayButton.swift)". When the person says "this" or "here", they likely mean it.');
+  assert.equal(await prompt('s1'), '', 'once per selection');
+  ws.send(JSON.stringify({ t: 'selected', laneId: lane.id, text: null }));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(await prompt('s2'), '', 'nothing selected, nothing said');
+});

@@ -276,7 +276,7 @@ Track B comes before setup because it changes what setup has to install.
 | B1 · worktree sessions as lanes | Done; the project page does not list them under their project yet | Nothing |
 | B2 · a version every turn, hand edits through git | Done | Nothing |
 | B2 · `show_on_canvas` | Done: a screen (by id or title, with a state) or a thread; every open page of this Mac's canvas follows it on the lane it shows | Nothing |
-| B3 · selection travels with the next prompt | Not started | Nothing |
+| B3 · selection travels with the next prompt | Done for the chat: what the owner selects on this Mac's canvas (a screen, an element and its source file, or a thread) is added to the chat's next prompt, once per selection. The chip above the prompt in the app is not built | Nothing |
 | B4 · three-part quiet delivery, quiet tool rows, status line | Done; not seen in the app | Jip's check 9. The command line delivers through the prompt hook instead, which `npm run e2e:claude` checks |
 | B4 · bursts as one line | Done | Nothing |
 | B4 · pace per lane, the band, the pane | Not started (decided: not now) | Nothing |

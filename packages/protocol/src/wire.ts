@@ -24,6 +24,8 @@ export interface Presence {
 }
 
 export type ClientMessage =
+  /** What the owner has selected on this Mac's canvas, in words, for the lane's chat's next prompt; null when nothing. */
+  | { t: 'selected'; laneId: string; text: string | null }
   | { t: 'conversations'; targets: ChatTarget[] }
   | { t: 'conversationCommand'; command: ConversationCommand }
   | { t: 'conversationItems'; update: ConversationUpdate; to: string }
@@ -161,6 +163,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     const presence = parsePresence(o.presence);
     return presence && { t: 'presence', presence };
   }
+  if (o.t === 'selected' && typeof o.laneId === 'string' && o.laneId.length <= 200 && (o.text === null || (typeof o.text === 'string' && o.text.length <= 400))) return { t: 'selected', laneId: o.laneId, text: o.text as string | null };
   if (o.t === 'chat' && (o.laneId === null || (typeof o.laneId === 'string' && o.laneId.length <= 200))) return { t: 'chat', laneId: o.laneId };
   if (o.t === 'chatItems' && typeof o.laneId === 'string') {
     const items = parseChatItems(o.items);
@@ -194,6 +197,12 @@ export function parseServerMessage(raw: string): ServerMessage | null {
     const you = o.you as { host?: unknown; owner?: { id?: unknown; name?: unknown }; canvasOwner?: unknown } | undefined;
     const known = you && typeof you.host === 'string' && typeof you.owner?.id === 'string' && typeof you.owner.name === 'string' ? { you: { host: you.host, owner: { id: you.owner.id, name: you.owner.name }, ...(typeof you.canvasOwner === 'string' ? { canvasOwner: you.canvasOwner } : {}) } } : {};
     return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(o.workStatus === true ? { workStatus: true } : {}), ...(o.pong === true ? { pong: true } : {}), ...(typeof o.person === 'string' ? { person: o.person } : {}), ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}), ...known };
+  }
+  if (o.t === 'show' && typeof o.laneId === 'string') {
+    const str = (v: unknown) => (typeof v === 'string' && v.length <= 200 ? v : undefined);
+    const screenId = str(o.screenId), stateId = str(o.stateId), threadId = str(o.threadId);
+    if (!screenId && !threadId) return null;
+    return { t: 'show', laneId: o.laneId, ...(threadId ? { threadId } : { screenId: screenId!, ...(stateId ? { stateId } : {}) }) };
   }
   if (o.t === 'entries' && Array.isArray(o.entries) && o.entries.every((e) => typeof e === 'object' && e !== null && Number.isInteger((e as { seq?: unknown }).seq))) {
     return { t: 'entries', entries: o.entries as LogEntry[] };

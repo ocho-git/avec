@@ -88,6 +88,8 @@ export interface SourceHandle {
   sendPresence?(presence: Presence): boolean;
   /** Asks for a lane's conversation with its agent, as it happens (null: stop). */
   sendChat?(laneId: string | null): boolean;
+  /** Tells this Mac what its owner has selected on a lane, in words, for the chat's next prompt. */
+  sendSelected?(laneId: string, text: string | null): boolean;
 }
 
 export interface LogSource {

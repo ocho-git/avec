@@ -1282,6 +1282,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (String(raw) === 'ping') return void (ws.readyState === ws.OPEN && ws.send('pong'));
       const message = parseClientMessage(String(raw));
       if (!message) return;
+      // The owner's selection on this Mac's canvas, for the lane's chat's next prompt (lanes.ts `selected`).
+      if (message.t === 'selected') return void lanes.selected(message.laneId, message.text);
       if (message.t === 'conversations') {
         for (const off of conversationStops) off();
         conversationStops = message.targets.map((target) => conversations.watch(target, me.id, (update) => send({ t: 'conversation', update })));

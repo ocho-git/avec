@@ -703,6 +703,29 @@ export class Lanes {
     return this.#models.get(laneId);
   }
 
+  /**
+   * What the owner has selected on this Mac's canvas, per lane, in words the page made from the screen map and the
+   * still's own elements: it rides along with the lane's chat's next prompt, once per selection, so "make this bigger"
+   * resolves. Forgotten after half an hour.
+   */
+  selected(laneId: Id, text: string | null): void {
+    const clean = text?.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim().slice(0, 300);
+    if (!clean) { this.#selection.delete(laneId); return; }
+    if (this.#selection.get(laneId)?.text === clean) return;
+    this.#selection.set(laneId, { text: clean, at: Date.now(), n: ++this.#selectionN });
+  }
+  #selection = new Map<Id, { text: string; at: number; n: number }>();
+  #selectionN = 0;
+  /** Which selection each chat was last given. */
+  #selectionGiven = new Map<string, number>();
+  /** The line for the chat's prompt about what is selected, if it is new to this chat. */
+  #selectionLine(laneId: Id, sessionId: string): string | undefined {
+    const now = this.#selection.get(laneId);
+    if (!now || Date.now() - now.at > 30 * 60_000 || this.#selectionGiven.get(sessionId) === now.n) return undefined;
+    this.#selectionGiven.set(sessionId, now.n);
+    return `Avec · selected on the canvas: ${JSON.stringify(now.text)}. When the person says "this" or "here", they likely mean it.`;
+  }
+
   // Hooks: agent to canvas
 
   /** Handles one hook call. Returns the JSON to answer with, if any. Comments in it count as delivered at once. */
@@ -771,8 +794,9 @@ export class Lanes {
         this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
         const waiting = offer ? this.#offerHook(lane.id, actor, e.session_id) : this.#takeText(lane.id, actor, e.session_id);
         this.#watched(e.session_id); // After the words are handed over: they mark the project, and the plugin watches from now.
-        if (!waiting) return r(undefined);
-        return r({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: waiting } }, offer);
+        const selection = this.#woken.has(e.session_id) ? undefined : this.#selectionLine(lane.id, e.session_id);
+        if (!waiting && !selection) return r(undefined);
+        return r({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: [selection, waiting].filter(Boolean).join('\n\n') } }, offer && !!waiting);
       }
       case 'PostToolUse': {
         // Every tool call has this hook now: only an edit tool's path is a file it changed (Read has one too).

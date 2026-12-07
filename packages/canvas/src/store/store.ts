@@ -260,6 +260,11 @@ export class CanvasStore {
     return this.handle.propose(op);
   }
 
+  /** What the owner has selected on a lane, in words: this Mac's chat gets it with its next prompt. */
+  select(laneId: string, text: string | null): void {
+    this.handle?.sendSelected?.(laneId, text);
+  }
+
   /** Opens a lane's conversation with its agent (null: closes it). */
   openChat(laneId: string | null): void {
     this.chat.open(laneId);

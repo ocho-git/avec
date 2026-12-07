@@ -21,7 +21,7 @@ import { layouts, VIEWS, type BuiltView, type Layout } from './layout/index.ts';
 import { anchorStroke, INK, INK_WIDTH, inkOnFrame, placeStrokes, sameDrawing, strokeBox, strokesToShow, type InkPoint } from './model/ink.ts';
 import { pictureProblem, placePicture } from './model/pictures.ts';
 import { frameMatches, linkHash, parseLink, type CanvasLink } from './model/link.ts';
-import { filterRows, needsYou, threadRows, type InboxFilter } from './model/inbox.ts';
+import { describeAnchor, filterRows, needsYou, threadRows, type InboxFilter } from './model/inbox.ts';
 import { outline as outlineOf, type OutlineRow } from './model/outline.ts';
 import { loadPlace, savePlace, type Panels } from './model/place.ts';
 import { changedSinceLook, createSeenStore } from './model/seen.ts';
@@ -343,6 +343,18 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     : undefined;
   const selectedThread = selection?.kind === 'thread' ? state.threads[selection.threadId] : undefined;
   const selectedMedia = selection?.kind === 'media' ? state.media[selection.mediaId] : undefined;
+  // What is selected, in words, goes to this Mac for the lane's chat's next prompt: "make this bigger" then resolves.
+  const selectedWords = useMemo(() => {
+    if (selectedThread) { const at = describeAnchor(selectedThread.anchor, map); return `the comment thread ${selectedThread.id} on ${at.where}, at ${at.what}`; }
+    if (!selectedFrame || selection?.kind !== 'frame') return null;
+    const at = describeAnchor({ laneId: selectedFrame.frame.laneId, screenId: selectedFrame.frame.subject.screenId, ...(selectedFrame.frame.subject.stateId ? { stateId: selectedFrame.frame.subject.stateId } : {}) }, map);
+    const r = selection.region;
+    const element = r ? [r.label || r.identifier || r.kind, r.source ? `(${r.source})` : ''].filter(Boolean).join(' ') : '';
+    return element ? `${at.where} › ${element}` : `the screen ${at.where}`;
+  }, [selection, selectedFrame, selectedThread, map]);
+  useEffect(() => {
+    if (laneId && source === 'daemon') store.select(laneId, selectedWords);
+  }, [laneId, selectedWords, source]);
   // A selection of something that is no longer there is dropped.
   useEffect(() => {
     if ((selection?.kind === 'frame' && !selectedFrame) || (selection?.kind === 'thread' && !selectedThread) || (selection?.kind === 'media' && !selectedMedia)) setSelection(null);
