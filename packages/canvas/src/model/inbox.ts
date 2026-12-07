@@ -13,9 +13,13 @@ export function authorName(actor: Actor): string {
 export function describeAnchor(anchor: Anchor, map: ScreenMap | undefined, drawing = false): { where: string; what: string } {
   if (anchor.place && drawing) return { where: 'On the canvas', what: anchor.place.view === 'flows' ? 'Drawing in Flows' : 'Drawing in Grid' };
   if (anchor.place) return { where: 'On the canvas', what: anchor.place.view === 'flows' ? 'Note in Flows' : 'Note in Grid' };
+  // A message to the agent from the bar: about the project, on no screen.
+  if (!anchor.screenId && !anchor.web) return { where: 'This project', what: 'Not on a screen' };
   const screen = map?.screens.find((s) => s.id === anchor.screenId);
   const state = screen?.states.find((s) => s.id === anchor.stateId);
   const where = [screen?.title ?? anchor.screenId, state && screen && screen.states.length > 1 ? state.title : ''].filter(Boolean).join(' · ');
+  // A screen the map no longer has: said plainly, not passed off as the whole of it.
+  if (map && anchor.screenId && !screen && !anchor.web) return { where: where || 'Canvas', what: 'Screen no longer on the canvas' };
   return { where: where || 'Canvas', what: anchor.web ? [anchor.web.label, anchor.web.path, `${anchor.web.viewport.width} × ${anchor.web.viewport.height}`, `scroll ${Math.round(anchor.web.scroll.y)} px`, anchor.web.mode === 'saved' ? 'Saved preview' : 'Live page'].filter(Boolean).join(' · ') : anchor.element ?? (drawing ? 'A drawing' : 'Whole screen') };
 }
 

@@ -24,6 +24,19 @@ export function forShare(entry: LogEntry): LogEntry | undefined {
   return { ...entry, op: { ...op, lane: { ...op.lane, repoRoot: folderName(op.lane.repoRoot) } } };
 }
 
+/**
+ * What one person (or a Mac of theirs) is sent of an entry. A held change's card is its Mac's owner's: anyone else gets
+ * that it waits and on whom, never why Avec could not read it, which can name a file on that Mac.
+ */
+export function forViewer(entry: LogEntry, state: CanvasState, person: Id): LogEntry {
+  const { op } = entry;
+  if (op.type !== 'run.waiting' || !op.unread) return entry;
+  const lane = state.lanes[op.laneId] ?? state.lanes[laneOfTake(state, op.laneId) ?? ''];
+  if (lane && lane.owner === person) return entry;
+  const { unread: _unread, ...rest } = op;
+  return { ...entry, op: rest };
+}
+
 /** The last part of a path: what others see of a lane's folder. */
 const folderName = (path: string): string => path.split('/').filter(Boolean).at(-1) ?? '';
 

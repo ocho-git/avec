@@ -12,7 +12,7 @@ import type { ProposeResult } from '../store/source.ts';
 import { useListening } from './listening.ts';
 import { requestLine } from '../model/asks.ts';
 import { Composer } from './Composer.tsx';
-import { CheckIcon, CloseIcon, LinkIcon } from './icons.tsx';
+import { CheckIcon, ChevronLeft, CloseIcon, LinkIcon } from './icons.tsx';
 
 /** Stills arrive about 20 s after a turn ends. Until this long after the version, say they are coming. */
 const CAPTURE_WAIT_MS = 90_000;
@@ -73,9 +73,11 @@ interface ThreadViewProps {
   onCopyLink(): void;
   /** Whether the one looking may resolve, reopen or release it: its author, its Mac's owner, or the canvas's owner. */
   mayChange?: boolean;
+  /** Shown in the comments panel in place of the list: goes back to the list. */
+  onList?: (() => void) | undefined;
 }
 
-export function ThreadView({ state, thread, now, propose, onClose, onShowCompare, comparing, onBack, onCopyLink, mayChange = true }: ThreadViewProps) {
+export function ThreadView({ state, thread, now, propose, onClose, onShowCompare, comparing, onBack, onCopyLink, mayChange = true, onList }: ThreadViewProps) {
   const dir = useDirectory();
   const comments = commentsOf(state, thread.id);
   const lane = state.lanes[thread.anchor.laneId];
@@ -94,7 +96,6 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
   // until someone takes it back for people with the switch in the thread's state line.
   const owner = threadAgent(state, thread.id);
   const work = owner ? state.work?.[`${thread.anchor.laneId}:${owner}`] : undefined;
-  const capture = state.captures?.[thread.anchor.laneId];
   const deliveryLine = work && (work.phase === 'paused' || work.phase === 'review' || work.commentIds.some((id) => state.comments[id]?.threadId === thread.id))
     ? (work.phase === 'replied' && agent.kind !== 'replied' ? 'Queued for chat' : { sending: 'Sending to chat', queued: 'Queued in chat', received: 'Received in chat', paused: 'Paused', review: 'Delivery needs review', replied: 'Replied' }[work.phase]) : undefined;
   const answering = answersReplies(state, thread.id);
@@ -123,8 +124,13 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
   };
 
   return (
-    <aside className="panel" aria-label="Thread">
+    <aside className="panel" aria-label="Thread" data-docked={onList ? true : undefined}>
       <header className="panel-head">
+        {onList && (
+          <button type="button" className="icon-button thread-list-back" onClick={onList} aria-label="Back to all comments" title="Back to all comments">
+            <ChevronLeft />
+          </button>
+        )}
         <div className="panel-title">
           <h2>{anchor.where}</h2>
           <p className="panel-sub">{!thread.anchor.web && anchor.what.includes('.') ? <code>{anchor.what}</code> : anchor.what}</p>
@@ -147,12 +153,13 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
         <button type="button" className="icon-button" onClick={onCopyLink} aria-label="Copy a link to this comment" title="Copy a link to this comment">
           <LinkIcon />
         </button>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
-          <CloseIcon />
-        </button>
+        {!onList && (
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
+            <CloseIcon />
+          </button>
+        )}
       </header>
 
-      {capture && <p className="talk-note" role="status">{capture.phase === 'updating' ? 'Updating screens…' : capture.phase === 'failed' ? `Screen refresh failed. Older screens may still be shown. ${capture.note ?? ''}` : 'Screens ready to review'}</p>}
       {(owner || resolved) && (
         <div className="thread-state" data-kind={resolved ? 'resolved' : agent.kind === 'replied' ? agent.status : agent.kind} data-unheard={unheard || held?.kind === 'offline' || undefined} data-held={held?.kind}>
           <span className="dot" />

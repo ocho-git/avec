@@ -30,3 +30,15 @@ test('one click only for a link just started from this Mac’s own canvas; anyth
   assert.equal(quickApproval({ ...fresh, search: '' }), false, 'without the project');
   assert.equal(quickApproval({ ...fresh, createdAt: undefined }), false, 'age unknown');
 });
+
+test('a project whose committed file names a canvas: that one, when the person is on it; otherwise the choice, and why', async () => {
+  const { suggestedCanvas } = await import('../src/ui/account/share-flow.ts');
+  assert.equal(suggestedCanvas('?code=abcd-efgh&canvas=c_kitchen1'), 'c_kitchen1');
+  assert.equal(suggestedCanvas('?canvas=' + encodeURIComponent('../x')), undefined, 'an id or nothing');
+  const on = [{ id: 'c_mine', name: 'Other', role: 'owner' }, { id: 'c_kitchen1', name: 'Kitchen', role: 'member' }];
+  assert.deepEqual(destination(on, 'Kitchen', 'c_kitchen1'), { pick: 'c_kitchen1', name: 'Kitchen', choose: false });
+  const off = destination([{ id: 'c_mine', name: 'Other', role: 'owner' }], 'Kitchen', 'c_kitchen1');
+  assert.equal(off.choose, true);
+  assert.equal(off.notOn, true);
+  assert.equal(off.pick, 'c_mine');
+});
