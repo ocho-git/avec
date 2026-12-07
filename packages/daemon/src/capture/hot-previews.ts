@@ -124,9 +124,12 @@ export async function catchUp(hot: HotHosts, store: Store, lane: Lane, sim: Simu
   if (current()) await exactSoon(hot, store, lane, drawn.map, sim, drawn.versionId);
 }
 
-/** The pictures at the project's own size someone has in view, by subject key. */
+/**
+ * The pictures at the project's own size the owner's own pages have in view, by subject key. Not other people's
+ * hints: an exact still opens its state on the simulator's screen, and someone else scrolling must never move it.
+ */
 function ownInView(hot: HotHosts, lane: Lane): Set<string> {
-  return new Set([...hot.inView(lane.id)].filter((key) => !key.includes('@') && !key.includes('flow:')));
+  return new Set([...hot.ownerInView(lane.id)].filter((key) => !key.includes('@') && !key.includes('flow:')));
 }
 
 /**

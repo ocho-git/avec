@@ -52,6 +52,9 @@ export function hintKeys(map: ScreenMap | undefined, keys: string[]): string[] {
   const sizes = new Set(mapSizes(map).map((s) => s.name));
   const states = new Map(map.screens.map((screen) => [screen.id, new Set(screen.states.map((state) => state.id))]));
   return keys.filter((key) => {
+    // A size chosen for every screen (the page's size control), when the map draws that size.
+    const every = /^screen:\*@([^@/]+)$/.exec(key);
+    if (every) return sizes.has(every[1]!);
     const parts = /^(?:dark:)?screen:([^/@]+)(?:\/([^@]+))?(?:@([^@/]+))?$/.exec(key);
     const known = parts && states.get(parts[1]!);
     return !!known && (!parts[2] || known.has(parts[2])) && (!parts[3] || sizes.has(parts[3]));
@@ -489,6 +492,16 @@ export class HotHosts {
       if (said.at < now - IN_VIEW_MS) pages.delete(page);
       else for (const key of said.keys) out.add(key);
     }
+    return out;
+  }
+
+  /**
+   * What the owner's own pages on this Mac have in view (`here:…`), without other people's hints. Exact stills are
+   * taken on the simulator's screen, which the owner may be watching live: only the owner's own pages may move it.
+   */
+  ownerInView(laneId: string, now = Date.now()): Set<string> {
+    const out = new Set<string>();
+    for (const [page, said] of this.#inView.get(laneId) ?? []) if (!page.startsWith('room:') && said.at >= now - IN_VIEW_MS) for (const key of said.keys) out.add(key);
     return out;
   }
 

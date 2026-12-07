@@ -56,8 +56,9 @@ export class Stills {
         }
         const stored = await this.#store.putStill(capture.png);
         // The same picture as the one already shown for this screen, with the same regions: nothing to log. The screen
-        // keeps its still from the version that last changed it.
-        const shown = own(this.#store.state.frames, own(own(this.#store.state.current, this.#lane.id) ?? {}, subjectKey(capture.subject)));
+        // keeps its still from the version that last changed it. Not for a web page: a web lane counts a page as taken
+        // only by a frame of the newest version (web.ts), so skipping one would ask for it again without end.
+        const shown = capture.source === 'web' ? undefined : own(this.#store.state.frames, own(own(this.#store.state.current, this.#lane.id) ?? {}, subjectKey(capture.subject)));
         if (shown && shown.image.hash === stored.hash && !shown.sizePreview === !capture.sizePreview && shown.source === capture.source
           && JSON.stringify(shown.regions) === JSON.stringify(capture.regions) && JSON.stringify(shown.pinned) === JSON.stringify(capture.pinned)) {
           this.unchanged++;

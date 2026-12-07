@@ -979,8 +979,12 @@ test('after a reload only the project’s own size is drawn; a size someone pick
     assert.equal(se.length, 2, 'that size, light and dark, for the same version');
     const light = s.store.state.frames[s.store.state.current[s.lane.id]![subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' })]!]!;
     const dark = s.store.state.frames[s.store.state.current[s.lane.id]![subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'dark' })]!]!;
-    assert.deepEqual([light.sizePreview, dark.sizePreview], [undefined, true], 'the exact still of what is in view only');
+    assert.deepEqual([light.sizePreview, dark.sizePreview], [true, true], 'someone else’s view never moves the simulator: no exact still');
+    // The owner's own page has the light one in view: its exact still is taken on screen.
+    s.hot.inView(s.lane.id, ['screen:Home/list'], 'here:owner');
     await catchUp(s.hot, s.store, s.lane, sim);
+    const exact = s.store.state.frames[s.store.state.current[s.lane.id]![subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' })]!]!;
+    assert.equal(exact.sizePreview, undefined, 'the exact still of what the owner has in view');
     assert.equal(Object.values(s.store.state.frames).filter((f) => f.subject.size === 'iPhone SE 3').length, 2, 'asked again: nothing drawn twice');
     const nextTree = edit(s.root, 'title + "?"');
     assert.ok(await reloadPreviews(s.hot, s.store, s.lane, oneState, sim, nextTree, version(nextTree, 2), () => undefined));
@@ -1016,6 +1020,14 @@ test('past the cap of files changed since the build, or after a slow reload, the
 test('the caps: six files since the build, or a reload over five seconds (the 20-edit session took at most 4.5 s at six)', () => {
   assert.equal(RELOAD_MAX_FILES, 6);
   assert.equal(RELOAD_MAX_MS, 5000);
+});
+
+test('a size chosen for every screen is kept when the map draws it, and chooses that size', () => {
+  const mapped = { ...map, app: { ...map.app, devices: [{ family: 'iphone', sizes: ['iPhone SE 3', 'iPhone Air'] }] }, screens: [{ id: 'Home', states: [{ id: 'list' }] }] } as unknown as ScreenMap;
+  assert.deepEqual(hintKeys(mapped, ['screen:*@iPhone SE 3', 'screen:*@iPhone 99', 'screen:*', 'dark:screen:*@iPhone SE 3', 'screen:*@__proto__']), ['screen:*@iPhone SE 3']);
+  const s = setup();
+  s.hot.inView(s.lane.id, hintKeys(mapped, ['screen:*@iPhone SE 3']), 'room:anna');
+  assert.deepEqual([...s.hot.chosen(s.lane.id)], ['iPhone SE 3']);
 });
 
 test('a hint naming the record’s own properties draws nothing', () => {
