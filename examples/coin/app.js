@@ -25,25 +25,25 @@ const has = {
   dayCards: lane === 'activity-list' && v >= 2,
 };
 
-// People: each has a colour of their own for an avatar.
-const ME = { name: 'Rosa Lind', first: 'Rosa', tag: '@rosa', initials: 'RL', hues: [212, 340] };
+// People: each has a colour group of their own for an avatar.
+const ME = { name: 'Rosa Lind', first: 'Rosa', tag: '@rosa', initials: 'RL', colour: 'gray' };
 const PEOPLE = {
-  lena: { name: 'Lena Hart', first: 'Lena', tag: '@lenahart', initials: 'LH', hues: [265, 205] },
-  omar: { name: 'Omar Diaz', first: 'Omar', tag: '@omar', initials: 'OD', hues: [150, 190] },
-  ines: { name: 'Ines Kaya', first: 'Ines', tag: '@ineskaya', initials: 'IK', hues: [330, 25] },
-  sam: { name: 'Sam Ortiz', first: 'Sam', tag: '@samo', initials: 'SO', hues: [45, 15] },
-  noor: { name: 'Noor Vale', first: 'Noor', tag: '@noor', initials: 'NV', hues: [200, 250] },
-  jun: { name: 'Jun Park', first: 'Jun', tag: '@junp', initials: 'JP', hues: [95, 160] },
+  lena: { name: 'Lena Hart', first: 'Lena', tag: '@lenahart', initials: 'LH', colour: 'bubblegum' },
+  omar: { name: 'Omar Diaz', first: 'Omar', tag: '@omar', initials: 'OD', colour: 'turquoise' },
+  ines: { name: 'Ines Kaya', first: 'Ines', tag: '@ineskaya', initials: 'IK', colour: 'coral' },
+  sam: { name: 'Sam Ortiz', first: 'Sam', tag: '@samo', initials: 'SO', colour: 'yellow' },
+  noor: { name: 'Noor Vale', first: 'Noor', tag: '@noor', initials: 'NV', colour: 'blue' },
+  jun: { name: 'Jun Park', first: 'Jun', tag: '@junp', initials: 'JP', colour: 'mint' },
 };
 
-// Shops: a glyph on a disc of their category's colour.
+// Shops: a glyph on a disc of their category's colour group.
 const CATS = {
-  food: { name: 'Eating out', hue: 18 },
-  groceries: { name: 'Groceries', hue: 145 },
-  transport: { name: 'Transport', hue: 210 },
-  fun: { name: 'Going out', hue: 285 },
-  income: { name: 'Income', hue: 160 },
-  people: { name: 'People', hue: 40 },
+  food: { name: 'Eating out', colour: 'coral' },
+  groceries: { name: 'Groceries', colour: 'turquoise' },
+  transport: { name: 'Transport', colour: 'blue' },
+  fun: { name: 'Going out', colour: 'bubblegum' },
+  income: { name: 'Income', colour: 'mint' },
+  people: { name: 'People', colour: 'yellow' },
 };
 const SHOPS = {
   rye: { name: 'Rye & Co.', glyph: 'cup', cat: 'food' },
@@ -66,9 +66,9 @@ const ACTIVITY = [
 ];
 
 const POTS = [
-  { id: 'lisbon', name: 'Lisbon in May', saved: 640, goal: 900, hue: 18, glyph: 'plane' },
-  { id: 'bike', name: 'New bike', saved: 310, goal: 1200, hue: 265, glyph: 'bike' },
-  { id: 'rainy', name: 'Rainy day', saved: 1480, goal: 2000, hue: 160, glyph: 'umbrella' },
+  { id: 'lisbon', name: 'Lisbon in May', saved: 640, goal: 900, colour: 'coral', glyph: 'plane' },
+  { id: 'bike', name: 'New bike', saved: 310, goal: 1200, colour: 'bubblegum', glyph: 'bike' },
+  { id: 'rainy', name: 'Rainy day', saved: 1480, goal: 2000, colour: 'turquoise', glyph: 'umbrella' },
 ];
 
 const BALANCE = 2486.2;
@@ -141,14 +141,14 @@ const mark = (size = 28) => `<svg class="mark" width="${size}" height="${size}" 
   <path d="M25.4 9.2A11.5 11.5 0 1 0 25.4 22.8" fill="none" stroke="currentColor" stroke-width="5.2" stroke-linecap="round"/>
   <circle cx="16" cy="16" r="3.4" fill="currentColor"/></svg>`;
 
-/** An avatar: a disc of the person's colour with their initials. */
-const avatar = (p, size = 44, cls = '') => `<span class="avatar ${cls}" style="--s:${size}px;--a:${p.hues[0]}">${p.initials}</span>`;
+/** An avatar: the person's tint with their initials in its deepest shade. */
+const avatar = (p, size = 44, cls = '') => `<span class="avatar c-${p.colour} ${cls}" style="--s:${size}px">${p.initials}</span>`;
 /** A shop: its glyph on a disc of its category's colour. */
-const shopDisc = (shop, size = 44) => `<span class="disc" style="--s:${size}px;--h:${CATS[shop.cat].hue}">${icon(shop.glyph)}</span>`;
+const shopDisc = (shop, size = 44) => `<span class="disc c-${CATS[shop.cat].colour}" style="--s:${size}px">${icon(shop.glyph)}</span>`;
 /** A progress ring with a glyph in it. */
-function ring(fraction, hue, glyph, size = 52) {
+function ring(fraction, colour, glyph, size = 52) {
   const r = 23, c = 2 * Math.PI * r;
-  return `<span class="ring" style="--s:${size}px;--h:${hue}"><svg viewBox="0 0 52 52" aria-hidden="true">
+  return `<span class="ring c-${colour}" style="--s:${size}px"><svg viewBox="0 0 52 52" aria-hidden="true">
     <circle cx="26" cy="26" r="${r}" class="ring-track"/>
     <circle cx="26" cy="26" r="${r}" class="ring-fill" stroke-dasharray="${(c * fraction).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 26 26)"/>
   </svg>${icon(glyph)}</span>`;
@@ -221,7 +221,7 @@ function homeCards() {
       <div class="two"><a class="pill pill-big" href="?screen=request" ${id('Home.request')}>Request</a><a class="pill pill-big" href="?screen=send&state=amount" ${id('Home.send')}>Send</a></div>
     </section>
     <div class="tiles">
-      <a class="tile-link" href="?screen=pots"><span class="tile-head">Pots${icon('chevron', 'i-dim')}</span>${ring(POTS[0].saved / POTS[0].goal, POTS[0].hue, POTS[0].glyph, 48)}<span>${money(POTS_TOTAL, { cents: false, cls: 'money-tile' })}<p class="tile-sub">In 3 pots</p></span></a>
+      <a class="tile-link" href="?screen=pots"><span class="tile-head">Pots${icon('chevron', 'i-dim')}</span>${ring(POTS[0].saved / POTS[0].goal, POTS[0].colour, POTS[0].glyph, 48)}<span>${money(POTS_TOTAL, { cents: false, cls: 'money-tile' })}<p class="tile-sub">In 3 pots</p></span></a>
       <a class="tile-link" href="?screen=card"><span class="tile-head">Card${icon('chevron', 'i-dim')}</span><span class="mini-card">${mark(16)}<span>•••• 4821</span></span><p class="tile-sub">€412.60 this month</p></a>
       <a class="tile-link" href="#"><span class="tile-head">Dinner at Nori</span><span class="stack">${avatar(PEOPLE.lena, 34)}${avatar(PEOPLE.omar, 34)}${avatar(PEOPLE.jun, 34)}</span><span><span class="owe">You owe €16.25</span><p class="tile-sub">Split 4 ways</p></span></a>
       <a class="tile-link" href="?screen=activity"><span class="tile-head">This week${icon('chevron', 'i-dim')}</span><span class="mini-bars">${WEEK.map((w, i) => `<span style="--f:${i > 2 ? 0.08 : Math.max(0.08, w.n / max)}" ${flag('today', i === 2)}></span>`).join('')}</span><span>${money(94.95, { cls: 'money-tile' })}<p class="tile-sub">Spent so far</p></span></a>
@@ -252,9 +252,9 @@ function homeHero() {
 function welcome() {
   const shapes = [
     // [kind, x, y, size, colour, turn]
-    ['dot', 40, 60, 26, '#3d8bff', 0], ['star', 300, 50, 34, '#ffc233', 12], ['square', 330, 170, 44, '#1fbf75', 16], ['dot', 70, 300, 18, '#9b8cff', 0],
-    ['star', 52, 190, 26, '#ff5a1f', -10], ['dot', 318, 300, 30, '#ffc233', 0], ['square', 110, 92, 30, '#ff8fb1', -14], ['dot', 250, 352, 14, '#3d8bff', 0],
-    ['star', 222, 34, 20, '#9b8cff', 0], ['dot', 150, 356, 22, '#1fbf75', 0],
+    ['dot', 40, 60, 26, '#a5daff', 0], ['star', 300, 50, 34, '#f7d267', 12], ['square', 330, 170, 44, '#a4e6bf', 16], ['dot', 70, 300, 18, '#e9b4fa', 0],
+    ['star', 52, 190, 26, '#ffb78f', -10], ['dot', 318, 300, 30, '#f7d267', 0], ['square', 110, 92, 30, '#d2e58d', -14], ['dot', 250, 352, 14, '#a5daff', 0],
+    ['star', 222, 34, 20, '#e9b4fa', 0], ['dot', 150, 356, 22, '#a4e6bf', 0],
   ];
   const star = (s) => { const pts = []; for (let k = 0; k < 8; k++) { const r = k % 2 ? s * 0.22 : s / 2, t = (k / 8) * 2 * Math.PI - Math.PI / 2; pts.push(`${(r * Math.cos(t)).toFixed(1)},${(r * Math.sin(t)).toFixed(1)}`); } return `<polygon points="${pts.join(' ')}" stroke-linejoin="round"/>`; };
   const draw = ([kind, x, y, s, c, r]) => `<g transform="translate(${x} ${y}) rotate(${r})" fill="${c}" stroke="${c}" stroke-width="${kind === 'star' ? 4 : 0}">${kind === 'dot' ? `<circle r="${s / 2}"/>` : kind === 'square' ? `<rect x="${-s / 2}" y="${-s / 2}" width="${s}" height="${s}" rx="${s * 0.28}"/>` : star(s)}</g>`;
@@ -263,9 +263,9 @@ function welcome() {
       <circle cx="185" cy="205" r="150" fill="none" stroke="var(--hair)" stroke-width="2"/>
       <circle cx="185" cy="205" r="100" fill="none" stroke="var(--hair)" stroke-width="2"/>
       ${shapes.map(draw).join('')}
-      <g transform="translate(232 262) rotate(-16)"><ellipse rx="54" ry="20" fill="#ffc233"/><ellipse cy="-10" rx="54" ry="20" fill="#ffd666"/></g>
+      <g transform="translate(232 262) rotate(-16)"><ellipse rx="54" ry="20" fill="#e3bb45"/><ellipse cy="-10" rx="54" ry="20" fill="#f7d267"/></g>
       <circle cx="176" cy="196" r="78" fill="var(--accent)"/>
-      <path d="M210 168A38 38 0 1 0 210 224" fill="none" stroke="#fff" stroke-width="17" stroke-linecap="round"/><circle cx="176" cy="196" r="11" fill="#fff"/>
+      <path d="M210 168A38 38 0 1 0 210 224" fill="none" stroke="#0d344c" stroke-width="17" stroke-linecap="round"/><circle cx="176" cy="196" r="11" fill="#0d344c"/>
     </svg>
     <h1>Your money,<br>all in one place.</h1>
     <p>Add money from any bank and get a card in a minute. Free to start.</p>
@@ -300,7 +300,7 @@ function homeTablet() {
         </section>
         <section class="panel">
           <div class="card-head"><h2>Pots</h2><span class="card-link">€${POTS_TOTAL.toLocaleString('en-IE')}</span></div>
-          <div class="pot-rows">${POTS.map((p) => `<a class="pot-row" href="?screen=pots">${ring(p.saved / p.goal, p.hue, p.glyph, 46)}<span class="row-text"><span class="row-title">${p.name}</span><span class="row-sub">€${(p.goal - p.saved).toLocaleString('en-IE')} to go</span></span><span class="pot-row-sum">€${p.saved.toLocaleString('en-IE')}</span></a>`).join('')}</div>
+          <div class="pot-rows">${POTS.map((p) => `<a class="pot-row" href="?screen=pots">${ring(p.saved / p.goal, p.colour, p.glyph, 46)}<span class="row-text"><span class="row-title">${p.name}</span><span class="row-sub">€${(p.goal - p.saved).toLocaleString('en-IE')} to go</span></span><span class="pot-row-sum">€${p.saved.toLocaleString('en-IE')}</span></a>`).join('')}</div>
         </section>
         <section class="panel"><div class="week-head"><div><p class="label">Spent this week</p>${money(94.95, { cls: 'money-mid' })}</div><span class="vs">12% less</span></div>${weekBars()}</section>
       </div>
@@ -419,7 +419,7 @@ function detail(inline = false) {
     <div class="sheet-center">${shopDisc(shop, 64)}<p class="sheet-name">${shop.name}</p><p class="sheet-when">Today, ${a.time}</p>${money(a.amount, { cls: 'money-sheet' })}<span class="status-pill"><span class="pending-dot"></span>Pending, clears tonight</span></div>
     <div class="facts">
       <div class="fact"><span>Card</span><span class="fact-value">Coin card •• 4821</span></div>
-      <div class="fact"><span>Category</span><span class="fact-value"><span class="cat-dot" style="--h:${CATS.food.hue}"></span>${CATS.food.name}</span></div>
+      <div class="fact"><span>Category</span><span class="fact-value"><span class="cat-dot c-${CATS.food.colour}"></span>${CATS.food.name}</span></div>
       <div class="fact"><span>Note</span><span class="fact-value">${a.note}</span></div>
     </div>
     <div class="two"><a class="pill pill-big pill-soft" href="#">Split</a><a class="pill pill-big pill-soft" href="#">Get help</a></div>
@@ -480,7 +480,7 @@ function pots() {
   return `${statusBar()}<main class="scroll ground">
     <header class="page-head"><h1 class="title">Pots</h1><a class="icon-button" href="#" aria-label="New pot">${icon('plus')}</a></header>
     <section class="pots-total" ${id('Pots.total')}><p class="label">Saved in pots</p>${money(POTS_TOTAL, { cents: false, cls: 'money-card' })}<p class="delta"><b>+€86</b>this month, €40 from round-ups</p></section>
-    <div class="pots-grid">${POTS.map((p) => `<a class="pot-card" href="#">${ring(p.saved / p.goal, p.hue, p.glyph, 52)}<span class="pot-name">${p.name}</span>${money(p.saved, { cents: false, cls: 'money-tile' })}<span class="pot-goal">€${(p.goal - p.saved).toLocaleString('en-IE')} to go</span></a>`).join('')}
+    <div class="pots-grid">${POTS.map((p) => `<a class="pot-card" href="#">${ring(p.saved / p.goal, p.colour, p.glyph, 52)}<span class="pot-name">${p.name}</span>${money(p.saved, { cents: false, cls: 'money-tile' })}<span class="pot-goal">€${(p.goal - p.saved).toLocaleString('en-IE')} to go</span></a>`).join('')}
       <a class="pot-card pot-new" href="#"><span class="pot-new-plus">${icon('plus')}</span><span class="pot-name">New pot</span><span class="pot-goal">Save for something</span></a></div>
     <section class="group"><div class="setting">${icon('pot')}<span class="row-text"><span class="row-title">Round-ups</span><span class="row-sub">Spare change into Rainy day</span></span><span class="switch" data-on></span></div></section>
   </main>${tabBar('pots')}${homeIndicator()}`;
