@@ -3212,16 +3212,27 @@ button:disabled {
 /* On this Mac's own page: who was just allowed to prompt it, and whose request it is running. */
 .mac-notices {
   position: absolute;
-  left: 50%;
-  top: calc(var(--bar) + env(safe-area-inset-top) + 10px);
-  transform: translateX(-50%);
+  /* Under the two rail heads (52 points tall, the edge from the top), and between the rails when one is open, so
+     a notice covers nothing of the canvas's own controls. */
+  left: calc(var(--edge) + var(--notices-left, 0px));
+  right: calc(var(--edge) + var(--notices-right, 0px));
+  top: calc(var(--bar) + env(safe-area-inset-top) + var(--edge) + 52px + 10px);
   z-index: 15;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  max-width: calc(100% - 32px);
   pointer-events: none;
+}
+
+@media (min-width: 641px) {
+  .app:has(.rail-left[data-open='true']) .mac-notices {
+    --notices-left: calc(var(--rail-w) + var(--edge));
+  }
+
+  .app:has(.rail-right[data-open='true']) .mac-notices {
+    --notices-right: calc(var(--rail-w-right, var(--rail-w)) + var(--edge));
+  }
 }
 
 .mac-notice {

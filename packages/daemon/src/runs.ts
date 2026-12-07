@@ -34,6 +34,23 @@ import type { Store } from './store.ts';
 
 const system = { kind: 'system' } as const;
 
+/**
+ * Why git could not read a working copy, in plain words for the card, by cause: a file Avec may not open (named, as
+ * a path inside the project), a damaged git folder, a repository format Avec does not support. git's own message
+ * goes to the log only.
+ */
+export function whyUnread(message: string, root: string): string {
+  const text = message.replace(/\s+/g, ' ');
+  if (/permission denied|operation not permitted|EACCES|EPERM/i.test(text)) {
+    const quoted = /(?:open|read|stat|lstat|opendir|scandir)\s*\(?\s*["'‘]([^"'’]+)["'’]/i.exec(text)?.[1] ?? /["'‘]([^"'’]+)["'’]/.exec(text)?.[1];
+    const inside = quoted ? (quoted.startsWith(`${root}/`) ? quoted.slice(root.length + 1) : quoted.startsWith('/') ? undefined : quoted) : undefined;
+    return inside ? `Avec isn’t allowed to open ${inside.slice(0, 160)}.` : 'Avec isn’t allowed to open a file in the project.';
+  }
+  if (/repositoryformatversion|unknown repository extension|repository extension|expected git repo version|unsupported repository format/i.test(text)) return 'The project uses a git repository format Avec doesn’t support yet.';
+  if (/corrupt|bad object|bad signature|unable to read|loose object|object file .* is empty|invalid object|not a git repository|bad tree|broken|missing object|fatal: bad/i.test(text)) return 'The project’s git folder is damaged.';
+  return 'git could not read the project. The details are in Avec’s log.';
+}
+
 export type Who = { id: Id; name: string };
 
 /** Who a new worktree's first build waits for, in its `run.waiting`: no person, the checkout itself. */
@@ -518,6 +535,8 @@ export class Runs {
   #yesSpent = new Set<Id>();
   /** A repository a yes just cleared, with its mark, until a new turn starts there (ten minutes at most): a held chat's write before then puts it back. */
   #clearedByYes = new Map<string, { at: number; mark: Mark }>();
+  /** Repositories whose yes was taken back after its card closed (the files changed before the build): the next card says it asks again. */
+  #againAfterYes = new Set<string>();
 
   /** The repository, if its requests wait, is held as a whole from now on: something may have changed files in it. */
   #wrote(lane: Lane, why: string): void {
@@ -576,8 +595,9 @@ export class Runs {
         this.lanes.syncVersion(each, marked && !this.#heldTurnIn(each));
       } catch (error) {
         if (!marked) continue;
-        unread[each.id] = (error instanceof Error ? error.message : String(error)).split('\n').find((l) => l.trim())?.trim().slice(0, 200) ?? 'git did not answer';
-        console.error(`${new Date().toISOString()} ${each.title}: Avec could not read the working copy, so it stays held: ${unread[each.id]}`);
+        const raw = error instanceof Error ? error.message : String(error);
+        unread[each.id] = whyUnread(raw, each.repoRoot);
+        console.error(`${new Date().toISOString()} ${each.title}: Avec could not read the working copy, so it stays held: ${raw.split('\n').find((l) => l.trim())?.trim().slice(0, 500) ?? 'git did not answer'}`);
       }
     }
     if (!marked) return;
@@ -713,6 +733,7 @@ export class Runs {
       if (moved || (this.#heldActivity.get(repo) ?? 0) > cleared.at) {
         this.#clearedByYes.delete(repo);
         this.#unpin(lane);
+        this.#againAfterYes.add(repo);
         const { yes: _, ...mark } = cleared.mark;
         this.#save(lane, { ...mark, cleared: (mark.asks[0]?.at ?? 1) - 1, wrote: { at: Date.now(), tool: moved ? 'a change after the yes was read' : 'a write before the build started' } });
       } else if (read !== undefined && starting) this.#yesSpent.add(lane.id);
@@ -780,12 +801,16 @@ export class Runs {
     // Said yes to these very versions, waiting for a turn to end: the card says so as it is.
     if (same && card.allowedAt !== undefined && mark.yes && sameVersions(mark.yes.versions, want.versions)) return;
     const no = mark.no;
-    const shows = same && card.by.id !== NEW_CHECKOUT_BY && names(card, want.people) && !!card.mine === want.mine && !!card.firstBuild === first && card.since === want.since && card.unread === want.unread && !!card.working === !!want.working && (no ? runDeclined(card) : runOpen(card));
+    // Asked again after a yes: the yes no longer covers what would be built. Kept on the card until it is answered.
+    const repo = this.lanes.repoOf(lane);
+    const again = (!!card && card.by.id !== NEW_CHECKOUT_BY && card.allowedAt !== undefined && !card.back) || this.#againAfterYes.has(repo) || (!!card?.again && runOpen(card) && !no);
+    this.#againAfterYes.delete(repo);
+    const shows = same && card.by.id !== NEW_CHECKOUT_BY && names(card, want.people) && !!card.mine === want.mine && !!card.firstBuild === first && card.since === want.since && card.unread === want.unread && !!card.working === !!want.working && !!card.again === again && (no ? runDeclined(card) : runOpen(card));
     if (shows) return;
     this.store.append(system, {
       type: 'run.waiting', laneId: at.id, versionId: newest, ...named(want.people), since: want.since,
       ...(first ? { firstBuild: true as const } : {}), ...(want.mine ? { mine: true as const } : {}), ...(no ? { declined: no.by } : {}),
-      ...(also.length ? { also } : {}), ...(want.unread ? { unread: want.unread } : {}), ...(want.working ? { working: true as const } : {}), closes: true,
+      ...(also.length ? { also } : {}), ...(want.unread ? { unread: want.unread } : {}), ...(want.working ? { working: true as const } : {}), ...(again ? { again: true as const } : {}), closes: true,
     });
   }
 

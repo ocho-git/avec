@@ -42,8 +42,8 @@ const states: [name: string, steps: { actor: 'mac' | 'owner' | 'claude'; op: Ste
   ['02-waiting-with-your-edits', [{ actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, others: [bo], mine: true, since, closes: true } }]],
   ['03-chat-still-working', [{ actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, since, working: true, closes: true } }]],
   // Once the chat stops, the Mac asks again: the same card, without the note.
-  ['04-asks-again', [{ actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, since, closes: true } }]],
-  ['05-could-not-read', [{ actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, since, unread: 'Checkout: fatal: index file corrupt', closes: true } }]],
+  ['04-after-the-chat-stops', [{ actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, since, closes: true } }]],
+  ['05-could-not-read', [{ actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, since, unread: 'Checkout: The project’s git folder is damaged.', closes: true } }]],
   ['06-git-folder-changed', [{ actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, since, unread: 'Checkout: The project’s git folder changed.', closes: true } }]],
   ['07-first-build', [{ actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, since, firstBuild: true, closes: true } }]],
   ['08-new-to-avec', [{ actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: { id: 'new-checkout', name: 'Checkout' }, firstBuild: true, closes: true } }]],
@@ -51,6 +51,10 @@ const states: [name: string, steps: { actor: 'mac' | 'owner' | 'claude'; op: Ste
     { actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, since, closes: true } },
     { actor: 'owner', op: { type: 'run.declined', laneId: lane.id, versionId } },
   ]],
+  ['11-asked-again', [{ actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, since, again: true, closes: true } }]],
+  // Said yes on this page; the Mac never took it (an older Avec there): after 20 seconds the card says so.
+  ['12-not-taken', [{ actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, since, closes: true } }]],
+  ['13-waiting-390-wide', [{ actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, since, closes: true } }]],
   ['10-queued', [
     { actor: 'claude', op: { type: 'turn.started', turnId: 't_fixture', laneId: lane.id, sessionId: 's_fixture' } },
     { actor: 'mac', op: { type: 'run.waiting', laneId: lane.id, versionId, by: anna, since, closes: true } },
@@ -60,29 +64,42 @@ const states: [name: string, steps: { actor: 'mac' | 'owner' | 'claude'; op: Ste
 ];
 
 // The queued card stays while its chat runs. This Mac would build at once (no chat of its own runs here) and close
-// it: for that one picture, its close is left out.
+// it: for that picture, its close is left out. For the yes it never took, everything the Mac says about cards is.
 const append = own.store.append.bind(own.store);
-let keepCard = false;
-own.store.append = ((actor: never, op: { type: string }) => (keepCard && op.type === 'run.closed' ? undefined : append(actor, op as never))) as typeof own.store.append;
+let keep: 'close' | 'all' | undefined;
+own.store.append = ((actor: { kind: string }, op: { type: string }) => (
+  (keep === 'close' && op.type === 'run.closed') || (keep === 'all' && actor.kind === 'system' && op.type.startsWith('run.')) ? undefined : append(actor as never, op as never)
+)) as typeof own.store.append;
 
 const browser = await chromium.launch();
 try {
   mkdirSync(OUT, { recursive: true });
-  const page = await browser.newPage({ viewport: { width: 760, height: 420 }, deviceScaleFactor: 2, colorScheme: 'light' });
+  const page = await browser.newPage({ viewport: { width: 760, height: 520 }, deviceScaleFactor: 2, colorScheme: 'light' });
+  await page.clock.install();
   const code = ((await (await fetch(`${base}/open/code`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: '{}' })).json()) as { code: string }).code;
   await page.goto(`${base}/open?code=${code}&to=${encodeURIComponent(`/?project=${lane.id}&local=`)}`);
   for (const [name, steps] of states) {
-    keepCard = false;
+    keep = undefined;
     if (own.store.state.runs?.[lane.id]) own.store.append(system, { type: 'run.closed', laneId: lane.id } as never);
-    keepCard = name === '10-queued';
+    if (name === '10-queued') keep = 'close';
+    await page.setViewportSize(name.includes('390') ? { width: 390, height: 640 } : { width: 760, height: 520 });
     for (const { actor, op } of steps) own.store.append(actor === 'mac' ? system : actor === 'claude' ? { kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's_fixture' } : own.me, op as never);
     await new Promise((r) => setTimeout(r, 300));
     const card = page.locator('.hold-card').first();
     await card.waitFor({ state: 'visible', timeout: 10_000 });
-    await page.waitForTimeout(400); // Its arrival animation.
+    if (name === '12-not-taken') {
+      keep = 'all';
+      await card.getByRole('button', { name: 'Build and run' }).click();
+      await new Promise((r) => setTimeout(r, 500));
+      await page.clock.fastForward(31_000);
+      await page.getByText('hasn’t taken your yes').waitFor({ timeout: 10_000 });
+    }
+    await page.clock.fastForward(400); // Its arrival animation.
+    await page.waitForTimeout(100);
+    // From the top of the page, so the rail heads show the card covers nothing.
     const box = (await card.boundingBox())!;
-    const pad = 24;
-    await page.screenshot({ path: join(OUT, `${name}.png`), clip: { x: box.x - pad, y: box.y - pad, width: box.width + pad * 2, height: box.height + pad * 2 } });
+    const width = page.viewportSize()!.width;
+    await page.screenshot({ path: join(OUT, `${name}.png`), clip: { x: 0, y: 0, width, height: Math.min(page.viewportSize()!.height, box.y + box.height + 24) } });
     console.log(`${name}: ${(await card.innerText()).replace(/\n+/g, ' | ')}`);
   }
 } finally {

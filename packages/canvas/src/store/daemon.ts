@@ -1,7 +1,7 @@
 // The canvas side of the log sync in `@avec/protocol` (wire.ts), against the contract in
 // docs/build/M0-protocol.md: say hello with the last sequence number we have, get `welcome`,
 // then entries in order, first to catch up and then as they happen. Proposals go the same way.
-import { isSignable, parseServerMessage, type ClientMessage, type ConversationResult, type Op, type Presence } from '@avec/protocol';
+import { isSignable, parseServerMessage, type ClientMessage, type ConversationResult, type Op, type Presence, type SelectedPick } from '@avec/protocol';
 import { retry, watchLine, type Liveness, type PageEvents } from './connection.ts';
 import { signOp } from './device-key.ts';
 import type { LogSource, ProposeResult, SourceHandle, SourceSink, UploadResult } from './source.ts';
@@ -211,6 +211,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             sink.progress?.(message.progress);
           } else if (message.t === 'listening') {
             sink.listening?.(message.lanes);
+          } else if (message.t === 'reporting') {
+            sink.reporting?.(message.laneId, message.state);
           } else if (message.t === 'show') {
             sink.show?.({ laneId: message.laneId, ...(message.screenId ? { screenId: message.screenId } : {}), ...(message.stateId ? { stateId: message.stateId } : {}), ...(message.threadId ? { threadId: message.threadId } : {}) });
           } else if (message.t === 'hosts') {
@@ -272,9 +274,9 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             return false;
           }
         },
-        sendSelected(laneId: string, text: string | null): boolean {
+        sendSelected(laneId: string, pick: SelectedPick | null): boolean {
           if (!live || !socket) return false;
-          try { socket.send(JSON.stringify({ t: 'selected', laneId, text } satisfies ClientMessage)); return true; } catch { return false; }
+          try { socket.send(JSON.stringify({ t: 'selected', laneId, pick } satisfies ClientMessage)); return true; } catch { return false; }
         },
         sendPresence(presence: Presence): boolean {
           if (!live || !socket) return false;

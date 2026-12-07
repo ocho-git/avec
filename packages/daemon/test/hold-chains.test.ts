@@ -1161,6 +1161,7 @@ const rows: Row[] = [
         };
         yes(P)(w);
       }, { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' }, built: 0 }],
+      ['the card says it asks again because it changed since the yes', (w) => { assert.equal(w.own.store.state.runs?.[w.lanes[P]!.id]?.again, true); }, {}],
     ],
   },
   {
@@ -1192,6 +1193,7 @@ const rows: Row[] = [
       ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
       ['the chat starts a shell command after its turn', tool(P, 's1', 'Bash'), {}],
       ['yes while it runs: asked again, a chat is working', yes(P), { card: { p: 'Anna' }, built: 0 }],
+      ['the card says it asks again because it changed since the yes', (w) => { assert.equal(w.own.store.state.runs?.[w.lanes[P]!.id]?.again, true); }, {}],
       ['it writes and ends: the card asks for what it left', async (w) => {
         write(P)(w);
         await hook(w, { hook_event_name: 'PostToolUse', session_id: 's1', cwd: w.lanes[P]!.repoRoot, tool_name: 'Bash', tool_input: {} });

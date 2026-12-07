@@ -15,13 +15,13 @@ import { Takes } from './ui/Takes.tsx';
 import { iterationLine, iterationsOn, openIterations } from './model/takes.ts';
 import { useRailMotion } from './ui/rail-morph.ts';
 import { clampRailWidth, loadRailWidth, RAIL_DEFAULT, saveRailWidth } from './model/rail.ts';
-import type { Anchor, Frame, Id, Rect, Stroke, Thread } from '@avec/protocol';
+import type { Anchor, Frame, Id, Rect, SelectedPick, Stroke, Thread } from '@avec/protocol';
 import { frameLines } from './chrome.ts';
 import { layouts, VIEWS, type BuiltView, type Layout } from './layout/index.ts';
 import { anchorStroke, INK, INK_WIDTH, inkOnFrame, placeStrokes, sameDrawing, strokeBox, strokesToShow, type InkPoint } from './model/ink.ts';
 import { pictureProblem, placePicture } from './model/pictures.ts';
 import { frameMatches, linkHash, parseLink, type CanvasLink } from './model/link.ts';
-import { describeAnchor, filterRows, needsYou, threadRows, type InboxFilter } from './model/inbox.ts';
+import { filterRows, needsYou, threadRows, type InboxFilter } from './model/inbox.ts';
 import { outline as outlineOf, type OutlineRow } from './model/outline.ts';
 import { loadPlace, savePlace, type Panels } from './model/place.ts';
 import { changedSinceLook, createSeenStore } from './model/seen.ts';
@@ -138,7 +138,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 }
 
 function ProjectCanvas({ store, controller, project }: { store: CanvasStore; controller: ViewportController; project: string | undefined }) {
-  const { state, rev, revs, source, status, imageBase, listening, online, you, shown } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { state, rev, revs, source, status, imageBase, listening, online, you, shown, reporting } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [openingTitle] = useState(() => document.title.replace(/\s*· Avec$/, '') || 'Project');
   const [storage] = useState(() => projectStorage(`${location.pathname}:${project ?? 'fixture'}`));
   const [seen] = useState(() => createSeenStore(storage));
@@ -345,18 +345,17 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     : undefined;
   const selectedThread = selection?.kind === 'thread' ? state.threads[selection.threadId] : undefined;
   const selectedMedia = selection?.kind === 'media' ? state.media[selection.mediaId] : undefined;
-  // What is selected, in words, goes to this Mac for the lane's chat's next prompt: "make this bigger" then resolves.
-  const selectedWords = useMemo(() => {
-    if (selectedThread) { const at = describeAnchor(selectedThread.anchor, map); return `the comment thread ${selectedThread.id} on ${at.where}, at ${at.what}`; }
+  // What is selected goes to this Mac, by id, for the lane's chat's next prompt: "make this bigger" then resolves. The
+  // Mac makes the words itself.
+  const selectedPick = useMemo<SelectedPick | null>(() => {
+    if (selectedThread) return { threadId: selectedThread.id };
     if (!selectedFrame || selection?.kind !== 'frame') return null;
-    const at = describeAnchor({ laneId: selectedFrame.frame.laneId, screenId: selectedFrame.frame.subject.screenId, ...(selectedFrame.frame.subject.stateId ? { stateId: selectedFrame.frame.subject.stateId } : {}) }, map);
-    const r = selection.region;
-    const element = r ? [r.label || r.identifier || r.kind, r.source ? `(${r.source})` : ''].filter(Boolean).join(' ') : '';
-    return element ? `${at.where} › ${element}` : `the screen ${at.where}`;
-  }, [selection, selectedFrame, selectedThread, map]);
+    return { frameId: selectedFrame.frame.id, ...(selection.region ? { region: selection.region.index } : {}) };
+  }, [selection, selectedFrame, selectedThread]);
+  const pickKey = JSON.stringify(selectedPick);
   useEffect(() => {
-    if (laneId && source === 'daemon') store.select(laneId, selectedWords);
-  }, [laneId, selectedWords, source]);
+    if (laneId && source === 'daemon') store.select(laneId, selectedPick);
+  }, [laneId, pickKey, source]); // eslint-disable-line react-hooks/exhaustive-deps
   // A selection of something that is no longer there is dropped.
   useEffect(() => {
     if ((selection?.kind === 'frame' && !selectedFrame) || (selection?.kind === 'thread' && !selectedThread) || (selection?.kind === 'media' && !selectedMedia)) setSelection(null);
@@ -887,6 +886,21 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (!result.ok) say(result.reason, 'error');
   }, [raised, you, propose, say]);
   const running = useMemo(() => (source === 'daemon' ? othersRunning(state, viewer) : []), [state, rev, source, viewer]);
+  // A Claude chat at work in this project that never reports to Avec: its plugin is missing or broken. This Mac says
+  // so to its owner's own pages only; Fix installs or updates the plugin, and the chat is then restarted to load it.
+  const notReporting = source === 'daemon' && laneId ? reporting?.[laneId] : undefined;
+  const [fixingClaude, setFixingClaude] = useState(false);
+  const fixClaude = useCallback(async () => {
+    if (!laneId) return;
+    setFixingClaude(true);
+    try {
+      const r = await fetch(`${imageBase}/claude/fix`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ laneId }) }).catch(() => undefined);
+      const body = (await r?.json().catch(() => ({}))) as { error?: string } | undefined;
+      if (!r?.ok) say(body?.error ?? 'The Avec plugin did not install. Run avec setup claude in a terminal to see why.', 'error');
+    } finally {
+      setFixingClaude(false);
+    }
+  }, [laneId, imageBase, say]);
   // Changes made for someone below level 3 on a Mac, waiting for the yes of that Mac's owner, who alone answers.
   // The cards this page said yes to, while it is open: only for those can it tell that a Mac never took the answer.
   const answered = useRef(new Set<string>());
@@ -1783,7 +1797,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           ) : null}
         </Anchored>
       )}
-      {(raised || running.length > 0 || huddleNotice || newerAvec || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0) && (
+      {(raised || running.length > 0 || huddleNotice || newerAvec || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0 || !!notReporting) && (
         <div className="mac-notices" role="status">
           {shownOffers.slice(0, 2).map((d) => (
             <div key={d.id} className="mac-notice">
@@ -1798,6 +1812,17 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               </button>
             </div>
           ))}
+          {notReporting && (
+            <div className="mac-notice" data-quiet={notReporting === 'restart' || undefined}>
+              <span className="dot" data-kind={notReporting === 'restart' ? 'done' : 'waiting'} />
+              <span className="mac-notice-text">{notReporting === 'restart' ? 'Restart this Claude chat to finish.' : 'Claude is not reporting from this project.'}</span>
+              {notReporting === 'silent' && (
+                <button type="button" className="text-button" data-strong disabled={fixingClaude} onClick={() => void fixClaude()}>
+                  {fixingClaude ? 'Fixing…' : 'Fix'}
+                </button>
+              )}
+            </div>
+          )}
           {runAsks.slice(0, 2).map(({ run, lane, mine }) => {
             const mac = mine ? 'this Mac' : macOf(ownerName(state, lane, viewer), false);
             const take = run.laneId !== lane.id ? takeById(state, run.laneId)?.take : undefined;
@@ -1820,6 +1845,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               ...(run.firstBuild && run.by.id !== 'new-checkout' ? { firstBuild: true } : {}),
               ...(run.mine ? { mine: true } : {}),
               ...(run.since !== undefined ? { asked: when(run.since) } : {}),
+              ...(run.again ? { again: true } : {}),
               ...(run.unread ? { unread: run.unread } : {}),
               ...(run.working && runOpen(run) ? { working: true } : {}),
               ...(web && !web.command?.length ? { ownServer: true } : {}),

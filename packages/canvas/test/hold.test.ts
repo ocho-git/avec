@@ -26,12 +26,12 @@ test('a chat still working is a note that sorts itself out; the answers stay', (
   assert.deepEqual(view.actions, ['decline', 'build']);
 });
 
-test('a change Avec could not read says why, and what to do if it stays that way', () => {
-  const read = holdView({ ...base, unread: 'Checkout: fatal: index file corrupt' }).notes[0]!;
+test('a change Avec could not read says why in plain words, and what to do if it stays that way', () => {
+  const read = holdView({ ...base, unread: 'Checkout: The project’s git folder is damaged.' }).notes[0]!;
   assert.equal(read.tone, 'warn');
-  assert.match(read.text, /^Avec can’t read the change: fatal: index file corrupt\. Nothing builds until it can\. If it stays that way, choose Don’t build/);
+  assert.equal(read.text, 'Avec can’t read the change. Checkout’s git folder is damaged. Nothing builds until it can. If it stays that way, choose Don’t build, check it by hand, then Back to normal.');
   const moved = holdView({ ...base, unread: 'Checkout: The project’s git folder changed.' }).notes[0]!;
-  assert.match(moved.text, /^Avec can’t read the change because Checkout’s git folder changed\./);
+  assert.match(moved.text, /^Avec can’t read the change\. Checkout’s git folder changed\./);
   assert.match(holdView({ ...base, kind: 'declined', unread: 'Checkout: x' }).notes[1]!.text, /check it by hand, then Back to normal\.$/);
 });
 
@@ -58,4 +58,10 @@ test('a new worktree, a queued yes and a yes not taken', () => {
   assert.equal(queued.title, 'Building when Codex finishes');
   assert.deepEqual(queued.actions, []);
   assert.equal(holdView({ ...base, kind: 'notTaken', mac: 'Bo’s Mac' }).title, 'Bo’s Mac hasn’t taken your yes');
+});
+
+test('asked again after a yes says so, before anything else', () => {
+  const view = holdView({ ...base, again: true, working: true });
+  assert.deepEqual(view.notes.map((n) => n.text), ['Changed since you said yes, so it asks again.', 'A chat is still working in this project. This asks again when it stops.']);
+  assert.deepEqual(view.actions, ['decline', 'build']);
 });

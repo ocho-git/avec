@@ -23,9 +23,14 @@ export interface Presence {
   huddle?: boolean;
 }
 
+export type SelectedPick = { frameId: string; region?: number } | { threadId: string };
+
 export type ClientMessage =
-  /** What the owner has selected on this Mac's canvas, in words, for the lane's chat's next prompt; null when nothing. */
-  | { t: 'selected'; laneId: string; text: string | null }
+  /**
+   * What the owner has selected on this Mac's canvas, by id (a screen's picture and one of its elements, or a comment
+   * thread), for the lane's chat's next prompt; null when nothing. The Mac makes the words itself from what it knows.
+   */
+  | { t: 'selected'; laneId: string; pick: SelectedPick | null }
   | { t: 'conversations'; targets: ChatTarget[] }
   | { t: 'conversationCommand'; command: ConversationCommand }
   | { t: 'conversationItems'; update: ConversationUpdate; to: string }
@@ -58,6 +63,11 @@ export type ClientMessage =
 export type ServerMessage =
   /** Not part of the log: this Mac's agent asks its owner's open canvas to show a screen or a thread (`show_on_canvas`). */
   | { t: 'show'; laneId: string; screenId?: string; stateId?: string; threadId?: string }
+  /**
+   * Not part of the log, to the owner's own pages only: a Claude chat at work in the project has never reported to
+   * Avec (`silent`), or the Fix ran and the chat has to be restarted (`restart`); null when it reports.
+   */
+  | { t: 'reporting'; laneId: string; state: 'silent' | 'restart' | null }
   /** Where delivery and captures stand now, on every lane the sender knows of. Beside the log, never in it. */
   | { t: 'progress'; progress: Progress }
   | { t: 'conversation'; update: ConversationUpdate }
@@ -163,7 +173,14 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     const presence = parsePresence(o.presence);
     return presence && { t: 'presence', presence };
   }
-  if (o.t === 'selected' && typeof o.laneId === 'string' && o.laneId.length <= 200 && (o.text === null || (typeof o.text === 'string' && o.text.length <= 400))) return { t: 'selected', laneId: o.laneId, text: o.text as string | null };
+  if (o.t === 'selected' && typeof o.laneId === 'string' && o.laneId.length <= 200) {
+    if (o.pick === null) return { t: 'selected', laneId: o.laneId, pick: null };
+    const pick = o.pick as Record<string, unknown> | undefined;
+    const id = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 200;
+    if (pick && id(pick.threadId)) return { t: 'selected', laneId: o.laneId, pick: { threadId: pick.threadId as string } };
+    if (pick && id(pick.frameId) && (pick.region === undefined || (Number.isInteger(pick.region) && (pick.region as number) >= 0 && (pick.region as number) < 100_000))) return { t: 'selected', laneId: o.laneId, pick: { frameId: pick.frameId as string, ...(pick.region !== undefined ? { region: pick.region as number } : {}) } };
+    return null;
+  }
   if (o.t === 'chat' && (o.laneId === null || (typeof o.laneId === 'string' && o.laneId.length <= 200))) return { t: 'chat', laneId: o.laneId };
   if (o.t === 'chatItems' && typeof o.laneId === 'string') {
     const items = parseChatItems(o.items);
@@ -198,6 +215,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
     const known = you && typeof you.host === 'string' && typeof you.owner?.id === 'string' && typeof you.owner.name === 'string' ? { you: { host: you.host, owner: { id: you.owner.id, name: you.owner.name }, ...(typeof you.canvasOwner === 'string' ? { canvasOwner: you.canvasOwner } : {}) } } : {};
     return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(o.workStatus === true ? { workStatus: true } : {}), ...(o.pong === true ? { pong: true } : {}), ...(typeof o.person === 'string' ? { person: o.person } : {}), ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}), ...known };
   }
+  if (o.t === 'reporting' && typeof o.laneId === 'string' && o.laneId.length <= 200 && (o.state === null || o.state === 'silent' || o.state === 'restart')) return { t: 'reporting', laneId: o.laneId, state: o.state as 'silent' | 'restart' | null };
   if (o.t === 'show' && typeof o.laneId === 'string') {
     const str = (v: unknown) => (typeof v === 'string' && v.length <= 200 ? v : undefined);
     const screenId = str(o.screenId), stateId = str(o.stateId), threadId = str(o.threadId);

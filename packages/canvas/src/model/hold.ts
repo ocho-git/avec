@@ -24,6 +24,8 @@ export interface HoldInput {
   mine?: boolean;
   /** When the first request in it came, already put in words: "Mon 2:05 PM". */
   asked?: string;
+  /** Asked again after the owner's yes: what it would build changed since. */
+  again?: boolean;
   /** Why Avec could not read the change, as the Mac says it. */
   unread?: string;
   /** A chat's tool that may change files was still running when this was asked. */
@@ -62,9 +64,6 @@ export const HOLD_LABEL: Record<HoldAction, string> = {
   buildAfter: 'Build it after all',
 };
 
-/** The Mac's own reason, as it gave it: "Checkout: The project’s git folder changed." */
-const gitMoved = (unread: string) => /git folder changed\.?$/.test(unread);
-
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 export function holdView(input: HoldInput): HoldView {
@@ -80,17 +79,20 @@ export function holdView(input: HoldInput): HoldView {
       quiet: true,
       title: `${capital(input.mac)} hasn’t taken your yes`,
       meta: `${input.whose} ${what} in ${input.where} stays unbuilt`,
-      notes: [{ tone: 'warn', text: 'If that Mac runs an older Avec, update Avec there.' }],
+      notes: [{ tone: 'warn', text: `If ${input.mac} runs an older Avec, update Avec on it.` }],
       actions: [],
     };
   }
 
-  // What stands in the way, most pressing first.
+  // Why it asks again, then what stands in the way, most pressing first.
+  if (input.again && input.kind === 'waiting') notes.push({ tone: 'wait', text: 'Changed since you said yes, so it asks again.' });
   if (input.unread) {
     const where = input.unread.includes(': ') ? input.unread.slice(0, input.unread.indexOf(': ')) : '';
     const why = where ? input.unread.slice(where.length + 2) : input.unread;
     const fix = input.kind === 'declined' ? 'If it stays that way, check it by hand, then Back to normal.' : 'If it stays that way, choose Don’t build, check it by hand, then Back to normal.';
-    notes.push({ tone: 'warn', text: `${gitMoved(input.unread) ? `Avec can’t read the change because ${where ? `${where}’s` : 'the project’s'} git folder changed.` : `Avec can’t read the change: ${why.replace(/\.$/, '')}.`} Nothing builds until it can. ${fix}` });
+    // The Mac's reason is a sentence in plain words: "The project’s git folder is damaged." Named by worktree.
+    const plain = where ? why.replace(/^The project’s /, `${where}’s `) : why;
+    notes.push({ tone: 'warn', text: `Avec can’t read the change. ${plain.replace(/([^.])$/, '$1.')} Nothing builds until it can. ${fix}` });
   }
   if (input.working && input.kind === 'waiting') notes.push({ tone: 'wait', text: 'A chat is still working in this project. This asks again when it stops.' });
   if (input.ownServer) notes.push({ tone: 'warn', text: 'Your own dev server keeps reloading these edits. Stop it until you answer: Avec only stops what it started.' });

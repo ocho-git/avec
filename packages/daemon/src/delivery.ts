@@ -190,7 +190,7 @@ export function describeAnchor(thread: Thread): string {
 }
 
 /** A delimiter made up for one prompt, and a person's text with every copy of it taken out. */
-export function fenceFor(kind: 'comment' | 'request'): { fence: string; clean: (text: string) => string } {
+export function fenceFor(kind: 'comment' | 'request' | 'selection'): { fence: string; clean: (text: string) => string } {
   const fence = `avec-${kind}-${randomBytes(8).toString('hex')}`;
   // Taken out until none is left: removing one can join two halves into another.
   return { fence, clean: (text) => { let t = text; while (t.includes(fence)) t = t.split(fence).join(''); return t; } };

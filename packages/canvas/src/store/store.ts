@@ -2,7 +2,7 @@
 import { apply, emptyProgress, emptyState, LogGapError, overlayProgress, SLICES, touches, type CanvasState, type LogEntry, type Op, type Presence, type Progress, type Slice } from '@avec/protocol';
 import { ChatHub } from './chat.ts';
 import { ConversationHub } from './conversations.ts';
-import type { ChatTarget, ConversationCommand, ConversationResult } from '@avec/protocol';
+import type { ChatTarget, ConversationCommand, ConversationResult, SelectedPick } from '@avec/protocol';
 import { PresenceHub } from './presence.ts';
 import { indexedCache, type LogCache } from './logcache.ts';
 import type { LogSource, ProposeResult, SourceHandle, SourceName, SourceSink, SourceStatus, Shown, UploadResult, You } from './source.ts';
@@ -30,6 +30,8 @@ export interface Snapshot {
   you: You | null;
   /** The last place this Mac's agent asked the page to show, numbered so the same place twice still moves it. */
   shown?: Shown & { n: number };
+  /** Projects of this Mac whose Claude chat does not report, and whether the Fix ran (its chat must be restarted). */
+  reporting?: Record<string, 'silent' | 'restart'>;
 }
 
 const allRevs = (n: number): Record<Slice, number> => Object.fromEntries(SLICES.map((s) => [s, n])) as Record<Slice, number>;
@@ -185,6 +187,11 @@ export class CanvasStore {
         overlayProgress(this.state, progress);
         this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, ['progress']) });
       },
+      reporting: (laneId, state) => {
+        const next = { ...(this.snapshot.reporting ?? {}) };
+        if (state) next[laneId] = state; else delete next[laneId];
+        this.set({ reporting: next });
+      },
       show: (target) => {
         if (live) this.set({ shown: { ...target, n: (this.snapshot.shown?.n ?? 0) + 1 } });
       },
@@ -261,8 +268,8 @@ export class CanvasStore {
   }
 
   /** What the owner has selected on a lane, in words: this Mac's chat gets it with its next prompt. */
-  select(laneId: string, text: string | null): void {
-    this.handle?.sendSelected?.(laneId, text);
+  select(laneId: string, pick: SelectedPick | null): void {
+    this.handle?.sendSelected?.(laneId, pick);
   }
 
   /** Opens a lane's conversation with its agent (null: closes it). */

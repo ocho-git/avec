@@ -1,7 +1,7 @@
 import { imageFile } from './image-files.ts';
 // The daemon's one local server: hooks and tools for the agent, the log and images for the canvas.
 // Binds to 127.0.0.1 only. Nothing here runs a command for a caller.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
@@ -43,6 +43,7 @@ import { ShareLink, projectShare, saveShareConfig } from './share-link.ts';
 import { clearOldStills, convertStills, type Converted } from './keep.ts';
 import { rescaleHelper } from './rescale.ts';
 import { Broadcast } from './stream.ts';
+import { Reporting } from './reporting.ts';
 import { avecHome, Store } from './store.ts';
 import { UpdateChecker } from './update.ts';
 import { OpenCodes, OWNER_ONLY, PANE_ACTOR, viewerMay, VIEWER_OPS, VIEW_COOKIE, viewToken } from './open-codes.ts';
@@ -88,6 +89,10 @@ export interface DaemonOptions {
   canvasDir?: string;
   /** False in tests: do not move old stills into the tile store or clear old ones in the background. */
   tidyStills?: boolean;
+  /** Where Claude Code keeps its transcripts (`~/.claude` by default): read to see a chat that never reports. */
+  claudeHome?: string;
+  /** "Claude is not reporting" → Fix: installs or updates the plugin as `avec setup claude` does. Resolves to an error in words, or undefined. */
+  fixClaude?: () => Promise<string | undefined>;
   /** Simulator transport override for isolated routing tests. */
   simulator?: (udid: string) => Simulator;
   /** Share the canvas with this room. Defaults to what `share.json` in the home folder says, if it is there. */
@@ -478,6 +483,24 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   iterations.endStale();
   // Lanes' conversations with their agents, read from the transcripts on this Mac for whoever may see them.
   const chats = new Chats(store);
+  // A Claude chat at work here that never reports: the owner's own pages say so, with a Fix (reporting.ts).
+  const localLanes = () => Object.values(store.state.lanes).filter((l) => (l.host === undefined || l.host === lanes.here.host) && !l.retiredAt);
+  const reporting = new Reporting(store, localLanes, (session) => lanes.lastSign(session) > 0, options.claudeHome);
+  /** The owner's open pages of this Mac's canvas (not the viewer beside a chat). */
+  const ownerPages = new Set<(message: ServerMessage) => void>();
+  const lookReporting = () => {
+    for (const [laneId, state] of reporting.check()) for (const send of ownerPages) send({ t: 'reporting', laneId, state });
+  };
+  const reportingTimer = setInterval(lookReporting, 20_000);
+  reportingTimer.unref();
+  const fixClaude = options.fixClaude ?? (() => new Promise<string | undefined>((done) => {
+    // The CLI's own setup for Claude, for this daemon: the plugin installed or updated and pointed at this Node.
+    const cli = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'src', 'main.ts');
+    execFile(process.execPath, [cli, 'setup', 'claude', '--no-launch-agent', '--no-project'], { env: { ...process.env, AVEC_HOME: store.dir, AVEC_PORT: String(port) }, timeout: 180_000 }, (error, _out, err) => {
+      if (error) console.error(`${new Date().toISOString()} the Fix for Claude did not finish: ${String(err || error.message).slice(0, 1000)}`);
+      done(error ? 'The Avec plugin did not install. Run avec setup claude in a terminal to see why.' : undefined);
+    });
+  }));
   const conversations = new Conversations(store, lanes, () => `http://127.0.0.1:${port}`, options.codexConnect);
   // Words typed into an awake Codex chat by someone below level 3 here hold what it makes, as a comment's would.
   conversations.onTool = (sessionId, tool, laneId) => { const lane = store.state.lanes[laneId]; runs.tool(sessionId, tool, lane ? [lane] : []); };
@@ -1020,6 +1043,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return json(res, 200, await buildForAgent(lane, body.runtime === 'web' ? 'web' : body.runtime === 'ios' ? 'ios' : undefined));
       }
 
+      // "Claude is not reporting" → Fix, from the owner's own page (the owner check above): the plugin installed or
+      // updated for this Mac; the chat then has to be restarted to load it.
+      if (req.method === 'POST' && url.pathname === '/claude/fix') {
+        const body = await readJson(req);
+        const lane = store.state.lanes[String(body.laneId ?? '')];
+        if (!lane || !localLanes().some((l) => l.id === lane.id)) return json(res, 404, { error: 'No such project on this Mac.' });
+        const error = await fixClaude();
+        if (error) return json(res, 500, { error });
+        reporting.fixed(lane.id);
+        lookReporting();
+        return json(res, 200, { ok: true });
+      }
       // Which checkout a tool call works in, when the agent did not say: the folder it runs in, else its session's lane.
       // The chat points its owner's open canvas at a screen or a thread: "show me checkout". Only this Mac's pages move.
       if (req.method === 'POST' && url.pathname === '/tools/show') {
@@ -1272,6 +1307,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const show = (message: ServerMessage) => (ws.readyState === ws.OPEN ? (send(message), true) : false);
     shows.add(show);
     ws.on('close', () => shows.delete(show));
+    // "Claude is not reporting", to the owner's own pages only.
+    if (!viewer) {
+      lookReporting();
+      ownerPages.add(send);
+      ws.on('close', () => ownerPages.delete(send));
+      for (const [laneId, state] of reporting.current()) send({ t: 'reporting', laneId, state });
+    }
     let unsubscribe: (() => void) | undefined;
     let unlisten: (() => void) | undefined;
     let unprogress: (() => void) | undefined;
@@ -1282,8 +1324,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (String(raw) === 'ping') return void (ws.readyState === ws.OPEN && ws.send('pong'));
       const message = parseClientMessage(String(raw));
       if (!message) return;
-      // The owner's selection on this Mac's canvas, for the lane's chat's next prompt (lanes.ts `selected`).
-      if (message.t === 'selected') return void lanes.selected(message.laneId, message.text);
+      // The owner's selection on this Mac's canvas, for the lane's chat's next prompt (lanes.ts `selected`): the owner's
+      // own page only, not the viewer beside a chat.
+      if (message.t === 'selected') return void (viewer ? undefined : lanes.selected(message.laneId, message.pick));
       if (message.t === 'conversations') {
         for (const off of conversationStops) off();
         conversationStops = message.targets.map((target) => conversations.watch(target, me.id, (update) => send({ t: 'conversation', update })));
@@ -1402,6 +1445,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     nativeStreams.close();
     clearInterval(refreshTimer);
     clearInterval(staleTurns);
+    clearInterval(reportingTimer);
     update.stop();
     webCaptureAbort.abort();
     await web.close();

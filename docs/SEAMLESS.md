@@ -288,7 +288,7 @@ Track B comes before setup because it changes what setup has to install.
 | C · one address once shared | Not now | Jip's check 14 |
 | C · held stream instead of the poll | Done | Nothing |
 | Robust · status line and canvas chip in the same words | Partly | Nothing |
-| Robust · "Claude is not reporting" with a Fix button | Not started: what the button should do (restart the chat, update the plugin) needs a decision | Jip's call on the fix |
+| Robust · "Claude is not reporting" with a Fix button | Done: a Claude chat writing its transcript in a project that never reached Avec shows the notice on the owner's own pages; Fix installs or updates the plugin (as `avec setup claude`), then "Restart this Claude chat to finish" until it reports. Never seen with a real broken plugin | — |
 | Robust · checked on every push | Written (`.github/workflows/check.yml`: typecheck, tests, canvas build on macOS); never run | A push |
 | Robust · `avec doctor --report` | Done: one file with versions, the checks and the end of the log, keys and link codes taken out, home as ~ | Nothing |
 
