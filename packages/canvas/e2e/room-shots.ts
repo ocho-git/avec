@@ -6,7 +6,7 @@
 //
 // `together`: one repository's canvas with three checkouts (Jip's on main, Anna's on main and on a branch), as Jip, as
 // Anna and as Bo, with no project in the link, and with the project switcher open (docs/design/together).
-import { readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { chromium, type Page } from 'playwright';
 
@@ -45,7 +45,7 @@ const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/
 // Who the room says is looking (its /api/me), for the together shots.
 let viewer: { id: string; name: string } = { id: jip.id, name: 'Jip' };
 
-async function open(page: Page, people: string[], hash = '') {
+async function open(page: Page, people: string[], hash = '', at = `/c/${CANVAS}`) {
   if (process.argv.includes('--debug')) {
     page.on('console', (m) => console.log('console', m.type(), m.text().slice(0, 300)));
     page.on('pageerror', (e) => console.log('pageerror', e.message));
@@ -66,7 +66,7 @@ async function open(page: Page, people: string[], hash = '') {
     const images = `/c/${CANVAS}/images/`;
     if (path.startsWith(images)) path = join('/images', path.slice(images.length));
     const file = path.startsWith('/images/') ? join(demo, path) : join(dist, path);
-    if (path.startsWith(`/c/${CANVAS}`) || !existsSync(file) || path === '/') return route.fulfill({ status: 200, contentType: 'text/html', body: readFileSync(join(dist, 'index.html')) });
+    if (path.startsWith(`/c/${CANVAS}`) || !existsSync(file) || !statSync(file).isFile() || path === '/') return route.fulfill({ status: 200, contentType: 'text/html', body: readFileSync(join(dist, 'index.html')) });
     return route.fulfill({ status: 200, contentType: types[extname(file)] ?? 'image/png', body: readFileSync(file) });
   });
   await page.routeWebSocket(/\/sync/, (ws) => {
@@ -80,7 +80,7 @@ async function open(page: Page, people: string[], hash = '') {
       ws.send(JSON.stringify({ t: 'here', you: 'c_me', people: [{ conn: 'c_me', person: { id: jip.id, name: 'Jip' } }, ...people.map((name, i) => ({ conn: `c_${i}`, person: { id: `p_${name.toLowerCase()}`, name } }))] }));
     });
   });
-  await page.goto(`${ORIGIN}/c/${CANVAS}${hash}`);
+  await page.goto(`${ORIGIN}${at}${hash}`);
   await page.waitForSelector('.rail-head', { timeout: 15_000 });
   await page.waitForTimeout(1200);
 }
@@ -162,6 +162,22 @@ try {
         }
         await page.close();
       }
+    }
+    // The demo on the front page (the fixture, no room): its three branches are opened from the same switcher.
+    for (const width of [390, 1280]) {
+      const page = await browser.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });
+      await open(page, [], '', '/demo');
+      await page.waitForTimeout(900);
+      const select = page.locator('.bar-project');
+      await select.click();
+      await page.waitForTimeout(400);
+      console.log(`together demo switcher ${width}: ${JSON.stringify(await page.locator('.select-option').allTextContents())}`);
+      await page.screenshot({ path: join(out, `${label}-demo-switcher-${width}.png`) });
+      await page.locator('.select-option').nth(1).click();
+      await page.waitForTimeout(900);
+      console.log(`together demo switched ${width}: ${JSON.stringify(await page.evaluate(() => ({ title: document.querySelector('.bar-title')?.textContent, branch: document.querySelector('.project-branch')?.textContent, project: new URL(location.href).searchParams.get('project'), frames: document.querySelectorAll('[data-frame-id]').length })))}`);
+      await page.screenshot({ path: join(out, `${label}-demo-switched-${width}.png`) });
+      await page.close();
     }
   }
 } finally {

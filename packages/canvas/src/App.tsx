@@ -2,7 +2,7 @@ import { own, DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf,
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { firstProject, projectId, projectLabel, projectStorage, projectUrl, roomProjects } from './model/projects.ts';
+import { barTitle, firstProject, projectId, projectStorage, projectUrl, switcherProjects } from './model/projects.ts';
 import { friendFirstLook, friendLevelChanged } from './model/friend.ts';
 import { LocalHome } from './ui/account/LocalHome.tsx';
 import { Logo } from './ui/Logo';
@@ -900,8 +900,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     };
   }, [room, roomMe, directory, you, online, source]);
   // A shared canvas's projects, every Mac's, named apart where two have the same title; and opening another.
-  const projects = useMemo(() => room ? roomProjects(state.lanes).map((l) => ({ value: l.id, label: projectLabel(l, state.lanes, (id) => personName(state, id, viewer.names)) })) : [], [room, state, rev, viewer]);
-  const title = lane ? (room ? projectLabel(lane, state.lanes, (id) => personName(state, id, viewer.names), false) : lane.title) : undefined;
+  // The demo (the fixture) lists its branches the same way, so each of them can be opened there too.
+  const switching = room || source === 'fixture';
+  const projects = useMemo(() => switching ? switcherProjects(state.lanes, (id) => personName(state, id, viewer.names)) : [], [switching, state, rev, viewer]);
+  const title = lane ? (switching ? barTitle(lane, state.lanes, (id) => personName(state, id, viewer.names)) : lane.title) : undefined;
   const openProject = useCallback((id: string) => {
     const url = new URL(location.href);
     url.searchParams.set('project', id);
@@ -1765,7 +1767,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               {title ?? 'Avec'}
             </button>
           )}
-          {room && projects.length > 1 && lane && <Select compact label="Project" className="bar-project" value={lane.id} options={projects} onChange={openProject} />}
+          {switching && projects.length > 1 && lane && <Select compact label="Project" className="bar-project" value={lane.id} options={projects} onChange={openProject} />}
           {lane && <span className="project-branch" title={lane.repoRoot}>{lane.branch}</span>}
           {shownVersion !== undefined && (
             <button type="button" className="bar-version" aria-expanded={leftOpen && panels.versions} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title="Versions  V">

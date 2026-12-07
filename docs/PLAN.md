@@ -201,7 +201,7 @@ Whether it differs is decided by the Mac that took the still. It fetches the bas
 ### Slices
 
 1. **The repository's canvas.** `.avec/project.json` written on first share and read on later ones, `repo` on a project, several shared projects per Mac. `e2e:two`: her clone joins his canvas without choosing one. *Built, except several shared projects per Mac: the daemon's store keeps one room position and one identity, so each canvas needs its own (7 December).*
-2. **Find and name.** The room's project switcher, owner names on same-titled projects, and a sensible first project (the viewer's own, then the default branch's). *Built 7 December: a chevron beside the title in the bar, "Kitchen · Anna" (and the branch where one person has two), checked in `e2e:two`; shots in `docs/design/together/`.*
+2. **Find and name.** The room's project switcher, owner names on same-titled projects, and a sensible first project (the viewer's own, then the default branch's). *Built 7 December: a chevron beside the title in the bar, "Kitchen · Anna" (and the branch where one person has two), checked in `e2e:two`; shots in `docs/design/together/`. The switcher lists each project's branches too ("Coin · main", "Coin · send-redesign"), and shows in the front page's demo, so all three of its branches open (7 December).*
 3. **By screen, behind the filter.** `frame.compared` from the Mac, the base per row, variants only where different, and the lane filter. `e2e:two`: her changed screen shows as a variant, an unchanged one does not.
 4. **Who and how far.** Faces, branch and ahead/behind on variants and rows.
 5. **Compare.** Side by side and the wipe against the base.
