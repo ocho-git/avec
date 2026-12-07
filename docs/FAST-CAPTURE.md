@@ -90,7 +90,7 @@ iPad and Mac groups are not built now.
 
 ## Built
 
-**Hot reload is off until the reload crash is fixed, then on by default again.** Hot reload stays the intended per-lane default (CLAUDE.md); while a reload can crash the host, a project reloads only when its owner turns it on in `settings.json` (`"hotReload": { "<lane id>": true }`). Off, every change is today's build, exactly (its settings and its folder), and the host from that build runs without the reload library: it still draws the other sizes and the exact stills, and it is never sent a reload. Turning the default back on is one line: `HOT_RELOAD_DEFAULT` in `packages/daemon/src/capture/hot.ts`.
+**Hot reload is on by default.** 0 crashes in 67 reloads over two projects on what ships (below), so `HOT_RELOAD_DEFAULT` in `packages/daemon/src/capture/hot.ts` is true again, as CLAUDE.md decides. A crash stays cheap: it takes only that project off hot reload until Avec starts again. To turn it off for one project, set `"hotReload": { "<lane id>": false }` in `settings.json` in Avec's data folder and restart Avec; off, every change is a build, and the host runs without the reload library. Nothing reloads, and no web page is kept open, while a project is guarded.
 
 
 Branch `jip/fast-capture-5f70de`, not pushed. Everything below was measured through a throwaway daemon on the throwaway zwaailicht clone, on an iPhone 18 Pro simulator, with one edit to `IncidentDetail.swift` that coverage traces to 6 states (12 pictures in light and dark).
@@ -225,6 +225,21 @@ Adding a modifier or a subview changes the concrete type behind `some View`. The
 - **Ids from a viewer, the room or the log** are read with `own()`, and the new timers (drawing what was asked for, the Duo going idle) run inside `guarded()`.
 - **Nothing crosses projects:** what is in view, the chosen sizes, the last redraw, live content and each host's folder are kept per project, and a room's hint for a project this Mac does not share there is dropped.
 
+### Measured with hot reload off (the shipped default, 7 December)
+
+On 792b362 merged with main, through a throwaway daemon (own HOME, AVEC_HOME and port) on the clone, on a simulator made for it:
+
+| What | Seen |
+| --- | --- |
+| First build and capture, no library | 98 stills in about 12.5 min; no `hot-reload` folder, nothing injected |
+| A turn (one edit to NearbySheet), build and capture | 16 exact stills, 167 to 170 s from the save; with all five flows walked again, about 11 min to the end of the capture |
+| A size picked by the owner, drawn by the host without the library | iPhone Air for every screen: 50 previews in 18.4 s; iPhone SE 3, picked while the capture still ran, 50 previews in 13.5 s once it ended |
+| What the owner has in view changed | Nothing to redo: with no library every still of a build is already exact ("no preview changed") |
+| The host ended by hand, then a turn | A build as usual, 16 exact stills in 167 s; no "simulator stopped" notice and no line about a reload (0 in the log), since nothing was reloaded |
+
+- One false failure on the way: the host never read its request folder when `AVEC_HOME` was given in another letter case than the folder on disk (`…/home` for a folder made as `…/HOME`). macOS opens either; the simulator's app does not. My test setup, not a real install; Avec could pass the folder through `realpath` to be safe.
+- The flow "siren-check" failed at step 4 in both turns ("Nothing on screen matches Siren.matchRow"); the stills were unaffected. Not looked into.
+
 ### The reload crash: what is known (7 December, time-boxed, unsolved)
 
 - **It reproduces on demand.** Reloading NearbySheet.swift alone into a freshly launched host with IncidentDetail's live state open crashed it 3 of 3 times (twice before the change below and once after it). That is the case to work from.
@@ -251,6 +266,21 @@ A direct harness on my own simulator: a fresh host each time, one preview open, 
 - **Change made:** a host with reloads now runs with `NO_CACHING=1`, so every reload compiles with the command the current build left in the kept log, and nothing in /tmp is shared between Avec homes or projects of the same name. Hot reload stays off by default: this is not a known fix.
 - **Next, when hot reload is tried again:** the 20-edit session over seven files that crashed 3 of 17 reloads, on a host started with the cache off. If it no longer crashes, the cache was it; if it does, the crash reports again, since this session saw none.
 
+### The reload crash, third session (7 December): 0 crashes in 67 reloads
+
+On what ships (main with the guard merged, `NO_CACHING=1`), through a throwaway daemon with hot reload on for the lane, each turn a prompt, one edit, a stop:
+
+| Session | Project, files | Reloads | Crashes | Builds (caps, restarts) |
+| --- | --- | --- | --- | --- |
+| 1 | zwaailicht clone: IncidentDetail, NearbySheet, AppClock, PreviewSheet, TimeMachine, ExtraViews, Pins | 16 | 0 | 4 |
+| 2 | the same 20 edits again | 16 | 0 | 4 |
+| 3 and 4 | Kassa, a second app written for this (a custom `ButtonStyle`, a wrapped `UITextView`, sheets, an `@Observable` model, `Canvas`, `Form`): 7 files | 17 and 18 | 0 | 3 and 2 |
+
+- **67 reloads, 0 crashes**, 32 on zwaailicht and 35 on Kassa. The same zwaailicht session crashed 3 of 17 before. Reloads took 1.1 to 7.8 s, median 2.2 s.
+- **What changed is not pinned down.** The second session's lead was InjectionLite's long-term command cache. A test against it: NearbySheet's command from another build, one where `Incident` had one more stored property, put in the cache, and NearbySheet reloaded with the cache on. The engine tried it, dropped it within 70 ms and compiled again from the build log: no crash in 4 reloads, the same as with the cache off (2). So a stale command in the cache does not get through on its own; what made the crash stop is still unknown.
+- **Found on the way, not fixed:** a flow step whose accessibility tree comes back with a 0 × 0 screen right after the app launches ("search-address", step 0, here) makes the whole capture fail ("no valid screen size"). After a build, that means the host is never launched with the library, and the next change builds again. It cost 3 turns in session 1. `Simulator.capture` could fall back to the last good size it already keeps (`this.screen`).
+- **Fixed on the way:** a project in a temporary folder (/private/tmp, /private/var) never reloaded, because Xcode logs those paths as /tmp and /var. Compile commands are now looked for under both (112e6a4).
+
 ### Measured and estimated
 
 Measured, on the clone through a throwaway daemon (iPhone 18 Pro simulator, iOS 27.0, Xcode 27):
@@ -272,6 +302,32 @@ Estimated or chosen, not measured:
 - The canvas in a browser: the size control, the "Preview" mark, a preview being replaced by its exact still without a flash, comments on a preview staying pinned.
 - The Duo on the canvas, and a Duo reload after a turn.
 - Any of this on Jip's own Mac or daemon.
+
+## Web lanes: hot reload (design, 7 December)
+
+**What a web lane has today.** The canvas shows a web lane's pages live, through Avec's proxy in front of the project's own dev server, so its HMR already updates what the owner sees. The stills are what a version keeps: history, the room, comments pinned to a page, the overview. After a turn every mapped page is taken again, up to four per batch, each one cold: a new browser context, the page loaded, its steps clicked through, fonts, the page's own requests, a scroll to the bottom and back, then the picture.
+
+**What hot reload adds.** The pages someone has in view stay open in the snapshot browser between versions, already past their steps. The dev server's HMR reaches them as it reaches the live page. When a version is made, each warm page is shot as soon as the update has landed and the page is quiet again: no load, no steps, no fonts. Pages not in view are taken cold as today, in the background.
+
+- **When the update has landed:** the files that changed since the page's last still, those it could show (on Vite, the modules it loaded; elsewhere every changed file but the map and notes), need an HMR line in the page's console (`[vite] hot updated`, `[Fast Refresh] done`) that came after the newest of them was saved, then 250 ms with no more lines (Vite logs one per module). No such line within 3 s, or a file gone: the page is taken cold, so a still never carries a version it does not show. Nothing it could show changed: no wait. Then the quiet wait the cold path already uses (`web-quiet.ts`).
+- **When a warm page cannot be trusted, it is taken cold:** it reloaded itself (a full reload loses its steps), it shows the dev server's error overlay, its URL moved, the map changed its recipe, or the preview restarted on a new origin. The version check stays as it is: a still is kept only if the tree on disk is still the version's (`assertCaptureTree`).
+- **Limits:** at most 12 warm pages per lane and 24 across lanes, the least recently used closed first. A warm page has the cold page's deadline (and 5 s to say whether it can be trusted): one whose script hangs is closed and taken cold, so it never holds up the shared capture queue. A lane's pages close when its preview stops or its server exits on its own, when it retires, when its hot reload is turned off or it is guarded, and when nobody has had it in view for 3 minutes (the canvas says what is in view again each minute). One browser for every lane's warm pages.
+- **Same setting as native:** a web lane uses it when the project's hot reload is on (`hotReload` in settings, else `HOT_RELOAD_DEFAULT`). Off, nothing changes.
+
+**Measured first** (scratch Vite + React app, four pages: two routes in light and dark, an edit to the title, three rounds): cold, 3.6 to 3.8 s for the four stills; warm, 1.8 to 1.9 s from the save, every title right, every page took the update without a reload. On a heavier app the gap should be wider, since load, fonts and data are what the warm path skips; not measured yet.
+
+**Built** (4318c89, `capture/web-warm.ts`): behind the project's hot reload setting, on by default since the flip above. Never while the project is guarded: asked just before each page is kept and again when the capture ends, and a page kept open is closed when the project becomes guarded or its preview stops. The pages the owner's page says are in view (the `interest` list, up to 12) are kept open; any other page is taken cold as before. Tests: a page kept open takes the update without loading again and its still shows it; a page that reloaded itself or shows the error overlay is taken cold; at most 12 pages per project, oldest closed first; the wait for the HMR line ends on the line or after the time given.
+
+**Measured through the daemon** (the same app behind Avec's proxy, the four pages in view, a turn per edit of the title, four turns each way):
+
+| From the save to all four stills of the version | Seconds |
+| --- | --- |
+| Hot reload off (cold pages) | 4.8 to 4.9 |
+| Hot reload on (warm pages) | 2.5 to 6.0: 2.5 and 3.1 twice, 4.8 and 6.0 once each |
+
+- Every version's four stills differ from the version before (new picture, a change above 0), so no warm page was shot before its update.
+- **The two slow turns, looked into:** not the 3 s wait as such. Five more warm turns with the wait timed: the HMR line came every time (0 ms waited), 2.4 to 2.8 s from the save to all four stills. The slow first turn had no warm pages: the first capture runs when the preview starts, before the owner's page has said what it has in view, so it was taken cold. The 6.0 s turn did not come back; its cause is not known. The review found the old wait could also end on a late line from the version before, so a still could carry a version it did not show; the wait now counts only lines after the save, settles, and takes the page cold when none comes (above). That bug would make a still wrong, not slow, so it does not explain the slow turns. The first still arrives 1.1 to 1.4 s after the save either way: making the version and the queue, not the page.
+- On this small app the gain is about 2 s a turn for four pages. A heavier app (fonts, data, a long load) should gain more; not measured.
 
 ## Open for Jip
 

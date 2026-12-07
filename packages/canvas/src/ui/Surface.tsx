@@ -158,8 +158,10 @@ export function Surface(props: SurfaceProps) {
   const interest = props.web?.interest;
   useEffect(()=>{
     if(!interest) return;
+    // Said again each minute while in view: the daemon closes pages kept open for hot reload once nobody says it.
     const timer=setTimeout(()=>interest(JSON.parse(interestKey)),250);
-    return ()=>clearTimeout(timer);
+    const again=setInterval(()=>{if(!document.hidden)interest(JSON.parse(interestKey));},60_000);
+    return ()=>{clearTimeout(timer);clearInterval(again);};
   },[interest,interestKey]);
   const [band, setBand] = useState(() => bandOf(controller.viewport.k));
   // The zoom that image sizes follow. It trails the real zoom until zooming rests, so a pinch does not fetch every size on the way.
