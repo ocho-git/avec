@@ -28,6 +28,12 @@ What is half done, waiting, unproven or not started. Updated 7 December 2026 (ev
 | Phase 2 of `docs/SEAMLESS.md`, the log (fixes thread, branch jip/fixes-2fe6cd) | Done, not deployed: progress beside the log; per-slice revisions in the page store; the log kept in the browser (IndexedDB); the room saves a snapshot every 500 entries and wakes from it | Measure on a real canvas: wake time, first paint with a kept log, renders per op. Clear the kept logs on sign-out (account UI). App itself still re-renders per op; only its derived lists are spared |
 | Worktree lanes | A Claude session in a git worktree of a project this Mac has becomes a lane by itself, named by its branch, listed under its project on the project page (each branch opens its own canvas). Its first build waits for the owner's yes on the canvas, like any new project's | Untried with the desktop app's own worktrees |
 
+## CI
+
+Tests never reach the owner's own Avec. The launchd label comes from the data folder and port: only the owner's own folder on 4747 is `dev.avec.daemon`, anything else gets `dev.avec.daemon.<hash>` with its LaunchAgent under that run's HOME. `scripts/test-guard.mjs`, loaded by `npm test`, `test:quick`, `test:hold` and the e2e scripts, refuses to run if AVEC_HOME is the owner's own folder, gives every test a scratch one, and turns on a guard under which the real `/bin/launchctl` is refused (also inside any `node --test`): tests that reach launchd use the stand-in in `packages/cli/test/fixtures/` through AVEC_LAUNCHCTL. `isolation.test.ts` runs start, status, setup, update, rollback and stop with HOME at a canary and checks by stat that nothing of the owner's changed. Before this (7 December) `update-chain.test.ts` ran the real launchctl under Avec's own label and took the owner's running Avec down.
+
+`.github/workflows/check.yml` has two jobs on `macos-latest`: `check` (git 2.45 or newer, `npm ci`, Chromium through `avec web install`, typecheck, `npm run test:quick`, the canvas build) and `hold` (`npm run test:hold`, the hold table). `e2e:claude` and the plugin's own validation need a Claude login and stay out. On 7 December its steps passed locally in a fresh clone with an empty npm cache, a scratch HOME and only the system and Node on PATH: 822 passed and 2 skipped (no Claude Code), the hold table 119 of 119 in 300 s. Unknown until the first real run: the runner's git (the step fails plainly below 2.45), Node 26 on setup-node, the Chromium download from the runner, timing on a slower machine, and npm's install-script warnings (`allowScripts`) becoming errors in a later npm.
+
 ## Only Jip can check
 
 Each needs the app or another person; nothing headless can show it.
@@ -36,7 +42,7 @@ Each needs the app or another person; nothing headless can show it.
 - The app showing turns a headless run added (note 15).
 - A real second person: a friend on another network opening a shared canvas, the first-look words for their level, commenting, watching; a teammate's setup from the committed project; a second Mac.
 - One share from avec.dev: that the browser sends the local canvas's origin as the referrer (note 14).
-- `avec start` on his own Mac, which hands his running Avec to launchd (a LaunchAgent at `~/Library/LaunchAgents/dev.avec.daemon.plist` that runs his checkout's CLI); a real launchd round trip under a throwaway label passed on 7 December (start, `kill -9`, back in 10 s, stop, nothing left).
+- `avec start` on his own Mac, which hands his running Avec to launchd (a LaunchAgent at `~/Library/LaunchAgents/dev.avec.daemon.plist` that runs his checkout's CLI); a real launchd round trip passed on 7 December (start, `kill -9`, back in 10 s, stop, nothing left); it is `npm run launchd:round-trip`, by hand only, on a scratch home and port and so a label of its own.
 - The release key and the first release: `npm run release:key`, commit, `npm run release`, then the printed `gh` line; the first self-update under the LaunchAgent after it.
 
 ## Never proven

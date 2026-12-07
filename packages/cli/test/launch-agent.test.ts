@@ -2,17 +2,18 @@
 // the owner's own LaunchAgents and launchd are never touched.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { agentSpecFor, launchAgentPlist, restartDelay, RESTART_WINDOW_MS } from '../src/launch-agent.ts';
+import { DEFAULT_LABEL, launchctlBinary, launchLabel, realAvecHome } from '../../daemon/src/launch-label.ts';
+import { fakeLaunchctl } from './fixtures/launchctl.ts';
 
 const cli = fileURLToPath(new URL('../src/main.ts', import.meta.url));
-const fake = fileURLToPath(new URL('./fixtures/fake-launchctl.mjs', import.meta.url));
 const run = promisify(execFile);
 const freePort = () => new Promise<number>((resolve) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address() as { port: number }; s.close(() => resolve(port)); }); });
 
@@ -29,7 +30,31 @@ test('the LaunchAgent runs a release by its current link and source by the check
   assert.match(plist, /<key>ThrottleInterval<\/key><integer>10<\/integer>/);
   assert.match(plist, /<key>StandardErrorPath<\/key><string>\/Users\/a\/Library\/Application Support\/Avec\/daemon\.log<\/string>/);
   assert.match(plist, /<key>AVEC_PORT<\/key><string>4747<\/string>/);
-  assert.doesNotMatch(plist, /AVEC_LAUNCH_LABEL/, 'the label is Avec\'s own unless a test names another');
+  assert.doesNotMatch(plist, /AVEC_LAUNCH_LABEL/);
+});
+
+test('only the owner\'s own data folder on 4747 gets Avec\'s own label; any other folder or port gets one of its own', () => {
+  const real = join(userInfo().homedir, 'Library', 'Application Support', 'Avec');
+  assert.equal(realAvecHome(), real);
+  assert.equal(launchLabel(real, 4747), DEFAULT_LABEL);
+  assert.equal(launchLabel(real + '/', 4747), DEFAULT_LABEL);
+  const other = launchLabel('/tmp/avec-x', 4747);
+  assert.match(other, /^dev\.avec\.daemon\.[0-9a-f]{10}$/);
+  assert.notEqual(launchLabel(real, 4748), DEFAULT_LABEL, 'another port is another daemon');
+  assert.notEqual(launchLabel('/tmp/avec-y', 4747), other);
+  assert.equal(launchLabel('/tmp/avec-x', 4747), other, 'the same folder and port, the same label');
+  // A scratch HOME does not make a scratch folder look like the owner's: the real one comes from the account.
+  const before = process.env.HOME;
+  process.env.HOME = '/tmp/scratch-home';
+  try { assert.notEqual(launchLabel('/tmp/scratch-home/Library/Application Support/Avec', 4747), DEFAULT_LABEL); } finally { process.env.HOME = before; }
+});
+
+test('under the test guard the real launchctl is refused, and a stand-in is used', () => {
+  assert.throws(() => launchctlBinary({ AVEC_TEST_GUARD: '1' }), /real launchctl/);
+  assert.throws(() => launchctlBinary({ AVEC_TEST_GUARD: '1', AVEC_LAUNCHCTL: '/bin/launchctl' }), /real launchctl/);
+  assert.throws(() => launchctlBinary({ NODE_TEST_CONTEXT: 'child' }), /real launchctl/);
+  assert.equal(launchctlBinary({ AVEC_TEST_GUARD: '1', AVEC_LAUNCHCTL: '/tmp/fake/launchctl' }), '/tmp/fake/launchctl');
+  assert.equal(launchctlBinary({}), '/bin/launchctl', 'outside tests, launchd\'s own');
 });
 
 test('a daemon launchd keeps starting waits longer each time, at most five minutes', () => {
@@ -43,17 +68,17 @@ test('a daemon launchd keeps starting waits longer each time, at most five minut
 
 test('avec start installs the LaunchAgent and launchd runs Avec; status says so; avec stop removes it', { timeout: 60_000 }, async () => {
   const scratch = mkdtempSync(join(tmpdir(), 'avec-agent-'));
-  const home = join(scratch, 'home'), avec = join(scratch, 'avec'), bin = join(scratch, 'bin'), launchd = join(scratch, 'launchd');
-  mkdirSync(home); mkdirSync(bin);
-  writeFileSync(join(bin, 'launchctl'), `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`);
-  chmodSync(join(bin, 'launchctl'), 0o755);
+  const home = join(scratch, 'home'), avec = join(scratch, 'avec');
+  mkdirSync(home);
+  const fake = fakeLaunchctl(scratch), launchd = fake.state, calls = fake.calls;
   const port = await freePort();
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, AVEC_HOME: avec, AVEC_PORT: String(port), AVEC_NO_UPDATE_CHECK: '1', FAKE_LAUNCHD: launchd, PATH: `${bin}:${process.env.PATH}` };
-  delete env.AVEC_DAEMON; delete env.AVEC_LAUNCH_LABEL; delete env.XPC_SERVICE_NAME;
+  const label = launchLabel(avec, port);
+  assert.notEqual(label, DEFAULT_LABEL);
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, AVEC_HOME: avec, AVEC_PORT: String(port), AVEC_NO_UPDATE_CHECK: '1', ...fake.env };
+  delete env.AVEC_DAEMON; delete env.XPC_SERVICE_NAME;
   const avecRun = async (...args: string[]) => (await run(process.execPath, [cli, ...args], { env })).stdout;
   const health = () => fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json() as Promise<{ keptAlive?: boolean; pid: number }>, () => undefined);
-  const plist = join(home, 'Library', 'LaunchAgents', 'dev.avec.daemon.plist');
-  const calls = () => { try { return readFileSync(join(launchd, 'calls'), 'utf8').trim().split('\n'); } catch { return []; } };
+  const plist = join(home, 'Library', 'LaunchAgents', `${label}.plist`);
   try {
     // Started by hand first, as before: no LaunchAgent.
     assert.match(await avecRun('start', '--no-keep-alive'), /Avec is running/);
@@ -66,6 +91,8 @@ test('avec start installs the LaunchAgent and launchd runs Avec; status says so;
     const text = readFileSync(plist, 'utf8');
     assert.ok(text.includes(`<string>${cli}</string>`), 'from source it runs this checkout\'s CLI');
     assert.ok(text.includes(`<key>AVEC_HOME</key><string>${avec}</string>`));
+    assert.ok(text.includes(`<key>Label</key><string>${label}</string>`));
+    assert.ok(calls().every((c) => !c.includes(`/${DEFAULT_LABEL} `) && !c.endsWith(`/${DEFAULT_LABEL}`)), 'never Avec\'s own label');
     assert.equal((await health())?.keptAlive, true);
     assert.match(await avecRun('status'), /Kept running: launchd starts it at login/);
     // Again: nothing to change, nothing restarted.
@@ -78,11 +105,11 @@ test('avec start installs the LaunchAgent and launchd runs Avec; status says so;
     assert.equal(existsSync(plist), false);
     assert.equal(await health(), undefined);
     assert.ok(calls().some((c) => c.startsWith('bootout')));
-    assert.equal(existsSync(join(launchd, 'dev.avec.daemon.json')), false, 'nothing left loaded');
+    assert.equal(existsSync(join(launchd, `${label}.json`)), false, 'nothing left loaded');
     assert.match(await avecRun('status'), /Not running\.\nNot kept running\. avec start runs it/);
   } finally {
     // Never leave a daemon behind.
-    for (const file of ['dev.avec.daemon.json']) {
+    for (const file of [`${label}.json`]) {
       try { process.kill(JSON.parse(readFileSync(join(launchd, file), 'utf8')).pid, 'SIGKILL'); } catch { /* None. */ }
     }
     try { process.kill(Number(readFileSync(join(avec, 'daemon.pid'), 'utf8')), 'SIGKILL'); } catch { /* None. */ }

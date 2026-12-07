@@ -40,7 +40,7 @@ import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
 import { agentName } from './model/threads.ts';
-import { isSeen, laneOfTake, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, runDeclined, runOpen, takeById, type CanvasState, type RunWait, type Turn } from '@avec/protocol';
+import { isSeen, levelOn, mayChangeThread, mayRemoveMark, maySeeChat, ownsLane, pingsFor, type CanvasState, type RunWait } from '@avec/protocol';
 import { browserDevice, trustedHere, untrustedLine } from './store/device-key.ts';
 import { Faces, useFollow, useHuddlePeople, usePeerMarks, usePeople, usePresenceSend } from './ui/Presence.tsx';
 import { colourFor, type Selected } from './model/presence.ts';
@@ -48,6 +48,7 @@ import { ChatField } from './ui/ChatField.tsx';
 import { SharedSimPanel } from './ui/SharedSimPanel.tsx';
 import { HoldCard } from './ui/HoldCard.tsx';
 import { holdView } from './model/hold.ts';
+import { cardKey, cardsToShow, holdInputFor } from './model/waiting.ts';
 import { Huddle } from './huddle/huddle.ts';
 import { canFloat, FaceCluster, FloatStrip, HuddleControls, openFloat, ScreenPips, type HuddleOptions } from './ui/HuddleUI.tsx';
 import { whereIsLog } from './store/where.ts';
@@ -134,7 +135,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
     url.searchParams.set('local', '');
     history.replaceState(history.state, '', url);
   }, [laneId, source]);
-  if (!lane && source !== 'fixture' && source !== 'room') return <LocalHome state={state} imageBase={imageBase} note={status === 'connecting' ? 'Connecting to Avec…' : requested ? 'This project is unavailable. Choose another project below.' : undefined} />;
+  if (!lane && source !== 'fixture' && source !== 'room') return <LocalHome store={store} state={state} imageBase={imageBase} note={status === 'connecting' ? 'Connecting to Avec…' : requested ? 'This project is unavailable. Choose another project below.' : undefined} />;
   return <ProjectCanvas key={laneId ?? 'fixture'} store={store} controller={viewport} project={laneId} />;
 }
 
@@ -940,16 +941,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // Changes made for someone below level 3 on a Mac, waiting for the yes of that Mac's owner, who alone answers.
   // The cards this page said yes to, while it is open: only for those can it tell that a Mac never took the answer.
   const answered = useRef(new Set<string>());
-  const runAsks = useMemo(() => Object.values(state.runs ?? {}).flatMap((run: RunWait) => {
-    const lane = state.lanes[run.laneId] ?? state.lanes[laneOfTake(state, run.laneId) ?? ''];
-    if (!lane || !viewer.me || !ownsLane(lane, viewer.me, viewer.here)) return [];
-    const mine = true;
-    // Said no to: a quiet card, which may still be built after all. Said yes to while a turn still runs: a quiet card
-    // while that very turn is the running one, as its Mac says (`run.queued`).
-    if (!runOpen(run) && !runDeclined(run) && !queuedOn(state, run) && !notTaken(run, lane, now, answered.current)) return [];
-    return [{ run, lane, mine }];
-    // Cards that wait for an answer first; the quiet ones after.
-  }).sort((a, b) => Number(runDeclined(a.run)) - Number(runDeclined(b.run))), [state, rev, viewer, now]); // eslint-disable-line react-hooks/exhaustive-deps
+  const runAsks = useMemo(() => cardsToShow(state, viewer, now, answered.current).map(({ run, lane }) => ({ run, lane, mine: true })), [state, rev, viewer, now]); // eslint-disable-line react-hooks/exhaustive-deps
   const allowRun = useCallback(async (run: RunWait) => {
     const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, card: run.at, ...(run.declinedAt !== undefined ? { after: run.declinedAt } : {}) });
     if (!result.ok) say(result.reason, 'error');
@@ -1869,35 +1861,11 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           )}
           {runAsks.slice(0, 2).map(({ run, lane, mine }) => {
             const mac = mine ? 'this Mac' : macOf(ownerName(state, lane, viewer), false);
-            const take = run.laneId !== lane.id ? takeById(state, run.laneId)?.take : undefined;
-            // Everyone whose request is in the change: "Anna’s", "Anna and Bo’s".
-            const names = [run.by, ...(run.others ?? [])].map((p) => personName(state, p.id, viewer.names, p.name));
-            // One card for the repository: every worktree changed since, built together on a yes.
-            const where = [lane.title, ...(run.also ?? []).map((a) => state.lanes[a.laneId]?.title ?? 'another worktree')];
-            // A preview Avec did not start (the project's own dev server) keeps reloading edits: Avec cannot stop it.
-            const web = state.maps[lane.id]?.app.web;
-            // Today: the time alone. Before: with the day.
-            const when = (t: number) => new Date(t).toLocaleString(undefined, { ...(new Date(t).toDateString() === new Date(now).toDateString() ? {} : { weekday: 'short' }), hour: 'numeric', minute: '2-digit' });
-            const queued = queuedOn(state, run);
-            const view = holdView({
-              kind: runDeclined(run) ? 'declined' : notTaken(run, lane, now, answered.current) ? 'notTaken' : queued ? 'queued' : 'waiting',
-              whose: `${listed(names)}’s`,
-              where: listed(where),
-              mac,
-              ...(take ? { take: take.letter } : {}),
-              ...(run.by.id === 'new-checkout' ? { newCheckout: run.by.name } : {}),
-              ...(run.firstBuild && run.by.id !== 'new-checkout' ? { firstBuild: true } : {}),
-              ...(run.mine ? { mine: true } : {}),
-              ...(run.since !== undefined ? { asked: when(run.since) } : {}),
-              ...(run.again ? { again: true } : {}),
-              ...(run.unread ? { unread: run.unread } : {}),
-              ...(source === 'daemon' && store.ownerPage() ? { mayRecheck: true } : {}),
-              ...(run.working && runOpen(run) ? { working: true } : {}),
-              ...(web && !web.command?.length ? { ownServer: true } : {}),
+            const view = holdView(holdInputFor(state, run, lane, {
+              names: viewer.names, me: viewer.me, now, answered: answered.current, mac,
+              mayRecheck: source === 'daemon' && store.ownerPage(),
               untrusted: room && !trustedHere(state, lane.host) ? untrustedLine(mine ? 'your Mac' : mac) : null,
-              ...(run.declinedBy !== undefined ? { declinedBy: run.declinedBy === viewer.me ? 'You' : personName(state, run.declinedBy, viewer.names) } : {}),
-              ...(queued ? { agent: queued.agent === 'codex' ? 'codex' : 'claude' } : {}),
-            });
+            }));
             return (
               <HoldCard
                 key={run.laneId}
@@ -2050,21 +2018,3 @@ function conversationStatuses<V extends { status?: unknown }>(views: ReadonlyMap
 const sameStatuses = (a: Map<string, { status: unknown }>, b: Map<string, { status: unknown }>): boolean =>
   a.size === b.size && [...a].every(([key, v]) => JSON.stringify(v.status) === JSON.stringify(b.get(key)?.status));
 
-/**
- * A yes this page gave to a change's card that its Mac has not carried out a while later. Only a card whose Mac said
- * it closes cards (`closes`) counts: such a Mac closes it once it builds, says it waits for a turn (`run.queued`), or
- * asks again. Cards answered before, or asked by an older Avec, read as answered.
- */
-function notTaken(run: RunWait, lane: { id: Id }, now: number, answered: ReadonlySet<string>): boolean {
-  return !!run.closes && answered.has(cardKey(run)) && run.allowedAt !== undefined && !run.queuedTurn && run.by.id !== 'new-checkout' && run.laneId === lane.id && now - run.allowedAt > 20_000;
-}
-const cardKey = (run: RunWait) => `${run.laneId}:${run.at}`;
-/** "Anna", "Anna and Bo", "Anna, Bo and Cas". */
-const listed = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
-
-/** The turn a yes on this card waits for, while it really is the running one: its Mac said so (`run.queued`). */
-function queuedOn(state: CanvasState, run: RunWait): Turn | undefined {
-  if (run.allowedAt === undefined || !run.queuedTurn) return undefined;
-  const turn = state.turns[run.queuedTurn];
-  return turn && turn.endedAt === undefined && state.running[turn.sessionId] === turn.id ? turn : undefined;
-}
