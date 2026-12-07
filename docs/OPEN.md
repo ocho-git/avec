@@ -28,6 +28,10 @@ What is half done, waiting, unproven or not started. Updated 7 December 2026 (ev
 | Phase 2 of `docs/SEAMLESS.md`, the log (fixes thread, branch jip/fixes-2fe6cd) | Done, not deployed: progress beside the log; per-slice revisions in the page store; the log kept in the browser (IndexedDB); the room saves a snapshot every 500 entries and wakes from it | Measure on a real canvas: wake time, first paint with a kept log, renders per op. Clear the kept logs on sign-out (account UI). App itself still re-renders per op; only its derived lists are spared |
 | Worktree lanes | A Claude session in a git worktree of a project this Mac has becomes a lane by itself, named by its branch, listed under its project on the project page (each branch opens its own canvas). Its first build waits for the owner's yes on the canvas, like any new project's | Untried with the desktop app's own worktrees |
 
+## CI
+
+`.github/workflows/check.yml` has two jobs on `macos-latest`: `check` (git 2.45 or newer, `npm ci`, Chromium through `avec web install`, typecheck, `npm run test:quick`, the canvas build) and `hold` (`npm run test:hold`, the hold table). `e2e:claude` and the plugin's own validation need a Claude login and stay out. On 7 December its steps passed locally in a fresh clone with an empty npm cache, a scratch HOME and only the system and Node on PATH: 822 passed and 2 skipped (no Claude Code), the hold table 119 of 119 in 300 s. Unknown until the first real run: the runner's git (the step fails plainly below 2.45), Node 26 on setup-node, the Chromium download from the runner, timing on a slower machine, and npm's install-script warnings (`allowScripts`) becoming errors in a later npm.
+
 ## Only Jip can check
 
 Each needs the app or another person; nothing headless can show it.
