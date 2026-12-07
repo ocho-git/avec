@@ -7,11 +7,13 @@ import { join, resolve, relative } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createConnection } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { Lane } from '@avec/protocol';
+import { mapPathProblems, type Lane } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
 import { discoverWebPages, type DiscoveryResult } from './web-catalog.ts';
 import { syncWebRoutes } from './routes.ts';
 const bridge = readFileSync(new URL('./web-bridge.js', import.meta.url), 'utf8');
+/** A guarded project whose copy's map has no command: its server would be the owner's own, not one from the copy (runs.ts `OWN_SERVER_LINE`). */
+export const OWN_SERVER_GUARDED = 'This project uses your own dev server. While guarded Avec does not show it.';
 interface Preview { origin: string; target: string; proxy: Server; sockets: WebSocketServer; child?: ChildProcess; note?: string; discovery?: Omit<DiscoveryResult,'pages'> & {added:number}; scanning?: boolean; abort?: AbortController; scan?: Promise<void> }
 export class WebProjects {
   #running = new Map<string, Preview>();
@@ -46,9 +48,33 @@ export class WebProjects {
   starting(laneId: string): boolean { return this.#starting.has(laneId); }
   /** Builds of the lane running now, stopped by a hold (runs.ts). */
   #builds = new Map<string, Set<ChildProcess>>();
-  stopBuilds(laneId: string): void { for (const child of this.#builds.get(laneId) ?? []) this.#kill(child); }
-  /** Asked just before a preview's server is spawned; throws to stop it (the hold, runs.ts). */
-  beforeSpawn: ((lane: Lane) => void) | undefined;
+  /** Stops counted per lane: a build or server about to start after one does not start. */
+  #stops = new Map<string, number>();
+  stopBuilds(laneId: string): void { this.#stops.set(laneId, (this.#stops.get(laneId) ?? 0) + 1); for (const child of this.#builds.get(laneId) ?? []) this.#kill(child); }
+  /**
+   * Where a process on the lane's code starts (runs.ts `exec`): `start` is given the folder, the live one or Avec's
+   * private copy while the project is guarded, and throws to stop it.
+   */
+  exec: <T>(lane: Lane, start: (root: string, keep: (child: ChildProcess) => void) => T | Promise<T>) => Promise<T> = async (lane, start) => start(lane.repoRoot, () => {});
+  /**
+   * Refuses a command that would read or run something outside the folder it starts in (runs.ts `checkCommand`):
+   * the live folder by full path while building from the copy, Avec's folder, another project. Throws to refuse.
+   */
+  checkCommand: (lane: Lane, root: string, argv: readonly string[]) => void = () => {};
+  /**
+   * Whether the project is guarded (runs.ts): then only a server Avec starts from the approved copy is shown, at the
+   * origin the copy's map names; the owner's own dev server, or anything already listening there, never is.
+   */
+  guarded: (lane: Lane) => boolean = () => false;
+  /** The map that decides what runs in `root`: the live one when it is the project's own folder, else the copy's. */
+  #mapIn(lane: Lane, root: string, live: ReturnType<typeof readMap>) {
+    const read = root === lane.repoRoot ? live : readMap(root);
+    if (!read || 'problems' in read || !read.map.app.web) throw Error(read && 'problems' in read ? read.problems.join(' ') : 'Configure app.web in .avec/map.json first.');
+    // From Avec's copy (a guarded project): every path the map names stays in it.
+    const paths = root === lane.repoRoot ? [] : mapPathProblems(read.map);
+    if (paths.length) throw Error(paths.join(' '));
+    return read.map.app.web;
+  }
   start(lane: Lane): Promise<object> {
     const pending = this.#starting.get(lane.id);
     if (pending) return pending;
@@ -59,7 +85,7 @@ export class WebProjects {
     if (this.#running.has(lane.id)) return this.status(lane);
     const read = readMap(lane.repoRoot);
     if (!read || 'problems' in read || !read.map.app.web) throw Error(read && 'problems' in read ? read.problems.join(' ') : 'Configure app.web in .avec/map.json first.');
-    const config = read.map.app.web, target = new URL(config.origin);
+    let config = read.map.app.web, target = new URL(config.origin);
     if (this.parents().includes(target.origin)) throw Error('The web origin must be your app server, not Avec.');
     const cwd = resolve(lane.repoRoot, config.cwd ?? '.');
     if (relative(lane.repoRoot, cwd).startsWith('..')) throw Error('Web working directory must stay in the project.');
@@ -71,19 +97,44 @@ export class WebProjects {
       const finish=(ok:boolean)=>{socket.destroy();resolve(ok);};
       socket.setTimeout(1500);socket.once('connect',()=>finish(true));socket.once('error',()=>finish(false));socket.once('timeout',()=>finish(false));
     });
-    const existing = await reachable();
+    // Guarded: what listens at the live map's origin says nothing; the copy decides, inside the gate (below).
+    const guarded = this.guarded(lane);
+    const existing = guarded ? false : await reachable();
     if (existing && config.command) throw Error(`Port ${target.port || '80'} is already in use. Stop that server or omit app.web.command to explicitly use the existing server.`);
     if (!existing) {
-      if (!config.command) throw Error(`Start the project server at ${target.origin}, or add app.web.command to its map.`);
+      if (!config.command && !guarded) throw Error(`Start the project server at ${target.origin}, or add app.web.command to its map.`);
       mkdirSync(join(this.home, 'web'), { recursive: true });
       const log = openSync(join(this.home, 'web', `${lane.id}.log`), 'a');
-      try { this.beforeSpawn?.(lane); } catch (error) { closeSync(log); throw error; }
-      child = spawn(config.command[0]!, config.command.slice(1), { cwd, stdio: ['ignore', log, log], detached: true, env: { ...process.env, HOST: '127.0.0.1' } });
-      closeSync(log);
+      const stops = this.#stops.get(lane.id) ?? 0;
+      try {
+        // What runs, where, and what it serves are read from the folder the gate hands over, as it is at that moment:
+        // while guarded, the copy whose tree the owner approved, never the live map a chat may be editing.
+        child = await this.exec(lane, async (root, keep) => {
+          if ((this.#stops.get(lane.id) ?? 0) !== stops) throw Error('The preview was stopped: the project is guarded.');
+          const inner = this.#mapIn(lane, root, read);
+          if (!inner.command && root !== lane.repoRoot) throw Error(OWN_SERVER_GUARDED);
+          if (!inner.command) throw Error(`Start the project server at ${inner.origin}, or add app.web.command to its map.`);
+          if (root !== lane.repoRoot) {
+            // From the copy: the origin is the copy's, and nothing may be listening there already (a server Avec did
+            // not start from the copy would be shown as the approved one).
+            target = new URL(inner.origin);
+            if (this.parents().includes(target.origin)) throw Error('The web origin must be your app server, not Avec.');
+            if (await reachable()) throw Error(`Port ${target.port || '80'} is already in use. While the project is guarded Avec shows only a server it starts from the approved project: stop that server.`);
+          }
+          const at = resolve(root, inner.cwd ?? '.');
+          if (relative(root, at).startsWith('..')) throw Error('Web working directory must stay in the project.');
+          this.checkCommand(lane, root, inner.command);
+          const started = spawn(inner.command[0]!, inner.command.slice(1), { cwd: at, stdio: ['ignore', log, log], detached: true, env: { ...process.env, HOST: '127.0.0.1' } });
+          keep(started);
+          config = inner;
+          target = new URL(inner.origin);
+          return started;
+        });
+      } finally { closeSync(log); }
       let failed: Error | undefined; child.once('error', e => { failed = e; });
       const deadline = Date.now() + 60_000;
       while (!(await reachable())) {
-        if (failed || child.exitCode !== null || Date.now() > deadline) { this.#kill(child); throw Error(failed?.message ?? `The web server did not become ready. See web/${lane.id}.log in the Avec data folder.`); }
+        if (failed || child.exitCode !== null || child.signalCode !== null || Date.now() > deadline) { this.#kill(child); throw Error(failed?.message ?? `The web server did not become ready. See web/${lane.id}.log in the Avec data folder.`); }
         await new Promise(r => setTimeout(r, 200));
       }
     }
@@ -155,10 +206,18 @@ export class WebProjects {
   async build(lane: Lane) {
     const read = readMap(lane.repoRoot);
     if (!read || 'problems' in read || !read.map.app.web?.build) return { ok: false, errors: 'Set app.web.build to the project’s build command in .avec/map.json.' };
-    const config = read.map.app.web, args = config.build!;
     const started = Date.now();
-    return new Promise<{ ok: boolean; seconds: number; errors?: string }>(resolveResult => {
-      const child = spawn(args[0]!, args.slice(1), { cwd: resolve(lane.repoRoot, config.cwd ?? '.'), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const stops = this.#stops.get(lane.id) ?? 0;
+    return this.exec(lane, (root, keep) => new Promise<{ ok: boolean; seconds: number; errors?: string }>(resolveResult => {
+      if ((this.#stops.get(lane.id) ?? 0) !== stops) return resolveResult({ ok: false, seconds: 0, errors: 'The build was stopped: the project is guarded.' });
+      // The command and its folder from the folder the gate handed over (the approved copy, while guarded).
+      const config = this.#mapIn(lane, root, read), args = config.build;
+      if (!args) return resolveResult({ ok: false, seconds: 0, errors: 'Set app.web.build to the project’s build command in .avec/map.json.' });
+      const at = resolve(root, config.cwd ?? '.');
+      if (relative(root, at).startsWith('..')) return resolveResult({ ok: false, seconds: 0, errors: 'Web working directory must stay in the project.' });
+      this.checkCommand(lane, root, args);
+      const child = spawn(args[0]!, args.slice(1), { cwd: at, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      keep(child);
       const builds = this.#builds.get(lane.id) ?? new Set();
       this.#builds.set(lane.id, builds.add(child));
       child.once('exit', () => builds.delete(child)); child.once('error', () => builds.delete(child));
@@ -167,7 +226,7 @@ export class WebProjects {
       const timer = setTimeout(() => child.kill('SIGTERM'), 300_000);
       child.once('error', e => { clearTimeout(timer); resolveResult({ ok: false, seconds: 0, errors: e.message }); });
       child.once('exit', code => { clearTimeout(timer); resolveResult({ ok: code === 0, seconds: (Date.now() - started) / 1000, ...(code !== 0 ? { errors: output || 'Build stopped.' } : {}) }); });
-    });
+    })).catch((error: unknown) => ({ ok: false, seconds: 0, errors: error instanceof Error ? error.message : String(error) }));
   }
   async stop(laneId: string) {
     const pending = this.#starting.get(laneId); if (pending) await pending.catch(() => {});

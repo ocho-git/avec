@@ -26,7 +26,8 @@ test('the owner key over the local socket releases a hold, as OPEN.md says', asy
     const lane = (await (await fetch(`http://127.0.0.1:${own.port}/lanes`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: repo }) })).json()) as Lane;
     own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: own.store.state.runs![lane.id]!.versionId });
     await until(() => own.lanes.newCheckout(lane.id) === undefined, 'first build allowed');
-    own.runs.hold(lane.id, { id: 'p_anna', name: 'Anna' }, 's_anna');
+    // Anna's words, with no chat that has yet to run them: the change is hers.
+    own.runs.hold(lane.id, { id: 'p_anna', name: 'Anna' });
     writeFileSync(join(repo, 'A.swift'), 'let a = 2 // for Anna\n');
     await fetch(`http://127.0.0.1:${own.port}/capture`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: repo }) });
     const card = own.store.state.runs![lane.id]!;

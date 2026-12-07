@@ -94,7 +94,7 @@ function useWaiting(store: CanvasStore | undefined, state: CanvasState, imageBas
     const result = await store!.propose(action === 'decline'
       ? { type: 'run.declined', laneId: run.laneId, versionId: run.versionId, card: run.at }
       : { type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, card: run.at, ...(action === 'firstBuild' ? { firstBuild: true } : action === 'back' ? { back: true } : {}), ...after });
-    if (result.ok && (action === 'build' || action === 'buildAfter' || action === 'back')) answered.current.add(cardKey(run));
+    if (result.ok && (action === 'build' || action === 'buildThis' || action === 'buildAfter' || action === 'back')) answered.current.add(cardKey(run));
     return result.ok ? undefined : result.reason;
   }), [doing, imageBase, store]);
   const onApproval = useCallback((item: Extract<Waiting, { kind: 'approval' }>, answer: 'allow' | 'deny') => void doing(item.key, async () => {

@@ -247,10 +247,12 @@ export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map
   const built = hotBuilt ?? await sim.queue.run(async () => {
     if (!(await hot.mayRunNow(lane, true))) throw await waits();
     await assertTree();
-    return buildAndInstall(store.dir, lane, map, sim, host);
+    // Through the gate's `exec`: while guarded, from the approved copy.
+    return buildAndInstall(store.dir, lane, map, sim, host, undefined, hot.exec);
   });
   await assertTree();
-  const shot = await capturePreviews(store, lane, map, sim, built && { records: coverage.records, app: built.app }, undefined, versionId);
+  // Coverage names files as the build saw them: in the folder it built (the private copy, while guarded).
+  const shot = await capturePreviews(store, built ? { ...lane, repoRoot: built.root } : lane, map, sim, built && { records: coverage.records, app: built.app }, undefined, versionId);
   return { ...shot, ready: !!hotBuilt, ...(hotBuilt ? { app: hotBuilt.app } : {}) };
 }
 

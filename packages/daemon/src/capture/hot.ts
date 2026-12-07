@@ -15,7 +15,7 @@ import { mapSizes, type Lane, type ScreenMap } from '@avec/protocol';
 import { avecGit, diffTrees } from '../git.ts';
 import type { Lanes } from '../lanes.ts';
 import type { Runs } from '../runs.ts';
-import { buildAndInstall } from './build.ts';
+import { buildAndInstall, live, type Exec } from './build.ts';
 import { CompileCommands } from './compile-commands.ts';
 import { hotLibrary } from './hot-library.ts';
 import { defaultClock } from './previews.ts';
@@ -125,6 +125,8 @@ interface Host {
   reloads: boolean;
   /** When it was launched: an end by Avec after this (an install, the input repair) is not a crash. */
   startedAt: number;
+  /** Launched while its project was guarded, through the gate's `exec`: the app built from the approved copy. */
+  fromCopy: boolean;
 }
 
 /** What a redraw drew. `sizes`: the other sizes drawn, by name; the project's own is always drawn. */
@@ -167,6 +169,13 @@ export interface HotOptions {
   drawMs?: number;
   /** Whether the project reloads its host (`hotReload` in settings.json); `HOT_RELOAD_DEFAULT` when it says nothing. */
   reloads?: (lane: Lane) => boolean | undefined;
+  /**
+   * Where a build or a launch of the project's code starts (runs.ts `exec`): the live folder, or while the project is
+   * guarded its approved copy, refused unless that tree was approved.
+   */
+  exec?: Exec;
+  /** Whether the project is guarded now (runs.ts): hot reload is off then, since the engine compiles the live files. */
+  guarded?: (lane: Lane) => boolean;
   /**
    * A host with reloads stopped by itself: the project builds every change for the rest of this run. Called once per
    * project, with the simulator it ran on (on iOS 27.0 that simulator starts the host again only once it restarts).
@@ -224,7 +233,20 @@ export class HotHosts {
    * only draws sizes and exact stills; every change is a build.
    */
   reloads(lane: Lane): boolean {
-    return !this.#stopped.has(lane.id) && (this.#options.reloads?.(lane) ?? HOT_RELOAD_DEFAULT);
+    return !this.#stopped.has(lane.id) && !this.#options.guarded?.(lane) && (this.#options.reloads?.(lane) ?? HOT_RELOAD_DEFAULT);
+  }
+
+  /** Where the project's code is built and launched from (runs.ts `exec`). */
+  get exec(): Exec {
+    return this.#options.exec ?? live;
+  }
+
+  /**
+   * Whether a running host may be asked anything (a state, sizes, a reload): while its project is guarded, only one
+   * launched from the approved copy. One from before the guard is stopped when it begins; this is the check behind it.
+   */
+  #trusted(lane: Lane, host: Host): boolean {
+    return host.fromCopy || !this.#options.guarded?.(lane);
   }
 
   /** The tree the lane's running host has, when one is running. */
@@ -240,14 +262,14 @@ export class HotHosts {
    * Today's preview-host build with the hot-reload settings, in a folder of its own, and the compile commands kept.
    * Returns undefined when a gate waits. The host is not launched yet: today's stills are taken first (`launch`).
    */
-  async build(lane: Lane, map: ScreenMap, sim: Sim): Promise<{ seconds: number; app: string; derived: string } | undefined> {
+  async build(lane: Lane, map: ScreenMap, sim: Sim): Promise<{ seconds: number; app: string; derived: string; root: string } | undefined> {
     if (!(await this.mayRunNow(lane, true)) || !map.app.previewHost) return undefined;
     this.forget(lane.id);
     this.forget(duoKey(lane.id));
     const derived = join(this.#options.home, 'derived', `${lane.id}-hot`);
     // Without reloads, today's build exactly (its settings and its folder): the host only draws.
     const reloads = this.reloads(lane);
-    const built = await (this.#options.build ?? buildAndInstall)(this.#options.home, lane, map, sim as Simulator, map.app.previewHost, { settings: reloads ? HOT_SETTINGS : [], derived: reloads ? derived : join(this.#options.home, 'derived', lane.id) });
+    const built = await (this.#options.build ?? buildAndInstall)(this.#options.home, lane, map, sim as Simulator, map.app.previewHost, { settings: reloads ? HOT_SETTINGS : [], derived: reloads ? derived : join(this.#options.home, 'derived', lane.id) }, this.exec);
     if (built && reloads) this.commands(lane.id).harvest(join(derived, 'Logs', 'Build'));
     return built;
   }
@@ -276,20 +298,26 @@ export class HotHosts {
     if ('presetPrivacy' in sim && typeof sim.presetPrivacy === 'function') await (sim as Simulator).presetPrivacy(host.bundleId, map.app.launch ?? {});
     const clock = ['-avecNow', map.app.clock ?? defaultClock];
     const startedAt = Date.now();
-    if (library) {
-      await sim.simctlWith({
-        SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: library,
-        SIMCTL_CHILD_AVEC_RELOAD_LOG: log,
-        SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests,
-        // The engine's own cache of compile commands is one file in /tmp per app name, shared by every Avec home and
-        // every project of that name, and read before the build's log: off, each reload compiles with this build's
-        // command, as kept (docs/FAST-CAPTURE.md, the reload crash).
-        SIMCTL_CHILD_NO_CACHING: '1',
-      }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-HotReloadingBuildLogsDir', commands.log, ...clock);
-    } else {
-      await sim.simctlWith({ SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, ...clock);
-    }
-    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, launched: tree, log, requests, read: 0, loaded: new Set(), reloads: !!library, startedAt };
+    // Through the gate's `exec`, as a build is: while guarded, only once the copy's tree is approved, and the simulator
+    // (server.ts `mayLaunch`) starts only an app built from that copy.
+    let fromCopy = false;
+    await this.exec(lane, async (root) => {
+      fromCopy = root !== lane.repoRoot;
+      if (library) {
+        await sim.simctlWith({
+          SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: library,
+          SIMCTL_CHILD_AVEC_RELOAD_LOG: log,
+          SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests,
+          // The engine's own cache of compile commands is one file in /tmp per app name, shared by every Avec home and
+          // every project of that name, and read before the build's log: off, each reload compiles with this build's
+          // command, as kept (docs/FAST-CAPTURE.md, the reload crash).
+          SIMCTL_CHILD_NO_CACHING: '1',
+        }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-HotReloadingBuildLogsDir', commands.log, ...clock);
+      } else {
+        await sim.simctlWith({ SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, ...clock);
+      }
+    });
+    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, launched: tree, log, requests, read: 0, loaded: new Set(), reloads: !!library, startedAt, fromCopy };
     // With the library, its first word; without it, the simulator listing the app.
     const started = library ? await this.#until(entry, (events) => events.some((e) => e.event === 'started'), 15_000) : await this.#listed(sim, host.bundleId, 15_000);
     if (!started) return false;
@@ -316,6 +344,7 @@ export class HotHosts {
     const host = this.#hosts.get(key);
     // No host: a link would start the app, past the gate and without the library.
     if (!host) throw new Error('the preview host is not running');
+    if (!this.#trusted(lane, host)) { await this.stop(lane.id, sim, key); throw new Error('the preview host was not started from the approved project'); }
     // A host file from before this asks through a link. iOS asks whether to open one when the host is not in front.
     if (!this.drawsSizes(lane)) { await sim.simctl('openurl', sim.udid, url); return []; }
     // In front first, once per redraw: a `launch` of a running app brings it forward without starting it again.
@@ -379,7 +408,7 @@ export class HotHosts {
     // Since the last redraw something else may have come to the front (the app for flows, the live view).
     this.#front.delete(key);
     const host = this.#hosts.get(key);
-    if (!this.reloads(lane) || (host && !host.reloads)) return { kind: 'rebuild', reason: 'hot reload is off for this project' };
+    if (!this.reloads(lane) || (host && !host.reloads)) return { kind: 'rebuild', reason: this.#options.guarded?.(lane) ? 'hot reload is off while the project is guarded' : 'hot reload is off for this project' };
     if (!host) return { kind: 'rebuild', reason: 'no preview host was running with hot reload' };
     if (!(await this.mayRunNow(lane))) return { kind: 'waits' };
     if (!(await this.alive(key, sim))) {
@@ -641,6 +670,7 @@ export class HotHosts {
     const host = this.#hosts.get(lane.id);
     if (!host || !pictures.length) return [];
     if (!(await this.mayRunNow(lane))) return [];
+    if (!this.#trusted(lane, host)) { await this.stop(lane.id, sim, lane.id); return []; }
     // A host behind another app is suspended by iOS and draws nothing (seen for a size picked after the flows).
     if (!this.#front.has(lane.id)) await this.#toFront(host, lane.id, sim);
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;

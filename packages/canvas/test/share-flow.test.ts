@@ -36,7 +36,8 @@ test('a project whose committed file names a canvas: that one, when the person i
   assert.equal(suggestedCanvas('?code=abcd-efgh&canvas=c_kitchen1'), 'c_kitchen1');
   assert.equal(suggestedCanvas('?canvas=' + encodeURIComponent('../x')), undefined, 'an id or nothing');
   const on = [{ id: 'c_mine', name: 'Other', role: 'owner' }, { id: 'c_kitchen1', name: 'Kitchen', role: 'member' }];
-  assert.deepEqual(destination(on, 'Kitchen', 'c_kitchen1'), { pick: 'c_kitchen1', name: 'Kitchen', choose: false });
+  assert.deepEqual(destination(on, 'Kitchen', 'c_kitchen1'), { pick: 'c_kitchen1', name: 'Kitchen', choose: true }, 'preselected, never one click while another canvas is there');
+  assert.deepEqual(destination([on[1]!], 'Kitchen', 'c_kitchen1'), { pick: 'c_kitchen1', name: 'Kitchen', choose: false }, 'the only canvas: nothing to choose');
   const off = destination([{ id: 'c_mine', name: 'Other', role: 'owner' }], 'Kitchen', 'c_kitchen1');
   assert.equal(off.choose, true);
   assert.equal(off.notOn, true);

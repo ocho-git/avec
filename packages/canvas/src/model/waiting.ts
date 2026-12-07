@@ -80,6 +80,7 @@ export function holdInputFor(state: CanvasState, run: RunWait, lane: Lane, c: Ca
     untrusted: c.untrusted,
     ...(run.declinedBy !== undefined ? { declinedBy: run.declinedBy === c.me ? 'You' : personName(state, run.declinedBy, c.names) } : {}),
     ...(queued ? { agent: queued.agent === 'codex' ? 'codex' : 'claude' } : {}),
+    ...(run.guarded ? { guarded: true, ...(run.changed?.length ? { changed: run.changed } : {}), ...(run.changedMore ? { changedMore: run.changedMore } : {}), ...(run.changes?.length ? { changes: run.changes, changeCount: run.changeCount ?? run.changes.length } : {}), ...(run.wide ? { wide: true } : {}), ...(run.ownServer ? { guardedOwnServer: true } : {}) } : {}),
   };
 }
 

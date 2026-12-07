@@ -230,7 +230,7 @@ test('stills omit Next development badges inside shadow DOM without hiding app U
   } finally {await browser.close();}
 });
 
-test('a preview’s server is not spawned when the gate says no as it starts (the hold, runs.ts)', async () => {
+test('a preview’s server is not spawned when the gate says no as it starts (the guard, runs.ts `exec`)', async () => {
   const root = temp(), home = temp(), reserve = createServer();
   reserve.listen(0, '127.0.0.1'); await once(reserve, 'listening');
   const port = (reserve.address() as { port: number }).port; await new Promise<void>(ok => reserve.close(() => ok()));
@@ -238,9 +238,9 @@ test('a preview’s server is not spawned when the gate says no as it starts (th
   const map = mapFor(`http://127.0.0.1:${port}`); map.app.web!.command = [process.execPath, 'server.mjs']; saveMap(root, map);
   const lane: Lane = {id:'lane_heldweb',repoRoot:root,title:'Held',branch:'main',platform:'web',owner:'local',createdAt:1};
   const runtime = new WebProjects(home, () => ['http://127.0.0.1:4747']);
-  runtime.beforeSpawn = () => { throw new Error('Anna asked for a change here, which waits for your yes.'); };
+  runtime.exec = async () => { throw new Error('This project is guarded since Anna’s request: what is in it now builds after your yes.'); };
   try {
-    await assert.rejects(runtime.start(lane), /waits for your yes/);
+    await assert.rejects(runtime.start(lane), /after your yes/);
     let up = true;
     try { await fetch(map.app.web!.origin, { signal: AbortSignal.timeout(300) }); } catch { up = false; }
     assert.equal(up, false, 'nothing listens: the server was never started');

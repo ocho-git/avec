@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { holdView, type HoldInput } from '../src/model/hold.ts';
+import { changeLists, holdView, type HoldInput } from '../src/model/hold.ts';
 
 const base: HoldInput = { kind: 'waiting', whose: 'Anna’s', where: 'Checkout', mac: 'this Mac', asked: '2:05 PM' };
 
@@ -84,4 +84,46 @@ test('said no to while a chat still works: only the first build alone, until it 
   assert.ok(view.notes.some((n) => /still working/.test(n.text)));
   assert.deepEqual(holdView({ ...base, kind: 'declined', working: true }).actions, []);
   assert.deepEqual(holdView({ ...base, kind: 'declined' }).actions, ['back', 'buildAfter']);
+});
+
+test('a guarded card asks about the tree as it is now: who asked, since when, what changed, and the way back', () => {
+  const view = holdView({ ...base, guarded: true, changed: ['ios/App/ContentView.swift', 'Podfile', 'node_modules/x/index.js', 'a.txt'], changedMore: 2 });
+  assert.equal(view.title, 'Build Checkout as it is now?');
+  assert.equal(view.meta, 'Guarded since Anna’s request · 2:05 PM');
+  assert.deepEqual(view.notes, [{ tone: 'wait', text: 'Changed: ContentView.swift, Podfile, index.js and 3 more' }, { tone: 'wait', text: 'Back to normal doesn’t make chats that already read the request forget it.' }]);
+  assert.deepEqual(view.actions, ['decline', 'back', 'buildThis']);
+});
+
+test('a friend sees no file names; a no keeps Build it after all and Back to normal', () => {
+  assert.deepEqual(holdView({ ...base, guarded: true }).notes.filter((n) => /Changed|change/.test(n.text)), []);
+  const no = holdView({ ...base, kind: 'declined', guarded: true });
+  assert.equal(no.title, 'You said no to Checkout as it is now');
+  assert.deepEqual(no.actions, ['back', 'buildAfter']);
+  assert.equal(no.quiet, true);
+});
+
+test('a guarded project Avec cannot read offers no build, only Don’t build and Back to normal', () => {
+  const view = holdView({ ...base, guarded: true, unread: 'a link leads outside the project' });
+  assert.equal(view.title, 'Avec can’t read Checkout');
+  assert.ok(!view.actions.includes('buildThis'));
+  assert.ok(view.actions.includes('back'));
+});
+
+test('a guarded card lists every change, grouped, with what decides what runs first and marked', () => {
+  const lists = changeLists([
+    { path: 'Sources/A.swift', how: 'changed' },
+    { path: 'scripts/run.sh', how: 'mode' },
+    { path: '.avec/map.json', how: 'changed' },
+    { path: 'Info.plist', how: 'changed' },
+    { path: 'node_modules/left-pad/index.js', how: 'added' },
+    { path: 'Assets', how: 'removed' },
+    { path: 'App.xcodeproj/project.pbxproj', how: 'changed' },
+  ], 9)!;
+  assert.deepEqual(lists.groups.map((g) => [g.label, g.count, g.runs]), [['Configuration', 4, 3], ['Source', 1, 0], ['Packages', 1, 1], ['Other files', 1, 0]]);
+  assert.deepEqual(lists.groups[0]!.items.map((i) => i.path), ['.avec/map.json', 'App.xcodeproj/project.pbxproj', 'scripts/run.sh', 'Info.plist']);
+  assert.equal(lists.total, 9);
+  assert.equal(lists.more, 2);
+  const view = holdView({ kind: 'waiting', guarded: true, where: 'Kitchen', mac: 'this Mac', whose: 'Anna’s', changes: [{ path: 'package.json', how: 'changed' }] } as HoldInput);
+  assert.ok(view.changes);
+  assert.ok(view.notes.some((n) => n.tone === 'warn' && /decide what runs/.test(n.text)));
 });

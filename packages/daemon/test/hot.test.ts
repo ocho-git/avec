@@ -208,6 +208,8 @@ test('a held change is never reloaded: the reload waits, no request reaches the 
   assert.equal(await s.hot.build(s.lane, map, s.sim), undefined, 'and no hot-reload build');
   assert.equal(s.builds.n, builds);
   assert.equal(await s.hot.launch(s.lane, map, s.sim, treeOf(s.root)), false, 'and no launch');
+  // The card says whose words once the copy is made: the gate asked as every route asks it (runs.ts `mayRunNow`).
+  await s.runs.mayRunNow(s.lane);
   assert.equal(s.store.state.runs?.[s.lane.id]?.by.id, 'p_anna', 'the card for Anna’s change is up');
 });
 
@@ -547,6 +549,36 @@ test('the Duo meets both gates: a first build and a held change install and laun
   assert.deepEqual((await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), s.store.state.laneVersions[s.lane.id]!.at(-1)!)).frames, []);
   assert.equal(d.said.length, 0, 'held: nothing booted, installed or launched');
   assert.ok(!d.sim.calls.some((c) => c[0] === 'install' || c[0] === 'launch'));
+});
+
+test('while guarded the Duo installs only a host built from the approved copy, and hot reload is off with no hot settings', async () => {
+  const s = setup();
+  s.allow();
+  const d = fakeDuo();
+  let guarded = true;
+  const { builtFromCopy, guardedDerived } = await import('../src/capture/build.ts');
+  const duo = new DuoGroup({ hot: s.hot, mayRun: theGate(s.runs), mayInstall: (_lane, app) => !guarded || builtFromCopy(s.store.dir, app), devices: d.devices });
+  duo.want(s.lane.id);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  // Built from the live folder before the guard began: it waits for a build from the copy.
+  duo.built(s.lane.id, join(s.store.dir, 'derived', s.lane.id, 'Build', 'Products', 'Debug-iphonesimulator', 'App.app'), treeOf(s.root));
+  const refused = await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), versionId);
+  assert.deepEqual(refused.frames, []);
+  assert.match(refused.problems.join(), /approved project/);
+  assert.ok(!d.sim.calls.some((c) => c[0] === 'install' || c[0] === 'launch'), 'nothing installed or launched on the Duo');
+  // Built from the copy: it goes on.
+  duo.built(s.lane.id, join(guardedDerived(s.store.dir, s.lane.id), 'Build', 'Products', 'Debug-iphonesimulator', 'App.app'), treeOf(s.root));
+  assert.equal((await duo.capture(s.store, s.lane, duoMap, treeOf(s.root), versionId)).frames.length, 4);
+  // Hot reload: on in the project's settings, off while guarded, and the host builds with today's settings only.
+  const seen: string[][] = [];
+  const hot = new HotHosts({ home: s.store.dir, mayRun: () => true, reloads: () => true, guarded: () => guarded, library: async () => '/lib/AvecHotReload', build: (async (...a: unknown[]) => { seen.push([...((a[5] as { settings: string[] }).settings)]); return { seconds: 1, app: '/tmp/App.app', derived: '', root: s.root }; }) as never });
+  assert.equal(hot.reloads(s.lane), false);
+  await hot.build(s.lane, map, s.sim);
+  assert.deepEqual(seen.at(-1), [], 'no hot-reload settings');
+  guarded = false;
+  assert.equal(hot.reloads(s.lane), true);
+  await hot.build(s.lane, map, s.sim);
+  assert.deepEqual(seen.at(-1), HOT_SETTINGS);
 });
 
 test('a hold stops the Duo’s host as well as the project’s own', async () => {

@@ -26,14 +26,14 @@ export function forShare(entry: LogEntry): LogEntry | undefined {
 
 /**
  * What one person (or a Mac of theirs) is sent of an entry. A held change's card is its Mac's owner's: anyone else gets
- * that it waits and on whom, never why Avec could not read it, which can name a file on that Mac.
+ * that it waits and on whom, never why Avec could not read it or which files changed: both name files on that Mac.
  */
 export function forViewer(entry: LogEntry, state: CanvasState, person: Id): LogEntry {
   const { op } = entry;
-  if (op.type !== 'run.waiting' || !op.unread) return entry;
+  if (op.type !== 'run.waiting' || (!op.unread && !op.changed && !op.changes)) return entry;
   const lane = state.lanes[op.laneId] ?? state.lanes[laneOfTake(state, op.laneId) ?? ''];
   if (lane && lane.owner === person) return entry;
-  const { unread: _unread, ...rest } = op;
+  const { unread: _unread, changed: _changed, changedMore: _more, changes: _changes, changeCount: _count, ...rest } = op;
   return { ...entry, op: rest };
 }
 
@@ -51,7 +51,7 @@ const PANE_OPS = new Set<string | undefined>(['thread.opened', 'comment.added', 
  * Returns the entry to append (the room gives it its own number), or why it is refused.
  * `canvasOwner`: the Mac's owner owns the canvas too.
  */
-export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: Person, now: number = entry.at, canvasOwner = false): Omit<LogEntry, 'seq'> | string {
+export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: Person, now: number = entry.at, canvasOwner = false, canvasId?: string): Omit<LogEntry, 'seq'> | string {
   // A take's id stands in for a lane id: it is this Mac's when its iteration's lane is.
   const mine = (laneId: Id | undefined): boolean => laneId !== undefined && (state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''])?.host === host;
   const iterationMine = (id: Id): boolean => mine(state.iterations[id]?.laneId);
@@ -114,7 +114,10 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       // A take's id stands in for a lane id: a lane may not take one.
       if (state.takeOf[op.lane.id]) return 'That id is a take’s.';
       // The folder's name only, whatever the Mac sent: a full path could pass for a checkout on someone else's Mac.
-      return accept({ ...op, lane: { ...op.lane, repoRoot: folderName(op.lane.repoRoot), owner: owner.id, host } });
+      // Its repository only as this canvas: projects are grouped by `repo`, and a Mac must not name its project a
+      // checkout of a repository that shares elsewhere (or of nothing) to sit beside another person's checkouts.
+      const { repo, ...rest } = op.lane;
+      return accept({ ...op, lane: { ...rest, ...(repo !== undefined && repo === canvasId ? { repo } : {}), repoRoot: folderName(op.lane.repoRoot), owner: owner.id, host } });
     }
     case 'turn.started':
       if (state.turns[op.turnId]) return 'Bad or reused id.';

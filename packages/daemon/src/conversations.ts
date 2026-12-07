@@ -76,7 +76,7 @@ export class Conversations {
       if (op.type !== 'agent.wakeAsked' || entry.actor.kind !== 'person') return;
       if ((op.agent ?? own(store.state.lanes, op.laneId)?.agent) !== 'codex') return;
       const lane = own(store.state.lanes, op.laneId);
-      if (!lane || (lane.host && lane.host !== lanes.here.host) || levelOn(store.state, lane, entry.actor.id, lanes.here) < 3) return;
+      if (!lanes.isLocal(lane) || levelOn(store.state, lane, entry.actor.id, lanes.here) < 3) return;
       const target = { laneId: op.laneId, agent: 'codex' as const };
       this.#enqueue(this.#get(target), { id: `wake-${entry.seq}`, target, action: 'wake' }, entry.actor, true);
     });

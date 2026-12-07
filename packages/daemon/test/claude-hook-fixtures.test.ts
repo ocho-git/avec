@@ -1,6 +1,7 @@
 // What a real Claude Code (2.1.331) sent to the daemon, recorded headless by e2e/claude-live.ts, replayed here: the
 // shape the daemon relies on (every tool call's id, before and after, a failed call ending in PostToolUseFailure), a
-// turn that read and replied leaving a marked project buildable, a shell turn pausing it, and no tool left open.
+// guarded project asking once for its tree, a shell turn that writes nothing leaving the yes standing, and no tool
+// left open. Hooks decide nothing about building: only the tree does.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,7 +25,7 @@ test('Claude Code names every tool call before and after it runs, a failed one i
   assert.ok(fixture('bash').some((h) => h.hook_event_name === 'PostToolUseFailure' && h.error === 'Exit code 1'), 'a failed command ends in PostToolUseFailure');
 });
 
-test('replayed: a turn that read and replied leaves the marked project buildable; a shell turn pauses it, with no tool left open', async (t) => {
+test('replayed: a guarded project asks once for its tree; turns that write nothing keep the yes, a write asks again, and no tool is left open', async (t) => {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'avec-fixture-')));
   const root = join(scratch, 'project');
   execFileSync('git', ['init', '-q', '-b', 'main', root]);
@@ -52,7 +53,12 @@ test('replayed: a turn that read and replied leaves the marked project buildable
   assert.match(await send(read[0]!), /th_live01/, 'the comment is handed over with the prompt');
   for (const h of read.slice(1)) await send(h);
   await own.runs.answered();
-  assert.equal(own.runs.mayRun(now()), undefined, 'read and replied: buildable');
+  assert.equal(own.runs.mayRun(now())?.kind, 'held', 'guarded since Anna’s words: the tree as it is asks once');
+  await own.runs.prepare(now());
+  own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: own.store.state.runs![lane.id]!.versionId } as never);
+  await own.runs.answered();
+  await own.runs.idle();
+  assert.equal(own.runs.mayRun(now()), undefined, 'after the yes: buildable');
 
   const bash = fixture('bash');
   for (const h of bash.slice(0, -1)) await send(h);
@@ -60,5 +66,9 @@ test('replayed: a turn that read and replied leaves the marked project buildable
   assert.deepEqual(JSON.parse(own.store.meta('open-tools') ?? '{}'), {}, 'no tool left open');
   await send(bash.at(-1)!);
   await own.runs.answered();
-  assert.equal(own.runs.mayRun(now())?.kind, 'held', 'a shell turn pauses it');
+  await own.runs.prepare(now());
+  assert.equal(own.runs.mayRun(now()), undefined, 'a shell turn that wrote nothing keeps the yes');
+  writeFileSync(join(root, 'Notes.md'), 'The button is red.\n');
+  await own.runs.prepare(now());
+  assert.equal(own.runs.mayRun(now())?.kind, 'held', 'a write asks again');
 });

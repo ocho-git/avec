@@ -31,10 +31,11 @@ interface Canvas { id: string; name: string; role: 'owner' | 'member' | string }
  * one named after the project, with nothing to choose. Otherwise the choice is shown, the new one named already.
  */
 export function destination(canvases: readonly Canvas[], suggested: string, wanted?: string): { pick: string; name: string; choose: boolean; notOn?: true } {
-  // The project's committed file names its repository's canvas: that one, when this person is on it.
+  // The project's committed file names its repository's canvas: that one, preselected when this person is on it. The
+  // file is anyone's to commit, so with another canvas to choose from it never decides in one click.
   if (wanted) {
     const named = canvases.find((c) => c.id === wanted);
-    if (named) return { pick: named.id, name: suggested, choose: false };
+    if (named) return { pick: named.id, name: suggested, choose: canvases.length > 1 };
     return { ...destination(canvases, suggested), choose: true, notOn: true };
   }
   const mine = canvases.filter((c) => c.role === 'owner');

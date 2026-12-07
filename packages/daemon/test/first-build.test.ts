@@ -121,10 +121,11 @@ test('a change someone else asked for is released only by the owner’s answer o
     // The first build allowed, as the owner did on the card; then a change Anna asked for is held.
     own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: own.store.state.runs![lane.id]!.versionId });
     for (let i = 0; i < 50 && own.lanes.newCheckout(lane.id) !== undefined; i++) await new Promise((r) => setTimeout(r, 20));
-    own.runs.hold(lane.id, { id: 'p_anna', name: 'Anna' }, 's_anna');
+    // Anna's words, with no chat that has yet to run them: the change is hers.
+    own.runs.hold(lane.id, { id: 'p_anna', name: 'Anna' });
     writeFileSync(join(repo, 'A.swift'), 'let a = 2 // for Anna\n');
     const capture = await fetch(`${at}/capture`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd: root }) });
-    assert.match(((await capture.json()) as { error: string }).error, /Anna asked for a change here, which waits for your yes on the canvas, in your own browser/);
+    assert.match(((await capture.json()) as { error: string }).error, /guarded since Anna’s request: what is in it now builds after your yes on the canvas, in your own browser/);
     const web = await fetch(`${at}/projects/${lane.id}/web/start`, { method: 'POST', headers: owner, body: '{}' });
     assert.equal(web.status, 409);
     assert.equal(own.runs.mayRun(own.store.state.lanes[lane.id]!)?.kind, 'held', 'still held after both');
