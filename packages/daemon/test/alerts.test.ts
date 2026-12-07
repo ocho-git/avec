@@ -1,38 +1,42 @@
-// A system prompt over the app is found in the tree and answered; the app's own alerts and screens are left alone.
+// A system prompt over the app is found by its structure, in any language, and answered as the map says; the app's
+// own alerts and screens are left alone.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ElementRegion } from '@avec/protocol';
-import { systemAlert } from '../src/capture/alerts.ts';
+import { promptAnswers, systemAlert } from '../src/capture/alerts.ts';
 
-const at = (x: number, y: number) => ({ x, y, width: 140, height: 48 });
+const button = (label: string, x: number, y: number, width = 140): ElementRegion => ({ kind: 'Button', label, frame: { x, y, width, height: 48 } });
+const text = (label: string, y: number): ElementRegion => ({ kind: 'StaticText', label, frame: { x: 71, y, width: 260, height: 42 } });
 
-test('the notification prompt is found, and Allow is the answer', () => {
-  // As the tree read it on an iPhone 18 Pro running iOS 27, with Zwaailicht asking.
-  const tree: ElementRegion[] = [
-    { kind: 'StaticText', label: '“Zwaailicht” Would Like to Send You Notifications', frame: { x: 71, y: 366, width: 260, height: 42 } },
-    { kind: 'StaticText', label: 'Notifications may include alerts, sounds, and icon badges. These can be configured in Settings.', frame: { x: 71, y: 415, width: 260, height: 58 } },
-    { kind: 'Button', label: 'Don’t Allow', frame: at(57, 494) },
-    { kind: 'Button', label: 'Allow', frame: at(205, 494) },
-  ];
-  const alert = systemAlert(tree);
-  assert.equal(alert?.answer.label, 'Allow');
-  assert.match(alert!.title, /Notifications/);
+// As the tree read them on an iPhone 18 Pro running iOS 27, with Zwaailicht asking: the root had no name.
+const notifications = [text('“Zwaailicht” Would Like to Send You Notifications', 366), button('Don’t Allow', 57, 494), button('Allow', 205, 494)];
+const location = [text('Allow “Zwaailicht” to use your location?', 330), button('Allow Once', 57, 418, 288), button('Allow While Using App', 57, 474, 288), button('Don’t Allow', 57, 530, 288)];
+
+test('the notification prompt: side by side, yes on the right; no on the left when the map says no', () => {
+  assert.equal(systemAlert(notifications, true)?.answer.label, 'Allow');
+  assert.equal(systemAlert(notifications, true, promptAnswers(['notifications']).shapes)?.answer.label, 'Don’t Allow');
+  assert.equal(systemAlert(notifications, true)?.shape, 'side by side');
 });
 
-test('the location prompt is answered with Allow While Using App', () => {
-  const alert = systemAlert([
-    { kind: 'StaticText', label: 'Allow “Zwaailicht” to use your location?', frame: at(70, 300) },
-    { kind: 'Button', label: 'Allow Once', frame: at(70, 400) },
-    { kind: 'Button', label: 'Allow While Using App', frame: at(70, 450) },
-    { kind: 'Button', label: 'Don’t Allow', frame: at(70, 500) },
-  ]);
-  assert.equal(alert?.answer.label, 'Allow While Using App');
+test('the location prompt: stacked, the yes for using the app just above the no', () => {
+  assert.equal(systemAlert(location, true)?.answer.label, 'Allow While Using App');
 });
 
-test('an app’s own alert or a screen with an OK button is not taken for a system prompt', () => {
-  assert.equal(systemAlert([
-    { kind: 'StaticText', label: 'Delete this place?', frame: at(70, 300) },
-    { kind: 'Button', label: 'OK', frame: at(70, 400) },
-  ]), undefined);
-  assert.equal(systemAlert([{ kind: 'StaticText', label: 'Incidents near you', frame: at(0, 0) }, { kind: 'Button', label: 'Allow', frame: at(0, 50) }]), undefined);
+test('the same prompts in another language are found and answered the same way', () => {
+  const dutch = [text('“Zwaailicht” wil je berichten sturen', 366), button('Sta niet toe', 57, 494), button('Sta toe', 205, 494)];
+  assert.equal(systemAlert(dutch, true)?.answer.label, 'Sta toe');
+  const tracking = [text('Mag „Zwaailicht" je activiteit volgen?', 330), button('Vraag app om niet te volgen', 57, 418, 288), button('Sta toe', 57, 474, 288)];
+  assert.equal(systemAlert(tracking, true)?.answer.label, 'Sta toe', 'two stacked: yes below');
+  assert.equal(systemAlert(tracking, true, promptAnswers(['tracking']).shapes)?.answer.label, 'Vraag app om niet te volgen');
+});
+
+test('an app’s own alert, or any screen of the app, is not a system prompt: the root has the app’s name', () => {
+  assert.equal(systemAlert(notifications, false), undefined, 'the same buttons in the app itself');
+  assert.equal(systemAlert([text('Incidents near you', 0), { ...button('Menu', 0, 50), identifier: 'Home.menuButton' }, button('Allow', 0, 100)], true), undefined, 'something of ours on it');
+  assert.equal(systemAlert([text('Loading', 300)], true), undefined, 'no buttons');
+});
+
+test('what simctl can set is refused before launch; the rest is said by shape', () => {
+  assert.deepEqual(promptAnswers(['location', 'notifications', 'camera; rm -rf']), { revoke: ['location'], shapes: new Set(['side by side']) });
+  assert.deepEqual(promptAnswers(), { revoke: [], shapes: new Set() });
 });

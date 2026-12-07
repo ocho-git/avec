@@ -16,6 +16,11 @@ export interface ScreenMap {
     launch?: {
       /** Permissions to grant up front, as `simctl privacy` names them: `location`, `photos`, `camera`… */
       permissions?: string[];
+      /**
+       * Permissions to say no to, as `simctl privacy` names them, or `notifications` or `tracking`. Everything else a
+       * system prompt asks for is answered yes.
+       */
+      deny?: string[];
       /** Where the simulator should say it is. */
       location?: { latitude: number; longitude: number };
       arguments?: string[];

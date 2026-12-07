@@ -4,6 +4,7 @@ import { withAppearance } from './appearance.ts';
 // accessibility tree as a flow step: it has element regions to pin comments to (docs/build/M3-stills.md).
 import { captureAppearances, subjectKey, type Id, type Lane, type ScreenMap } from '@avec/protocol';
 import type { PointRect } from './hot.ts';
+import { promptAnswers } from './alerts.ts';
 import type { Store } from '../store.ts';
 import { profile, type Records } from './coverage.ts';
 import { Stills } from './stills.ts';
@@ -27,6 +28,9 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
   if (!versionId) throw new Error('The lane has no version to attach stills to.');
   return sim.queue.run(async () => {
     await sim.ready();
+    // Prompts are answered as the map says (alerts.ts); what can be set beforehand is, for the host's bundle.
+    if (hot) sim.denied = promptAnswers(map.app.launch?.deny).shapes;
+    else if (typeof sim.presetPrivacy === 'function') await sim.presetPrivacy(host.bundleId, map.app.launch ?? {});
     const problems: string[] = [];
     const stills = new Stills(store, lane, versionId, baseline);
     const tree = store.state.versions[versionId]?.tree;

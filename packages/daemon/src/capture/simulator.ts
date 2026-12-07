@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { WebSocket } from 'ws';
 import type { ElementRegion, Rect } from '@avec/protocol';
-import { systemAlert } from './alerts.ts';
+import { promptAnswers, systemAlert, type PromptShape } from './alerts.ts';
 import { fingerprint, namedElements, regionsWithin, type AxNode } from './regions.ts';
 
 const run = promisify(execFile);
@@ -27,6 +27,8 @@ export interface ScreenCapture {
   elements: ElementRegion[];
   /** Set on a stitched still of a whole scrolling screen. `screen` is then the device's screen, not the picture. */
   pinned?: { top: number; bottom: number };
+  /** The tree's root had no name: a system prompt was in front (alerts.ts). */
+  nameless?: boolean;
 }
 
 /** A port on this Mac that nothing is listening on right now. */
@@ -136,13 +138,18 @@ export class Simulator {
     }
   }
 
-  async tree(): Promise<{ screen: { width: number; height: number }; regions: ElementRegion[]; elements: ElementRegion[] }> {
+  /** `nameless`: the root has no name, as when a system prompt is in front of every app (alerts.ts). */
+  async tree(): Promise<{ screen: { width: number; height: number }; regions: ElementRegion[]; elements: ElementRegion[]; nameless?: boolean }> {
     const res = await fetch(`http://127.0.0.1:${this.port}/helper/${this.udid}/ax`, { signal: AbortSignal.timeout(15_000) });
     if (!res.ok) throw new Error(`The accessibility tree could not be read (${res.status}).`);
-    const { screen, elements } = namedElements((await res.json()) as AxNode[]);
+    const tree = (await res.json()) as AxNode[];
+    const { screen, elements } = namedElements(tree);
     if (screen.width && screen.height) this.screen = screen;
-    return { screen, elements, regions: regionsWithin(elements, screen) };
+    return { screen, elements, regions: regionsWithin(elements, screen), nameless: !tree[0]?.AXLabel?.trim() };
   }
+
+  /** The prompt shapes to say no to, from the screen map of what runs here now (`promptAnswers`). */
+  denied = new Set<PromptShape>();
 
   async screenshot(): Promise<Buffer> {
     const dir = mkdtempSync(join(tmpdir(), 'avec-shot-'));
@@ -163,10 +170,11 @@ export class Simulator {
     for (let answered = 0; ; answered++) {
       const shot = await this.#settled(settleMs, timeoutMs);
       // Read again after the picture: a prompt that came up while it was taken is in it.
-      const alert = systemAlert(shot.elements) ?? systemAlert((await this.tree()).elements);
+      const after = await this.tree();
+      const alert = systemAlert(shot.elements, !!shot.nameless, this.denied) ?? systemAlert(after.elements, !!after.nameless, this.denied);
       if (!alert) return shot;
       if (answered === 3) throw new Error(`A system prompt stays over the app: “${alert.title}”. No still was kept.`);
-      console.log(`${new Date().toISOString()} simulator ${this.udid}: answered a system prompt over the app (“${alert.title}”: ${alert.answer.label})`);
+      console.log(`${new Date().toISOString()} simulator ${this.udid}: answered a system prompt over the app (“${alert.title}”: ${alert.answer.label ?? alert.shape})`);
       await this.tap(alert.answer.frame, shot.screen);
       settleMs = 800;
     }
@@ -183,7 +191,7 @@ export class Simulator {
       reading = again;
       if (same) break;
     }
-    return { png: await this.screenshot(), screen: reading.screen, regions: reading.regions, elements: reading.elements };
+    return { png: await this.screenshot(), screen: reading.screen, regions: reading.regions, elements: reading.elements, ...(reading.nameless ? { nameless: true } : {}) };
   }
 
   /**
@@ -285,10 +293,21 @@ export class Simulator {
     await this.simctl('install', this.udid, appPath);
   }
 
+  /**
+   * What the screen map grants (`permissions`) and refuses (`deny`) is set before `bundleId` launches, where
+   * `simctl privacy` can set it; prompts for the rest are answered by their shape (alerts.ts). Default: yes.
+   */
+  async presetPrivacy(bundleId: string, options: { permissions?: string[]; deny?: string[] }): Promise<void> {
+    const { revoke, shapes } = promptAnswers(options.deny);
+    this.denied = shapes;
+    for (const permission of options.permissions ?? []) if (!revoke.includes(permission)) await this.simctl('privacy', this.udid, 'grant', permission, bundleId).catch(() => undefined);
+    for (const permission of revoke) await this.simctl('privacy', this.udid, 'revoke', permission, bundleId).catch(() => undefined);
+  }
+
   /** Starts the app fresh, with the permissions and location the map asks for, so no system prompt gets in the way. */
-  async launch(bundleId: string, options: { permissions?: string[]; location?: { latitude: number; longitude: number }; arguments?: string[]; env?: Record<string, string> } = {}): Promise<void> {
+  async launch(bundleId: string, options: { permissions?: string[]; deny?: string[]; location?: { latitude: number; longitude: number }; arguments?: string[]; env?: Record<string, string> } = {}): Promise<void> {
     await this.simctl('terminate', this.udid, bundleId).catch(() => undefined);
-    for (const permission of options.permissions ?? []) await this.simctl('privacy', this.udid, 'grant', permission, bundleId);
+    await this.presetPrivacy(bundleId, options);
     if (options.location) await this.simctl('location', this.udid, 'set', `${options.location.latitude},${options.location.longitude}`);
     await this.simctlWith(options.env ?? {}, 'launch', this.udid, bundleId, ...(options.arguments ?? []));
   }

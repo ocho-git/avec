@@ -205,6 +205,8 @@ export class HotHosts {
     writeFileSync(log, '');
     const commands = this.commands(lane.id);
     commands.harvest(join(this.#options.home, 'derived', `${lane.id}-hot`, 'Logs', 'Build'));
+    // What the map grants or refuses, set for the host's own bundle before it starts (alerts.ts).
+    if ('presetPrivacy' in sim && typeof sim.presetPrivacy === 'function') await (sim as Simulator).presetPrivacy(host.bundleId, map.app.launch ?? {});
     const start = {
       env: { SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: library, SIMCTL_CHILD_AVEC_RELOAD_LOG: log, SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests },
       args: ['launch', '--terminate-running-process', sim.udid, host.bundleId, '-HotReloadingBuildLogsDir', commands.log, '-avecNow', map.app.clock ?? defaultClock],

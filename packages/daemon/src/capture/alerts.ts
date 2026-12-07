@@ -1,32 +1,57 @@
 // A system prompt over the app (notifications, location, tracking, access to photos and the like) must never end up
-// in a still, and must not leave the app behind it unreachable. iOS shows it above every app, and the accessibility
-// tree then holds the prompt instead of the app: its title, its text and its buttons.
+// in a still, and must not leave the app behind it unreachable. iOS shows it above every app; the accessibility tree
+// then holds the prompt instead of the app, under a root element with no name (an app's own screen, an alert it shows
+// itself included, keeps the app's name there).
 //
-// Notifications cannot be set beforehand with `simctl privacy`, and an app asks when it likes, so prompts are found in
-// the tree of every picture and answered with a tap, and the picture is taken again.
+// It is found by that structure, not by its words, so a simulator in any language is covered, and answered by where
+// its buttons are: what lets the app go on as for a person who said yes, unless the screen map says no to it.
 import type { ElementRegion } from '@avec/protocol';
 
-/** The buttons iOS puts on its own permission prompts. */
-const PROMPT_BUTTONS = new Set(['Allow', 'Don’t Allow', "Don't Allow", 'Allow While Using App', 'Allow Once', 'Ask App Not to Track', 'OK', 'Allow Full Access', 'Limit Access…', 'Select Photos…', 'Allow Access to All Photos', 'Keep Current Selection']);
-
-/** The answer tapped, in this order: what lets the app go on as it would for a person who said yes. */
-const ANSWERS = ['Allow', 'Allow While Using App', 'Allow Full Access', 'Allow Access to All Photos', 'OK', 'Keep Current Selection'];
-
-/** How iOS words the title of its permission prompts: the app's name in quotes, asking for something. */
-const PROMPT_TITLE = /“[^”]+”.*(Would Like|Wants|to Use|to Access|to Track|to Send|to Find|to Connect)|^Allow “[^”]+” to /;
+/** What a prompt asks for, as far as its shape tells: two buttons side by side, or two or more stacked. */
+export type PromptShape = 'side by side' | 'stacked';
 
 export interface SystemAlert {
   title: string;
+  shape: PromptShape;
   /** The button to tap. */
   answer: ElementRegion;
 }
 
-/** The system prompt in a reading of the tree, if one is up. */
-export function systemAlert(elements: readonly ElementRegion[]): SystemAlert | undefined {
-  const title = elements.find((e) => e.kind !== 'Button' && e.label && PROMPT_TITLE.test(e.label));
-  if (!title) return undefined;
-  const buttons = elements.filter((e) => e.kind === 'Button' && e.label && PROMPT_BUTTONS.has(e.label));
-  if (!buttons.length) return undefined;
-  const answer = ANSWERS.map((label) => buttons.find((b) => b.label === label)).find(Boolean) ?? buttons.at(-1)!;
-  return { title: title.label!, answer };
+/**
+ * The prompt in a reading of the tree, if one is up. `nameless`: the tree's root had no name. `deny`: the shapes to
+ * say no to (`promptAnswers`).
+ *
+ * Where the buttons are says which is which on iOS's own prompts: side by side (notifications), no on the left and
+ * yes on the right; two stacked (tracking), no above yes; three or more stacked (location, photos), no at the bottom
+ * and the yes for using the app just above it.
+ */
+export function systemAlert(elements: readonly ElementRegion[], nameless: boolean, deny: ReadonlySet<PromptShape> = new Set()): SystemAlert | undefined {
+  if (!nameless || elements.some((e) => e.identifier)) return undefined;
+  const buttons = elements.filter((e) => e.kind === 'Button' && e.frame.width > 0 && e.frame.height > 0);
+  if (buttons.length < 2 || buttons.length > 4) return undefined;
+  const title = elements.find((e) => e.kind === 'StaticText' && e.label)?.label ?? 'a system prompt';
+  const sideBySide = buttons.length === 2 && Math.abs(buttons[0]!.frame.y - buttons[1]!.frame.y) < 2;
+  if (sideBySide) {
+    const [left, right] = [...buttons].sort((a, b) => a.frame.x - b.frame.x) as [ElementRegion, ElementRegion];
+    return { title, shape: 'side by side', answer: deny.has('side by side') ? left : right };
+  }
+  const stack = [...buttons].sort((a, b) => a.frame.y - b.frame.y);
+  const no = stack.length === 2 ? stack[0]! : stack.at(-1)!;
+  const yes = stack.length === 2 ? stack[1]! : stack.at(-2)!;
+  return { title, shape: 'stacked', answer: deny.has('stacked') ? no : yes };
+}
+
+/** `simctl privacy` names: what can be granted or refused before launch, so no prompt comes up for it. */
+export const SETTABLE = new Set(['calendar', 'contacts-limited', 'contacts', 'location', 'location-always', 'photos-add', 'photos', 'media-library', 'microphone', 'motion', 'reminders', 'siri']);
+
+/**
+ * How the screen map's `launch.deny` is met. What `simctl privacy` can set is refused before launch; for the rest the
+ * prompt's shape says what it is: notifications are the only prompt with two buttons side by side, tracking the only
+ * one with two stacked.
+ */
+export function promptAnswers(deny: readonly string[] = []): { revoke: string[]; shapes: Set<PromptShape> } {
+  const shapes = new Set<PromptShape>();
+  if (deny.includes('notifications')) shapes.add('side by side');
+  if (deny.includes('tracking')) shapes.add('stacked');
+  return { revoke: deny.filter((d) => SETTABLE.has(d)), shapes };
 }
