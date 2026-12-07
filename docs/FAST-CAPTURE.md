@@ -223,6 +223,21 @@ Adding a modifier or a subview changes the concrete type behind `some View`. The
 - **Ids from a viewer, the room or the log** are read with `own()`, and the new timers (drawing what was asked for, the Duo going idle) run inside `guarded()`.
 - **Nothing crosses projects:** what is in view, the chosen sizes, the last redraw, live content and each host's folder are kept per project, and a room's hint for a project this Mac does not share there is dropped.
 
+### The reload crash: what is known (7 December, time-boxed, unsolved)
+
+- **It reproduces on demand.** Reloading NearbySheet.swift alone into a freshly launched host with IncidentDetail's live state open crashed it 3 of 3 times (twice before the change below and once after it). That is the case to work from.
+- **Three signatures, all inside SwiftUI's graph update, none in the project's own frames** (from the simulator's crash reports, which macOS symbolicates for system frames; it stopped writing them for this app after about twenty in a day):
+  - `ViewBodyAccessor.updateBody` → `__swift_assignWithCopy_strong` → `swift_retain` at 0x8 (IncidentDetail reloads);
+  - `ResolvedButtonStyleBody.StyleBodyAccessor.updateBody` → `BodyAccessor.setBody` → `AGGraphSetOutputValue` → `swift_getTypeName` on type metadata at 0x3fe0000000000000, the bits of the number 0.5 (NearbySheet reloads, 2 of 2 reports);
+  - under lldb, `traceRuleBody` → `AGGraphGetCurrentAttribute` reading freed memory, with the stack too damaged to show more.
+
+  A number read where type metadata should be, and a retain of a value that is not there, both mean a value is read with another type's layout.
+- **Not the opaque-type setting.** The recompile keeps `-enable-experimental-feature OpaqueTypeErasure` (checked in the kept compile command; InjectionLite's command cleanup at 6deabed strips only output and index options), so the reloaded file erases `some View` exactly as the build did.
+- **Not NearbySheet's button style alone.** `FlatControl: ButtonStyle` lived in NearbySheet.swift. Moved to SheetHeader.swift and the host rebuilt, a NearbySheet reload still crashed (1 of 1).
+- **Not a missing redraw.** The host already rebuilds the preview under a new identity on every reload (`.id(AvecReload(…))` over `AnyView`), which is what InjectionNext asks of SwiftUI apps (`enableInjection`), and the crash happens anyway.
+- **What the crashing files share is not obvious.** IncidentDetail has a MapKit `Map` and `LookAroundPreview`; NearbySheet has no map view. Neither declares `@Observable` types or statics. TimeMachine, ExtraViews and Pins have `@State` and `@Environment` too and reloaded cleanly every time. AppClock (statics, no views) and PreviewSheet (no environment) never crashed.
+- **The likeliest cause, not proven:** each reload links a new copy of every type declared in the reloaded file (its metadata and witness tables), while views still alive in the graph (the sheet, the map's representable, the button style) keep the first copy. SwiftUI then meets two "same" types with different identities. Next steps: build InjectionNext's own sample with a view that holds a `UIViewRepresentable` and a custom `ButtonStyle`, to see if it crashes the same way; then reload a NearbySheet with its views moved out one at a time, to find the declaration that does it.
+
 ### Measured and estimated
 
 Measured, on the clone through a throwaway daemon (iPhone 18 Pro simulator, iOS 27.0, Xcode 27):
