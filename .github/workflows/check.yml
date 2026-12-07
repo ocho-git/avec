@@ -26,6 +26,8 @@ jobs:
       - run: npm ci
       # The web capture tests run against the same Chromium `avec web install` puts in place; without it they skip.
       - run: node packages/cli/src/main.ts web install
+      # Claude Code for the plugin's hook tests (`claude plugin test`, no login needed); test:quick fails in CI without it.
+      - run: npm install -g @anthropic-ai/claude-code
       - run: npx tsc -p tsconfig.json
       # Everything but the hold table, which has its own job below.
       - run: npm run test:quick

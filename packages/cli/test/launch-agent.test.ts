@@ -38,6 +38,8 @@ test('only the owner\'s own data folder on 4747 gets Avec\'s own label; any othe
   assert.equal(realAvecHome(), real);
   assert.equal(launchLabel(real, 4747), DEFAULT_LABEL);
   assert.equal(launchLabel(real + '/', 4747), DEFAULT_LABEL);
+  assert.equal(launchLabel(real.toUpperCase(), 4747), DEFAULT_LABEL, 'a case variant is the same folder');
+  assert.equal(launchLabel(real.replace('Application Support', 'application support'), 4747), DEFAULT_LABEL);
   const other = launchLabel('/tmp/avec-x', 4747);
   assert.match(other, /^dev\.avec\.daemon\.[0-9a-f]{10}$/);
   assert.notEqual(launchLabel(real, 4748), DEFAULT_LABEL, 'another port is another daemon');
@@ -115,4 +117,48 @@ test('avec start installs the LaunchAgent and launchd runs Avec; status says so;
     try { process.kill(Number(readFileSync(join(avec, 'daemon.pid'), 'utf8')), 'SIGKILL'); } catch { /* None. */ }
     rmSync(scratch, { recursive: true, force: true });
   }
+});
+
+test('an install on another folder or port loses the old dev.avec.daemon job it had, and never one serving anything else', { timeout: 60_000 }, async () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'avec-agent-old-'));
+  const home = join(scratch, 'home'), avec = join(scratch, 'avec'), agents = join(home, 'Library', 'LaunchAgents');
+  mkdirSync(agents, { recursive: true });
+  const fake = fakeLaunchctl(scratch);
+  const port = await freePort();
+  const old = join(agents, `${DEFAULT_LABEL}.plist`);
+  const oldFor = (folder: string) => launchAgentPlist({ node: '/x/node', script: '/x/main.ts', home: folder, port, path: '/usr/bin' }).replace(/<key>Label<\/key><string>[^<]*<\/string>/, `<key>Label</key><string>${DEFAULT_LABEL}</string>`);
+  const env: NodeJS.ProcessEnv = { ...process.env, ...fake.env, HOME: home, AVEC_HOME: avec, AVEC_PORT: String(port), AVEC_NO_UPDATE_CHECK: '1' };
+  delete env.AVEC_DAEMON; delete env.XPC_SERVICE_NAME;
+  const avecRun = async (...args: string[]) => (await run(process.execPath, [cli, ...args], { env })).stdout;
+  const { writeFileSync } = await import('node:fs');
+  try {
+    // One serving another folder stays.
+    writeFileSync(old, oldFor(join(scratch, 'elsewhere')));
+    await avecRun('start');
+    assert.equal(existsSync(old), true, 'not this install\'s: left alone');
+    assert.ok(!fake.calls().some((c) => c.endsWith(`/${DEFAULT_LABEL}`)));
+    await avecRun('stop');
+    assert.equal(existsSync(old), true);
+    // One serving this folder and port is this install's old job: unloaded and removed.
+    writeFileSync(old, oldFor(avec));
+    await avecRun('start');
+    assert.equal(existsSync(old), false);
+    assert.ok(fake.calls().some((c) => c === `bootout gui/${process.getuid!()}/${DEFAULT_LABEL}`));
+    assert.ok(existsSync(join(agents, `${launchLabel(avec, port)}.plist`)), 'and its own is in place');
+    await avecRun('stop');
+  } finally {
+    for (const file of existsSync(fake.state) ? (await import('node:fs')).readdirSync(fake.state).filter((f) => f.endsWith('.json')) : []) {
+      try { process.kill(JSON.parse(readFileSync(join(fake.state, file), 'utf8')).pid, 'SIGKILL'); } catch { /* None. */ }
+    }
+    try { process.kill(Number(readFileSync(join(avec, 'daemon.pid'), 'utf8')), 'SIGKILL'); } catch { /* None. */ }
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('the plugin starts only the owner\'s own job, under the label launchLabel gives the owner\'s own folder on 4747', async () => {
+  const text = readFileSync(fileURLToPath(new URL('../../plugin/hooks/register.mjs', import.meta.url)), 'utf8');
+  assert.equal(/export const LAUNCH_AGENT = '([^']+)'/.exec(text)?.[1], launchLabel(realAvecHome(), 4747));
+  assert.match(text, /const BASE = 'http:\/\/127\.0\.0\.1:4747'/);
+  assert.match(text, /AVEC_PORT: '4747'/);
+  assert.match(text, /\/Library\/Application Support\/Avec`/);
 });

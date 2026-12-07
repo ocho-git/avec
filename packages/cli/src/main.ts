@@ -16,7 +16,7 @@ import { hold, held, lockDaemon, release as releaseHold } from './hold.ts';
 import { setAutoUpdate } from '../../daemon/src/update.ts';
 import { RELEASE_PUBLIC_KEY } from '../../daemon/src/release-key.ts';
 import { swapReleases } from './release-links.ts';
-import { agentSpecFor, clearRestarts, installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, pauseBeforeRestart, removeLaunchAgent, runByLaunchd, unloadLaunchAgent, type AgentSpec } from './launch-agent.ts';
+import { agentSpecFor, clearRestarts, installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, pauseBeforeRestart, removeLaunchAgent, removeOldLaunchAgent, runByLaunchd, unloadLaunchAgent, type AgentSpec } from './launch-agent.ts';
 import { codexReady } from '../../daemon/src/codex/fetch.ts';
 
 /** The same line the daemon says wherever a new project's gate is met. */
@@ -134,7 +134,7 @@ async function keepAlive(): Promise<boolean> {
   const spec = agentSpec();
   const running = await health();
   const byHand = !!running && !running.keptAlive;
-  if (launchAgentCurrent(spec) && !byHand) return false;
+  if (launchAgentCurrent(spec) && !byHand && !removeOldLaunchAgent(spec)) return false;
   if (byHand) await stopDaemon();
   installLaunchAgent(spec);
   return true;
@@ -560,7 +560,7 @@ try {
       hold(home, 'stopped');
       const was = await stopDaemon();
       // Off until avec start: nothing starts it at login either.
-      if (launchAgentServes(home, port)) removeLaunchAgent({ home, port });
+      removeLaunchAgent({ home, port });
       console.log(was === 'stopped' ? 'Stopped. Avec stays off until avec start.' : 'Not running. Avec stays off until avec start.');
       break;
     }

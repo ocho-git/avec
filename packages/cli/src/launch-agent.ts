@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { launchctlBinary, launchLabel } from '../../daemon/src/launch-label.ts';
+import { DEFAULT_LABEL, launchctlBinary, launchLabel } from '../../daemon/src/launch-label.ts';
 
 /** Which daemon a LaunchAgent serves: its data folder and port, which also decide its label (see launchLabel). */
 export interface Serves { home: string; port: number }
@@ -70,12 +70,29 @@ ${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</str
 
 /** Writes the LaunchAgent and loads it, replacing an older one. */
 export function installLaunchAgent(spec: AgentSpec): void {
+  launchctlBinary(); // Refused under the test guard: before anything is written.
   const file = launchAgentFile(spec);
   mkdirSync(dirname(file), { recursive: true });
   mkdirSync(spec.home, { recursive: true });
+  removeOldLaunchAgent(spec);
   if (existsSync(file)) unloadLaunchAgent(spec);
   writeFileSync(file, launchAgentPlist(spec));
   loadLaunchAgent(spec);
+}
+
+/**
+ * Before labels came from the data folder (December 2026) every install used `dev.avec.daemon`. One on another folder
+ * or port now has a label of its own, so its old job is unloaded and its file removed, but only when that file serves
+ * exactly this folder and port: the owner's own job is never touched from here.
+ */
+export function removeOldLaunchAgent(at: Serves): boolean {
+  if (label(at) === DEFAULT_LABEL) return false;
+  const file = join(homedir(), 'Library', 'LaunchAgents', `${DEFAULT_LABEL}.plist`);
+  if (!servesIn(file, at.home, at.port)) return false;
+  launchctlBinary();
+  launchctl('bootout', `${domain()}/${DEFAULT_LABEL}`);
+  rmSync(file, { force: true });
+  return true;
 }
 
 /** True when the installed LaunchAgent is exactly this one. */
@@ -85,8 +102,11 @@ export function launchAgentCurrent(spec: AgentSpec): boolean {
 
 /** True when the installed LaunchAgent runs the daemon for this data folder and port. */
 export function launchAgentServes(home: string, port: number): boolean {
+  return servesIn(launchAgentFile({ home, port }), home, port);
+}
+function servesIn(file: string, home: string, port: number): boolean {
   try {
-    const text = readFileSync(launchAgentFile({ home, port }), 'utf8');
+    const text = readFileSync(file, 'utf8');
     return text.includes(`<key>AVEC_HOME</key><string>${xml(home)}</string>`) && text.includes(`<key>AVEC_PORT</key><string>${port}</string>`);
   } catch {
     return false;
@@ -106,8 +126,9 @@ export function unloadLaunchAgent(at: Serves): boolean {
 
 /** Unloads it and removes it, so nothing starts the daemon at login. */
 export function removeLaunchAgent(at: Serves): boolean {
+  const old = removeOldLaunchAgent(at);
   const file = launchAgentFile(at);
-  if (!existsSync(file)) return false;
+  if (!existsSync(file)) return old;
   unloadLaunchAgent(at);
   rmSync(file, { force: true });
   return true;
