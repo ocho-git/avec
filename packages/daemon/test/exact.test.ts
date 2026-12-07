@@ -42,3 +42,17 @@ test('a bar pinned to the bottom of the screen is left out of the comparison', a
   assert.ok(!('png' in await joinStatusBar(screen, whole, 20)), 'compared, it differs');
   assert.ok('png' in await joinStatusBar(screen, whole, 20, 10), 'left out, it matches');
 });
+
+test('live content is not compared, and the exact still shows it as it was on screen', async () => {
+  // A map on screen with its tiles loaded; in the preview, still grey.
+  const screen = await picture(60, 100, [200, 200, 200], [{ top: 30, height: 40, colour: [40, 120, 60] }]);
+  const whole = await picture(60, 300, [200, 200, 200], [{ top: 30, height: 40, colour: [128, 128, 128] }]);
+  assert.ok(!('png' in await joinStatusBar(screen, whole, 20)), 'compared, it differs');
+  const map = { x: 0, y: 30, width: 60, height: 40 };
+  const joined = await joinStatusBar(screen, whole, 20, 0, { ignore: [map], fromScreen: [map] });
+  assert.ok('png' in joined, 'left out, it matches');
+  const { data, info } = await sharp(joined.png).raw().toBuffer({ resolveWithObject: true });
+  const at = (x: number, y: number) => [...data.subarray((y * info.width + x) * info.channels, (y * info.width + x) * info.channels + 3)];
+  assert.deepEqual(at(10, 50), [40, 120, 60], 'the map as it was on screen');
+  assert.deepEqual(at(10, 80), [200, 200, 200]);
+});

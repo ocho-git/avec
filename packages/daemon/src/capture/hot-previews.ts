@@ -5,7 +5,7 @@ import { forLog, previousFrame } from './stills.ts';
 import type { Store } from '../store.ts';
 import { buildAndInstall } from './build.ts';
 import type { Records } from './coverage.ts';
-import type { HotHosts } from './hot.ts';
+import type { HotHosts, PointRect } from './hot.ts';
 import { capturePreviews } from './previews.ts';
 import { statusBarPoints } from './diff.ts';
 import { joinStatusBar } from './exact.ts';
@@ -141,7 +141,7 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
     let matched = 0;
     const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, {
       open: (preview) => hot.open(lane, sim, preview), stale, only: take,
-      join: (key, shot) => joinExact(store, lane, versionId, key, shot, ownSize(sim.screen)?.top ?? statusBarPoints, (d) => { matched = Math.max(matched, d); }),
+      join: (key, shot, live) => joinExact(store, lane, versionId, key, shot, ownSize(sim.screen)?.top ?? statusBarPoints, (d) => { matched = Math.max(matched, d); }, { screen: live, preview: hot.liveOf(lane.id, versionId, key) }),
     });
     const alive = await sim.queue.run(() => hot.alive(lane.id, sim));
     if (!alive) hot.forget(lane.id);
@@ -156,13 +156,14 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
  * of the first screen on screen, once the rest of that screen matches the top of the preview (exact.ts). A string says
  * why the preview stays instead.
  */
-export async function joinExact(store: Store, lane: Lane, versionId: Id, key: string, shot: ScreenCapture, barPoints: number, matched: (differing: number) => void = () => undefined): Promise<Partial<ScreenCapture> | string> {
+export async function joinExact(store: Store, lane: Lane, versionId: Id, key: string, shot: ScreenCapture, barPoints: number, matched: (differing: number) => void = () => undefined, live: { screen: PointRect[]; preview: PointRect[] } = { screen: [], preview: [] }): Promise<Partial<ScreenCapture> | string> {
   const preview = store.state.frames[store.state.current[lane.id]?.[key] ?? ''];
   if (!preview?.sizePreview || preview.versionId !== versionId) return 'its preview is not of this version, which stays as it is.';
   const image = store.image(preview.image.hash);
   if (!image) return 'its preview’s picture is missing; the preview stays.';
   const scale = preview.image.scale;
-  const joined = await joinStatusBar(shot.png, image, Math.round(barPoints * scale), Math.round((preview.pinned?.bottom ?? 0) * scale));
+  const px = (r: PointRect) => ({ x: r.x * scale, y: r.y * scale, width: r.width * scale, height: r.height * scale });
+  const joined = await joinStatusBar(shot.png, image, Math.round(barPoints * scale), Math.round((preview.pinned?.bottom ?? 0) * scale), { ignore: [...live.screen, ...live.preview].map(px), fromScreen: live.screen.map(px) });
   if (!('png' in joined)) return `${joined.why}; the preview stays.`;
   matched(joined.differing);
   // A whole scrolling screen keeps the regions read in the app, for all of it; one that fits takes the simulator's own.

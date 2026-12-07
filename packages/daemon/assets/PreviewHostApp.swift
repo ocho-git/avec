@@ -129,9 +129,13 @@ enum AvecSizes {
                     try? FileManager.default.removeItem(atPath: path)
                     guard let link else { continue }
                     NotificationCenter.default.post(name: open, object: link)
-                    // Drawn by the next frames; a moment more for the accessibility tree to follow.
+                    // Drawn by the next frames; a moment more for the accessibility tree to follow. The reply says where
+                    // live content is on screen (maps, Look Around, web views, video), which never matches a still.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                        FileManager.default.createFile(atPath: path.replacingOccurrences(of: ".open", with: ".opened"), contents: Data())
+                        let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.keyWindow
+                        let live = window.map { liveContent($0, in: $0) } ?? []
+                        let said = (try? JSONSerialization.data(withJSONObject: ["live": live])) ?? Data()
+                        FileManager.default.createFile(atPath: path.replacingOccurrences(of: ".open", with: ".opened"), contents: said)
                     }
                 }
                 guard !busy, let name = (try? FileManager.default.contentsOfDirectory(atPath: folder))?.filter({ $0.hasSuffix(".sizes") }).sorted().first else { return }
@@ -206,7 +210,9 @@ enum AvecSizes {
         window.isHidden = false
         window.layoutIfNeeded()
         try? await Task.sleep(for: .milliseconds(150))
-        let said = p.whole == true ? await grow(window, host.view, p) : [:]
+        var said = p.whole == true ? await grow(window, host.view, p) : [:]
+        let live = liveContent(host.view, in: window)
+        if !live.isEmpty { said["live"] = live }
         let format = UIGraphicsImageRendererFormat()
         format.scale = p.scale
         format.opaque = true
@@ -251,6 +257,26 @@ enum AvecSizes {
         window.layoutIfNeeded()
         try? await Task.sleep(for: .milliseconds(80))
         return ["first": true]
+    }
+
+    /// Where content from outside the app's own drawing is, in points of the window: a map, Look Around, a web view,
+    /// video. It loads and moves on its own, so a still of it never matches another still pixel for pixel.
+    static func liveContent(_ root: UIView, in window: UIWindow) -> [[String: CGFloat]] {
+        let kinds = ["MKMapView", "LookAround", "WKWebView", "AVPlayerView", "VKMapView"]
+        var found: [[String: CGFloat]] = []
+        var queue = [root]
+        while !queue.isEmpty, found.count < 20 {
+            let view = queue.removeFirst()
+            guard !view.isHidden, view.alpha > 0.01 else { continue }
+            let name = NSStringFromClass(type(of: view))
+            if kinds.contains(where: { name.contains($0) }) || NSStringFromClass(type(of: view.layer)).contains("AVPlayerLayer") {
+                let f = view.convert(view.bounds, to: window).intersection(window.bounds)
+                if !f.isNull, f.width > 1, f.height > 1 { found.append(["x": f.minX, "y": f.minY, "width": f.width, "height": f.height]) }
+                continue
+            }
+            queue.append(contentsOf: view.subviews)
+        }
+        return found
     }
 
     /// The scroll view that holds the screen's content: the outermost one that scrolls up and down, most of the screen

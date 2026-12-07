@@ -67,7 +67,10 @@ export const SIZES_HOOK = 'AvecSizes';
  * the bands that stay put at the top and bottom (points) and the device's own height. `first`: it scrolls, but its
  * scroll view could not be made taller (a sheet, a fixed frame), so the picture is the first screen only.
  */
-export interface DrawnLine { tall?: { top: number; bottom: number; height: number }; first?: true }
+/** A rectangle in points. */
+export interface PointRect { x: number; y: number; width: number; height: number }
+
+export interface DrawnLine { tall?: { top: number; bottom: number; height: number }; first?: true; /** Where live content is: a map, Look Around, a web view, video. */ live?: PointRect[] }
 
 /** `whole`: when the screen scrolls, draw all of its content, not just the first screen (the project's own size). */
 export interface SizeAsk { file: string; name: string; width: number; height: number; scale: number; top: number; bottom: number; dark: boolean; whole?: boolean }
@@ -101,6 +104,16 @@ export interface Drawn {
   sizes: Set<string>;
 }
 
+/** Rectangles as the host sends them, checked: at most twenty, each with four finite numbers. */
+export function liveRects(value: unknown): PointRect[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 20).flatMap((r) => {
+    const o = r as Record<string, unknown>;
+    const [x, y, width, height] = [o?.x, o?.y, o?.width, o?.height];
+    return [x, y, width, height].every((n) => typeof n === 'number' && Number.isFinite(n)) && (width as number) > 0 && (height as number) > 0 ? [{ x, y, width, height } as PointRect] : [];
+  });
+}
+
 export interface HotOptions {
   home: string;
   /** Both gates, checked before every launch and every reload. Says false (and raises the card) when either waits. */
@@ -131,6 +144,7 @@ export class HotHosts {
   #chosen = new Map<string, Map<string, number>>();
   /** What the last redraw of each lane drew: its version, the states, the code, and the other sizes drawn. */
   #drawn = new Map<string, Drawn>();
+  #live = new Map<string, PointRect[]>();
   /** Hosts known to be in front since their last reload or launch: no need to bring them forward again. */
   #front = new Set<string>();
   /** Counts what makes a lane's pictures in the background out of date: a newer change, someone opening a state live. */
@@ -203,12 +217,15 @@ export class HotHosts {
     return true;
   }
 
-  /** Brings the running host to the front on one preview, without relaunching it, and waits until it shows it. */
-  async open(lane: Lane, sim: Sim, preview: { file: string; name: string }, key = lane.id): Promise<void> {
+  /**
+   * Brings the running host to the front on one preview, without relaunching it, and waits until it shows it. Says
+   * where live content is on screen, as the host reports it (none from a host file from before that).
+   */
+  async open(lane: Lane, sim: Sim, preview: { file: string; name: string }, key = lane.id): Promise<PointRect[]> {
     const url = `avecpreview://open?file=${encodeURIComponent(preview.file)}&name=${encodeURIComponent(preview.name)}`;
     const host = this.#hosts.get(key);
     // A host file from before this asks through a link. iOS asks whether to open one when the host is not in front.
-    if (!host || !this.drawsSizes(lane)) return void (await sim.simctl('openurl', sim.udid, url));
+    if (!host || !this.drawsSizes(lane)) { await sim.simctl('openurl', sim.udid, url); return []; }
     // In front first, once per redraw: a `launch` of a running app brings it forward without starting it again.
     if (!this.#front.has(key)) {
       await sim.simctl('launch', sim.udid, host.bundleId).catch(() => undefined);
@@ -223,7 +240,30 @@ export class HotHosts {
       if (Date.now() > deadline) throw new Error('the preview host did not open this state');
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    rmSync(join(host.requests, `${id}.opened`), { force: true });
+    const opened = join(host.requests, `${id}.opened`);
+    let live: PointRect[] = [];
+    for (let tries = 0; tries < 3; tries++) {
+      try {
+        const text = readFileSync(opened, 'utf8');
+        if (text) live = liveRects((JSON.parse(text) as { live?: unknown }).live);
+        break;
+      } catch { await new Promise((resolve) => setTimeout(resolve, 20)); }
+    }
+    rmSync(opened, { force: true });
+    return live;
+  }
+
+  /** Where the host drew live content in a preview at the project's own size, by version and subject. */
+  noteLive(laneId: string, versionId: string, key: string, live: PointRect[] | undefined): void {
+    const name = `${laneId}|${versionId}|${key}`;
+    if (live?.length) this.#live.set(name, live);
+    else this.#live.delete(name);
+    // A few hundred at most are wanted: the newest version's.
+    if (this.#live.size > 2000) this.#live.delete(this.#live.keys().next().value!);
+  }
+
+  liveOf(laneId: string, versionId: string, key: string): PointRect[] {
+    return this.#live.get(`${laneId}|${versionId}|${key}`) ?? [];
   }
 
   /** Whether the lane's host still runs, as the simulator's launchd lists apps. */

@@ -4,7 +4,7 @@
 // status bar, which it does not draw.
 import { captureAppearances, IPHONE_SIZES, subjectKey, type DeviceSize, type Id, type Lane, type ScreenMap } from '@avec/protocol';
 import type { Store } from '../store.ts';
-import type { HotHosts, SizeAsk } from './hot.ts';
+import { liveRects, type HotHosts, type SizeAsk } from './hot.ts';
 import { namedElements, regionsWithin, type AxNode } from './regions.ts';
 import type { Simulator } from './simulator.ts';
 import { Stills } from './stills.ts';
@@ -76,6 +76,7 @@ export async function drawSizes(hot: HotHosts, store: Store, lane: Lane, map: Sc
     if (!ask) return;
     const { screen, elements } = namedElements(tree as AxNode[]);
     const whole = ask.own && said.tall ? said.tall : undefined;
+    if (ask.own) hot.noteLive(lane.id, versionId, subjectKey({ screenId: ask.screen.id, stateId: ask.state.id, appearance: ask.appearance }), liveRects(said.live));
     if (ask.own && ask.appearance === captureAppearances(map)[0]) tall.set(`${ask.screen.id}/${ask.state.id}`, whole ? 'whole' : said.first ? 'first' : 'fits');
     stills.add({
       subject: { screenId: ask.screen.id, stateId: ask.state.id, appearance: ask.appearance, ...(ask.own ? {} : { size: ask.size.name }) }, source: 'preview',

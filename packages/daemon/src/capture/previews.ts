@@ -3,6 +3,7 @@ import { withAppearance } from './appearance.ts';
 // The host runs the real view in the simulator, so a preview still gets the same picture and the same
 // accessibility tree as a flow step: it has element regions to pin comments to (docs/build/M3-stills.md).
 import { captureAppearances, subjectKey, type Id, type Lane, type ScreenMap } from '@avec/protocol';
+import type { PointRect } from './hot.ts';
 import type { Store } from '../store.ts';
 import { profile, type Records } from './coverage.ts';
 import { Stills } from './stills.ts';
@@ -19,7 +20,7 @@ export const defaultClock = '2026-01-15T09:41:00+01:00';
  * `hot`: the host already runs the new code (hot.ts). Each state is opened in it rather than launched, so the reloaded
  * code stays loaded, and the host is left running. Coverage records stay those of the last build.
  */
-export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id, hot?: { open(preview: { file: string; name: string }): Promise<void>; stale?: () => boolean; only?: Set<string>; join?: (key: string, shot: ScreenCapture) => Promise<Partial<ScreenCapture> | string> }): Promise<{ frames: Id[]; problems: string[]; dropped?: true }> {
+export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, baseline?: Id, capturedVersion?: Id, hot?: { open(preview: { file: string; name: string }): Promise<PointRect[] | void>; stale?: () => boolean; only?: Set<string>; join?: (key: string, shot: ScreenCapture, live: PointRect[]) => Promise<Partial<ScreenCapture> | string> }): Promise<{ frames: Id[]; problems: string[]; dropped?: true }> {
   const host = map.app.previewHost;
   if (!host) return { frames: [], problems: [] };
   const versionId = capturedVersion ?? store.state.laneVersions[lane.id]?.at(-1);
@@ -54,7 +55,8 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
         const counters = coverage && tree && !hot ? profile() : undefined;
         // One state that fails is said and skipped; the others are still taken.
         try {
-          if (hot) await hot.open(state.preview);
+          let live: PointRect[] = [];
+          if (hot) live = (await hot.open(state.preview)) ?? [];
           else await sim.simctlWith(counters?.env ?? {}, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', state.preview.file, '-previewName', state.preview.name, '-avecNow', now);
           // A newly installed app can take seconds to draw its first screen, and a blank screen holds still just
           // as well as a finished one. So wait until something with a name is on it.
@@ -86,7 +88,7 @@ export async function capturePreviews(store: Store, lane: Lane, map: ScreenMap, 
             continue;
           }
           if (hot?.join) {
-            const joined = await hot.join(key, shot);
+            const joined = await hot.join(key, shot, live);
             if (typeof joined === 'string') {
               problems.push(`${screen.id}/${state.id}: ${joined}`);
               continue;

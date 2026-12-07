@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
-import { CHOSEN_MS, HOT_SETTINGS, HotHosts, IN_VIEW_MS, restartLimits, theGate } from '../src/capture/hot.ts';
+import { CHOSEN_MS, HOT_SETTINGS, HotHosts, IN_VIEW_MS, liveRects, restartLimits, theGate } from '../src/capture/hot.ts';
 import { buildPreviews, catchUp, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
@@ -56,9 +56,11 @@ function fakeSimulator(outcome: (file: string) => 'reloaded' | 'error' | 'needsR
     const requests = env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS, log = env.SIMCTL_CHILD_AVEC_RELOAD_LOG;
     if (!alive || !requests || !existsSync(requests)) return;
     for (const name of readdirSync(requests).filter((n) => n.endsWith('.open'))) {
-      opened.push(readFileSync(join(requests, name), 'utf8'));
+      const link = readFileSync(join(requests, name), 'utf8');
+      opened.push(link);
       rmSync(join(requests, name));
-      writeFileSync(join(requests, name.replace('.open', '.opened')), '');
+      // A preview named Map has a map on it, which the host reports as live content.
+      writeFileSync(join(requests, name.replace('.open', '.opened')), link.includes('name=Map') ? JSON.stringify({ live: [{ x: 0, y: 100, width: 402, height: 300 }, { x: 'no' }] }) : '');
     }
     // What the host file's AvecSizes does: each asked picture as <n>.png and <n>.json, a line each, then done.
     for (const name of readdirSync(requests).filter((n) => n.endsWith('.sizes'))) {
@@ -908,4 +910,14 @@ test('after a reload only the project’s own size is drawn; a size someone pick
     const again = s.hot.drawnFor(s.lane.id)!;
     assert.deepEqual([again.versionId, [...again.sizes]], ['v_turn2', ['iPhone SE 3']], 'chosen in the last half hour: drawn with the change');
   } finally { console.log = log; }
+});
+
+test('the host says where live content is when it opens a state; what it says is checked', async () => {
+  const s = setup();
+  writeFileSync(join(s.root, '.avec', 'host', 'PreviewHostApp.swift'), '// host\nINJECTION_BUNDLE_NOTIFICATION AvecSizes\n');
+  await running(s);
+  assert.deepEqual(await s.hot.open(s.lane, s.sim, { file: 'App/Home.swift', name: 'Map' }), [{ x: 0, y: 100, width: 402, height: 300 }], 'the map; the broken one is dropped');
+  assert.deepEqual(await s.hot.open(s.lane, s.sim, { file: 'App/Home.swift', name: 'List' }), [], 'nothing live: nothing said');
+  assert.deepEqual(liveRects([{ x: 1, y: 2, width: 0, height: 4 }, { x: 1, y: 2, width: 3, height: Infinity }, 'x']), []);
+  assert.equal(liveRects(Array.from({ length: 30 }, () => ({ x: 0, y: 0, width: 1, height: 1 }))).length, 20, 'at most twenty');
 });
