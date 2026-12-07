@@ -660,7 +660,7 @@ export class HotHosts {
     const host = this.#hosts.get(key);
     if (!host) return false;
     this.forget(key);
-    if (endedByAvec(host.udid) >= host.startedAt) return false;
+    if (endedByAvec(host.udid, host.bundleId) >= host.startedAt) return false;
     const laneId = key.endsWith('~duo') ? key.slice(0, -'~duo'.length) : key;
     if (!host.reloads || this.#stopped.has(laneId)) return true;
     this.#stopped.add(laneId);

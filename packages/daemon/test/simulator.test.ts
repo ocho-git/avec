@@ -1,6 +1,6 @@
 // A `simctl` call that hangs is stopped instead of holding the simulator's queue for good.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -127,5 +127,22 @@ esac
   } finally {
     process.env.PATH = path;
     rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+test('an install says Avec ended only the app it installed over, by the bundle in its Info.plist', async () => {
+  const { endedByAvec } = await import('../src/capture/simulator.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'avec-app-'));
+  try {
+    const app = join(dir, 'Host.app');
+    mkdirSync(app);
+    writeFileSync(join(app, 'Info.plist'), '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.installed</string></dict></plist>\n');
+    const sim = new Simulator('INSTALL-UDID');
+    Object.assign(sim, { async simctl() { return { stdout: '', stderr: '' }; } });
+    await sim.install(app);
+    assert.ok(endedByAvec('INSTALL-UDID', 'com.example.installed') > 0);
+    assert.equal(endedByAvec('INSTALL-UDID', 'com.example.other'), 0, 'another app on the same simulator');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

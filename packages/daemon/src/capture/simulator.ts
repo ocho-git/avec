@@ -65,15 +65,19 @@ export const INPUT_CUT = 'com.apple.coredevice.dtuhidd.active';
 /** Whether `notifyutil -g` says the Device Hub has cut the simulator's input. */
 export const inputCut = (said: string) => said.trim() === `${INPUT_CUT} 1`;
 
-/** When Avec itself last ended the apps running on a simulator (an install, the input repair), by UDID. */
+/**
+ * When Avec itself last ended apps on a simulator: every app (the input repair), by UDID, or one app (an install over
+ * it), by UDID and bundle.
+ */
 const endedAt = new Map<string, number>();
-/** Says Avec is about to end, or has ended, what runs on `udid`: an app that stops now did not crash. */
-export function markEnded(udid: string, at = Date.now()): void {
-  endedAt.set(udid, Math.max(endedAt.get(udid) ?? 0, at));
+/** Says Avec is about to end, or has ended, `bundleId` on `udid` (every app when none is named): that is no crash. */
+export function markEnded(udid: string, bundleId?: string, at = Date.now()): void {
+  const key = bundleId ? `${udid}/${bundleId}` : udid;
+  endedAt.set(key, Math.max(endedAt.get(key) ?? 0, at));
 }
-/** When Avec last ended what runs on `udid`; 0 if never. */
-export function endedByAvec(udid: string): number {
-  return endedAt.get(udid) ?? 0;
+/** When Avec last ended `bundleId` on `udid`, or every app there; 0 if never. */
+export function endedByAvec(udid: string, bundleId: string): number {
+  return Math.max(endedAt.get(udid) ?? 0, endedAt.get(`${udid}/${bundleId}`) ?? 0);
 }
 
 export class Simulator {
@@ -317,10 +321,11 @@ export class Simulator {
   }
 
   async install(appPath: string): Promise<void> {
-    // Installing over a running app ends it: that is not a crash.
-    markEnded(this.udid);
+    // Installing over a running app ends it: that is not a crash. Only that app: another app's crash is still one.
+    const bundleId = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', join(appPath, 'Info.plist')]).then(({ stdout }) => stdout.trim() || undefined, () => undefined);
+    markEnded(this.udid, bundleId);
     await this.simctl('install', this.udid, appPath);
-    markEnded(this.udid);
+    markEnded(this.udid, bundleId);
   }
 
   /**

@@ -1169,8 +1169,10 @@ test('a host Avec ended itself (an install over it, the input repair) is not tak
   const stopped: string[] = [];
   const s = setup(() => 'reloaded', { onStopped: (laneId) => stopped.push(laneId) });
   await running(s);
-  // A take's build installs over the host, or the input repair restarts the input services: the host ends.
-  markEnded('SIM-1');
+  // An install of another app on the same simulator says nothing about the host: its crash is still one (below).
+  markEnded('SIM-1', 'com.example.app');
+  // An install over the host itself, or the input repair restarting every app: the host ends.
+  markEnded('SIM-1', 'com.example.host');
   s.sim.kill();
   const after = await s.hot.reload(s.lane, s.sim, edit(s.root));
   assert.equal(after.kind, 'rebuild');
@@ -1180,6 +1182,7 @@ test('a host Avec ended itself (an install over it, the input repair) is not tak
   // Launched again after that, a host that ends by itself is a crash again.
   await new Promise((resolve) => setTimeout(resolve, 2));
   await running(s);
+  markEnded('SIM-1', 'com.example.app');
   s.sim.kill();
   const crash = await s.hot.reload(s.lane, s.sim, edit(s.root, 'title + "!"'));
   assert.ok(crash.kind === 'rebuild' && crash.stopped);
