@@ -18,7 +18,7 @@ import { WebSocket } from 'ws';
 import { apply, emptyState } from '@avec/protocol';
 import { heldChange, heldLine, requestLine, requestState } from '../../canvas/src/model/asks.ts';
 import { firstProject, projectLabel } from '../../canvas/src/model/projects.ts';
-import { checkoutFrames } from '../../canvas/src/model/together.ts';
+import { checkoutFrames, whoOf } from '../../canvas/src/model/together.ts';
 
 const REPO = new URL('../../../', import.meta.url).pathname;
 const CLI = join(REPO, 'packages/cli/src/main.ts');
@@ -426,7 +426,7 @@ try {
   // his picture. Her clone's button still says what his said before his chat changed it, so hers is a variant.
   const comparedIn = (frameOf: (e: any) => boolean, what: string) => room10.find(what, (e) => e.op.type === 'frame.compared' && e.op.laneId === herLaneInRoom && frameOf(e), 40_000).catch(() => undefined);
   const firstCompared = await comparedIn(() => true, 'her Mac compares her still with his');
-  const rowsNow = (filter: 'screens' | 'all') => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return checkoutFrames(st, st.lanes[herLaneInRoom], filter, () => 'Anna') ?? []; };
+  const rowsNow = (filter: 'screens' | 'all') => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return checkoutFrames(st, st.lanes[herLaneInRoom], filter) ?? []; };
   check('her Mac compares her Kitchen with his through the room, and her changed screen is a variant beside his', !!firstCompared && firstCompared.op.ratio > 0 && rowsNow('screens').some((f) => f.laneId === herLaneInRoom), JSON.stringify(firstCompared?.op ?? annaMac.log().slice(-800)));
   // She brings her button to what his says: her next still matches his, and adds nothing to the row.
   // What his still shows is what his preview serves (from the copy he approved), not his folder as it is now.
@@ -442,6 +442,15 @@ try {
   const rows = rowsNow('screens');
   check('an unchanged screen is not a variant: only his still is in its row', !!matched && matched.op.ratio === 0 && matched.op.moved.length === 0 && rows.length > 0 && rows.every((f) => f.laneId !== herLaneInRoom), JSON.stringify({ matched: matched?.op, rows: rows.map((f) => f.laneId) }));
   check('every checkout\'s stills are one choice away (All checkouts)', rowsNow('all').some((f) => f.laneId === herLaneInRoom));
+  // Who and how far (slice 4): her versions carry how far her checkout is from her own main, and the page names her
+  // variants by it; his, the base, name nobody.
+  const herBase = versionsOf(herLaneInRoom).map((v: any) => v.base).filter(Boolean).at(-1);
+  fact(`her newest version says ${JSON.stringify(herBase)}`);
+  check('her versions say how far her checkout is from her main', herBase?.branch === 'main' && Number.isInteger(herBase.ahead) && Number.isInteger(herBase.behind) && Number.isInteger(herBase.files), JSON.stringify(herBase));
+  const st = emptyState(); for (const e of room10.entries()) apply(st, e);
+  const all = checkoutFrames(st, st.lanes[herLaneInRoom], 'all') ?? [];
+  const whose = all.map((f) => whoOf(st, f, (id) => (id === st.lanes[herLaneInRoom]!.owner ? 'Anna' : 'Jip')));
+  check('the page names her variants with her face and distance, and his base with none', all.some((f, i) => f.laneId === herLaneInRoom && whose[i]?.name === 'Anna' && whose[i]!.line.startsWith('main · ')) && all.every((f, i) => f.laneId !== laneId || !whose[i]), JSON.stringify(whose.filter(Boolean)));
   // What the page opens on with no ?project=, and what its switcher calls each Kitchen: the page's own rules
   // (canvas/src/model/projects.ts), on the room's log as it is now, for each of them as the room knows them.
   const roomState = (() => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return st; })();

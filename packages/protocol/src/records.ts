@@ -74,6 +74,19 @@ export interface Version {
   /** First line of what the agent said, or the commit subject. */
   summary: string;
   createdAt: Time;
+  /** How far this version is from its Mac's own copy of the default branch, when it has one (`VersionBase`). */
+  base?: VersionBase;
+}
+
+/** Commits ahead of and behind the default branch, and files that differ from where they part. */
+export interface VersionBase {
+  /** `main`, `master` or `trunk`. */
+  branch: string;
+  /** The default branch's commit it was measured against. */
+  commit: string;
+  ahead: number;
+  behind: number;
+  files: number;
 }
 
 export interface Rect {

@@ -3,6 +3,7 @@ import type { ViewportController } from '../viewport/controller.ts';
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { subjectKey, type Frame } from '@avec/protocol';
 import type { Detail, FrameLines } from '../chrome.ts';
+import { Avatar } from './People.tsx';
 import { imageUrl, pickWidth } from '../images.ts';
 import type { PlacedFrame } from '../layout/index.ts';
 import { frameSize } from '../layout/types.ts';
@@ -115,8 +116,11 @@ export const FrameView = memo(function FrameView({ tileController, placed, lines
       {detail !== 'none' && (
         <div className="frame-chrome">
           <div className="frame-line">
+            {/* A variant in a repository's rows: whose it is, then its branch and how far it is from the base. */}
+            {lines.who && <span className="frame-who" role="img" aria-label={lines.who.name} title={lines.who.name}><Avatar id={lines.who.id} name={lines.who.name} size={14} /></span>}
             <span className="frame-title">{lines.title}</span>
             {detail === 'full' && lines.state && <span className="frame-state">{lines.state}</span>}
+            {detail === 'full' && lines.who && <span className="frame-distance" title={lines.who.line}>{lines.who.line}</span>}
             {detail === 'full' && lines.source && (
               <span className="frame-source" title={lines.sourcePath || undefined}>
                 {lines.source}
@@ -126,6 +130,7 @@ export const FrameView = memo(function FrameView({ tileController, placed, lines
             {frame.sizePreview && <span className="frame-mark">Preview</span>}
             {detail === 'full' && lines.version && <span className="frame-version">{lines.version}</span>}
           </div>
+
         </div>
       )}
     </div>

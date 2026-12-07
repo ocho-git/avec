@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { apply, emptyState, type Actor, type Frame, type Lane, type Op } from '@avec/protocol';
-import { checkoutFrames, liveAmong, sharedCheckouts } from '../src/model/together.ts';
+import { checkoutFrames, distanceLine, distanceOf, liveAmong, rowFaces, sharedCheckouts, whoOf } from '../src/model/together.ts';
 
 const sys: Actor = { kind: 'system' };
 function canvas() {
@@ -34,17 +34,17 @@ test('by screen: the base’s stills, and a variant only where a checkout’s di
   log({ type: 'frame.compared', laneId: hers.id, frameId: herMenu.id, baseFrameId: menu.id, ratio: 0.3, boxes: [], moved: [] });
   log({ type: 'frame.compared', laneId: port.id, frameId: portHome.id, baseFrameId: home.id, ratio: 0, boxes: [], moved: [] });
   assert.equal(sharedCheckouts(state, hers).length, 3);
-  const rows = checkoutFrames(state, hers, 'screens', names)!;
-  assert.deepEqual(rows.map((f) => [f.laneId, f.subject.screenId, f.title]), [['lane_his', 'Home', 'Home'], ['lane_his', 'Menu', 'Menu'], ['lane_hers', 'Menu', 'Menu · Anna']], 'the base first, from his checkout on main whoever opens it');
+  const rows = checkoutFrames(state, hers, 'screens')!;
+  assert.deepEqual(rows.map((f) => [f.laneId, f.subject.screenId, f.title]), [['lane_his', 'Home', 'Home'], ['lane_his', 'Menu', 'Menu'], ['lane_hers', 'Menu', 'Menu']], 'the base first, from his checkout on main whoever opens it; whose a variant is shows as a face (whoOf)');
   // Every checkout's, titled by whose it is and its branch.
-  assert.deepEqual(checkoutFrames(state, hers, 'all', names)!.map((f) => f.title), ['Home', 'Menu', 'Home · Anna', 'Menu · Anna', 'Home · Anna · anna/port']);
-  assert.equal(checkoutFrames(state, hers, 'one', names), undefined, 'one checkout: today’s view');
+  assert.deepEqual(checkoutFrames(state, hers, 'all')!.map((f) => [f.laneId, f.title]), [['lane_his', 'Home'], ['lane_his', 'Menu'], ['lane_hers', 'Home'], ['lane_hers', 'Menu'], ['lane_port', 'Home']]);
+  assert.equal(checkoutFrames(state, hers, 'one'), undefined, 'one checkout: today’s view');
   // Not compared yet (or by an older Mac): shown until it is.
   const fresh = still(port.id, 'Menu', 'e');
-  assert.ok(checkoutFrames(state, his, 'screens', names)!.some((f) => f.id === fresh.id));
+  assert.ok(checkoutFrames(state, his, 'screens')!.some((f) => f.id === fresh.id));
   // A project alone in its repository keeps today’s view.
   const solo = lane('lane_solo', 'p_jip', 'main', { repo: 'cv_other' });
-  assert.equal(checkoutFrames(state, solo, 'screens', names), undefined);
+  assert.equal(checkoutFrames(state, solo, 'screens'), undefined);
   // Its own Mac's word only: a person cannot say a still matches.
   log({ type: 'frame.compared', laneId: port.id, frameId: fresh.id, baseFrameId: menu.id, ratio: 0, boxes: [], moved: [] }, { kind: 'person', id: 'p_jip', name: 'Jip' });
   assert.equal(state.compared?.[fresh.id], undefined);
@@ -55,4 +55,26 @@ test('by screen, this checkout’s live pages take the place of its own stills o
   const rows = [f('b1', 'base', 'Home'), f('m1', 'mine', 'Home'), f('b2', 'base', 'Cart')];
   const live = [f('web_home', 'mine', 'Home'), f('web_cart', 'mine', 'Cart'), f('web_new', 'mine', 'New')];
   assert.deepEqual(liveAmong(rows, 'mine', live).map((x: { id: string }) => x.id), ['b1', 'web_home', 'b2', 'web_new']);
+});
+
+test('who and how far: a variant names its owner, branch and distance; the base names nobody; a row shows each face once', () => {
+  const { state, log, lane, still } = canvas();
+  const his = lane('lane_his', 'p_jip', 'main');
+  const port = lane('lane_port', 'p_anna', 'anna/port');
+  const hers = lane('lane_hers', 'p_anna', 'main');
+  const base = (ahead: number, behind: number, files: number) => ({ branch: 'main', commit: 'a'.repeat(40), ahead, behind, files });
+  const version = (laneId: string, n: number, b?: ReturnType<typeof base>) => log({ type: 'version.created', version: { id: `v_${laneId}_${n}`, laneId, n, kind: 'turn', tree: 't', files: [], summary: '', createdAt: n, ...(b ? { base: b } : {}) } });
+  version(port.id, 1, base(3, 1, 4));
+  version(port.id, 2); // a newer version its Mac said nothing about: the last one said counts
+  assert.deepEqual(distanceOf(state, port.id), base(3, 1, 4));
+  assert.equal(distanceLine(port, distanceOf(state, port.id)), 'anna/port · 3 ahead, 1 behind · 4 files');
+  assert.equal(distanceLine(port, base(1, 0, 1)), 'anna/port · 1 ahead · 1 file');
+  assert.equal(distanceLine(hers, base(0, 0, 0)), 'main · up to date');
+  assert.equal(distanceLine(hers, base(0, 2, 0)), 'main · 2 behind');
+  assert.equal(distanceLine(port, base(0, 0, 0)), 'anna/port · same as main');
+  assert.equal(distanceLine(port, undefined), 'anna/port', 'an older Mac: just the branch');
+  const hisHome = still(his.id, 'Home', 'a'), portHome = still(port.id, 'Home', 'b'), hersHome = still(hers.id, 'Home', 'c');
+  assert.equal(whoOf(state, hisHome, names), undefined, 'the base is the row itself');
+  assert.deepEqual(whoOf(state, portHome, names), { id: 'p_anna', name: 'Anna', line: 'anna/port · 3 ahead, 1 behind · 4 files' });
+  assert.deepEqual(rowFaces([hisHome, portHome, hersHome].map((f) => whoOf(state, f, names))).map((w) => w.name), ['Anna'], 'Anna once, for two variants');
 });

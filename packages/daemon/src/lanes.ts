@@ -7,11 +7,12 @@ import sharp from 'sharp';
 import {
   asksIn, capReply, commentsOf, mayReachAgent, overlayProgress, own,
   type Actor, type AgentKind, type CanvasState, type Comment, type ElementRegion, type Frame, type Here, type Id, type Lane, type LogEntry, type ReplyStatus, type SelectedPick, type Thread,
+  type VersionBase,
 } from '@avec/protocol';
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
 import { sameBuildInputs } from './build-inputs.ts';
-import { useKnownCheckouts, avecGitHome, avecRepoFor, commonDir, currentBranch, diffTrees, dropOldRefs, dropRefs, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync, tidyAvecRepo } from './git.ts';
+import { useKnownCheckouts, avecGitHome, baseDistance, avecRepoFor, commonDir, currentBranch, diffTrees, dropOldRefs, dropRefs, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync, tidyAvecRepo } from './git.ts';
 import { newId } from './ids.ts';
 import { STALE_MS } from './native.ts';
 import { describeAnchor, fenceFor, heldFor, quote, renderDelivery, type Delivery } from './delivery.ts';
@@ -20,6 +21,12 @@ import { WorkQueue, type WorkBatch } from './work.ts';
 import { platformsAt, prepareWeb } from './project.ts';
 import { syncWebRoutes } from './routes.ts';
 import { hasMod } from './chat-plugin.ts';
+
+/** A version's distance from its Mac's own default branch, as a field to spread (git.ts `baseDistance`). */
+function baseOf(root: string, tree: string): { base?: VersionBase } {
+  const base = baseDistance(root, tree);
+  return base ? { base } : {};
+}
 
 export { newId };
 const system: Actor = { kind: 'system' };
@@ -397,7 +404,7 @@ export class Lanes {
     const firstVersion = newId('v');
     this.store.append(system, {
       type: 'version.created',
-      version: { id: firstVersion, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), files: [], summary: headSubject(root), createdAt: Date.now() },
+      version: { id: firstVersion, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), files: [], summary: headSubject(root), createdAt: Date.now(), ...baseOf(root, tree) },
     });
     this.syncMap(lane);
     // The card on the canvas, at once: nothing has to ask to build first for the owner to be asked. Not for a worktree
@@ -454,7 +461,7 @@ export class Lanes {
     const n = versions.length + 1, id = newId('v');
     this.store.append(system, {
       type: 'version.created',
-      version: { id, laneId: lane.id, n, kind: 'commit', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`), files, summary: headSubject(lane.repoRoot), createdAt: Date.now() },
+      version: { id, laneId: lane.id, n, kind: 'commit', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`), files, summary: headSubject(lane.repoRoot), createdAt: Date.now(), ...baseOf(lane.repoRoot, tree) },
     });
     for (const turn of running) { const session = this.#sessions.get(turn.sessionId); if (session?.baseTree) session.baseTree = tree; }
     return id;
@@ -965,7 +972,7 @@ export class Lanes {
       type: 'version.created',
       version: {
         id, laneId: lane.id, n, kind: 'turn', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`),
-        sessionId, ...(turn ? { turnId: turn.id } : {}), files, summary, createdAt: Date.now(),
+        sessionId, ...(turn ? { turnId: turn.id } : {}), files, summary, createdAt: Date.now(), ...baseOf(lane.repoRoot, tree),
       },
     });
     return id;

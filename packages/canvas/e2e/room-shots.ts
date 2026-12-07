@@ -148,6 +148,17 @@ try {
       const base = newest.get(`${lane.id} ${f.key}`);
       if (base) log.push(extra({ type: 'frame.compared', laneId: f.laneId, frameId: f.id, baseFrameId: base.id, ratio: base.hash === f.hash ? 0 : 0.18, boxes: [], moved: [] }, { kind: 'system' }));
     }
+    // Who and how far (slice 4): each other checkout's versions say how far it is from its Mac's main.
+    const distances = [{ ahead: 3, behind: 1, files: 4 }, { ahead: 1, behind: 0, files: 2 }, { ahead: 0, behind: 2, files: 0 }];
+    let d = 0;
+    const others = new Map<string, (typeof distances)[number]>();
+    for (const e of log) {
+      if (e.op.type !== 'version.created') continue;
+      const v = (e.op as { version: Record<string, unknown> }).version;
+      if (v.laneId === lane.id) { v.base = { branch: 'main', commit: 'a'.repeat(40), ahead: 0, behind: 0, files: 0 }; continue; }
+      if (!others.has(String(v.laneId))) others.set(String(v.laneId), distances[d++ % distances.length]!);
+      v.base = { branch: 'main', commit: 'a'.repeat(40), ...others.get(String(v.laneId))! };
+    }
     for (const [filter, file] of [['screens', 'by-screen'], ['all', 'all-checkouts']] as const) {
       for (const width of [390, 1280]) {
         const page = await browser.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });
@@ -160,6 +171,15 @@ try {
           await page.locator('.bar-checkouts').click();
           await page.waitForTimeout(400);
           await page.screenshot({ path: join(out, `${label}-rows-filter-${width}.png`), clip: { x: 0, y: 0, width, height: 240 } });
+        }
+        if (width === 1280 && filter === 'screens') {
+          // Close in on the first row: the faces beside its name, and each variant's owner, branch and distance.
+          await page.keyboard.press('Escape');
+          // Closer, around the middle of the window, where the Send row's variants are.
+          for (let i = 0; i < 2; i++) { await page.locator('button[aria-label="Zoom in"]').click(); await page.waitForTimeout(300); }
+          await page.waitForTimeout(600);
+          console.log(`who ${width}: ${JSON.stringify(await page.evaluate(() => ({ faces: [...document.querySelectorAll('.group-faces')].map((n) => n.getAttribute('title')).slice(0, 4), lines: [...document.querySelectorAll('.frame-distance')].map((n) => n.textContent).slice(0, 6) })))}`);
+          await page.screenshot({ path: join(out, `${label}-who-${width}.png`) });
         }
         await page.close();
       }

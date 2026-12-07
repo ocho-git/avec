@@ -1,7 +1,7 @@
 // A repository with several checkouts on the canvas, by screen (docs/PLAN.md "Two people, one project", slice 3):
 // each screen's base still, from the default branch's checkout, with a variant beside it from each checkout whose still
 // differs. The lane filter picks this, every checkout's stills, or one checkout as it was before.
-import { baseLane, checkoutsOf, DEFAULT_BRANCHES, differsFromBase, subjectKey, type CanvasState, type Frame, type Lane } from '@avec/protocol';
+import { baseLane, checkoutsOf, differsFromBase, subjectKey, type CanvasState, type Frame, type Lane, type VersionBase } from '@avec/protocol';
 import { framesAsOf } from './versions.ts';
 
 /** `screens`: the base and what differs from it; `all`: every checkout's stills; `one`: the opened checkout alone. */
@@ -18,17 +18,13 @@ export function sharedCheckouts(state: CanvasState, lane: Lane | undefined): Lan
   return lane?.repo ? checkoutsOf(state, lane.repo) : [];
 }
 
-/** What a variant is called beside its base: the screen's state, whose it is, and its branch unless the default. */
-export function variantTitle(frame: Frame, lane: Lane, ownerName: (id: string) => string): string {
-  return [frame.title, ownerName(lane.owner), ...(DEFAULT_BRANCHES.includes(lane.branch) ? [] : [lane.branch])].join(' · ');
-}
-
 /**
  * The stills of a repository's rows, base first: the base checkout's newest of each subject, then each other
- * checkout's that differ (`screens`) or all of them (`all`), titled by whose they are. Undefined for `one`, or when the
+ * checkout's that differ (`screens`) or all of them (`all`); whose each is shows as a face and a line (`whoOf`), not in
+ * its title. Undefined for `one`, or when the
  * opened checkout has no other on the canvas: today's view of the one checkout.
  */
-export function checkoutFrames(state: CanvasState, lane: Lane | undefined, filter: CheckoutFilter, ownerName: (id: string) => string): Frame[] | undefined {
+export function checkoutFrames(state: CanvasState, lane: Lane | undefined, filter: CheckoutFilter): Frame[] | undefined {
   if (filter === 'one' || !lane?.repo) return undefined;
   const all = checkoutsOf(state, lane.repo);
   if (all.length < 2) return undefined;
@@ -38,7 +34,7 @@ export function checkoutFrames(state: CanvasState, lane: Lane | undefined, filte
     if (other.id === base?.id) continue;
     for (const frame of framesAsOf(state, other.id)) {
       if (filter === 'screens' && !differsFromBase(state, frame)) continue;
-      out.push({ ...frame, title: variantTitle(frame, other, ownerName) });
+      out.push(frame);
     }
   }
   return out;
@@ -55,4 +51,42 @@ export function liveAmong(rows: Frame[], laneId: string, live: Frame[]): Frame[]
   const out = rows.map((f) => (f.laneId === laneId ? byKey.get(key(f)) ?? f : f));
   const placed = new Set(rows.map(key));
   return [...out, ...live.filter((f) => !placed.has(key(f)))];
+}
+
+/** How far a checkout's newest version is from its Mac's default branch, as its Mac said (`Version.base`). */
+export function distanceOf(state: CanvasState, laneId: string): VersionBase | undefined {
+  const ids = state.laneVersions[laneId] ?? [];
+  for (let i = ids.length - 1; i >= 0; i--) {
+    const base = state.versions[ids[i]!]?.base;
+    if (base) return base;
+  }
+  return undefined;
+}
+
+/**
+ * A variant's line under its picture: its branch and how far it is from the default branch, in the fewest words.
+ * "send-redesign · 3 ahead, 1 behind · 4 files"; "main · up to date"; just the branch when its Mac did not say.
+ */
+export function distanceLine(lane: Lane, base: VersionBase | undefined): string {
+  if (!base) return lane.branch;
+  const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const commits = [base.ahead ? `${base.ahead} ahead` : '', base.behind ? `${base.behind} behind` : ''].filter(Boolean).join(', ');
+  const parts = [commits, base.files ? plural(base.files, 'file') : ''].filter(Boolean);
+  return [lane.branch, parts.length ? parts.join(' · ') : lane.branch === base.branch ? 'up to date' : `same as ${base.branch}`].join(' · ');
+}
+
+/** Who a still in a repository's rows is from: undefined for the base's own, whose row it is. */
+export interface Who { id: string; name: string; line: string }
+
+/** For the rows' stills: whose each variant is, with its branch and distance; nothing for the base. */
+export function whoOf(state: CanvasState, frame: Frame, ownerName: (id: string) => string): Who | undefined {
+  const lane = state.lanes[frame.laneId];
+  if (!lane?.repo || baseLane(state, lane.repo)?.id === lane.id) return undefined;
+  return { id: lane.owner, name: ownerName(lane.owner), line: distanceLine(lane, distanceOf(state, lane.id)) };
+}
+
+/** The faces of a row: each person with a variant in it, once, in the order their variants come. */
+export function rowFaces(who: (Who | undefined)[]): Who[] {
+  const seen = new Set<string>();
+  return who.filter((w): w is Who => !!w && !seen.has(w.id) && !!seen.add(w.id));
 }
