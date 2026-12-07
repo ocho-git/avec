@@ -14,7 +14,8 @@ export class SourceRefresh {
     const previous = this.#seen.get(lane.id);
     if (!previous || previous.tree !== tree) { this.#seen.set(lane.id, { tree, since: now }); return; }
     if (now - previous.since < settleMs) return;
-    if (own(state.versions, state.laneVersions[lane.id]?.at(-1) ?? '')?.tree === tree) return;
+    // The same tree: nothing new to show, but a commit of it moves the version's HEAD (`headMoved`).
+    if (own(state.versions, state.laneVersions[lane.id]?.at(-1) ?? '')?.tree === tree) { this.#lanes.headMoved(lane); return; }
     return this.#lanes.syncVersion(lane); // Does not invent an agent or attribute a person's edits to it.
   }
 }
