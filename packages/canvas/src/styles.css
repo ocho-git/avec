@@ -9228,3 +9228,22 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
     transition: none;
   }
 }
+
+/* The lane filter of a repository with several checkouts (By screen, All checkouts, This checkout): a quiet word in
+   the bar, as wide as its choice, never at the title's expense. */
+.select.bar-checkouts {
+  width: auto;
+  height: 26px;
+  flex: 0 0 auto;
+  gap: 4px;
+  padding: 0 4px 0 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* On a phone the bar keeps the project's name: rows stay by screen, and a checkout is opened from the switcher. */
+@media (max-width: 640px) {
+  .select.bar-checkouts { display: none; }
+}

@@ -2,7 +2,7 @@
 // and a room socket answered here (a welcome, the log, two other people). For looking at the top-right bar and the
 // comment thread at pane widths without a room, a Mac or a sign-in. Build the canvas first (npm run build -w @avec/canvas).
 //
-//   node packages/canvas/e2e/room-shots.ts [--out docs/design/bar] [--only bar|thread|together] [--label before|after] [--status updating|failed]
+//   node packages/canvas/e2e/room-shots.ts [--out docs/design/bar] [--only bar|thread|together|rows] [--label before|after] [--status updating|failed]
 //
 // `together`: one repository's canvas with three checkouts (Jip's on main, Anna's on main and on a branch), as Jip, as
 // Anna and as Bo, with no project in the link, and with the project switcher open (docs/design/together).
@@ -59,7 +59,7 @@ async function open(page: Page, people: string[], hash = '', at = `/c/${CANVAS}`
       const body = path === '/api/me'
         ? { person: me, profile: me, canvases: [{ id: CANVAS, name: 'zwaailicht' }], hosts: [] }
         : path.endsWith('/members')
-          ? { members: [{ ...me, role: 'owner' }, ...['Anna', 'Bo'].map((name) => ({ id: `p_${name.toLowerCase()}`, name, role: 'member' }))] }
+          ? { members: [{ ...me, role: 'owner' }, ...['Anna', 'Bo', ...(only === 'rows' ? ['Teo'] : [])].map((name) => ({ id: `p_${name.toLowerCase()}`, name, role: 'member' }))] }
           : {};
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     }
@@ -125,6 +125,42 @@ try {
         });
         console.log(`thread ${id} ${width}: ${JSON.stringify(boxes)}`);
         await page.screenshot({ path: join(out, `${label}-${id === 'th_lane_shots' ? 'lane' : id === 'th_gone_shots' ? 'gone' : 'pinned'}-${width}.png`) });
+        await page.close();
+      }
+    }
+  }
+    // By screen (slice 3): the demo's three branches as three checkouts of one repository, on Teo's and Mira's Macs,
+    // each still compared with main's as their Macs would say it. Rows show main's stills and only what differs.
+  if (only === 'rows') {
+    const out = join(docs, 'together');
+    mkdirSync(out, { recursive: true });
+    const lanes = log.filter((e) => e.op.type === 'lane.registered').map((e) => (e.op as { lane: Record<string, unknown> }).lane);
+    for (const l of lanes) { l.repo = CANVAS; delete l.project; l.host = l.id === lane.id ? 'h_shots' : `h_${String(l.owner)}`; }
+    const newest = new Map<string, { id: string; hash: string; laneId: string; key: string }>();
+    for (const e of log) {
+      if (e.op.type !== 'frame.captured') continue;
+      const f = e.op.frame as { id: string; laneId: string; image: { hash: string }; subject: Record<string, unknown> };
+      const key = JSON.stringify([f.subject.screenId, f.subject.stateId, f.subject.flowId, f.subject.stepIndex, f.subject.appearance, f.subject.size]);
+      newest.set(`${f.laneId} ${key}`, { id: f.id, hash: f.image.hash, laneId: f.laneId, key });
+    }
+    for (const f of newest.values()) {
+      if (f.laneId === lane.id) continue;
+      const base = newest.get(`${lane.id} ${f.key}`);
+      if (base) log.push(extra({ type: 'frame.compared', laneId: f.laneId, frameId: f.id, baseFrameId: base.id, ratio: base.hash === f.hash ? 0 : 0.18, boxes: [], moved: [] }, { kind: 'system' }));
+    }
+    for (const [filter, file] of [['screens', 'by-screen'], ['all', 'all-checkouts']] as const) {
+      for (const width of [390, 1280]) {
+        const page = await browser.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });
+        await page.addInitScript((f) => { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i)!; if (k.startsWith('checkouts:')) localStorage.removeItem(k); } localStorage.setItem(`checkouts:/c/cv_shots:lane_coin_send`, f); }, filter);
+        await open(page, [], '?project=lane_coin_send');
+        await page.waitForTimeout(600);
+        console.log(`rows ${file} ${width}: ${JSON.stringify(await page.evaluate(() => ({ filter: document.querySelector('.bar-checkouts')?.textContent, frames: [...document.querySelectorAll('.frame-title, [data-frame-title]')].map((n) => n.textContent).slice(0, 12) })))}`);
+        await page.screenshot({ path: join(out, `${label}-rows-${file}-${width}.png`) });
+        if (width === 1280 && filter === 'screens') {
+          await page.locator('.bar-checkouts').click();
+          await page.waitForTimeout(400);
+          await page.screenshot({ path: join(out, `${label}-rows-filter-${width}.png`), clip: { x: 0, y: 0, width, height: 240 } });
+        }
         await page.close();
       }
     }

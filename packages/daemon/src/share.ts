@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import sharp from 'sharp';
+import type { Sharp } from 'sharp';
 import { WebSocket } from 'ws';
 import { forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
@@ -60,6 +60,14 @@ export interface ShareStatus {
   problem?: string;
   /** The last entry of this Mac's log the room turned down, and why. */
   refused?: { seq: number; reason: string; at: number };
+}
+
+/** What `Share.fromRoom` may ask the room for. */
+export const FROM_ROOM = /^(images|details)\/[0-9a-f]{32}(\?host=host_[A-Za-z0-9]{3,40})?$/;
+
+/** The full-size copy of a picture the room keeps: what another Mac compares its own stills with (compare.ts). */
+export function roomCopy(picture: Sharp, width: number): Promise<Buffer> {
+  return picture.resize({ width: Math.min(width || 16383, 16383), height: 16383, fit: 'inside', withoutEnlargement: true }).webp({ quality: 90, effort: 4 }).toBuffer();
 }
 
 export class Share {
@@ -140,6 +148,32 @@ export class Share {
     for (const off of this.#conversationStops) off();
     this.#conversationStops = [];
     this.#ws?.terminate();
+  }
+
+  /**
+   * Something the room keeps for the canvas, as this Mac may read it: another Mac's picture (`images/<hash>?host=`) or
+   * a still's details. Undefined when it is not there or the room cannot be reached; never more than `limit` bytes.
+   */
+  async fromRoom(path: string, limit = 12_000_000): Promise<Buffer | undefined> {
+    // A picture or a still's details by hash, of one host at most: nothing else of the room's goes out with this
+    // Mac's token, whatever a lane or a still in the log says.
+    if (!FROM_ROOM.test(path)) return undefined;
+    try {
+      const response = await fetch(`${this.config.url}/c/${encodeURIComponent(this.config.canvasId)}/${path}`, { headers: this.#headers(), signal: AbortSignal.timeout(30_000), redirect: 'error' });
+      if (!response.ok || !response.body) return undefined;
+      if (Number(response.headers.get('content-length') ?? 0) > limit) return undefined;
+      // Read up to the limit and no further, whatever the length said.
+      const parts: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
+        size += chunk.byteLength;
+        if (size > limit) return undefined;
+        parts.push(Buffer.from(chunk));
+      }
+      return Buffer.concat(parts);
+    } catch {
+      return undefined;
+    }
   }
 
   #headers(): Record<string, string> {
@@ -444,7 +478,7 @@ export class Share {
       for (const narrow of thumbnailWidths) {
         if (narrow < width) await put(`${base}@${narrow}`, await picture().resize({ width: narrow }).webp({ quality: 82, effort: 4 }).toBuffer());
       }
-      await put(base, await picture().resize({ width: Math.min(width || 16383, 16383), height: 16383, fit: 'inside', withoutEnlargement: true }).webp({ quality: 90, effort: 4 }).toBuffer());
+      await put(base, await roomCopy(picture(), width));
       this.#pictures++;
     }
     this.#uploaded.add(hash);

@@ -2,6 +2,7 @@ import { own, DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf,
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { checkoutFrames, CHECKOUT_FILTERS, liveAmong, sharedCheckouts, type CheckoutFilter } from './model/together.ts';
 import { barTitle, firstProject, projectId, projectStorage, projectUrl, switcherProjects } from './model/projects.ts';
 import { friendFirstLook, friendLevelChanged } from './model/friend.ts';
 import { LocalHome } from './ui/account/LocalHome.tsx';
@@ -286,15 +287,42 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const names = new Set([...stills.flatMap(f => { const n = sizeOf(f); return n ? [n] : []; }), ...(duo ? DUO_SIZES : []), ...offered]);
     return { sizes: SIZE_ORDER.filter(n => names.has(n)), ownSize: stills.map(f => f.subject.size ? undefined : sizeOf(f)).find(Boolean) };
   }, [state, revs.frames, laneId, picked, map]);
+  // A shared canvas: its room's API, for people and invites, and for saying why it would not open.
+  const room = source === 'room';
+  const roomApi = useMemo(() => new RoomApi(), []);
+  const canvasId = useMemo(() => whereIsLog(location).canvasId, []);
+
+  // Who is looking. On a shared canvas, the signed-in person (the room's /api/me) and nothing about any Mac; on a
+  // Mac's own page, its owner ('p_local', the daemon's name for them) and, while it shares, which Mac this is.
+  const [roomMe, setRoomMe] = useState<Me | null>(null);
+  const [members, setMembers] = useState<Member[]>([]);
+  const ready = status === 'ready';
+  useEffect(() => {
+    if (!room || !ready) return;
+    void roomApi.me().then((a) => a.ok && setRoomMe(a.value));
+  }, [room, ready, roomApi]);
+  // How each person shows up (name, username, picture), my own profile over mine so a save shows at once.
+  const directory = useMemo(() => directoryOf(members, roomMe?.profile ?? null), [members, roomMe]);
+  const profileSaved = useCallback((profile: Profile) => {
+    setRoomMe((m) => (m ? { ...m, profile, person: { ...m.person, name: profile.name } } : m));
+    setMembers((ms) => ms.map((x) => (x.id === profile.id ? { ...x, name: profile.name, username: profile.username, avatar: profile.avatar } : x)));
+  }, []);
+  const names = useMemo(() => new Map<string, string>([...directory].map(([id, d]) => [id, d.name])), [directory]);
+  // A repository with other checkouts here: by screen, every checkout, or this one (model/together.ts).
+  const checkouts = useMemo(() => sharedCheckouts(state, lane), [state, revs.lanes, lane]);
+  const [checkoutFilter, setCheckoutFilter] = useState<CheckoutFilter>(() => { const v = storage.getItem('checkouts'); return v === 'all' || v === 'one' ? v : 'screens'; });
   const frames = useMemo(() => {
     if (!laneId || !lane) return [];
-    let stills = framesAsOf(state, laneId, picked ?? undefined);
+    // Rows of a repository show its newest stills; an older version of this checkout is this checkout's alone.
+    const together = picked === null && checkouts.length > 1 ? checkoutFrames(state, lane, checkoutFilter, (id) => personName(state, id, names)) : undefined;
+    let stills = together ?? framesAsOf(state, laneId, picked ?? undefined);
     const reference = selection?.kind === 'thread' ? state.frames[state.threads[selection.threadId]?.anchor.web?.referenceFrameId ?? ''] : undefined;
     if (reference && reference.laneId === laneId) stills = stills.map(f => f.subject.screenId === reference.subject.screenId && f.subject.stateId === reference.subject.stateId && (f.subject.appearance ?? 'light') === (reference.subject.appearance ?? 'light') && !f.subject.flowId ? reference : f);
-    const all = liveWeb ? withWebFrames(stills, map, lane, versions[0]?.id ?? '') : stills;
+    // This checkout's live pages, where its own stills are; other checkouts' stills stay stills (model/together.ts).
+    const all = !liveWeb ? stills : !together ? withWebFrames(stills, map, lane, versions[0]?.id ?? '') : liveAmong(stills, laneId, withWebFrames(stills.filter((f) => f.laneId === laneId), map, lane, versions[0]?.id ?? ''));
     const sized = (f: Frame) => deviceSize === 'all' || (deviceSize === 'own' || !sizes.includes(deviceSize) ? !f.subject.size : (sizeOf(f) ?? deviceSize) === deviceSize);
     return all.filter(sized).filter(f => appearance === 'both' || (f.subject.appearance ?? 'light') === appearance).filter(f=>f.subject.flowId || !map?.screens.some(s=>s.id===f.subject.screenId && s.webTemplate) || shownScreens.has(f.subject.screenId)).map(f => f.web && webSizes[f.id] ? { ...f, viewport: webSizes[f.id]! } : f);
-  }, [state, revs.frames, revs.threads, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance, deviceSize, sizes]);
+  }, [state, revs.frames, revs.threads, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance, deviceSize, sizes, checkouts, checkoutFilter, names, revs.lanes]);
   const threads = useMemo(() => (laneId ? threadsOf(state, laneId) : []), [state, revs.threads, laneId]);
   // Since this viewer's last visit. Looking at a frame now clears its dot, not its place in this list.
   const changed = useMemo(() => changedSinceLook(state, frames, seen.atOpen), [state, revs.frames, frames, seen]);
@@ -862,29 +890,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (narrow) setSelection(null);
   }, [narrow, showSim]);
   const togglePeople = useCallback(() => toggleSide('people'), [toggleSide]);
-  // A shared canvas: its room's API, for people and invites, and for saying why it would not open.
-  const room = source === 'room';
-  const roomApi = useMemo(() => new RoomApi(), []);
-  const canvasId = useMemo(() => whereIsLog(location).canvasId, []);
-
   /* eslint-disable react-hooks/exhaustive-deps */
   const outline = useMemo(() => outlineOf(state, outlineMap, frames, threads), [state, rev, outlineMap, frames, threads]);
   // Whether an agent picks up a comment in a lane now. The state is changed in place: `rev` says when.
-  // Who is looking. On a shared canvas, the signed-in person (the room's /api/me) and nothing about any Mac; on a
-  // Mac's own page, its owner ('p_local', the daemon's name for them) and, while it shares, which Mac this is.
-  const [roomMe, setRoomMe] = useState<Me | null>(null);
-  const [members, setMembers] = useState<Member[]>([]);
-  const ready = status === 'ready';
-  useEffect(() => {
-    if (!room || !ready) return;
-    void roomApi.me().then((a) => a.ok && setRoomMe(a.value));
-  }, [room, ready, roomApi]);
-  // How each person shows up (name, username, picture), my own profile over mine so a save shows at once.
-  const directory = useMemo(() => directoryOf(members, roomMe?.profile ?? null), [members, roomMe]);
-  const profileSaved = useCallback((profile: Profile) => {
-    setRoomMe((m) => (m ? { ...m, profile, person: { ...m.person, name: profile.name } } : m));
-    setMembers((ms) => ms.map((x) => (x.id === profile.id ? { ...x, name: profile.name, username: profile.username, avatar: profile.avatar } : x)));
-  }, []);
   const viewer = useMemo<Viewer>(() => {
     const names = new Map<string, string>([...directory].map(([id, d]) => [id, d.name]));
     if (roomMe) names.set(roomMe.person.id, roomMe.profile?.name ?? roomMe.person.name);
@@ -1778,6 +1786,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             </button>
           )}
           {switching && projects.length > 1 && lane && <Select compact label="Project" className="bar-project" value={lane.id} options={projects} onChange={openProject} />}
+          {checkouts.length > 1 && <Select label="Checkouts" className="bar-checkouts" value={checkoutFilter} options={CHECKOUT_FILTERS} onChange={(v) => { setCheckoutFilter(v); storage.setItem('checkouts', v); select(null); }} />}
           {lane && <span className="project-branch" title={lane.repoRoot}>{lane.branch}</span>}
           {shownVersion !== undefined && (
             <button type="button" className="bar-version" aria-expanded={leftOpen && panels.versions} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title="Versions  V">

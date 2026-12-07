@@ -44,7 +44,7 @@ const size = obj({ width: num, height: num });
 const rect = obj({ x: num, y: num, width: num, height: num });
 const image = obj({ hash: str, width: num, height: num, scale: num });
 /** A still's picture: old captures wrote an infinite scale as null, and `apply` repairs any scale that is not usable. */
-const stillImage = obj({ hash: str, width: num, height: num, scale: either(num, nul) });
+const stillImage = obj({ hash: (v) => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v), width: num, height: num, scale: either(num, nul) });
 const place = obj({ view: str, x: num, y: num });
 const signed = isObject;
 // As `admit` holds a browser's anchor: a screen or state of at most 200 characters, an element of 500, a path of 2048.
@@ -73,6 +73,8 @@ const frame = obj({
 });
 /** At most this many regions and change boxes in a still's details, and this long each of a region's texts. */
 export const MAX_DETAIL_REGIONS = 5000, MAX_DETAIL_BOXES = 2000, MAX_REGION_TEXT = 2000;
+/** At most this many boxes, and moved regions, in one `frame.compared`: what a Mac sends (compare.ts). */
+export const MAX_COMPARED_MOVED = 200;
 const regionTexts = ['label', 'value', 'identifier', 'parent', 'component', 'source', 'classes'] as const;
 
 /**
@@ -135,6 +137,7 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'work.updated': { laneId: id, agent: str, commentIds: arr(id), phase: str },
   'capture.updated': { laneId: id, versionId: id, phase: str, 'note?': str },
   'lane.registered': { lane },
+  'lane.seen': { laneId: id, 'cleared?': (v) => v === true },
   'turn.started': { turnId: id, laneId: id, sessionId: str },
   'file.changed': { laneId: id, sessionId: str, path: str, tool: str, 'stills?': arr(str) },
   'agent.message': { laneId: id, sessionId: str, text: str },
@@ -149,6 +152,7 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
     common: isObject,
     frames: (v) => Array.isArray(v) && v.length > 0 && v.length <= MAX_FRAMES_AT_ONCE && v.every(isObject),
   },
+  'frame.compared': { laneId: id, frameId: id, baseFrameId: id, ratio: (v) => num(v) && (v as number) >= 0 && (v as number) <= 1, boxes: (v) => Array.isArray(v) && v.length <= MAX_COMPARED_MOVED && v.every(rect), moved: (v) => v === null || Array.isArray(v) && v.length <= MAX_COMPARED_MOVED && v.every((m) => typeof m === 'string' && m.length <= MAX_REGION_TEXT) },
   'build.published': { laneId: id, versionId: id, bundleId: str, bytes: num, 'sha256?': str },
   'thread.opened': { thread, comment },
   'comment.added': { comment },

@@ -43,6 +43,7 @@ import { routeInventory } from './routes.ts';
 import { currentWebCapture, pendingWebSnapshots, webSnapshotSubjects, webSubjectKey } from './capture/web-budget.ts';
 import { WebProjects } from './web.ts';
 import { readShareConfig, Share, type ShareConfig } from './share.ts';
+import { Comparisons } from './compare.ts';
 import { ShareLink, projectShare, saveShareConfig } from './share-link.ts';
 import { readProjectFile, writeProjectFile } from './project-file.ts';
 import { clearOldStills, convertStills, type Converted } from './keep.ts';
@@ -1704,6 +1705,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // A shared canvas: follow the local log up to its room, and bring others' entries down.
   let share: Share | undefined;
   let broadcast: Broadcast | undefined;
+  // This Mac's stills against its repository's base, through the room's pictures (compare.ts).
+  const comparisons = new Comparisons(store, lanes, () => share);
+  store.subscribe(comparisons.saw);
   const activateShare = (config: ShareConfig | undefined) => {
     share?.stop(); broadcast?.stop();
     share = config ? new Share(store, lanes, config, me.id, chats, conversations) : undefined;
@@ -1717,6 +1721,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     }) : undefined;
     if (config) repositoryCanvas(config);
     share?.start(); broadcast?.start();
+    if (share) comparisons.sweep();
     if (broadcast) void rescaleHelper(store.dir);
   };
   /**
@@ -1767,6 +1772,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       chats.stop();
       approvals.stop();
       share?.stop();
+      comparisons.stop();
       broadcast?.stop();
       for (const ws of [...sockets.clients, ...touches.clients]) ws.terminate();
       sockets.close();

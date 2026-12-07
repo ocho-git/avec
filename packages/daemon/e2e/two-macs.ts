@@ -18,6 +18,7 @@ import { WebSocket } from 'ws';
 import { apply, emptyState } from '@avec/protocol';
 import { heldChange, heldLine, requestLine, requestState } from '../../canvas/src/model/asks.ts';
 import { firstProject, projectLabel } from '../../canvas/src/model/projects.ts';
+import { checkoutFrames } from '../../canvas/src/model/together.ts';
 
 const REPO = new URL('../../../', import.meta.url).pathname;
 const CLI = join(REPO, 'packages/cli/src/main.ts');
@@ -421,6 +422,26 @@ try {
   fact(`her still taken before she shared ${herStillInRoom ? 'reaches' : 'does not reach'} the room within 20 s`);
   const frames = room10.ops('frame.captured').filter((e) => kitchens.some((k: any) => k.op.lane.id === e.op.frame.laneId));
   fact(`stills are per lane: ${frames.length} in the room for the two Kitchens, ${frames.filter((e) => e.op.frame.laneId === laneId).length} his`);
+  // By screen (slice 3): her Mac compares her still with the base's, his checkout on main, through the room's copy of
+  // his picture. Her clone's button still says what his said before his chat changed it, so hers is a variant.
+  const comparedIn = (frameOf: (e: any) => boolean, what: string) => room10.find(what, (e) => e.op.type === 'frame.compared' && e.op.laneId === herLaneInRoom && frameOf(e), 40_000).catch(() => undefined);
+  const firstCompared = await comparedIn(() => true, 'her Mac compares her still with his');
+  const rowsNow = (filter: 'screens' | 'all') => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return checkoutFrames(st, st.lanes[herLaneInRoom], filter, () => 'Anna') ?? []; };
+  check('her Mac compares her Kitchen with his through the room, and her changed screen is a variant beside his', !!firstCompared && firstCompared.op.ratio > 0 && rowsNow('screens').some((f) => f.laneId === herLaneInRoom), JSON.stringify(firstCompared?.op ?? annaMac.log().slice(-800)));
+  // She brings her button to what his says: her next still matches his, and adds nothing to the row.
+  // What his still shows is what his preview serves (from the copy he approved), not his folder as it is now.
+  const served = await fetch(`http://127.0.0.1:${kitchen.webPort}/`).then((r) => r.text(), () => '');
+  const hisButton = /<button>([^<]*)<\/button>/.exec(served)?.[1] ?? readFileSync(join(kitchen.root, 'Button.txt'), 'utf8').trim();
+  fact(`his preview's button says "${hisButton}", his folder's "${readFileSync(join(kitchen.root, 'Button.txt'), 'utf8').trim()}"`);
+  writeFileSync(join(herRoot, 'Button.txt'), `${hisButton}\n`);
+  // A capture asked while the edit is still settling is turned down until the next quiet version: asked again.
+  await until('her capture after the edit', () => owner(annaMac, 'POST', '/capture', { cwd: herRoot }).then(() => true, () => sleep(500).then(() => false)), 30_000);
+  // Stills taken while the edit settled are compared too: what counts is her newest one, once it is compared.
+  const newest = () => room10.ops('frame.compared').filter((e) => e.op.laneId === herLaneInRoom && e.op.frameId !== firstCompared?.op.frameId).at(-1);
+  const matched = await until('her newest still compared and matching', () => { const m = newest(); return m && m.op.ratio === 0 ? m : false; }, 40_000).catch(() => newest());
+  const rows = rowsNow('screens');
+  check('an unchanged screen is not a variant: only his still is in its row', !!matched && matched.op.ratio === 0 && matched.op.moved.length === 0 && rows.length > 0 && rows.every((f) => f.laneId !== herLaneInRoom), JSON.stringify({ matched: matched?.op, rows: rows.map((f) => f.laneId) }));
+  check('every checkout\'s stills are one choice away (All checkouts)', rowsNow('all').some((f) => f.laneId === herLaneInRoom));
   // What the page opens on with no ?project=, and what its switcher calls each Kitchen: the page's own rules
   // (canvas/src/model/projects.ts), on the room's log as it is now, for each of them as the room knows them.
   const roomState = (() => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return st; })();
