@@ -520,15 +520,14 @@ export class Lanes {
   }
   #repoKeys = new Map<Id, { key: string; dev: number; ino: number }>();
   #gitMoved = new Set<Id>();
-  /** Set by runs.ts: since when a repository's requests wait (undefined when none do). */
-  markedSince: (key: string) => number | undefined = () => undefined;
-  /** This Mac's lanes in the repository whose shared git folder is `common`, registered before its mark: what a snapshot of another of them leaves out (git.ts). */
+  /**
+   * This Mac's lanes in the repository whose shared git folder is `common`: what a snapshot of another of them leaves
+   * out (git.ts), as each is a project of its own, held with the rest of the repository (runs.ts reads every worktree).
+   */
   knownCheckouts(common: string): Set<string> {
     const out = new Set<string>();
     for (const lane of Object.values(this.store.state.lanes)) {
       if (!this.isLocal(lane) || lane.retiredAt || this.#commonDir(lane.repoRoot) !== common) continue;
-      const since = this.markedSince(this.repoOf(lane));
-      if (since !== undefined && lane.createdAt >= since) continue;
       try { out.add(realpathSync.native(lane.repoRoot)); } catch { /* Gone. */ }
     }
     return out;

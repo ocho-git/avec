@@ -211,6 +211,7 @@ test('a take picked by someone below level 3 comes in held in their name, unless
   assert.deepEqual(runs.mayRun(lane), { kind: 'held', people: [{ id: 'p_anna', name: 'Someone' }], answer: 'waiting' });
   store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: 'v_000020' });
   await runs.answered();
+  assert.equal(runs.mayRun(lane, false, true), undefined, 'the yes’s build starts, on the version it read');
   // Bo may start processes: his pick needs no card.
   runs.picking(lane, 'p_bo', 'tk_000002');
   writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 21\n');

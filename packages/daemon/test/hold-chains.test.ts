@@ -518,7 +518,7 @@ const rows: Row[] = [
       ['the owner’s capture of the worktree waits', ownerCapture(W), { refused: true }],
       ['its preview start waits', ownerPreview(W), { refused: true }],
       // A worktree cut after the mark is no checkout of its own to the project: what lands in it is the project's too.
-      ['one yes on the project’s card builds both (the worktree has no simulator yet, and is read as part of the project): the mark is gone', yes(P), { card: { p: '-' }, mark: { p: '-', w: '-' }, built: 2 }],
+      ['one yes on the project’s card builds both (the worktree has no simulator yet, and is a project of its own once Avec has it): the mark is gone', yes(P), { card: { p: '-' }, mark: { p: '-', w: '-' }, built: 1 }],
     ],
   },
   {
@@ -1121,6 +1121,46 @@ const rows: Row[] = [
       ['yes while it runs: asks again, nothing built', yes(P), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' }, built: 0, builtAfterRestart: 0 }],
       ['the command ends', async (w) => { await hook(w, { hook_event_name: 'PostToolUse', session_id: 's1', cwd: w.lanes[P]!.repoRoot, tool_name: 'Bash', tool_input: {} }); }, {}],
       ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'L3: a tool begun before the yes writes and ends while the yes is read: nothing builds, and a card for what is there asks',
+    projects: [{ name: P }],
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['the chat starts a shell command after its turn', tool(P, 's1', 'Bash'), {}],
+      ['yes; while it is read, the command writes and ends', async (w) => {
+        const lanes = w.own.lanes;
+        const read = lanes.prepare.bind(lanes);
+        lanes.prepare = async (repo) => {
+          lanes.prepare = read;
+          // Written once the read has passed it, ended before the decision.
+          await read(repo);
+          write(P)(w);
+          await hook(w, { hook_event_name: 'PostToolUse', session_id: 's1', cwd: w.lanes[P]!.repoRoot, tool_name: 'Bash', tool_input: {} });
+        };
+        yes(P)(w);
+      }, { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' }, built: 0 }],
+      ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'L4: the files change between the yes and the build starting, with no hook seen: held again',
+    projects: [{ name: P }],
+    noRestart: 'what is kept between a yes and its build is this Avec’s own memory',
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['yes; an editor writes just before the build starts', (w) => {
+        const runs = w.own.runs;
+        const read = runs.prepare.bind(runs);
+        runs.prepare = async (lane) => {
+          if (stored(w, P) === '-') { runs.prepare = read; write(P)(w); }
+          return read(lane);
+        };
+        yes(P)(w);
+      }, { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' }, built: 0 }],
     ],
   },
   {

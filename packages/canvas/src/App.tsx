@@ -1785,6 +1785,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             const where = [lane.title, ...(run.also ?? []).map((a) => state.lanes[a.laneId]?.title ?? 'another worktree')];
             const inWhere = where.length < 2 ? where.join('') : `${where.slice(0, -1).join(', ')} and ${where.at(-1)}`;
             const unread = run.unread ? ` Avec could not read the change, so nothing builds until it can: ${run.unread}.${runDeclined(run) ? ' If it stays that way, check it by hand and choose Back to normal.' : ' If it stays that way, choose Don’t build, check it by hand, then Back to normal.'}` : '';
+            const working = run.working && runOpen(run) ? ' A chat is still working in this project, so this asks again once it stops.' : '';
             // A preview Avec did not start (the project's own dev server) keeps reloading edits: Avec cannot stop it.
             const web = state.maps[lane.id]?.app.web;
             const ownServer = web && !web.command?.length ? ' Your own dev server for it keeps reloading these edits: Avec stops only what it started, so stop that server yourself until you answer.' : '';
@@ -1799,7 +1800,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               return (
                 <div key={run.laneId} className="mac-notice" data-quiet>
                   <span className="mac-notice-text">
-                    {who} said no to {whose} change in {inWhere}{withMine.replace(/,$/, '')}. Nothing in it builds until you build it after all, or go back to normal once you have fixed it by hand.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}{unread}{ownServer}
+                    {who} said no to {whose} change in {inWhere}{withMine.replace(/,$/, '')}. Nothing in it builds until you build it after all, or go back to normal once you have fixed it by hand.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}{unread}{working}{ownServer}
                   </span>
                   {firstBuild}
                   {!untrusted && (
@@ -1836,8 +1837,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                   {untrusted ?? (run.by.id === 'new-checkout'
                     ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
                     : run.firstBuild
-                      ? `${whose} change${withMine} is ready in ${inWhere}, whose build commands have not run on ${mac} yet.${asked}${unread}${ownServer} Allow its first build on its own, or build and run both.`
-                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready in ${inWhere}.${asked}${unread}${ownServer} Build and run it on ${mac}?`)}
+                      ? `${whose} change${withMine} is ready in ${inWhere}, whose build commands have not run on ${mac} yet.${asked}${unread}${working}${ownServer} Allow its first build on its own, or build and run both.`
+                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready in ${inWhere}.${asked}${unread}${working}${ownServer} Build and run it on ${mac}?`)}
                 </span>
                 {firstBuild}
                 {/* A take nobody wants is left unpicked; a no is for a lane's change. */}

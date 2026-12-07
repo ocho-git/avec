@@ -2,7 +2,7 @@
 // name git would refuse is no branch, and Avec's own repository is put back before every command, a take's too.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -174,4 +174,76 @@ test('a pick that fails part way puts back every file it wrote, and what it repl
   const { saved } = await pickIntoWorkTree(root, from, to);
   assert.equal(readFileSync(join(root, 'C.swift'), 'utf8'), 'let c = 7\n');
   assert.equal(avecGit(root, ['cat-file', 'blob', `${saved}:A.swift`]), 'let a = 1\n', 'the working copy before the pick is kept');
+});
+
+test('a pick checks each file again as it writes it: an edit made meanwhile is never written over, and the rest is put back', async (t) => {
+  for (const [what, edit, path] of [
+    ['an edited file it changes', (r: string) => writeFileSync(join(r, 'B.swift'), 'mine\n'), 'B.swift'],
+    ['an edited file it deletes', (r: string) => writeFileSync(join(r, 'D.swift'), 'mine\n'), 'D.swift'],
+    ['a file it adds, made meanwhile', (r: string) => writeFileSync(join(r, 'N.swift'), 'mine\n'), 'N.swift'],
+  ] as const) {
+    const root = repo(t);
+    writeFileSync(join(root, 'B.swift'), 'let b = 1\n');
+    writeFileSync(join(root, 'D.swift'), 'let d = 1\n');
+    sh(root, 'add', '-A'); sh(root, 'commit', '-qm', 'bd');
+    const { from, to } = takeOf(t, root, (wt) => {
+      writeFileSync(join(wt, 'A.swift'), 'let a = 8\n');
+      writeFileSync(join(wt, 'B.swift'), 'let b = 8\n');
+      rmSync(join(wt, 'D.swift'));
+      writeFileSync(join(wt, 'N.swift'), 'let n = 8\n');
+    });
+    let first = true;
+    await assert.rejects(pickIntoWorkTree(root, from, to, { afterWrite: () => { if (first) { first = false; edit(root); } } }),
+      (e: Error) => e instanceof PickRefused && e.message.includes(path), what);
+    assert.equal(readFileSync(join(root, path), 'utf8'), 'mine\n', `${what}: the owner's edit stays`);
+    assert.equal(readFileSync(join(root, 'A.swift'), 'utf8'), 'let a = 1\n', `${what}: what was written is put back`);
+  }
+});
+
+test('a pick never writes through a folder swapped for a link, keeps a file’s own mode, and removes folders it made when it fails', async (t) => {
+  const root = repo(t);
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'avec-outside-')));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  mkdirSync(join(root, 'Sub'));
+  writeFileSync(join(root, 'Sub', 'x.swift'), 'let x = 1\n');
+  writeFileSync(join(root, 'Key.swift'), 'let k = 1\n');
+  chmodSync(join(root, 'Key.swift'), 0o600);
+  sh(root, 'add', '-A'); sh(root, 'commit', '-qm', 'sub');
+  const { from, to } = takeOf(t, root, (wt) => {
+    writeFileSync(join(wt, 'A.swift'), 'let a = 9\n');
+    writeFileSync(join(wt, 'Key.swift'), 'let k = 9\n');
+    mkdirSync(join(wt, 'New', 'Deep'), { recursive: true });
+    writeFileSync(join(wt, 'New', 'Deep', 'n.swift'), 'let n = 9\n');
+    writeFileSync(join(wt, 'Sub', 'x.swift'), 'let x = 9\n');
+  });
+  let first = true;
+  await assert.rejects(pickIntoWorkTree(root, from, to, { afterWrite: () => {
+    if (!first) return;
+    first = false;
+    rmSync(join(root, 'Sub'), { recursive: true });
+    symlinkSync(outside, join(root, 'Sub'));
+  } }), (e: Error) => e instanceof PickRefused && /Sub/.test(e.message));
+  assert.deepEqual(readdirSync(outside), [], 'nothing written outside the project');
+  assert.equal(readFileSync(join(root, 'A.swift'), 'utf8'), 'let a = 1\n');
+  assert.equal(readFileSync(join(root, 'Key.swift'), 'utf8'), 'let k = 1\n');
+  assert.equal(statSync(join(root, 'Key.swift')).mode & 0o777, 0o600, 'put back with its own mode');
+  assert.ok(!existsSync(join(root, 'New')), 'the folders it made are gone');
+  rmSync(join(root, 'Sub'));
+  mkdirSync(join(root, 'Sub'));
+  writeFileSync(join(root, 'Sub', 'x.swift'), 'let x = 1\n');
+  await pickIntoWorkTree(root, from, to);
+  assert.equal(readFileSync(join(root, 'Key.swift'), 'utf8'), 'let k = 9\n');
+  assert.equal(statSync(join(root, 'Key.swift')).mode & 0o777, 0o600, 'a replaced file keeps its own mode');
+});
+
+test('a pick refuses every name git itself takes for .git on a Mac or Windows disk', async (t) => {
+  for (const name of ['.GIT', '.git\u200c', '\ufeff.git', 'git~1', 'GIT~1', '.git. ', '.git::$INDEX_ALLOCATION']) {
+    const root = repo(t);
+    const base = snapshot(root);
+    const blob = avecGit(root, ['hash-object', '-w', '--stdin'], { input: 'x\n' }).trim();
+    const inner = avecGit(root, ['mktree'], { input: `100644 blob ${blob}\tconfig\n` }).trim();
+    const listing = avecGit(root, ['ls-tree', base]).trim();
+    const to = avecGit(root, ['mktree'], { input: `${listing}\n040000 tree ${inner}\t${name}\n` }).trim();
+    await assert.rejects(pickIntoWorkTree(root, base, to), (e: Error) => e instanceof PickRefused && /\.git folder/.test(e.message), JSON.stringify(name));
+  }
 });

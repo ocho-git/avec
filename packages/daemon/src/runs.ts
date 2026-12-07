@@ -102,6 +102,8 @@ interface Want {
   since: number;
   mine: boolean;
   unread?: string;
+  /** A tool that may change files still runs there. */
+  working?: true;
 }
 
 /** Why the gate says no. */
@@ -150,10 +152,6 @@ export class Runs {
     lanes.keepsRepo = (key) => {
       const kept = read<Partial<Mark>>(store.meta(`mark:${key}`));
       return !!kept && this.#asks({ asks: kept.asks ?? [], ...(kept.cleared !== undefined ? { cleared: kept.cleared } : {}), lanes: {} }).length > 0;
-    };
-    lanes.markedSince = (key) => {
-      const kept = read<Partial<Mark>>(store.meta(`mark:${key}`));
-      return kept ? this.#asks({ asks: kept.asks ?? [], ...(kept.cleared !== undefined ? { cleared: kept.cleared } : {}), lanes: {} })[0]?.at : undefined;
     };
     this.#migrate();
     store.subscribe((entry) => this.#onEntry(entry));
@@ -450,15 +448,29 @@ export class Runs {
     for (const [repo, lane] of repos) {
       // A tool's before hook comes before it writes: until its after hook, it may still be writing.
       const open = this.#open.get(repo) ?? new Map<string, { n: number; at: number }>();
+      // Its after hook too: it was writing until then, so a read that began meanwhile may hold half of it.
       if (phase === 'after') { const n = (open.get(sessionId)?.n ?? 1) - 1; if (n > 0) open.set(sessionId, { n, at: now }); else open.delete(sessionId); }
-      else {
-        if (phase === 'before') open.set(sessionId, { n: (open.get(sessionId)?.n ?? 0) + 1, at: now });
-        this.#activity.set(repo, now);
-        if (this.#source(sessionId)?.repos[repo] !== undefined) this.#heldActivity.set(repo, now);
-      }
+      else if (phase === 'before') open.set(sessionId, { n: (open.get(sessionId)?.n ?? 0) + 1, at: now });
+      this.#activity.set(repo, now);
+      if (this.#source(sessionId)?.repos[repo] !== undefined) this.#heldActivity.set(repo, now);
       this.#open.set(repo, open);
       this.#saveOpen();
       this.#wrote(lane, tool);
+      // The last such tool there ended: its card no longer says a chat is working.
+      if (phase === 'after' && !open.size && runOpen(this.store.state.runs?.[this.#mark(lane).card ?? lane.id])) this.ask(lane, true);
+    }
+  }
+
+  /**
+   * A chat's turn ended (its Stop hook), whether or not it is one of this Mac's lanes: a tool it began and never
+   * reported ending is over.
+   */
+  chatStopped(sessionId: string): void {
+    for (const [repo, open] of this.#open) {
+      if (!open.delete(sessionId)) continue;
+      this.#saveOpen();
+      const lane = this.#lanes().find((l) => this.lanes.repoOf(l) === repo);
+      if (lane && !open.size && runOpen(this.store.state.runs?.[this.#mark(lane).card ?? lane.id])) this.ask(lane, true);
     }
   }
   /** Tools that may change files, begun and not yet ended, per repository and chat: kept across a restart. */
@@ -477,6 +489,8 @@ export class Runs {
   #activity = new Map<string, number>();
   /** The same, for chats that carried someone's words into it. */
   #heldActivity = new Map<string, number>();
+  /** Lanes a yes let through, with the version it read: their next build starts only on exactly that. */
+  #yesBuilds = new Map<Id, Id>();
   /** A repository a yes just cleared, with its mark, until a new turn starts there (ten minutes at most): a held chat's write before then puts it back. */
   #clearedByYes = new Map<string, { at: number; mark: Mark }>();
 
@@ -582,7 +596,8 @@ export class Runs {
     const versions: Record<Id, Id> = {};
     for (const l of [card, ...changed]) { const v = this.#newest(l); if (v) versions[l.id] = v; }
     const why = unread ? `${repo.find((l) => l.id === unread[0])?.title ?? 'a worktree'}: ${unread[1]}` : undefined;
-    return { card, versions, people: unique(asks.map((a) => a.who)), since, mine, ...(why ? { unread: why } : {}) };
+    const working = [...(this.#open.get(this.lanes.repoOf(lane))?.values() ?? [])].some((o) => Date.now() - o.at < 600_000);
+    return { card, versions, people: unique(asks.map((a) => a.who)), since, mine, ...(why ? { unread: why } : {}), ...(working ? { working: true as const } : {}) };
   }
 
   /** The versions a card or a yes names: their files are kept (lanes.ts `tidyRepos`). */
@@ -637,9 +652,9 @@ export class Runs {
    * stopped. Every path that runs project code asks this, and asks again just before the process starts.
    */
   /** The same, with a marked repository's working copies read off the event loop first: what every route asks. */
-  async mayRunNow(lane: Lane, serve = false): Promise<Wait | undefined> {
+  async mayRunNow(lane: Lane, serve = false, starting = false): Promise<Wait | undefined> {
     await this.prepare(lane);
-    return this.mayRun(lane, serve);
+    return this.mayRun(lane, serve, starting);
   }
 
   /** Reads a marked repository's worktrees off the event loop, for the decision that follows (lanes.ts `prepare`). */
@@ -647,16 +662,27 @@ export class Runs {
     if (this.#marked(lane)) await this.lanes.prepare(this.#repo(lane));
   }
 
-  mayRun(lane: Lane, serve = false): Wait | undefined {
+  /** `starting`: asked just before the process starts, so a yes's pinned version is spent once it passes. */
+  mayRun(lane: Lane, serve = false, starting = false): Wait | undefined {
     // A yes cleared the repository, but a chat that carried someone's words wrote there before the build started:
     // the mark is back, as written, and asks again.
     const repo = this.lanes.repoOf(lane);
     const cleared = this.#clearedByYes.get(repo);
-    if (cleared && Date.now() - cleared.at > 600_000) this.#clearedByYes.delete(repo);
-    else if (cleared && (this.#heldActivity.get(repo) ?? 0) > cleared.at) {
-      this.#clearedByYes.delete(repo);
-      const { yes: _, ...mark } = cleared.mark;
-      this.#save(lane, { ...mark, cleared: (mark.asks[0]?.at ?? 1) - 1, wrote: { at: Date.now(), tool: 'a write before the build started' } });
+    if (cleared && Date.now() - cleared.at > 600_000) { this.#clearedByYes.delete(repo); for (const each of this.#repo(lane)) this.#yesBuilds.delete(each.id); }
+    else if (cleared) {
+      // What a yes builds is what it read, to the byte: the build's own snapshot now must be that version.
+      const read = this.#yesBuilds.get(lane.id);
+      let moved = false;
+      if (read !== undefined) {
+        try { this.lanes.syncVersion(lane); } catch { moved = true; }
+        moved ||= this.#newest(lane) !== read;
+      }
+      if (moved || (this.#heldActivity.get(repo) ?? 0) > cleared.at) {
+        this.#clearedByYes.delete(repo);
+        for (const each of this.#repo(lane)) this.#yesBuilds.delete(each.id);
+        const { yes: _, ...mark } = cleared.mark;
+        this.#save(lane, { ...mark, cleared: (mark.asks[0]?.at ?? 1) - 1, wrote: { at: Date.now(), tool: moved ? 'a change after the yes was read' : 'a write before the build started' } });
+      } else if (read !== undefined && starting) this.#yesBuilds.delete(lane.id);
     }
     if (this.lanes.newCheckout(lane.id, true) !== undefined) {
       this.ask(lane);
@@ -721,12 +747,12 @@ export class Runs {
     // Said yes to these very versions, waiting for a turn to end: the card says so as it is.
     if (same && card.allowedAt !== undefined && mark.yes && sameVersions(mark.yes.versions, want.versions)) return;
     const no = mark.no;
-    const shows = same && card.by.id !== NEW_CHECKOUT_BY && names(card, want.people) && !!card.mine === want.mine && !!card.firstBuild === first && card.since === want.since && card.unread === want.unread && (no ? runDeclined(card) : runOpen(card));
+    const shows = same && card.by.id !== NEW_CHECKOUT_BY && names(card, want.people) && !!card.mine === want.mine && !!card.firstBuild === first && card.since === want.since && card.unread === want.unread && !!card.working === !!want.working && (no ? runDeclined(card) : runOpen(card));
     if (shows) return;
     this.store.append(system, {
       type: 'run.waiting', laneId: at.id, versionId: newest, ...named(want.people), since: want.since,
       ...(first ? { firstBuild: true as const } : {}), ...(want.mine ? { mine: true as const } : {}), ...(no ? { declined: no.by } : {}),
-      ...(also.length ? { also } : {}), ...(want.unread ? { unread: want.unread } : {}), closes: true,
+      ...(also.length ? { also } : {}), ...(want.unread ? { unread: want.unread } : {}), ...(want.working ? { working: true as const } : {}), closes: true,
     });
   }
 
@@ -835,7 +861,7 @@ export class Runs {
       case 'turn.started': {
         const lane = this.#local(op.laneId);
         // A new turn after a yes is the owner's own work again: what it writes is not the answered request's.
-        if (lane) this.#clearedByYes.delete(this.lanes.repoOf(lane));
+        if (lane) { this.#clearedByYes.delete(this.lanes.repoOf(lane)); for (const each of this.#repo(lane)) this.#yesBuilds.delete(each.id); }
         if (lane) this.see(op.sessionId, lane);
         return;
       }
@@ -950,7 +976,7 @@ export class Runs {
       if (!now || now.versionId !== versionId || now.allowedAt !== entry.at || now.allowedBy !== by) return;
       // A tool may be writing as the yes is read, or wrote since it was given: what was read is not what is there.
       // A card for what is there now.
-      if (this.#marked(lane) && this.#writing(lane, entry.at)) return this.ask(lane, true);
+      if (this.#marked(lane) && this.#writing(lane, entry.at)) { this.#syncRepo(lane); return this.ask(lane, true); }
       this.#decideYes(entry as LogEntry & { actor: { kind: 'person'; name: string } }, lane, now, by, back);
     });
   }
@@ -1020,6 +1046,7 @@ export class Runs {
     }
     const run = this.#repo(lane).filter((l) => yes.versions[l.id] !== undefined || this.#mark(lane).lanes[l.id]?.preview);
     this.#clearedByYes.set(repo, { at: Date.now(), mark: this.#mark(lane) });
+    for (const [id, version] of Object.entries(yes.versions)) this.#yesBuilds.set(id, version);
     this.#clear(lane);
     this.#taken(lane);
     for (const each of run) this.#run(each);

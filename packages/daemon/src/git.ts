@@ -11,7 +11,7 @@
 // HEAD and branch, its shared git folder) are read from the files directly.
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { type Stats, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { type Stats, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ChangedFile } from '@avec/protocol';
@@ -642,21 +642,33 @@ function blob(root: string, oid: string): Promise<Buffer> {
   return new Promise((done, fail) => execFile(GIT, ['--no-pager', ...step.args], { cwd: step.cwd, env, encoding: 'buffer', maxBuffer: 500_000_000 }, (error, out) => (error ? fail(error) : done(out))));
 }
 
-/** Writes bytes over a file by way of a new file beside it, renamed into place. */
-function writeOver(file: string, bytes: Buffer, mode: string): void {
-  mkdirSync(dirname(file), { recursive: true });
+/**
+ * Writes bytes as a file by way of a new file beside it: renamed over it, or (`fresh`) linked into place, which
+ * fails rather than replace anything that appeared there meanwhile.
+ */
+function writeBeside(file: string, bytes: Buffer, mode: number, fresh: boolean): void {
   const temp = join(dirname(file), `.${basename(file)}.avec-${process.pid}-${Math.random().toString(36).slice(2, 10)}`);
   try {
-    writeFileSync(temp, bytes, { mode: mode === '100755' ? 0o755 : 0o644 });
-    chmodSync(temp, mode === '100755' ? 0o755 : 0o644);
-    renameSync(temp, file);
+    writeFileSync(temp, bytes, { mode, flag: 'wx' });
+    chmodSync(temp, mode);
+    if (fresh) { linkSync(temp, file); rmSync(temp, { force: true }); } else renameSync(temp, file);
   } catch (error) {
     rmSync(temp, { force: true });
     throw error;
   }
 }
 
-const isGitName = (segment: string) => segment.toLowerCase().replace(/[. ]+$/, '') === '.git';
+/** The mode a file gets: a replaced file keeps its own, with the take's executable bit. */
+function modeFor(gitMode: string, had?: number): number {
+  const exec = gitMode === '100755';
+  if (had === undefined) return exec ? 0o755 : 0o644;
+  const own = had & 0o777;
+  return exec ? own | ((own & 0o444) >> 2) : own & ~0o111;
+}
+
+/** What git itself refuses as a `.git` on a Mac or Windows disk (core.protectHFS, core.protectNTFS): case, ignorable characters, trailing dots and spaces, `git~1`, a stream name. */
+const IGNORABLE = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+const isGitName = (segment: string) => segment.split('\\').some((part) => /^(\.git|git~1)([. ]*$|:)/.test(part.replace(IGNORABLE, '').toLowerCase()));
 
 /**
  * Brings a take's change (from the tree it started at, `from`, to its own, `to`) into the working copy only; the
@@ -687,7 +699,7 @@ export async function pickIntoWorkTree(root: string, from: string, to: string, o
     if (m) disk.set(m[3]!, { mode: m[1]!, oid: m[2]! });
   }
   const present: string[] = [], changed: string[] = [], shape: string[] = [];
-  const plan: { path: string; write?: { mode: string; oid: string } }[] = [];
+  const plan: { path: string; write?: { mode: string; oid: string }; seen?: { oid: string; mode: number } }[] = [];
   const none = /^0+$/;
   for (const c of changes) {
     const segments = c.path.split('/');
@@ -705,19 +717,21 @@ export async function pickIntoWorkTree(root: string, from: string, to: string, o
     if (none.test(c.oldOid)) {
       // Added by the take.
       if (!stat) plan.push({ path: c.path, write: { mode: c.newMode, oid: c.newOid } });
-      else if (!(on && on.oid === c.newOid && on.mode === c.newMode)) present.push(c.path);
+      else if (on && on.oid === c.newOid && on.mode === c.newMode) { /* Already there, as the take has it. */ }
+      else present.push(c.path);
       continue;
     }
     if (!stat || !on) { if (none.test(c.newOid) && !stat) continue; changed.push(c.path); continue; }
     if (on.oid === c.oldOid && on.mode === c.oldMode) {
-      plan.push(none.test(c.newOid) ? { path: c.path } : { path: c.path, write: { mode: c.newMode, oid: c.newOid } });
+      const seen = { oid: on.oid, mode: stat.mode };
+      plan.push(none.test(c.newOid) ? { path: c.path, seen } : { path: c.path, write: { mode: c.newMode, oid: c.newOid }, seen });
       continue;
     }
     // Both changed it: brought in only where the two edits merge cleanly.
     if (!none.test(c.newOid) && on.mode === c.oldMode) {
       try {
         const merged = (await avecGitAsync(root, ['merge-file', '--object-id', on.oid, c.oldOid, c.newOid])).trim();
-        if (OID.test(merged)) { plan.push({ path: c.path, write: { mode: c.newMode, oid: merged } }); continue; }
+        if (OID.test(merged)) { plan.push({ path: c.path, write: { mode: c.newMode, oid: merged }, seen: { oid: on.oid, mode: stat.mode } }); continue; }
       } catch { /* A conflict. */ }
     }
     changed.push(c.path);
@@ -732,29 +746,97 @@ export async function pickIntoWorkTree(root: string, from: string, to: string, o
   if (!plan.length) return {};
 
   // The working copy as it is, kept before anything is written: what a pick replaces can always be had back.
-  const saved = keepTree(root, now, `picks/${Date.now()}`, 'avec: the working copy before a pick');
-  const done: string[] = [];
+  const time = Date.now();
+  const saved = keepTree(root, now, `picks/${time}/before`, 'avec: the working copy before a pick');
+  const realRoot = realpathSync.native(root);
+  const done: typeof plan = [];
+  const made: string[] = [];
+  /** The file's folder, made folder by folder, none of them a link, and inside the project once resolved. */
+  const folderOf = (path: string): string => {
+    const segments = path.split('/').slice(0, -1);
+    for (let i = 1; i <= segments.length; i++) {
+      const dir = join(root, ...segments.slice(0, i));
+      let st: Stats | undefined;
+      try { st = lstatSync(dir); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      if (!st) { mkdirSync(dir); made.push(dir); st = lstatSync(dir); }
+      if (!st.isDirectory()) throw new PickRefused(`A folder on the way to ${path} became a link or a file while the pick was being written.`);
+    }
+    const dir = join(root, ...segments);
+    const real = realpathSync.native(dir);
+    const want = join(realRoot, ...segments);
+    if (real !== want && real.toLowerCase() !== want.toLowerCase()) throw new PickRefused(`The folder of ${path} now leads outside the project.`);
+    return dir;
+  };
+  /** The file is still exactly what the check saw: the same bytes and mode, or still absent. */
+  const unchanged = async (step: (typeof plan)[number]): Promise<boolean> => {
+    let st: Stats | undefined;
+    try { st = lstatSync(join(root, step.path)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    if (!step.seen) return !st;
+    if (!st?.isFile() || st.mode !== step.seen.mode) return false;
+    return readFileSync(join(root, step.path)).equals(await blob(root, step.seen.oid));
+  };
   try {
     for (const step of plan) {
-      const file = join(root, step.path);
-      if (step.write) writeOver(file, await blob(root, step.write.oid), step.write.mode);
-      else rmSync(file, { force: true });
-      done.push(step.path);
+      const dir = folderOf(step.path);
+      const file = join(dir, basename(step.path));
+      const bytes = step.write ? await blob(root, step.write.oid) : undefined;
+      // Checked again as it is written: an edit made since the check is never written over.
+      if (!(await unchanged(step))) throw new PickRefused(`${step.path} changed while the pick was being written, so nothing was brought in.`);
+      if (bytes) writeBeside(file, bytes, modeFor(step.write!.mode, step.seen?.mode), !step.seen);
+      else rmSync(file);
+      done.push(step);
       options.afterWrite?.(step.path);
     }
   } catch (error) {
-    for (const path of done.reverse()) {
-      const was = disk.get(path);
+    for (const step of done.reverse()) {
       try {
-        if (was) writeOver(join(root, path), await blob(root, was.oid), was.mode);
-        else rmSync(join(root, path), { force: true });
+        const file = join(root, step.path);
+        if (step.seen) writeBeside(file, await blob(root, step.seen.oid), step.seen.mode & 0o7777, false);
+        else rmSync(file, { force: true });
       } catch (undo) {
-        console.error(`${new Date().toISOString()} could not put back ${path} after a failed pick (kept on ${saved}): ${undo instanceof Error ? undo.message : undo}`);
+        console.error(`${new Date().toISOString()} could not put back ${step.path} after a failed pick (kept on ${saved}): ${undo instanceof Error ? undo.message : undo}`);
       }
     }
+    for (const dir of made.reverse()) try { rmdirSync(dir); } catch { /* Not empty: something else is in it now. */ }
     throw error;
   }
+  // What the pick left, as the version before it with these files changed: `avec picks restore` goes back from it.
+  try {
+    const index = join(mkdtempSync(join(tmpdir(), 'avec-pick-')), 'index');
+    const env = { GIT_INDEX_FILE: index };
+    avecGit(root, ['read-tree', now], { env });
+    const zero = now.replace(/./g, '0');
+    avecGit(root, ['update-index', '-z', '--index-info'], { env, input: plan.map((step) => step.write ? `${step.write.mode} ${step.write.oid}\t${step.path}\0` : `0 ${zero}\t${step.path}\0`).join('') });
+    keepTree(root, avecGit(root, ['write-tree'], { env }).trim(), `picks/${time}/after`, 'avec: the working copy after a pick');
+    rmSync(dirname(index), { recursive: true, force: true });
+  } catch (error) {
+    console.error(`${new Date().toISOString()} the pick is in, but what it left could not be kept, so it cannot be restored by Avec: ${error instanceof Error ? error.message : error}`);
+  }
   return { saved };
+}
+
+/** The picks Avec can take back in a project, newest first: when, and the files each changed. */
+export async function listPicks(root: string): Promise<{ time: number; files: string[] }[]> {
+  const out: { time: number; files: string[] }[] = [];
+  const refs = (await avecGitAsync(root, ['for-each-ref', '--format=%(refname)', 'refs/avec/picks/'])).split('\n').filter((r) => r.endsWith('/after'));
+  for (const ref of refs) {
+    const time = Number(ref.split('/')[3]);
+    const files = (await avecGitAsync(root, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', `refs/avec/picks/${time}/before^{tree}`, `${ref}^{tree}`])).split('\0').filter(Boolean);
+    out.push({ time, files });
+  }
+  return out.sort((a, b) => b.time - a.time);
+}
+
+/**
+ * Takes a pick back: the files it changed go back to what they were before it, all or nothing, by the same rules as
+ * a pick. A file changed since the pick is never written over (unless the two edits merge cleanly): it refuses.
+ */
+export async function restorePick(root: string, time: number): Promise<void> {
+  const tree = async (side: string) => {
+    try { return (await avecGitAsync(root, ['rev-parse', '--verify', '--quiet', `refs/avec/picks/${time}/${side}^{tree}`])).trim(); } catch { throw new PickRefused('Avec has no such pick to take back. `avec picks` lists them.'); }
+  };
+  const before = await tree('before'), after = await tree('after');
+  await pickIntoWorkTree(root, after, before);
 }
 
 /**
@@ -770,10 +852,10 @@ async function tidyNow(root: string, keep: (ref: string) => boolean, trees: stri
   const refs = (await avecGitAsync(root, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/avec/'])).split('\n').filter(Boolean).map((l) => l.split(' ') as [string, string]);
   const want = new Set(trees.filter((t) => OID.test(t)));
   const lines: string[] = [];
-  const picks = refs.map(([ref]) => ref).filter((ref) => ref.startsWith('refs/avec/picks/')).sort((a, b) => Number(b.split('/').pop()) - Number(a.split('/').pop()));
-  const lastPicks = new Set(picks.slice(0, 10));
+  const pickTime = (ref: string) => Number(ref.split('/')[3]);
+  const lastPicks = new Set([...new Set(refs.map(([ref]) => ref).filter((ref) => ref.startsWith('refs/avec/picks/')).map(pickTime))].sort((a, b) => b - a).slice(0, 10));
   for (const [ref] of refs) {
-    if (ref.startsWith('refs/avec/picks/')) { if (!lastPicks.has(ref)) lines.push(`delete ${ref}`); continue; }
+    if (ref.startsWith('refs/avec/picks/')) { if (!lastPicks.has(pickTime(ref))) lines.push(`delete ${ref}`); continue; }
     if (ref.startsWith('refs/avec/trees/')) { if (!want.delete(ref.slice('refs/avec/trees/'.length))) lines.push(`delete ${ref}`); continue; }
     if (ref.startsWith('refs/avec/stills/')) { lines.push(`delete ${ref}`); continue; }
     if (!keep(ref)) lines.push(`delete ${ref}`);

@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from 'node:stream';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
-import { GIT, avecGitBytes, useGitHome } from './git.ts';
+import { GIT, PickRefused, avecGitBytes, listPicks, restorePick, useGitHome } from './git.ts';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -265,12 +265,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
    * held by now. Throws the owner's line when it is.
    */
   function gateNow(lane: Lane, serve = false): void {
-    const wait = runs.mayRun(lane, serve);
+    const wait = runs.mayRun(lane, serve, true);
     if (wait) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
   }
   /** The same, with a marked repository read off the event loop first. */
   async function gateSoon(lane: Lane, serve = false): Promise<void> {
-    const wait = await runs.mayRunNow(lane, serve);
+    const wait = await runs.mayRunNow(lane, serve, true);
     if (wait) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
   }
 
@@ -278,10 +278,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   function capture(lane: Lane, udid: string | undefined, files?: ChangedFile[], subjects?: ReadonlySet<string>): Promise<{ frames: number; problems: string[]; buildSeconds?: number; seconds: number }> {
     return lanes.serial(lane.id, async () => {
       lanes.syncMap(lane);
-      await runs.prepare(lane);
-      lanes.syncVersion(lane);
       // The one gate (runs.ts): every capture builds or snapshots the project's code, whoever asked for it.
-      const wait = runs.mayRun(lane);
+      const wait = await runs.mayRunNow(lane, false, true);
       if (wait) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
       const versionId = store.state.laneVersions[lane.id]?.at(-1);
       if (!versionId) throw new Error('No version to capture.');
@@ -653,7 +651,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         await sim.queue.run(() => sim.ready());
         return sim.queue.run(async () => {
           // Asked again as it starts, behind whatever held the simulator: it may be held by now, or changed.
-          const again = await runs.mayRunNow(lane);
+          const again = await runs.mayRunNow(lane, false, true);
           if (again) throw new Error(again.kind === 'first' ? NEW_CHECKOUT : agentWaitLine(again));
           if (store.state.laneVersions[lane.id]?.at(-1) !== pinned) throw new Error('The project changed while its build waited its turn. Build again.');
           return buildAndInstall(store.dir, lane, read.map, sim);
@@ -811,6 +809,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           return json(res, 200, { ok: true });
         }
       }
+      // The picks Avec can take back in a project, and taking one back: the owner's own, from the command line.
+      const picksRoute = /^\/projects\/([A-Za-z0-9_-]+)\/picks(\/restore)?$/.exec(url.pathname);
+      if (picksRoute) {
+        const lane = store.state.lanes[picksRoute[1]!];
+        if (!lane || !lanes.isLocal(lane)) return json(res, 404, { error: 'Not a local project.' });
+        if (!isOwner(req)) return json(res, 403, { error: OWNER_ONLY });
+        if (req.method === 'GET' && !picksRoute[2]) return json(res, 200, { picks: await listPicks(lane.repoRoot) });
+        if (req.method === 'POST' && picksRoute[2]) {
+          const time = Number((await readJson(req) as { time?: unknown }).time);
+          if (!Number.isSafeInteger(time)) return json(res, 400, { error: 'Say which pick, by its time from `avec picks`.' });
+          try { await restorePick(lane.repoRoot, time); } catch (error) { return json(res, 409, { error: error instanceof PickRefused ? error.message : `Nothing was changed: ${error instanceof Error ? error.message : error}` }); }
+          return json(res, 200, { ok: true });
+        }
+      }
       const webRoute = /^\/projects\/([A-Za-z0-9_-]+)\/web(?:\/(start|stop|snapshots|discover|interest))?$/.exec(url.pathname);
       if (webRoute) {
         const lane = store.state.lanes[webRoute[1]!];
@@ -934,6 +946,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           // A prompt in a new worktree of a project makes it a lane: its first version is read off the event loop.
           else if (payload.hook_event_name === 'UserPromptSubmit') await lanes.readFirst(payload.cwd, true).catch(() => undefined);
         }
+        if ((payload.hook_event_name === 'Stop' || payload.hook_event_name === 'StopFailure') && payload.session_id) runs.chatStopped(payload.session_id);
         const { answer, ack, nack } = lanes.hook(payload);
         const sent = Number(url.searchParams.get('sent')), wait = Number(url.searchParams.get('wait'));
         if (payload.session_id && sent && wait && Date.now() - sent > wait - 500 && (payload.hook_event_name === 'PreToolUse' || payload.hook_event_name === 'PostToolUse')) lanes.late(payload.session_id);

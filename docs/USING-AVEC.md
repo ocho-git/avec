@@ -22,6 +22,8 @@ Install Avec as in [SETUP.md](SETUP.md): one line in a terminal, then `/avec` in
 
 Ask the agent to prepare stable accessibility identifiers, deterministic previews and `.avec/map.json`, following the canvas-ready skill. Then `avec capture` takes the first screens, in the simulator the project used last or the one that is booted (`avec capture <simulator-id>` picks another). `avec doctor` says what works and what to do next, and ends by checking the linked Claude chat answers.
 
+Picking a take brings its files into your project only if nothing of yours would be lost; otherwise it names the files and changes nothing. `avec picks` lists the last ten picks, and `avec picks restore <time>` puts the files a pick changed back as they were, refusing if you changed any of them since.
+
 **Sharing.** Click **Share → Share on avec.dev** in the project canvas when you want others to see it. Sharing sends the project's name and this Mac's name to avec.dev, where you sign in if needed and approve this Mac once. A link you just started from this Mac's canvas needs one click: with no shared project yet, one is made with your project's name, and one named after it is picked by itself. Any other link shows the full page, with the choice. Then **Copy invite link** gives you a link anyone you send it to can use to comment. The local canvas's Share pane links to the shared project; the shared canvas linking back to this Mac comes later.
 
 ## People and permissions
