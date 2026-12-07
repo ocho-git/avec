@@ -409,6 +409,7 @@ export class Share {
       if (this.#stopped) return;
       try {
         await this.#upload(hash);
+        if (hash.startsWith('details:') && !this.#uploaded.has(hash)) continue; // The room keeps none yet: asked again later.
         this.#stepAside.delete(hash);
         this.#failures.delete(hash);
         this.#saveAside();
@@ -460,8 +461,11 @@ export class Share {
   /** A frame's details, put where the canvas reads them: the room checks the bytes against the name. */
   async #uploadDetails(hash: string): Promise<void> {
     const bytes = this.#store.detailsBytes(hash);
-    if (!bytes) return; // Nothing to send; the frame shows with no regions.
-    if (Date.now() < this.#noDetailsUntil) return;
+    if (!bytes) { // Nothing to send; the frame shows with no regions.
+      this.#uploaded.add(`details:${hash}`);
+      return;
+    }
+    if (Date.now() < this.#noDetailsUntil) return this.#detailsLater(hash);
     const at = `${this.config.url}/c/${this.config.canvasId}/details/${hash}`;
     const headers = this.#headers();
     const there = await fetch(at, { method: 'HEAD', headers, signal: AbortSignal.timeout(30_000) });
@@ -471,11 +475,27 @@ export class Share {
       if (response.status === 404 || response.status === 405) {
         console.error(`${new Date().toISOString()} the room keeps no details of stills (it answered ${response.status}); stills go up without their regions for now`);
         this.#noDetailsUntil = Date.now() + this.noDetailsMs;
-        return;
+        return this.#detailsLater(hash);
       }
       if (!response.ok) throw new Error(`A still's details could not be sent (${response.status}).`);
     }
     this.#uploaded.add(`details:${hash}`);
+  }
+
+  #detailsRetry = false;
+  /** Details the room did not keep go aside with the pictures, and are asked again once the window has passed. */
+  #detailsLater(hash: string): void {
+    const item = `details:${hash}`;
+    if (!this.#stepAside.has(item)) {
+      this.#stepAside.add(item);
+      this.#saveAside();
+    }
+    if (this.#detailsRetry || this.#stopped) return;
+    this.#detailsRetry = true;
+    this.#later(Math.max(0, this.#noDetailsUntil - Date.now()) + 50, () => {
+      this.#detailsRetry = false;
+      void this.#retryAside();
+    });
   }
 }
 

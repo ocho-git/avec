@@ -11,7 +11,7 @@ export function projectOp(op: Op, laneId: string, state: CanvasState, removed: M
     case 'lane.registered': return mine(op.lane.id);
     case 'version.created': return mine(op.version.laneId);
     case 'frame.captured': return mine(op.frame.laneId);
-    case 'frames.captured': return framesOf(op).every((f) => mine(f.laneId));
+    case 'frames.captured': { const frames = framesOf(op); return frames.length > 0 && frames.every((f) => mine(f.laneId)); }
     case 'thread.opened': return mine(op.thread.anchor.laneId);
     case 'comment.added': return mine(own(state.threads, op.comment.threadId)?.anchor.laneId);
     case 'iteration.asked': return mine(op.iteration.laneId);
