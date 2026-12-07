@@ -277,6 +277,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             return false;
           }
         },
+        ownerPage: () => ownerPage,
         sendSelected(laneId: string, pick: SelectedPick | null): boolean {
           // The owner's own page only: the viewer beside a chat never sends one (its daemon ignores it too).
           if (!live || !socket || !ownerPage) return false;

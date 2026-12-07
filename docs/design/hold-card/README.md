@@ -5,7 +5,7 @@ builds. This is the card that asks, on the owner's own canvas, in each of its st
 
 One card, four parts, always in this order:
 
-1. **Title.** What is waiting, in one line: "Anna’s change is ready in Checkout".
+1. **Title.** What is waiting, in one line: "Anna’s change is ready in Checkout" (or "Avec can’t read Anna’s change in Checkout").
 2. **One line of facts**, dimmed: when it was asked, and whether your own edits are in it.
 3. **At most a note or two**, only when something stands in the way. A grey dot means it sorts itself out (a chat still
    working). An orange dot means someone has to look (Avec can't read the change).

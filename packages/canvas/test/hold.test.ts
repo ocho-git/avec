@@ -72,4 +72,6 @@ test('a change Avec cannot read offers no build: Don’t build and Try again (on
   assert.deepEqual(holdView(unread).actions, ['decline'], 'the shared canvas cannot ask a Mac to read again');
   assert.deepEqual(holdView({ ...unread, mayRecheck: true, firstBuild: true }).actions, ['decline', 'recheck']);
   assert.deepEqual(holdView({ ...unread, mayRecheck: true, kind: 'declined' }).actions, ['back', 'recheck']);
+  assert.match(holdView(unread).title, /^Avec can’t read .* in /, 'not called ready while it cannot be read');
+  assert.ok(!holdView({ ...unread, kind: 'declined' }).notes[0]!.text.includes('Build it after all'), 'no button by that name there');
 });

@@ -92,6 +92,8 @@ export interface SourceHandle {
   sendChat?(laneId: string | null): boolean;
   /** Tells this Mac what its owner has selected on a lane, in words, for the chat's next prompt. */
   sendSelected?(laneId: string, pick: SelectedPick | null): boolean;
+  /** Whether this Mac welcomed this page as its owner's own (not the viewer beside a chat). */
+  ownerPage?(): boolean;
 }
 
 export interface LogSource {

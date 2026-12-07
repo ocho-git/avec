@@ -17,7 +17,7 @@
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { judgedAs, levelOn, ownsLane, type CanvasState, type Comment, type Here, type Id, type Lane, type LogEntry } from '@avec/protocol';
+import { own, judgedAs, levelOn, ownsLane, type CanvasState, type Comment, type Here, type Id, type Lane, type LogEntry } from '@avec/protocol';
 import { DEFAULT_CLAUDE_MODEL, spawnWith } from './iterate.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
@@ -78,7 +78,7 @@ export class Wakes {
   #onEntry(entry: LogEntry): void {
     if (entry.op.type !== 'agent.wakeAsked') return;
     const laneId = entry.op.laneId;
-    const lane = this.store.state.lanes[laneId];
+    const lane = own(this.store.state.lanes, laneId);
     // Only lanes of this Mac.
     if (!lane || (lane.host !== undefined && lane.host !== this.lanes.here.host)) return;
     const who = entry.actor;
@@ -128,7 +128,7 @@ export class Wakes {
   /** Runs turns until nothing more is waiting. One at a time per lane. */
   async #turn(laneId: Id): Promise<void> {
     const awake = this.#awake.get(laneId);
-    const lane = this.store.state.lanes[laneId];
+    const lane = own(this.store.state.lanes, laneId);
     if (!awake || awake.running || !lane) return;
     awake.running = true;
     try {

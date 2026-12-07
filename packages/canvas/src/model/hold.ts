@@ -112,7 +112,7 @@ export function holdView(input: HoldInput): HoldView {
       quiet: true,
       title: `${input.declinedBy ?? 'You'} said no to ${input.whose} ${what}`,
       meta: [`In ${input.where}`, ...facts.slice(1)].filter(Boolean).join(' · '),
-      notes: [{ tone: 'wait', text: 'Nothing in it builds. Build it after all, or go back to normal once you’ve fixed it by hand.' }, ...notes],
+      notes: [{ tone: 'wait', text: input.unread ? 'Nothing in it builds. Go back to normal once you’ve fixed it by hand.' : 'Nothing in it builds. Build it after all, or go back to normal once you’ve fixed it by hand.' }, ...notes],
       // Unreadable: nothing would build, so no Build it after all; Try again reads it again.
       actions: answers ? [...(input.firstBuild && !input.unread ? ['firstBuild' as const] : []), 'back', ...(input.unread ? (input.mayRecheck ? ['recheck' as const] : []) : ['buildAfter' as const])] : [],
     };
@@ -131,7 +131,7 @@ export function holdView(input: HoldInput): HoldView {
   if (input.firstBuild) notes.unshift({ tone: 'wait', text: `Its build commands haven’t run on ${input.mac} yet. You can allow just the first build.` });
   return {
     quiet: false,
-    title: `${input.whose} ${what} is ready in ${input.where}`,
+    title: input.unread ? `Avec can’t read ${input.whose} ${what} in ${input.where}` : `${input.whose} ${what} is ready in ${input.where}`,
     meta: facts.filter(Boolean).join(' · ') || undefined,
     notes,
     // Unreadable: nothing would build, so the main answer is not offered; Try again reads it again.

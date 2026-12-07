@@ -4,7 +4,7 @@ import './node-version.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
-import { redactLogLine, redactReport } from './report.ts';
+import { logEvents, redactReport } from './report.ts';
 import { dirname, join, resolve } from 'node:path';
 import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -201,7 +201,7 @@ async function showReadiness(roundTrip = false): Promise<void> {
 
 /**
  * `avec doctor --report`: one file to send when something is wrong. What runs where (versions), the project checks,
- * and the end of Avec's log, with every key-shaped string and link code taken out and the home folder written as ~.
+ * and the end of Avec's log as times and event names only, with key-shaped strings taken out and the home folder as ~.
  */
 async function writeReport(): Promise<string> {
   const run = (cmd: string, args: string[]) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 10_000 }); return (r.stdout || r.stderr || '').trim() || `(${cmd} did not answer)`; };
@@ -209,7 +209,7 @@ async function writeReport(): Promise<string> {
   let checks = 'Avec is not running.';
   if (running) try { checks = JSON.stringify(await api(`/setup?cwd=${encodeURIComponent(process.cwd())}`), null, 2); } catch (error) { checks = `The checks did not answer: ${error instanceof Error ? error.message : error}`; }
   let log = '';
-  try { log = readFileSync(join(home, 'daemon.log'), 'utf8').split('\n').slice(-300).map(redactLogLine).join('\n'); } catch { log = '(no daemon.log)'; }
+  try { log = logEvents(readFileSync(join(home, 'daemon.log'), 'utf8').split('\n').slice(-300)); } catch { log = '(no daemon.log)'; }
   const text = [
     `Avec report, ${new Date().toISOString()}`,
     `Avec: ${thisInstall().version ?? 'from source'} · running: ${running ? `yes, pid ${running.pid ?? '?'}, ${running.lanes} projects` : 'no'}`,
@@ -217,7 +217,7 @@ async function writeReport(): Promise<string> {
     `Claude Code: ${run('claude', ['--version'])} · Avec plugin: ${claudePluginVersion() ?? 'none listed by Claude Code'}, ${installedPluginCopies().length} copies on disk`,
     `Codex: ${CODEX_VERSION} pinned`,
     '', '## Project checks', checks,
-    '', '## The end of Avec\'s log', log,
+    '', '## The end of Avec\'s log, as times and event names (none of its text)', log,
   ].join('\n');
   const clean = redactReport(text, homedir());
   // Outside the project, so it is never committed by mistake: a folder of its own in the temporary folder.
@@ -349,7 +349,7 @@ try {
       break;
     }
     case 'doctor': {
-      if (process.argv.includes('--report')) { console.log(`Wrote ${await writeReport()}. Send it to whoever helps you; it holds no keys or tokens, log lines have quoted text taken out, and your home folder is written as ~.`); break; }
+      if (process.argv.includes('--report')) { console.log(`Wrote ${await writeReport()}. Send it to whoever helps you. It holds versions, the project checks, and the end of Avec’s log as times, event names and counts, none of the log’s own text; keys are taken out and your home folder is written as ~.`); break; }
       if (!process.argv.includes('--json')) console.log(`Avec Codex runtime: ${CODEX_VERSION} (pinned)`);
       if (!await health()) throw new Error('Avec is not running. Run avec start.');
       await showReadiness(true);

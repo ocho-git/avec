@@ -272,6 +272,11 @@ export class CanvasStore {
     this.handle?.sendSelected?.(laneId, pick);
   }
 
+  /** Whether this page is this Mac's owner's own, not the viewer beside a chat. */
+  ownerPage(): boolean {
+    return this.handle?.ownerPage?.() ?? false;
+  }
+
   /** Opens a lane's conversation with its agent (null: closes it). */
   openChat(laneId: string | null): void {
     this.chat.open(laneId);

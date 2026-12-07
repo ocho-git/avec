@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { levelOn, type Actor, type Here, type Id, type Iteration, type Lane, type LogEntry, type MapScreen, type ScreenMap, type Take } from '@avec/protocol';
+import { levelOn, own, type Actor, type Here, type Id, type Iteration, type Lane, type LogEntry, type MapScreen, type ScreenMap, type Take } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
 import { PickRefused, addAvecWorktree, commitOf, diffTrees, keepTree, pickIntoWorkTree, removeAvecWorktree, snapshot } from './git.ts';
 import { quote } from './delivery.ts';
@@ -78,7 +78,7 @@ export class Iterations {
   endStale(): number {
     let ended = 0;
     for (const it of Object.values(this.store.state.iterations)) {
-      if (!this.#local(this.store.state.lanes[it.laneId])) continue;
+      if (!this.#local(own(this.store.state.lanes, it.laneId))) continue;
       if (it.status === 'planning' || it.status === 'running') {
         this.store.append(system, { type: 'iteration.ended', iterationId: it.id, outcome: 'failed', note: 'This Mac’s daemon stopped while the takes were being built.' });
         this.#clear(it);
@@ -92,14 +92,14 @@ export class Iterations {
     const op = entry.op;
     if (op.type === 'iteration.asked') {
       const it = this.store.state.iterations[op.iteration.id];
-      if (it && this.#local(this.store.state.lanes[it.laneId]) && !this.#working.has(it.id)) {
+      if (it && this.#local(own(this.store.state.lanes, it.laneId)) && !this.#working.has(it.id)) {
         this.#working.add(it.id);
         void this.#start(it.id).catch((error) => this.#fail(it.id, error)).finally(() => this.#working.delete(it.id));
       }
     }
     if (op.type === 'iteration.decided') {
       const it = this.store.state.iterations[op.iterationId];
-      if (it && this.#local(this.store.state.lanes[it.laneId])) void this.#decide(it.id).catch((error) => this.#note(it.id, error));
+      if (it && this.#local(own(this.store.state.lanes, it.laneId))) void this.#decide(it.id).catch((error) => this.#note(it.id, error));
     }
   }
 
@@ -121,7 +121,7 @@ export class Iterations {
   async #start(id: Id): Promise<void> {
     const state = this.store.state;
     const it = state.iterations[id]!;
-    const lane = state.lanes[it.laneId]!;
+    const lane = own(state.lanes, it.laneId)!;
     // This Mac checks for itself, whatever the room let in.
     if (it.author.kind !== 'person' || levelOn(state, lane, it.author.id, this.#here()) < 2) throw new Error('Only people who may prompt this Mac’s agent can ask for takes.');
     const read = readMap(lane.repoRoot);
@@ -132,7 +132,7 @@ export class Iterations {
     // The takes start from the working copy as it is now, as a version of the lane.
     this.lanes.syncVersion(lane);
     const fromId = this.store.state.laneVersions[lane.id]?.at(-1);
-    const from = this.store.state.versions[fromId ?? ''];
+    const from = own(this.store.state.versions, fromId ?? '');
     if (!from) throw new Error('The lane has no version yet. Take its stills once first.');
     // The takes' worktrees belong to Avec's own repository for the project (git.ts), never to the project's.
     const base = commitOf(lane.repoRoot, from.tree, `avec version ${from.n}`);
@@ -262,7 +262,7 @@ export class Iterations {
   async #decide(id: Id): Promise<void> {
     const it = this.store.state.iterations[id];
     if (!it || it.picking === undefined) return;
-    const lane = this.store.state.lanes[it.laneId]!;
+    const lane = own(this.store.state.lanes, it.laneId)!;
     if (levelOn(this.store.state, lane, it.pickingBy ?? '', this.#here()) < 2) throw new Error('Only people who may prompt this Mac’s agent can pick.');
     if (it.picking === null) {
       this.store.append(system, { type: 'iteration.ended', iterationId: id, outcome: 'dropped' });
@@ -270,8 +270,8 @@ export class Iterations {
       return;
     }
     const take = it.takes.find((t) => t.id === it.picking);
-    const version = this.store.state.versions[take?.versionId ?? ''];
-    const from = this.store.state.versions[it.fromVersionId ?? ''];
+    const version = own(this.store.state.versions, take?.versionId ?? '');
+    const from = own(this.store.state.versions, it.fromVersionId ?? '');
     if (!take || !version || !from) throw new Error('That take has nothing to bring in.');
     const state = this.store.state;
     if (Object.values(state.turns).some((t) => t.laneId === lane.id && t.endedAt === undefined && state.running[t.sessionId] === t.id)) throw new Error('The lane’s agent is working. Pick again when it is done.');
@@ -288,7 +288,7 @@ export class Iterations {
     }
     const tree = snapshot(lane.repoRoot);
     const versions = this.store.state.laneVersions[lane.id] ?? [];
-    const last = this.store.state.versions[versions.at(-1) ?? ''];
+    const last = own(this.store.state.versions, versions.at(-1) ?? '');
     const files = diffTrees(lane.repoRoot, last?.tree ?? from.tree, tree).map((f) => ({ ...f, source: 'git' as const }));
     const n = versions.length + 1, versionId = newId('v');
     // A turn's kind, so the lane's stills are taken again for it like after any agent turn.
@@ -305,7 +305,7 @@ export class Iterations {
     // Agents still working on its takes are stopped: they would run on for up to twenty minutes, spending tokens.
     this.#aborts.get(it.id)?.abort();
     this.#aborts.delete(it.id);
-    const lane = this.store.state.lanes[it.laneId];
+    const lane = own(this.store.state.lanes, it.laneId);
     const dir = join(this.takesDir, it.id);
     if (lane && existsSync(dir)) {
       for (const letter of LETTERS) {

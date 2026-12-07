@@ -1,3 +1,4 @@
+import { own } from '@avec/protocol';
 // The Claude mod polls only for the chat explicitly connected to this checkout.
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
@@ -19,7 +20,7 @@ const OTHER_CHAT = 'Another chat is linked to Avec here. Type /avec-connect to u
 export interface NativeStatus { waiting: number; held: boolean; updating: boolean; branch?: string; firstBuildWaits?: boolean }
 export function nativeStatus(store: Store, lanes: Lanes, laneId: string): NativeStatus {
   return {
-    branch: store.state.lanes[laneId]?.branch,
+    branch: own(store.state.lanes, laneId)?.branch,
     waiting: lanes.waitingFor(laneId, 'claude').length,
     held: lanes.work.get(laneId, 'claude')?.phase === 'paused',
     updating: store.state.captures?.[laneId]?.phase === 'updating',

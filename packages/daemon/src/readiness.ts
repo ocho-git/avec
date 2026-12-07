@@ -1,3 +1,4 @@
+import { own } from '@avec/protocol';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -87,7 +88,7 @@ export function readiness(lanes: Lanes, cwd: string, webStatus?: (lane: Lane) =>
   const providers = (['claude', 'codex'] as const).map((agent) => {
     const linked = !!store.meta(agent === 'codex' ? `codex-desktop:${lane.id}` : `native:${lane.id}:claude`);
     const work = lanes.work.get(lane.id, agent);
-    const replies = Object.values(state.comments).filter((c) => c.author.kind === 'agent' && c.author.agent === agent && state.threads[c.threadId]?.anchor.laneId === lane.id && c.reply?.readReceipt && c.reply.commentIds?.some((id) => work?.commentIds.includes(id)));
+    const replies = Object.values(state.comments).filter((c) => c.author.kind === 'agent' && c.author.agent === agent && own(state.threads, c.threadId)?.anchor.laneId === lane.id && c.reply?.readReceipt && c.reply.commentIds?.some((id) => work?.commentIds.includes(id)));
     const hook = Object.values(state.turns).filter((t) => t.laneId === lane.id && (t.agent ?? 'claude') === agent).at(-1);
     return { agent, linked, delivery: work && lanes.work.finished(work, agent) ? 'replied' : work?.phase ?? 'not tested', replyVerified: replies.length > 0, hookSeen: !!hook, ...(hook ? { hookAt: hook.endedAt ?? hook.startedAt } : {}) };
   });

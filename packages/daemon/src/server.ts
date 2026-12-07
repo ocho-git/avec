@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
-  admit, parseClientMessage, subjectKey,
+  admit, own, parseClientMessage, subjectKey,
   type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type ServerMessage, type Take,
 } from '@avec/protocol';
 import { buildAndInstall, stopBuilds } from './capture/build.ts';
@@ -48,6 +48,7 @@ import { avecHome, Store } from './store.ts';
 import { UpdateChecker } from './update.ts';
 import { OpenCodes, OWNER_ONLY, PANE_ACTOR, viewerMay, VIEWER_OPS, VIEW_COOKIE, viewToken } from './open-codes.ts';
 import { AGENT_HEADER, agentKey, cookie, OWNER_COOKIE, OWNER_HEADER, ownerKey, sameKey } from './key.ts';
+import { guarded } from './guard.ts';
 
 export { admit } from '@avec/protocol';
 
@@ -237,7 +238,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   if (options.tidyStills !== false) {
     const first = setTimeout(() => void tidy(), 5000);
     first.unref();
-    const daily = setInterval(() => void tidy(), 86_400_000);
+    const daily = setInterval(guarded('tidying pictures', () => tidy()), 86_400_000);
     daily.unref();
   }
   // The refs older Avecs kept in the projects' own repositories, removed once.
@@ -260,7 +261,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   if (options.tidyStills !== false) {
     const first = setTimeout(() => void tidyGit(), 600_000);
     first.unref();
-    const often = setInterval(() => void tidyGit(), 6 * 3_600_000);
+    const often = setInterval(guarded('tidying git', () => tidyGit()), 6 * 3_600_000);
     often.unref();
   }
 
@@ -308,7 +309,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   }
   async function captureCheckout(lane: Lane, udid: string, files?: ChangedFile[]): Promise<{ frames: number; problems: string[]; buildSeconds?: number; seconds: number }> {
     const capturedVersion = store.state.laneVersions[lane.id]?.at(-1);
-    const capturedTree = store.state.versions[capturedVersion ?? '']?.tree;
+    const capturedTree = own(store.state.versions, capturedVersion ?? '')?.tree;
     await assertCaptureTree(lane.repoRoot, capturedTree);
     lanes.syncMap(lane);
     const whole = readMap(lane.repoRoot);
@@ -318,7 +319,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let read = { map: whole.map };
     if (files) {
       // After a turn, a still is taken again only when code it ran has changed, or when it has no picture yet.
-      const tree = store.state.versions[store.state.laneVersions[lane.id]?.at(-1) ?? '']?.tree;
+      const tree = own(store.state.versions, store.state.laneVersions[lane.id]?.at(-1) ?? '')?.tree;
       const subjects = subjectsOf(whole.map);
       const reasons = tree ? retakes(lane.repoRoot, records, tree, subjects) : new Map<string, string | undefined>();
       const current = store.state.current[lane.id] ?? {};
@@ -488,10 +489,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const reporting = new Reporting(store, localLanes, (session) => lanes.lastSign(session) > 0, options.claudeHome);
   /** The owner's open pages of this Mac's canvas (not the viewer beside a chat). */
   const ownerPages = new Set<(message: ServerMessage) => void>();
-  const lookReporting = () => {
-    for (const [laneId, state] of reporting.check()) for (const send of ownerPages) send({ t: 'reporting', laneId, state });
-  };
-  const reportingTimer = setInterval(lookReporting, 20_000);
+  const lookReporting = () => reporting.check().then((changed) => {
+    for (const [laneId, state] of changed) for (const send of ownerPages) send({ t: 'reporting', laneId, state });
+  }, (error) => console.error(`${new Date().toISOString()} the reporting check failed:`, error));
+  const reportingTimer = setInterval(guarded('the reporting check', lookReporting), 20_000);
   reportingTimer.unref();
   const fixClaude = options.fixClaude ?? (() => new Promise<string | undefined>((done) => {
     // The CLI's own setup for Claude, for this daemon: the plugin installed or updated and pointed at this Node.
@@ -503,9 +504,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   }));
   const conversations = new Conversations(store, lanes, () => `http://127.0.0.1:${port}`, options.codexConnect);
   // Words typed into an awake Codex chat by someone below level 3 here hold what it makes, as a comment's would.
-  conversations.onTool = (sessionId, tool, laneId) => { const lane = store.state.lanes[laneId]; runs.tool(sessionId, tool, lane ? [lane] : []); };
+  conversations.onTool = (sessionId, tool, laneId) => { const lane = own(store.state.lanes, laneId); runs.tool(sessionId, tool, lane ? [lane] : []); };
   conversations.onWords = (laneId, person, sessionId) => {
-    const lane = store.state.lanes[laneId];
+    const lane = own(store.state.lanes, laneId);
     if (lane && runs.restricted(lane, person.id)) runs.hold(laneId, { id: person.id, name: person.name }, sessionId);
   };
   // What a woken agent asks its owner to allow.
@@ -514,7 +515,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const wakes = new Wakes(store, lanes, { ...(options.wakeRun ? { run: options.wakeRun } : {}), hold: (laneId, by, sessionId) => runs.hold(laneId, by, sessionId) });
   // Only this Mac's own lanes: one born here carries no host in this Mac's log.
   for (const [laneId, wake] of Object.entries(store.state.wakes)) {
-    if (wake.until && store.state.lanes[laneId] && store.state.lanes[laneId]!.host === undefined) store.append({ kind: 'system' }, { type: 'agent.awake', laneId, until: null });
+    if (wake.until && own(store.state.lanes, laneId) && own(store.state.lanes, laneId)!.host === undefined) store.append({ kind: 'system' }, { type: 'agent.awake', laneId, until: null });
   }
 
   // After a turn that changed the app, take the stills again, so the new version has its own pictures to compare.
@@ -546,16 +547,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const version = store.state.laneVersions[lane.id]?.at(-1);
     const completed = new Set(Object.values(store.state.frames).filter(f=>f.laneId===lane.id && f.versionId===version && currentWebCapture(f)).map(f=>webSubjectKey(f.subject.screenId,f.subject.stateId ?? '',f.subject.appearance)));
     const failed = new Set(Object.keys(webSnapshotFailures(store,lane.id,version)));
-    return {version,completed,failed,pending:pendingWebSnapshots(store.state.maps[lane.id],webInterest(lane),completed,failed,fullWebCapture.has(lane.id))};
+    return {version,completed,failed,pending:pendingWebSnapshots(own(store.state.maps, lane.id),webInterest(lane),completed,failed,fullWebCapture.has(lane.id))};
   }
   const sourceRefresh = new SourceRefresh(lanes);
   // A turn whose Stop never came (the agent crashed, the hook failed) is ended while the daemon runs, not only at
   // its next start: until then hand edits make no versions and the other agent cannot take work.
   // Lanes whose folder is gone (a worktree removed) are retired at the same pace, and once at start.
   lanes.retireGone();
-  const staleTurns = setInterval(() => { lanes.endStaleTurns(); lanes.retireGone(); }, 5 * 60_000);
+  const staleTurns = setInterval(guarded('ending stale work', () => { lanes.endStaleTurns(); lanes.retireGone(); }), 5 * 60_000);
   staleTurns.unref();
-  const refreshTimer = setInterval(() => {
+  const refreshTimer = setInterval(guarded('the refresh', () => {
     if (closing) return;
     lanes.refreshListening();
     for (const lane of Object.values(store.state.lanes)) {
@@ -566,7 +567,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           if (q.pending.size && (!webQueueBlocked.has(lane.id) || webQueueBlocked.get(lane.id)!==q.version)) requestCapture(lane,[],undefined,false,true);
         } } catch { /* Removed or temporarily unavailable checkout. */ }
     }
-  }, 5000);
+  }), 5000);
   refreshTimer.unref();
   function requestCapture(lane: Lane, files: ChangedFile[] = [], agent?: 'codex' | 'claude', allWeb = false, background = false) {
     if (closing) return;
@@ -604,7 +605,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   }
   store.subscribe((entry) => {
     if (closing || entry.op.type !== 'version.created') return;
-    const version = entry.op.version, lane = store.state.lanes[version.laneId];
+    const version = entry.op.version, lane = own(store.state.lanes, version.laneId);
     if (!lane || (lane.host !== undefined && lane.host !== lanes.here.host)) return;
     // A moment later: whose words reached the session that made it may be logged just after it.
     setImmediate(() => {
@@ -811,11 +812,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const shareRoute = /^\/projects\/([A-Za-z0-9_-]+)\/share(?:\/(start|cancel|stop))?$/.exec(url.pathname);
       if (shareRoute) {
         const laneId = shareRoute[1]!, action = shareRoute[2];
-        const lane = store.state.lanes[laneId];
+        const lane = own(store.state.lanes, laneId);
         if (!lane || (lane.host && lane.host !== lanes.here.host)) return json(res, 404, { error: 'Not a local project.' });
         const other = (share && share.config.laneId !== laneId) || (['starting', 'waiting'].includes(link.state.phase) && link.laneId !== laneId);
         if (req.method === 'GET' && !action) return json(res, 200, other
-          ? { phase: 'other', project: store.state.lanes[share?.config.laneId ?? link.laneId ?? '']?.title ?? 'another project' }
+          ? { phase: 'other', project: own(store.state.lanes, share?.config.laneId ?? link.laneId ?? '')?.title ?? 'another project' }
           : share ? { phase: 'shared', url: `${share.config.url}/c/${encodeURIComponent(share.config.canvasId)}`, ...share.status }
           : { ...(link.laneId === laneId ? link.state : { phase: 'idle' }), resume: !!projectShare(store.dir, laneId) });
         if (req.method === 'POST' && action) {
@@ -835,7 +836,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // The picks Avec can take back in a project, and taking one back: the owner's own, from the command line.
       const picksRoute = /^\/projects\/([A-Za-z0-9_-]+)\/picks(\/restore)?$/.exec(url.pathname);
       if (picksRoute) {
-        const lane = store.state.lanes[picksRoute[1]!];
+        const lane = own(store.state.lanes, picksRoute[1]!);
         if (!lane || !lanes.isLocal(lane)) return json(res, 404, { error: 'Not a local project.' });
         if (!isOwner(req)) return json(res, 403, { error: OWNER_ONLY });
         if (req.method === 'GET' && !picksRoute[2]) return json(res, 200, { picks: await listPicks(lane.repoRoot) });
@@ -848,10 +849,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
       const webRoute = /^\/projects\/([A-Za-z0-9_-]+)\/web(?:\/(start|stop|snapshots|discover|interest))?$/.exec(url.pathname);
       if (webRoute) {
-        const lane = store.state.lanes[webRoute[1]!];
+        const lane = own(store.state.lanes, webRoute[1]!);
         if (!lane || (lane.host && lane.host !== lanes.here.host)) return json(res, 404, { error: 'Not a local project.' });
         if (req.method === 'GET' && !webRoute[2]) {
-          const map = store.state.maps[lane.id];
+          const map = own(store.state.maps, lane.id);
           const version = store.state.laneVersions[lane.id]?.at(-1);
           const current = new Set(Object.values(store.state.frames).filter(f => f.laneId === lane.id && f.versionId === version && currentWebCapture(f)).map(f => webSubjectKey(f.subject.screenId,f.subject.stateId ?? '',f.subject.appearance)));
           const subjects = webSnapshotSubjects(map,webInterest(lane),fullWebCapture.has(lane.id));
@@ -872,7 +873,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           if (!web.status(lane).running) return json(res, 409, {error:'Start the web preview first.'});
           const body = await readJson(req);
           if (body.subjects !== undefined) {
-            if (!Array.isArray(body.subjects) || body.subjects.length > 12 || body.subjects.some((s: any) => typeof s?.screenId !== 'string' || typeof s?.stateId !== 'string' || (s.appearance !== undefined && s.appearance !== 'light' && s.appearance !== 'dark') || !store.state.maps[lane.id]?.screens.some(screen => screen.id === s.screenId && screen.states.some(t => t.id === s.stateId && t.web)))) return json(res,400,{error:'Choose up to 12 mapped web states.'});
+            if (!Array.isArray(body.subjects) || body.subjects.length > 12 || body.subjects.some((s: any) => typeof s?.screenId !== 'string' || typeof s?.stateId !== 'string' || (s.appearance !== undefined && s.appearance !== 'light' && s.appearance !== 'dark') || !own(store.state.maps, lane.id)?.screens.some(screen => screen.id === s.screenId && screen.states.some(t => t.id === s.stateId && t.web)))) return json(res,400,{error:'Choose up to 12 mapped web states.'});
             const keys = body.subjects.map((s: any) => webSubjectKey(s.screenId,s.stateId,s.appearance));
             if(webRoute[2]==='snapshots') {
               const requested=requestedWeb(lane);for(const key of keys)requested.add(key);
@@ -1004,15 +1005,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const identity = typeof token === 'string' ? conversations.identity(token) : undefined;
         if (token && !identity) return json(res, 403, { error: 'This agent session has ended.' });
         // Without a managed session's token, the reply must name a session this daemon knows in the thread's lane.
-        const threadLane = store.state.threads[String(body.thread ?? '')]?.anchor.laneId;
-        if (threadLane && store.state.lanes[threadLane]) runs.carry(identity?.sessionId ?? (typeof body.session === 'string' ? body.session : ''), store.state.lanes[threadLane]!);
+        const threadLane = own(store.state.threads, String(body.thread ?? ''))?.anchor.laneId;
+        if (threadLane && own(store.state.lanes, threadLane)) runs.carry(identity?.sessionId ?? (typeof body.session === 'string' ? body.session : ''), own(store.state.lanes, threadLane)!);
         if (!identity && threadLane && !(typeof body.session === 'string' && lanes.knowsSession(body.session, threadLane))) return json(res, 403, { error: 'Reply from an agent session working in this lane.' });
         return json(res, 200, lanes.reply(String(body.thread ?? ''), String(body.text ?? ''), String(body.status ?? ''), identity ?? { agent: body.agent === 'codex' ? 'codex' : 'claude', ...(typeof body.session === 'string' ? { sessionId: body.session } : {}) }, typeof body.receipt === 'string' ? body.receipt : undefined));
       }
       if (req.method === 'GET' && url.pathname === '/tools/context') {
         const thread = url.searchParams.get('thread') ?? '';
         const token = req.headers['x-avec-session'];
-        if (token && (typeof token !== 'string' || conversations.identity(token)?.laneId !== store.state.threads[thread]?.anchor.laneId)) return json(res, 403, { error: 'That thread is not in this agent’s lane.' });
+        if (token && (typeof token !== 'string' || conversations.identity(token)?.laneId !== own(store.state.threads, thread)?.anchor.laneId)) return json(res, 403, { error: 'That thread is not in this agent’s lane.' });
         return json(res, 200, await lanes.context(thread, (typeof token === 'string' ? conversations.identity(token) : undefined) ?? { agent: url.searchParams.get('agent') === 'codex' ? 'codex' : 'claude', ...(url.searchParams.get('session') ? { sessionId: url.searchParams.get('session')! } : {}) }));
       }
       // A woken agent asking its owner to allow something. Answered when the owner does, or no after a while; the
@@ -1046,7 +1047,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // Try again on a card Avec could not read, from the owner's own page (the owner check above): read again, never built.
       if (req.method === 'POST' && url.pathname === '/runs/recheck') {
         const body = await readJson(req);
-        const lane = store.state.lanes[String(body.laneId ?? '')];
+        const lane = own(store.state.lanes, String(body.laneId ?? ''));
         if (!lane || !localLanes().some((l) => l.id === lane.id)) return json(res, 404, { error: 'No such project on this Mac.' });
         runs.recheck(lane);
         await runs.answered();
@@ -1056,7 +1057,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // updated for this Mac; the chat then has to be restarted to load it.
       if (req.method === 'POST' && url.pathname === '/claude/fix') {
         const body = await readJson(req);
-        const lane = store.state.lanes[String(body.laneId ?? '')];
+        const lane = own(store.state.lanes, String(body.laneId ?? ''));
         if (!lane || !localLanes().some((l) => l.id === lane.id)) return json(res, 404, { error: 'No such project on this Mac.' });
         const error = await fixClaude();
         if (error) return json(res, 500, { error });
@@ -1069,14 +1070,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (req.method === 'POST' && url.pathname === '/tools/show') {
         const body = await readJson(req);
         const asker = typeof body.session === 'string' ? body.session : '';
-        const lane = store.state.lanes[lanes.sessionLane(asker) ?? ''] ?? lanes.laneAt(String(body.cwd ?? ''));
+        const lane = own(store.state.lanes, lanes.sessionLane(asker) ?? '') ?? lanes.laneAt(String(body.cwd ?? ''));
         if (!lane) return json(res, 404, { error: 'Not a lane on this Mac.' });
         // The calling chat's own project only, as builds are.
         if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A chat shows only its own project.' });
         const threadId = typeof body.thread === 'string' && body.thread ? body.thread : undefined;
         const screen = typeof body.screen === 'string' && body.screen ? body.screen : undefined;
-        if (threadId && store.state.threads[threadId]?.anchor.laneId !== lane.id) return json(res, 404, { error: 'No such thread on this lane.' });
-        const screens = store.state.maps[lane.id]?.screens ?? [];
+        if (threadId && own(store.state.threads, threadId)?.anchor.laneId !== lane.id) return json(res, 404, { error: 'No such thread on this lane.' });
+        const screens = own(store.state.maps, lane.id)?.screens ?? [];
         const found = screen ? screens.find((s) => s.id === screen) ?? screens.find((s) => s.title?.toLowerCase() === screen.toLowerCase()) : undefined;
         if (screen && !found) return json(res, 404, { error: `No screen ${screen.slice(0, 80)} in this lane's map. Screens: ${screens.slice(0, 30).map((s) => s.id).join(', ')}.` });
         if (!threadId && !found) return json(res, 400, { error: 'Name a screen or a thread.' });
@@ -1095,7 +1096,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (req.method === 'GET' && url.pathname === '/tools/lane') {
         const at = (cwd: string | null) => (cwd ? lanes.laneAt(cwd) : undefined);
         const asker = url.searchParams.get('session') || (url.searchParams.get('codex') === '1' ? runningCodexSession() ?? '' : '');
-        const sessionLane = store.state.lanes[lanes.sessionLane(asker) ?? ''];
+        const sessionLane = own(store.state.lanes, lanes.sessionLane(asker) ?? '');
         const lane = at(url.searchParams.get('cwd')) ?? sessionLane ?? at(url.searchParams.get('fallback'));
         if (lane) runs.carry(asker, lane);
         return lane ? json(res, 200, { cwd: lane.repoRoot }) : json(res, 404, { error: 'Not a lane on this Mac.' });
@@ -1154,7 +1155,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // else's code running on this Mac as its owner, so the owner says yes to each build version, never to a person.
       if (req.method === 'GET' && url.pathname === '/builds') {
         return json(res, 200, { builds: Object.entries(store.state.builds).map(([laneId, b]) => {
-          const lane = store.state.lanes[laneId];
+          const lane = own(store.state.lanes, laneId);
           const mine = !lane?.host || lane.host === lanes.here.host;
           return { lane: laneId, title: lane?.title, owner: lane?.owner, ownerName: lane ? ownerName(lane) : undefined, mine, ...b, ...(mine ? {} : { warning: pullWarning(lane) }) };
         }) });
@@ -1162,7 +1163,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (req.method === 'POST' && url.pathname === '/pull') {
         const body = await readJson(req);
         if (!share) throw new Error('This Mac is not on a shared canvas. Run `avec share` first.');
-        const lane = store.state.lanes[String(body.lane ?? '')];
+        const lane = own(store.state.lanes, String(body.lane ?? ''));
         if (!lane) throw new Error('There is no such lane.');
         const build = store.state.builds[lane.id];
         if (!build) throw new Error('That lane has no build to pull yet. Its Mac publishes one when it next builds.');
@@ -1311,13 +1312,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // Touches, keys and the home button from a canvas to the lane's simulator. Dropped while a capture has it.
   const touches = new WebSocketServer({ noServer: true });
   function drive(ws: WebSocket, project?: string): void {
-    ws.on('message', (raw) => {
+    ws.on('message', guarded('a simulator input', (raw) => {
       const input = parseInput(String(raw));
       const live = liveSimulator(project);
       if (!input || !live || live.sim.queue.busy || deviceQueue(live.sim.udid).busy) return;
       const sent = input.type === 'key' ? live.sim.key(input.phase, input.usage) : input.type === 'button' ? live.sim.home() : live.sim.touch(input.type, input.x, input.y);
       sent.catch(() => undefined);
-    });
+    }));
   }
 
   function serve(ws: WebSocket, viewer = false): void {
@@ -1338,7 +1339,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let unprogress: (() => void) | undefined;
     let unchat: (() => void) | undefined;
     let conversationStops: (() => void)[] = [];
-    ws.on('message', (raw) => {
+    ws.on('message', guarded('a canvas message', (raw) => {
       // A page checking its line is alive, as the room answers it.
       if (String(raw) === 'ping') return void (ws.readyState === ws.OPEN && ws.send('pong'));
       const message = parseClientMessage(String(raw));
@@ -1398,7 +1399,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const op = admit(message.op, store.state, actor, (hash) => store.hasImage(hash), Date.now(), lanes.here, canvasOwner);
       if (typeof op === 'string') return void send({ t: 'reject', id: message.id, reason: op });
       send({ t: 'ack', id: message.id, seq: store.append(actor, op).seq });
-    });
+    }));
     ws.on('close', () => {
       unsubscribe?.();
       unlisten?.();
@@ -1422,7 +1423,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     rmSync(join(store.dir, RESUME_PREVIEWS), { force: true });
     if (typeof saved.at === 'number' && Date.now() - saved.at < 15 * 60_000 && Array.isArray(saved.lanes)) {
       for (const id of saved.lanes) {
-        const lane = typeof id === 'string' ? store.state.lanes[id] : undefined;
+        const lane = typeof id === 'string' ? own(store.state.lanes, id) : undefined;
         if (lane && lanes.isLocal(lane)) void runs.mayRunNow(lane, true).then((wait) => wait ? undefined : web.start(lane).then(() => requestCapture(lane)), () => undefined);
       }
     }
@@ -1435,7 +1436,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     share?.stop(); broadcast?.stop();
     share = config ? new Share(store, lanes, config, me.id, chats, conversations) : undefined;
     broadcast = config ? new Broadcast(store, lanes, config, () => {
-      const configured = Object.keys(settings.devices).filter(id => (!config.laneId || config.laneId === id) && store.state.lanes[id] && !store.state.lanes[id]!.host);
+      const configured = Object.keys(settings.devices).filter(id => (!config.laneId || config.laneId === id) && own(store.state.lanes, id) && !own(store.state.lanes, id)!.host);
       const live = configured.length === 1 ? liveSimulator(configured[0]) : undefined;
       return live && { laneId: live.lane.id, sim: live.sim };
     }) : undefined;

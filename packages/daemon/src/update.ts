@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { compareVersions } from './readiness.ts';
 import { RELEASE_PUBLIC_KEY } from './release-key.ts';
+import { guarded } from './guard.ts';
 
 /** Where releases come from. A fork changes this one line. */
 export const REPO = 'ocho-git/avec';
@@ -231,7 +232,7 @@ export class UpdateChecker {
     if (this.off || this.#timer) return;
     void this.check();
     // Hourly: the check itself asks GitHub once a day; an update waiting for an idle moment is looked at each time.
-    this.#timer = setInterval(() => void this.check(), DAY / 24);
+    this.#timer = setInterval(guarded('the update check', () => this.check()), DAY / 24);
     this.#timer.unref();
   }
 

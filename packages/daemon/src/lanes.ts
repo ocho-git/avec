@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import sharp from 'sharp';
 import {
-  asksIn, capReply, commentsOf, mayReachAgent, overlayProgress,
+  asksIn, capReply, commentsOf, mayReachAgent, overlayProgress, own,
   type Actor, type AgentKind, type CanvasState, type Comment, type ElementRegion, type Frame, type Here, type Id, type Lane, type LogEntry, type ReplyStatus, type SelectedPick, type Thread,
 } from '@avec/protocol';
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
@@ -231,7 +231,7 @@ export class Lanes {
     for (const lanes of byRepo.values()) {
       const kept = new Map<Id, Set<number>>();
       for (const lane of lanes) {
-        const versions = (state.laneVersions[lane.id] ?? []).map((id) => state.versions[id]).filter((v) => v !== undefined);
+        const versions = (state.laneVersions[lane.id] ?? []).map((id) => own(state.versions, id)).filter((v) => v !== undefined);
         const ns = new Set(versions.slice(-KEEP_VERSIONS).map((v) => v.n));
         for (const v of versions) if (needed.has(v.id)) ns.add(v.n);
         kept.set(lane.id, ns);
@@ -241,7 +241,7 @@ export class Lanes {
         if (version) {
           const ns = kept.get(version[1]!);
           if (ns) return ns.has(Number(version[2]));
-          return !state.lanes[version[1]!]?.retiredAt;
+          return !own(state.lanes, version[1]!)?.retiredAt;
         }
         const take = /^refs\/avec\/takes\/([^/]+)\//.exec(ref);
         if (take) return keepTakes.has(take[1]!);
@@ -405,10 +405,10 @@ export class Lanes {
       if (only && !only(sessionId)) continue;
       const turn = state.turns[turnId];
       // Only this Mac's own turns: another Mac ends its own. Quiet for that long counts from the last sign of life.
-      if (!turn || !this.isLocal(state.lanes[turn.laneId])) continue;
+      if (!turn || !this.isLocal(own(state.lanes, turn.laneId))) continue;
       if (now - this.lastSign(sessionId) < olderThanMs) continue;
       // What it ran since its last hook is not known: it counts as having run a tool that may change files (runs.ts).
-      this.onTool?.(sessionId, 'a turn that never said it stopped', [state.lanes[turn.laneId]!]);
+      this.onTool?.(sessionId, 'a turn that never said it stopped', [own(state.lanes, turn.laneId)!]);
       this.store.append(system, { type: 'turn.ended', laneId: turn.laneId, sessionId, summary: '' });
       ended++;
     }
@@ -433,7 +433,7 @@ export class Lanes {
     const running = Object.values(state.turns).filter((t) => t.laneId === lane.id && t.endedAt === undefined && state.running[t.sessionId] === t.id);
     if (running.length && !midTurn) return undefined;
     const versions = state.laneVersions[lane.id] ?? [];
-    const last = state.versions[versions.at(-1) ?? ''];
+    const last = own(state.versions, versions.at(-1) ?? '');
     const tree = this.snap(lane);
     if (!last || last.tree === tree) return undefined;
     const files = diffTrees(lane.repoRoot, last.tree, tree).map((f) => ({ ...f, source: 'git' as const }));
@@ -586,8 +586,8 @@ export class Lanes {
     // A worktree of a project its owner already allowed needs no card of its own while everything that decides what
     // its build runs is as it was at the commit it was cut from. Judged again before every build (`fresh`), never
     // recorded as a yes: one changed file and the card is back.
-    const project = gate ? this.store.state.lanes[gate] : undefined;
-    const lane = this.store.state.lanes[laneId];
+    const project = gate ? own(this.store.state.lanes, gate) : undefined;
+    const lane = own(this.store.state.lanes, laneId);
     if (project && lane && this.isLocal(lane) && this.newCheckout(project.id) === undefined && this.#sameBuildInputs(lane, project, fresh)) return undefined;
     if (gate) return gate;
     // No record at all: a lane in a git worktree waits for its yes all the same, so a gate lost on the way fails closed.
@@ -647,7 +647,7 @@ export class Lanes {
     let retired = 0;
     for (const lane of Object.values(this.store.state.lanes)) {
       if (!this.isLocal(lane) || lane.retiredAt || existsSync(lane.repoRoot)) continue;
-      const home = this.store.state.lanes[lane.project ?? ''];
+      const home = own(this.store.state.lanes, lane.project ?? '');
       if (home && existsSync(home.repoRoot)) {
         try {
           dropRefs(home.repoRoot, `refs/avec/${lane.id}/`);
@@ -695,7 +695,7 @@ export class Lanes {
   #runningHere(sessionId: string): Id | undefined {
     const turnId = this.store.state.running[sessionId];
     const turn = this.store.state.turns[turnId ?? ''];
-    return turn && this.isLocal(this.store.state.lanes[turn.laneId]) ? turnId : undefined;
+    return turn && this.isLocal(own(this.store.state.lanes, turn.laneId)) ? turnId : undefined;
   }
 
   /** The Claude model the lane's agent last answered with, when this daemon has seen it work since it started. */
@@ -721,7 +721,7 @@ export class Lanes {
   /** The selection in lines, from what this Mac knows; undefined when the ids name nothing of this lane's. */
   #selectionWords(laneId: Id, pick: SelectedPick): string[] | undefined {
     const state = this.store.state;
-    const map = state.maps[laneId];
+    const map = own(state.maps, laneId);
     const plain = (text: string | undefined, max = 120) => text?.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) || undefined;
     const screenWords = (screenId: string | undefined, stateId: string | undefined) => {
       if (!screenId) return 'the canvas, not on a screen';
@@ -731,18 +731,16 @@ export class Lanes {
     };
     if ('threadId' in pick) {
       // Nothing a person wrote in it: not its text, not its anchor (an element, a page label or a screen id are the
-      // opener's to set). Its screen only as the map names it, and who opened it; the agent reads the thread through
-      // read_comment_context, which fences and marks it as always.
-      const thread = state.threads[pick.threadId];
+      // opener's to set), not even who opened it. Its id and its screen only as the map names it; the agent reads the
+      // thread through read_comment_context, which fences and marks it as always.
+      const thread = own(state.threads, pick.threadId);
       if (!thread || thread.anchor.laneId !== laneId) return undefined;
       const screen = map?.screens.find((s) => s.id === thread.anchor.screenId);
-      const opener = Object.values(state.comments).filter((c) => c.threadId === thread.id).sort((a, b) => a.createdAt - b.createdAt)[0]?.author;
-      const name = opener && opener.kind === 'person' ? quote(opener.name, 40) : opener ? (opener.kind === 'agent' ? opener.agent : undefined) : undefined;
-      return [`The comment thread ${thread.id}${screen ? ` on ${plain(screen.title) ?? screen.id}` : ''}${name ? `, opened by ${name}` : ''}. Read it with read_comment_context.`];
+      return [`The comment thread ${thread.id}${screen ? ` on ${plain(screen.title) ?? screen.id}` : ''}. Read it with read_comment_context.`];
     }
-    const frame = state.frames[pick.frameId];
+    const frame = own(state.frames, pick.frameId);
     if (!frame || frame.laneId !== laneId) return undefined;
-    const region = pick.region === undefined ? undefined : frame.regions[pick.region];
+    const region = pick.region === undefined ? undefined : Number.isInteger(pick.region) && pick.region >= 0 ? frame.regions[pick.region] : undefined;
     if (pick.region !== undefined && !region) return undefined;
     const lines = [`Screen: ${screenWords(frame.subject.screenId, frame.subject.stateId)}`];
     if (region) {
@@ -990,7 +988,7 @@ export class Lanes {
   #snapshotTurn(lane: Lane, sessionId: string, session: Session, summary: string): Id | undefined {
     const state = this.store.state;
     const versions = state.laneVersions[lane.id] ?? [];
-    const lastTree = state.versions[versions.at(-1) ?? '']?.tree;
+    const lastTree = own(state.versions, versions.at(-1) ?? '')?.tree;
     const tree = this.snap(lane);
     const before = session.baseTree ?? lastTree;
     if (!before || before === tree) return undefined;
@@ -1015,16 +1013,16 @@ export class Lanes {
   #onEntry(entry: LogEntry): void {
     const op = entry.op;
     if ((op.type === 'thread.opened' || op.type === 'comment.added') && op.comment.author.kind === 'person') {
-      const laneId = this.store.state.threads[op.comment.threadId]?.anchor.laneId;
+      const laneId = own(this.store.state.threads, op.comment.threadId)?.anchor.laneId;
       if (laneId) this.#flush(laneId); // Hands over only what is waiting for the agent; a plain note is not.
     }
     if (op.type === 'thread.reopened' || op.type === 'thread.released') {
-      const laneId = this.store.state.threads[op.threadId]?.anchor.laneId;
+      const laneId = own(this.store.state.threads, op.threadId)?.anchor.laneId;
       if (laneId) this.#flush(laneId);
     }
     // The owner approved a waiting comment, or let someone prompt: what was held back may go now.
     if (op.type === 'comment.answered') {
-      const laneId = this.store.state.threads[this.store.state.comments[op.commentId]?.threadId ?? '']?.anchor.laneId;
+      const laneId = own(this.store.state.threads, this.store.state.comments[op.commentId]?.threadId ?? '')?.anchor.laneId;
       if (laneId) this.#flush(laneId);
     }
     if (op.type === 'member.removed') this.#dropUnreachable();
@@ -1075,7 +1073,7 @@ export class Lanes {
     for (const [key, f] of this.#inFlight) {
       const commentId = key.slice(0, key.lastIndexOf(':'));
       if (sessionId !== undefined && f.sessionId !== sessionId) continue;
-      if (threadId !== undefined && this.store.state.comments[commentId]?.threadId !== threadId) continue;
+      if (threadId !== undefined && own(this.store.state.comments, commentId)?.threadId !== threadId) continue;
       if (agent !== undefined && f.agent !== agent) continue;
       done.push({ key, ...f });
     }
@@ -1112,7 +1110,7 @@ export class Lanes {
   /** Drops what is on its way to sessions from someone who may no longer reach the agent (they left the canvas). */
   #dropUnreachable(): void {
     for (const [key, f] of this.#inFlight) {
-      const comment = this.store.state.comments[key.slice(0, key.lastIndexOf(':'))];
+      const comment = own(this.store.state.comments, key.slice(0, key.lastIndexOf(':')));
       if (comment && mayReachAgent(this.store.state, comment, this.here) !== 'yes') {
         this.#inFlight.delete(key);
       }
@@ -1264,7 +1262,7 @@ export class Lanes {
    */
   wait(sessionId: string): { result: Promise<WaitResult>; cancel: () => void } {
     const session = this.#sessions.get(sessionId) ?? this.#recall(sessionId);
-    if (!session || !this.isLocal(this.store.state.lanes[session.laneId])) return { result: Promise.resolve({ status: 410 }), cancel: () => {} };
+    if (!session || !this.isLocal(own(this.store.state.lanes, session.laneId))) return { result: Promise.resolve({ status: 410 }), cancel: () => {} };
     if (this.nativeActive(session.laneId, session.agent)) return { result: Promise.resolve({ status: 410 }), cancel: () => {} };
     this.#waiters.get(sessionId)?.finish({ status: 409 }); // One waiter per session.
     const laneId = session.laneId;
@@ -1313,12 +1311,12 @@ export class Lanes {
   sessionLane(sessionId: string): Id | undefined {
     if (!sessionId) return undefined;
     const laneId = (this.#sessions.get(sessionId) ?? this.#recall(sessionId))?.laneId;
-    return laneId && this.isLocal(this.store.state.lanes[laneId]) ? laneId : undefined;
+    return laneId && this.isLocal(own(this.store.state.lanes, laneId)) ? laneId : undefined;
   }
 
   /** Whether this daemon knows `sessionId` as an agent session of this lane: by its hooks, the log, a woken turn or a linked chat. */
   knowsSession(sessionId: string, laneId: Id): boolean {
-    if (!sessionId || !this.isLocal(this.store.state.lanes[laneId])) return false;
+    if (!sessionId || !this.isLocal(own(this.store.state.lanes, laneId))) return false;
     if (this.sessionLane(sessionId) === laneId) return true;
     if (this.#woken.has(sessionId) && [...this.#inFlight.values()].some((f) => f.sessionId === sessionId && f.laneId === laneId)) return true;
     return (['claude', 'codex'] as const).some((agent) => this.store.meta(`native:${laneId}:${agent}`) === sessionId || this.store.meta(`binding:${laneId}:${agent}`) === sessionId);
@@ -1442,10 +1440,10 @@ export class Lanes {
    */
   #recall(sessionId: string): Session | undefined {
     // Only this Mac's own turns: another Mac's log can name any session.
-    const turns = Object.values(this.store.state.turns).filter((t) => t.sessionId === sessionId && this.isLocal(this.store.state.lanes[t.laneId]));
+    const turns = Object.values(this.store.state.turns).filter((t) => t.sessionId === sessionId && this.isLocal(own(this.store.state.lanes, t.laneId)));
     const last = turns.sort((a, b) => b.startedAt - a.startedAt)[0];
     const kept = JSON.parse(this.store.meta(`session-lane:${sessionId}`) ?? 'null') as { laneId: Id; agent: AgentKind } | null;
-    const laneId = kept && this.isLocal(this.store.state.lanes[kept.laneId]) ? kept.laneId : last?.laneId;
+    const laneId = kept && this.isLocal(own(this.store.state.lanes, kept.laneId)) ? kept.laneId : last?.laneId;
     if (!laneId) return undefined;
     const session: Session = { laneId, agent: kept?.agent ?? last?.agent ?? 'claude', lastSeen: Math.max(last?.endedAt ?? last?.startedAt ?? 0, Number(this.store.meta(`last-seen:${sessionId}`) ?? 0)) };
     this.#sessions.set(sessionId, session);
@@ -1457,14 +1455,14 @@ export class Lanes {
   /** The agent's reply to a thread: one line, capped here so it does not depend on the model. Returns what was posted. */
   reply(threadId: Id, text: string, status: string, identity?: { agent: AgentKind; sessionId?: string; laneId?: string }, receipt?: string): { text: string; status: ReplyStatus } {
     const state = this.store.state;
-    const thread = state.threads[threadId];
+    const thread = own(state.threads, threadId);
     if (!thread) throw new Error(`There is no thread ${threadId}.`);
     if (identity?.laneId && identity.laneId !== thread.anchor.laneId) throw new Error('That thread belongs to another lane.');
-    if (!this.isLocal(state.lanes[thread.anchor.laneId])) throw new Error('That thread is on a lane of another Mac.');
+    if (!this.isLocal(own(state.lanes, thread.anchor.laneId))) throw new Error('That thread is on a lane of another Mac.');
     if (!statuses.includes(status as ReplyStatus)) throw new Error(`Status must be one of: ${statuses.join(', ')}.`);
     const line = capReply(text);
     if (!line) throw new Error('The reply is empty.');
-    const lane = state.lanes[thread.anchor.laneId];
+    const lane = own(state.lanes, thread.anchor.laneId);
     const agent = identity?.agent ?? 'claude';
     // Every reply answers a read: without one, replies would have no limit (one read allows one reply, below).
     if (!receipt) throw new Error(READ_FIRST);
@@ -1496,10 +1494,10 @@ export class Lanes {
   /** Everything the agent needs to act on a thread: the comments, where it is pinned, and pictures on disk. */
   async context(threadId: Id, identity?: { agent: AgentKind; sessionId?: string }): Promise<object> {
     const state = this.store.state;
-    const thread = state.threads[threadId];
+    const thread = own(state.threads, threadId);
     if (!thread) throw new Error(`There is no thread ${threadId}.`);
     // Only threads on this Mac's own lanes: another Mac's are its agents' to read, and its folder is not here.
-    if (!this.isLocal(state.lanes[thread.anchor.laneId])) throw new Error('That thread is on a lane of another Mac.');
+    if (!this.isLocal(own(state.lanes, thread.anchor.laneId))) throw new Error('That thread is on a lane of another Mac.');
     // Reading the thread shows the agent has what was offered in it.
     this.#ack(identity?.sessionId, threadId, identity?.agent ?? 'claude');
     // Freeze before awaiting image conversion: a comment arriving during that work is for the next read.
@@ -1513,12 +1511,12 @@ export class Lanes {
     this.store.setMeta(`read:${receipt}`, JSON.stringify({ threadId, agent: identity?.agent ?? 'claude', sessionId: identity?.sessionId, commentIds: comments.filter((c) => c.author.kind === 'person').map((c) => c.id) }));
     this.work.received(thread.anchor.laneId, identity?.agent ?? 'claude', identity?.sessionId, comments.map((c) => c.id));
     const frame = this.#stillOf(thread);
-    const pageScreen = thread.anchor.web ? state.maps[thread.anchor.laneId]?.screens.find(s => s.states.some(t => t.web?.path.split(/[?#]/)[0] === thread.anchor.web!.path.split(/[?#]/)[0])) : undefined;
+    const pageScreen = thread.anchor.web ? own(state.maps, thread.anchor.laneId)?.screens.find(s => s.states.some(t => t.web?.path.split(/[?#]/)[0] === thread.anchor.web!.path.split(/[?#]/)[0])) : undefined;
     const region = frame && thread.anchor.element ? frame.regions.find((r) => r.identifier === thread.anchor.element) : undefined;
     const stored = frame ? this.store.image(frame.image.hash) : undefined;
     // Pictures are handed over inside the lane's own folder. Anywhere else, the agent's harness asks its
     // owner for permission to read them, and an idle session woken by a comment would sit at that prompt.
-    const lane = state.lanes[thread.anchor.laneId];
+    const lane = own(state.lanes, thread.anchor.laneId);
     const dir = lane ? contextDir(lane.repoRoot) : undefined;
     let image: string | undefined;
     if (stored && dir) {
@@ -1539,7 +1537,7 @@ export class Lanes {
       componentSource: cap(region?.source, 500),
       parentElement: cap(region?.parent, 500),
       element: cap(thread.anchor.element, 500),
-      sourceFile: thread.anchor.web ? pageScreen?.source : frame?.sourceFile ?? state.maps[thread.anchor.laneId]?.screens.find(s => s.id === thread.anchor.screenId)?.source,
+      sourceFile: thread.anchor.web ? pageScreen?.source : frame?.sourceFile ?? own(state.maps, thread.anchor.laneId)?.screens.find(s => s.id === thread.anchor.screenId)?.source,
       ...(thread.anchor.web ? { web: { ...thread.anchor.web, path: cap(thread.anchor.web.path, 2048), label: cap(thread.anchor.web.label, 200), selector: cap(thread.anchor.element, 500), untrusted: true }, livePreview: thread.anchor.web.mode !== 'saved' } : {}),
       sourceLine: frame?.sourceLine,
       // The agent is shown only what may reach it. A comment still waiting for the owner is not in its context.
@@ -1589,14 +1587,14 @@ export class Lanes {
 
   /** The still a thread is pinned to: its own reference when that is on the thread's lane, else its screen's. */
   #stillOf(thread: Thread): Frame | undefined {
-    const reference = this.store.state.frames[thread.anchor.web?.referenceFrameId ?? ''];
+    const reference = own(this.store.state.frames, thread.anchor.web?.referenceFrameId ?? '');
     return reference && reference.laneId === thread.anchor.laneId ? reference : this.#frameFor(thread);
   }
 
   #frameFor(thread: Thread): Frame | undefined {
     const { laneId, screenId, stateId, appearance } = thread.anchor;
     if (!screenId) return undefined;
-    const frames = Object.values(this.store.state.current[laneId] ?? {}).map((id) => this.store.state.frames[id]).filter((f): f is Frame => !!f && (f.subject.appearance ?? 'light') === (appearance ?? 'light'));
+    const frames = Object.values(this.store.state.current[laneId] ?? {}).map((id) => own(this.store.state.frames, id)).filter((f): f is Frame => !!f && (f.subject.appearance ?? 'light') === (appearance ?? 'light'));
     return frames.find((f) => f.subject.screenId === screenId && f.subject.stateId === stateId) ?? frames.find((f) => f.subject.screenId === screenId);
   }
 

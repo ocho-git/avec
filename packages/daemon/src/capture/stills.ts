@@ -1,7 +1,7 @@
 // Turns captures into frames in the log: store the picture, compare it with the version before, append.
 // The work runs behind the capture loop, in order, so the simulator moves on to the next screen while
 // the last picture is being packed and compared.
-import { subjectKey, type CanvasState, type ElementRegion, type Frame, type FrameSubject, type Id, type Lane } from '@avec/protocol';
+import { own, subjectKey, type CanvasState, type ElementRegion, type Frame, type FrameSubject, type Id, type Lane } from '@avec/protocol';
 import { newId } from '../ids.ts';
 import type { Store } from '../store.ts';
 import { compareStills, statusBarPoints } from './diff.ts';
@@ -83,7 +83,7 @@ export class Stills {
 /** The newest still of the same subject from an earlier version of the lane, to compare against. */
 export function previousFrame(state: CanvasState, frame: Frame): Frame | undefined {
   const key = subjectKey(frame.subject);
-  const n = (id: Id) => state.versions[id]?.n ?? 0;
+  const n = (id: Id) => own(state.versions, id)?.n ?? 0;
   return Object.values(state.frames)
     .filter((f) => f.laneId === frame.laneId && f.versionId !== frame.versionId && subjectKey(f.subject) === key && n(f.versionId) < n(frame.versionId))
     .sort((a, b) => n(b.versionId) - n(a.versionId) || b.capturedAt - a.capturedAt)[0];
@@ -94,7 +94,7 @@ export function previousFrame(state: CanvasState, frame: Frame): Frame | undefin
  * before it, from the newest still of the same subject in `baseline`.
  */
 export async function markChange(store: Store, frame: Frame, baseline?: Id): Promise<void> {
-  const before = previousFrame(store.state, frame) ?? (baseline ? store.state.frames[store.state.current[baseline]?.[subjectKey(frame.subject)] ?? ''] : undefined);
+  const before = previousFrame(store.state, frame) ?? (baseline ? own(store.state.frames, store.state.current[baseline]?.[subjectKey(frame.subject)] ?? '') : undefined);
   if (!before || before.image.hash === frame.image.hash) return;
   // A density or capture-chrome upgrade is a new baseline, not an application change.
   if (frame.source === 'web' && (before.image.scale !== frame.image.scale || before.webCapture?.chromeVersion !== frame.webCapture?.chromeVersion)) return;

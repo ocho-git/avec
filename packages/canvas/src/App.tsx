@@ -1854,7 +1854,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               ...(run.since !== undefined ? { asked: when(run.since) } : {}),
               ...(run.again ? { again: true } : {}),
               ...(run.unread ? { unread: run.unread } : {}),
-              ...(source === 'daemon' ? { mayRecheck: true } : {}),
+              ...(source === 'daemon' && store.ownerPage() ? { mayRecheck: true } : {}),
               ...(run.working && runOpen(run) ? { working: true } : {}),
               ...(web && !web.command?.length ? { ownServer: true } : {}),
               untrusted: room && !trustedHere(state, lane.host) ? untrustedLine(mine ? 'your Mac' : mac) : null,

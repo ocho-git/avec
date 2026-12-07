@@ -1,7 +1,7 @@
 // Private, durable Codex conversations. Canvas ops contain only lifecycle and short comment replies.
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { conversationKey, levelOn, maySeeChat, mayUseConversation, ownsLane, type ChatItem, type ChatRequest, type ChatTarget, type ConversationCommand, type ConversationResult, type ConversationStatus, type ConversationUpdate, type Id } from '@avec/protocol';
+import { own, conversationKey, levelOn, maySeeChat, mayUseConversation, ownsLane, type ChatItem, type ChatRequest, type ChatTarget, type ConversationCommand, type ConversationResult, type ConversationStatus, type ConversationUpdate, type Id } from '@avec/protocol';
 import { mask } from './approvals.ts';
 import { panelRequest } from './delivery.ts';
 import { CodexRpc, type Rpc, type RpcEvent, type RpcHandlers } from './codex/rpc.ts';
@@ -59,21 +59,21 @@ export class Conversations {
       const op = entry.op;
       const starter = entry.actor.kind === 'person' ? entry.actor : undefined;
       if (op.type === 'thread.opened' || op.type === 'comment.added') {
-        const laneId = store.state.threads[op.comment.threadId]?.anchor.laneId;
+        const laneId = own(store.state.threads, op.comment.threadId)?.anchor.laneId;
         if (laneId) this.#pickUp(laneId, starter);
         if (op.comment.reply) for (const id of Object.keys(store.state.lanes)) this.#pickUp(id);
       } else if (op.type === 'thread.reopened' || op.type === 'thread.released') {
-        const laneId = store.state.threads[op.threadId]?.anchor.laneId;
+        const laneId = own(store.state.threads, op.threadId)?.anchor.laneId;
         if (laneId) this.#pickUp(laneId, starter);
       } else if (op.type === 'comment.answered') {
-        const laneId = store.state.threads[store.state.comments[op.commentId]?.threadId ?? '']?.anchor.laneId;
+        const laneId = own(store.state.threads, store.state.comments[op.commentId]?.threadId ?? '')?.anchor.laneId;
         if (laneId) this.#pickUp(laneId, starter);
       } else if (op.type === 'grant.changed') {
         for (const laneId of Object.keys(store.state.lanes)) this.#pickUp(laneId, starter);
       }
       if (op.type !== 'agent.wakeAsked' || entry.actor.kind !== 'person') return;
-      if ((op.agent ?? store.state.lanes[op.laneId]?.agent) !== 'codex') return;
-      const lane = store.state.lanes[op.laneId];
+      if ((op.agent ?? own(store.state.lanes, op.laneId)?.agent) !== 'codex') return;
+      const lane = own(store.state.lanes, op.laneId);
       if (!lane || (lane.host && lane.host !== lanes.here.host) || levelOn(store.state, lane, entry.actor.id, lanes.here) < 3) return;
       const target = { laneId: op.laneId, agent: 'codex' as const };
       this.#enqueue(this.#get(target), { id: `wake-${entry.seq}`, target, action: 'wake' }, entry.actor, true);
@@ -108,7 +108,7 @@ export class Conversations {
   }
   #pickUp(laneId: string, starter?: { id: string; name: string }): void {
     if (this.#stopped) return;
-    const lane = this.#store.state.lanes[laneId];
+    const lane = own(this.#store.state.lanes, laneId);
     if (!lane || (lane.host && lane.host !== this.#lanes.here.host)) return;
     if (this.#linking.has(laneId)) return;
     if (this.#lanes.work.get(laneId, 'codex')?.phase === 'paused') return;
@@ -173,7 +173,7 @@ export class Conversations {
     this.#store.setMeta(outboxKey, JSON.stringify(outbox));
     l.status = { ...this.#attachedStatus(laneId), phase: 'queued', note: 'Sending to your Codex chat…' }; this.#emit(l);
     let succeeded = false;
-    const job = this.#desktop.queue(this.#store.state.lanes[laneId]!.repoRoot, link.threadId, batch.text).then((queueId) => {
+    const job = this.#desktop.queue(own(this.#store.state.lanes, laneId)!.repoRoot, link.threadId, batch.text).then((queueId) => {
       outbox.queueId = queueId;
       this.#store.setMeta(outboxKey, JSON.stringify(outbox));
       this.#lanes.desktopDelivered(laneId, link.threadId, outbox.commentIds);
@@ -194,7 +194,7 @@ export class Conversations {
     const saved: Saved = JSON.parse(this.#store.meta(`conversation:${key}`) ?? '{"items":[],"receipts":{}}');
     const interrupted = saved.interrupted;
     if (interrupted && saved.threadId && this.#store.state.running[`codex:${saved.threadId}`]) {
-      const lane = this.#store.state.lanes[target.laneId];
+      const lane = own(this.#store.state.lanes, target.laneId);
       if (lane) this.#lanes.onHook({ agent: 'codex', managed: true, hook_event_name: 'Stop', session_id: `codex:${saved.threadId}`, cwd: lane.repoRoot, last_assistant_message: 'Codex stopped when Avec disconnected' });
     }
     for (const item of saved.items) if (item.status === 'queued' || item.status === 'streaming') item.status = 'failed';
@@ -217,7 +217,7 @@ export class Conversations {
   watch(target: ChatTarget, person: string, listener: (u: ConversationUpdate) => void): () => void {
     const send = (u: ConversationUpdate) => {
       if (conversationKey(u.target) !== conversationKey(target)) return;
-      const lane = this.#store.state.lanes[target.laneId];
+      const lane = own(this.#store.state.lanes, target.laneId);
       if (!lane || !maySeeChat(this.#store.state, lane, person, this.#lanes.here)) listener({ target, items: [], reset: true, closed: 'This conversation is private.' });
       else listener(u);
     };
@@ -227,7 +227,7 @@ export class Conversations {
     send({ target, items: l.status.mode === 'attached' ? [] : l.saved.items, reset: true, status: l.status });
     this.#listeners.add(send);
     const off = this.#store.subscribe(() => {
-      const lane = this.#store.state.lanes[target.laneId];
+      const lane = own(this.#store.state.lanes, target.laneId);
       if (!lane || !maySeeChat(this.#store.state, lane, person, this.#lanes.here)) send({ target, items: [] });
     });
     return () => { this.#listeners.delete(send); off(); };
@@ -253,7 +253,7 @@ export class Conversations {
     const denied = mayUseConversation(this.#store.state, c, person.id, this.#lanes.here);
     if (denied) return no(denied);
     if (this.#stopped) return no('Avec is stopping.');
-    const lane = this.#store.state.lanes[c.target.laneId]!;
+    const lane = own(this.#store.state.lanes, c.target.laneId)!;
     if (c.action === 'pause' || c.action === 'resume') {
       if (c.action === 'pause') this.#lanes.work.pause(lane.id, c.target.agent);
       else this.#lanes.work.resume(lane.id, c.target.agent);
@@ -354,10 +354,10 @@ export class Conversations {
       if (this.#stopped || generation !== l.generation) throw new Error('Request cancelled.');
       if (this.#link(l.target.laneId)) throw new Error('This lane now uses its linked Codex app chat.');
       const denied = background
-        ? levelOn(this.#store.state, this.#store.state.lanes[l.target.laneId], person.id, this.#lanes.here) < 2 ? 'Agent access was revoked.' : undefined
+        ? levelOn(this.#store.state, own(this.#store.state.lanes, l.target.laneId), person.id, this.#lanes.here) < 2 ? 'Agent access was revoked.' : undefined
         : mayUseConversation(this.#store.state, c, person.id, this.#lanes.here);
       if (denied) throw new Error(denied);
-      const lane = this.#store.state.lanes[l.target.laneId]!;
+      const lane = own(this.#store.state.lanes, l.target.laneId)!;
       // An external terminal cannot share this queue. Wait for its reported turn to end before snapshotting.
       const deadline = Date.now() + 60 * 60_000;
       while (Object.values(this.#store.state.turns).some((t) => t.laneId === lane.id && this.#store.state.running[t.sessionId] === t.id)) {
@@ -417,7 +417,7 @@ export class Conversations {
   async #ensure(l: Live, person: string): Promise<void> {
     if (l.rpc) return;
     if (l.opening) return l.opening;
-    const lane = this.#store.state.lanes[l.target.laneId]!;
+    const lane = own(this.#store.state.lanes, l.target.laneId)!;
     if (levelOn(this.#store.state, lane, person, this.#lanes.here) < 3) throw new Error('Only people allowed to start processes can reconnect Codex.');
     l.opening = (async () => {
       const rpc = await this.#connect(lane.repoRoot, {

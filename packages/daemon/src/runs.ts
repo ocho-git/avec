@@ -25,12 +25,13 @@
 //
 // Everything is in the store's meta: a restart reads it back exactly. `mayRun` is the one gate every build, capture,
 // preview start, live screen and take asks. Only the Mac's owner answers (`run.allowed`, `run.declined`).
-import { judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
+import { own, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
+import { guarded } from './guard.ts';
 
 const system = { kind: 'system' } as const;
 
@@ -186,7 +187,7 @@ export class Runs {
     this.#syncWatch();
     lanes.onHanded = (laneId, sessionId, comments) => this.handed(laneId, sessionId, comments);
     // A yes that waited for a turn when this Mac stopped builds once nothing holds it; a quiet held turn ends.
-    this.#timer = setInterval(() => void this.tick(), 20_000);
+    this.#timer = setInterval(guarded('the build check', () => this.tick()), 20_000);
     this.#timer.unref();
     setImmediate(() => { if (!this.#closed) void this.tick(); });
   }
@@ -628,13 +629,13 @@ export class Runs {
     const all = !!mark.wrote || !!unread;
     const state = this.store.state;
     const changed = repo.filter((l) => {
-      const newest = state.versions[this.#newest(l) ?? ''];
+      const newest = own(state.versions, this.#newest(l) ?? '');
       return newest && (all || newest.createdAt >= since);
     });
     if (!changed.length && !always) return undefined;
     // The owner's own edits: a version since then made by a chat nobody handed such words.
     const mine = repo.some((l) => (state.laneVersions[l.id] ?? []).some((id) => {
-      const v = state.versions[id];
+      const v = own(state.versions, id);
       return v && v.createdAt >= since && v.sessionId !== undefined && !this.#source(v.sessionId);
     }));
     const card = repo.find((l) => l.id === mark.card) ?? changed[0] ?? lane;
@@ -903,8 +904,8 @@ export class Runs {
     if (entry.room !== undefined && op.type !== 'run.allowed' && op.type !== 'run.declined' && op.type !== 'iteration.asked') return;
     switch (op.type) {
       case 'comment.delivered': {
-        const comment = this.store.state.comments[op.commentId];
-        const laneId = this.store.state.threads[comment?.threadId ?? '']?.anchor.laneId;
+        const comment = own(this.store.state.comments, op.commentId);
+        const laneId = own(this.store.state.threads, comment?.threadId ?? '')?.anchor.laneId;
         if (laneId && comment) this.handed(laneId, op.sessionId, [comment]);
         return;
       }
@@ -1165,14 +1166,14 @@ export class Runs {
     const state = this.store.state;
     const threads = new Set<Id>();
     for (const [commentId, delivered] of Object.entries(state.delivered)) {
-      const comment = state.comments[commentId];
+      const comment = own(state.comments, commentId);
       if (!comment || comment.author.kind !== 'person' || !ids.has(judgedAs(comment.author)!) || delivered.at < since) continue;
-      if (repo.has(state.threads[comment.threadId]?.anchor.laneId ?? '')) threads.add(comment.threadId);
+      if (repo.has(own(state.threads, comment.threadId)?.anchor.laneId ?? '')) threads.add(comment.threadId);
     }
     for (const threadId of threads) {
-      const there = this.#local(state.threads[threadId]?.anchor.laneId);
+      const there = this.#local(own(state.threads, threadId)?.anchor.laneId);
       if (!there) continue;
-      const agent = Object.keys(state.deliveredByAgent).some((k) => k.endsWith(':codex') && state.comments[k.slice(0, -':codex'.length)]?.threadId === threadId) ? 'codex' : 'claude';
+      const agent = Object.keys(state.deliveredByAgent).some((k) => k.endsWith(':codex') && own(state.comments, k.slice(0, -':codex'.length))?.threadId === threadId) ? 'codex' : 'claude';
       const actor: Actor = { kind: 'agent', agent, laneId: there.id };
       this.store.append(actor, { type: 'comment.added', comment: { id: newId('c'), threadId, author: actor, text, mentions: [], createdAt: Date.now(), reply: { status, commentIds: [] } } });
     }
@@ -1181,7 +1182,7 @@ export class Runs {
   /** This Mac's own lane (or a take of one), when `laneId` is one. */
   #local(laneId: Id | undefined): Lane | undefined {
     const state = this.store.state;
-    const lane = state.lanes[laneId ?? ''] ?? state.lanes[laneOfTake(state, laneId ?? '') ?? ''];
+    const lane = own(state.lanes, laneId ?? '') ?? own(state.lanes, laneOfTake(state, laneId ?? '') ?? '');
     return lane && (lane.host === undefined || lane.host === this.lanes.here.host) ? lane : undefined;
   }
 }

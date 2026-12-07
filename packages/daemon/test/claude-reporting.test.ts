@@ -2,13 +2,24 @@
 // own pages hear it; Fix (owner only) installs the plugin, then the notice asks for a restart until the chat reports.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
-import { transcriptDir } from '../src/chat.ts';
+import { newestTranscript, newestTranscriptAsync, transcriptDir } from '../src/chat.ts';
 import { startDaemon } from '../src/server.ts';
+
+test('a transcript gone while it is looked at is skipped, not thrown', async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'avec-transcripts-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'alive.jsonl'), '{}\n');
+  symlinkSync(join(dir, 'deleted-meanwhile'), join(dir, 'gone.jsonl')); // Listed, but stat finds nothing.
+  assert.equal(newestTranscript(dir), join(dir, 'alive.jsonl'));
+  assert.equal((await newestTranscriptAsync(dir))?.path, join(dir, 'alive.jsonl'));
+  assert.equal(newestTranscript(join(dir, 'nowhere')), undefined);
+  assert.equal(await newestTranscriptAsync(join(dir, 'nowhere')), undefined);
+});
 
 test('a chat that never reports is told to the owner, fixed, and asked to restart until it reports', async (t) => {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'avec-reporting-')));
