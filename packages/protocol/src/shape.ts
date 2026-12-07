@@ -66,7 +66,7 @@ const count: Check = (v) => Number.isInteger(v) && (v as number) >= 0;
 /** How far a version is from the base: a default branch's name, commits, and counts that stay small. */
 const distance: Check = (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= MAX_DISTANCE;
 const oid: Check = (v) => typeof v === 'string' && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(v);
-const versionBase = obj({ branch: (v) => typeof v === 'string' && DEFAULT_BRANCHES.includes(v), commit: oid, 'against?': (v) => v === 'room', 'head?': oid, ahead: distance, behind: distance, files: distance });
+const versionBase = obj({ branch: (v) => typeof v === 'string' && DEFAULT_BRANCHES.includes(v), commit: oid, 'against?': (v) => v === 'room', 'head?': oid, ahead: distance, behind: distance, files: distance, 'landed?': (v) => v === true });
 const version = obj({
   id: id, laneId: id, n: num, kind: str, tree: str, 'ref?': str, 'commit?': str, 'sessionId?': str, 'turnId?': id,
   files: arr(obj({ path: str, status: str, source: str })), summary: str, createdAt: num,

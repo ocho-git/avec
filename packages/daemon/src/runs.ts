@@ -1123,7 +1123,8 @@ export class Runs {
     const threads = new Set<Id>();
     for (const [commentId, delivered] of Object.entries(state.delivered)) {
       const comment = own(state.comments, commentId);
-      if (!comment || comment.author.kind !== 'person' || !ids.has(judgedAs(comment.author)!) || delivered.at < since) continue;
+      // Whose words it carried, back along an Ask mine instead chain too (`wordsOf`): the thread the guard came from.
+      if (!comment || delivered.at < since || !wordsOf(state, comment).some((w) => ids.has(w.id))) continue;
       if (repo.has(own(state.threads, comment.threadId)?.anchor.laneId ?? '')) threads.add(comment.threadId);
     }
     for (const threadId of threads) {

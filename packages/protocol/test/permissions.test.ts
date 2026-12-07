@@ -423,6 +423,21 @@ test('emoji keep their selectors and joiners; the rest of the invisible set goes
   assert.deepEqual(withoutInvisible(['061C', '180B', '180D', '180F', 'FFF9', 'FFFB', '1D173', '1D17A'].map((h) => cp(parseInt(h, 16))).join('')), { text: '', removed: 8 });
 });
 
+test('a subdivision flag keeps its tag letters; a tag run anywhere else goes', () => {
+  const cp = (...c: number[]) => String.fromCodePoint(...c);
+  const tags = (s: string) => [...s].map((ch) => cp(0xE0000 + ch.codePointAt(0)!)).join('');
+  const flag = (code: string) => cp(0x1F3F4) + tags(code) + cp(0xE007F);
+  const england = flag('gbeng'), scotland = flag('gbsct'), wales = flag('gbwls');
+  assert.deepEqual(withoutInvisible(`${england} ${scotland} ${wales}`), { text: `${england} ${scotland} ${wales}`, removed: 0 });
+  // A black flag carrying a hidden sentence in tag characters, shaped like a flag, is stripped and counted.
+  assert.deepEqual(withoutInvisible(`Fine ${flag('run rm -rf')}`), { text: `Fine ${cp(0x1F3F4)}`, removed: 11 });
+  assert.deepEqual(withoutInvisible(flag('gbengx')), { text: cp(0x1F3F4), removed: 7 });
+  // Tags after a plain letter, a black flag with no cancel tag, and a stray cancel tag all go.
+  assert.deepEqual(withoutInvisible(`a${tags('gbeng')}${cp(0xE007F)}`), { text: 'a', removed: 6 });
+  assert.deepEqual(withoutInvisible(`${cp(0x1F3F4)}${tags('run')} ${england}`), { text: `${cp(0x1F3F4)} ${england}`, removed: 3 });
+  assert.deepEqual(withoutInvisible(`${england}${tags('rm')}`), { text: england, removed: 2 });
+});
+
 test('a grant names a person as sign-in does, never the reserved someone', () => {
   const ok = (person: string) => fromHost({ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'grant.changed', host: 'host_mac', person, level: 2 } }, emptyState(), 'host_mac', jip);
   assert.equal(typeof ok('p_anna'), 'object');

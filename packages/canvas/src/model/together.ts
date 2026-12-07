@@ -169,29 +169,28 @@ export function askedInstead(state: CanvasState, threadId: string): Thread[] {
 }
 
 /**
- * Fold on merge (slice 7): a checkout off the default branch whose work is all in a default branch, with nothing left
- * uncommitted (its Mac measured it 0 ahead, 0 files), after it had commits of its own. `in-base`: in the base checkout's own commit, and the base has
- * captured that version. `base-updating`: merged, but the base has not caught up: its newest version has no stills yet,
- * or the merge is on its Mac's own main, which the base checkout does not have. Null keeps its variants: not merged,
- * not measured, or measured against a base commit that has since moved (until its Mac measures it again).
+ * Fold on merge (slice 7): a checkout off the default branch whose work is all in a default branch, after it once had
+ * work of its own (`workedOn`): measured 0 ahead with nothing uncommitted, or with every file it changed reading the
+ * same there (`landed`: a squash or rebase merge). Only while the base checkout is itself clean at its default
+ * branch's head (its own newest measure 0 ahead, 0 files): a base switched to someone's branch folds nothing.
+ * `in-base`: the base was at the commit it was measured against, and has stills from that version or a later one.
+ * `base-updating`: merged, but the base has no stills since that commit yet, or was never at it (merged on its Mac's
+ * own main, which the base checkout has not pulled). Null keeps its variants.
  */
 export type Fold = 'in-base' | 'base-updating';
 export function foldOf(state: CanvasState, lane: Lane): Fold | null {
-  if (!lane.repo || lane.retiredAt || onDefaultBranch(lane)) return null;
+  if (!lane.repo || lane.retiredAt || onDefaultBranch(lane) || !state.workedOn?.[lane.id]) return null;
   const base = baseLane(state, lane.repo);
   if (!base || base.id === lane.id) return null;
+  const own = distanceOf(state, base.id);
+  if (!own || own.ahead !== 0 || own.files !== 0) return null;
   const d = distanceOf(state, lane.id);
-  if (!d || d.ahead !== 0 || d.files !== 0) return null;
-  // It had work of its own once: a branch just made off main, with nothing on it yet, has not been merged.
-  if (!state.workedOn?.[lane.id]) return null;
-  const head = baseHeadOf(state, lane.repo);
-  if (d.against === 'room') {
-    if (d.commit !== head) return null;
-    const newest = state.laneVersions[base.id]?.at(-1);
-    return newest && framesOfVersion(state, newest).length === 0 ? 'base-updating' : 'in-base';
-  }
-  // On its own Mac's main: merged there, the base checkout lacks that commit until it pulls.
-  return d.commit === head ? 'in-base' : 'base-updating';
+  if (!d || !((d.ahead === 0 && d.files === 0) || d.landed)) return null;
+  // The base's versions from the one at that commit on: a still in any of them shows the merged work.
+  const ids = state.laneVersions[base.id] ?? [];
+  const at = ids.findIndex((id) => state.versions[id]?.base?.head === d.commit);
+  if (at < 0) return 'base-updating';
+  return ids.slice(at).some((id) => framesOfVersion(state, id).length > 0) ? 'in-base' : 'base-updating';
 }
 
 /** For the rows of a repository: the screens where a merged checkout had a variant the base has not caught up with. */
