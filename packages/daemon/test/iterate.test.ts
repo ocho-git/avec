@@ -69,8 +69,10 @@ function setup() {
   const lane = lanes.register(root, 'p_me');
   const shots: string[] = [];
   const failStills = { on: false };
+  const picks: { iterationId: string; time: number }[] = [];
   const iterations = new Iterations(store, lanes, {
     takesDir: temp('takes'),
+    picked: (_lane, iterationId, time) => void picks.push({ iterationId, time }),
     agent: () => ({ command: [process.execPath, agentFile] }),
     capture: async (_lane, take) => {
       shots.push(take.letter);
@@ -78,7 +80,7 @@ function setup() {
       return { frames: 0, problems: [] };
     },
   });
-  return { root, store, lanes, lane, iterations, shots, failStills };
+  return { root, store, lanes, lane, iterations, shots, failStills, picks };
 }
 
 const me: Actor = { kind: 'person', id: 'p_me', name: 'Me' };
@@ -126,7 +128,7 @@ test('takes are planned, built side by side, and kept apart from the lane', asyn
 });
 
 test('picking a take brings its change into the lane as a new version and clears the worktrees', async () => {
-  const { store, lane, iterations } = setup();
+  const { store, lane, iterations, picks } = setup();
   const it = ask(store, lane, 2);
   await until(() => store.state.iterations[it.id]!.status === 'ready');
   const b = store.state.iterations[it.id]!.takes[1]!;
@@ -139,6 +141,10 @@ test('picking a take brings its change into the lane as a new version and clears
   assert.equal(v.laneId, lane.id);
   assert.equal(v.n, 2);
   assert.equal(v.summary, 'Picked B: Square: a square pill');
+  // The canvas's Undo goes back to what Avec saved before this pick.
+  assert.equal(picks.length, 1);
+  assert.equal(picks[0]!.iterationId, it.id);
+  assert.match(avecGit(lane.repoRoot, ['show-ref']), new RegExp(`refs/avec/picks/${picks[0]!.time}/before`));
   assert.ok(!existsSync(join(iterations.takesDir, it.id)));
   assert.doesNotMatch(sh(lane.repoRoot, 'git', 'worktree', 'list'), /takes/);
   // The losers stay as refs, in Avec's own repository.

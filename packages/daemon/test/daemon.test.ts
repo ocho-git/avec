@@ -891,3 +891,13 @@ test('a newly registered checkout waits for its owner’s yes on the canvas befo
   assert.equal(web.status, 409);
   assert.ok(daemon.lanes.newCheckout(fresh.id), 'still waiting');
 });
+
+test('the canvas\'s Undo for a pick is the owner\'s alone, and offered only when there is a pick to take back', async () => {
+  const lane = (await (await post('/lanes', { cwd: repo })).json()) as Lane;
+  const undo = `${base}/projects/${lane.id}/picks/undo`;
+  assert.deepEqual(await (await fetch(undo, { headers: owner() })).json(), {}, "no pick yet: no line");
+  assert.equal((await fetch(undo)).status, 403, 'not the owner');
+  const refused = await post(`/projects/${lane.id}/picks/undo`, { iterationId: 'it_none' });
+  assert.equal(refused.status, 409);
+  assert.match(((await refused.json()) as { error: string }).error, /can no longer be taken back from here/);
+});

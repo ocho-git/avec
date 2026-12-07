@@ -853,6 +853,30 @@ export async function restorePick(root: string, time: number): Promise<void> {
 }
 
 /**
+ * Whether a pick can still be taken back without writing over anything: its saved trees are still kept, and every
+ * file it changed is still exactly as it left it. Undefined when it can; else why not, in plain words.
+ */
+export async function pickUndoable(root: string, time: number): Promise<string | undefined> {
+  const tree = async (side: string) => { try { return (await avecGitAsync(root, ['rev-parse', '--verify', '--quiet', `refs/avec/picks/${time}/${side}^{tree}`])).trim(); } catch { return undefined; } };
+  const before = await tree('before'), after = await tree('after');
+  if (!before || !after) return 'Avec no longer keeps what was there before that pick.';
+  const parts = (await avecGitAsync(root, ['diff-tree', '-r', '-z', '--no-renames', before, after])).split('\0');
+  const left = new Map<string, string | undefined>();
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const head = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) \w/.exec(parts[i]!);
+    if (head) left.set(parts[i + 1]!, /^0+$/.test(head[2]!) ? undefined : `${head[1]} ${head[2]}`);
+  }
+  const now = await snapshotAsync(root);
+  const disk = new Map<string, string>();
+  for (const entry of (await avecGitAsync(root, ['ls-tree', '-r', '-z', '--full-tree', now])).split('\0')) {
+    const m = /^(\d+) \w+ ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+    if (m && left.has(m[3]!)) disk.set(m[3]!, `${m[1]} ${m[2]}`);
+  }
+  const changed = [...left].filter(([path, want]) => disk.get(path) !== want).map(([path]) => path);
+  return changed.length ? `${changed.slice(0, 3).join(', ')}${changed.length > 3 ? ' and others' : ''} changed since the pick.` : undefined;
+}
+
+/**
  * Keeps Avec's repository for a project from only growing: drops every ref under `refs/avec/` that `keep` does not
  * want, points a ref at each tree in `trees` (what stills were drawn from, what running turns started from), then packs what is kept and removes what
  * nothing reaches and nothing has touched for an hour (a snapshot being taken now is never touched). Off the event

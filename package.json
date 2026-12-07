@@ -9,6 +9,7 @@
     "test": "AVEC_NO_UPDATE_CHECK=1 node --test \"packages/*/test/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json",
     "e2e:claude": "AVEC_NO_UPDATE_CHECK=1 node packages/daemon/e2e/claude-live.ts",
+    "e2e:two": "AVEC_NO_UPDATE_CHECK=1 node packages/daemon/e2e/two-macs.ts",
     "codex:types": "node packages/daemon/scripts/codex-types.mjs",
     "release:key": "node scripts/make-release-key.mjs",
     "release": "node scripts/package-release.mjs"

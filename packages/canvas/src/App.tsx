@@ -13,7 +13,7 @@ import { macOf } from './model/agentpresence.ts';
 import { SharePane } from './ui/SharePane.tsx';
 import { ShortcutSheet } from './ui/ShortcutSheet.tsx';
 import { Takes } from './ui/Takes.tsx';
-import { iterationLine, iterationsOn, openIterations } from './model/takes.ts';
+import { iterationLine, iterationsOn, lastPicked, openIterations, pickedLine } from './model/takes.ts';
 import { useRailMotion } from './ui/rail-morph.ts';
 import { clampRailWidth, loadRailWidth, RAIL_DEFAULT, saveRailWidth } from './model/rail.ts';
 import type { Anchor, Frame, Id, Rect, SelectedPick, Stroke, Thread } from '@avec/protocol';
@@ -899,6 +899,28 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const result = await propose({ type: 'grant.changed', host: you.host, person: raised.person, level: 1 });
     if (!result.ok) say(result.reason, 'error');
   }, [raised, you, propose, say]);
+  // The lane's last pick, with Undo while taking it back writes over nothing: the owner's own page only, and the Mac
+  // checks it again on the yes, through the same restore as `avec picks restore`.
+  const lastPick = source === 'daemon' && laneId && store.ownerPage() ? lastPicked(state, laneId) : undefined;
+  const [undoable, setUndoable] = useState<string | null>(null);
+  useEffect(() => {
+    setUndoable(null);
+    if (!lastPick || !laneId) return;
+    let live = true;
+    const look = () => void fetch(`${imageBase}/projects/${laneId}/picks/undo`).then((r) => (r.ok ? r.json() : {})).then((b: { pick?: { iterationId?: string } }) => { if (live) setUndoable(b.pick?.iterationId ?? null); }, () => {});
+    look();
+    const timer = setInterval(look, 5000);
+    return () => { live = false; clearInterval(timer); };
+  }, [lastPick?.id, laneId, imageBase]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shownPick = lastPick && undoable === lastPick.id ? lastPick : undefined;
+  const undoPick = useCallback(async () => {
+    if (!shownPick || !laneId) return;
+    const r = await fetch(`${imageBase}/projects/${laneId}/picks/undo`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ iterationId: shownPick.id }) }).catch(() => undefined);
+    const body = (await r?.json().catch(() => ({}))) as { error?: string } | undefined;
+    if (!r?.ok) { say(body?.error ?? 'Avec did not answer. Nothing was changed.', 'error'); return; }
+    setUndoable(null);
+    say('The files that pick changed are back as they were.');
+  }, [shownPick, laneId, imageBase, say]);
   const running = useMemo(() => (source === 'daemon' ? othersRunning(state, viewer) : []), [state, rev, source, viewer]);
   // A Claude chat at work in this project that never reports to Avec: its plugin is missing or broken. This Mac says
   // so to its owner's own pages only; Fix installs or updates the plugin, and the chat is then restarted to load it.
@@ -1819,7 +1841,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           ) : null}
         </Anchored>
       )}
-      {(raised || running.length > 0 || huddleNotice || newerAvec || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0 || !!notReporting) && (
+      {(raised || shownPick || running.length > 0 || huddleNotice || newerAvec || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0 || !!notReporting) && (
         <div className="mac-notices" role="status">
           {shownOffers.slice(0, 2).map((d) => (
             <div key={d.id} className="mac-notice">
@@ -1904,6 +1926,14 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               </span>
               <button type="button" className="text-button" data-strong onClick={() => setTakesOpen(activeTakes.id)}>
                 Open
+              </button>
+            </div>
+          )}
+          {shownPick && (
+            <div className="mac-notice" data-quiet>
+              <span className="mac-notice-text">{pickedLine(shownPick, viewer.here.owners ?? new Set(), viewer.names)}</span>
+              <button type="button" className="text-button" onClick={() => void undoPick()}>
+                Undo
               </button>
             </div>
           )}

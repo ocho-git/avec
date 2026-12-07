@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PickRefused, addAvecWorktree, commitOf, listPicks, pickIntoWorkTree, removeAvecWorktree, restorePick, snapshot } from '../src/git.ts';
+import { PickRefused, addAvecWorktree, commitOf, listPicks, pickIntoWorkTree, pickUndoable, removeAvecWorktree, restorePick, snapshot } from '../src/git.ts';
 
 const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
 
@@ -28,8 +28,13 @@ test('a pick is listed and taken back; a file changed since it is never written 
   await pickIntoWorkTree(root, from, to);
   const [pick] = await listPicks(root);
   assert.deepEqual(pick?.files, ['A.swift', 'N.swift']);
+  assert.equal(await pickUndoable(root, pick!.time), undefined, 'the canvas offers Undo while nothing it would overwrite changed');
+  writeFileSync(join(root, 'Mine.swift'), 'mine, edited\n');
+  assert.equal(await pickUndoable(root, pick!.time), undefined, 'an edit to a file the pick never touched leaves Undo offered');
+  writeFileSync(join(root, 'Mine.swift'), 'mine\n');
   // Changed since: refused, nothing written.
   writeFileSync(join(root, 'A.swift'), 'let a = 3\n');
+  assert.equal(await pickUndoable(root, pick!.time), 'A.swift changed since the pick.');
   await assert.rejects(restorePick(root, pick!.time), (e: Error) => e instanceof PickRefused && /A\.swift/.test(e.message));
   assert.ok(existsSync(join(root, 'N.swift')));
   writeFileSync(join(root, 'A.swift'), 'let a = 2\n');
@@ -37,5 +42,7 @@ test('a pick is listed and taken back; a file changed since it is never written 
   assert.equal(readFileSync(join(root, 'A.swift'), 'utf8'), 'let a = 1\n');
   assert.ok(!existsSync(join(root, 'N.swift')));
   assert.equal(readFileSync(join(root, 'Mine.swift'), 'utf8'), 'mine\n', 'files the pick never touched stay');
+  assert.match((await pickUndoable(root, pick!.time))!, /changed since the pick/, 'once taken back, Undo is no longer offered');
+  assert.equal(await pickUndoable(root, 12345), 'Avec no longer keeps what was there before that pick.');
   await assert.rejects(restorePick(root, 12345), PickRefused);
 });

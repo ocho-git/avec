@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { admit, replay, type Actor, type LogEntry, type Op } from '@avec/protocol';
 import { framesAsOf } from '../src/model/versions.ts';
-import { iterationLine, openIterations, takeRows } from '../src/model/takes.ts';
+import { iterationLine, lastPicked, openIterations, pickedLine, takeRows } from '../src/model/takes.ts';
 import { frame, map } from './helpers.ts';
 
 const me: Actor = { kind: 'person', id: 'p1', name: 'Jip' };
@@ -75,4 +75,18 @@ test('only someone who may prompt the agent can ask for takes or pick one', () =
   const running = replay(entries(base));
   assert.match(String(admit({ type: 'iteration.decided', iterationId: 'it_1', takeId: 'tk_b' }, running, me, () => false, 0, { owners: new Set(['p1']) })), /not ready/);
   assert.equal(typeof admit({ type: 'iteration.decided', iterationId: 'it_1', takeId: 'tk_a' }, running, me, () => false, 0, { owners: new Set(['p1']) }), 'object');
+});
+
+test('the lane\'s last pick, and its quiet line in the words of who asked for the takes', () => {
+  const picked = replay(entries([...base,
+    [system, { type: 'take.updated', iterationId: 'it_1', takeId: 'tk_b', status: 'ready' }],
+    [me, { type: 'iteration.decided', iterationId: 'it_1', takeId: 'tk_b' }],
+    [system, { type: 'iteration.ended', iterationId: 'it_1', outcome: 'picked', takeId: 'tk_b' }],
+  ]));
+  const it = lastPicked(picked, 'lane');
+  assert.equal(it?.id, 'it_1');
+  assert.equal(lastPicked(picked, 'other'), undefined);
+  assert.equal(lastPicked(replay(entries(base)), 'lane'), undefined, 'takes still open are no pick');
+  assert.equal(pickedLine(it!, new Set(['p1']), new Map()), 'Picked take B');
+  assert.equal(pickedLine(it!, new Set(['p_owner']), new Map([['p1', 'Anna']])), 'Picked Anna’s take B');
 });
