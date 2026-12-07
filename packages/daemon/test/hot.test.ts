@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
-import { HOT_SETTINGS, HotHosts, theGate } from '../src/capture/hot.ts';
+import { HOT_SETTINGS, HotHosts, restartLimits, theGate } from '../src/capture/hot.ts';
 import { buildPreviews, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
@@ -238,6 +238,41 @@ test('a change inside a body reloads; the host keeps running and now has that tr
   assert.equal(result.kind, 'reloaded');
   assert.deepEqual(result.kind === 'reloaded' && result.files, ['Home.swift']);
   assert.equal(s.hot.running(s.lane.id), tree);
+});
+
+test('a file the host has not reloaded yet starts it again on its build, and every file changed since goes in at once', async () => {
+  const s = setup();
+  await running(s);
+  const launches = () => s.sim.calls.filter((c) => c[0] === 'launch' && c.includes('--terminate-running-process')).length;
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).bold()'));
+  const first = await s.hot.reload(s.lane, s.sim, treeOf(s.root));
+  assert.deepEqual(first.kind === 'reloaded' && [first.files, first.restarted], [['Home.swift'], undefined]);
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).italic()'));
+  const again = await s.hot.reload(s.lane, s.sim, treeOf(s.root));
+  assert.deepEqual(again.kind === 'reloaded' && [again.files, again.restarted], [['Home.swift'], undefined], 'the same file again: a plain reload');
+  const before = launches();
+  writeFileSync(join(s.root, 'Other.swift'), 'func other() -> Int { 2 }\n');
+  const tree = treeOf(s.root);
+  const other = await s.hot.reload(s.lane, s.sim, tree);
+  assert.deepEqual(other.kind === 'reloaded' && [other.files, other.restarted], [['Home.swift', 'Other.swift'], true], 'started again, both files in');
+  assert.equal(launches(), before + 1);
+  assert.equal(s.hot.running(s.lane.id), tree);
+  writeFileSync(join(s.root, 'Other.swift'), 'func other() -> Int { 3 }\n');
+  const plain = await s.hot.reload(s.lane, s.sim, treeOf(s.root));
+  assert.equal(plain.kind === 'reloaded' && plain.restarted, undefined, 'both are in now: no start again');
+});
+
+test('past the cap of files changed since the build, a file the host has not reloaded builds instead', async () => {
+  const s = setup();
+  await running(s);
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).bold()'));
+  assert.equal((await s.hot.reload(s.lane, s.sim, treeOf(s.root))).kind, 'reloaded');
+  writeFileSync(join(s.root, 'Other.swift'), 'func other() -> Int { 2 }\n');
+  const was = restartLimits.files;
+  restartLimits.files = 1;
+  try {
+    assert.deepEqual(await s.hot.reload(s.lane, s.sim, treeOf(s.root)), { kind: 'rebuild', reason: '2 files changed since the preview host was built' });
+  } finally { restartLimits.files = was; }
 });
 
 test('a stored property added to a view struct builds instead, and the host is never asked', async () => {

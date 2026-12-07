@@ -52,7 +52,7 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
     if (result.relaunch) await launchHot(hot, lane, map, sim, result.relaunch);
     throw new Error(`The app did not build.\n${result.errors.join('\n')}`);
   }
-  const reloaded = `reloaded ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms`;
+  const reloaded = `${result.restarted ? 'started the host again and reloaded' : 'reloaded'} ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms`;
   const own = hot.drawsSizes(lane) ? ownSize(sim.screen) : undefined;
   if (!own) {
     // A host file from before off-screen drawing, or a simulator of a size Avec does not know: exact stills first.
