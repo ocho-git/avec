@@ -551,3 +551,25 @@ test('an iOS element pinned by someone who may not start processes is marked for
   assert.equal(((await lanes.context('t_friendpin', { agent: 'claude', sessionId: 'sy' })) as { anchorUntrusted?: boolean }).anchorUntrusted, true);
   assert.equal(((await lanes.context('t_mypin', { agent: 'claude', sessionId: 'sy' })) as { anchorUntrusted?: boolean }).anchorUntrusted, undefined);
 });
+
+test('asked instead twice: the first author’s words stay theirs on the Mac at the end of the chain', async () => {
+  const { store, lanes, lane } = setup();
+  const { Runs } = await import('../src/runs.ts');
+  const { present } = await import('../src/delivery.ts');
+  const runs = new Runs(store, lanes, { stopPreview: () => false, run: () => undefined } as never);
+  const ada: Actor = { kind: 'person', id: 'p_ada', name: 'Ada' };
+  const ben: Actor = { kind: 'person', id: 'p_ben', name: 'Ben' };
+  const bens = { ...store.state.lanes[lane.id]!, id: 'lane_ben00001', host: 'h_ben', owner: 'p_ben', repoRoot: '/ben' };
+  store.append({ kind: 'system' }, { type: 'lane.registered', lane: bens });
+  // Ada (on no grant here) writes on Ben's checkout; Ben, level 3 on this Mac, asks it unchanged on his; the owner asks Ben's here.
+  store.append(me, { type: 'grant.changed', host: 'h_mac', person: 'p_ben', level: 3 });
+  const open = (id: string, laneId: string, who: Actor, askedFrom?: string) => store.append(who, { type: 'thread.opened', thread: { id, anchor: { laneId, screenId: 'Menu', element: 'x' }, status: 'open', createdAt: 1, ...(askedFrom ? { askedFrom } : {}) }, comment: { id: `c${id}`, threadId: id, author: who, text: 'Make it blue @claude', mentions: [{ kind: 'agent', agent: 'claude' }], createdAt: 1 } });
+  open('t_ada1', bens.id, ada);
+  open('t_ben2', bens.id, ben, 't_ada1');
+  open('t_own3', lane.id, me, 't_ben2');
+  const mine = store.state.comments['ct_own3']!;
+  assert.deepEqual(runs.restrictedAuthors(store.state.lanes[lane.id]!, [mine]).map((w) => w.id), ['p_ada'], 'Ben is trusted here; Ada is not, two steps back');
+  assert.equal(((await lanes.context('t_own3', { agent: 'claude', sessionId: 'sz' })) as { anchorUntrusted?: boolean }).anchorUntrusted, true);
+  assert.match(present(store.state, lanes.here, [mine]), /first written by "Ada"/);
+  runs.close();
+});

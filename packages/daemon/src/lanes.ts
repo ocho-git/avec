@@ -7,7 +7,7 @@ import sharp from 'sharp';
 import {
   asksIn, capReply, commentsOf, mayReachAgent, overlayProgress, own,
   type Actor, type AgentKind, type CanvasState, type Comment, type ElementRegion, type Frame, type Here, type Id, type Lane, type LogEntry, type ReplyStatus, type SelectedPick, type Thread,
-  type VersionBase, baseHeadOf, baseLane, judgedAs, levelOn, ownsLane, withoutInvisible,
+  type VersionBase, baseHeadOf, baseLane, judgedAs, levelOn, ownsLane, withoutInvisible, askedAuthors,
 } from '@avec/protocol';
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
@@ -1699,8 +1699,7 @@ export class Lanes {
     // another by that one's author: words of someone who may not start processes here are marked, as a web page's are.
     const trusted = (who: Actor | undefined) => who?.kind !== 'person' || ownsLane(lane, judgedAs(who)!, this.here) || levelOn(state, lane, judgedAs(who)!, this.here) >= 3;
     const opener = commentsOf(state, threadId)[0]?.author;
-    const askedFrom = thread.askedFrom !== undefined ? own(state.threads, thread.askedFrom) : undefined;
-    const anchorUntrusted = !trusted(opener) || (thread.askedFrom !== undefined && (!askedFrom || !trusted(commentsOf(state, askedFrom.id)[0]?.author ?? { kind: 'person', id: 'someone', name: 'Someone' })));
+    const anchorUntrusted = !trusted(opener) || askedAuthors(state, threadId).some((a) => !trusted({ kind: 'person', ...a }));
     return {
       thread: threadId,
       receipt,

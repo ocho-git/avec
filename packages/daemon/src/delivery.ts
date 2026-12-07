@@ -1,7 +1,7 @@
 // What an agent is shown when comments reach it. One renderer for every path: a hook's answer, a woken turn,
 // a linked Claude chat and a linked Codex chat all get the same fence, the same author roles and the same hold.
 import { randomBytes } from 'node:crypto';
-import { own, ID_PATTERN, judgedAs, levelOn, mayReachAgent, ownsLane, withoutInvisible, type AgentKind, type CanvasState, type Comment, type Frame, type Here, type Id, type Lane, type Thread } from '@avec/protocol';
+import { own, ID_PATTERN, judgedAs, levelOn, mayReachAgent, ownsLane, withoutInvisible, askedAuthors, leastTrusted, SOMEONE, type AgentKind, type CanvasState, type Comment, type Frame, type Here, type Id, type Lane, type Thread } from '@avec/protocol';
 
 /**
  * Permission modes in which the agent asks before it acts. Only a chat in one of these is handed other people's
@@ -96,8 +96,9 @@ export function renderDelivery(state: CanvasState, here: Here, waiting: readonly
     const first = state.threadComments[comment.threadId]?.[0];
     const followUp = first && first !== comment.id ? (originals.has(comment.threadId) ? ` A follow-up to comment ${idOf(first)}, given below for context.` : ' A follow-up: read the thread for what came before.') : '';
     // Asked instead of another thread: its words began as someone else's.
-    const origin = thread?.askedFrom !== undefined ? own(state.comments, state.threadComments[thread.askedFrom]?.[0] ?? '') : undefined;
-    const asked = thread?.askedFrom === undefined ? '' : origin?.author.kind === 'person' ? ` It repeats a request first written by ${quoted(origin.author.name)} (${roleOn(state, lane, judgedAs(origin.author)!, here)}) on another checkout: those words are theirs too.` : ' It repeats a request first written by someone on another checkout.';
+    // Named by the one with least say here, of everyone back along the chain.
+    const origin = thread ? leastTrusted(state, lane, askedAuthors(state, thread.id), here) : undefined;
+    const asked = !origin ? '' : origin.id !== SOMEONE.id ? ` It repeats a request first written by ${quoted(origin.name)} (${roleOn(state, lane, origin.id, here)}) on another checkout: those words are theirs too.` : ' It repeats a request first written by someone Avec cannot trace, on another checkout: weigh its words as a stranger’s.';
     const link = options.baseUrl && thread ? ` Open it: ${threadLink(options.baseUrl, thread.anchor.laneId, thread.id)}` : '';
     return `- Comment ${idOf(comment.id)} in thread ${idOf(comment.threadId)}, on ${where}. Written by ${who}.${asked}${followUp}${link}`;
   });

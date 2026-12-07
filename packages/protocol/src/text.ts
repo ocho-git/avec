@@ -41,9 +41,11 @@ export function capReply(text: string, limit: number = replyLimit): string {
 
 /**
  * Characters that change how text reads without showing: zero-width spaces and joiners, direction marks and overrides,
- * and the byte-order mark. Words with these can say one thing to a person and another to an agent.
+ * the byte-order mark, soft hyphens and fillers, and the tag characters and variation selectors a model decodes as
+ * hidden text. Words with these can say one thing to a person and another to an agent. The emoji variation selector
+ * stays right after an emoji, where it only picks how the emoji looks.
  */
-const INVISIBLE = /[​-‏‪-‮⁦-⁩﻿]/g;
+const INVISIBLE = /[\u00AD\u034F\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u3164\uFE00-\uFE0E\uFEFF\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]|(?<!\p{Extended_Pictographic})\uFE0F/gu;
 
 /** The text without invisible formatting characters, and how many were taken out. */
 export function withoutInvisible(text: string): { text: string; removed: number } {

@@ -153,3 +153,39 @@ export function asksIn(state: CanvasState, threadId: Id, here: Here = {}): Ask[]
   }
   return out.sort((a, b) => a.order - b.order).map((o) => o.ask);
 }
+
+/** Someone whose words cannot be traced (a missing link, an over-long chain, a thread not opened by a person). */
+export const SOMEONE = { id: 'someone', name: 'Someone' } as const;
+/** How far back an Ask mine instead chain is followed; past it, the rest counts as someone restricted. */
+export const MAX_ASK_CHAIN = 20;
+
+/**
+ * Every author whose words a thread asked instead of another (Ask mine instead) repeats: the first comment's author of
+ * each thread back along `askedFrom` to the first, in that order. A missing thread, one not opened by a person, or a
+ * chain longer than `MAX_ASK_CHAIN` adds `SOMEONE`, who is nobody's id and so never trusted. Empty for a thread not
+ * asked instead of another.
+ */
+export function askedAuthors(state: CanvasState, threadId: Id): { id: Id; name: string }[] {
+  const out: { id: Id; name: string }[] = [];
+  const seen = new Set<Id>([threadId]);
+  let from = state.threads[threadId]?.askedFrom;
+  for (let hops = 0; from !== undefined; hops++) {
+    const original = state.threads[from];
+    if (hops >= MAX_ASK_CHAIN || seen.has(from) || !original) { out.push({ ...SOMEONE }); break; }
+    seen.add(from);
+    const first = commentsOf(state, from)[0]?.author;
+    out.push(first?.kind === 'person' ? { id: judgedAs(first)!, name: first.name } : { ...SOMEONE });
+    from = original.askedFrom;
+  }
+  return out;
+}
+
+/** Of these authors, the one with least say on the lane (an owner has the most, `SOMEONE` none); undefined for none. */
+export function leastTrusted(state: CanvasState, lane: Lane | undefined, authors: readonly { id: Id; name: string }[], here: Here = {}): { id: Id; name: string; level: number } | undefined {
+  let least: { id: Id; name: string; level: number } | undefined;
+  for (const a of authors) {
+    const level = a.id === SOMEONE.id ? 0 : ownsLane(lane, a.id, here) ? 4 : levelOn(state, lane, a.id, here);
+    if (!least || level < least.level) least = { ...a, level };
+  }
+  return least;
+}
