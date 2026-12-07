@@ -271,23 +271,23 @@ Track B comes before setup because it changes what setup has to install.
 | A · first build asks once | Done | Nothing |
 | A · a teammate's setup from the committed project | Partly: built, never tried by a second person | A second person and Mac |
 | A · versions on every connection, `avec doctor` round trip | Done | Nothing |
-| A · updates by themselves, `avec rollback` | Done, quiet until signed | Jip's release signing key, then a release |
+| A · updates by themselves, `avec rollback` | Done, quiet until signed. A dry run with a throwaway key passed end to end (`docs/RELEASING.md`): `install.sh`, update, a wrongly signed version refused, rollback, the self-update | Jip: `npm run release:key`, commit, `npm run release`, then the printed `gh` line. An Intel build |
 | B1 · one conversation: side panel, headless continue | Done | Jip's check 15 (the app showing turns a headless run added) |
-| B1 · worktree sessions as lanes | Done; the project page does not list them under their project yet | Nothing |
+| B1 · worktree sessions as lanes | Done: listed under their project on the project page, each branch opening its own canvas | Nothing (untried with the desktop app's own worktrees) |
 | B2 · a version every turn, hand edits through git | Done | Nothing |
 | B2 · `show_on_canvas` | Done: a screen (by id or title, with a state) or a thread; every open page of this Mac's canvas follows it on the lane it shows | Nothing |
-| B3 · selection travels with the next prompt | Done for the chat: what the owner selects on this Mac's canvas (a screen, an element and its source file, or a thread) is added to the chat's next prompt, once per selection. The chip above the prompt in the app is not built | Nothing |
+| B3 · selection travels with the next prompt | Done for the chat: what the owner selects on this Mac's canvas (a screen, an element and its source file, or a thread) is added to the chat's next prompt, once per selection. `npm run e2e:claude` sees it reach a real chat's prompt. The chip above the prompt in the app is not built | Nothing |
 | B4 · three-part quiet delivery, quiet tool rows, status line | Done; not seen in the app | Jip's check 9. The command line delivers through the prompt hook instead, which `npm run e2e:claude` checks |
 | B4 · bursts as one line | Done | Nothing |
 | B4 · pace per lane, the band, the pane | Not started (decided: not now) | Nothing |
 | B5 · Codex | Partly (`docs/build/C1-codex.md`) | A Codex restart to see its hooks run |
 | C · Share in one button | Done | Jip's one share (the referrer) |
-| C · the friend's page names the project before sign-in | Partly: the title and preview card do; no picture of the screens on the page itself | Nothing |
+| C · the friend's page names the project before sign-in | Partly: the title and preview card do; no picture of the screens on the page itself. Once in, a friend's first look says how to start and what they can do at their level, and a change of level is said once | A real friend seeing it |
 | C · one email invite that signs in | Not started | A Firebase service-account key as a Worker secret |
 | C · land on what changed, one hint | Done: a first look that cannot show everything readably centres the newest version's still; a shared canvas says "Tap (or Click) a screen to comment." once per browser | Nothing |
 | C · one address once shared | Not now | Jip's check 14 |
 | C · held stream instead of the poll | Done | Nothing |
-| Robust · status line and canvas chip in the same words | Partly | Nothing |
+| Robust · status line and canvas chip in the same words | Done: the words live in one place (`protocol/src/status-words.ts`); the Mac sends them to the owner's pages and the Claude chip says them while a chat is linked; a test holds the plugin's line to them. Not seen in the app | Jip's check 9 |
 | Robust · "Claude is not reporting" with a Fix button | Done: a Claude chat writing its transcript in a project that never reached Avec shows the notice on the owner's own pages; Fix installs or updates the plugin (as `avec setup claude`), then "Restart this Claude chat to finish" until it reports. Never seen with a real broken plugin | — |
 | Robust · checked on every push | Written (`.github/workflows/check.yml`: typecheck, tests, canvas build on macOS); never run | A push |
 | Robust · `avec doctor --report` | Done: one file with versions, the checks and the end of the log, keys and link codes taken out, home as ~ | Nothing |
@@ -307,10 +307,11 @@ Both parts, joined on one branch and not yet released. Part 1 is the other threa
 **What the spikes changed.** `prompt.compose` is refused on a Mac with managed settings, and so are the classic prompt and stop hooks; each refusal costs a turn, so none is hooked. `$.http.fetch` stops at 30 s, hence the curl stream. The Browser pane blocks a public page reaching 127.0.0.1, hence two addresses.
 
 **Not proven, and who tries it:**
-- Everything in a real Claude chat: the status line, a comment arriving within a second, the quiet tool rows, `/avec` opening the Browser pane, the plugin starting Avec after `avec stop`/`avec start`. Jip, about ten minutes (notes 9, 10 and 12 have the steps).
+- Everything in a real Claude chat: the three-part delivery, the status line (and the canvas chip saying the same words), a comment arriving within a second, the quiet tool rows, `/avec` opening the Browser pane, the plugin starting Avec after `avec stop`/`avec start`. Jip, about ten minutes (notes 9, 10 and 12 have the steps).
+- A real second person: a friend on another network opening a shared canvas, the first-look words for their level, commenting, a teammate's setup from the committed project. Jip and a friend.
 - The app showing turns a headless run added (note 15). Jip.
 - Chrome and Safari reaching the local daemon from avec.dev (note 14). Jip, before one address is reconsidered.
-- A real signed release, a real self-update and a real roll-back: the chain is tested in a throwaway home with a stand-in for GitHub, not against GitHub. Needs the release key (Jip) and a release.
+- A real signed release, a real self-update and a real roll-back: the whole chain passed a dry run with a throwaway key and the real built archives (`docs/RELEASING.md`), against a stand-in for GitHub, not GitHub. Needs the release key (Jip, `npm run release:key`) and a release; an Intel build needs an Intel Mac.
 - The self-update under the LaunchAgent (that launchd lets the detached updater outlive the daemon it stops). Jip's Mac, after the first signed release.
 - The one-click share approval: that browsers send the local canvas's origin as the referrer. Jip, one share.
 - The emailed invite that signs the friend in (spike 16): not built.

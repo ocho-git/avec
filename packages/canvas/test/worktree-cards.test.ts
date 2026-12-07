@@ -17,6 +17,7 @@ test('worktree lanes are listed under their project by branch, and are no projec
   const state = { lanes, versions: {}, laneVersions: {}, frames: {}, maps: {} } as unknown as CanvasState;
   assert.deepEqual(localProjects(lanes).map((l) => l.id), ['lane_main']);
   const card = localProjectCard(state, lanes.lane_main!, '', '');
-  assert.deepEqual(card.branches, ['feature/pay', 'fix/login']);
+  assert.deepEqual(card.branches?.map((b) => b.branch), ['feature/pay', 'fix/login']);
+  assert.deepEqual(card.branches?.map((b) => b.href), ['/?local=&project=lane_pay', '/?local=&project=lane_login'], 'each opens its own canvas');
   assert.equal(localProjectCard(state, lane('lane_alone'), '', '').branches, undefined);
 });

@@ -15,28 +15,50 @@ One limit, said plainly: `install.sh` is downloaded from the same release it ins
 
 ## Once: make the release key
 
-On the Mac you release from, in a terminal:
+On the Mac you release from, in this repository:
 
 ```bash
-mkdir -p ~/.avec-release && chmod 700 ~/.avec-release && node -e "const k=require('crypto').generateKeyPairSync('ec',{namedCurve:'P-256'});require('fs').writeFileSync(process.env.HOME+'/.avec-release/signing-key.pem',k.privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});console.log(k.publicKey.export({type:'spki',format:'pem'}))"
+npm run release:key
 ```
 
-It writes the private key to `~/.avec-release/signing-key.pem` (readable by you alone) and prints the public key.
+It makes an ECDSA P-256 key, writes the private half to `~/.avec-release/signing-key.pem` (a folder only you can read)
+and the public half into `packages/daemon/src/release-key.ts`. It never replaces a key that is already there.
 
-- Keep the private key there, and a copy somewhere safe and offline (a password manager). Whoever holds it can make a
+- Keep a copy of the private key somewhere safe and offline (a password manager). Whoever holds it can make a
   version every Avec installs by itself. Never put it in the repository, a chat or a shared folder.
-- Paste the printed public key into `packages/daemon/src/release-key.ts` as `RELEASE_PUBLIC_KEY` and commit that.
-  Releases made before that commit are not signed: they never install by themselves, and once the key is in, they are refused by hand too.
+- Commit `release-key.ts`. Releases made before that commit are not signed: they never install by themselves, and
+  once the key is in, they are refused by hand too.
 
-If the private key is ever lost or seen by someone else: make a new one the same way, put its public key in
-`release-key.ts`, and release. Installed copies keep trusting the old key until they update by hand (`avec update`).
+If the private key is ever lost or seen by someone else: put `RELEASE_PUBLIC_KEY` back to `undefined`, run
+`npm run release:key` again (after moving the old file away), and release. Installed copies keep trusting the old key
+until they update by hand (`avec update`).
 
 ## Each release
 
 ```bash
-AVEC_RELEASE_KEY=~/.avec-release/signing-key.pem node scripts/package-release.mjs
+npm run release
 ```
 
-It refuses without the key, with a key inside the repository, with one that is not P-256, or with one that does not match `release-key.ts`. It
-writes the archive, its `.sha256`, the `.sha256.sig` signature and `install.sh` (with the public key written in) to `output/releases/`. It also refuses when the version written in the plugin's manifests, the marketplace file and the tool server disagree. Upload all four
-to the GitHub release for each architecture (run it on an Apple silicon Mac and an Intel Mac).
+It refuses, in one plain line, without the key, with a key inside the repository, with one that is not P-256, with one
+that does not match `release-key.ts`, or when the version written in the plugin's manifests, the marketplace file and
+the tool server disagree. (`AVEC_RELEASE_KEY` names another key file; a folder after `--` another output folder.) It
+writes the archive, its `.sha256`, the `.sha256.sig` signature and `install.sh` (with the public key written in) to
+`output/releases/`, and prints the `gh release create` line that publishes them. Build on an Apple silicon Mac and on
+an Intel Mac, and upload both architectures' files to the same release.
+
+## Dry run (7 December 2026, with a throwaway key)
+
+Everything above up to publishing was run end to end with a key made only for the test and deleted after, never the
+real one: a scratch copy of the repository with the test key's public half, 0.5.1 and a 0.5.2 built and signed, a
+loopback stand-in for GitHub, a scratch home folder and port. What worked:
+
+- `install.sh` installed 0.5.1 on the signature; it refused a signature of another file, no signature, and a damaged
+  archive, installing nothing each time.
+- `avec update` from 0.5.1 to 0.5.2 with Avec running: downloaded, checked, switched, Avec started again on 0.5.2.
+- A 0.5.3 whose signature did not match: "This download is not signed by Avec. Nothing was installed.", still on 0.5.2.
+- `avec rollback`: back on 0.5.1, Avec running; `avec update` by hand still installs 0.5.2 after it.
+- `avec update --auto --to 0.5.2`, and Avec's own idle-time update: installed 0.5.2 by itself within seconds of starting.
+
+Not covered: the Intel build (no Intel Mac here), GitHub itself (its redirects to its asset hosts), and the plugins
+being updated in a real Claude Code install (the scratch home had none). The archive is about 265 MB, most of it the
+pinned Codex binary and Node, which is in it twice (once for Avec, once inside the plugin).

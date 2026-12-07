@@ -68,6 +68,8 @@ export type ServerMessage =
    * Avec (`silent`), or the Fix ran and the chat has to be restarted (`restart`); null when it reports.
    */
   | { t: 'reporting'; laneId: string; state: 'silent' | 'restart' | null }
+  /** Where the project's Claude chat stands, in the status line's words (status-words.ts); null: no chat linked. */
+  | { t: 'chatStatus'; laneId: string; words: string[] | null }
   /** Where delivery and captures stand now, on every lane the sender knows of. Beside the log, never in it. */
   | { t: 'progress'; progress: Progress }
   | { t: 'conversation'; update: ConversationUpdate }
@@ -215,6 +217,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
     const known = you && typeof you.host === 'string' && typeof you.owner?.id === 'string' && typeof you.owner.name === 'string' ? { you: { host: you.host, owner: { id: you.owner.id, name: you.owner.name }, ...(typeof you.canvasOwner === 'string' ? { canvasOwner: you.canvasOwner } : {}) } } : {};
     return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(o.workStatus === true ? { workStatus: true } : {}), ...(o.pong === true ? { pong: true } : {}), ...(typeof o.person === 'string' ? { person: o.person } : {}), ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}), ...(o.owner === true ? { owner: true as const } : {}), ...known };
   }
+  if (o.t === 'chatStatus' && typeof o.laneId === 'string' && o.laneId.length <= 200 && (o.words === null || (Array.isArray(o.words) && o.words.length <= 8 && o.words.every((w) => typeof w === 'string' && w.length <= 80)))) return { t: 'chatStatus', laneId: o.laneId, words: o.words as string[] | null };
   if (o.t === 'reporting' && typeof o.laneId === 'string' && o.laneId.length <= 200 && (o.state === null || o.state === 'silent' || o.state === 'restart')) return { t: 'reporting', laneId: o.laneId, state: o.state as 'silent' | 'restart' | null };
   if (o.t === 'show' && typeof o.laneId === 'string') {
     const str = (v: unknown) => (typeof v === 'string' && v.length <= 200 ? v : undefined);

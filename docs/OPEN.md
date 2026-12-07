@@ -1,6 +1,6 @@
 # Open work
 
-What is half done, waiting, unproven or not started. Updated 7 December 2026. Keep this current: when something here is finished, remove it; when something is left half done, add it.
+What is half done, waiting, unproven or not started. Updated 7 December 2026 (evening). Keep this current: when something here is finished, remove it; when something is left half done, add it.
 
 ## Half done
 
@@ -26,13 +26,23 @@ What is half done, waiting, unproven or not started. Updated 7 December 2026. Ke
 | Home page on avec.dev (`ui/account/Home.tsx`) | Built: canvases as cards with the latest changed screen in a phone, who else is in each now, an agent listening, and steps to start. Rooms keep this in D1 (`glances`, migration 0006). Not deployed | Deploy with the migration; a room writes its card the first time someone opens it after that |
 
 | Phase 2 of `docs/SEAMLESS.md`, the log (fixes thread, branch jip/fixes-2fe6cd) | Done, not deployed: progress beside the log; per-slice revisions in the page store; the log kept in the browser (IndexedDB); the room saves a snapshot every 500 entries and wakes from it | Measure on a real canvas: wake time, first paint with a kept log, renders per op. Clear the kept logs on sign-out (account UI). App itself still re-renders per op; only its derived lists are spared |
-| Worktree lanes | A Claude session in a git worktree of a project this Mac has becomes a lane by itself, named by its branch. Its first build or capture is refused to the agent until the owner captures it once (`avec capture` there, or Capture / Start on the canvas) | The canvas has no card for that yes yet: the agent's refusal says what to do. Untried with the desktop app's own worktrees |
+| Worktree lanes | A Claude session in a git worktree of a project this Mac has becomes a lane by itself, named by its branch, listed under its project on the project page (each branch opens its own canvas). Its first build waits for the owner's yes on the canvas, like any new project's | Untried with the desktop app's own worktrees |
+
+## Only Jip can check
+
+Each needs the app or another person; nothing headless can show it.
+
+- In the Claude app: the three-part delivery (the person's line, the note for Claude, the neutral prompt), the status line and the canvas chip saying the same words, the quiet tool rows, `/avec` opening the Browser pane as a viewer, the plugin starting Avec after `avec stop`/`avec start` (notes 9, 10, 12 in `docs/spikes/`).
+- The app showing turns a headless run added (note 15).
+- A real second person: a friend on another network opening a shared canvas, the first-look words for their level, commenting, watching; a teammate's setup from the committed project; a second Mac.
+- One share from avec.dev: that the browser sends the local canvas's origin as the referrer (note 14).
+- The release key and the first release: `npm run release:key`, commit, `npm run release`, then the printed `gh` line; the first self-update under the LaunchAgent after it.
 
 ## Never proven
 
-- A real `claude` session is now checked headless by `npm run e2e:claude` (about a minute, a few cents on Haiku; uses your own sign-in, leaves your settings and plugins out): the plugin loads from the repository, every tool call reaches the daemon before and after by `tool_use_id` (a failed one ends in `PostToolUseFailure`, now listened to), the tool server knows its chat through `node-hook.sh`, a comment arrives with the prompt and the reply lands on its thread, a read-and-reply turn leaves a marked project buildable and a shell turn pauses it. Its payloads are fixtures for `claude-hook-fixtures.test.ts`. What it cannot show is the app: the three-part delivery (`register.mjs` is the app's alone), the status line, the quiet tool rows, the Browser pane.
+- A real `claude` session is checked headless by `npm run e2e:claude` (about a minute, a few cents on Haiku; uses your own sign-in, leaves your settings and plugins out), 13 checks in two turns: the plugin loads from the repository, every tool call reaches the daemon before and after by `tool_use_id` (a failed one ends in `PostToolUseFailure`, by its id), the tool server knows its chat through `node-hook.sh`, a comment arrives with the prompt, the owner's selection rides along with it fenced, the reply lands on its thread, a read-and-reply turn leaves a marked project buildable and a shell turn pauses it. Its payloads are fixtures for `claude-hook-fixtures.test.ts`. What it cannot show is the app (below).
 - 0.5.0 in a real Claude chat: the status line, a comment arriving within a second over the held stream, the quiet tool rows, `/avec` opening the Browser pane as a viewer, the plugin starting Avec. Tested headless and against the plugin test kit only (`docs/spikes/9` to `12`).
-- A real signed release and self-update: there is no release key yet (`docs/RELEASING.md`), so self-update stays quiet. The whole chain (update, rollback, back by itself) is tested in a throwaway home against a stand-in for GitHub, not against GitHub, and not under the LaunchAgent.
+- A real signed release and self-update: there is no release key yet. A dry run with a throwaway key and the real built archives passed end to end on 7 December (`docs/RELEASING.md`): `install.sh` on the signature and its three refusals, update with Avec running, a wrongly signed version refused, rollback, `--auto` and the idle-time self-update. Not against GitHub, not under the LaunchAgent, no Intel build.
 - The one-click share approval depends on browsers sending the local canvas's origin as the referrer; where they do not, the full page shows, which is safe.
 - Takes built by a real agent: how long the directions and the parallel runs take, and whether three takes come out really different.
 - A friend on another network: opening a canvas, commenting, watching and driving the simulator.

@@ -250,8 +250,15 @@ const HELP: Record<string, string> = {
   resume: 'avec resume [claude|codex]\n  Let paused canvas comments reach the chat again.',
   'uninstall-agent': 'avec uninstall-agent\n  Stop starting Avec at login.',
   daemon: 'avec daemon\n  Run Avec in the foreground.',
+  version: 'avec --version\n  Say which Avec this is.',
 };
 const [command = 'open'] = process.argv.slice(2);
+// Which Avec this is, and how it was installed.
+if (command === '--version' || command === '-v' || command === 'version') {
+  const install = thisInstall();
+  console.log(`Avec ${install.version ?? 'from source'}${install.kind === 'source' ? ` (from source, ${install.root})` : ''}`);
+  process.exit(0);
+}
 const wantsHelp = process.argv.slice(2).some((a) => a === '--help' || a === '-h' || a === 'help');
 if (wantsHelp) {
   const entry = HELP[command];
@@ -666,7 +673,7 @@ async function rollback(): Promise<void> {
     const finish = spawnSync(join(prefix, 'bin', 'avec'), ['update', '--finish', '--from', install.version, ...(running ? ['--start'] : [])], { stdio: 'inherit', env: daemonEnv() });
     if (finish.status !== 0) throw new Error('Avec went back a version, but its plugins need attention. Run avec doctor.');
     void back;
-    console.log(`Avec will not update itself to ${install.version} again. avec update installs a newer version when there is one.`);
+    console.log(`Avec will not update itself to ${install.version} again. avec update still installs it by hand, or a newer one when there is one.`);
   } finally {
     if (before) hold(home, before); else releaseHold(home);
   }
@@ -699,6 +706,6 @@ async function finishUpdate(): Promise<void> {
   const back = !!from && newer(from, install.version);
   console.log(back ? `Back on Avec ${install.version}.` : `Updated Avec ${from ? `${from} to ` : 'to '}${install.version}.${notes ? ` What changed: ${notes}` : ''}`);
   for (const problem of problems) console.log(problem);
-  console.log('Open a new Claude chat to use the new plugin.');
+  console.log(back ? 'Open a new Claude chat to use this version’s plugin.' : 'Open a new Claude chat to use the new plugin.');
   if (problems.length) process.exitCode = 1;
 }

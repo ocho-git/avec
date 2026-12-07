@@ -6996,11 +6996,19 @@ button:disabled {
 }
 
 .card-branches {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  margin: 8px 18px 0;
+  font-size: 13px;
+  line-height: 18px;
   color: var(--dim);
+}
+
+.card-branches a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.card-branches a:hover {
+  text-decoration: underline;
 }
 
 .card-agent {
