@@ -117,6 +117,19 @@ Zoomed-out frames use tiny previews of their current scroll position. Zooming in
 
 Changing a breakpoint or entering custom dimensions opens the live page so its CSS can reflow. Pausing returns to the saved viewport; a bitmap cannot reflow. Comments preserve the actual width, height, page, scroll position and version at selection time. Opening a comment restores that context. A saved-preview comment retains its exact historical image, including through configured still-retention cleanup. Live comments record context but do not claim to capture transient form or application state. Claude and Codex receive the same context through `read_comment_context`.
 
+## Hot reload
+
+Hot reload is on for every project by default. After a turn, an iOS project's preview host loads the changed Swift files in place, about 2 seconds a change, instead of building again; a web project's pages that you have in view stay open, take the dev server's own update and are shot without loading again.
+
+- A change that cannot be reloaded (a new file, a stored property added, a project setting, more than six files since the last build, a reload over 5 seconds) builds as before. The log says why.
+- If a reload ever stops the preview host, that project builds every change until Avec starts again, and the canvas offers to restart its simulator. Other projects keep reloading.
+- Nothing reloads while a project is guarded: it builds and runs only from Avec's approved copy.
+- To turn it off for one project, set it to `false` under `hotReload` in `settings.json` in Avec's data folder (`~/Library/Application Support/Avec`), by lane id, then restart Avec:
+
+  ```json
+  { "hotReload": { "lane_2a311afaeb8c444c": false } }
+  ```
+
 ## Light, dark and inspecting saved pages
 
 Use **Light | Dark | Both** beside the zoom controls. These show real captured appearances, including native previews and web pages. Both places the variants together; your project remembers the choice. Existing light-only native screenshots need another capture before dark images appear. New web captures fill both variants automatically in the background.

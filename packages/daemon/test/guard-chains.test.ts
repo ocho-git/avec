@@ -69,8 +69,9 @@ function webRepo(port: number, extra: Record<string, string> = {}): string {
 
 type Daemon = Awaited<ReturnType<typeof startDaemon>>;
 async function boot(home = temp('home'), simulator?: (udid: string) => Simulator): Promise<Daemon> {
-  // Takes are made in a scratch folder, never the default one in the home folder.
-  return startDaemon({ port: 0, home, tidyStills: false, takesDir: join(home, 'takes'), ...(simulator ? { simulator } : {}) });
+  // Takes are made in a scratch folder, never the default one in the home folder. Hot reload is on by default: a host
+  // built before a guard is given a stand-in library, never the real one (a fifteen-minute build).
+  return startDaemon({ port: 0, home, tidyStills: false, takesDir: join(home, 'takes'), hotLibrary: async () => '/lib/AvecHotReload', ...(simulator ? { simulator } : {}) });
 }
 function add(d: Daemon, root: string): Lane {
   // A Mac on a shared canvas, where Anna may prompt agents (level 2) and not start processes.
@@ -660,6 +661,8 @@ class HostSim extends Simulator {
     const launch = launchedBy(args);
     if (launch?.bundleId) await this.slow;
     if (launch?.bundleId) { this.running.add(launch.bundleId); if (env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS) this.requests = env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS; }
+    // A host started with the reload library says so in its log, as the library's first word does.
+    if (launch?.bundleId && env.SIMCTL_CHILD_AVEC_RELOAD_LOG) appendFileSync(env.SIMCTL_CHILD_AVEC_RELOAD_LOG, JSON.stringify({ event: 'started' }) + '\n');
     if (args[0] === 'terminate') this.running.delete(args[2]!);
     // Installed apps live in containers of their own, as on a real simulator.
     if (args[0] === 'install') {

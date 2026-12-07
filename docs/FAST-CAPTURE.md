@@ -90,7 +90,7 @@ iPad and Mac groups are not built now.
 
 ## Built
 
-**Hot reload is off until the reload crash is fixed, then on by default again.** Hot reload stays the intended per-lane default (CLAUDE.md); while a reload can crash the host, a project reloads only when its owner turns it on in `settings.json` (`"hotReload": { "<lane id>": true }`). Off, every change is today's build, exactly (its settings and its folder), and the host from that build runs without the reload library: it still draws the other sizes and the exact stills, and it is never sent a reload. Turning the default back on is one line: `HOT_RELOAD_DEFAULT` in `packages/daemon/src/capture/hot.ts`.
+**Hot reload is on by default.** 0 crashes in 67 reloads over two projects on what ships (below), so `HOT_RELOAD_DEFAULT` in `packages/daemon/src/capture/hot.ts` is true again, as CLAUDE.md decides. A crash stays cheap: it takes only that project off hot reload until Avec starts again. To turn it off for one project, set `"hotReload": { "<lane id>": false }` in `settings.json` in Avec's data folder and restart Avec; off, every change is a build, and the host runs without the reload library. Nothing reloads, and no web page is kept open, while a project is guarded.
 
 
 Branch `jip/fast-capture-5f70de`, not pushed. Everything below was measured through a throwaway daemon on the throwaway zwaailicht clone, on an iPhone 18 Pro simulator, with one edit to `IncidentDetail.swift` that coverage traces to 6 states (12 pictures in light and dark).
@@ -316,7 +316,7 @@ Estimated or chosen, not measured:
 
 **Measured first** (scratch Vite + React app, four pages: two routes in light and dark, an edit to the title, three rounds): cold, 3.6 to 3.8 s for the four stills; warm, 1.8 to 1.9 s from the save, every title right, every page took the update without a reload. On a heavier app the gap should be wider, since load, fonts and data are what the warm path skips; not measured yet.
 
-**Built** (4318c89, `capture/web-warm.ts`): behind the project's hot reload setting, off by default. The pages the owner's page says are in view (the `interest` list, up to 12) are kept open; any other page is taken cold as before. Tests: a page kept open takes the update without loading again and its still shows it; a page that reloaded itself or shows the error overlay is taken cold; at most 12 pages per project, oldest closed first; the wait for the HMR line ends on the line or after the time given.
+**Built** (4318c89, `capture/web-warm.ts`): behind the project's hot reload setting, on by default since the flip above. Never while the project is guarded: asked just before each page is kept and again when the capture ends, and a page kept open is closed when the project becomes guarded or its preview stops. The pages the owner's page says are in view (the `interest` list, up to 12) are kept open; any other page is taken cold as before. Tests: a page kept open takes the update without loading again and its still shows it; a page that reloaded itself or shows the error overlay is taken cold; at most 12 pages per project, oldest closed first; the wait for the HMR line ends on the line or after the time given.
 
 **Measured through the daemon** (the same app behind Avec's proxy, the four pages in view, a turn per edit of the title, four turns each way):
 
@@ -326,7 +326,7 @@ Estimated or chosen, not measured:
 | Hot reload on (warm pages) | 2.5 to 6.0: 2.5 and 3.1 twice, 4.8 and 6.0 once each |
 
 - Every version's four stills differ from the version before (new picture, a change above 0), so no warm page was shot before its update.
-- The two slow turns look like the 3 s wait for an HMR line that did not come in time; not looked into. The first still arrives 1.1 to 1.4 s after the save either way: making the version and the queue, not the page.
+- **The two slow turns, looked into:** not the 3 s wait. Five more warm turns with the wait timed: the HMR line came every time (0 ms waited), 2.4 to 2.8 s from the save to all four stills. The slow first turn had no warm pages: the first capture runs when the preview starts, before the owner's page has said what it has in view, so it was taken cold. The 6.0 s turn did not come back; its cause is not known. The first still arrives 1.1 to 1.4 s after the save either way: making the version and the queue, not the page.
 - On this small app the gain is about 2 s a turn for four pages. A heavier app (fonts, data, a long load) should gain more; not measured.
 
 ## Open for Jip

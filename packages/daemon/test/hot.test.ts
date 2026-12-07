@@ -1241,9 +1241,10 @@ test('hot reload off: built as today, launched without the library, never reload
   s.allow();
   let settings: string[] | undefined, derived: string | undefined;
   const build = fakeBuild(s.root, s.builds) as unknown as (...args: unknown[]) => Promise<unknown>;
-  const hot: HotHosts = new HotHosts({ home: s.store.dir, mayRun: theGate(s.runs), reloads: () => undefined, library: async () => { libraries++; return '/lib/AvecHotReload'; }, build: (async (...args: unknown[]) => { ({ settings, derived } = args[5] as { settings: string[]; derived: string }); return build(...args); }) as never });
-  assert.equal(HOT_RELOAD_DEFAULT, false, 'off until the reload crash is fixed');
-  assert.equal(hot.reloads(s.lane), false, 'nobody set it: the default');
+  const hot: HotHosts = new HotHosts({ home: s.store.dir, mayRun: theGate(s.runs), reloads: () => false, library: async () => { libraries++; return '/lib/AvecHotReload'; }, build: (async (...args: unknown[]) => { ({ settings, derived } = args[5] as { settings: string[]; derived: string }); return build(...args); }) as never });
+  assert.equal(HOT_RELOAD_DEFAULT, true, 'on by default');
+  assert.equal(new HotHosts({ home: s.store.dir, mayRun: theGate(s.runs), reloads: () => undefined }).reloads(s.lane), true, 'nobody set it: the default, on');
+  assert.equal(hot.reloads(s.lane), false, 'set to false for this project: off');
   assert.ok(await hot.build(s.lane, map, s.sim));
   assert.deepEqual(settings, [], 'today’s build, none of the hot-reload settings');
   assert.equal(derived, join(s.store.dir, 'derived', s.lane.id), 'and today’s folder');
