@@ -1,5 +1,6 @@
 // The words around a frame: its name, its state, where it comes from, which version it shows. Pure.
 import type { Frame, ScreenMap, Version } from '@avec/protocol';
+import type { Who } from './model/together.ts';
 
 export interface FrameLines {
   /** What sets this frame apart under its screen's name. */
@@ -12,6 +13,8 @@ export interface FrameLines {
   sourcePath: string;
   /** `v3` */
   version: string;
+  /** In a repository's rows, whose variant this is, with its branch and how far it is from the base. */
+  who?: Who;
 }
 
 /** How much of the chrome fits, from the frame's width on the page in pixels. */

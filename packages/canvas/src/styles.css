@@ -269,7 +269,27 @@ body {
 }
 
 /* The name's line is as tall as the button beside it, so the two centre on the same line. */
-.group[data-web] .group-pill {
+.group[data-web] /* Who has a variant on a row: their faces, overlapping a little, beside the screen's name. */
+.group-faces {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  margin-left: calc(8px * var(--ls));
+}
+
+.group-faces .avatar + .avatar {
+  margin-left: -5px;
+  box-shadow: 0 0 0 1.5px var(--surface);
+}
+
+.group-faces-more {
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.group-pill {
   line-height: 24px;
 }
 
@@ -382,6 +402,22 @@ body {
   flex: 0 0 auto;
   margin-left: auto;
   padding-left: 6px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A variant's owner, before its name, and its branch and distance from the base, after its state. */
+.frame-who {
+  flex: 0 0 auto;
+  align-self: center;
+  display: inline-flex;
+}
+
+.frame-distance {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--faint);
   font-variant-numeric: tabular-nums;
 }

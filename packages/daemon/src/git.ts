@@ -954,6 +954,31 @@ export function mergeBase(root: string, a: string, b: string): string {
   return avecGit(root, ['merge-base', a, b]).trim();
 }
 
+/**
+ * How far the checkout is from its own copy of the default branch (docs/PLAN.md "Two people, one project", slice 4):
+ * the first of main, master and trunk this checkout has, as a local branch or else as `origin`'s; commits ahead and
+ * behind from HEAD, and files that differ between where they part and the version's tree (edits not committed
+ * included). Read from the project's ref files and objects, as everything here is; undefined when there is no default
+ * branch, no commit yet, or git cannot say.
+ */
+export function baseDistance(root: string, tree: string): { branch: string; commit: string; ahead: number; behind: number; files: number } | undefined {
+  try {
+    const at = locate(root);
+    const head = headOf(root).commit;
+    if (!at || !head) return undefined;
+    for (const branch of ['main', 'master', 'trunk']) {
+      const commit = resolveRef(at, `refs/heads/${branch}`) ?? resolveRef(at, `refs/remotes/origin/${branch}`);
+      if (!commit) continue;
+      const parted = mergeBase(root, head, commit);
+      if (!OID.test(parted)) return undefined;
+      const count = (range: string) => Number(avecGit(root, ['rev-list', '--count', range]).trim());
+      const files = diffTrees(root, `${parted}^{tree}`, tree).length;
+      return { branch, commit, ahead: count(`${commit}..${head}`), behind: count(`${head}..${commit}`), files };
+    }
+  } catch { /* Shallow, unrelated histories, a missing object: nothing said. */ }
+  return undefined;
+}
+
 /** Paths relative to `root` of `path`, or undefined when outside it. */
 export function within(root: string, path: string): string | undefined {
   const rel = relative(root, path);
