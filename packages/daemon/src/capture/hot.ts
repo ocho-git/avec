@@ -279,6 +279,10 @@ export class HotHosts {
         SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: library,
         SIMCTL_CHILD_AVEC_RELOAD_LOG: log,
         SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests,
+        // The engine's own cache of compile commands is one file in /tmp per app name, shared by every Avec home and
+        // every project of that name, and read before the build's log: off, each reload compiles with this build's
+        // command, as kept (docs/FAST-CAPTURE.md, the reload crash).
+        SIMCTL_CHILD_NO_CACHING: '1',
       }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-HotReloadingBuildLogsDir', commands.log, ...clock);
     } else {
       await sim.simctlWith({ SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, ...clock);

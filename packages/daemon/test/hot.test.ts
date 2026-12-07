@@ -1149,6 +1149,12 @@ test('hot reload off: built as today, launched without the library, never reload
   assert.equal(s.sim.requested.length, 0);
 });
 
+test('a host with reloads runs with the engine\'s command cache off: every reload compiles with this build\'s own command', async () => {
+  const s = setup();
+  await running(s);
+  assert.equal(s.sim.env!.SIMCTL_CHILD_NO_CACHING, '1');
+});
+
 test('a reload that stops the host takes the project off hot reload until Avec starts again, said once', async () => {
   const stopped: [string, string][] = [];
   const s = setup(() => 'crash', { onStopped: (laneId, udid) => stopped.push([laneId, udid]) });
