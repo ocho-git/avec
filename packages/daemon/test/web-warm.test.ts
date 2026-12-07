@@ -56,9 +56,11 @@ test('a web lane with hot reload keeps what is in view open, shoots it after the
     // The update reaches the open page: the next version's still is taken from it, with no load.
     await push('blue');
     const second = edit('blue');
-    const started = Date.now();
+    const open = pages.get(lane.id, KEY)!;
+    for (let i = 0; i < 100 && open.updates <= open.shown; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(open.updates > open.shown, 'the update reached the open page');
     assert.equal((await captureWeb(store, lane, origin, second, undefined, undefined, undefined, warm)).frames, 1);
-    assert.ok(Date.now() - started < 3_000, 'an update already landed is not waited for');
+    assert.equal(open.shown, open.updates, 'its still shows that update');
     assert.equal(loads, 1, 'the warm page was not loaded again');
     const frame = Object.values(store.state.frames).filter((f) => f.versionId === second).at(-1)!;
     assert.ok(frame.change && frame.change.ratio > 0, 'the still shows the update');
@@ -81,10 +83,18 @@ test('a web lane with hot reload keeps what is in view open, shoots it after the
     const fifth = edit('out of view');
     assert.equal((await captureWeb(store, lane, origin, fifth, undefined, undefined, undefined, { pages, keep: new Set() })).frames, 1);
     assert.equal(loads, 4);
+    // Guarded since (asked just before keeping): the page is used for nothing and nothing new is kept open.
+    let allowed = false;
+    const guarded = { pages, keep: new Set([KEY]), allowed: () => allowed };
     pages.dropLane(lane.id);
+    const sixthGuarded = edit('guarded');
+    assert.equal((await captureWeb(store, lane, origin, sixthGuarded, undefined, undefined, undefined, guarded)).frames, 1);
+    assert.equal(loads, 5);
+    assert.equal(pages.count(lane.id), 0, 'nothing kept while guarded');
+    allowed = true;
     const sixth = edit('let go');
     assert.equal((await captureWeb(store, lane, origin, sixth, undefined, undefined, undefined, { pages, keep: new Set() })).frames, 1);
-    assert.equal(loads, 5);
+    assert.equal(loads, 6);
     assert.equal(pages.count(lane.id), 0);
   } finally {
     await pages.close();

@@ -348,11 +348,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const abort = new AbortController();
         if (!udid) webCaptures.set(lane.id, { versionId, abort });
         // Hot reload for a web lane: what is in view stays open and takes the dev server's updates (capture/web-warm.ts).
-        const warm = !udid && hot.reloads(lane) ? { pages: warmPages, keep: new Set(webInterested.get(lane.id) ?? []) } : undefined;
+        // Never while guarded (`hot.reloads`): asked again just before each page is kept, and once the capture ends.
+        const warm = !udid && hot.reloads(lane) ? { pages: warmPages, keep: new Set(webInterested.get(lane.id) ?? []), allowed: () => hot.reloads(lane) } : undefined;
         if (!udid && !warm) warmPages.dropLane(lane.id);
         const result = !udid ? await captureWeb(store, lane, preview.origin!, versionId, AbortSignal.any([webCaptureAbort.signal, abort.signal]), (done, total) => {
           store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating', note: `Snapshots ${done} of ${total}` });
-        }, subjects, warm).finally(() => { if (webCaptures.get(lane.id)?.abort === abort) webCaptures.delete(lane.id); }) : await deviceQueue(udid).run(() => captureCheckout(lane, udid, files));
+        }, subjects, warm).finally(() => { if (webCaptures.get(lane.id)?.abort === abort) webCaptures.delete(lane.id); if (!hot.reloads(lane)) warmPages.dropLane(lane.id); }) : await deviceQueue(udid).run(() => captureCheckout(lane, udid, files));
         store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: result.problems.length ? 'failed' : 'ready', ...(result.problems.length ? { note: result.problems.join('; ').slice(0, 500) } : {}) });
         return result;
       } catch (error) {
@@ -551,15 +552,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       stopBuilds(lane.id);
       web.stopBuilds(lane.id);
       webCaptures.get(lane.id)?.abort.abort(new Error('Preview stopped: a change waits for its owner.'));
+      // Pages kept open for hot reload ran the live folder's code: closed whether or not the preview still runs.
+      warmPages.dropLane(lane.id);
       if (!web.status(lane).running && !web.starting(lane.id)) return false;
       captureAgain.delete(lane.id);
-      warmPages.dropLane(lane.id);
       void web.stop(lane.id);
       return true;
     },
     stopTake: (takeId) => { stopBuilds(takeId); web.stopBuilds(takeId); },
     // Which installed apps were built from the copy is known only for the guard that built them.
-    guardChanged: (lane) => forgetInstalls(bundlesOf(lane)),
+    guardChanged: (lane) => { forgetInstalls(bundlesOf(lane)); warmPages.dropLane(lane.id); },
     run: (lane, preview) => {
       lanes.syncMap(lane);
       if (preview) void web.start(lane).then(() => requestCapture(lane), (error) => console.error(`${new Date().toISOString()} the preview did not start again: ${error instanceof Error ? error.message : error}`));

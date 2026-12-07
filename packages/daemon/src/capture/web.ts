@@ -23,7 +23,7 @@ export function webSnapshotFailures(store: Store, laneId: string, versionId: str
   try { const saved=JSON.parse(store.meta(`web-capture-errors:${laneId}`) ?? '{}'); return saved.versionId===versionId ? saved.errors ?? {} : {}; } catch {return {};}
 }
 /** Hot reload for a web lane: where its warm pages live, and which subjects (those in view) to keep warm. */
-export interface WebWarm { pages: WarmPages; keep: ReadonlySet<string> }
+export interface WebWarm { pages: WarmPages; keep: ReadonlySet<string>; /** Asked just before a page is kept: no once the project is guarded. */ allowed?: () => boolean }
 export function captureWeb(store: Store, lane: Lane, origin: string, versionId: string, signal?: AbortSignal, progress?: (done: number, total: number) => void, subjects?: ReadonlySet<string>, warm?: WebWarm) {
   const run = captureTail.catch(() => {}).then(() => captureWebNow(store, lane, origin, versionId, signal, progress, subjects, warm));
   captureTail = run.catch(() => {});
@@ -80,7 +80,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
       const recipe = state.web;
       const key = webSubjectKey(screen.id, state.id, appearance);
       const hot = ready.get(key);
-      if (hot && warm && !(await untrusted(hot, sigOf(recipe, appearance)))) {
+      if (hot && warm && (warm.allowed?.() ?? true) && !(await untrusted(hot, sigOf(recipe, appearance)))) {
         try {
           await hot.page.evaluate('document.fonts.ready');
           await waitForQuiet(hot.page, hot.requests);
@@ -126,7 +126,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
         const { png, regions, truncated } = await captureWebPage(page, requests);
         await assertCaptureTree(lane.repoRoot, tree);
         signal?.throwIfAborted();
-        if (keep) { warm!.pages.keep(lane.id, key, sigOf(recipe, appearance), context, page, requests); kept = true; }
+        if (keep && (warm!.allowed?.() ?? true)) { warm!.pages.keep(lane.id, key, sigOf(recipe, appearance), context, page, requests); kept = true; }
         else requests.stop();
         stills.add({ subject: { screenId: screen.id, stateId: state.id, appearance }, source: 'web', web: recipe, webCapture: { truncated, elementsVersion: 2, chromeVersion: WEB_CAPTURE_CHROME_VERSION }, pinned: { top: 0, bottom: 0 }, title: screen.title, png, screen: recipe.viewport, regions, ...(screen.source ? { sourceFile: screen.source } : {}) });
         // Publish each finished preview and release its PNG before navigating to the next page.
