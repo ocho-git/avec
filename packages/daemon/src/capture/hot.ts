@@ -38,9 +38,6 @@ export const HOT_SETTINGS = [
 ];
 
 /** The host file has the redraw on reload: SwiftUI does not draw a view again because its code changed. */
-/** Past this many files changed since the build, or a start again slower than this, a change builds instead. */
-export const restartLimits = { files: 8, ms: 20_000 };
-
 /** How long what a page has in view counts without a word from it, and how long a chosen size is remembered. */
 export const IN_VIEW_MS = 10 * 60_000, CHOSEN_MS = 30 * 60_000;
 
@@ -49,7 +46,7 @@ export const GONE_EVERY_MS = 2000;
 export const RELOAD_HOOK = 'INJECTION_BUNDLE_NOTIFICATION';
 
 export type ReloadResult =
-  | { kind: 'reloaded'; ms: number; files: string[]; restarted?: true }
+  | { kind: 'reloaded'; ms: number; files: string[] }
   /** `relaunch`: some files had loaded before one failed, so the host was stopped; start it again on this tree. */
   | { kind: 'failed'; errors: string[]; relaunch?: string }
   | { kind: 'rebuild'; reason: string }
@@ -88,12 +85,6 @@ interface Host {
   requests: string;
   /** How much of the log has been read. */
   read: number;
-  /** The files reloaded into it since it was launched. */
-  reloaded: Set<string>;
-  /** How it was launched, to start it again on the code it was built with. */
-  start: { env: Record<string, string>; args: string[] };
-  /** How long its last start again with every changed file took, in ms. */
-  restartMs?: number;
 }
 
 /** What a redraw drew. `sizes`: the other sizes drawn, by name; the project's own is always drawn. */
@@ -207,12 +198,12 @@ export class HotHosts {
     commands.harvest(join(this.#options.home, 'derived', `${lane.id}-hot`, 'Logs', 'Build'));
     // What the map grants or refuses, set for the host's own bundle before it starts (alerts.ts).
     if ('presetPrivacy' in sim && typeof sim.presetPrivacy === 'function') await (sim as Simulator).presetPrivacy(host.bundleId, map.app.launch ?? {});
-    const start = {
-      env: { SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: library, SIMCTL_CHILD_AVEC_RELOAD_LOG: log, SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests },
-      args: ['launch', '--terminate-running-process', sim.udid, host.bundleId, '-HotReloadingBuildLogsDir', commands.log, '-avecNow', map.app.clock ?? defaultClock],
-    };
-    await sim.simctlWith(start.env, ...start.args);
-    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, launched: tree, log, requests, read: 0, reloaded: new Set(), start };
+    await sim.simctlWith({
+      SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: library,
+      SIMCTL_CHILD_AVEC_RELOAD_LOG: log,
+      SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests,
+    }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, '-HotReloadingBuildLogsDir', commands.log, '-avecNow', map.app.clock ?? defaultClock);
+    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, launched: tree, log, requests, read: 0 };
     const started = await this.#until(entry, (events) => events.some((e) => e.event === 'started'), 15_000);
     if (!started) return false;
     this.#hosts.set(key, entry);
@@ -295,24 +286,9 @@ export class HotHosts {
       this.forget(key);
       return { kind: 'rebuild', reason: 'the preview host had stopped' };
     }
-    let checked = this.check(lane, host.tree, tree);
+    const checked = this.check(lane, host.tree, tree);
     if ('reason' in checked) return { kind: 'rebuild', reason: checked.reason };
     const started = Date.now();
-    // A host that has reloaded one file can stop when a different file is reloaded into it (docs/FAST-CAPTURE.md).
-    // So it is started again on the code it was built with, and every file changed since then goes in at once.
-    let restarted = false;
-    if (host.reloaded.size && checked.files.some((f) => !host.reloaded.has(f))) {
-      const all = this.check(lane, host.launched, tree);
-      if ('reason' in all) return { kind: 'rebuild', reason: all.reason };
-      if (all.files.length > restartLimits.files) return { kind: 'rebuild', reason: `${all.files.length} files changed since the preview host was built` };
-      if ((host.restartMs ?? 0) > restartLimits.ms) return { kind: 'rebuild', reason: `starting the preview host again with every changed file took ${Math.round(host.restartMs! / 1000)} s` };
-      if (!(await this.#restart(host, key, sim))) {
-        this.forget(key);
-        return { kind: 'rebuild', reason: 'the preview host did not start again' };
-      }
-      checked = all;
-      restarted = true;
-    }
     // A host behind another app is suspended by iOS and reads no request (seen after the flows were walked).
     await this.#toFront(host, key, sim);
     const errors: string[] = [];
@@ -361,31 +337,13 @@ export class HotHosts {
       return { kind: 'rebuild', reason: 'the preview host stopped during the reload' };
     }
     host.tree = tree;
-    if (restarted) {
-      host.reloaded = new Set(checked.files);
-      host.restartMs = Date.now() - started;
-    } else for (const file of checked.files) host.reloaded.add(file);
-    return { kind: 'reloaded', ms: Date.now() - started, files: checked.files.map((f) => relative(lane, f)), ...(restarted ? { restarted: true as const } : {}) };
+    return { kind: 'reloaded', ms: Date.now() - started, files: checked.files.map((f) => relative(lane, f)) };
   }
 
   /** Brings the running host in front: a `launch` of a running app brings it forward without starting it again. */
   async #toFront(host: Host, key: string, sim: Sim): Promise<void> {
     await sim.simctl('launch', sim.udid, host.bundleId).catch(() => undefined);
     this.#front.add(key);
-  }
-
-  /** Starts the host again on the code it was built with, as it was launched. */
-  async #restart(host: Host, key: string, sim: Sim): Promise<boolean> {
-    this.#front.delete(key);
-    rmSync(host.requests, { recursive: true, force: true });
-    mkdirSync(host.requests, { recursive: true });
-    writeFileSync(host.log, '');
-    host.read = 0;
-    await sim.simctlWith(host.start.env, ...host.start.args);
-    if (!(await this.#until(host, (events) => events.some((e) => e.event === 'started'), 15_000))) return false;
-    host.tree = host.launched;
-    host.reloaded = new Set();
-    return true;
   }
 
   /** The files to reload between two trees, or why the change needs a build. */
