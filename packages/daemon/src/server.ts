@@ -28,7 +28,7 @@ import { Conversations, type CodexConnect } from './conversations.ts';
 import { Approvals } from './approvals.ts';
 import { Iterations, type TakeAgent } from './iterate.ts';
 import { newId } from './ids.ts';
-import { nativeMessage, NativeStreams, nativeUnsent, noteMode } from './native.ts';
+import { chatWords, nativeMessage, NativeStreams, nativeUnsent, noteMode } from './native.ts';
 import { SourceRefresh, assertCaptureTree } from './refresh.ts';
 import { readiness } from './readiness.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
@@ -492,6 +492,21 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const lookReporting = () => reporting.check().then((changed) => {
     for (const [laneId, state] of changed) for (const send of ownerPages) send({ t: 'reporting', laneId, state });
   }, (error) => console.error(`${new Date().toISOString()} the reporting check failed:`, error));
+  // Where each project's Claude chat stands, in the chat's status line's own words, for the chip on the owner's pages.
+  const chatWordsSent = new Map<string, string>();
+  const chatWordsNow = () => Object.values(store.state.lanes).filter((l) => lanes.isLocal(l) && !l.retiredAt).map((l) => ({ laneId: l.id, words: chatWords(store, lanes, l.id) }));
+  const lookChats = () => {
+    for (const { laneId, words } of chatWordsNow()) {
+      const said = JSON.stringify(words);
+      if (chatWordsSent.get(laneId) === said) continue;
+      chatWordsSent.set(laneId, said);
+      for (const send of ownerPages) send({ t: 'chatStatus', laneId, words });
+    }
+  };
+  let chatLook: ReturnType<typeof setTimeout> | undefined;
+  store.subscribe(() => { chatLook ??= setTimeout(guarded('the chat status', () => { chatLook = undefined; lookChats(); }), 150); });
+  const chatTimer = setInterval(guarded('the chat status', lookChats), 5000);
+  chatTimer.unref();
   const reportingTimer = setInterval(guarded('the reporting check', lookReporting), 20_000);
   reportingTimer.unref();
   const fixClaude = options.fixClaude ?? (() => new Promise<string | undefined>((done) => {
@@ -1333,6 +1348,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       ownerPages.add(send);
       ws.on('close', () => ownerPages.delete(send));
       for (const [laneId, state] of reporting.current()) send({ t: 'reporting', laneId, state });
+      for (const { laneId, words } of chatWordsNow()) if (words) send({ t: 'chatStatus', laneId, words });
     }
     let unsubscribe: (() => void) | undefined;
     let unlisten: (() => void) | undefined;
@@ -1465,7 +1481,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     nativeStreams.close();
     clearInterval(refreshTimer);
     clearInterval(staleTurns);
-    clearInterval(reportingTimer);
+    clearInterval(reportingTimer); clearInterval(chatTimer); if (chatLook) clearTimeout(chatLook);
     update.stop();
     webCaptureAbort.abort();
     await web.close();

@@ -6,7 +6,7 @@
 // checks again itself before anything runs there.
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { levelOn, type CanvasState, type Lane, type Op } from '@avec/protocol';
+import { chatStatusLine, levelOn, type CanvasState, type Lane, type Op } from '@avec/protocol';
 import { agentPresence, presenceLine, promptText, type AgentPresence } from '../model/agentpresence.ts';
 import { laneFolder, newId, agentName, agentApp } from '../model/threads.ts';
 import type { Viewer } from '../model/asks.ts';
@@ -14,6 +14,8 @@ import { SendIcon } from './icons.tsx';
 
 interface Props {
   presence?: AgentPresence;
+  /** On this Mac's own page, a linked Claude chat's status line words (status-words.ts). */
+  chatWords?: readonly string[];
   state: CanvasState;
   lane: Lane;
   listening: readonly string[] | 'all' | null;
@@ -71,6 +73,8 @@ export function AgentFace(props: Props) {
   }, [open]);
   const presence = props.presence ?? agentPresence(state, lane.id, listening, offline, now, lane.agent ?? 'claude');
   const name = agentName(lane.agent ?? 'claude');
+  // A linked Claude chat on this Mac: the very words of its status line in the chat.
+  const line = props.chatWords && presence.kind !== 'offline' ? chatStatusLine(props.chatWords) : presenceLine(presence, props.mac);
 
   useEffect(() => {
     if (!open) return;
@@ -96,8 +100,8 @@ export function AgentFace(props: Props) {
         data-agent={lane.agent ?? 'claude'}
         data-presence={presence.kind}
         {...(props.chat ? { 'aria-pressed': props.chat.open } : { 'aria-expanded': open })}
-        aria-label={`${name}, ${presenceLine(presence, props.mac).toLowerCase()}${props.asks ? `, ${props.asks} waiting for you to allow` : ''}`}
-        title={`${name} · ${presenceLine(presence, props.mac)}`}
+        aria-label={`${name}, ${line.toLowerCase()}${props.asks ? `, ${props.asks} waiting for you to allow` : ''}`}
+        title={`${name} · ${line}`}
         onClick={() => (props.chat ? props.chat.toggle() : setOpen((o) => !o))}
       >
         <AgentMark agent={lane.agent} />
@@ -108,7 +112,7 @@ export function AgentFace(props: Props) {
         at &&
         createPortal(
           <div ref={card} className="agent-card-layer" style={{ top: at.top, right: at.right }}>
-            <AgentCard {...props} presence={presence} name={name} onClose={() => setOpen(false)} />
+            <AgentCard {...props} presence={presence} name={name} line={line} onClose={() => setOpen(false)} />
           </div>,
           document.body,
         )}
@@ -116,7 +120,7 @@ export function AgentFace(props: Props) {
   );
 }
 
-function AgentCard({ state, lane, viewer, owner, mac, presence, name, propose, onSent, onClose }: Props & { presence: AgentPresence; name: string; onClose(): void }) {
+function AgentCard({ state, lane, viewer, owner, mac, presence, name, line, propose, onSent, onClose }: Props & { presence: AgentPresence; name: string; line: string; onClose(): void }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -171,7 +175,7 @@ function AgentCard({ state, lane, viewer, owner, mac, presence, name, propose, o
       <div className="agent-card-head">
         <span className="agent-card-name">{name}</span>
         <span className="agent-card-state" data-presence={presence.kind}>
-          {presenceLine(presence, mac)}
+          {line}
         </span>
       </div>
       <p className="agent-card-line">{status}</p>

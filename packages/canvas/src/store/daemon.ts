@@ -214,6 +214,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             sink.progress?.(message.progress);
           } else if (message.t === 'listening') {
             sink.listening?.(message.lanes);
+          } else if (message.t === 'chatStatus') {
+            sink.chatStatus?.(message.laneId, message.words);
           } else if (message.t === 'reporting') {
             sink.reporting?.(message.laneId, message.state);
           } else if (message.t === 'show') {

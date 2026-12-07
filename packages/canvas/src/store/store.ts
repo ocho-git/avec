@@ -32,6 +32,8 @@ export interface Snapshot {
   shown?: Shown & { n: number };
   /** Projects of this Mac whose Claude chat does not report, and whether the Fix ran (its chat must be restarted). */
   reporting?: Record<string, 'silent' | 'restart'>;
+  /** Each linked Claude chat's status line words, by lane. */
+  chatWords?: Record<string, string[]>;
 }
 
 const allRevs = (n: number): Record<Slice, number> => Object.fromEntries(SLICES.map((s) => [s, n])) as Record<Slice, number>;
@@ -186,6 +188,11 @@ export class CanvasStore {
         this.progress = progress;
         overlayProgress(this.state, progress);
         this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, ['progress']) });
+      },
+      chatStatus: (laneId, words) => {
+        const next = { ...(this.snapshot.chatWords ?? {}) };
+        if (words) next[laneId] = words; else delete next[laneId];
+        this.set({ chatWords: next });
       },
       reporting: (laneId, state) => {
         const next = { ...(this.snapshot.reporting ?? {}) };

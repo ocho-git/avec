@@ -3,6 +3,7 @@ import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { projectId, projectStorage, projectUrl } from './model/projects.ts';
+import { friendFirstLook, friendLevelChanged } from './model/friend.ts';
 import { LocalHome } from './ui/account/LocalHome.tsx';
 import { Logo } from './ui/Logo';
 import { CanvasWaiting } from './ui/CanvasWaiting.tsx';
@@ -138,7 +139,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 }
 
 function ProjectCanvas({ store, controller, project }: { store: CanvasStore; controller: ViewportController; project: string | undefined }) {
-  const { state, rev, revs, source, status, imageBase, listening, online, you, shown, reporting } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { state, rev, revs, source, status, imageBase, listening, online, you, shown, reporting, chatWords } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [openingTitle] = useState(() => document.title.replace(/\s*· Avec$/, '') || 'Project');
   const [storage] = useState(() => projectStorage(`${location.pathname}:${project ?? 'fixture'}`));
   const [seen] = useState(() => createSeenStore(storage));
@@ -437,12 +438,6 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   }, [tool, narrow]);
 
   const say = useCallback((text: string, tone?: 'error') => setToast({ text, ...(tone ? { tone } : {}) }), []);
-  // A friend's first visit to a shared canvas: one hint, once per browser, once there is something to comment on.
-  useEffect(() => {
-    if (source !== 'room' || status !== 'ready' || layout.frames.length === 0 || storage.getItem('hint:comment') === '1') return;
-    storage.setItem('hint:comment', '1');
-    say(matchMedia('(pointer: coarse)').matches ? 'Tap a screen to comment.' : 'Click a screen to comment.');
-  }, [source, status, layout.frames.length, say]);
   const askTakes = useCallback(async (screenId: string, stateId: string | undefined, prompt: string, count: number): Promise<string | null> => {
     if (!laneId) return 'There is no lane here.';
     const id = newId('it');
@@ -874,6 +869,24 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (person) setRaised({ person, name: personName(state, person, viewer.names) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rev, ready, you, source]);
+  // A friend on a shared canvas: on their first look (once per browser, once there is something to comment on), how to
+  // start and what they can do at their level; later, only when the owner changes that level.
+  const friendLevel = useRef<number | null>(null);
+  useEffect(() => {
+    if (source !== 'room' || status !== 'ready' || !lane || viewer.me === null || ownsLane(lane, viewer.me, viewer.here)) return;
+    const words = { owner: personName(state, lane.owner, viewer.names, 'The owner'), project: lane.title, ...(lane.agent ? { agent: lane.agent } : {}), level: levelOn(state, lane, viewer.me, viewer.here), coarse: matchMedia('(pointer: coarse)').matches };
+    const before = friendLevel.current;
+    friendLevel.current = words.level;
+    if (before === null) {
+      if (storage.getItem('hint:comment') === '1') return; // Told before: from here on, only changes are news.
+      if (layout.frames.length === 0) return void (friendLevel.current = null); // Nothing to comment on yet.
+      storage.setItem('hint:comment', '1');
+      return say(friendFirstLook(words));
+    }
+    const news = friendLevelChanged(words, before);
+    if (news) say(news);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source, status, lane, viewer, rev, layout.frames.length, say]);
   useEffect(() => {
     if (!raised) return;
     const t = setTimeout(() => setRaised(null), 15_000);
@@ -1648,6 +1661,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                 state={state}
                 lane={{ ...lane, agent }}
                 listening={agent === 'claude' ? listening : []}
+                {...(agent === 'claude' && source === 'daemon' && chatWords?.[lane.id] ? { chatWords: chatWords[lane.id] } : {})}
                 {...(agent === 'codex' ? { presence: laneOffline(lane, viewer) ? { kind: 'offline' as const } : (conversationViews.get(`${lane.id}:codex`)?.status?.canStop || Object.values(state.turns).some((t) => t.laneId === lane.id && t.agent === 'codex' && state.running[t.sessionId] === t.id)) ? { kind: 'working' as const } : conversationViews.get(`${lane.id}:codex`)?.status?.mode === 'attached' ? { kind: 'linked' as const } : conversationViews.get(`${lane.id}:codex`)?.status?.connected ? { kind: 'listening' as const } : { kind: 'away' as const } } : {})}
                 offline={laneOffline(lane, viewer)}
                 viewer={viewer}
