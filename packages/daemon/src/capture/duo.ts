@@ -5,6 +5,7 @@
 // when someone looks at the Duo group (or chooses it), and shuts down after a while when nobody has. It runs the
 // project's code, so both gates are checked before anything is installed, launched or reloaded on it.
 import { captureAppearances, type Id, type Lane, type ScreenMap } from '@avec/protocol';
+import { assertCaptureTree } from '../refresh.ts';
 import type { Store } from '../store.ts';
 import { withAppearance } from './appearance.ts';
 import { duoKey, type HotHosts } from './hot.ts';
@@ -97,9 +98,10 @@ export class DuoGroup {
   /**
    * The Duo's pictures of `tree`: every state with a preview, closed and open, light and dark as the map asks. The
    * Duo's host takes the change by hot reload when it can; otherwise the last built host is installed and launched.
-   * Nothing happens unless the map has the Duo group, someone wants it, and both gates allow it.
+   * Nothing happens unless the map has the Duo group, someone wants it, and both gates allow it. As on the project's own
+   * simulator (hot-previews.ts `reloadPreviews`), the disk is checked against `tree` before a reload and after it.
    */
-  async capture(store: Store, lane: Lane, map: ScreenMap, tree: string, versionId: Id): Promise<{ frames: Id[]; problems: string[] }> {
+  async capture(store: Store, lane: Lane, map: ScreenMap, tree: string, versionId: Id, assertTree: () => void | Promise<void> = () => assertCaptureTree(lane.repoRoot, tree)): Promise<{ frames: Id[]; problems: string[] }> {
     const none = { frames: [], problems: [] };
     if (!hasDuo(map) || !this.wanted(lane.id) || !map.app.previewHost) return none;
     if (!(await this.#options.hot.mayRunNow(lane))) return none;
@@ -112,8 +114,20 @@ export class DuoGroup {
       await sim.ready();
       const key = duoKey(lane.id);
       let ready = false;
-      if (hot.running(key) !== undefined) {
+      // The engine compiles the files as they are on disk: saved again in between, the host may hold code of no version.
+      const reload = async () => {
+        await assertTree();
         const result = await hot.reload(lane, sim, tree, key);
+        if (result.kind !== 'rebuild') {
+          try { await assertTree(); } catch (error) {
+            await hot.stop(lane.id, sim, key);
+            throw error;
+          }
+        }
+        return result;
+      };
+      if (hot.running(key) !== undefined) {
+        const result = await reload();
         if (result.kind === 'waits') return none;
         if (result.kind === 'failed') return { frames: [], problems: ['iPhone Duo: the app did not build.'] };
         ready = result.kind === 'reloaded';
@@ -126,7 +140,7 @@ export class DuoGroup {
         // simulator. What it cannot reload waits for the next build: no older code is shown as this version.
         if (!(await hot.launch(lane, map, sim, built.tree, key))) return none;
         if (built.tree !== tree) {
-          const result = await hot.reload(lane, sim, tree, key);
+          const result = await reload();
           if (result.kind === 'waits') return none;
           if (result.kind !== 'reloaded') {
             await hot.stop(lane.id, sim, key);

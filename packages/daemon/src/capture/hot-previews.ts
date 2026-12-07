@@ -54,8 +54,8 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
   const reloaded = `reloaded ${result.files.length} file${result.files.length === 1 ? '' : 's'} in ${result.ms} ms`;
   // Stopped after the reload, while drawing: the project builds from now on (hot.ts `lost`), this change too.
   const crashed = (): Promise<undefined> => {
-    hot.lost(lane.id);
-    console.log(`${new Date().toISOString()} ${lane.title}: the preview host stopped after a reload; building it again`);
+    const crash = hot.lost(lane.id);
+    console.log(`${new Date().toISOString()} ${lane.title}: ${crash ? 'the preview host stopped after a reload' : 'Avec ended the preview host (an install or the input repair)'}; building it again`);
     return Promise.resolve(undefined);
   };
   const ownAt = hot.drawsSizes(lane) ? ownSize(sim.screen) : undefined;

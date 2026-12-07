@@ -20,7 +20,7 @@ import { CompileCommands } from './compile-commands.ts';
 import { hotLibrary } from './hot-library.ts';
 import { defaultClock } from './previews.ts';
 import { shapeChange } from './shape.ts';
-import { Simulator } from './simulator.ts';
+import { Simulator, endedByAvec } from './simulator.ts';
 
 /** Settings a hot-reload build adds on the command line. The project is not changed. */
 export const HOT_SETTINGS = [
@@ -123,6 +123,8 @@ interface Host {
   lastMs?: number;
   /** Launched with the reload library: off, it only draws sizes and opens states, and never reloads. */
   reloads: boolean;
+  /** When it was launched: an end by Avec after this (an install, the input repair) is not a crash. */
+  startedAt: number;
 }
 
 /** What a redraw drew. `sizes`: the other sizes drawn, by name; the project's own is always drawn. */
@@ -269,6 +271,7 @@ export class HotHosts {
     // What the map grants or refuses, set for the host's own bundle before it starts (alerts.ts).
     if ('presetPrivacy' in sim && typeof sim.presetPrivacy === 'function') await (sim as Simulator).presetPrivacy(host.bundleId, map.app.launch ?? {});
     const clock = ['-avecNow', map.app.clock ?? defaultClock];
+    const startedAt = Date.now();
     if (library) {
       await sim.simctlWith({
         SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: library,
@@ -278,7 +281,7 @@ export class HotHosts {
     } else {
       await sim.simctlWith({ SIMCTL_CHILD_AVEC_RELOAD_REQUESTS: requests }, 'launch', '--terminate-running-process', sim.udid, host.bundleId, ...clock);
     }
-    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, launched: tree, log, requests, read: 0, loaded: new Set(), reloads: !!library };
+    const entry: Host = { udid: sim.udid, bundleId: host.bundleId, tree, launched: tree, log, requests, read: 0, loaded: new Set(), reloads: !!library, startedAt };
     // With the library, its first word; without it, the simulator listing the app.
     const started = library ? await this.#until(entry, (events) => events.some((e) => e.event === 'started'), 15_000) : await this.#listed(sim, host.bundleId, 15_000);
     if (!started) return false;
@@ -372,8 +375,8 @@ export class HotHosts {
     if (!host) return { kind: 'rebuild', reason: 'no preview host was running with hot reload' };
     if (!(await this.mayRunNow(lane))) return { kind: 'waits' };
     if (!(await this.alive(key, sim))) {
-      this.lost(key);
-      return { kind: 'rebuild', reason: 'the preview host had stopped', stopped: true };
+      const crashed = this.lost(key);
+      return { kind: 'rebuild', reason: crashed ? 'the preview host had stopped' : 'Avec had ended the preview host (an install or the input repair)', ...(crashed ? { stopped: true } : {}) };
     }
     const checked = this.check(lane, host.tree, tree);
     if ('reason' in checked) return { kind: 'rebuild', reason: checked.reason };
@@ -402,13 +405,13 @@ export class HotHosts {
     const events = await this.#until(host, (all) => all.some((e) => e.request === id && e.event === 'finished'), this.#options.reloadMs ?? 60_000, seen, async () => !(await this.alive(key, sim)));
     const mine = (events ?? []).filter((e) => e.request === id);
     if (!events) {
-      const stopped = !(await this.alive(key, sim));
-      if (stopped) this.lost(key);
-      else await this.stop(lane.id, sim, key);
+      const gone = !(await this.alive(key, sim));
+      const stopped = gone && this.lost(key);
+      if (!gone) await this.stop(lane.id, sim, key);
       // What the engine said last, so the log shows where it stopped.
       const last = seen.filter((e) => e.request === id && e.event !== 'finished').at(-1);
       console.log(`${new Date().toISOString()} ${lane.title}: the reload of ${names} stopped after: ${last ? `${last.event}${last.detail ? ` ${last.detail}` : ''}` : 'nothing'}`);
-      return stopped ? { kind: 'rebuild', reason: `the preview host stopped during the reload of ${names}`, stopped: true } : { kind: 'rebuild', reason: `the reload of ${names} did not finish` };
+      return stopped ? { kind: 'rebuild', reason: `the preview host stopped during the reload of ${names}`, stopped: true } : { kind: 'rebuild', reason: gone ? `Avec ended the preview host during the reload of ${names}` : `the reload of ${names} did not finish` };
     }
     // The engine compiles every file before it links: one that does not compile loads nothing, and the host keeps
     // the code it had.
@@ -425,8 +428,7 @@ export class HotHosts {
       return { kind: 'rebuild', reason: doubt?.detail?.slice(0, 200) ?? `the reload of ${names} did not take` };
     }
     if (!(await this.alive(key, sim))) {
-      this.lost(key);
-      return { kind: 'rebuild', reason: 'the preview host stopped during the reload', stopped: true };
+      return this.lost(key) ? { kind: 'rebuild', reason: 'the preview host stopped during the reload', stopped: true } : { kind: 'rebuild', reason: 'Avec ended the preview host during the reload' };
     }
     host.loaded = new Set(files);
     host.lastMs = Date.now() - started;
@@ -649,16 +651,19 @@ export class HotHosts {
   /**
    * A host that stopped by itself: forgotten. One with reloads takes the project off hot reload for the rest of this run
    * (said once, `onStopped`): every reload crash so far was in the same place in SwiftUI, and after one the simulator
-   * did not start the host again until it restarted.
+   * did not start the host again until it restarted. A host Avec itself ended since its launch (an install over it, the
+   * input repair: simulator.ts `markEnded`) did not crash: it is only forgotten. Returns whether it was taken as a crash.
    */
-  lost(key: string): void {
+  lost(key: string): boolean {
     const host = this.#hosts.get(key);
-    if (!host) return;
+    if (!host) return false;
     this.forget(key);
+    if (endedByAvec(host.udid) >= host.startedAt) return false;
     const laneId = key.endsWith('~duo') ? key.slice(0, -'~duo'.length) : key;
-    if (!host.reloads || this.#stopped.has(laneId)) return;
+    if (!host.reloads || this.#stopped.has(laneId)) return true;
     this.#stopped.add(laneId);
     this.#options.onStopped?.(laneId, host.udid);
+    return true;
   }
 
   /** Forgets the lane's host: the next change goes through today's build. */

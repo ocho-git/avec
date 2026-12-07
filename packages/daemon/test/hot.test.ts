@@ -12,7 +12,7 @@ import { CHOSEN_MS, hintKeys, HOT_RELOAD_DEFAULT, HOT_SETTINGS, HotHosts, type H
 import { buildPreviews, catchUp, exactSoon, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
-import { Queue } from '../src/capture/simulator.ts';
+import { markEnded, Queue } from '../src/capture/simulator.ts';
 import { DuoGroup, DUO_POSTURES, type DuoDevices } from '../src/capture/duo.ts';
 import { duoKey } from '../src/capture/hot.ts';
 import sharp from 'sharp';
@@ -804,6 +804,29 @@ test('a reload is checked against the disk before and after: a save in between d
   assert.equal(Object.keys(s.store.state.frames).length, frames, 'nothing drawn under the older version');
 });
 
+test('the Duo checks the disk before a reload and after it, as the project\'s own simulator does', async () => {
+  const s = setup();
+  s.allow();
+  const built = treeOf(s.root);
+  const d = fakeDuo();
+  const duo = new DuoGroup({ hot: s.hot, mayRun: theGate(s.runs), devices: d.devices });
+  assert.ok(await s.hot.build(s.lane, duoMap, s.sim));
+  duo.built(s.lane.id, '/tmp/App.app', built);
+  duo.want(s.lane.id);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const newer = edit(s.root);
+  // Changed on disk before the reload: nothing is loaded.
+  const requested = d.sim.requested?.length ?? 0;
+  await assert.rejects(duo.capture(s.store, s.lane, duoMap, newer, versionId, () => { throw new Error('Source changed'); }), /Source changed/);
+  assert.equal(d.sim.requested?.length ?? 0, requested, 'no reload asked');
+  // Saved again while it compiled: the Duo's host goes, and nothing is drawn under the older version.
+  let calls = 0;
+  const frames = Object.keys(s.store.state.frames).length;
+  await assert.rejects(duo.capture(s.store, s.lane, duoMap, newer, versionId, () => { if (++calls > 1) throw new Error('Source changed'); }), /Source changed/);
+  assert.equal(s.hot.running(duoKey(s.lane.id)), undefined, 'the host goes');
+  assert.equal(Object.keys(s.store.state.frames).length, frames);
+});
+
 test('a build the gate holds back is not made any other way', async () => {
   const s = setup();
   const records = { records: {} as never };
@@ -1120,4 +1143,25 @@ test('a reload that stops the host takes the project off hot reload until Avec s
   assert.deepEqual(await s.hot.reload(s.lane, s.sim, edit(s.root, 'title + "?"')), { kind: 'rebuild', reason: 'hot reload is off for this project' });
   s.hot.lost(s.lane.id);
   assert.equal(stopped.length, 1);
+});
+
+test('a host Avec ended itself (an install over it, the input repair) is not taken as a reload crash', async () => {
+  const stopped: string[] = [];
+  const s = setup(() => 'reloaded', { onStopped: (laneId) => stopped.push(laneId) });
+  await running(s);
+  // A take's build installs over the host, or the input repair restarts the input services: the host ends.
+  markEnded('SIM-1');
+  s.sim.kill();
+  const after = await s.hot.reload(s.lane, s.sim, edit(s.root));
+  assert.equal(after.kind, 'rebuild');
+  assert.ok(after.kind === 'rebuild' && !after.stopped, 'not a crash');
+  assert.equal(s.hot.reloads(s.lane), true, 'still on hot reload');
+  assert.deepEqual(stopped, [], 'no "simulator stopped" card');
+  // Launched again after that, a host that ends by itself is a crash again.
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await running(s);
+  s.sim.kill();
+  const crash = await s.hot.reload(s.lane, s.sim, edit(s.root, 'title + "!"'));
+  assert.ok(crash.kind === 'rebuild' && crash.stopped);
+  assert.deepEqual(stopped, [s.lane.id]);
 });

@@ -65,6 +65,17 @@ export const INPUT_CUT = 'com.apple.coredevice.dtuhidd.active';
 /** Whether `notifyutil -g` says the Device Hub has cut the simulator's input. */
 export const inputCut = (said: string) => said.trim() === `${INPUT_CUT} 1`;
 
+/** When Avec itself last ended the apps running on a simulator (an install, the input repair), by UDID. */
+const endedAt = new Map<string, number>();
+/** Says Avec is about to end, or has ended, what runs on `udid`: an app that stops now did not crash. */
+export function markEnded(udid: string, at = Date.now()): void {
+  endedAt.set(udid, Math.max(endedAt.get(udid) ?? 0, at));
+}
+/** When Avec last ended what runs on `udid`; 0 if never. */
+export function endedByAvec(udid: string): number {
+  return endedAt.get(udid) ?? 0;
+}
+
 export class Simulator {
   readonly udid: string;
   /**
@@ -279,7 +290,9 @@ export class Simulator {
     if (!cut) return false;
     console.log(`${new Date().toISOString()} simulator ${this.udid}: the Device Hub had cut touch input; restoring it`);
     await spawn('notifyutil', '-s', INPUT_CUT, '0');
+    markEnded(this.udid); // Running apps close with the input services: no app crashed.
     await spawn('launchctl', 'kickstart', '-k', 'system/com.apple.backboardd');
+    markEnded(this.udid);
     // serve-sim's connection to the old input services is dead: it is started again.
     this.#input?.close();
     this.#input = undefined;
@@ -290,7 +303,10 @@ export class Simulator {
   }
 
   async install(appPath: string): Promise<void> {
+    // Installing over a running app ends it: that is not a crash.
+    markEnded(this.udid);
     await this.simctl('install', this.udid, appPath);
+    markEnded(this.udid);
   }
 
   /**
