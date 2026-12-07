@@ -18,7 +18,7 @@ import { WebSocket } from 'ws';
 import { apply, emptyState } from '@avec/protocol';
 import { heldChange, heldLine, requestLine, requestState } from '../../canvas/src/model/asks.ts';
 import { firstProject, projectLabel } from '../../canvas/src/model/projects.ts';
-import { checkoutFrames, compareWithBase, distanceOf, whoOf } from '../../canvas/src/model/together.ts';
+import { checkoutFrames, compareWithBase, distanceOf, foldOf, whoOf } from '../../canvas/src/model/together.ts';
 
 const REPO = new URL('../../../', import.meta.url).pathname;
 const CLI = join(REPO, 'packages/cli/src/main.ts');
@@ -473,6 +473,45 @@ try {
   check('a comment on her Kitchen goes to her Mac', onHerKitchen.t === 'ack' && reachedHer);
   const reachedHim = jipLocal.entries().some((e) => e.op.type === 'thread.opened' && e.op.comment.text === 'Which one is this?');
   fact(`his own Mac ${reachedHim ? 'also gets' : 'does not get'} that comment`);
+
+  // 11. Fold on merge (slice 7), across the two Macs: she works on a branch of her shared checkout, he merges it into
+  // his main, and her variants leave By screen once his checkout, the base, has stills of the merged commit.
+  const roomNow = () => { const s = emptyState(); for (const e of room10.entries()) apply(s, e); return s; };
+  const gitAs = (mac: Mac, cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, env: { ...process.env, HOME: mac.home }, encoding: 'utf8' }).trim();
+  // He commits what his folder has, so his checkout is clean on main: the base measured 0 ahead with nothing uncommitted.
+  gitAs(jipMac, kitchen.root, 'commit', '-qam', 'His button', '--allow-empty');
+  const hisHead = gitAs(jipMac, kitchen.root, 'rev-parse', 'HEAD');
+  const baseClean = await until('his base measured clean at his head', () => { const d = distanceOf(roomNow(), laneId); return d && d.commit === hisHead && d.head === hisHead && d.ahead === 0 && d.files === 0 ? d : false; }, 40_000).catch(() => distanceOf(roomNow(), laneId));
+  check('his checkout, the base, is measured clean at his newest commit', baseClean?.head === hisHead && baseClean?.ahead === 0 && baseClean?.files === 0, JSON.stringify(baseClean));
+  // She takes his main and starts a branch from it. Her port edit goes: committed work only, so the merge is clean. The
+  // preview she already runs keeps the port it was started on.
+  gitAs(annaMac, herRoot, 'fetch', '-q', 'origin');
+  gitAs(annaMac, herRoot, 'checkout', '-q', '--', '.');
+  gitAs(annaMac, herRoot, 'checkout', '-q', '-b', 'anna/today', 'origin/main');
+  writeFileSync(join(herRoot, 'Button.txt'), 'Order today\n');
+  gitAs(annaMac, herRoot, 'commit', '-qam', 'Order today');
+  const herHead = gitAs(annaMac, herRoot, 'rev-parse', 'HEAD');
+  const onBranch = await until('her branch in the room, worked on', () => { const s = roomNow(); const d = distanceOf(s, herLaneInRoom); return s.lanes[herLaneInRoom]?.branch === 'anna/today' && d?.head === herHead && d.ahead >= 1 && s.workedOn?.[herLaneInRoom] ? s : false; }, 60_000).catch(() => undefined);
+  const herNow = onBranch ?? roomNow();
+  check('her checkout on a branch, ahead of his base, is a variant and not folded', !!onBranch && foldOf(herNow, herNow.lanes[herLaneInRoom]!) === null, JSON.stringify({ branch: herNow.lanes[herLaneInRoom]?.branch, base: distanceOf(herNow, herLaneInRoom), workedOn: herNow.workedOn?.[herLaneInRoom] }));
+  // He merges her branch into his main: a fast-forward to her commit, as a pull from her would be.
+  gitAs(jipMac, kitchen.root, 'fetch', '-q', herRoot, 'anna/today');
+  gitAs(jipMac, kitchen.root, 'merge', '-q', '--ff-only', 'FETCH_HEAD');
+  // Her Mac measures her branch again against his new head: in the base, which is still updating until it has stills.
+  const merged = await until('her branch measured as merged', () => { const s = roomNow(); const d = distanceOf(s, herLaneInRoom); return d?.commit === herHead && d.ahead === 0 && d.files === 0 ? s : false; }, 60_000).catch(() => undefined);
+  const mergedNow = merged ?? roomNow();
+  const firstFold = foldOf(mergedNow, mergedNow.lanes[herLaneInRoom]!);
+  fact(`right after the merge her row says ${firstFold}`);
+  check('once he merges, her Mac measures her branch in his base and her row folds', !!merged && firstFold !== null, JSON.stringify({ base: distanceOf(mergedNow, herLaneInRoom), his: distanceOf(mergedNow, laneId), fold: firstFold }));
+  // His checkout builds the merged commit: a guarded project asks him first, on his page, as before.
+  const hisCard = await room10.find('a card for the merged commit, if his project asks', (e) => e.op.type === 'run.waiting' && e.op.laneId === laneId && !e.op.working && roomNow().versions[e.op.versionId]?.base?.head === herHead, 20_000).catch(() => undefined);
+  fact(`his project ${hisCard ? 'asked for his yes on the merged commit' : 'built the merged commit without asking'}`);
+  if (hisCard) await jipLocal.propose({ type: 'run.allowed', laneId, versionId: hisCard.op.versionId });
+  const inBase = await until('her row in the base', () => { const s = roomNow(); return foldOf(s, s.lanes[herLaneInRoom]!) === 'in-base' ? s : false; }, 90_000).catch(() => undefined);
+  const foldedNow = inBase ?? roomNow();
+  const foldedRows = checkoutFrames(foldedNow, foldedNow.lanes[herLaneInRoom], 'screens') ?? [];
+  check('with stills of the merged commit on his checkout, her variants leave By screen', !!inBase && foldedRows.length > 0 && foldedRows.every((f) => f.laneId !== herLaneInRoom), JSON.stringify({ fold: foldOf(foldedNow, foldedNow.lanes[herLaneInRoom]!), rows: foldedRows.map((f) => f.laneId), his: distanceOf(foldedNow, laneId) }));
+  check('and All checkouts still shows them', (checkoutFrames(foldedNow, foldedNow.lanes[herLaneInRoom], 'all') ?? []).some((f) => f.laneId === herLaneInRoom));
   for (const p of [jipLocal, jipRoom, annaRoom, annaLocal, again, old, room10]) p.close();
   listening.stop();
 } catch (error) {

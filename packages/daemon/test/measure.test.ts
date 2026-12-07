@@ -205,3 +205,25 @@ test('registering again writes a changed branch and changed platforms in one rec
   assert.deepEqual([again.branch, again.platforms], ['main', ['web']]);
   assert.equal(store.state.seq, seq + 1);
 });
+
+test('committing what the newest version already holds measures it again at the new commit, with no new version', async (t) => {
+  const { store, lanes, mine, repo } = setup(t);
+  writeFileSync(join(repo, 'D.swift'), 'let d = 1\n');
+  lanes.syncVersion(store.state.lanes[mine.id]!);
+  await lanes.measured();
+  const versions = store.state.laneVersions[mine.id]!.length;
+  const before = newestOf(store, mine.id).base!;
+  assert.equal(before.files, 2);
+  sh(repo, 'add', '-A'); sh(repo, '-c', 'user.email=t@l', '-c', 'user.name=T', 'commit', '-qm', 'd');
+  const head = sh(repo, 'rev-parse', 'HEAD');
+  lanes.syncVersion(store.state.lanes[mine.id]!);
+  await wait(20); await lanes.measured();
+  assert.equal(store.state.laneVersions[mine.id]!.length, versions, 'no new version');
+  const after = newestOf(store, mine.id).base!;
+  assert.deepEqual([after.head, after.ahead], [head, before.ahead + 1]);
+  // Asked again with nothing moved: nothing said.
+  const seq = store.state.seq;
+  lanes.headMoved(store.state.lanes[mine.id]!);
+  await lanes.measured();
+  assert.equal(store.state.seq, seq);
+});

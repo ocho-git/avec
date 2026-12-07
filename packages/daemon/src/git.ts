@@ -1021,6 +1021,8 @@ export function mergeBase(root: string, a: string, b: string): string {
 /** How far a version is from the base (protocol `VersionBase`), as `baseDistance` measures it. */
 export interface Distance { branch: string; commit: string; against?: 'room'; head: string; ahead: number; behind: number; files: number; landed?: true }
 
+/** Avec's own ignore file in a checkout (lanes.ts `contextDir`). */
+const AVEC_IGNORE = '.avec/.gitignore';
 /** A branch changing more files than this is never called merged by reading its files in main (`landed`). */
 const LANDED_MAX_FILES = 2_000;
 /** Each git command measuring a distance takes no longer than this: a branch far from main on a huge repository says nothing. */
@@ -1066,7 +1068,11 @@ export async function baseDistance(root: string, tree: string, room?: { branch: 
     const parted = (await git(['merge-base', head, against.commit])).trim();
     if (!OID.test(parted)) return undefined;
     const count = async (range: string) => Math.min(MAX_DISTANCE, Number((await git(['rev-list', '--count', range])).trim()));
-    const changed = (await git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', `${parted}^{tree}`, tree])).split('\0').filter(Boolean);
+    // Avec's own ignore file for the agent's pictures (`.avec/.gitignore`, made when a checkout is registered) is not
+    // the person's work: added and never committed, it does not count, or no checkout would ever read as clean.
+    const status = (await git(['diff-tree', '-r', '-z', '--name-status', '--no-renames', `${parted}^{tree}`, tree])).split('\0').filter(Boolean);
+    const changed: string[] = [];
+    for (let i = 0; i + 1 < status.length; i += 2) if (!(status[i] === 'A' && status[i + 1] === AVEC_IGNORE)) changed.push(status[i + 1]!);
     const files = changed.length;
     const [ahead, behind] = await Promise.all([count(`${against.commit}..${head}`), count(`${head}..${against.commit}`)]);
     if (!Number.isInteger(ahead) || !Number.isInteger(behind)) return undefined;

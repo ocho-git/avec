@@ -576,7 +576,8 @@ export class Lanes {
     const versions = state.laneVersions[lane.id] ?? [];
     const last = own(state.versions, versions.at(-1) ?? '');
     const tree = this.snap(lane);
-    if (!last || last.tree === tree) return undefined;
+    if (last && last.tree === tree) { this.headMoved(lane); return undefined; }
+    if (!last) return undefined;
     const files = diffTrees(lane.repoRoot, last.tree, tree).map((f) => ({ ...f, source: 'git' as const }));
     if (!files.length) return undefined;
     const n = versions.length + 1, id = newId('v');
@@ -1096,6 +1097,22 @@ export class Lanes {
       this.store.append(system, { type: 'lane.registered', lane: updated });
     } catch { return now; }
     return this.store.state.lanes[lane.id] ?? updated;
+  }
+
+  /**
+   * The checkout committed what its newest version already holds (the tree is the same, HEAD moved on): no new version,
+   * but that version now sits at the new commit, so it is measured there. The base's newest measurement is the commit
+   * everyone else measures against, so without this a base that commits its own edits would stay at the old commit.
+   */
+  headMoved(lane: Lane): void {
+    if (lane.retiredAt || !this.isLocal(lane)) return;
+    const state = this.store.state;
+    const last = own(state.versions, state.laneVersions[lane.id]?.at(-1) ?? '');
+    if (!last?.base) return; // Not measured yet: its first measurement reads HEAD as it is then.
+    let head: string | undefined;
+    try { head = headOf(lane.repoRoot).commit; } catch { return; }
+    if (!head || head === last.base.head) return;
+    this.measure(lane, last.id, last.tree, head);
   }
 
   /** Makes a version if the working copy changed during the turn. Returns its id. */
