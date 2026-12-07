@@ -121,7 +121,16 @@ export class Store {
       if (!ref.creates) continue;
       const key = `${ref.kind}:${ref.id}`;
       if (!this.#origins.has(key)) this.#origins.set(key, { canvas, ...(ref.lane !== undefined ? { lane: ref.lane } : {}) });
+      const kinds = this.#holders.get(ref.id) ?? new Set<RecordKind>();
+      kinds.add(ref.kind);
+      this.#holders.set(ref.id, kinds);
     }
+  }
+  /** Every id this log made a record under, of any kind: one namespace (a take's id is never a lane's). */
+  #holders = new Map<Id, Set<RecordKind>>();
+  /** The kinds of record that hold an id here. */
+  kindsHolding(id: Id): ReadonlySet<RecordKind> {
+    return this.#holders.get(id) ?? new Set();
   }
   /** Where a record came from: a canvas id, `LOCAL` for this Mac, `ROOM_UNKNOWN` for a room before rooms were told apart. */
   originOf(kind: RecordKind, id: Id): { canvas: string; lane?: Id } | undefined {

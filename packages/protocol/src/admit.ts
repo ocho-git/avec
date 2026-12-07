@@ -4,8 +4,8 @@ import { mayPropose, type Op } from './ops.ts';
 import type { Actor, Anchor } from './records.ts';
 import type { CanvasState } from './state.ts';
 import { isMyHost, judgedAs, levelOn, mayChangeThread, mayRemoveMark, ownsLane, type Here } from './permissions.ts';
-import { deviceKeyOf, deviceSigOf } from './signing.ts';
-import { laneOfTake, runDeclined, runOpen } from './state.ts';
+import { deviceIdFor, deviceKeyOf, deviceSigOf } from './signing.ts';
+import { idHeld, laneOfTake, runDeclined, runOpen } from './state.ts';
 import { parseMentions } from './text.ts';
 import { askedAnchor, mayAskInstead } from './together.ts';
 
@@ -29,7 +29,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       // Ask mine instead: where it points is rebuilt from the asker's own checkout, and it carries no drawings.
       const from = proposed.thread?.askedFrom;
       const anchor = given && from !== undefined ? askedAnchor(state, given) : given;
-      if (!idOk(proposed.thread?.id) || !idOk(proposed.comment?.id) || state.threads[proposed.thread.id] || state.comments[proposed.comment.id]) return 'Bad or reused id.';
+      if (!idOk(proposed.thread?.id) || !idOk(proposed.comment?.id) || proposed.thread.id === proposed.comment.id || idHeld(state, proposed.thread.id) || idHeld(state, proposed.comment.id)) return 'Bad or reused id.';
       if (!body) return 'A comment needs text, at most 4000 characters.';
       if (!anchor) return 'The comment is not attached to a known lane.';
       const versionId = anchor.web?.versionId ?? state.laneVersions[anchor.laneId]?.at(-1);
@@ -45,7 +45,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
     }
     case 'comment.added': {
       const body = text(proposed.comment?.text);
-      if (!idOk(proposed.comment?.id) || state.comments[proposed.comment.id]) return 'Bad or reused id.';
+      if (!idOk(proposed.comment?.id) || idHeld(state, proposed.comment.id)) return 'Bad or reused id.';
       if (!state.threads[proposed.comment.threadId]) return 'There is no such thread.';
       if (!body) return 'A comment needs text, at most 4000 characters.';
       return { type: 'comment.added', comment: { id: proposed.comment.id, threadId: proposed.comment.threadId, author: me, text: body, mentions: parseMentions(body), createdAt: now } };
@@ -79,7 +79,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
     case 'stroke.added': {
       const s = proposed.stroke;
       const anchor = anchorOf(s?.anchor, state);
-      if (!idOk(s?.id) || state.strokes[s.id]) return 'Bad or reused id.';
+      if (!idOk(s?.id) || idHeld(state, s.id)) return 'Bad or reused id.';
       if (!anchor) return 'The drawing is not attached to a known lane.';
       if (!Array.isArray(s.points) || s.points.length < 1 || s.points.length > 5000) return 'A drawing needs 1 to 5000 points.';
       const points = s.points.map((p) => [Number(p?.[0]), Number(p?.[1]), Number(p?.[2] ?? 0.5)] as [number, number, number]);
@@ -97,7 +97,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
     }
     case 'media.added': {
       const m = proposed.media;
-      if (!idOk(m?.id) || state.media[m.id]) return 'Bad or reused id.';
+      if (!idOk(m?.id) || idHeld(state, m.id)) return 'Bad or reused id.';
       if (typeof m.laneId !== 'string' || !state.lanes[m.laneId]) return 'The picture is not attached to a known lane.';
       const place = m.place as unknown as Record<string, unknown> | undefined;
       if (!place || !['grid', 'flows', 'map', 'play', 'full'].includes(String(place.view)) || ![place.x, place.y, place.width].every((n) => Number.isFinite(n)) || !((place.width as number) > 0)) return 'The picture needs a place: a view, x, y and a width.';
@@ -125,7 +125,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       const body = text(i?.prompt);
       const short = (v: unknown) => (typeof v === 'string' && v.length > 0 && v.length <= 200 ? v : undefined);
       const screenId = short(i?.anchor?.screenId), stateId = short(i?.anchor?.stateId);
-      if (!idOk(i?.id) || state.iterations[i.id]) return 'Bad or reused id.';
+      if (!idOk(i?.id) || idHeld(state, i.id)) return 'Bad or reused id.';
       if (!lane) return 'There is no such lane.';
       if (!screenId) return 'Say which screen to try.';
       if (!body) return 'Say what to try, in at most 4000 characters.';
@@ -167,7 +167,10 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
       const name = typeof proposed.name === 'string' ? proposed.name.trim().slice(0, 60) : '';
       if (me.kind !== 'person') return 'Only a person’s browser can offer itself.';
       if (typeof proposed.deviceId !== 'string' || !/^dv_[0-9a-f]{24}$/.test(proposed.deviceId) || !publicKey) return 'That is not a browser key.';
+      // Its id is its key's and its person's: nobody offers another person's browser before them.
+      if (proposed.deviceId !== deviceIdFor(publicKey, me.id)) return 'That browser’s id is not its key’s.';
       if (state.devices?.[proposed.deviceId]) return 'This browser was offered already.';
+      if (idHeld(state, proposed.deviceId)) return 'Bad or reused id.';
       if (Object.values(state.devices ?? {}).filter((d) => d.personId === me.id).length >= 20) return 'Too many browsers. Remove some on your Macs first.';
       return { type: 'device.offered', personId: me.id, deviceId: proposed.deviceId, publicKey, name: name || 'A browser' };
     }

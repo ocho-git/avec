@@ -13,7 +13,7 @@ import type { Sharp } from 'sharp';
 import { WebSocket } from 'ws';
 import { forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
-import type { Lanes } from './lanes.ts';
+import { OWNER_CONFLICT, type Lanes } from './lanes.ts';
 import type { Chats } from './chat.ts';
 import type { Conversations } from './conversations.ts';
 import type { Store } from './store.ts';
@@ -58,6 +58,8 @@ export interface ShareStatus {
   pictures: number;
   syncing: boolean;
   problem?: string;
+  /** The room named another owner for this Mac than the first room did: its owner may say it is theirs (`/owner/reset`). */
+  ownerConflict?: true;
   /** The last entry of this Mac's log the room turned down, and why. */
   refused?: { seq: number; reason: string; at: number };
 }
@@ -85,6 +87,7 @@ export class Share {
   #uploaded = new Set<string>();
   #pictures = 0;
   #problem: string | undefined;
+  #ownerConflict = false;
   #refused: { seq: number; reason: string; at: number } | undefined;
   #unsubscribe: (() => void)[] = [];
   /** How many of this log's entries go up in one message. */
@@ -126,7 +129,7 @@ export class Share {
   }
 
   get status(): ShareStatus {
-    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
+    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#ownerConflict ? { ownerConflict: true } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
   }
 
   start(): void {
@@ -239,6 +242,7 @@ export class Share {
           this.stop();
           this.#welcomed = false;
           this.#problem = wrong;
+          this.#ownerConflict = wrong === OWNER_CONFLICT;
           this.onRefused?.(wrong);
           return;
         }

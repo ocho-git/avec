@@ -5,6 +5,7 @@
 // pair (ECDSA P-256, the private half never leaves the browser) and offers the public half. The Mac's owner trusts
 // it on the Mac itself. From then on, such an answer from the shared canvas counts on that Mac only when it carries
 // a fresh signature by a key the Mac trusts. Pure: the signing and checking themselves are WebCrypto's and Node's.
+import { sha256Hex } from './sha256.ts';
 import type { Id, Time } from './records.ts';
 import type { Op } from './ops.ts';
 
@@ -47,11 +48,17 @@ export function deviceSigOf(input: unknown): DeviceSig | undefined {
   return { device: s.device, at: s.at as number, sig: s.sig };
 }
 
-/** What the device id is the hash of. */
-export const deviceKeyText = (key: DeviceKey): string => `${key.x}.${key.y}`;
+/**
+ * What the device id is the hash of: the key and the person it is offered for. So one person's browser has an id
+ * nobody else can offer first: the same key under another person is another id.
+ */
+export const deviceKeyText = (key: DeviceKey, personId: Id): string => `${personId}:${key.x}.${key.y}`;
 
 /** The device id for a key, from the hex SHA-256 of `deviceKeyText`. */
 export const deviceIdFromHash = (hex: string): Id => `dv_${hex.slice(0, 24)}`;
+
+/** The device id a person's browser with this key has. */
+export const deviceIdFor = (key: DeviceKey, personId: Id): Id => deviceIdFromHash(sha256Hex(deviceKeyText(key, personId)));
 
 /** A short code to compare by eye on the browser and on the Mac. */
 export const deviceCode = (deviceId: Id): string => deviceId.slice(3, 11).toUpperCase().replace(/^(.{4})/, '$1-');

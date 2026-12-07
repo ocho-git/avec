@@ -21,9 +21,9 @@ const system = { kind: 'system' } as const;
 /** Whether a record's origin is this room: the same canvas, or a room before rooms were told apart. */
 const sameRoom = (origin: string | undefined, room: string): boolean => origin !== undefined && origin !== LOCAL && (origin === room || origin === ROOM_UNKNOWN || room === ROOM_UNKNOWN);
 
-/** The device id a key must have: `dv_` and the start of the SHA-256 of its coordinates. */
-export function deviceIdOf(key: DeviceKey): Id {
-  return deviceIdFromHash(createHash('sha256').update(deviceKeyText(key)).digest('hex'));
+/** The device id a person's key must have: `dv_` and the start of the SHA-256 of the person and its coordinates. */
+export function deviceIdOf(key: DeviceKey, personId: Id): Id {
+  return deviceIdFromHash(createHash('sha256').update(deviceKeyText(key, personId)).digest('hex'));
 }
 
 /** Whether `sig` (raw r‖s, base64url) is the key's ECDSA P-256 signature on the op for this canvas at that time. */
@@ -83,7 +83,7 @@ export class Devices {
   trust(deviceId: Id): DeviceView {
     const offered = this.store.state.devices?.[deviceId];
     if (!offered) throw new Error('No browser with that id was offered on the canvas.');
-    if (deviceIdOf(offered.publicKey) !== offered.id) throw new Error('That browser’s key does not match its id. It was not trusted.');
+    if (deviceIdOf(offered.publicKey, offered.personId) !== offered.id) throw new Error('That browser’s key does not match its id. It was not trusted.');
     this.store.trustDevice({ id: offered.id, personId: offered.personId, name: offered.name, publicKey: offered.publicKey });
     this.store.append(system, { type: 'device.trusted', deviceId, trusted: true });
     return this.list().find((d) => d.id === deviceId)!;
@@ -157,6 +157,13 @@ export class Devices {
     return undefined;
   }
 
+  /** Whether a lane (or a take, as its lane) is one of this Mac's own. */
+  #localLane(laneId: Id | undefined): boolean {
+    if (laneId === undefined) return false;
+    const state = this.store.state;
+    return this.lanes.isLocal(own(state.lanes, laneOfTake(state, laneId) ?? laneId));
+  }
+
   /** Whether a lane (or a take, as its lane) is the canvas's: one of this Mac's shared there, or one its room sent. */
   #belongs(laneId: Id | undefined, room: string): boolean {
     if (laneId === undefined) return false;
@@ -175,13 +182,19 @@ export class Devices {
    */
   #foreign(entry: LogEntry, room: string): string | undefined {
     const { op } = entry;
-    for (const ref of recordsOf(op, this.store.state)) {
+    const refs = recordsOf(op, this.store.state);
+    // One namespace: an id made here is held by no record of another kind, here or in the same entry.
+    const made = refs.filter((r) => r.creates);
+    if (new Set(made.map((r) => r.id)).size !== made.length) return 'One id for two things.';
+    for (const ref of made) if ([...this.store.kindsHolding(ref.id)].some((kind) => kind !== ref.kind) || this.#heldAsOther(ref.kind, ref.id)) return 'That id is in use already.';
+    for (const ref of refs) {
       const had = this.store.originOf(ref.kind, ref.id);
       if (!had) continue;
       if (ref.lane !== undefined && had.lane !== undefined && ref.lane !== had.lane) return 'That names something of another project.';
       if (ref.creates) {
         if (OVERWRITES.has(ref.kind)) return 'That id is in use already.';
         if (ref.kind === 'device' && op.type === 'device.offered') {
+          if (deviceIdOf(op.publicKey, op.personId) !== op.deviceId) return 'That browser’s id is not its key’s and its person’s.';
           // The same browser on another canvas: its id is its key's hash, so the same id with the same key is the same browser.
           const held = this.store.state.devices?.[ref.id];
           if (held && held.personId === op.personId && JSON.stringify(held.publicKey) === JSON.stringify(op.publicKey)) continue;
@@ -190,11 +203,21 @@ export class Devices {
         if (!sameRoom(had.canvas, room)) return 'That id is in use already.';
         continue;
       }
+      // A record on one of this Mac's projects is the canvas's that project is shared to now: it moves with the project,
+      // and the canvas it was shared to before has no more say in it.
+      if (this.#localLane(had.lane)) { if (this.#belongs(had.lane, room)) continue; return 'That belongs to another canvas.'; }
       if (sameRoom(had.canvas, room)) continue;
       if (had.canvas === LOCAL && this.#belongs(had.lane, room)) continue;
       return 'That belongs to another canvas.';
     }
     return undefined;
+  }
+
+  /** Whether the log holds `id` as a record of another kind than `kind` (one made before records kept where they came from). */
+  #heldAsOther(kind: string, id: Id): boolean {
+    const state = this.store.state;
+    const as: [string, object | undefined][] = [['lane', state.lanes], ['take', state.takeOf], ['iteration', state.iterations], ['thread', state.threads], ['comment', state.comments], ['stroke', state.strokes], ['media', state.media], ['version', state.versions], ['frame', state.frames], ['turn', state.turns], ['approval', state.approvals], ['device', state.devices]];
+    return as.some(([k, records]) => k !== kind && records !== undefined && Object.hasOwn(records, id)) || (kind !== 'lane' && kind !== 'take' && Object.hasOwn(state.laneVersions, id));
   }
 
   /** The room gate (Store.roomGate): the entry to copy down, or why it is left out. `canvasId`: whose room sent it. */
@@ -266,6 +289,9 @@ export class Devices {
         return this.#local(op.laneId) ? 'Only this Mac says how far its own versions are.' : entry;
       case 'comment.delivered':
         return this.#local(own(state.threads, state.comments[op.commentId]?.threadId ?? '')?.anchor.laneId) ? 'Only this Mac says what its own agents do.' : entry;
+      // A browser's id is its key's and its person's: one person cannot hold another's.
+      case 'device.offered':
+        return deviceIdOf(op.publicKey, op.personId) === op.deviceId ? entry : 'That browser’s id is not its key’s and its person’s.';
       // Taken off one canvas: off that canvas's projects on this Mac, never off the others' (removedOn).
       case 'member.removed':
         return room === ROOM_UNKNOWN ? { ...entry, op: { type: 'member.removed', personId: op.personId } } : { ...entry, op: { type: 'member.removed', personId: op.personId, canvas: room } };

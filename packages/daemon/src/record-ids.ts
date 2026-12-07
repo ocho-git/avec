@@ -21,6 +21,7 @@ export const OVERWRITES: ReadonlySet<RecordKind> = new Set(['thread', 'comment',
 export function recordsOf(op: Op, state: CanvasState): RecordRef[] {
   const ref = (kind: RecordKind, id: Id | undefined | null, more: Partial<RecordRef> = {}): RecordRef[] => (typeof id === 'string' ? [{ kind, id, ...more }] : []);
   const threadLane = (threadId: Id) => state.threads[threadId]?.anchor.laneId;
+  const replyRefs = (reply: { commentIds?: Id[]; turnId?: Id; versionId?: Id } | undefined): RecordRef[] => [...(reply?.commentIds ?? []).flatMap((id) => ref('comment', id)), ...ref('turn', reply?.turnId), ...ref('version', reply?.versionId)];
   switch (op.type) {
     case 'work.updated': return op.commentIds.flatMap((id) => ref('comment', id));
     case 'capture.updated': return ref('version', op.versionId, { lane: op.laneId });
@@ -41,8 +42,15 @@ export function recordsOf(op: Op, state: CanvasState): RecordRef[] {
     case 'frame.compared': return [...ref('frame', op.frameId, { lane: op.laneId }), ...ref('frame', op.baseFrameId)];
     case 'lane.seen': return [];
     case 'build.published': return ref('version', op.versionId, { lane: op.laneId });
-    case 'thread.opened': return [...ref('thread', op.thread.id, { creates: true, lane: op.thread.anchor.laneId }), ...ref('comment', op.comment.id, { creates: true, lane: op.thread.anchor.laneId }), ...(op.comment.threadId !== op.thread.id ? ref('thread', op.comment.threadId) : [])];
-    case 'comment.added': { const lane = threadLane(op.comment.threadId); return [...ref('thread', op.comment.threadId), ...ref('comment', op.comment.id, { creates: true, ...(lane ? { lane } : {}) }), ...(op.comment.reply?.commentIds ?? []).flatMap((id) => ref('comment', id))]; }
+    case 'thread.opened': {
+      const lane = op.thread.anchor.laneId;
+      // What the thread points at and carries: drawings, a still, a version on its own lane; the thread it was asked
+      // instead of (another checkout of the same repository); and what an agent's reply names.
+      return [...ref('thread', op.thread.id, { creates: true, lane }), ...ref('comment', op.comment.id, { creates: true, lane }), ...(op.comment.threadId !== op.thread.id ? ref('thread', op.comment.threadId) : []),
+        ...(op.thread.strokes ?? []).flatMap((id) => ref('stroke', id, { lane })), ...ref('thread', op.thread.askedFrom), ...ref('version', op.thread.versionId, { lane }),
+        ...ref('version', op.thread.anchor.web?.versionId, { lane }), ...ref('frame', op.thread.anchor.web?.referenceFrameId, { lane }), ...replyRefs(op.comment.reply)];
+    }
+    case 'comment.added': { const lane = threadLane(op.comment.threadId); return [...ref('thread', op.comment.threadId), ...ref('comment', op.comment.id, { creates: true, ...(lane ? { lane } : {}) }), ...replyRefs(op.comment.reply)]; }
     case 'comment.delivered': { const lane = threadLane(state.comments[op.commentId]?.threadId ?? ''); return [...ref('comment', op.commentId), ...ref('session', op.sessionId, lane ? { lane } : {})]; }
     case 'thread.resolved':
     case 'thread.reopened':

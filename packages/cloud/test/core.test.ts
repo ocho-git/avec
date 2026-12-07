@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { baseLane, checkoutsOf, comparable, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
+import { baseLane, checkoutsOf, comparable, deviceIdFor, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
 import { REDUCER_VERSION, Room, SNAPSHOT_EVERY, closes, splitParts, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
 
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
@@ -130,8 +130,9 @@ test('allowing what an agent does needs a sign-in within the last day', () => {
   room.forward('host_mac', jip, [own({ type: 'lane.registered', lane }), own({ type: 'approval.needed', laneId: 'lane_zwaailicht', sessionId: 's1', requestId: 'ap_000001', tool: 'Bash', summary: 'ls' })]);
   const now = 10 * 86_400_000;
   // Jip's browser, offered on the canvas and trusted on his Mac: only then does his answer stick.
-  const device = `dv_${'a'.repeat(24)}`;
-  room.propose(jip, 'd1', { type: 'device.offered', personId: 'p_jip', deviceId: device, publicKey: { kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43) }, name: 'Safari on Mac' }, () => false, now);
+  const publicKey = { kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43) } as const;
+  const device = deviceIdFor(publicKey, 'p_jip');
+  room.propose(jip, 'd1', { type: 'device.offered', personId: 'p_jip', deviceId: device, publicKey, name: 'Safari on Mac' }, () => false, now);
   room.forward('host_mac', jip, [own({ type: 'device.trusted', deviceId: device, trusted: true })]);
   const answer: Op = { type: 'approval.answered', requestId: 'ap_000001', answer: 'allow', signed: { device, at: now, sig: 'x'.repeat(86) } };
   assert.deepEqual(room.propose(jip, 'a1', answer, () => false, now).reply, { t: 'reject', id: 'a1', reason: 'Sign in again to approve.' });

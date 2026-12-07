@@ -131,6 +131,9 @@ export function isHere(lane: Lane | undefined, here: Here): lane is Lane {
 }
 
 /** Who a room says this Mac is: its name there, its owner, and the canvas's owner. */
+/** Said when a room names another owner for this Mac than the first room did. */
+export const OWNER_CONFLICT = 'This canvas’s room says this Mac belongs to someone else than the person who first shared from it. If this Mac is yours and that was a mistake, choose “This Mac is mine” here, then sharing resumes.';
+
 export interface RoomIdentity { host: string; owner: { id: string; name: string }; canvasOwner?: string }
 
 export class Lanes {
@@ -199,10 +202,10 @@ export class Lanes {
   knowRoom(canvasId: string, you: RoomIdentity, localOwner: Id): string | undefined {
     // Whose Mac this is was settled by the first room that welcomed it; a room cannot make someone else its owner.
     const owner = this.macOwner();
-    if (owner !== undefined && you.owner.id !== owner) return 'This canvas’s room says this Mac belongs to someone else. Sharing to it stopped: share the project again, signed in as yourself.';
+    if (owner !== undefined && you.owner.id !== owner) return OWNER_CONFLICT;
     // Each room names this Mac by a name of its own: one already another canvas's would mix the two up.
     for (const [other, identity] of this.#identities()) if (other !== canvasId && identity.host === you.host) return 'This canvas’s room names this Mac as another canvas does. Sharing to it stopped.';
-    if (owner === undefined) this.store.setMeta('macOwner', you.owner.id);
+    if (owner === undefined) { this.store.setMeta('macOwner', you.owner.id); this.store.deleteMeta('macOwnerReset'); }
     this.store.setMeta(`identity:${canvasId}`, JSON.stringify(you));
     if (you.canvasOwner) this.store.setMeta(`canvasOwner:${canvasId}`, you.canvasOwner);
     else this.store.deleteMeta(`canvasOwner:${canvasId}`);
@@ -219,7 +222,18 @@ export class Lanes {
   macOwner(): Id | undefined {
     const kept = this.store.meta('macOwner');
     if (kept !== undefined) return kept;
+    if (this.store.meta('macOwnerReset') !== undefined) return undefined;
     try { return (JSON.parse(this.store.meta('identity') ?? 'null') as RoomIdentity | null)?.owner.id; } catch { return undefined; }
+  }
+
+  /**
+   * Forgets whose Mac this is: the next room that welcomes it says so again. For an owner whose first room was the
+   * wrong one (a development room, or someone else approved the first link). Its owner's own browser asks (server.ts).
+   */
+  resetOwner(localOwner: Id): void {
+    this.store.deleteMeta('macOwner');
+    this.store.setMeta('macOwnerReset', '1');
+    this.loadHere(localOwner);
   }
 
   /** Who this Mac is in each canvas's room it was welcomed in, by canvas, the one before canvases were told apart too. */
@@ -1854,7 +1868,8 @@ export class Lanes {
    * the area the strokes cover, a crop of the still there, and the elements that lie in it.
    */
   async #drawing(thread: Thread, frame: Frame | undefined, image: string | undefined, dir: string | undefined): Promise<object> {
-    const strokes = (thread.strokes ?? []).map((id) => this.store.state.strokes[id]).filter((s) => !!s && s.anchor.screenId !== undefined);
+    // Drawings on the thread's own lane only: never another project's ink (another canvas's, or a private project's).
+    const strokes = (thread.strokes ?? []).map((id) => this.store.state.strokes[id]).filter((s) => !!s && s.anchor.screenId !== undefined && s.anchor.laneId === thread.anchor.laneId);
     if (!strokes.length || !frame) return {};
     const points = strokes.flatMap((s) => s!.points);
     const x = Math.min(...points.map((p) => p[0])), y = Math.min(...points.map((p) => p[1]));

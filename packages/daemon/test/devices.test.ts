@@ -24,11 +24,11 @@ const jip: Actor = { kind: 'person', id: 'p_jip', name: 'Jip' };
 const anna: Actor = { kind: 'person', id: 'p_anna', name: 'Anna' };
 const CANVAS = 'c_test';
 
-function browser(): { key: DeviceKey; id: string; privateKey: KeyObject } {
+function browser(person = 'p_jip'): { key: DeviceKey; id: string; privateKey: KeyObject } {
   const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const jwk = pair.publicKey.export({ format: 'jwk' });
   const key: DeviceKey = { kty: 'EC', crv: 'P-256', x: jwk.x!, y: jwk.y! };
-  return { key, id: deviceIdOf(key), privateKey: pair.privateKey };
+  return { key, id: deviceIdOf(key, person), privateKey: pair.privateKey };
 }
 
 function setup(now = () => Date.now()) {
@@ -55,7 +55,7 @@ const signOp = (op: SignedOp, b: { id: string; privateKey: KeyObject }, at = Dat
   ({ device: b.id, at, sig: sign('sha256', Buffer.from(signedText(op, canvas, at)), { key: b.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url') });
 
 function offerAndTrust(t: ReturnType<typeof setup>, who: Actor = jip) {
-  const b = browser();
+  const b = browser(who.kind === 'person' ? who.id : '');
   t.fromRoom(who, { type: 'device.offered', personId: who.kind === 'person' ? who.id : '', deviceId: b.id, publicKey: b.key, name: 'Safari on Mac' });
   t.devices.trust(b.id);
   return b;
@@ -113,7 +113,7 @@ test('a key is trusted only with the id it was made from; the list shows its cod
   const b = browser();
   const other = browser();
   t.fromRoom(jip, { type: 'device.offered', personId: 'p_jip', deviceId: b.id, publicKey: other.key, name: 'Safari on Mac' });
-  assert.throws(() => t.devices.trust(b.id), /does not match/);
+  assert.throws(() => t.devices.trust(b.id), /does not match|No browser with that id/, 'another key under its id is not even offered here');
   const ok = offerAndTrust(t);
   const view = t.devices.list().find((d) => d.id === ok.id)!;
   assert.equal(view.trusted, true);

@@ -212,7 +212,7 @@ export class LogGapError extends Error {
  * Bumped by hand whenever what `apply` makes changes in a way its own text does not show (a helper it calls). A room
  * does not wake from a snapshot made by other rules.
  */
-export const STATE_RULES = 1;
+export const STATE_RULES = 2;
 
 /** Applies one entry in place. Entries must arrive in order with no gaps. Unknown ops are skipped, so old clients survive new ops. */
 export function apply(state: CanvasState, entry: LogEntry): CanvasState {
@@ -227,6 +227,10 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       (state.captures ??= {})[op.laneId] = { versionId: op.versionId, phase: op.phase, ...(op.note ? { note: op.note } : {}), at: entry.at };
       break;
     case 'lane.registered':
+      // One namespace for every id: a lane never takes an id something else holds (a take above all, which stands in
+      // for a lane id).
+      // (Versions said before their lane only list it.)
+      if (!state.lanes[op.lane.id] && idHeld(state, op.lane.id, false)) break;
       state.lanes[op.lane.id] = op.lane;
       state.laneVersions[op.lane.id] ??= [];
       state.current[op.lane.id] ??= {};
@@ -430,10 +434,12 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     case 'iteration.planned': {
       const it = state.iterations[op.iterationId];
       if (!it || it.takes.length) break;
+      // A take's id stands in for a lane id: only an id nothing holds yet, so a take can never stand for a lane.
+      const fresh = op.takes.filter((t, i) => !idHeld(state, t.id) && op.takes.findIndex((o) => o.id === t.id) === i);
       it.fromVersionId = op.fromVersionId;
-      it.takes = op.takes.map((t) => ({ ...t, status: 'waiting' }));
+      it.takes = fresh.map((t) => ({ ...t, status: 'waiting' }));
       it.status = 'running';
-      for (const t of op.takes) {
+      for (const t of fresh) {
         // The first iteration to name a take keeps it.
         state.takeOf[t.id] ??= it.id;
         state.laneVersions[t.id] ??= [];
@@ -591,9 +597,20 @@ export function currentFrames(state: CanvasState, laneId: Id): Frame[] {
   return Object.values(state.current[laneId] ?? {}).map((id) => state.frames[id]).filter((f): f is Frame => f !== undefined);
 }
 
-/** The lane a take belongs to, when `id` is a take's. */
+/** The lane a take belongs to, when `id` is a take's. A lane's id is never a take's, whatever an old log says. */
 export function laneOfTake(state: CanvasState, id: Id): Id | undefined {
+  if (Object.hasOwn(state.lanes, id)) return undefined;
   return state.iterations[state.takeOf[id] ?? '']?.laneId;
+}
+
+/**
+ * Whether any record of any kind holds this id: every id on a canvas is in one namespace, so an id never names two
+ * things (a take that is also a lane, a thread that is also a comment).
+ */
+export function idHeld(state: CanvasState, id: Id, listsToo = true): boolean {
+  const has = (record: object | undefined) => record !== undefined && Object.hasOwn(record, id);
+  return has(state.lanes) || has(state.takeOf) || (listsToo && has(state.laneVersions)) || has(state.iterations) || has(state.threads) || has(state.comments) || has(state.strokes)
+    || has(state.media) || has(state.versions) || has(state.frames) || has(state.turns) || has(state.approvals) || has(state.devices);
 }
 
 /** A take and its iteration, when `id` is a take's. */

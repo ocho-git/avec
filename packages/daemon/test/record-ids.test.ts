@@ -47,8 +47,8 @@ const TABLE: Record<OpType, string> = {
   'frame.compared': 'frame @lane, frame (base, another checkout of the repository)',
   'lane.seen': '(lane only)',
   'build.published': 'version @lane',
-  'thread.opened': 'thread+ @lane, comment+ @lane',
-  'comment.added': 'thread, comment+ @thread’s lane, comment ×n (reply)',
+  'thread.opened': 'thread+ @lane, comment+ @lane, stroke @lane ×n, thread (asked from), version @lane, frame @lane, turn (reply), comment (reply)',
+  'comment.added': 'thread, comment+ @thread’s lane, comment ×n (reply), turn (reply), version (reply)',
   'comment.delivered': 'comment, session @comment’s lane',
   'thread.resolved': 'thread',
   'thread.reopened': 'thread',
@@ -108,8 +108,8 @@ test('the table names every op type, and the records each one names are the ones
     'frame.compared': { type: 'frame.compared', laneId: 'lane_a', frameId: 'f_1', baseFrameId: 'f_9', ratio: 0, boxes: [], moved: null },
     'lane.seen': { type: 'lane.seen', laneId: 'lane_a' },
     'build.published': { type: 'build.published', laneId: 'lane_a', versionId: 'v_1', bundleId: 'b', bytes: 1 },
-    'thread.opened': thread('th_1', 'lane_a', 'c_1'),
-    'comment.added': { type: 'comment.added', comment: { id: 'c_2', threadId: 'th_1', author: { kind: 'agent', agent: 'claude' }, text: 'Done', mentions: [], createdAt: 2, reply: { status: 'done', commentIds: ['c_1'] } } } as unknown as Op,
+    'thread.opened': { type: 'thread.opened', thread: { id: 'th_2', anchor: { laneId: 'lane_a', web: { versionId: 'v_1', referenceFrameId: 'f_1' } }, status: 'open', strokes: ['st_1'], askedFrom: 'th_1', versionId: 'v_1', createdAt: 1 }, comment: { id: 'c_3', threadId: 'th_2', author: { kind: 'agent', agent: 'claude' }, text: 'x', mentions: [], createdAt: 1, reply: { status: 'done', commentIds: ['c_1'], turnId: 'tu_1' } } } as unknown as Op,
+    'comment.added': { type: 'comment.added', comment: { id: 'c_2', threadId: 'th_1', author: { kind: 'agent', agent: 'claude' }, text: 'Done', mentions: [], createdAt: 2, reply: { status: 'done', commentIds: ['c_1'], turnId: 'tu_1', versionId: 'v_1' } } } as unknown as Op,
     'comment.delivered': { type: 'comment.delivered', commentId: 'c_1', sessionId: 's1' },
     'thread.resolved': { type: 'thread.resolved', threadId: 'th_1' },
     'thread.reopened': { type: 'thread.reopened', threadId: 'th_1' },
@@ -308,12 +308,15 @@ test('approvals and iterations: A cannot answer or steer B’s or a private proj
   assert.equal(t.store.state.iterations['it_bbbbbb']!.picking, undefined);
 });
 
-test('browsers: an id another canvas offered is taken again only as the same person’s same key, and only then offered there', () => {
+test('browsers: one person cannot offer another’s browser first; the same browser of the same person on another canvas is taken', () => {
   const t = setup();
-  const k = key(), id = deviceIdOf(k);
-  assert.ok(t.from('cv_b', anna, { type: 'device.offered', personId: 'p_anna', deviceId: id, publicKey: k, name: 'Safari' }));
-  assert.equal(t.from('cv_a', bea, { type: 'device.offered', personId: 'p_bea', deviceId: id, publicKey: key(), name: 'Mine now' }), undefined, 'another key under B’s id');
-  assert.equal(t.store.offeredOn(id, 'cv_a'), false, 'so what this Mac says of that browser never goes to A');
+  const k = key(), id = deviceIdOf(k, 'p_anna');
+  // Someone in A saw Anna's key in B and offers it first, as theirs or under her id: neither is her browser's id.
+  assert.equal(t.from('cv_a', bea, { type: 'device.offered', personId: 'p_bea', deviceId: id, publicKey: k, name: 'Mine now' }), undefined, 'her id under another person');
+  assert.ok(t.from('cv_a', bea, { type: 'device.offered', personId: 'p_bea', deviceId: deviceIdOf(k, 'p_bea'), publicKey: k, name: 'Mine now' }), 'her key under Bea is another id: Bea’s, harmless');
+  assert.ok(t.from('cv_b', anna, { type: 'device.offered', personId: 'p_anna', deviceId: id, publicKey: k, name: 'Safari' }), 'so Anna’s own offer from B is taken');
+  assert.equal(t.store.state.devices?.[id]?.personId, 'p_anna');
+  assert.equal(t.store.offeredOn(id, 'cv_a'), false, 'what this Mac says of her browser goes to B, not A');
   assert.ok(t.from('cv_a', anna, { type: 'device.offered', personId: 'p_anna', deviceId: id, publicKey: k, name: 'Safari' }), 'her same browser in A');
   assert.equal(t.store.offeredOn(id, 'cv_a'), true);
 });
@@ -363,4 +366,105 @@ test('a room cannot make someone else this Mac’s owner, nor name it as another
   assert.equal(t.lanes.here.host, 'host_mac');
   assert.equal(t.lanes.canvasOfHost('host_mac_b'), undefined);
   assert.deepEqual([...t.lanes.here.owners!].sort(), ['p_jip', 'p_local']);
+});
+
+test('what a thread points at and carries is its own canvas’s: drawings, stills, versions, the thread asked instead, a reply’s turn', () => {
+  const t = setup();
+  assert.ok(t.from('cv_b', anna, stroke('st_bbbbbb', 'lane_rb')));
+  assert.ok(t.from('cv_b', system, version('v_bbbbbb', 'lane_rb')));
+  assert.ok(t.from('cv_b', system, frame('f_bbbbbb', 'lane_rb', 'v_bbbbbb')));
+  assert.ok(t.from('cv_b', anna, thread('th_bbbbbb', 'lane_rb', 'c_bbbbbb')));
+  assert.ok(t.from('cv_b', system, { type: 'turn.started', turnId: 'tu_bbbbbb', laneId: 'lane_rb', sessionId: 'sess-b' }));
+  t.store.append(anna, stroke('st_l2l2l2', t.L2));
+  assert.ok(t.from('cv_a', anna, stroke('st_aaaaaa', 'lane_ra')));
+  const opened = (thread: Record<string, unknown>, comment: Record<string, unknown> = {}) => ({ type: 'thread.opened', thread: { id: `th_${Math.random().toString(36).slice(2, 10)}`, anchor: { laneId: 'lane_ra' }, status: 'open', createdAt: 1, ...thread }, comment: { id: `c_${Math.random().toString(36).slice(2, 10)}`, author: anna, text: 'look', mentions: [], createdAt: 1, ...comment } }) as unknown as Op;
+  const withId = (op: Op) => { const o = op as unknown as { thread: { id: string }; comment: { threadId: string } }; o.comment.threadId = o.thread.id; return op; };
+  for (const [what, op] of [
+    ['B’s drawing', withId(opened({ strokes: ['st_bbbbbb'] }))],
+    ['a private project’s drawing', withId(opened({ strokes: ['st_l2l2l2'] }))],
+    ['B’s version', withId(opened({ versionId: 'v_bbbbbb' }))],
+    ['B’s still as its picture', withId(opened({ anchor: { laneId: 'lane_ra', web: { referenceFrameId: 'f_bbbbbb', path: '/', viewport: { width: 1, height: 1 }, scroll: { x: 0, y: 0 }, rect: { x: 0, y: 0, width: 1, height: 1 } } } }))],
+    ['asked instead of B’s thread', withId(opened({ askedFrom: 'th_bbbbbb' }))],
+    ['a reply naming B’s turn', withId(opened({}, { author: { kind: 'agent', agent: 'claude', laneId: 'lane_ra' }, reply: { status: 'done', turnId: 'tu_bbbbbb' } }))],
+  ] as [string, Op][]) assert.equal(t.from('cv_a', anna, op), undefined, what);
+  assert.ok(t.from('cv_a', anna, withId(opened({ strokes: ['st_aaaaaa'] }))), 'its own drawing');
+});
+
+test('a take cannot stand for a lane: a take id that is B’s lane, a private lane or a thread is refused, and so is a lane under a take’s id', () => {
+  const t = setup();
+  assert.ok(t.from('cv_b', anna, thread('th_bbbbbb', 'lane_rb', 'c_bbbbbb')));
+  assert.ok(t.from('cv_a', anna, { type: 'iteration.asked', iteration: { id: 'it_aaaaaa', laneId: 'lane_ra', anchor: { screenId: 'Home' }, prompt: 'x', count: 2 } }));
+  for (const [what, id] of [['B’s lane', 'lane_rb'], ['a project shared nowhere', t.L2], ['this Mac’s project shared to B', t.L3], ['B’s thread', 'th_bbbbbb']] as const) {
+    assert.equal(t.from('cv_a', system, { type: 'iteration.planned', iterationId: 'it_aaaaaa', fromVersionId: 'v_none00', takes: [{ id, letter: 'A', direction: 'x' }] }), undefined, `a take under ${what}’s id`);
+  }
+  for (const id of ['lane_rb', t.L2, t.L3]) assert.equal(t.store.state.takeOf[id], undefined);
+  // So B's lane stays B's: its entries are taken, A cannot comment on it.
+  assert.ok(t.from('cv_b', anna, thread('th_bbbbb2', 'lane_rb')));
+  assert.equal(t.from('cv_a', anna, thread('th_aaaaa2', 'lane_rb')), undefined);
+  // A take of A's own, then a lane under its id, from either room.
+  assert.ok(t.from('cv_a', system, { type: 'iteration.planned', iterationId: 'it_aaaaaa', fromVersionId: 'v_none00', takes: [{ id: 'tk_aaaaaa', letter: 'A', direction: 'x' }] }));
+  const lane = (host: string, repo: string): Lane => ({ id: 'tk_aaaaaa', title: 'Taken', platform: 'web', repoRoot: '/x', branch: 'main', owner: 'p_other', host, repo, createdAt: 1 });
+  assert.equal(t.from('cv_b', system, { type: 'lane.registered', lane: lane('host_rb', 'cv_b') }), undefined, 'B registering a lane under A’s take');
+  assert.equal(t.from('cv_a', system, { type: 'lane.registered', lane: lane('host_ra', 'cv_a') }), undefined, 'nor A itself');
+  assert.equal(t.store.state.lanes['tk_aaaaaa'], undefined);
+});
+
+test('one namespace: for every pair of kinds, a record of one kind under an id another kind holds is refused', () => {
+  const t = setup();
+  let n = 0;
+  const fresh = (prefix = 'x') => `${prefix}_${(++n).toString().padStart(6, '0')}`;
+  const makers: Record<Exclude<RecordKind, 'device'>, (id: string, canvas: 'cv_a' | 'cv_b') => [Actor, Op][]> = {
+    lane: (id, canvas) => [[system, { type: 'lane.registered', lane: { id, title: id, platform: 'web', repoRoot: '/x', branch: 'main', owner: 'p_other', host: canvas === 'cv_a' ? 'host_ra' : 'host_rb', repo: canvas, createdAt: 1 } }]],
+    take: (id, canvas) => { const it = fresh('it'); const lane = canvas === 'cv_a' ? 'lane_ra' : 'lane_rb'; return [[anna, { type: 'iteration.asked', iteration: { id: it, laneId: lane, anchor: { screenId: 'Home' }, prompt: 'x', count: 2 } }], [system, { type: 'iteration.planned', iterationId: it, fromVersionId: fresh('v'), takes: [{ id, letter: 'A', direction: 'x' }] }]]; },
+    iteration: (id, canvas) => [[anna, { type: 'iteration.asked', iteration: { id, laneId: canvas === 'cv_a' ? 'lane_ra' : 'lane_rb', anchor: { screenId: 'Home' }, prompt: 'x', count: 2 } }]],
+    version: (id, canvas) => [[system, version(id, canvas === 'cv_a' ? 'lane_ra' : 'lane_rb')]],
+    frame: (id, canvas) => { const v = fresh('v'), lane = canvas === 'cv_a' ? 'lane_ra' : 'lane_rb'; return [[system, version(v, lane)], [system, frame(id, lane, v)]]; },
+    thread: (id, canvas) => [[anna, thread(id, canvas === 'cv_a' ? 'lane_ra' : 'lane_rb', fresh('c'))]],
+    comment: (id, canvas) => [[anna, thread(fresh('th'), canvas === 'cv_a' ? 'lane_ra' : 'lane_rb', id)]],
+    stroke: (id, canvas) => [[anna, stroke(id, canvas === 'cv_a' ? 'lane_ra' : 'lane_rb')]],
+    media: (id, canvas) => [[anna, media(id, canvas === 'cv_a' ? 'lane_ra' : 'lane_rb')]],
+    turn: (id, canvas) => [[system, { type: 'turn.started', turnId: id, laneId: canvas === 'cv_a' ? 'lane_ra' : 'lane_rb', sessionId: fresh('sess') }]],
+    session: (id, canvas) => [[system, { type: 'turn.started', turnId: fresh('tu'), laneId: canvas === 'cv_a' ? 'lane_ra' : 'lane_rb', sessionId: id }]],
+    approval: (id, canvas) => { const s = fresh('sess'), lane = canvas === 'cv_a' ? 'lane_ra' : 'lane_rb'; return [[system, { type: 'turn.started', turnId: fresh('tu'), laneId: lane, sessionId: s }], [system, { type: 'approval.needed', laneId: lane, sessionId: s, requestId: id, tool: 'Bash', summary: 'x' }]]; },
+  };
+  const send = (canvas: 'cv_a' | 'cv_b', steps: [Actor, Op][]) => steps.map(([actor, op]) => t.from(canvas, actor, op));
+  const kinds = Object.keys(makers) as Exclude<RecordKind, 'device'>[];
+  // Held by B, of every kind; a browser too (its id is its key's and person's, so it can be held, never chosen).
+  const held: [RecordKind, string][] = kinds.map((kind) => { const id = fresh('id'); const sent = send('cv_b', makers[kind](id, 'cv_b')); assert.ok(sent.every(Boolean), `B makes a ${kind}`); return [kind, id]; });
+  const k = key(), deviceId = deviceIdOf(k, 'p_anna');
+  assert.ok(t.from('cv_b', anna, { type: 'device.offered', personId: 'p_anna', deviceId, publicKey: k, name: 'Safari' }));
+  held.push(['device', deviceId]);
+  let pairs = 0;
+  for (const make of kinds) for (const [kind, id] of held) {
+    if (kind === make) continue;
+    const steps = makers[make](id, 'cv_a');
+    const sent = send('cv_a', steps);
+    assert.ok(sent.slice(0, -1).every(Boolean), `${make} under a ${kind}'s id: what comes before it is taken`);
+    assert.equal(sent.at(-1), undefined, `A making a ${make} under the id of B's ${kind}`);
+    pairs++;
+  }
+  assert.equal(pairs, kinds.length * kinds.length);
+});
+
+test('a project moved from one canvas to another: what was made on it goes with it, and the canvas before has no more say', () => {
+  const t = setup();
+  assert.ok(t.from('cv_a', anna, thread('th_moved1', t.L, 'c_moved1')));
+  // L stops being shared to A and is shared to B.
+  t.devices.sharedOn = (canvas) => (canvas === 'cv_b' ? [t.L, t.L3] : []);
+  assert.ok(t.from('cv_b', anna, comment('c_moved2', 'th_moved1')), 'B’s reply in the thread A’s member started there');
+  assert.ok(t.from('cv_b', anna, { type: 'thread.seen', threadId: 'th_moved1' }));
+  assert.equal(t.from('cv_a', anna, comment('c_moved3', 'th_moved1')), undefined, 'A has no more say in it');
+  assert.equal(t.from('cv_a', anna, { type: 'thread.resolved', threadId: 'th_moved1' }), undefined);
+  assert.equal(t.from('cv_a', anna, thread('th_moved4', t.L)), undefined, 'nor a new thread on it');
+});
+
+test('whose Mac this is can be said again by its owner: the next room’s welcome decides it', () => {
+  const t = setup();
+  assert.match(t.lanes.knowRoom('cv_c', { host: 'host_mac_c', owner: { id: 'p_real', name: 'Jip' } }, 'p_local') ?? '', /This Mac is mine/);
+  t.lanes.resetOwner('p_local');
+  assert.equal(t.lanes.macOwner(), undefined);
+  assert.equal(t.lanes.knowRoom('cv_c', { host: 'host_mac_c', owner: { id: 'p_real', name: 'Jip' } }, 'p_local'), undefined);
+  assert.equal(t.lanes.macOwner(), 'p_real');
+  assert.ok(t.lanes.here.owners!.has('p_real') && !t.lanes.here.owners!.has('p_jip'));
+  assert.match(t.lanes.knowRoom('cv_a', { host: 'host_mac', owner: { id: 'p_jip', name: 'Jip' } }, 'p_local') ?? '', /someone else/, 'and stays so until said again');
 });

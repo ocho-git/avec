@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { askedAuthors, leastTrusted, MAX_ASK_CHAIN, SOMEONE, withoutInvisible, admit, apply, asksIn, emptyState, fromHost, levelOn, mayReachAgent, maySeeChat, parseClientMessage, parseServerMessage, pingsFor, isSeen, type Actor, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
+import { askedAuthors, deviceIdFor, leastTrusted, MAX_ASK_CHAIN, SOMEONE, withoutInvisible, admit, apply, asksIn, emptyState, fromHost, levelOn, mayReachAgent, maySeeChat, parseClientMessage, parseServerMessage, pingsFor, isSeen, type Actor, type CanvasState, type Lane, type LogEntry, type Op } from '../src/index.ts';
 
 type Person = Actor & { kind: 'person' };
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
@@ -305,8 +305,11 @@ test('only the Mac’s owner answers whether a held change runs; a browser offer
   assert.equal(propose(jip, { type: 'run.allowed', laneId: 'lane_zwaailicht', versionId: 'v_000001', card: 5000, signed }), undefined);
   assert.equal(state.runs?.lane_zwaailicht?.allowedBy, 'p_jip');
   const key = { kty: 'EC', crv: 'P-256', x: 'q'.repeat(43), y: 'r'.repeat(43) } as const;
-  const offered = admit({ type: 'device.offered', personId: 'p_jip', deviceId: `dv_${'b'.repeat(24)}`, publicKey: key, name: 'Chrome' }, state, anna);
+  const offered = admit({ type: 'device.offered', personId: 'p_jip', deviceId: deviceIdFor(key, 'p_anna'), publicKey: key, name: 'Chrome' }, state, anna);
   assert.equal(typeof offered === 'object' && offered.type === 'device.offered' && offered.personId, 'p_anna', 'always for whoever is signed in');
+  // The id is the key's and the person's: Anna cannot offer Jip's browser (his key under his id) before him.
+  assert.match(String(admit({ type: 'device.offered', personId: 'p_anna', deviceId: deviceIdFor({ ...key, x: 's'.repeat(43) }, 'p_jip'), publicKey: { ...key, x: 's'.repeat(43) }, name: 'x' }, state, anna)), /not its key/);
+  assert.match(String(admit({ type: 'device.offered', personId: 'p_anna', deviceId: `dv_${'b'.repeat(24)}`, publicKey: key, name: 'x' }, state, anna)), /not its key/);
   assert.match(String(admit({ type: 'device.offered', personId: 'p_anna', deviceId: 'dv_nope', publicKey: key, name: 'x' }, state, anna)), /not a browser key/);
 });
 

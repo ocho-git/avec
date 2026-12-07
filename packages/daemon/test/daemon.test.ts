@@ -809,7 +809,7 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
   const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const jwk = pair.publicKey.export({ format: 'jwk' });
   const publicKey: DeviceKey = { kty: 'EC', crv: 'P-256', x: jwk.x!, y: jwk.y! };
-  const deviceId = deviceIdOf(publicKey);
+  const deviceId = deviceIdOf(publicKey, 'p_jip');
   daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: jip, op: { type: 'device.offered', personId: 'p_jip', deviceId, publicKey, name: 'Safari on Mac' } });
   // Trusting it takes the owner's browser and a fresh confirmation there: the owner key alone, the viewer cookie or
   // the agent key cannot, and a token works once, for that browser only.
@@ -837,6 +837,18 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
   assert.equal((await c.propose({ type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 1 })).t, 'ack');
   assert.deepEqual(waiting(), []);
   assert.equal((await c.propose({ type: 'grant.changed', host: 'host_other', person: 'p_anna', level: 2 })).t, 'reject', 'not for a Mac that is not this one');
+  // Saying whose Mac this is again takes the same: the owner's browser on this Mac and a fresh click there.
+  const resetAt = (path: string, headers: Record<string, string>, body?: unknown) => fetch(`${base}/owner/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body ?? {}) });
+  daemon.store.setMeta('macOwner', 'p_wrong');
+  assert.equal((await resetAt('reset/ask', owner())).status, 403, 'the owner key in a header');
+  assert.equal((await resetAt('reset/ask', { origin: base, cookie: `avec_view=${daemon.viewKey}` })).status, 403, 'the viewer cookie');
+  const resetToken = ((await (await resetAt('reset/ask', page)).json()) as { token: string }).token;
+  assert.equal((await resetAt('reset', owner(), { token: resetToken })).status, 403, 'a token is no use without the browser');
+  assert.equal(daemon.store.meta('macOwner'), 'p_wrong');
+  const again = ((await (await resetAt('reset/ask', page)).json()) as { token: string }).token;
+  assert.equal((await resetAt('reset', page, { token: again })).status, 200);
+  assert.equal(daemon.store.meta('macOwner'), undefined, 'the next room’s welcome says whose it is');
+  assert.equal((await resetAt('reset', page, { token: again })).status, 403, 'not replayable');
   daemon.lanes.here = { owners: new Set([daemon.me.id]) };
   c.close();
 });
