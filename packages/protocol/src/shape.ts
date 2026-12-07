@@ -55,7 +55,7 @@ const comment = obj({
   'reply?': obj({ status: str, 'commentIds?': arr(id), 'readReceipt?': id, 'turnId?': id, 'versionId?': id, 'commit?': str }),
 });
 const thread = obj({ id: id, anchor, status: (v) => v === 'open' || v === 'resolved', createdAt: num, 'versionId?': id, 'reopenedAt?': num, 'statusAt?': num, 'releasedAt?': num, 'agentReleased?': bool, 'strokes?': arr(id) });
-const lane = obj({ id: id, title: text(200), platform: text(10), 'platforms?': arr(text(10)), repoRoot: text(1000), branch: text(300), 'owner?': str, 'host?': str, 'agent?': str, createdAt: num, 'project?': id, 'retiredAt?': num });
+const lane = obj({ id: id, title: text(200), platform: text(10), 'platforms?': arr(text(10)), repoRoot: text(1000), branch: text(300), 'owner?': str, 'host?': str, 'agent?': str, createdAt: num, 'project?': id, 'retiredAt?': num, 'repo?': text(64) });
 const version = obj({
   id: id, laneId: id, n: num, kind: str, tree: str, 'ref?': str, 'commit?': str, 'sessionId?': str, 'turnId?': id,
   files: arr(obj({ path: str, status: str, source: str })), summary: str, createdAt: num,

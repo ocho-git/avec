@@ -42,6 +42,11 @@ export interface Lane {
   project?: Id;
   /** Its folder is gone (a worktree removed): hidden everywhere, kept in the log for what was said on it. */
   retiredAt?: Time;
+  /**
+   * The repository it is a checkout of, as the canvas that repository shares to (its `.avec/project.json`): projects
+   * with the same `repo` are checkouts of one repository, on one Mac or several. Set when it is shared.
+   */
+  repo?: string;
 }
 
 export interface ChangedFile {

@@ -606,7 +606,7 @@ export class CanvasRoom extends DurableObject<Env> {
       if (message.t === 'hello') {
         ws.serializeAttachment({ ...attached, ready: true } satisfies Attached);
         // The welcome names the person, so their browser keeps this canvas's log for them and nobody else.
-        for (const answer of room.hello(message.since)) this.#send(ws, answer.t === 'welcome' ? { ...answer, person: who.person.id } : answer);
+        for (const answer of room.hello(message.since, who)) this.#send(ws, answer.t === 'welcome' ? { ...answer, person: who.person.id } : answer);
         this.#send(ws, { t: 'hosts', online: this.#online() });
         this.#send(ws, { t: 'progress', progress: this.#progress() });
         // Who is already here, and to them: someone arrived.

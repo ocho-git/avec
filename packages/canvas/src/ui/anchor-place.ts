@@ -44,3 +44,21 @@ export function panelPlace(
   return { left, top: y, overflow: Math.max(0, left + panel.width + EDGE - view.width) };
 }
 
+
+/** A thread card's width, in page pixels. */
+export const THREAD_CARD_W = 336;
+
+/**
+ * Where an open thread goes: beside what it is about on the canvas, or in the comments panel in place of the list
+ * (with a way back to it). A thread with no place on the canvas (a message from the bar, a screen that is gone) always
+ * goes in the panel, so it never floats over the bars; so does any thread when the page beside an open panel is too
+ * narrow for the card. A phone keeps its sheet for a thread that has a place.
+ */
+export function threadHome(o: { pinned: boolean; narrow: boolean; page: number; dock: number }): 'beside' | 'panel' {
+  if (!o.pinned) return 'panel';
+  if (!o.narrow && o.dock > 0 && o.page - o.dock - 2 * EDGE < THREAD_CARD_W) return 'panel';
+  return 'beside';
+}
+
+/** Page pixels from the top a floating card keeps clear: the bars (52 px, 12 px from the edge) and a gap. */
+export const BELOW_BARS = 12 + 52 + 12;

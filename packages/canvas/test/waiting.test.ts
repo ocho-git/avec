@@ -36,7 +36,7 @@ test('a held change and a first build, in the hold card\'s words, with their ans
   ]));
   assert.deepEqual(items.map((i) => [i.kind, i.project]), [['hold', 'Zwaailicht'], ['hold', 'Sudoku']]);
   const [anna, fresh] = items as Extract<(typeof items)[number], { kind: 'hold' }>[];
-  assert.equal(anna!.view.title, 'Anna’s change is ready in Zwaailicht');
+  assert.equal(anna!.view.title, 'Anna’s change is ready', 'the project’s name is the heading above it');
   assert.deepEqual(anna!.view.actions, ['decline', 'build']);
   assert.equal(fresh!.view.title, 'Sudoku is new to Avec');
   assert.deepEqual(fresh!.view.actions, ['build']);

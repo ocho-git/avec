@@ -75,7 +75,7 @@ export function holdInputFor(state: CanvasState, run: RunWait, lane: Lane, c: Ca
     ...(run.again ? { again: true } : {}),
     ...(run.unread ? { unread: run.unread } : {}),
     ...(c.mayRecheck ? { mayRecheck: true } : {}),
-    ...(run.working && runOpen(run) ? { working: true } : {}),
+    ...(run.working && (runOpen(run) || runDeclined(run)) ? { working: true } : {}),
     ...(web && !web.command?.length ? { ownServer: true } : {}),
     untrusted: c.untrusted,
     ...(run.declinedBy !== undefined ? { declinedBy: run.declinedBy === c.me ? 'You' : personName(state, run.declinedBy, c.names) } : {}),
@@ -108,7 +108,7 @@ export function waitingOnOwner(input: WaitingInput): Waiting[] {
   const live = (lane: Lane | undefined): lane is Lane => !!lane && !lane.retiredAt && !!viewer.me && ownsLane(lane, viewer.me, viewer.here);
   const holds = cardsToShow(state, viewer, now, answered).filter(({ lane }) => live(lane)).map(({ run, lane }): Waiting => ({
     kind: 'hold', key: `hold:${cardKey(run)}`, laneId: lane.id, project: lane.title, run,
-    view: holdView(holdInputFor(state, run, lane, { names: viewer.names, me: viewer.me, now, answered, mac: 'this Mac', mayRecheck: true, untrusted: null })),
+    view: holdView({ ...holdInputFor(state, run, lane, { names: viewer.names, me: viewer.me, now, answered, mac: 'this Mac', mayRecheck: true, untrusted: null }), shownAbove: lane.title }),
   }));
   const approvals: Waiting[] = [];
   for (const [key, requests] of input.requests) {

@@ -15,6 +15,8 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
+import { apply, emptyState } from '@avec/protocol';
+import { heldChange, heldLine, requestLine, requestState } from '../../canvas/src/model/asks.ts';
 
 const REPO = new URL('../../../', import.meta.url).pathname;
 const CLI = join(REPO, 'packages/cli/src/main.ts');
@@ -203,11 +205,13 @@ async function lane(mac: Mac, page: Page, root: string): Promise<any> {
   await page.find('a still of its first version', (e) => e.op.type === 'frame.captured' && e.op.frame.laneId === made.id, 60_000);
   return made;
 }
+let lastLinkUrl = '';
 /** Links a Mac's project to the canvas: the Mac asks, a signed-in person on the canvas approves its code. */
 async function share(mac: Mac, laneId: string, by: Person, canvas: string): Promise<any> {
   await owner(mac, 'POST', `/projects/${laneId}/share/start`, {});
   let last: any;
   const waiting = await until(`${mac.name}'s link code`, async () => { const s = last = await owner(mac, 'GET', `/projects/${laneId}/share`); return s.phase === 'waiting' && s; }).catch((e) => { throw new Error(`${e.message}: ${JSON.stringify(last)}`); });
+  lastLinkUrl = waiting.url;
   const code = new URL(waiting.url).searchParams.get('code')!;
   await api(by, 'POST', '/api/link/approve', { user: code, canvas });
   await until(`${mac.name} shares`, async () => { const s = await owner(mac, 'GET', `/projects/${laneId}/share`); return s.phase === 'shared' && s.connected; }, 20_000);
@@ -286,6 +290,12 @@ try {
   await claude.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'toolu_one', tool_input: { file_path: join(kitchen.root, 'Button.txt') } });
   writeFileSync(join(kitchen.root, 'Button.txt'), 'Order now\n');
   await claude.hook('PostToolUse', { tool_name: 'Edit', tool_use_id: 'toolu_one', tool_input: { file_path: join(kitchen.root, 'Button.txt') }, tool_response: { ok: true } });
+  // A second edit in the same turn: a second version of the same change, which must not make a second card.
+  await sleep(1200);
+  await claude.hook('PreToolUse', { tool_name: 'Edit', tool_use_id: 'toolu_two', tool_input: { file_path: join(kitchen.root, 'Button.txt') } });
+  writeFileSync(join(kitchen.root, 'Button.txt'), 'Order now!\n');
+  await claude.hook('PostToolUse', { tool_name: 'Edit', tool_use_id: 'toolu_two', tool_input: { file_path: join(kitchen.root, 'Button.txt') }, tool_response: { ok: true } });
+  await sleep(1200);
   const reply = await claude.tool('POST', '/tools/reply', { thread: hello.thread.id, receipt: context.receipt, status: 'done', text: 'The button now says Order now.', agent: 'claude', session: claude.session });
   check('the stub chat reads the thread and replies', typeof context.receipt === 'string' && !reply.error, JSON.stringify(reply).slice(0, 300));
   await claude.hook('Stop', { stop_hook_active: false, last_assistant_message: 'Done.' });
@@ -298,12 +308,30 @@ try {
   check('the owner\'s Mac holds the change for his yes, naming her', card.op.by?.name === 'Anna' || (card.op.others ?? []).some((o: any) => o.name === 'Anna'), JSON.stringify(card.op));
   const annaReply = await annaRoom.find('the chat\'s reply', (e) => e.op.type === 'comment.added' && e.op.comment.threadId === hello.thread.id && e.op.comment.author.kind === 'agent');
   check('the friend sees the reply, one line', !annaReply.op.comment.text.includes('\n'), annaReply.op.comment.text);
-  const annaCard = annaRoom.ops('run.waiting').find((e) => e.op.versionId === card.op.versionId);
-  console.log(`  the friend's page ${annaCard ? 'also shows' : 'does not show'} the hold card`);
+  // One card for one change: asked at most once while the chat still works on it (with no yes to give), and once more,
+  // in the same place, when it stops. Never once per version.
+  const asked = jipLocal.ops('run.waiting').filter((e) => e.op.laneId === jipLane.id && e.op.by?.id !== 'new-checkout');
+  check('one card for one change: at most once while the chat works, then once when it stops', asked.filter((e) => e.op.working).length <= 1 && asked.filter((e) => !e.op.working).length === 1 && !card.op.working, asked.map((e) => `${e.op.versionId}${e.op.working ? ' (working)' : ''}`).join(', '));
+  // The friend: status only, from the room's log as her page has it.
+  const herView = (upTo?: (e: any) => boolean) => {
+    const state = emptyState();
+    for (const e of annaRoom.entries()) { apply(state, e); if (upTo?.(e)) break; }
+    const viewer = { me: anna.id ?? null, here: {}, online: null, names: new Map(members.members.map((m: any) => [m.id, m.name])) };
+    const lane = state.lanes[laneId];
+    const held = heldChange(state, lane, viewer);
+    const r = requestState(state, hello.thread.id, viewer);
+    return { lane: held && heldLine(held.owner, held.answer), thread: r && requestLine(r) };
+  };
+  await until('the friend\'s page has the card', () => annaRoom.ops('run.waiting').find((e) => e.op.versionId === card.op.versionId));
+  const waitingForHim = herView();
+  check('the friend sees "Waiting for Jip’s yes" on her request\'s thread and on the project, no card', waitingForHim.lane === 'Waiting for Jip’s yes' && waitingForHim.thread === 'Waiting for Jip’s yes', JSON.stringify(waitingForHim));
 
   // 6. Yes on the owner's page: exactly that version builds (the stub build) and its still reaches the friend.
   const yes = await jipLocal.propose({ type: 'run.allowed', laneId: jipLane.id, versionId: card.op.versionId });
   check('the owner says yes on his page', yes.t === 'ack', JSON.stringify(yes));
+  await annaRoom.find('the owner\'s yes', (e) => e.op.type === 'run.allowed' && e.op.versionId === card.op.versionId);
+  const saidYes = herView((e) => e.op.type === 'run.allowed' && e.op.versionId === card.op.versionId);
+  check('then "Jip said yes · building"', saidYes.lane === 'Jip said yes · building' && saidYes.thread === 'Jip said yes · building', `${JSON.stringify(saidYes)} ${JSON.stringify(annaRoom.entries().filter((e) => e.op.type.startsWith('run.')).map((e) => ({ seq: e.seq, origin: e.origin, actor: e.actor.kind, ...e.op, signed: undefined })))}`);
   const built = await annaRoom.find('the new still', (e) => e.op.type === 'frame.captured' && e.op.frame.laneId === laneId && e.op.frame.versionId !== frame.op.frame.versionId, 60_000);
   check('the friend sees the result: a still of the version the yes let through', built.op.frame.versionId === card.op.versionId, `${built.op.frame.versionId} vs ${card.op.versionId}`);
 
@@ -347,7 +375,59 @@ try {
   await until('the old page still answers', () => old.got.some((m) => m.t === 'pong'), 5000).then(() => check('the old page stays connected', old.open_), () => check('the old page stays connected', false));
   const shaped = await old.propose({ type: 'comment.added', comment: { id: 'c_old', threadId: hello.thread.id, text: 'From an old page.' } });
   check('an op in an older shape is refused, not taken half', shaped.t === 'reject', JSON.stringify(shaped));
-  for (const p of [jipLocal, jipRoom, annaRoom, annaLocal, again, old]) p.close();
+
+  // 10. Two people, one repository (facts first, for the design): the friend clones the owner's project to her Mac and
+  // shares it to the same canvas. What is checked is what holds today; what is only seen is printed as a fact.
+  const fact = (what: string) => console.log(`  fact: ${what}`);
+  // The room restarted in 8: his page there is a new one.
+  const room10 = await roomPage(jip, canvas.id).open();
+  await owner(annaMac, 'POST', `/projects/${annaLane.id}/share/stop`, {});
+  // His first share wrote the repository's canvas into the project; he commits it, as he is asked to.
+  const file = (() => { try { return JSON.parse(readFileSync(join(kitchen.root, '.avec/project.json'), 'utf8')); } catch { return undefined; } })();
+  check('his first share wrote .avec/project.json naming the canvas', file?.canvas === canvas.id && file?.room === new URL(ROOM).origin, JSON.stringify(file));
+  execFileSync('git', ['add', '.avec/project.json'], { cwd: kitchen.root, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-qm', 'Avec project'], { cwd: kitchen.root, env: { ...process.env, HOME: jipMac.home }, stdio: 'ignore' });
+  const herRoot = join(annaMac.home, 'Kitchen');
+  execFileSync('git', ['clone', '-q', kitchen.root, herRoot], { env: { ...process.env, HOME: annaMac.home }, stdio: 'ignore' });
+  // Both "Macs" run on this one machine, so the port the committed map names is taken: hers gets its own, as a hand
+  // edit not committed. On two real Macs the same port is free on each.
+  const herPort = await freePort();
+  webPorts.push(herPort);
+  for (const f of ['.avec/map.json', 'server.mjs']) writeFileSync(join(herRoot, f), readFileSync(join(herRoot, f), 'utf8').replaceAll(String(kitchen.webPort), String(herPort)));
+  const herLane = await owner(annaMac, 'POST', '/lanes', { cwd: herRoot, agent: 'claude' });
+  const herFirst = await annaLocal.find('her clone\'s first build card', (e) => e.op.type === 'run.waiting' && e.op.laneId === herLane.id);
+  await annaLocal.propose({ type: 'run.allowed', laneId: herLane.id, versionId: herFirst.op.versionId });
+  const herStart = await owner(annaMac, 'POST', `/projects/${herLane.id}/web/start`, {}).then(() => 'started', (e: Error) => e.message);
+  const herStill = await annaLocal.find('a still of her clone', (e) => e.op.type === 'frame.captured' && e.op.frame.laneId === herLane.id, 30_000).catch(() => undefined);
+  check('her clone builds and its preview gives a still on her Mac', herStart === 'started' && !!herStill, herStart);
+  // Her browser session from before the room restarted is gone at the room's API: she signs in again.
+  anna.cookie = (await signIn('Anna')).cookie;
+  const herShare = await share(annaMac, herLane.id, anna, canvas.id);
+  check('her Mac asks for the canvas the project names: the approve page has it chosen', new URL(lastLinkUrl).searchParams.get('canvas') === canvas.id, lastLinkUrl);
+  check('the friend shares her clone of the same repository to the same canvas', herShare.canvasId === canvas.id, JSON.stringify({ canvas: herShare.canvasId, host: herShare.host }));
+  fact(`her Mac is ${herShare.host === annaShare.host ? 'the same host as' : 'a new host, not'} the one that shared Garden: each link makes its own`);
+  const kitchens = await until('both Kitchens in the room', () => { const l = [...new Map(room10.ops('lane.registered').filter((e) => e.op.lane.title === 'Kitchen').map((e) => [e.op.lane.id, e])).values()]; return l.length >= 2 && l; }, 40_000).catch(async (e) => { console.log(JSON.stringify({ lanes: room10.ops('lane.registered').map((x) => [x.op.lane.title, x.op.lane.host, x.origin]), herLane, status: await owner(annaMac, 'GET', `/projects/${herLane.id}/share`), log: annaMac.log().slice(-1500) })); throw e; });
+  check('both Macs\' checkouts are in one room, as two projects with the same name', kitchens.length === 2 && kitchens[0].op.lane.host !== kitchens[1].op.lane.host && kitchens[0].op.lane.id !== kitchens[1].op.lane.id);
+  fact(`lanes in the room: ${kitchens.map((e: any) => `${e.op.lane.id} "${e.op.lane.title}" ${e.op.lane.branch} on ${e.op.lane.host === jipShare.host ? 'his' : 'her'} Mac`).join('; ')}`);
+  const latest = (id: string) => room10.ops('lane.registered').filter((e) => e.op.lane.id === id).at(-1)?.op.lane;
+  await until('both name the repository', () => kitchens.every((e: any) => latest(e.op.lane.id)?.repo === canvas.id), 10_000).catch(() => undefined);
+  check('both checkouts name the same repository in the room', kitchens.every((e: any) => latest(e.op.lane.id)?.repo === canvas.id), JSON.stringify(kitchens.map((e: any) => latest(e.op.lane.id)?.repo)));
+  const versionsOf = (id: string) => room10.ops('version.created').filter((e) => e.op.version.laneId === id).map((e) => e.op.version);
+  const his = versionsOf(laneId), hers = versionsOf(kitchens.find((e: any) => e.op.lane.host === herShare.host)!.op.lane.id);
+  fact(`versions are per lane: his ${his.map((v: any) => `#${v.n}`).join(',')}, hers ${hers.map((v: any) => `#${v.n}`).join(',') || 'none'}; her first version is at ${hers[0]?.commit && his.some((v: any) => v.commit === hers[0].commit) ? 'a commit he has a version of too' : 'a commit none of his versions has'}; trees ${his.some((v: any) => v.tree === hers[0]?.tree) ? 'equal' : 'differ (her port edit)'}`);
+  const herLaneInRoom = kitchens.find((e: any) => e.op.lane.host === herShare.host)!.op.lane.id;
+  const herStillInRoom = await room10.find('her still in the room', (e) => e.op.type === 'frame.captured' && e.op.frame.laneId === herLaneInRoom, 20_000).then(() => true, () => false);
+  fact(`her still taken before she shared ${herStillInRoom ? 'reaches' : 'does not reach'} the room within 20 s`);
+  const frames = room10.ops('frame.captured').filter((e) => kitchens.some((k: any) => k.op.lane.id === e.op.frame.laneId));
+  fact(`stills are per lane: ${frames.length} in the room for the two Kitchens, ${frames.filter((e) => e.op.frame.laneId === laneId).length} his`);
+  const firstShown = Object.values((() => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return st; })().lanes).find((l: any) => !l.retiredAt) as any;
+  fact(`a room page with no ?project= shows the first project in the log: "${firstShown?.title}" on ${firstShown?.host === jipShare.host ? 'his' : 'her'} Mac; the room has no switcher, so her Kitchen is reached only by link`);
+  const onHerKitchen = await room10.propose(thread(kitchens.find((e: any) => e.op.lane.host === herShare.host)!.op.lane.id, 'Which one is this?'));
+  const reachedHer = await annaLocal.find('his comment on her Kitchen', (e) => e.op.type === 'thread.opened' && e.op.comment.text === 'Which one is this?', 10_000).then(() => true, () => false);
+  check('a comment on her Kitchen goes to her Mac', onHerKitchen.t === 'ack' && reachedHer);
+  const reachedHim = jipLocal.entries().some((e) => e.op.type === 'thread.opened' && e.op.comment.text === 'Which one is this?');
+  fact(`his own Mac ${reachedHim ? 'also gets' : 'does not get'} that comment`);
+  for (const p of [jipLocal, jipRoom, annaRoom, annaLocal, again, old, room10]) p.close();
   listening.stop();
 } catch (error) {
   failed = error;

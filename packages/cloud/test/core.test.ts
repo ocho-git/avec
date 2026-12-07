@@ -296,3 +296,20 @@ test('mixed versions: a v0.4.1 Mac still forwards progress as entries, and the n
   assert.equal(room.state.captures?.['lane_zwaailicht']?.phase, 'updating', 'pages read it from the log as before');
   assert.equal((room.hostHello('host_mac', 0)[0] as { workStatus?: boolean }).workStatus, true, 'the room still says it takes them');
 });
+
+test('a held change: its Mac’s owner is sent why Avec could not read it; a friend, by page or by Mac, only that it waits', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane })]);
+  const held = room.forward('host_mac', jip, [own({ type: 'run.waiting', laneId: 'lane_zwaailicht', versionId: 'v_000001', by: { id: 'p_anna', name: 'Anna' }, unread: 'Checkout: Avec may not open Sources/Secret.swift' })]).appended;
+  const sent = (who: Parameters<Room['deliver']>[0]) => { const m = room.deliver(who, held); return m?.t === 'entries' ? m.entries[0]!.op as Extract<Op, { type: 'run.waiting' }> : undefined; };
+  assert.equal(room.state.lanes['lane_zwaailicht']!.owner, 'p_jip', 'the room takes the lane for its Mac’s owner');
+  assert.match(sent({ kind: 'person', person: jip })?.unread ?? '', /Secret\.swift/, 'the owner, on the shared canvas');
+  const friend = sent({ kind: 'person', person: anna })!;
+  assert.equal(friend.unread, undefined, 'no file of his reaches her page');
+  assert.equal(friend.by.id, 'p_anna', 'whose request it holds, so she sees that it waits');
+  assert.equal(sent({ kind: 'host', host: 'host_anna', owner: anna })?.unread, undefined, 'nor her Mac');
+  const hello = room.hello(0, { kind: 'person', person: anna }).flatMap((m) => (m.t === 'entries' ? m.entries : []));
+  assert.ok(hello.some((e) => e.op.type === 'run.waiting') && !JSON.stringify(hello).includes('Secret.swift'), 'nor what a page catches up on');
+  assert.ok(JSON.stringify(room.hello(0, { kind: 'person', person: jip })).includes('Secret.swift'));
+});

@@ -2,7 +2,7 @@
 // The Durable Object in room.ts is a thin shell around this: it keeps the entries in its SQLite and the sockets open.
 // Kept apart so it runs, and is tested, in plain Node.
 import {
-  LogGapError, STATE_RULES, admit, apply, emptyState, fromHost, replay,
+  LogGapError, STATE_RULES, admit, apply, emptyState, forViewer, fromHost, replay,
   type Actor, type CanvasState, type Id, type LogEntry, type Op, type ServerMessage,
 } from '@avec/protocol';
 
@@ -243,12 +243,14 @@ export class Room {
 
   /** What `who` should be sent of the entries after `since`. A host is not sent its own entries back. */
   #for(who: Who, entries: LogEntry[]): LogEntry[] {
-    return who.kind === 'host' ? entries.filter((entry) => entry.origin?.host !== who.host) : entries;
+    const person = who.kind === 'host' ? who.owner.id : who.person.id;
+    const theirs = who.kind === 'host' ? entries.filter((entry) => entry.origin?.host !== who.host) : entries;
+    return theirs.map((entry) => forViewer(entry, this.state, person));
   }
 
   /** A canvas says hello: everything after what it already has. */
-  hello(since: number): ServerMessage[] {
-    const missed = this.#after(since);
+  hello(since: number, who?: Who): ServerMessage[] {
+    const missed = who ? this.#for(who, this.#after(since)) : this.#after(since);
     // Each message can be applied and painted without waiting for the entire history.
     const batches: ServerMessage[] = [];
     for (let i = 0; i < missed.length; i += 32) batches.push({ t: 'entries', entries: missed.slice(i, i + 32) });

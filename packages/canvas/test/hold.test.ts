@@ -20,10 +20,12 @@ test('your own edits are a fact on the one line; a first build is a note with an
   assert.deepEqual(view.actions, ['firstBuild', 'decline', 'build']);
 });
 
-test('a chat still working is a note that sorts itself out; the answers stay', () => {
+test('a chat still working is a note; a yes waits until it stops, a no does not', () => {
   const view = holdView({ ...base, working: true });
-  assert.deepEqual(view.notes, [{ tone: 'wait', text: 'A chat is still working in this project. This asks again when it stops.' }]);
-  assert.deepEqual(view.actions, ['decline', 'build']);
+  assert.deepEqual(view.notes, [{ tone: 'wait', text: 'A chat is still working in this project. You can answer when it stops.' }]);
+  assert.deepEqual(view.actions, ['decline']);
+  assert.match(view.title, /^.+ in .+$/);
+  assert.doesNotMatch(view.title, /is ready/);
 });
 
 test('a change Avec could not read says why in plain words, and what to do if it stays that way', () => {
@@ -62,8 +64,8 @@ test('a new worktree, a queued yes and a yes not taken', () => {
 
 test('asked again after a yes says so, before anything else', () => {
   const view = holdView({ ...base, again: true, working: true });
-  assert.deepEqual(view.notes.map((n) => n.text), ['Changed since you said yes, so it asks again.', 'A chat is still working in this project. This asks again when it stops.']);
-  assert.deepEqual(view.actions, ['decline', 'build']);
+  assert.deepEqual(view.notes.map((n) => n.text), ['Changed since you said yes, so it asks again.', 'A chat is still working in this project. You can answer when it stops.']);
+  assert.deepEqual(view.actions, ['decline']);
 });
 
 test('a change Avec cannot read offers no build: Don’t build and Try again (on the Mac’s own page)', () => {
@@ -74,4 +76,12 @@ test('a change Avec cannot read offers no build: Don’t build and Try again (on
   assert.deepEqual(holdView({ ...unread, mayRecheck: true, kind: 'declined' }).actions, ['back', 'recheck']);
   assert.match(holdView(unread).title, /^Avec can’t read .* in /, 'not called ready while it cannot be read');
   assert.ok(!holdView({ ...unread, kind: 'declined' }).notes[0]!.text.includes('Build it after all'), 'no button by that name there');
+});
+
+test('said no to while a chat still works: only the first build alone, until it stops', () => {
+  const view = holdView({ ...base, kind: 'declined', working: true, firstBuild: true });
+  assert.deepEqual(view.actions, ['firstBuild']);
+  assert.ok(view.notes.some((n) => /still working/.test(n.text)));
+  assert.deepEqual(holdView({ ...base, kind: 'declined', working: true }).actions, []);
+  assert.deepEqual(holdView({ ...base, kind: 'declined' }).actions, ['back', 'buildAfter']);
 });

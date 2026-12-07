@@ -224,10 +224,10 @@ export function useFollow({ hub, controller, view, onView }: { hub: PresenceHub;
 }
 
 /** Who is here: a face per person in the bar; a click follows them. */
-export function Faces({ people, following, onFollow, speaking, inHuddle }: { people: readonly Peer[]; following: string | null; onFollow(peer: Peer | null): void; speaking?: ReadonlySet<string>; inHuddle?: ReadonlySet<string> }) {
+export function Faces({ people, following, onFollow, speaking, inHuddle, max = 4 }: { people: readonly Peer[]; following: string | null; onFollow(peer: Peer | null): void; speaking?: ReadonlySet<string>; inHuddle?: ReadonlySet<string>; /** How many faces before "+n". */ max?: number }) {
   const dir = useDirectory();
   if (people.length === 0) return null;
-  const shown = people.slice(0, 4);
+  const shown = people.slice(0, max);
   const more = people.length - shown.length;
   return (
     <div className="faces" role="group" aria-label="Who is here">
@@ -246,7 +246,7 @@ export function Faces({ people, following, onFollow, speaking, inHuddle }: { peo
           <FaceFill id={p.person.id} name={p.person.name} />
         </button>
       ))}
-      {more > 0 && <span className="face face-more">+{more}</span>}
+      {more > 0 && <span className="face face-more" title={people.slice(max).map((p) => dir.get(p.person.id)?.name || p.person.name).join(', ')}>+{more}</span>}
     </div>
   );
 }

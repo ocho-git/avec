@@ -46,6 +46,38 @@ writes the archive, its `.sha256`, the `.sha256.sig` signature and `install.sh` 
 `output/releases/`, and prints the `gh release create` line that publishes them. Build on an Apple silicon Mac and on
 an Intel Mac, and upload both architectures' files to the same release.
 
+Before publishing, check the release against the one before it:
+
+```bash
+npm run e2e:upgrade
+```
+
+It builds the previous tag and this commit (as committed) with their own release scripts, signed with a key made for
+the run and deleted after, installs the previous one with its own installer, gives it a project, a thread, a picture
+and a turn, and runs its own `avec update` against a loopback stand-in for GitHub. It checks the data, the keys, the
+Claude plugin, keep-alive, `avec rollback` both ways, and a fresh install through the new `install.sh`. All of it in
+scratch folders on a stand-in launchctl, with Claude Code on a scratch config. `-- --from v0.4.1` picks another
+starting version; `-- --keep` leaves the scratch folder for a look. It needs the network once per version (`npm ci`
+and Node's own download) and takes a few minutes.
+
+## 0.4.1 to 0.5.1 (7 December 2026)
+
+Run as above before 0.5.1 was published. Everything held after two fixes on the 0.5.1 side: 0.4.1's installer keeps
+no `previous`, so `avec update --finish` (which 0.4.1 hands to the new version) now links the release it came from and
+`avec rollback` works; and the one-line install failed in any Terminal set to UTF-8 (`sh` read `$version…` as one
+name). What a 0.4.1 Mac does and needs:
+
+- **Run `avec update` once, by hand.** 0.4.1 only says a new version is available; it never installs one by itself.
+  From 0.5.1 on, Avec updates itself when idle.
+- 0.4.1 takes exactly `avec-<version>-darwin-<arch>.tar.gz` and its `.sha256`, which every release still ships; it
+  ignores the `.sig` and `install.sh` beside them, and does not check signatures. A Mac whose architecture has no
+  archive in the release sees no update, which is no error.
+- Its LaunchAgent (`dev.avec.daemon`) runs `<prefix>/current/...`, so after the update launchd runs 0.5.1.
+- The data, the owner and agent keys, the log, kept pictures and the Claude plugin carried over; after `avec rollback`
+  0.4.1 still read everything, except old versions' diffs: 0.5.1 removes the `refs/avec/*` that 0.4.1 kept in each
+  project.
+- Not covered: permissions given to others and a shared canvas's link (no room in the run).
+
 ## Dry run (7 December 2026, with a throwaway key)
 
 Everything above up to publishing was run end to end with a key made only for the test and deleted after, never the
