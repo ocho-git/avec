@@ -123,6 +123,14 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
     return typeof result === 'string' ? json(result === 'waiting' ? 202 : 410, { status: result }) : json(200, result);
   }
 
+  // A linked Mac asks who it is linked for, without joining the room (members are not told it is there): before
+  // its owner says yes to that person, it shares nothing. Refused once its link is revoked.
+  if (route === 'GET /api/host/owner') {
+    const linked = await deps.dir.hostByToken(/^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '');
+    if (!linked) return refuse(401, 'This Mac’s link was revoked.');
+    return json(200, { canvas: linked.canvas, owner: { id: linked.owner.id, name: linked.owner.name, ...(linked.ownerEmail ? { email: linked.ownerEmail } : {}) } });
+  }
+
   const me = await signedIn(request, deps);
   if (!me) return refuse(401, 'Not signed in.');
 

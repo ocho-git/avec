@@ -49,10 +49,19 @@ let detailsRefused = false;
 const detailPuts = new Map<string, number>();
 /** Sent once, ahead of the next welcome. */
 let stray: object | undefined;
+/** Who `/api/host/owner` says the Mac is linked for; 'revoked' answers 401. And how often a Mac tried to join. */
+let linkedFor: { id: string; name: string; email?: string } | 'revoked' = { id: 'p_jip', name: 'Jip' };
+let joins = 0;
+/** Whom the stand-in's welcome names as the Mac's owner. */
+let welcomeAs: Person = jip;
 
 before(async () => {
   const allowed = (headers: Record<string, unknown>) => headers.authorization === `Bearer ${secret}`;
   http = createServer(async (req, res) => {
+    if (req.url === '/api/host/owner') {
+      if (!allowed(req.headers) || linkedFor === 'revoked') return void res.writeHead(401).end();
+      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ canvas: 'c1', owner: linkedFor }));
+    }
     const build = /^\/c\/c1\/builds\/(v_[A-Za-z0-9]+)(?:\?host=[A-Za-z0-9_]+)?$/.exec(req.url ?? '')?.[1];
     if (build) {
       if (!allowed(req.headers)) return void res.writeHead(401).end();
@@ -85,6 +94,7 @@ before(async () => {
   });
   const sockets = new WebSocketServer({ noServer: true });
   http.on('upgrade', (req, socket, head) => {
+    joins++;
     if (req.url !== '/c/c1/host' || !allowed(req.headers) || req.headers['x-avec-host'] !== 'host_mac') return void socket.destroy();
     sockets.handleUpgrade(req, socket, head, (ws) => {
       hosts.add(ws);
@@ -95,7 +105,7 @@ before(async () => {
         if (message?.t === 'host') {
           // A broadcast that overtakes the welcome, as a busy room can send one.
           if (stray) { ws.send(JSON.stringify(stray)); stray = undefined; }
-          for (const answer of room.hostHello('host_mac', message.have, jip)) ws.send(JSON.stringify(answer));
+          for (const answer of room.hostHello('host_mac', message.have, welcomeAs)) ws.send(JSON.stringify(answer));
         }
         else if (message?.t === 'forward') ws.send(JSON.stringify(room.forward('host_mac', jip, message.entries).reply));
         else if (message?.t === 'listening') room.setListening('host_mac', message.lanes);
@@ -427,5 +437,63 @@ test('a share welcomed under the owner before stops the moment its owner names s
     share.stop();
     mine.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a Mac with no owner yet never joins the room before its owner says yes: nothing comes down, nothing goes up, nobody sees it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'avec-share-first-'));
+  const mine = new Store(dir);
+  const lanes = new Lanes(mine);
+  const linked: ShareConfig = { url: config.url, canvasId: 'c1', host: 'host_mac', token: secret };
+  const before = { joins, head: room.head };
+  linkedFor = { id: 'p_bea', name: 'Bea', email: 'bea@example.com' };
+  mine.append({ kind: 'system' }, { type: 'lane.registered', lane: { id: 'lane_first0001', title: 'first', platform: 'web', repoRoot: '/x/first', branch: 'main', owner: 'p_local', createdAt: 0 } });
+  const share = new Share(mine, lanes, linked);
+  share.start();
+  try {
+    await until(() => !!share.status.ownerConflict, 'it asks its owner');
+    assert.deepEqual(share.status.ownerConflict?.named, { id: 'p_bea', name: 'Bea', email: 'bea@example.com' });
+    assert.equal(share.status.ownerConflict?.current, undefined);
+    assert.ok(share.stopped && !share.status.connected);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(joins, before.joins, 'it never opened the room’s socket');
+    assert.equal(room.head, before.head, 'nothing went up');
+    assert.equal(Object.keys(mine.state.comments).length, 0, 'nothing came down');
+    assert.equal(lanes.macOwner(), undefined);
+    // The link is revoked before the yes: the Mac learns it when it asks again.
+    linkedFor = 'revoked';
+    assert.equal(await share.askOwner(), 'revoked');
+    // Its owner says yes to Bea (the link stands again): now it joins.
+    linkedFor = { id: 'p_bea', name: 'Bea', email: 'bea@example.com' };
+    lanes.makeOwner('p_bea', 'p_local');
+    const again = new Share(mine, lanes, linked);
+    again.start();
+    await until(() => joins > before.joins, 'it joins after the yes');
+    again.stop();
+  } finally {
+    share.stop();
+    linkedFor = { id: 'p_jip', name: 'Jip' };
+    mine.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a share refused at its welcome takes nothing of the catch-up that follows in the same breath', async () => {
+  const mine = new Store(home);
+  const lanes = new Lanes(mine);
+  person(comment('caught01', 'in the catch-up'));
+  const was = Object.keys(mine.state.comments).length;
+  welcomeAs = anna;
+  const share = new Share(mine, lanes, { ...config });
+  share.start();
+  try {
+    await until(() => !!share.status.ownerConflict, 'refused at the welcome');
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(mine.state.comments['c_caught01'], undefined, 'nothing copied down');
+    assert.equal(Object.keys(mine.state.comments).length, was);
+  } finally {
+    share.stop();
+    welcomeAs = jip;
+    lanes.keepOwner('c1');
   }
 });

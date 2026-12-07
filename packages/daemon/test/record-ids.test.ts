@@ -479,7 +479,9 @@ test('whose Mac this is changes only to the person its owner names, never to who
   assert.equal(t.lanes.ownerConflictIn('cv_c'), undefined);
   assert.deepEqual(t.lanes.ownerConflictIn('cv_a')?.current, { id: 'p_bea', name: 'Bea', email: 'bea@example.com' });
   assert.equal(t.lanes.ownerConflictIn('cv_a')?.named.id, 'p_jip');
+  assert.equal(t.store.meta('macOwnerEmail'), 'bea@example.com');
   assert.equal(t.lanes.knowRoom('cv_c', { host: 'host_mac_c', owner: { id: 'p_bea', name: 'Bea' } }, 'p_local'), undefined, 'her room is welcomed now');
+  assert.equal(t.store.meta('macOwnerEmail'), undefined, 'a welcome with no email clears the one kept');
   // Mallory's room still is not, and her conflict now says Bea is the owner.
   assert.match(t.lanes.knowRoom('cv_d', { host: 'host_mac_d', owner: { id: 'p_mallory', name: 'M' } }, 'p_local') ?? '', /someone else/);
   assert.equal(t.lanes.ownerConflictIn('cv_d')?.current?.id, 'p_bea');

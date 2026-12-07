@@ -13,7 +13,7 @@ import type { Sharp } from 'sharp';
 import { WebSocket } from 'ws';
 import { forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
-import { ownerProblem, type Lanes, type OwnerConflict } from './lanes.ts';
+import { ownerProblem, type Lanes, type MacPerson, type OwnerConflict } from './lanes.ts';
 import type { Chats } from './chat.ts';
 import type { Conversations } from './conversations.ts';
 import type { Store } from './store.ts';
@@ -149,7 +149,34 @@ export class Share {
       for (const hash of JSON.parse(this.#store.meta(`share-aside:${this.config.canvasId}`) ?? '[]') as string[]) if (typeof hash === 'string') this.#stepAside.add(hash);
     } catch { /* None kept. */ }
     if (this.#stepAside.size) this.#later(this.pictureRetryMs, () => void this.#retryAside());
-    this.#connect();
+    // Who the room links this Mac for, asked over plain HTTP before joining it: a Mac whose owner has not said yes to
+    // that person never opens the room's socket, so nothing comes down, nothing goes up, and no member sees it online.
+    if (this.config.dev) return this.#connect();
+    void this.askOwner().then((found) => {
+      if (this.#stopped) return;
+      if (found === 'revoked') this.#lanes.keepOwner(this.config.canvasId);
+      else if (found && found.id !== this.#lanes.macOwner()) {
+        this.#lanes.askOwner(this.config.canvasId, found);
+        return this.holdForOwner();
+      }
+      this.#connect();
+    });
+  }
+
+  /**
+   * Who the room says this Mac is linked for, with their checked email: 'revoked' when the link no longer stands,
+   * undefined when the room cannot be asked (an older room, no network): the welcome checks again then.
+   */
+  async askOwner(): Promise<MacPerson | 'revoked' | undefined> {
+    if (this.config.dev || !this.config.token) return undefined;
+    try {
+      const res = await fetch(`${new URL(this.config.url).origin}/api/host/owner`, { headers: { authorization: `Bearer ${this.config.token}` }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+      if (res.status === 401) return 'revoked';
+      if (!res.ok) return undefined;
+      const body = await res.json() as { canvas?: unknown; owner?: { id?: unknown; name?: unknown; email?: unknown } };
+      if (body.canvas !== this.config.canvasId || typeof body.owner?.id !== 'string' || typeof body.owner.name !== 'string') return undefined;
+      return { id: body.owner.id, name: body.owner.name.slice(0, 80), ...(typeof body.owner.email === 'string' && body.owner.email ? { email: body.owner.email.slice(0, 200) } : {}) };
+    } catch { return undefined; }
   }
 
   /** This Mac's owner changed and this canvas's room named someone else: stop now, until the owner chooses. */
@@ -241,6 +268,8 @@ export class Share {
     ws.on('open', () => sayHello(this.#store.roomHeadOf(canvasId)));
     ws.on('message', guarded('a message from the room', (raw) => {
       alive = true;
+      // Stopped (refused, or waiting for its owner's yes), or an older socket: nothing of it is taken.
+      if (this.#stopped || this.#ws !== ws) return;
       const text = String(raw);
       if (text === 'pong') return;
       const message = parseServerMessage(text);

@@ -842,14 +842,21 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
   const makeAt = (path: string, headers: Record<string, string>, body: unknown) => fetch(`${base}/owner/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
   const ownerBefore = daemon.store.meta('macOwner');
   daemon.store.setMeta('macOwner', 'p_jip');
-  daemon.store.setMeta('ownerConflict:cv_other', JSON.stringify({ current: { id: 'p_jip', name: 'Jip' }, named: { id: 'p_bea', name: 'Bea' }, at: 1 }));
+  daemon.store.setMeta('ownerConflict:cv_other', JSON.stringify({ current: { id: 'p_jip', name: 'Jip' }, named: { id: 'p_bea', name: 'Bea', email: 'bea@example.com' }, at: 1 }));
   assert.equal((await makeAt('make/ask', owner(), { person: 'p_bea' })).status, 403, 'the owner key in a header');
   assert.equal((await makeAt('make/ask', { origin: base, cookie: `avec_view=${daemon.viewKey}` }, { person: 'p_bea' })).status, 403, 'the viewer cookie');
   assert.equal((await makeAt('make/ask', page, { person: 'p_mallory' })).status, 404, 'only a person a room named');
+  // Someone whose email Avec does not know yet: a name alone could be anyone's, so not now, by ask or by make.
+  daemon.store.setMeta('ownerConflict:cv_noemail', JSON.stringify({ current: { id: 'p_jip', name: 'Jip' }, named: { id: 'p_jip2', name: 'Jip' }, at: 1 }));
+  const noEmail = await makeAt('make/ask', page, { person: 'p_jip2' });
+  assert.equal(noEmail.status, 409);
+  assert.match(((await noEmail.json()) as { error: string }).error, /sign in again on avec\.dev/);
+  assert.equal((await makeAt('make', page, { person: 'p_jip2', token: 'x' })).status, 409);
+  daemon.store.deleteMeta('ownerConflict:cv_noemail');
   const forBea = ((await (await makeAt('make/ask', page, { person: 'p_bea' })).json()) as { token: string }).token;
   assert.equal((await makeAt('make', owner(), { person: 'p_bea', token: forBea })).status, 403, 'a token is no use without the browser');
   const forBea2 = ((await (await makeAt('make/ask', page, { person: 'p_bea' })).json()) as { token: string }).token;
-  daemon.store.setMeta('ownerConflict:cv_third', JSON.stringify({ current: { id: 'p_jip', name: 'Jip' }, named: { id: 'p_mallory', name: 'M' }, at: 1 }));
+  daemon.store.setMeta('ownerConflict:cv_third', JSON.stringify({ current: { id: 'p_jip', name: 'Jip' }, named: { id: 'p_mallory', name: 'M', email: 'm@example.com' }, at: 1 }));
   assert.equal((await makeAt('make', page, { person: 'p_mallory', token: forBea2 })).status, 403, 'a token for Bea does not make Mallory the owner');
   assert.equal(daemon.store.meta('macOwner'), 'p_jip');
   const forBea3 = ((await (await makeAt('make/ask', page, { person: 'p_bea' })).json()) as { token: string }).token;

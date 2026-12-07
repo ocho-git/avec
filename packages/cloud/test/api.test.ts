@@ -117,7 +117,11 @@ test('linking a Mac through the API', async () => {
   assert.equal((await w.deps.dir.hostByToken(linked.body.token))?.ownerEmail, undefined, 'an email nobody checked is never shown');
   await w.deps.dir.signIn({ uid: 'uid-jip', email: 'jip@example.com', emailVerified: true });
   assert.equal((await jip('GET', '/api/me')).body.hosts.length, 1);
+  // Asked over plain HTTP, before it joins the room: who it is linked for, with their checked email.
+  const whose = async () => { const r = await handleApi(new Request(`${origin}/api/host/owner`, { headers: { authorization: `Bearer ${linked.body.token}` } }), w.deps); return { status: r!.status, body: await r!.json() as Record<string, any> }; };
+  assert.deepEqual((await whose()).body, { canvas: canvas.id, owner: { id: linked.body.owner.id, name: 'jip', email: 'jip@example.com' } });
   assert.equal((await jip('DELETE', `/api/hosts/${linked.body.host}`)).status, 200);
+  assert.equal((await whose()).status, 401, 'a revoked link says so');
   assert.equal(await w.deps.dir.hostByToken(linked.body.token), undefined, 'unlinked');
 });
 

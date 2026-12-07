@@ -217,16 +217,11 @@ export class Lanes {
   knowRoom(canvasId: string, you: RoomIdentity, localOwner: Id): string | undefined {
     // Whose Mac this is, its owner says on its own page, for exactly the person a room names: never whoever welcomes
     // it first or next.
-    const owner = this.macOwner();
-    if (you.owner.id !== owner) {
-      // Kept, so the choice is still there after a restart, and that share does not dial again until it is made.
-      const conflict: OwnerConflict = { ...(owner !== undefined ? { current: this.#macOwnerPerson(owner) } : {}), named: personOf(you.owner), at: Date.now() };
-      this.store.setMeta(`ownerConflict:${canvasId}`, JSON.stringify(conflict));
-      return ownerProblem(conflict);
-    }
+    if (you.owner.id !== this.macOwner()) return this.askOwner(canvasId, you.owner);
     // Each room names this Mac by a name of its own: one already another canvas's would mix the two up.
     for (const [other, identity] of this.#identities()) if (other !== canvasId && identity.host === you.host) return 'This canvas’s room names this Mac as another canvas does. Sharing to it stopped.';
-    if (you.owner.email) this.store.setMeta('macOwnerEmail', you.owner.email.slice(0, 200));
+    // The owner's checked email as the room has it now: none, when the room no longer knows one.
+    if (you.owner.email) this.store.setMeta('macOwnerEmail', you.owner.email.slice(0, 200)); else this.store.deleteMeta('macOwnerEmail');
     this.store.deleteMeta(`ownerConflict:${canvasId}`);
     this.store.setMeta(`identity:${canvasId}`, JSON.stringify(you));
     if (you.canvasOwner) this.store.setMeta(`canvasOwner:${canvasId}`, you.canvasOwner);
@@ -238,6 +233,17 @@ export class Lanes {
     }
     this.loadHere(localOwner);
     return undefined;
+  }
+
+  /**
+   * A canvas's room links this Mac for someone who is not its owner (or it has none yet): kept, so the choice is
+   * still there after a restart, and that share does not dial until it is made. Returns why it waits.
+   */
+  askOwner(canvasId: string, named: { id: Id; name: string; email?: string }): string {
+    const owner = this.macOwner();
+    const conflict: OwnerConflict = { ...(owner !== undefined ? { current: this.#macOwnerPerson(owner) } : {}), named: personOf(named), at: Date.now() };
+    this.store.setMeta(`ownerConflict:${canvasId}`, JSON.stringify(conflict));
+    return ownerProblem(conflict);
   }
 
   /** The room person id of this Mac's owner: from the first room that welcomed it, or as its owner named it since. */

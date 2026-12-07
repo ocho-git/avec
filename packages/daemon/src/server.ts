@@ -964,7 +964,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     try {
       // Unauthenticated, so only whether a newer version exists, and which.
       const newer = update.status();
-      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(keptAlive ? { keptAlive } : {}), ...(newer ? { update: { available: newer.available, latest: newer.latest, ...(newer.notHere ? { notHere: true, arch: newer.arch } : {}) } } : {}), ...(anyShare() ? { share: anyShare()!.status } : {}), ...(shares.size ? { shares: [...shares.values()].map(({ share, broadcast }) => ({ ...share.status, stream: broadcast.status })) } : {}) });
+      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(keptAlive ? { keptAlive } : {}), ...(newer ? { update: { available: newer.available, latest: newer.latest, ...(newer.notHere ? { notHere: true, arch: newer.arch } : {}) } } : {}), ...(anyShare() ? { share: openStatus(anyShare()!.status) } : {}), ...(shares.size ? { shares: [...shares.values()].map(({ share, broadcast }) => ({ ...openStatus(share.status), stream: broadcast.status })) } : {}) });
       // The owner's browser gets its cookie here, from the link `avec open` prints. The link carries a code that
       // works once, for a minute, which the CLI asks for with the key; the key itself is never in a link.
       if (req.method === 'POST' && url.pathname === '/open/code') {
@@ -1021,7 +1021,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const other = !share && ['starting', 'waiting'].includes(link.state.phase) && link.laneId !== laneId;
         if (req.method === 'GET' && !action) return json(res, 200, other
           ? { phase: 'other', project: own(store.state.lanes, link.laneId ?? '')?.title ?? 'another project' }
-          : share ? { phase: 'shared', url: `${share.config.url}/c/${encodeURIComponent(share.config.canvasId)}`, ...share.status, ...(() => {
+          : share ? { phase: 'shared', url: `${share.config.url}/c/${encodeURIComponent(share.config.canvasId)}`, ...(isOwner(req) ? share.status : openStatus(share.status)), ...(() => {
             // The files that make other checkouts of the repository join this canvas, and keep Avec's ignore file out
             // of every checkout's uncommitted count: one commit, by the owner, when they choose.
             const commit = lane ? notCommitted(lane.repoRoot, PROJECT_FILES) : [];
@@ -1170,9 +1170,21 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         }
         const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
         const person = typeof body.person === 'string' ? body.person : '';
-        const named = store.metaPrefixed('ownerConflict:').some(([k]) => lanes.ownerConflictIn(k.slice('ownerConflict:'.length))?.named.id === person);
-        if (!named) return json(res, 404, { error: 'No canvas names that person as this Mac’s owner.' });
-        if (url.pathname === '/owner/make/ask') return json(res, 200, { token: trustAsks.ask(`owner:${person}`) });
+        const naming = () => store.metaPrefixed('ownerConflict:').map(([k]) => [k.slice('ownerConflict:'.length), lanes.ownerConflictIn(k.slice('ownerConflict:'.length))] as const).filter(([, c]) => c?.named.id === person);
+        if (url.pathname === '/owner/make/ask') {
+          // Asked afresh: a revoked link names nobody now, and an email checked since is shown before the yes.
+          for (const [canvas] of naming()) {
+            const share = [...shares.values()].find(({ share }) => share.config.canvasId === canvas)?.share;
+            const found = await share?.askOwner();
+            if (found === 'revoked') lanes.keepOwner(canvas);
+            else if (found) lanes.askOwner(canvas, found);
+          }
+        }
+        const named = naming()[0]?.[1];
+        if (!named) return json(res, 404, { error: 'No canvas names that person as this Mac’s owner now. Its link may have been revoked.' });
+        // A name anyone can choose: without the email they signed in with, nobody can tell who this is.
+        if (!named.named.email) return json(res, 409, { error: `Avec does not know ${named.named.name}’s email yet. Ask them to sign in again on avec.dev, then try again.`, named: named.named });
+        if (url.pathname === '/owner/make/ask') return json(res, 200, { token: trustAsks.ask(`owner:${person}`), named: named.named });
         if (!trustAsks.take(body.token, `owner:${person}`)) return json(res, 403, { error: 'That confirmation was used or is more than a minute old. Ask again.' });
         const { made, stopped } = lanes.makeOwner(person, me.id);
         for (const { share } of [...shares.values()]) {
@@ -1868,6 +1880,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   };
 
   return { port, store, lanes, runs, iterations, web, me, ownerKey: key, viewKey: viewSecret, agentKey: agentSecret, hot, get share() { return anyShare(); }, shareOf, close };
+}
+
+/** A share's status for the open `/health`: who says this Mac is theirs, with emails, is for the owner's routes only. */
+function openStatus<T extends { ownerConflict?: unknown }>(status: T): Omit<T, 'ownerConflict'> {
+  const { ownerConflict: _, ...rest } = status;
+  return rest;
 }
 
 /** Owner routes are everything but these and `/health`. Hooks and the plugin's tools call these with the agent key. */

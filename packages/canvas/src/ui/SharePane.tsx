@@ -3,7 +3,7 @@ import { withProject } from './account/share-flow.ts';
 
 type MacPerson = { id: string; name: string; email?: string };
 /** A name anyone can choose, with the email they signed in with, which they cannot. */
-const person = (p: MacPerson) => p.email ? `${p.name} (${p.email})` : `${p.name} (email not checked yet)`;
+const person = (p: MacPerson) => p.email ? `${p.name} (${p.email})` : `${p.name} (email not known yet)`;
 const sameName = (a: MacPerson, b: MacPerson) => a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
 const OWNING = 'The owner can approve tool use and has full say on every project on this Mac.';
 
@@ -55,13 +55,15 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
   };
   // The room named someone else as this Mac's owner. Its owner makes that exact person the owner, from this browser,
   // with this click; or keeps the owner it has, which stops sharing this project there (`command('stop')`).
-  const makeOwner = async (person: string) => {
+  // Only for the person and email shown: an email learned since is shown first, never said yes to unseen.
+  const makeOwner = async ({ id: person, email: shown }: MacPerson) => {
     setBusy(true); setError('');
     try {
       const send = (path: string, body: object) => fetch(`${base}/owner/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       const asked = await send('make/ask', { person });
-      const { token, error: no } = await asked.json() as { token?: string; error?: string };
+      const { token, error: no, named } = await asked.json() as { token?: string; error?: string; named?: MacPerson };
       if (!asked.ok || !token) throw Error(no || 'The owner could not be changed. Open this Mac with avec open, then try again.');
+      if (named?.email !== shown) throw Error(`Avec knows ${named?.name ?? 'them'} as ${named?.email ?? 'nobody'} now. Check it above, then confirm again.`);
       const done = await send('make', { person, token });
       if (!done.ok) throw Error((await done.json()).error || 'The owner could not be changed.');
     } catch (e) { setError(e instanceof Error ? e.message : 'Cannot reach this Mac.'); }
@@ -91,12 +93,17 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       <p>{OWNING}</p>
       <div className="share-actions">
         <button type="button" className="share-primary" disabled={busy} onClick={() => void command('stop')}>Keep {current.name} and stop sharing here</button>
-        <button type="button" className="text-button" disabled={busy} onClick={() => void makeOwner(named.id)}>Make {sameName(current, named) ? person(named) : named.name} the owner of this Mac</button>
+        {named.email
+          ? <button type="button" className="text-button" disabled={busy} onClick={() => void makeOwner(named)}>Make {sameName(current, named) ? person(named) : named.name} the owner of this Mac</button>
+          : <button type="button" className="text-button" disabled={busy} onClick={() => void makeOwner(named)}>Check again</button>}
       </div>
+      {!named.email && <p>Avec does not know {named.name}’s email yet. Ask them to sign in again on avec.dev, then check again.</p>}
     </> : <>
-      <p>Avec will treat {person(named)} as the owner of this Mac. {OWNING}</p>
+      {named.email
+        ? <p>Avec will treat {person(named)} as the owner of this Mac. {OWNING}</p>
+        : <p>Avec does not know {named.name}’s email yet, so it cannot say who owns this Mac. Ask them to sign in again on avec.dev, then check again. {OWNING}</p>}
       <div className="share-actions">
-        <button type="button" className="share-primary" disabled={busy} onClick={() => void makeOwner(named.id)}>Make {named.name} the owner and share</button>
+        <button type="button" className="share-primary" disabled={busy} onClick={() => void makeOwner(named)}>{named.email ? `Make ${named.name} the owner and share` : 'Check again'}</button>
         <button type="button" className="text-button" disabled={busy} onClick={() => void command('stop')}>Stop sharing</button>
       </div>
     </>)(state.ownerConflict)}
