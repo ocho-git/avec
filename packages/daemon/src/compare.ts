@@ -25,6 +25,8 @@ const MAX_SIDE = 16383, MAX_PIXELS = 48_000_000;
 const RETRIES = 5, RETRY_MS = 15_000;
 /** After a lane moves or is dated, a repository's stills wait this long, so a base that flips is compared once. */
 const SETTLE_MS = 3_000;
+/** However often lanes keep moving, a repository's stills are compared again at most this long after the first move. */
+const SETTLE_MAX_MS = 15_000;
 /** Differences kept by the two pictures compared: a base that comes back is not fetched and compared again. */
 const KEPT_RESULTS = 500;
 
@@ -38,7 +40,7 @@ export class Comparisons {
   /** `own hash > base hash` to how they differ, newest last. */
   #results = new Map<string, Difference>();
   /** Repositories whose stills are compared again once lanes settle. */
-  #settling = new Map<string, ReturnType<typeof setTimeout>>();
+  #settling = new Map<string, { timer: ReturnType<typeof setTimeout>; since: number }>();
   #timers = new Set<ReturnType<typeof setTimeout>>();
   #running: Promise<void> | undefined;
   #stopped = false;
@@ -86,13 +88,17 @@ export class Comparisons {
   /** A repository's stills, compared again once its lanes have been still a moment: the base as it is then wins. */
   #settle(repo: string): void {
     if (this.#stopped) return;
-    clearTimeout(this.#settling.get(repo));
+    const was = this.#settling.get(repo);
+    clearTimeout(was?.timer);
+    // Each move waits again, but never past the most from the first: lanes that keep moving cannot hold it off.
+    const since = was?.since ?? Date.now();
+    const wait = Math.max(0, Math.min(this.settleMs, since + this.settleMs * (SETTLE_MAX_MS / SETTLE_MS) - Date.now()));
     const timer = setTimeout(() => {
       this.#settling.delete(repo);
       for (const lane of Object.values(this.store.state.lanes)) if (lane.repo === repo) this.#lane(lane.id);
-    }, this.settleMs);
+    }, wait);
     timer.unref?.();
-    this.#settling.set(repo, timer);
+    this.#settling.set(repo, { timer, since });
   }
 
   /** Every one of this Mac's stills in a repository, as when it starts sharing: those compared with today's base are skipped. */
@@ -112,7 +118,7 @@ export class Comparisons {
     this.#missing.clear();
     this.#never.clear();
     this.#results.clear();
-    for (const t of this.#settling.values()) clearTimeout(t);
+    for (const { timer } of this.#settling.values()) clearTimeout(timer);
     this.#settling.clear();
     for (const t of this.#timers) clearTimeout(t);
     this.#timers.clear();
@@ -180,18 +186,26 @@ export class Comparisons {
    */
   async #difference(frame: Frame, base: Frame): Promise<Difference | 'later' | 'never'> {
     if (frame.image.hash === base.image.hash) return { ratio: 0, boxes: [] };
-    if (!HASH.test(frame.image.hash) || !HASH.test(base.image.hash) || this.#never.has(base.image.hash)) return 'never';
-    const key = `${frame.image.hash}>${base.image.hash}`;
+    // Kept by the host that sent the base's picture as well as its hash: the room cannot check bytes against a hash,
+    // so one Mac's bad picture under another's hash spoils only what came from that Mac.
+    const from = this.#from(base);
+    if (!HASH.test(frame.image.hash) || !HASH.test(base.image.hash) || this.#never.has(from)) return 'never';
+    const key = `${frame.image.hash}>${from}`;
     const kept = this.#results.get(key);
     if (kept) return kept;
     const found = await this.#measure(frame, base);
     if (found === 'no host') return 'never';
-    if (found === 'never') this.#never.add(base.image.hash);
+    if (found === 'never') this.#never.add(from);
     else if (found !== 'later') {
       this.#results.set(key, found);
       if (this.#results.size > KEPT_RESULTS) this.#results.delete(this.#results.keys().next().value!);
     }
     return found;
+  }
+
+  /** Where a base picture comes from, for the caches: `host/hash`, or `here/hash` for this Mac's own. */
+  #from(base: Frame): string {
+    return `${this.store.state.lanes[base.laneId]?.host ?? 'here'}/${base.image.hash}`;
   }
 
   async #measure(frame: Frame, base: Frame): Promise<Difference | 'later' | 'never' | 'no host'> {
@@ -205,14 +219,17 @@ export class Comparisons {
     const baseHost = this.store.state.lanes[base.laneId]?.host;
     // A host that is not one: not asked for, now or later, but the picture is not marked as bad.
     if (baseHost !== undefined && !HOST.test(baseHost)) return 'no host';
-    if ((this.#missing.get(base.image.hash) ?? 0) > Date.now()) return 'later';
+    const from = this.#from(base);
+    if ((this.#missing.get(from) ?? 0) > Date.now()) return 'later';
     const bytes = await this.room()?.fromRoom(`images/${base.image.hash}${baseHost ? `?host=${baseHost}` : ''}`, MAX_ROOM_PICTURE_BYTES);
-    if (!bytes) { this.#missing.set(base.image.hash, Date.now() + this.retryMs); return 'later'; }
-    this.#missing.delete(base.image.hash);
-    const ours = sharp(await roomCopy(own, frame.image.width));
+    if (!bytes) { this.#missing.set(from, Date.now() + this.retryMs); return 'later'; }
+    this.#missing.delete(from);
+    // This Mac's own copy first: a fault reading it is this Mac's, never the base picture's.
+    let ours: Sharp, want: { width?: number; height?: number };
+    try { ours = sharp(await roomCopy(own, frame.image.width)); want = await ours.metadata(); } catch { return 'later'; }
     // Its size first, from the header alone: nothing is decoded that is not the size of this still's copy.
-    let theirs: Sharp, size: { width?: number; height?: number }, want: { width?: number; height?: number };
-    try { theirs = sharp(bytes, { limitInputPixels: MAX_PIXELS }); size = await theirs.metadata(); want = await ours.metadata(); } catch { return 'never'; }
+    let theirs: Sharp, size: { width?: number; height?: number };
+    try { theirs = sharp(bytes, { limitInputPixels: MAX_PIXELS }); size = await theirs.metadata(); } catch { return 'never'; }
     if (!size.width || !size.height || size.width > MAX_SIDE || size.height > MAX_SIDE || size.width * size.height > MAX_PIXELS) return 'never';
     // Another size is another screen: changed all over, without decoding it.
     if (size.width !== want.width || size.height !== want.height) return { ratio: 1, boxes: [{ x: 0, y: 0, width: frame.image.width, height: frame.image.height }] };

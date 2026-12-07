@@ -25,7 +25,7 @@ function setup(t: test.TestContext) {
   const lanes = { isLocal: (l: Lane) => !l.host || l.host === me } as unknown as Lanes;
   const roomPictures = new Map<string, Buffer>();
   const asked: string[] = [];
-  const room = { fromRoom: async (path: string) => { asked.push(path); return roomPictures.get(path.split('?')[0]!); } };
+  const room = { fromRoom: async (path: string) => { asked.push(path); return roomPictures.get(path) ?? roomPictures.get(path.split('?')[0]!); } };
   const comparisons = new Comparisons(store, lanes, () => room, 20, 10);
   store.subscribe(comparisons.saw);
   t.after(() => comparisons.stop());
@@ -241,4 +241,60 @@ test('a base that flips is compared once it settles, and a picture compared befo
   date(his.id, true); date(his.id);
   await comparisons.idle();
   assert.equal(fetched(), now, 'his picture again: compared from what was kept');
+});
+
+test('a picture is kept by the Mac that sent it: one Mac’s bad bytes under a hash do not spoil another’s', async (t) => {
+  const { store, comparisons, lane, still, roomPictures } = setup(t);
+  const eve = lane('lane_eve', 'main', 'host_eve'), his = lane('lane_his', 'main', 'host_his'), mine = lane('lane_b', 'feature');
+  const hisShot = await still(his.id, await screen());
+  const hash = hisShot.image.hash;
+  // Eve claims his hash, and the room hands out whatever she sent under it.
+  roomPictures.set(`images/${hash}?host=host_eve`, Buffer.from('not a picture'));
+  store.append({ kind: 'system' }, { type: 'frame.captured', frame: { ...hisShot, id: 'f_eve_same', laneId: eve.id, versionId: 'v_eve' } });
+  store.copyDown({ seq: 1, at: 1000, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: eve.id } });
+  store.copyDown({ seq: 2, at: 2000, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: his.id } });
+  const f = await still(mine.id, await screen());
+  await comparisons.idle();
+  assert.equal(said(store, f), undefined, 'her bytes are no picture: nothing said');
+  // Her lane leaves main: his is the base, with the same hash, and it compares.
+  store.copyDown({ seq: 3, at: 3000, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: eve.id, cleared: true } });
+  await comparisons.idle();
+  assert.equal(said(store, f)?.baseFrameId, hisShot.id);
+  assert.equal(said(store, f)?.ratio, 0);
+});
+
+test('lanes that never stop moving cannot hold off a comparison past the longest wait', async (t) => {
+  const { store, comparisons, lane, still } = setup(t);
+  const eve = lane('lane_eve', 'main', 'host_eve'), his = lane('lane_his', 'main', 'host_his'), mine = lane('lane_b', 'feature');
+  await still(eve.id, await screen(10, '#cc2200'));
+  const hisShot = await still(his.id, await screen());
+  let n = 0;
+  store.copyDown({ seq: ++n, at: 1000, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: eve.id } });
+  const f = await still(mine.id, await screen());
+  await comparisons.idle();
+  assert.ok(said(store, f)!.ratio > 0);
+  store.copyDown({ seq: ++n, at: 2000, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: his.id } });
+  store.copyDown({ seq: ++n, at: 3000, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId: eve.id, cleared: true } });
+  // Some lane in the repository moves every 4 ms, quicker than the 10 ms quiet wait, for 300 ms.
+  const end = Date.now() + 300;
+  let compared = false;
+  while (Date.now() < end) {
+    store.append({ kind: 'system' }, { type: 'lane.registered', lane: { ...mine, title: `Kitchen ${++n}` } });
+    await new Promise((r) => setTimeout(r, 4));
+    if (said(store, f)?.baseFrameId === hisShot.id) { compared = true; break; }
+  }
+  assert.ok(compared, 'compared against his while lanes kept moving');
+});
+
+test('a fault reading this Mac’s own picture is this Mac’s: the base picture is not marked bad', async (t) => {
+  const { store, comparisons, lane, still } = setup(t);
+  const his = lane('lane_his', 'main', 'host_his'), a = lane('lane_a', 'a'), b = lane('lane_b', 'b');
+  const hisShot = await still(his.id, await screen());
+  const broken = await still(a.id, Buffer.from('not a png either'));
+  await comparisons.idle();
+  assert.equal(said(store, broken), undefined);
+  const f = await still(b.id, await screen());
+  await comparisons.idle();
+  assert.equal(said(store, f)?.baseFrameId, hisShot.id, 'his picture is still compared');
+  assert.equal(said(store, f)?.ratio, 0);
 });

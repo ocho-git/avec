@@ -179,12 +179,15 @@ export class Room {
    */
   #dateLanes(now: number): LogEntry[] {
     const seen = this.state.seenAt ?? {};
-    // Every dated lane that is no longer a default-branch checkout of the repository, one that dropped `repo` too.
-    const clear = Object.values(this.state.lanes).filter((l) => seen[l.id] !== undefined && !onDefaultBranch(l));
-    // A lane that came onto a default branch too often lately waits: a flapping lane gets no date, so it is not the
-    // base, and the log does not grow with every flip. It is dated at a later pass once it settles.
     const recent = (id: Id) => (this.#datings.get(id) ?? []).filter((t) => t > now - DATING_WINDOW_MS);
-    const date = Object.values(this.state.lanes).filter((l) => onDefaultBranch(l) && seen[l.id] === undefined && recent(l.id).length < MAX_DATINGS);
+    for (const [id] of this.#datings) if (!recent(id).length) this.#datings.delete(id);
+    // A lane dated too often lately (it keeps leaving a default branch and coming back) keeps the date it has while
+    // it is away, so coming back gives it the same place, never an earlier one, and adds nothing to the log. Off a
+    // default branch it is no base anyway; once it has been quiet for the window, leaving takes its date as usual.
+    const limited = (id: Id) => recent(id).length >= MAX_DATINGS;
+    // Every other dated lane that is no longer a default-branch checkout of the repository, one that dropped `repo` too.
+    const clear = Object.values(this.state.lanes).filter((l) => seen[l.id] !== undefined && !onDefaultBranch(l) && !limited(l.id));
+    const date = Object.values(this.state.lanes).filter((l) => onDefaultBranch(l) && seen[l.id] === undefined && !limited(l.id));
     // Several at once (a wake after this was added): in the order the log put each on a default branch.
     const order = date.length > 1 ? this.#onDefaultSince(new Set(date.map((l) => l.id))) : new Map<Id, number>();
     date.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || (a.id < b.id ? -1 : 1));
@@ -195,14 +198,15 @@ export class Room {
       ...clear.map((l): [number, Op] => [now, { type: 'lane.seen', laneId: l.id, cleared: true }]),
       ...date.map((l, i): [number, Op] => [first + i, { type: 'lane.seen', laneId: l.id }]),
     ];
-    for (const l of date) this.#datings.set(l.id, [...recent(l.id), now]);
-    // Each stored on its own; one that fails stops the rest, which are put right next time. What was kept is sent.
+    // Each stored on its own; one that fails stops the rest, which are put right next time. What was kept is sent,
+    // and only a date that was kept counts toward the limit.
     const out: LogEntry[] = [];
     for (const [at, op] of ops) {
       try { out.push(this.#append({ at, actor: { kind: 'system' }, op })); } catch (error) {
         console.warn(`canvas ${this.canvasId}: a lane could not be dated now: ${error instanceof Error ? error.message : String(error)}`);
         break;
       }
+      if (op.type === 'lane.seen' && !op.cleared) this.#datings.set(op.laneId, [...recent(op.laneId), now]);
     }
     return out;
   }
