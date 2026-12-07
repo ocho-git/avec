@@ -63,14 +63,16 @@ diff --git a/Sources/InjectionLite/Recompiler.swift b/Sources/InjectionLite/Reco
 index aa08f53..f8ad667 100644
 --- a/Sources/InjectionLite/Recompiler.swift
 +++ b/Sources/InjectionLite/Recompiler.swift
-@@ -295,6 +295,17 @@ public struct Recompiler {
+@@ -295,6 +295,19 @@ public struct Recompiler {
          return dylib
      }
      
 +    /// Avec: one library from the objects of several sources.
 +    mutating func link(objectFiles: [String]) -> String? {
 +        let dylib = tmpbase+".dylib"
-+        let linkCommand = Reloader.linkCommand + " " + objectFiles.joined(separator: " ") + " -o \"\(dylib)\""
++        // Each path in single quotes, any quote in it closed and escaped: a folder name with a space or a quote is one word.
++        let quoted = { (path: String) in "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'" }
++        let linkCommand = Reloader.linkCommand + " " + objectFiles.map(quoted).joined(separator: " ") + " -o " + quoted(dylib)
 +        if let errors = Popen.system(linkCommand, errors: true) {
 +            log("⚠️ Linking failed:\n\(linkCommand)\nerrors:\n"+errors)
 +            return linkingFailed()

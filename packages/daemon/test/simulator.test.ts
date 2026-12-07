@@ -98,3 +98,34 @@ test('a permission simctl does not know fails the app\'s launch', async () => {
   // The preview host's own preset is not strict: a host draws whatever the map grants it can.
   await sim.presetPrivacy('com.example.host', { permissions: ['camra'] });
 });
+
+test('the Duo is only ever the simulator Avec made, by the UDID it kept: one someone else named the same is left alone', async () => {
+  const { macDuo, DUO_NAME } = await import('../src/capture/duo.ts');
+  const bin = mkdtempSync(join(tmpdir(), 'avec-xcrun-'));
+  const path = process.env.PATH;
+  const made = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
+  const theirs = '11111111-2222-3333-4444-555555555555';
+  const log = join(bin, 'calls');
+  try {
+    // A fake xcrun: someone else's simulator carries the Duo's name; one made by `create` is listed from then on.
+    writeFileSync(join(bin, 'xcrun'), `#!/bin/sh
+echo "$@" >> "${log}"
+case "$2 $3" in
+  "list devices") if [ -f "${bin}/made" ]; then echo '{"devices":{"r":[{"name":"${DUO_NAME}","udid":"${theirs}"},{"name":"${DUO_NAME}","udid":"${made}"}]}}'; else echo '{"devices":{"r":[{"name":"${DUO_NAME}","udid":"${theirs}"}]}}'; fi ;;
+  "list runtimes") echo '{"runtimes":[{"identifier":"ios27","isAvailable":true,"supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"}]}]}' ;;
+  "create ${DUO_NAME}"*) touch "${bin}/made"; echo "${made}" ;;
+esac
+`);
+    chmodSync(join(bin, 'xcrun'), 0o755);
+    process.env.PATH = `${bin}:${path}`;
+    let kept: string | undefined;
+    const devices = macDuo(() => { throw new Error('not used'); }, '/dev/null', { get: () => kept, set: (udid) => { kept = udid; } });
+    assert.equal(await devices.find(), made, 'made its own, not the one named the same');
+    assert.equal(kept, made, 'and kept its UDID');
+    assert.equal(await devices.find(), made, 'found again by that UDID');
+    assert.equal(readFileSync(log, 'utf8').split('\n').filter((l) => l.includes('create')).length, 1, 'made once');
+  } finally {
+    process.env.PATH = path;
+    rmSync(bin, { recursive: true, force: true });
+  }
+});

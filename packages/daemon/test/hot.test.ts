@@ -565,11 +565,12 @@ test('a hold stops the Duo’s host as well as the project’s own', async () =>
 
 test('in the daemon, the hold on a project stops its host with hot reload', async () => {
   const root = repo();
-  const own = await startDaemon({ port: 0, home: temp('home-d'), tidyStills: false, hotLibrary: async () => '/lib/AvecHotReload' });
+  // Every simulator the daemon would make is this fake one: no real simctl runs on a made-up UDID.
+  const sim = fakeSimulator();
+  const own = await startDaemon({ port: 0, home: temp('home-d'), tidyStills: false, hotLibrary: async () => '/lib/AvecHotReload', simulator: () => sim as never });
   try {
     const at = `http://127.0.0.1:${own.port}`;
     const lane = (await (await fetch(`${at}/lanes`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': own.ownerKey }, body: JSON.stringify({ cwd: root }) })).json()) as Lane;
-    const sim = fakeSimulator();
     assert.equal(await own.hot.launch(lane, map, sim, treeOf(root)), false, 'not before the first build’s yes');
     own.store.append(own.me, { type: 'run.allowed', laneId: lane.id, versionId: own.store.state.runs![lane.id]!.versionId });
     await until(() => own.lanes.newCheckout(lane.id) === undefined, 'allowed');
@@ -580,6 +581,7 @@ test('in the daemon, the hold on a project stops its host with hot reload', asyn
     own.store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's1' }, { type: 'comment.delivered', commentId: 'c_a', sessionId: 's1' });
     await until(() => own.store.meta(`run-hold:${lane.id}`)?.includes('Anna') === true, 'held');
     assert.equal(own.hot.running(lane.id), undefined, 'the host is gone with the hold');
+    await until(() => sim.calls.some((c) => c[0] === 'terminate' && c[1] === 'SIM-1'), 'stopped on the fake simulator');
   } finally { await own.close(); }
 });
 

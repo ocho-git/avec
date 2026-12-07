@@ -507,6 +507,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   });
   // Hot reload in each project's preview host. Both gates come first, before every launch and every reload.
   const hot = new HotHosts({
+    simulator: makeSimulator,
     home: store.dir,
     ...(options.hotLibrary ? { library: options.hotLibrary } : {}),
     mayRun: theGate(runs),
@@ -537,6 +538,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const catchUps = new Map<string, ReturnType<typeof setTimeout>>();
   const wanted = (laneId: string) => {
     clearTimeout(catchUps.get(laneId));
+    if (closing) return; // Closed: nothing is drawn any more, and no timer outlives the daemon.
     catchUps.set(laneId, setTimeout(guarded('drawing what was asked for', () => {
       catchUps.delete(laneId);
       const lane = own(store.state.lanes, laneId);
@@ -545,7 +547,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (lane && sim) void catchUp(hot, store, lane, sim).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: drawing what was asked for failed: ${error instanceof Error ? error.message : error}`));
     }), 150));
   };
-  const duo = new DuoGroup({ hot, mayRun: theGate(runs), devices: macDuo((udid) => { const sim = simulators.get(udid) ?? makeSimulator(udid); simulators.set(udid, sim); return sim; }, serveSim) });
+  const duo = new DuoGroup({ hot, mayRun: theGate(runs), devices: macDuo((udid) => { const sim = simulators.get(udid) ?? makeSimulator(udid); simulators.set(udid, sim); return sim; }, serveSim, { get: () => store.meta('duo-udid'), set: (udid) => store.setMeta('duo-udid', udid) }) });
   const duoIdle = setInterval(guarded('the Duo going idle', () => void duo.idle().catch(() => undefined)), 60_000);
   duoIdle.unref();
   // Someone chose the Duo group: it boots and takes the newest version. Only the owner: it starts a simulator.
@@ -1666,6 +1668,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     nativeStreams.close();
     clearInterval(refreshTimer);
     clearInterval(duoIdle);
+    for (const timer of catchUps.values()) clearTimeout(timer);
+    catchUps.clear();
     clearInterval(staleTurns);
     clearInterval(reportingTimer); clearInterval(chatTimer); if (chatLook) clearTimeout(chatLook);
     update.stop();

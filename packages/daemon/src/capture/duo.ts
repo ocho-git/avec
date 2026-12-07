@@ -191,21 +191,28 @@ export class DuoGroup {
   }
 }
 
-/** The Mac's side: Avec's Duo simulator found or made with `simctl`, and the hinge set through serve-sim. */
-export function macDuo(simulator: (udid: string) => Simulator, serveSim: string): DuoDevices {
+/**
+ * The Mac's side: Avec's Duo simulator found or made with `simctl`, and the hinge set through serve-sim. Only the one
+ * Avec created is ever used, by the UDID it kept (`remembered`): a simulator someone else named the same is not Avec's.
+ */
+export function macDuo(simulator: (udid: string) => Simulator, serveSim: string, remembered: { get(): string | undefined; set(udid: string): void }): DuoDevices {
   const simctl = new Simulator('');
   return {
     async find() {
       const { stdout } = await simctl.simctl('list', 'devices', '-j');
       const devices = Object.values((JSON.parse(stdout) as { devices: Record<string, { name: string; udid: string; isAvailable?: boolean }[]> }).devices).flat();
-      const mine = devices.find((d) => d.name === DUO_NAME && d.isAvailable !== false);
+      const kept = remembered.get();
+      const mine = kept ? devices.find((d) => d.udid === kept && d.isAvailable !== false) : undefined;
       if (mine) return mine.udid;
       const { stdout: runtimes } = await simctl.simctl('list', 'runtimes', '-j');
       const ios = (JSON.parse(runtimes) as { runtimes: { identifier: string; isAvailable: boolean; platform?: string; supportedDeviceTypes?: { identifier: string }[] }[] }).runtimes
         .filter((r) => r.isAvailable && r.supportedDeviceTypes?.some((t) => t.identifier.endsWith('.iPhone-Duo')));
       const runtime = ios.at(-1);
       if (!runtime) throw new Error('No installed iOS runtime has the iPhone Duo. Add one in Xcode’s Components settings.');
-      return (await simctl.simctl('create', DUO_NAME, 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo', runtime.identifier)).stdout.trim();
+      const made = (await simctl.simctl('create', DUO_NAME, 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo', runtime.identifier)).stdout.trim();
+      if (!/^[0-9A-F-]{36}$/i.test(made)) throw new Error('The iPhone Duo simulator could not be made.');
+      remembered.set(made);
+      return made;
     },
     async booted(udid) {
       const { stdout } = await simctl.simctl('list', 'devices', 'booted');

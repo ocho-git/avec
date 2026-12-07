@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { GIT } from '../git.ts';
 import { promisify } from 'node:util';
 
@@ -30,6 +30,22 @@ export async function libraryKey(xcode?: string): Promise<string> {
 }
 
 const building = new Map<string, Promise<string>>();
+
+/**
+ * Libraries of an older Xcode or older sources, removed once a newer one is built: nothing launches with them again.
+ * One still building (`.building`) is left alone, and so is anything not named as a library's folder is.
+ */
+export function pruneLibraries(folder: string, keep: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(folder);
+  } catch {
+    return [];
+  }
+  const old = names.filter((name) => name !== keep && !name.endsWith('.building') && /^[A-Za-z0-9.]*-[0-9a-f]{12}$/.test(name));
+  for (const name of old) rmSync(join(folder, name), { recursive: true, force: true });
+  return old;
+}
 
 /**
  * The library's path, built first when this Xcode version has none yet (about a minute, once; it fetches the pinned
@@ -71,6 +87,7 @@ async function build(dir: string, lib: string): Promise<string> {
     mkdirSync(dir, { recursive: true });
     renameSync(built, join(dir, 'AvecHotReload.framework'));
     writeFileSync(join(dir, 'built.json'), JSON.stringify({ at: new Date().toISOString(), injectionLite: INJECTION_LITE.commit }));
+    pruneLibraries(dirname(dir), basename(dir));
     return lib;
   } catch (error) {
     const said = String((error as { stderr?: string }).stderr ?? '').split('\n').filter((l) => /error/.test(l)).slice(0, 5).join('\n');

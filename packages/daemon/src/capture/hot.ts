@@ -147,6 +147,8 @@ export function liveRects(value: unknown): PointRect[] {
 
 export interface HotOptions {
   home: string;
+  /** The simulator a host is stopped on when the caller names none: the daemon's own (tests give a fake one). */
+  simulator?: (udid: string) => Pick<Simulator, 'simctl'>;
   /**
    * Both gates, checked before every launch and every reload. Says false (and raises the card) when either waits.
    * `starting`: asked just before the code goes in, so a yes's pinned version is spent once it passes.
@@ -644,7 +646,7 @@ export class HotHosts {
     for (const key of only ? [only] : [laneId, duoKey(laneId)]) {
       const host = this.#hosts.get(key);
       this.forget(key);
-      if (host) await (sim ?? new Simulator(host.udid)).simctl('terminate', host.udid, host.bundleId).catch(() => undefined);
+      if (host) await (sim ?? this.#options.simulator?.(host.udid) ?? new Simulator(host.udid)).simctl('terminate', host.udid, host.bundleId).catch(() => undefined);
     }
   }
 
