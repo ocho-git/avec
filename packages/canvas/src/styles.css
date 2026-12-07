@@ -7658,7 +7658,7 @@ button:disabled {
   border: calc(var(--u) * 3) solid #e5a50a;
   border-top-color: transparent;
   border-radius: 50%;
-  transform: rotate(45deg);
+  transform: scaleX(-1) rotate(45deg);
 }
 
 .lw-tab {
