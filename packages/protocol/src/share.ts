@@ -10,7 +10,7 @@
 //   and a reopen), the state goes by their times, not by their place in the log (state.ts).
 import { framesOf, type LogEntry, type Op } from './ops.ts';
 import type { Actor, Comment, Frame, Id } from './records.ts';
-import { laneOfTake, type CanvasState } from './state.ts';
+import { idHeld, laneOfTake, type CanvasState } from './state.ts';
 import { judgedAs, mayChangeThread, mayRemoveMark, PANE_PERSON } from './permissions.ts';
 import { capReply, parseMentions } from './text.ts';
 import { badShape } from './shape.ts';
@@ -114,6 +114,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       if (known && known.host !== host) return 'That lane belongs to another Mac.';
       // A take's id stands in for a lane id: a lane may not take one.
       if (state.takeOf[op.lane.id]) return 'That id is a take’s.';
+      if (!known && idHeld(state, op.lane.id, false)) return 'Bad or reused id.';
       // The folder's name only, whatever the Mac sent: a full path could pass for a checkout on someone else's Mac.
       // Its repository only as this canvas: projects are grouped by `repo`, and a Mac must not name its project a
       // checkout of a repository that shares elsewhere (or of nothing) to sit beside another person's checkouts.
@@ -121,16 +122,21 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       return accept({ ...op, lane: { ...rest, ...(repo !== undefined && repo === canvasId ? { repo } : {}), repoRoot: folderName(op.lane.repoRoot), owner: owner.id, host } });
     }
     case 'turn.started':
-      if (state.turns[op.turnId]) return 'Bad or reused id.';
+      if (idHeld(state, op.turnId) || op.turnId === op.sessionId) return 'Bad or reused id.';
       if (sessionElsewhere(op.sessionId)) return 'That session is another Mac’s.';
+      // A session's id is its own: held by nothing else, and it stays on the lane it was started on.
+      if (state.sessions?.[op.sessionId] === undefined ? idHeld(state, op.sessionId) : state.sessions[op.sessionId] !== op.laneId) return 'Bad or reused id.';
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'file.changed':
     case 'turn.ended':
       // Turns are kept per session: another Mac's session must not be started, changed or ended from here.
       if (sessionElsewhere(op.sessionId)) return 'That session is another Mac’s.';
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
-    case 'agent.message':
     case 'approval.needed':
+      // An id names one thing: a request may be said again (it keeps the first), never under another record's id.
+      if (!state.approvals[op.requestId] && idHeld(state, op.requestId)) return 'Bad or reused id.';
+      return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
+    case 'agent.message':
     case 'map.updated':
     case 'build.published':
     case 'capture.updated':
@@ -139,10 +145,10 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       return mine(op.laneId) ? accept(op) : 'Not a lane of this Mac.';
     // An id names one thing for good: a version, a still or a turn another Mac already holds is never replaced.
     case 'version.created':
-      if (state.versions[op.version.id]) return 'Bad or reused id.';
+      if (idHeld(state, op.version.id)) return 'Bad or reused id.';
       return mine(op.version.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'frame.captured':
-      if (state.frames[op.frame.id]) return 'Bad or reused id.';
+      if (idHeld(state, op.frame.id)) return 'Bad or reused id.';
       return mine(op.frame.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'lane.seen':
       return 'Only the room says when it first saw a lane.';
@@ -154,7 +160,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       return mine(op.laneId) && state.frames[op.frameId]?.laneId === op.laneId ? accept(op) : 'Not a still of this Mac.';
     case 'frames.captured': {
       const frames = framesOf(op);
-      if (frames.some((f) => state.frames[f.id]) || new Set(frames.map((f) => f.id)).size !== frames.length) return 'Bad or reused id.';
+      if (frames.some((f) => idHeld(state, f.id)) || new Set(frames.map((f) => f.id)).size !== frames.length) return 'Bad or reused id.';
       return frames.every((f) => mine(f.laneId)) ? accept(op) : 'Not a lane of this Mac.';
     }
     case 'comment.delivered': {
@@ -165,7 +171,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       const writer = authorOf(op.comment.author);
       if (typeof writer === 'string') return writer;
       if (writer.kind === 'system') return 'A comment needs an author.';
-      if (state.threads[op.thread.id] || state.comments[op.comment.id]) return 'Bad or reused id.';
+      if (op.thread.id === op.comment.id || idHeld(state, op.thread.id) || idHeld(state, op.comment.id)) return 'Bad or reused id.';
       // The comment that opens a thread is in that thread, not one somewhere else.
       if (op.comment.threadId !== op.thread.id) return 'The comment is not in the thread it opens.';
       if (!state.lanes[op.thread.anchor.laneId]) return 'The comment is not attached to a known lane.';
@@ -199,7 +205,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       if (typeof writer === 'string') return writer;
       if (writer.kind === 'system') return 'A comment needs an author.';
       const thread = state.threads[op.comment.threadId];
-      if (!thread || state.comments[op.comment.id]) return 'No such thread, or a reused id.';
+      if (!thread || idHeld(state, op.comment.id)) return 'No such thread, or a reused id.';
       // An agent answers only in threads on its own Mac's lanes.
       if (op.comment.reply && !mine(thread.anchor.laneId)) return 'A reply in a thread on another Mac.';
       const comment = cleaned(op.comment, writer, thread.anchor.laneId);
@@ -221,7 +227,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       return thread && mine(thread.anchor.laneId) ? accept(op) : 'Not a comment for a lane of this Mac.';
     }
     case 'stroke.added': {
-      if (state.strokes[op.stroke.id]) return 'Bad or reused id.';
+      if (idHeld(state, op.stroke.id)) return 'Bad or reused id.';
       return accept({ ...op, stroke: { ...op.stroke, author: actor as Person } });
     }
     case 'stroke.removed':
@@ -229,17 +235,17 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
     case 'media.removed':
       return mayRemoveMark(state.media[op.mediaId]?.author, as, {}, canvasOwner && !pane) ? accept(op) : 'Only whoever added it, or the canvas’s owner, can remove a picture.';
     case 'media.added': {
-      if (state.media[op.media.id]) return 'Bad or reused id.';
+      if (idHeld(state, op.media.id)) return 'Bad or reused id.';
       return accept({ ...op, media: { ...op.media, author: actor as Person } });
     }
     case 'iteration.asked':
-      if (state.iterations[op.iteration.id]) return 'Bad or reused id.';
+      if (idHeld(state, op.iteration.id)) return 'Bad or reused id.';
       return mine(op.iteration.laneId) ? accept(op) : 'Not a lane of this Mac.';
     case 'iteration.planned': {
       if (!iterationMine(op.iterationId)) return 'Not an iteration on a lane of this Mac.';
       // Each take id is new: not another iteration's take, and not a lane's id.
       const ids = op.takes.map((t) => t.id);
-      if (new Set(ids).size !== ids.length || ids.some((id) => state.takeOf[id] || state.lanes[id] || state.laneVersions[id])) return 'A take id that is already in use.';
+      if (new Set(ids).size !== ids.length || ids.some((id) => idHeld(state, id))) return 'A take id that is already in use.';
       return accept(op);
     }
     case 'take.updated':

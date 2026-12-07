@@ -58,12 +58,13 @@ export class Comparisons {
 
   private readonly store: Store;
   private readonly lanes: Lanes;
-  private readonly room: () => Room | undefined;
+  /** The room of a canvas (a lane's `repo`), through which this Mac reads another Mac's pictures there. */
+  private readonly room: (canvasId: string | undefined) => Room | undefined;
 
   private readonly retryMs: number;
   private readonly settleMs: number;
 
-  constructor(store: Store, lanes: Lanes, room: () => Room | undefined, retryMs = RETRY_MS, settleMs = SETTLE_MS) {
+  constructor(store: Store, lanes: Lanes, room: (canvasId: string | undefined) => Room | undefined, retryMs = RETRY_MS, settleMs = SETTLE_MS) {
     this.store = store;
     this.lanes = lanes;
     this.room = room;
@@ -232,7 +233,7 @@ export class Comparisons {
     if (baseHost !== undefined && !HOST.test(baseHost)) return 'no host';
     const from = this.#from(base);
     if ((this.#missing.get(from) ?? 0) > Date.now()) return 'later';
-    const bytes = await this.room()?.fromRoom(`images/${base.image.hash}${baseHost ? `?host=${baseHost}` : ''}`, MAX_ROOM_PICTURE_BYTES);
+    const bytes = await this.room(this.store.state.lanes[base.laneId]?.repo)?.fromRoom(`images/${base.image.hash}${baseHost ? `?host=${baseHost}` : ''}`, MAX_ROOM_PICTURE_BYTES);
     if (!bytes) { this.#missing.delete(from); this.#missing.set(from, Date.now() + this.retryMs); keep(this.#missing, KEPT_MARKS, from); return 'later'; }
     this.#missing.delete(from);
     // This Mac's own copy first: a fault reading it is this Mac's, never the base picture's.
@@ -253,7 +254,7 @@ export class Comparisons {
     if (!frame.details || !HASH.test(frame.details)) return undefined;
     const here = this.store.details(frame.details);
     if (here) return here.regions;
-    const bytes = await this.room()?.fromRoom(`details/${frame.details}`, 2_000_000);
+    const bytes = await this.room(this.store.state.lanes[frame.laneId]?.repo)?.fromRoom(`details/${frame.details}`, 2_000_000);
     if (!bytes) return undefined;
     try { return (readDetails(JSON.parse(bytes.toString('utf8')), false)?.regions as ElementRegion[] | undefined) ?? undefined; } catch { return undefined; }
   }

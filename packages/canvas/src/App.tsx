@@ -951,7 +951,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   useEffect(() => {
     if (!room || !ready || !roomMe) return;
     let gone = false;
-    void browserDevice().then((d) => {
+    void browserDevice(roomMe.person.id).then((d) => {
       if (gone || !d) return;
       setDeviceId(d.id);
       if (!state.devices?.[d.id]) void store.propose({ type: 'device.offered', personId: roomMe.person.id, deviceId: d.id, publicKey: d.publicKey, name: d.name });

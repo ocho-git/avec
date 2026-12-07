@@ -11,7 +11,7 @@ import type { ThreadResumeParams } from './codex/generated/v2/ThreadResumeParams
 import type { TurnStartParams } from './codex/generated/v2/TurnStartParams.ts';
 import type { ThreadItem } from './codex/generated/v2/ThreadItem.ts';
 import type { ModelListResponse } from './codex/generated/v2/ModelListResponse.ts';
-import type { Lanes } from './lanes.ts';
+import { isHere, type Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
 import { PLUGIN_DIR } from './wake.ts';
 import { desktopLinkKey, desktopTransport, isThreadId, type DesktopLink, type DesktopTransport } from './codex/desktop.ts';
@@ -111,7 +111,7 @@ export class Conversations {
   #pickUp(laneId: string, starter?: { id: string; name: string }): void {
     if (this.#stopped) return;
     const lane = own(this.#store.state.lanes, laneId);
-    if (!lane || (lane.host && lane.host !== this.#lanes.here.host)) return;
+    if (!lane || !isHere(lane, this.#lanes.here)) return;
     if (this.#linking.has(laneId)) return;
     if (this.#lanes.work.get(laneId, 'codex')?.phase === 'paused') return;
     if (this.#link(laneId)) {
@@ -263,7 +263,7 @@ export class Conversations {
       return { id: c.id, ok: true };
     }
     if (c.target.agent !== 'codex') return no('Continue in the linked Claude chat.');
-    if (lane.host && lane.host !== this.#lanes.here.host) return no('That lane belongs to another Mac.');
+    if (!isHere(lane, this.#lanes.here)) return no('That lane belongs to another Mac.');
     const l = this.#get(c.target);
     const fingerprint = JSON.stringify({ person: person.id, ...c });
     if (l.saved.receipts[c.id]) return l.saved.receipts[c.id] === fingerprint ? { id: c.id, ok: true } : no('This request id was already used for another message.');

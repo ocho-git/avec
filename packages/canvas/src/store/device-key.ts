@@ -48,11 +48,19 @@ async function make(): Promise<{ privateKey: CryptoKey; publicKey: DeviceKey }> 
 }
 
 let known: BrowserDevice | undefined;
-let loading: Promise<BrowserDevice | undefined> | undefined;
+let keyLoading: Promise<{ privateKey: CryptoKey; publicKey: DeviceKey } | undefined> | undefined;
+/** Who is signed in on this page: a browser's id is its key's and its person's. */
+let forPerson: Id | undefined;
 
-/** This browser's key, made on first use. Undefined where IndexedDB or WebCrypto is missing (a private window). */
-export function browserDevice(): Promise<BrowserDevice | undefined> {
-  loading ??= (async () => {
+/**
+ * This browser's key, made on first use, with its id for `personId` (the person signed in on the canvas; the last one
+ * given when omitted). Undefined where IndexedDB or WebCrypto is missing (a private window), or before anyone is known.
+ */
+export async function browserDevice(personId?: Id): Promise<BrowserDevice | undefined> {
+  const person = personId ?? forPerson;
+  if (!person) return undefined;
+  forPerson = person;
+  keyLoading ??= (async () => {
     try {
       const db = await open();
       let saved = await request(db.transaction(STORE).objectStore(STORE).get(KEY)) as { privateKey: CryptoKey; publicKey: DeviceKey } | undefined;
@@ -60,14 +68,20 @@ export function browserDevice(): Promise<BrowserDevice | undefined> {
         saved = await make();
         await request(db.transaction(STORE, 'readwrite').objectStore(STORE).put(saved, KEY));
       }
-      const id = deviceIdFromHash(hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(deviceKeyText(saved.publicKey)))));
-      known = { id, publicKey: saved.publicKey, privateKey: saved.privateKey, name: browserName() };
-      return known;
+      return saved;
     } catch {
       return undefined;
     }
   })();
-  return loading;
+  const saved = await keyLoading;
+  if (!saved) return undefined;
+  try {
+    const id = deviceIdFromHash(hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(deviceKeyText(saved.publicKey, person)))));
+    known = { id, publicKey: saved.publicKey, privateKey: saved.privateKey, name: browserName() };
+    return known;
+  } catch {
+    return undefined;
+  }
 }
 
 /** This browser's device id, once `browserDevice` has loaded it. */

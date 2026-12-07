@@ -13,7 +13,7 @@ import type { Sharp } from 'sharp';
 import { WebSocket } from 'ws';
 import { forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
-import type { Lanes } from './lanes.ts';
+import { ownerProblem, type Lanes, type MacPerson, type OwnerConflict } from './lanes.ts';
 import type { Chats } from './chat.ts';
 import type { Conversations } from './conversations.ts';
 import type { Store } from './store.ts';
@@ -58,6 +58,8 @@ export interface ShareStatus {
   pictures: number;
   syncing: boolean;
   problem?: string;
+  /** The room named another owner for this Mac than the first room did: its owner may say it is theirs (`/owner/reset`). */
+  ownerConflict?: OwnerConflict;
   /** The last entry of this Mac's log the room turned down, and why. */
   refused?: { seq: number; reason: string; at: number };
 }
@@ -108,6 +110,9 @@ export class Share {
   #chats: Chats | undefined;
   /** Someone on the canvas has these pictures of a lane in view (`from`: their connection). */
   onInView?: (laneId: string, from: string, keys: string[]) => void;
+  /** The room's welcome was refused (another owner, or a name another canvas gives this Mac): this share stopped. */
+  onRefused?: (why: string) => void;
+  get stopped(): boolean { return this.#stopped; }
   #chatStops = new Map<string, () => void>();
   #conversations?: Conversations;
   #conversationStops: (() => void)[] = [];
@@ -123,10 +128,18 @@ export class Share {
   }
 
   get status(): ShareStatus {
-    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
+    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#conflict() ? { ownerConflict: this.#conflict() } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
+  }
+
+  /** Who says this Mac is theirs, while its owner has not chosen: this share waits for that choice. */
+  #conflict(): OwnerConflict | undefined {
+    return this.#lanes.ownerConflictIn(this.config.canvasId);
   }
 
   start(): void {
+    // Two accounts say this Mac is theirs, from before a restart: nothing dials until its owner chooses.
+    const conflict = this.#conflict();
+    if (conflict) { this.#stopped = true; this.#problem = ownerProblem(conflict); return; }
     for (const entry of this.#store.since(0)) this.#remember(entry);
     this.#unsubscribe.push(this.#store.subscribe(entry => { this.#remember(entry); void this.#pump(); }));
     this.#unsubscribe.push(this.#lanes.onListening((lanes) => this.#say({ t: 'listening', lanes: lanes.filter(id => this.includes(id)) })));
@@ -136,7 +149,44 @@ export class Share {
       for (const hash of JSON.parse(this.#store.meta(`share-aside:${this.config.canvasId}`) ?? '[]') as string[]) if (typeof hash === 'string') this.#stepAside.add(hash);
     } catch { /* None kept. */ }
     if (this.#stepAside.size) this.#later(this.pictureRetryMs, () => void this.#retryAside());
-    this.#connect();
+    // Who the room links this Mac for, asked over plain HTTP before joining it: a Mac whose owner has not said yes to
+    // that person never opens the room's socket, so nothing comes down, nothing goes up, and no member sees it online.
+    if (this.config.dev) return this.#connect();
+    void this.askOwner().then((found) => {
+      if (this.#stopped) return;
+      if (found === 'revoked') this.#lanes.keepOwner(this.config.canvasId);
+      else if (found && found.id !== this.#lanes.macOwner()) {
+        this.#lanes.askOwner(this.config.canvasId, found);
+        return this.holdForOwner();
+      }
+      this.#connect();
+    });
+  }
+
+  /**
+   * Who the room says this Mac is linked for, with their checked email: 'revoked' when the link no longer stands,
+   * undefined when the room cannot be asked (an older room, no network): the welcome checks again then.
+   */
+  async askOwner(): Promise<MacPerson | 'revoked' | undefined> {
+    if (this.config.dev || !this.config.token) return undefined;
+    try {
+      const res = await fetch(`${new URL(this.config.url).origin}/api/host/owner`, { headers: { authorization: `Bearer ${this.config.token}` }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+      if (res.status === 401) return 'revoked';
+      if (!res.ok) return undefined;
+      const body = await res.json() as { canvas?: unknown; owner?: { id?: unknown; name?: unknown; email?: unknown } };
+      if (body.canvas !== this.config.canvasId || typeof body.owner?.id !== 'string' || typeof body.owner.name !== 'string') return undefined;
+      return { id: body.owner.id, name: body.owner.name.slice(0, 80), ...(typeof body.owner.email === 'string' && body.owner.email ? { email: body.owner.email.slice(0, 200) } : {}) };
+    } catch { return undefined; }
+  }
+
+  /** This Mac's owner changed and this canvas's room named someone else: stop now, until the owner chooses. */
+  holdForOwner(): void {
+    const conflict = this.#conflict();
+    if (!conflict || this.#stopped) return;
+    this.stop();
+    this.#welcomed = false;
+    this.#problem = ownerProblem(conflict);
+    this.onRefused?.(this.#problem);
   }
 
   stop(): void {
@@ -218,6 +268,8 @@ export class Share {
     ws.on('open', () => sayHello(this.#store.roomHeadOf(canvasId)));
     ws.on('message', guarded('a message from the room', (raw) => {
       alive = true;
+      // Stopped (refused, or waiting for its owner's yes), or an older socket: nothing of it is taken.
+      if (this.#stopped || this.#ws !== ws) return;
       const text = String(raw);
       if (text === 'pong') return;
       const message = parseServerMessage(text);
@@ -228,15 +280,20 @@ export class Share {
         hello = false;
         // Which Mac the room takes this for, and who its owner is there. Remembered, so the owner's own
         // comments on the shared canvas are known as theirs even after a restart with no network.
-        if (message.you) {
-          this.#store.setMeta('identity', JSON.stringify(message.you));
-          this.#store.setMeta('canvasId', this.config.canvasId);
-          // Who owns the canvas: they may tidy this Mac's threads too, checked here by the room's own rule.
-          if (message.you.canvasOwner) this.#store.setMeta('canvasOwner', message.you.canvasOwner);
-          this.#lanes.here = { host: message.you.host, owners: new Set([this.#localOwner, message.you.owner.id]) };
+        // Who this Mac is in this room, and who owns the canvas: they may tidy this Mac's threads here too, checked by
+        // the room's own rule.
+        const wrong = message.you ? this.#lanes.knowRoom(canvasId, message.you, this.#localOwner) : undefined;
+        if (wrong) {
+          console.error(`${new Date().toISOString()} ${wrong}`);
+          this.stop();
+          this.#welcomed = false;
+          this.#problem = wrong;
+          this.onRefused?.(wrong);
+          return;
         }
         this.#workStatus = message.workStatus === true;
-        this.#sent = message.yours ?? 0;
+        // Where to carry on: the entry of this log the room's count for this Mac stands for.
+        this.#sent = this.#store.localFor(canvasId, message.yours ?? 0);
         this.#welcomed = true;
         this.#retry = 1000;
         this.#problem = undefined;
@@ -246,8 +303,10 @@ export class Share {
       } else if (message.t === 'forwarded') {
         // The room turned something of ours down: said in the log here, with why, and kept for the status.
         for (const no of message.refused ?? []) {
-          console.error(`${new Date().toISOString()} the room refused entry ${no.seq} of this Mac's log: ${no.reason}`);
-          this.#refused = { seq: no.seq, reason: no.reason, at: Date.now() };
+          // By the room's count for this Mac: said here by this log's own number.
+          const seq = this.#store.localFor(canvasId, no.seq);
+          console.error(`${new Date().toISOString()} the room refused entry ${seq} of this Mac's log: ${no.reason}`);
+          this.#refused = { seq, reason: no.reason, at: Date.now() };
         }
       } else if (message.t === 'entries') {
         if (hello) return;
@@ -371,7 +430,7 @@ export class Share {
           for (const entry of next) {
             // Progress from before it left the log: it goes up as live state now (`#sayProgress`), never as an entry.
             if (entry.op.type === 'work.updated' || entry.op.type === 'capture.updated') continue;
-            if (this.config.laneId && !projectOp(entry.op, this.config.laneId, this.#store.state, this.#removed, this.config.host)) continue;
+            if (this.config.laneId && !projectOp(entry.op, this.config.laneId, this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId))) continue;
             // An older share that names no lane: everything but worktree lanes, which the owner shares one by one.
             if (!this.config.laneId && this.#worktreeOp(entry.op)) continue;
             const shared = forShare(entry);
@@ -380,7 +439,8 @@ export class Share {
             if (this.#stopped || this.#ws !== ws || ws.readyState !== WebSocket.OPEN) return;
             // Publish metadata immediately, and each frame as soon as its image is available.
             // A slow image must never hold the project header or earlier completed frames hostage.
-            ws.send(JSON.stringify({ t: 'forward', entries: [shared] } satisfies ClientMessage));
+            // Under this room's own count (`outFor`): its gaps say nothing of the rest of this Mac.
+            ws.send(JSON.stringify({ t: 'forward', entries: [{ ...shared, seq: this.#store.outFor(this.config.canvasId, entry.seq) }] } satisfies ClientMessage));
             this.#sent = entry.seq;
           }
           this.#sent = next.at(-1)!.seq;

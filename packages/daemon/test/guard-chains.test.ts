@@ -638,9 +638,10 @@ test('a Codex take asked for by someone who may not start processes runs on Clau
   t.after(() => d.close());
   const P = add(d, p);
   d.store.append(anna, { type: 'iteration.asked', iteration: { id: 'it_annaaskedtakes', laneId: P.id, anchor: { screenId: 'Pill', stateId: 'on' }, prompt: 'rounder', count: 2 } });
-  await until('Claude planned the takes', () => existsSync(log));
-  await sleep(500);
-  assert.match(readFileSync(log, 'utf8'), /--tools {2}|--tools\s+--/, 'planned with no tools at all');
+  // The planning call itself, once its line is written whole: not just the first call that made the file.
+  const planned = () => existsSync(log) && /--tools {2}|--tools\s+--/.test(readFileSync(log, 'utf8'));
+  await until('Claude planned the takes', planned).catch(() => undefined);
+  assert.match(existsSync(log) ? readFileSync(log, 'utf8') : '', /--tools {2}|--tools\s+--/, 'planned with no tools at all');
 });
 
 /**

@@ -156,6 +156,19 @@ function Card({ canvas, now, me }: { canvas: ProjectCard; now: number; me: strin
           ))}
         </p>
       )}
+      {canvas.shared && (
+        // Outside the card's own link too: where this project is shared, and stopping it, one quiet line.
+        <p className="card-branches card-shared">
+          Shared on <a href={canvas.shared.href} target="_blank" rel="noopener">{canvas.shared.site}</a>
+          {!canvas.shared.connected && ' · Reconnecting'}
+          {canvas.shared.stop && (
+            <>
+              {' · '}
+              <button type="button" className="text-button" onClick={() => void canvas.shared!.stop!()}>Stop sharing</button>
+            </>
+          )}
+        </p>
+      )}
       <a className="project-card-open" href={canvas.href} target="_blank" rel="noopener" aria-label={`Open ${canvas.name} in a new tab`} title="Open in a new tab">
         <OpenOutIcon />
       </a>

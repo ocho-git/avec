@@ -809,7 +809,7 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
   const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const jwk = pair.publicKey.export({ format: 'jwk' });
   const publicKey: DeviceKey = { kty: 'EC', crv: 'P-256', x: jwk.x!, y: jwk.y! };
-  const deviceId = deviceIdOf(publicKey);
+  const deviceId = deviceIdOf(publicKey, 'p_jip');
   daemon.store.copyDown({ seq: ++roomSeq, at: Date.now(), actor: jip, op: { type: 'device.offered', personId: 'p_jip', deviceId, publicKey, name: 'Safari on Mac' } });
   // Trusting it takes the owner's browser and a fresh confirmation there: the owner key alone, the viewer cookie or
   // the agent key cannot, and a token works once, for that browser only.
@@ -837,6 +837,34 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
   assert.equal((await c.propose({ type: 'grant.changed', host: 'host_mac', person: 'p_anna', level: 1 })).t, 'ack');
   assert.deepEqual(waiting(), []);
   assert.equal((await c.propose({ type: 'grant.changed', host: 'host_other', person: 'p_anna', level: 2 })).t, 'reject', 'not for a Mac that is not this one');
+  // Making someone this Mac's owner takes the same: the owner's browser on this Mac, a fresh click there, and a token
+  // for exactly the person a room named.
+  const makeAt = (path: string, headers: Record<string, string>, body: unknown) => fetch(`${base}/owner/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  const ownerBefore = daemon.store.meta('macOwner');
+  daemon.store.setMeta('macOwner', 'p_jip');
+  daemon.store.setMeta('ownerConflict:cv_other', JSON.stringify({ current: { id: 'p_jip', name: 'Jip' }, named: { id: 'p_bea', name: 'Bea', email: 'bea@example.com' }, at: 1 }));
+  assert.equal((await makeAt('make/ask', owner(), { person: 'p_bea' })).status, 403, 'the owner key in a header');
+  assert.equal((await makeAt('make/ask', { origin: base, cookie: `avec_view=${daemon.viewKey}` }, { person: 'p_bea' })).status, 403, 'the viewer cookie');
+  assert.equal((await makeAt('make/ask', page, { person: 'p_mallory' })).status, 404, 'only a person a room named');
+  // Someone whose email Avec does not know yet: a name alone could be anyone's, so not now, by ask or by make.
+  daemon.store.setMeta('ownerConflict:cv_noemail', JSON.stringify({ current: { id: 'p_jip', name: 'Jip' }, named: { id: 'p_jip2', name: 'Jip' }, at: 1 }));
+  const noEmail = await makeAt('make/ask', page, { person: 'p_jip2' });
+  assert.equal(noEmail.status, 409);
+  assert.match(((await noEmail.json()) as { error: string }).error, /sign in again on avec\.dev/);
+  assert.equal((await makeAt('make', page, { person: 'p_jip2', token: 'x' })).status, 409);
+  daemon.store.deleteMeta('ownerConflict:cv_noemail');
+  const forBea = ((await (await makeAt('make/ask', page, { person: 'p_bea' })).json()) as { token: string }).token;
+  assert.equal((await makeAt('make', owner(), { person: 'p_bea', token: forBea })).status, 403, 'a token is no use without the browser');
+  const forBea2 = ((await (await makeAt('make/ask', page, { person: 'p_bea' })).json()) as { token: string }).token;
+  daemon.store.setMeta('ownerConflict:cv_third', JSON.stringify({ current: { id: 'p_jip', name: 'Jip' }, named: { id: 'p_mallory', name: 'M', email: 'm@example.com' }, at: 1 }));
+  assert.equal((await makeAt('make', page, { person: 'p_mallory', token: forBea2 })).status, 403, 'a token for Bea does not make Mallory the owner');
+  assert.equal(daemon.store.meta('macOwner'), 'p_jip');
+  const forBea3 = ((await (await makeAt('make/ask', page, { person: 'p_bea' })).json()) as { token: string }).token;
+  assert.equal((await makeAt('make', page, { person: 'p_bea', token: forBea3 })).status, 200);
+  assert.equal(daemon.store.meta('macOwner'), 'p_bea', 'exactly the person named');
+  assert.equal((await makeAt('make', page, { person: 'p_bea', token: forBea3 })).status, 404, 'not replayable: nobody names her now');
+  daemon.store.deleteMeta('ownerConflict:cv_third');
+  if (ownerBefore === undefined) daemon.store.deleteMeta('macOwner'); else daemon.store.setMeta('macOwner', ownerBefore);
   daemon.lanes.here = { owners: new Set([daemon.me.id]) };
   c.close();
 });

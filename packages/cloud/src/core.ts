@@ -89,7 +89,7 @@ export const SNAPSHOT_EVERY = 500;
  * Who a connection is. Decided by the Worker from the sign-in, never by what the connection says. `role`: the
  * person's on this canvas, or the Mac owner's. Absent on a connection from before it was recorded: a member.
  */
-export type Who = { kind: 'person'; person: Person; signedInAt?: number; role?: 'owner' | 'member' } | { kind: 'host'; host: Id; owner: Person; role?: 'owner' | 'member' };
+export type Who = { kind: 'person'; person: Person; signedInAt?: number; role?: 'owner' | 'member' } | { kind: 'host'; host: Id; owner: Person; /** Its owner's email as Firebase checked it: for this Mac's welcome only. */ ownerEmail?: string; role?: 'owner' | 'member' };
 
 /**
  * Whether a connection is one to close: a person's own pages (`person`, signed out everywhere), one Mac's
@@ -342,11 +342,11 @@ export class Room {
    * A host's daemon says hello: how much of its own log is here, and everything from others after what it has.
    * `canvasOwner`: who owns the canvas, so the Mac can check changes to its threads by the same rule as the room.
    */
-  hostHello(host: Id, have: number, owner?: Person, canvasOwner?: Id): ServerMessage[] {
+  hostHello(host: Id, have: number, owner?: Person, canvasOwner?: Id, ownerEmail?: string): ServerMessage[] {
     // As its owner sees them: names of changed files on that person's other Mac's lanes, nobody else's.
     const missed = this.#for({ kind: 'host', host, owner: owner ?? { kind: 'person', id: '', name: '' } }, this.#after(have));
     return [
-      { t: 'welcome', workStatus: true, canvasId: this.canvasId, head: this.head, logId: this.#storage.logId(), yours: this.#marks.get(host) ?? 0, ...(owner ? { you: { host, owner: { id: owner.id, name: owner.name }, ...(canvasOwner ? { canvasOwner } : {}) } } : {}) },
+      { t: 'welcome', workStatus: true, canvasId: this.canvasId, head: this.head, logId: this.#storage.logId(), yours: this.#marks.get(host) ?? 0, ...(owner ? { you: { host, owner: { id: owner.id, name: owner.name, ...(ownerEmail ? { email: ownerEmail } : {}) }, ...(canvasOwner ? { canvasOwner } : {}) } } : {}) },
       ...(missed.length ? [{ t: 'entries', entries: missed } satisfies ServerMessage] : []),
     ];
   }

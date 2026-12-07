@@ -42,6 +42,8 @@ export interface CanvasState {
   builds: Record<Id, { versionId: Id; bundleId: string; bytes: number; sha256?: string; at: Time }>;
   /** People taken off the canvas, and when. Absent on a canvas nobody has left. */
   removed?: Record<Id, Time>;
+  /** On a Mac that shares to several canvases: people taken off one of them, by canvas, and when. Only that canvas's projects. */
+  removedIn?: Record<Id, Record<Id, Time>>;
   /** Per lane and agent (`laneId:agent`): comments its Mac holds back from the agent, and why. */
   held?: Record<string, { commentIds: Id[]; note?: string; at: Time }>;
   /** Per person, per thread: when they last looked at it. */
@@ -51,6 +53,8 @@ export interface CanvasState {
   turns: Record<Id, Turn>;
   /** Session id to the turn that is running in it. */
   running: Record<string, Id>;
+  /** Every agent session named on the canvas, to the lane it was started on. Its id is in the one namespace too. */
+  sessions: Record<string, Id>;
   /** The last thing each lane's agent said. */
   activity: Record<Id, { at: Time; text: string }>;
   /** Screens tried a few ways. A take's versions and stills are under its own id in `laneVersions` and `current`. */
@@ -192,7 +196,7 @@ export interface Comparison { baseFrameId: Id; ratio: number; boxes: Rect[]; /**
 export function emptyState(): CanvasState {
   return {
     seq: 0, lanes: {}, versions: {}, laneVersions: {}, maps: {}, frames: {}, current: {},
-    threads: {}, comments: {}, threadComments: {}, delivered: {}, deliveredByAgent: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, activity: {}, iterations: {}, takeOf: {}, wakes: {}, chatShared: {}, approvals: {},
+    threads: {}, comments: {}, threadComments: {}, delivered: {}, deliveredByAgent: {}, grants: {}, answers: {}, builds: {}, seen: {}, strokes: {}, media: {}, turns: {}, running: {}, sessions: {}, activity: {}, iterations: {}, takeOf: {}, wakes: {}, chatShared: {}, approvals: {},
   };
 }
 
@@ -210,7 +214,7 @@ export class LogGapError extends Error {
  * Bumped by hand whenever what `apply` makes changes in a way its own text does not show (a helper it calls). A room
  * does not wake from a snapshot made by other rules.
  */
-export const STATE_RULES = 1;
+export const STATE_RULES = 2;
 
 /** Applies one entry in place. Entries must arrive in order with no gaps. Unknown ops are skipped, so old clients survive new ops. */
 export function apply(state: CanvasState, entry: LogEntry): CanvasState {
@@ -225,6 +229,10 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       (state.captures ??= {})[op.laneId] = { versionId: op.versionId, phase: op.phase, ...(op.note ? { note: op.note } : {}), at: entry.at };
       break;
     case 'lane.registered':
+      // One namespace for every id: a lane never takes an id something else holds (a take above all, which stands in
+      // for a lane id).
+      // (Versions said before their lane only list it.)
+      if (!state.lanes[op.lane.id] && idHeld(state, op.lane.id, false)) break;
       state.lanes[op.lane.id] = op.lane;
       state.laneVersions[op.lane.id] ??= [];
       state.current[op.lane.id] ??= {};
@@ -233,6 +241,8 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       if (state.turns[op.turnId]) break; // The first to name a turn keeps it.
       state.turns[op.turnId] = { id: op.turnId, laneId: op.laneId, sessionId: op.sessionId, ...(entry.actor.kind === 'agent' ? { agent: entry.actor.agent } : {}), startedAt: entry.at, touched: [] };
       state.running[op.sessionId] = op.turnId;
+      state.sessions ??= {};
+      state.sessions[op.sessionId] ??= op.laneId;
       break;
     }
     case 'file.changed': {
@@ -373,6 +383,13 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     case 'member.removed': {
       // Only the room writes this; whoever holds the log checks that before it gets in.
       if (entry.actor.kind !== 'system') break;
+      // Said by one canvas's room on a Mac that shares to several: that canvas's projects only, and the levels its
+      // owner set stay as they are (a grant made after it counts again, `removedOn`).
+      if (op.canvas !== undefined) {
+        const was = ((state.removedIn ??= {})[op.canvas] ??= {});
+        was[op.personId] = Math.max(was[op.personId] ?? 0, entry.at);
+        break;
+      }
       (state.removed ??= {})[op.personId] = Math.max(state.removed[op.personId] ?? 0, entry.at);
       for (const host of Object.keys(state.grants)) delete state.grants[host]![op.personId];
       break;
@@ -421,10 +438,12 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     case 'iteration.planned': {
       const it = state.iterations[op.iterationId];
       if (!it || it.takes.length) break;
+      // A take's id stands in for a lane id: only an id nothing holds yet, so a take can never stand for a lane.
+      const fresh = op.takes.filter((t, i) => !idHeld(state, t.id) && op.takes.findIndex((o) => o.id === t.id) === i);
       it.fromVersionId = op.fromVersionId;
-      it.takes = op.takes.map((t) => ({ ...t, status: 'waiting' }));
+      it.takes = fresh.map((t) => ({ ...t, status: 'waiting' }));
       it.status = 'running';
-      for (const t of op.takes) {
+      for (const t of fresh) {
         // The first iteration to name a take keeps it.
         state.takeOf[t.id] ??= it.id;
         state.laneVersions[t.id] ??= [];
@@ -582,9 +601,20 @@ export function currentFrames(state: CanvasState, laneId: Id): Frame[] {
   return Object.values(state.current[laneId] ?? {}).map((id) => state.frames[id]).filter((f): f is Frame => f !== undefined);
 }
 
-/** The lane a take belongs to, when `id` is a take's. */
+/** The lane a take belongs to, when `id` is a take's. A lane's id is never a take's, whatever an old log says. */
 export function laneOfTake(state: CanvasState, id: Id): Id | undefined {
+  if (Object.hasOwn(state.lanes, id)) return undefined;
   return state.iterations[state.takeOf[id] ?? '']?.laneId;
+}
+
+/**
+ * Whether any record of any kind holds this id: every id on a canvas is in one namespace, so an id never names two
+ * things (a take that is also a lane, a thread that is also a comment).
+ */
+export function idHeld(state: CanvasState, id: Id, listsToo = true): boolean {
+  const has = (record: object | undefined) => record !== undefined && Object.hasOwn(record, id);
+  return has(state.lanes) || has(state.takeOf) || (listsToo && has(state.laneVersions)) || has(state.iterations) || has(state.threads) || has(state.comments) || has(state.strokes)
+    || has(state.media) || has(state.versions) || has(state.frames) || has(state.turns) || has(state.approvals) || has(state.devices) || has(state.sessions);
 }
 
 /** A take and its iteration, when `id` is a take's. */

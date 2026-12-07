@@ -10,11 +10,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WebSocket } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import { apply, emptyState } from '@avec/protocol';
 import { heldChange, heldLine, requestLine, requestState } from '../../canvas/src/model/asks.ts';
 import { firstProject, projectLabel } from '../../canvas/src/model/projects.ts';
@@ -126,12 +127,14 @@ const roomPage = (who: Person, canvas: string) => new Page(`${who.name}'s page a
 
 // --- A Mac: a daemon process of its own, with its own HOME, data folder, port and git identity.
 type Mac = { name: string; home: string; avec: string; port: number; base: string; proc: ChildProcess; ownerKey: string; agentKey: string; log: () => string };
-async function startMac(name: string): Promise<Mac> {
-  const home = join(scratch, `${name}-home`), avec = join(home, 'avec');
-  mkdirSync(avec, { recursive: true });
-  writeFileSync(join(home, '.gitconfig'), `[user]\n\tname = ${name}\n\temail = ${name.toLowerCase()}@example.invalid\n`);
-  const port = await freePort();
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, AVEC_HOME: avec, AVEC_PORT: String(port), AVEC_ROOMS: ROOM, AVEC_NO_UPDATE_CHECK: '1', AVEC_TEST_GUARD: '1' };
+async function startMac(name: string, again?: { mac: Mac; rooms: string }): Promise<Mac> {
+  const home = again?.mac.home ?? join(scratch, `${name}-home`), avec = join(home, 'avec');
+  if (!again) {
+    mkdirSync(avec, { recursive: true });
+    writeFileSync(join(home, '.gitconfig'), `[user]\n\tname = ${name}\n\temail = ${name.toLowerCase()}@example.invalid\n`);
+  }
+  const port = again?.mac.port ?? await freePort();
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, AVEC_HOME: avec, AVEC_PORT: String(port), AVEC_ROOMS: again?.rooms ?? ROOM, AVEC_NO_UPDATE_CHECK: '1', AVEC_TEST_GUARD: '1' };
   for (const k of ['AVEC_DAEMON', 'AVEC_LAUNCHCTL', 'XPC_SERVICE_NAME', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'AVEC_SESSION']) delete env[k];
   const proc = spawn(process.execPath, [CLI, 'daemon'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   children.push(proc);
@@ -139,9 +142,66 @@ async function startMac(name: string): Promise<Mac> {
   proc.stdout!.on('data', (b) => (out += b)); proc.stderr!.on('data', (b) => (out += b));
   const base = `http://127.0.0.1:${port}`;
   await until(`${name}'s Mac starts`, () => fetch(`${base}/health`).then((r) => r.ok, () => false), 30_000);
+  if (again) { Object.assign(again.mac, { proc, log: () => out }); return again.mac; }
   const mac = { name, home, avec, port, base, proc, ownerKey: readFileSync(join(avec, 'owner-key'), 'utf8').trim(), agentKey: readFileSync(join(avec, 'agent-key'), 'utf8').trim(), log: () => out };
   macs.push(mac);
   return mac;
+}
+/** Stops a Mac as asked and starts it again on the same folder and port, its links to rooms through `rooms`. */
+async function restartMac(mac: Mac, rooms: string): Promise<Mac> {
+  await fetch(`${mac.base}/stop`, { method: 'POST', headers: { 'x-avec-owner': mac.ownerKey, 'content-type': 'application/json' }, body: '{}' });
+  await Promise.race([new Promise((r) => mac.proc.once('exit', r)), sleep(8000)]);
+  await until(`${mac.name}'s Mac is down`, () => fetch(`${mac.base}/health`).then(() => false, () => true), 10_000);
+  // Each saved link names the room it dials: from now on, the recorder in front of it.
+  for (const f of readdirSync(mac.avec).filter((n) => /^share(-[A-Za-z0-9_-]+)?\.json$/.test(n))) {
+    const file = join(mac.avec, f);
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), url: rooms }, null, 2), { mode: 0o600 });
+  }
+  return startMac(mac.name, { mac, rooms });
+}
+
+// --- A recorder in front of the room for one Mac: everything that Mac sends, by canvas, passed on unchanged. The
+// room's answers name the room's address; the recorder names its own instead, as the room would if it stood there.
+type Sent = { canvas: string; text: string };
+async function recorder(): Promise<{ url: string; sent: Sent[]; stop: () => void }> {
+  const port = await freePort(), url = `http://127.0.0.1:${port}`, sent: Sent[] = [];
+  const canvasOf = (path = '') => /^\/c\/([^/?]+)/.exec(path)?.[1] ?? '';
+  const drop = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'keep-alive', 'upgrade', 'expect']);
+  const server = createHttpServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = Buffer.concat(chunks), type = String(req.headers['content-type'] ?? '');
+    sent.push({ canvas: canvasOf(req.url), text: `${req.method} ${req.url} ${/json|text/.test(type) ? body.toString() : ''}` });
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !drop.has(k))) as Record<string, string>;
+    try {
+      const up = await fetch(ROOM + req.url, { method: req.method, headers, ...(body.length ? { body } : {}), redirect: 'manual' });
+      const answer = Buffer.from(await up.arrayBuffer());
+      const textual = /json|text/.test(up.headers.get('content-type') ?? '');
+      const out = textual ? Buffer.from(answer.toString().replaceAll(ROOM, url)) : answer;
+      const back = Object.fromEntries([...up.headers].filter(([k]) => !['content-encoding', 'content-length', 'transfer-encoding', 'connection'].includes(k)).map(([k, v]) => [k, k === 'location' ? v.replaceAll(ROOM, url) : v]));
+      res.writeHead(up.status, back).end(out);
+    } catch { res.writeHead(502).end(); }
+  });
+  const sockets = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req, socket, head) => {
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !drop.has(k) && !k.startsWith('sec-websocket'))) as Record<string, string>;
+    const up = new WebSocket(ROOM.replace('http', 'ws') + req.url, { headers });
+    const early: [Buffer, boolean][] = [];
+    let down: WebSocket | undefined;
+    up.on('message', (d: Buffer, binary) => (down ? down.readyState === WebSocket.OPEN && down.send(d, { binary }) : early.push([d, binary])));
+    up.once('unexpected-response', (_q, r) => socket.end(`HTTP/1.1 ${r.statusCode} Refused\r\n\r\n`));
+    up.once('error', () => { socket.destroy(); down?.terminate(); });
+    up.once('close', () => down?.terminate());
+    up.once('open', () => sockets.handleUpgrade(req, socket, head, (ws) => {
+      down = ws;
+      for (const [d, binary] of early.splice(0)) ws.send(d, { binary });
+      ws.on('message', (d: Buffer, binary) => { sent.push({ canvas: canvasOf(req.url), text: d.toString() }); if (up.readyState === WebSocket.OPEN) up.send(d, { binary }); });
+      ws.once('close', () => up.close());
+      ws.once('error', () => up.terminate());
+    }));
+  });
+  await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
+  return { url, sent, stop: () => { for (const c of sockets.clients) c.terminate(); server.closeAllConnections(); server.close(); } };
 }
 async function owner(mac: Mac, method: string, path: string, body?: unknown): Promise<any> {
   const res = await fetch(`${mac.base}${path}`, { method, headers: { 'x-avec-owner': mac.ownerKey, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -208,6 +268,14 @@ async function lane(mac: Mac, page: Page, root: string): Promise<any> {
   return made;
 }
 let lastLinkUrl = '';
+/** The owner's click on the Mac's own page: ask, then the token back, both for the one person named. */
+async function confirmOwner(mac: Mac, person: string): Promise<void> {
+  const page = { origin: mac.base, cookie: `avec_owner=${mac.ownerKey}`, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
+  const ask = await fetch(`${mac.base}/owner/make/ask`, { method: 'POST', headers: page, body: JSON.stringify({ person }) });
+  const { token } = await ask.json() as { token: string };
+  const made = await fetch(`${mac.base}/owner/make`, { method: 'POST', headers: page, body: JSON.stringify({ person, token }) });
+  if (!made.ok) throw new Error(`${mac.name}: making ${person} the owner failed (${made.status})`);
+}
 /** Links a Mac's project to the canvas: the Mac asks, a signed-in person on the canvas approves its code. */
 async function share(mac: Mac, laneId: string, by: Person, canvas: string): Promise<any> {
   await owner(mac, 'POST', `/projects/${laneId}/share/start`, {});
@@ -216,6 +284,13 @@ async function share(mac: Mac, laneId: string, by: Person, canvas: string): Prom
   lastLinkUrl = waiting.url;
   const code = new URL(waiting.url).searchParams.get('code')!;
   await api(by, 'POST', '/api/link/approve', { user: code, canvas });
+  // A fresh Mac shares nothing until its owner says, on its own page, whom Avec treats as its owner.
+  const asked = await until(`${mac.name} asks or shares`, async () => { const s = await owner(mac, 'GET', `/projects/${laneId}/share`); return (s.ownerConflict || (s.phase === 'shared' && s.connected)) && s; }, 20_000);
+  if (asked.ownerConflict) {
+    const c = asked.ownerConflict;
+    check(`${mac.name}'s first share waits for a yes to the person who approved it, and to no one else`, !c.current && (by.id ? c.named.id === by.id : c.named.name === by.name) && !asked.connected, JSON.stringify(asked));
+    await confirmOwner(mac, c.named.id);
+  }
   await until(`${mac.name} shares`, async () => { const s = await owner(mac, 'GET', `/projects/${laneId}/share`); return s.phase === 'shared' && s.connected; }, 20_000);
   return JSON.parse(readFileSync(join(mac.avec, 'share.json'), 'utf8'));
 }
@@ -514,7 +589,66 @@ try {
   const foldedRows = checkoutFrames(foldedNow, foldedNow.lanes[herLaneInRoom], 'screens') ?? [];
   check('with stills of the merged commit on his checkout, her variants leave By screen', !!inBase && foldedRows.length > 0 && foldedRows.every((f) => f.laneId !== herLaneInRoom), JSON.stringify({ fold: foldOf(foldedNow, foldedNow.lanes[herLaneInRoom]!), rows: foldedRows.map((f) => f.laneId), his: distanceOf(foldedNow, laneId) }));
   check('and All checkouts still shows them', (checkoutFrames(foldedNow, foldedNow.lanes[herLaneInRoom], 'all') ?? []).some((f) => f.laneId === herLaneInRoom));
-  for (const p of [jipLocal, jipRoom, annaRoom, annaLocal, again, old, room10]) p.close();
+
+  // 12. One Mac, two shared projects: her Kitchen stays shared to his canvas while she shares a new project of hers to
+  // a canvas of her own. Her Mac now dials the room through a recorder, so what each room is SENT is checked, not only
+  // what each room's pages show: neither room may learn the other project exists.
+  const tap = await recorder();
+  annaLocal.close();
+  await restartMac(annaMac, tap.url);
+  const sharedNow = async (id: string) => { const s = await owner(annaMac, 'GET', `/projects/${id}/share`); return s.phase === 'shared' && s.connected; };
+  await until('her Kitchen back through the recorder', () => sharedNow(herLane.id), 40_000);
+  let herPage = await localPage(annaMac).open();
+  const allotment = (await api(anna, 'POST', '/api/canvases', { name: 'Allotment' })) as { id: string };
+  const orchard = await project(annaMac, 'Orchard', 'Pick');
+  const orchardLane = await lane(annaMac, herPage, orchard.root);
+  const orchardShare = await share(annaMac, orchardLane.id, anna, allotment.id);
+  const listed = await owner(annaMac, 'GET', '/projects/shared');
+  const bothOn = (listed.projects ?? []).filter((x: any) => x.connected);
+  check('her Mac keeps two projects shared at once, each to its own canvas, both connected', bothOn.length === 2 && bothOn.some((x: any) => x.project === herLane.id && x.id === canvas.id) && bothOn.some((x: any) => x.project === orchardLane.id && x.id === allotment.id), JSON.stringify(listed));
+  const health = JSON.stringify(await fetch(`${annaMac.base}/health`).then((r) => r.json()));
+  check('her Mac’s open health check names no project or canvas', [herLane.id, orchardLane.id, canvas.id, allotment.id].every((x) => !health.includes(x)), health);
+  check('each room knows her Mac by a name of its own', orchardShare.host !== herShare.host && orchardShare.host !== annaShare.host, JSON.stringify([orchardShare.host, herShare.host, annaShare.host]));
+  const hisA = await roomPage(jip, canvas.id).open(), hersB = await roomPage(anna, allotment.id).open();
+  const orchardInB = await hersB.find('her Orchard', (e) => e.op.type === 'lane.registered' && e.op.lane.title === 'Orchard', 20_000);
+  check('her Orchard reaches her canvas, hosted under that room\'s name for her Mac', orchardInB.op.lane.host === orchardShare.host);
+  // A comment in each room reaches her Mac.
+  const comment = async (page: Page, laneOf: string, text: string) => {
+    const said = await page.propose(thread(laneOf, text));
+    const got = await herPage.find(`"${text}" on her Mac`, (e) => e.op.type === 'thread.opened' && e.op.comment.text === text, 15_000).then(() => true, () => false);
+    return said.t === 'ack' && got;
+  };
+  check('a comment in his canvas on her Kitchen reaches her Mac', await comment(hisA, herLaneInRoom, 'Still here?'));
+  check('a comment in her canvas on her Orchard reaches her Mac', await comment(hersB, orchardLane.id, 'Pick the apples.'));
+  // Her Mac restarts: both shares come back on their own.
+  herPage.close();
+  await restartMac(annaMac, tap.url);
+  const backBoth = await until('both her shares back after a restart', async () => (await sharedNow(herLane.id)) && (await sharedNow(orchardLane.id)), 40_000).then(() => true, () => false);
+  check('after her Mac restarts, both shares come back', backBoth);
+  herPage = await localPage(annaMac).open();
+  check('a comment in each room after the restart reaches her Mac', await comment(hisA, herLaneInRoom, 'And now?') && await comment(hersB, orchardLane.id, 'And the pears.'));
+  // Stopping one share leaves the other connected.
+  await owner(annaMac, 'POST', `/projects/${orchardLane.id}/share/stop`, {});
+  await until('her Orchard stops', async () => !(await sharedNow(orchardLane.id)), 10_000).catch(() => undefined);
+  check('stopping her Orchard\'s share stops that one only', !(await sharedNow(orchardLane.id)) && await sharedNow(herLane.id));
+  check('and his canvas still reaches her Mac', await comment(hisA, herLaneInRoom, 'Only the orchard stopped?'));
+  // What each room was sent: nothing that names the other room's project, canvas, people or name for her Mac.
+  const toA = tap.sent.filter((x) => x.canvas === canvas.id), toB = tap.sent.filter((x) => x.canvas === allotment.id);
+  const strayed = tap.sent.filter((x) => x.canvas !== canvas.id && x.canvas !== allotment.id && x.canvas !== '' );
+  const leaks = (to: Sent[], marks: Record<string, string>) => Object.entries(marks).flatMap(([what, mark]) => to.filter((x) => x.text.includes(mark)).map((x) => `${what}: ${x.text.slice(0, 300)}`));
+  const intoA = leaks(toA, { 'her Orchard\'s lane': orchardLane.id, 'her canvas': allotment.id, 'her Mac\'s name there': orchardShare.host, 'the Orchard\'s title': 'Orchard', 'the Orchard\'s folder': orchard.root });
+  const intoB = leaks(toB, { 'her Kitchen\'s lane': herLane.id, 'her Kitchen in his room': herLaneInRoom, 'her Garden\'s lane': annaLane.id, 'his canvas': canvas.id, 'her Mac\'s names there': herShare.host, 'her Mac\'s first name there': annaShare.host, 'his project': laneId, 'his Mac': jipShare.host, 'him': jipId, 'the Kitchen\'s title': 'Kitchen', 'the Garden\'s title': 'Garden' });
+  check('the recorder saw her Mac send each room its own project', toA.some((x) => x.text.includes(herLaneInRoom)) && toB.some((x) => x.text.includes(orchardLane.id)) && strayed.length === 0, JSON.stringify({ a: toA.length, b: toB.length, strayed: strayed.map((x) => x.text.slice(0, 120)) }));
+  check('his canvas is sent nothing of her Orchard: no lane, canvas, title, folder or name for her Mac there', intoA.length === 0, intoA.slice(0, 5).join(' | '));
+  check('her canvas is sent nothing of his canvas: no lane, canvas, title, person or name for her Mac there', intoB.length === 0, intoB.slice(0, 5).join(' | '));
+  // Numbered for each room alone: what her Mac wrote to his canvas has no gaps where the Orchard's entries went.
+  const fresh = await roomPage(jip, canvas.id).open(0);
+  await sleep(1000);
+  const herSeqs = fresh.entries().filter((e) => e.origin?.host === herShare.host).map((e) => e.origin.seq as number);
+  check('her entries in his canvas are numbered with no gaps', herSeqs.length > 0 && herSeqs.every((n, i) => n === herSeqs[0]! + i), JSON.stringify(herSeqs.slice(-20)));
+  for (const p of [hisA, hersB, herPage, fresh]) p.close();
+  tap.stop();
+  for (const p of [jipLocal, jipRoom, annaRoom, again, old, room10]) p.close();
   listening.stop();
 } catch (error) {
   failed = error;

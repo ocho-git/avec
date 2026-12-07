@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { baseLane, checkoutsOf, comparable, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
+import { baseLane, checkoutsOf, comparable, deviceIdFor, emptyState, replay, type Lane, type LogEntry, type Op } from '@avec/protocol';
 import { REDUCER_VERSION, Room, SNAPSHOT_EVERY, closes, splitParts, type Person, type RoomStorage, type Snapshot } from '../src/core.ts';
 
 const jip: Person = { kind: 'person', id: 'p_jip', name: 'Jip' };
@@ -22,6 +22,8 @@ test('a host forwards its lane, a person comments, and each is sent what the oth
   const room = new Room('c1', storage());
   assert.deepEqual(room.hostHello('host_mac', 0), [{ t: 'welcome', workStatus: true, canvasId: 'c1', head: 0, logId: 'log-1', yours: 0 }]);
   assert.deepEqual(room.hostHello('host_mac', 0, jip)[0], { t: 'welcome', workStatus: true, canvasId: 'c1', head: 0, logId: 'log-1', yours: 0, you: { host: 'host_mac', owner: { id: 'p_jip', name: 'Jip' } } }, 'a Mac is told who the room takes it for');
+  assert.deepEqual((room.hostHello('host_mac', 0, jip, undefined, 'jip@example.com')[0] as { you?: unknown }).you, { host: 'host_mac', owner: { id: 'p_jip', name: 'Jip', email: 'jip@example.com' } }, 'and its owner’s checked email');
+  assert.ok(!JSON.stringify(room.hello(0)).includes('jip@example.com'), 'which a page is not told');
 
   const first = [own({ type: 'lane.registered', lane }), own({ type: 'version.created', version: { id: 'v_first1', laneId: 'lane_zwaailicht', n: 1, kind: 'commit', tree: 't', files: [], summary: 'First', createdAt: 0 } })];
   const forwarded = room.forward('host_mac', jip, first);
@@ -130,8 +132,9 @@ test('allowing what an agent does needs a sign-in within the last day', () => {
   room.forward('host_mac', jip, [own({ type: 'lane.registered', lane }), own({ type: 'approval.needed', laneId: 'lane_zwaailicht', sessionId: 's1', requestId: 'ap_000001', tool: 'Bash', summary: 'ls' })]);
   const now = 10 * 86_400_000;
   // Jip's browser, offered on the canvas and trusted on his Mac: only then does his answer stick.
-  const device = `dv_${'a'.repeat(24)}`;
-  room.propose(jip, 'd1', { type: 'device.offered', personId: 'p_jip', deviceId: device, publicKey: { kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43) }, name: 'Safari on Mac' }, () => false, now);
+  const publicKey = { kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43) } as const;
+  const device = deviceIdFor(publicKey, 'p_jip');
+  room.propose(jip, 'd1', { type: 'device.offered', personId: 'p_jip', deviceId: device, publicKey, name: 'Safari on Mac' }, () => false, now);
   room.forward('host_mac', jip, [own({ type: 'device.trusted', deviceId: device, trusted: true })]);
   const answer: Op = { type: 'approval.answered', requestId: 'ap_000001', answer: 'allow', signed: { device, at: now, sig: 'x'.repeat(86) } };
   assert.deepEqual(room.propose(jip, 'a1', answer, () => false, now).reply, { t: 'reject', id: 'a1', reason: 'Sign in again to approve.' });

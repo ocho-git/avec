@@ -154,7 +154,17 @@ export class Iterations {
     }
   }
 
+  /** Set once the daemon closes: nothing more is written, and every agent run of a take is stopped. */
+  #closed = false;
+  close(): void {
+    this.#closed = true;
+    for (const controller of this.#aborts.values()) controller.abort();
+    this.#aborts.clear();
+  }
+
   #fail(id: Id, error: unknown): void {
+    // After the daemon closed, a take that stops with it is ended at the next start (`endStale`): nothing to write now.
+    if (this.#closed) return;
     const it = this.store.state.iterations[id];
     if (!it || it.status === 'picked' || it.status === 'dropped' || it.status === 'failed') return;
     const note = oneLine(error instanceof Error ? error.message : String(error));
@@ -164,6 +174,7 @@ export class Iterations {
   }
 
   #note(id: Id, error: unknown): void {
+    if (this.#closed) return;
     this.store.append(system, { type: 'iteration.noted', iterationId: id, note: oneLine(error instanceof Error ? error.message : String(error)) });
   }
 

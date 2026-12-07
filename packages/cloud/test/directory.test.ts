@@ -5,10 +5,10 @@ import { test } from 'node:test';
 import { Directory, type Sql } from '../src/directory.ts';
 
 /** The same statements D1 runs, on SQLite in memory, with the real migration. */
-function directory(clock = { now: 1_800_000_000_000 }) {
+function directory(clock = { now: 1_800_000_000_000 }, migrations = 8) {
   const db = new DatabaseSync(':memory:');
   db.exec('pragma foreign_keys = on');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql'].slice(0, migrations)) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     // Rows as plain objects, which is how D1 gives them.
@@ -77,7 +77,7 @@ test('linking a Mac: it asks, its owner agrees in the browser, it collects its s
   assert.ok(typeof linked === 'object');
   assert.deepEqual([linked.canvas, linked.owner], [canvas.id, jip]);
   assert.equal(await dir.collectLink(link.device), 'gone', 'the secret is handed over once');
-  assert.deepEqual(await dir.hostByToken(linked.token), { host: linked.host, canvas: canvas.id, owner: jip });
+  assert.deepEqual(await dir.hostByToken(linked.token), { host: linked.host, canvas: canvas.id, owner: jip, ownerEmail: 'jip@example.com' });
   assert.equal(await dir.hostByToken('made-up'), undefined);
   assert.equal(await dir.hostByToken(''), undefined);
 
@@ -163,4 +163,17 @@ test('link previews reveal only names and never consume invitations; expired and
   const expires = (await dir.invite(canvas.id, owner.id, 'next@example.com'))!;
   clock.now += 8 * 86_400_000;
   assert.equal(await dir.invitePreviewName(expires), undefined);
+});
+
+test('a Worker that goes out before migration 0008 keeps signing in and linking Macs: the email is simply unknown', async () => {
+  const { dir } = directory(undefined, 7);
+  const jip = await dir.signIn(jipIn);
+  assert.deepEqual(await dir.signIn(jipIn), jip, 'signing in again');
+  const canvas = await dir.createCanvas(jip, 'zwaailicht');
+  const link = await dir.startLink("Jip's MacBook");
+  assert.equal(await dir.approveLink(link.user, jip.id, canvas.id), true);
+  const linked = await dir.collectLink(link.device);
+  assert.ok(typeof linked === 'object' && linked.ownerEmail === undefined);
+  assert.deepEqual(await dir.hostByToken(linked.token), { host: linked.host, canvas: canvas.id, owner: jip }, 'every Mac still connects');
+  assert.equal(await dir.verifiedEmail(jip.id), undefined);
 });

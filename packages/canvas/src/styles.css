@@ -7162,6 +7162,17 @@ button:disabled {
   text-decoration: underline;
 }
 
+/* Where a project is shared: the stop reads as a word in the line, like its link. */
+.card-shared .text-button {
+  font: inherit;
+  padding: 0;
+  color: var(--text);
+}
+
+.card-shared .text-button:hover {
+  text-decoration: underline;
+}
+
 .card-agent {
   flex: 0 0 auto;
   display: inline-flex;

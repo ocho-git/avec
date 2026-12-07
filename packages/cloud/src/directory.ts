@@ -60,11 +60,34 @@ export class Directory {
     if (known) {
       // Keep the address current: invites are matched against it.
       await this.#sql.run('update people set email = ? where id = ?', who.email ?? null, known.id);
+      await this.#setVerified(known.id, who);
       return { kind: 'person', id: known.id, name: known.name };
     }
     const id = `p_${random(14)}`;
     await this.#sql.run('insert into people (id, firebase_uid, email, name, created_at) values (?, ?, ?, ?, ?)', id, who.uid, who.email ?? null, name, this.#now());
+    await this.#setVerified(id, who);
     return { kind: 'person', id, name };
+  }
+
+  /**
+   * Whether `people.verified_email` exists (migration 0008). A Worker may go out before its migration: then a
+   * person's checked email is simply unknown, and nothing else breaks. Learned on first use.
+   */
+  #verifiedColumn: boolean | undefined;
+  async #tolerant<T>(use: () => Promise<T>, without: T): Promise<T> {
+    if (this.#verifiedColumn === false) return without;
+    try { const result = await use(); this.#verifiedColumn = true; return result; } catch (error) {
+      if (!/verified_email/.test(String(error))) throw error;
+      this.#verifiedColumn = false;
+      return without;
+    }
+  }
+  #setVerified(id: string, who: SignedIn): Promise<void> {
+    return this.#tolerant(() => this.#sql.run('update people set verified_email = ? where id = ?', who.emailVerified ? who.email ?? null : null, id), undefined);
+  }
+  /** A person's email as Firebase checked it at their last sign-in, if known. */
+  async verifiedEmail(id: string): Promise<string | undefined> {
+    return (await this.#tolerant(() => this.#sql.first<{ verified_email: string | null }>('select verified_email from people where id = ?', id), undefined))?.verified_email ?? undefined;
   }
 
   async person(id: string): Promise<Person | undefined> {
@@ -355,7 +378,7 @@ export class Directory {
   }
 
   /** The Mac asks whether it has been approved. Once it has, it is handed its secret, one time only. */
-  async collectLink(device: string): Promise<'waiting' | 'gone' | { host: string; token: string; canvas: string; owner: Person }> {
+  async collectLink(device: string): Promise<'waiting' | 'gone' | { host: string; token: string; canvas: string; owner: Person; ownerEmail?: string }> {
     const hash = await hashSecret(device);
     const row = await this.#sql.first<{ host_name: string; expires_at: number; approved_by: string | null; canvas: string | null; collected_at: number | null }>('select host_name, expires_at, approved_by, canvas, collected_at from links where device_hash = ?', hash);
     if (!row || row.collected_at || row.expires_at <= this.#now()) return 'gone';
@@ -365,17 +388,21 @@ export class Directory {
     const host = `host_${random(12)}`, token = newSecret();
     await this.#sql.run('update links set collected_at = ? where device_hash = ? and collected_at is null', this.#now(), hash);
     await this.#sql.run('insert into hosts (id, person, canvas, name, token_hash, created_at) values (?, ?, ?, ?, ?, ?)', host, owner.id, row.canvas, row.host_name, await hashSecret(token), this.#now());
-    return { host, token, canvas: row.canvas, owner };
+    // Who approved it, with their checked email: the Mac asks its owner to say yes to exactly them before it shares.
+    const ownerEmail = await this.verifiedEmail(owner.id);
+    return { host, token, canvas: row.canvas, owner, ...(ownerEmail ? { ownerEmail } : {}) };
   }
 
   /** The Mac a secret belongs to, if it is still welcome, and whose it is. A Mac is linked to one canvas. */
-  async hostByToken(token: string): Promise<{ host: string; canvas: string; owner: Person } | undefined> {
+  async hostByToken(token: string): Promise<{ host: string; canvas: string; owner: Person; ownerEmail?: string } | undefined> {
     if (!token) return undefined;
     const row = await this.#sql.first<{ id: string; canvas: string; person: string; name: string }>(
       'select h.id, h.canvas, p.id as person, p.name from hosts h join people p on p.id = h.person where h.token_hash = ? and h.revoked_at is null', await hashSecret(token));
     // Still a member? Someone taken off a canvas takes their Macs with them.
     if (!row || !(await this.role(row.canvas, row.person))) return undefined;
-    return { host: row.id, canvas: row.canvas, owner: { kind: 'person', id: row.person, name: row.name } };
+    // Its owner's checked email goes to this Mac alone: beside a name anyone can choose, it says who they are.
+    const ownerEmail = await this.verifiedEmail(row.person);
+    return { host: row.id, canvas: row.canvas, owner: { kind: 'person', id: row.person, name: row.name }, ...(ownerEmail ? { ownerEmail } : {}) };
   }
 
   hostsOf(personId: string): Promise<{ id: string; name: string; canvas: string }[]> {

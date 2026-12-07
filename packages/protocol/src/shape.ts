@@ -176,7 +176,7 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'thread.reopened': { threadId: id },
   'thread.released': { threadId: id, released: bool },
   'grant.changed': { host: str, person: personId, level: (v) => v === 1 || v === 2 || v === 3, 'signed?': signed },
-  'member.removed': { personId: personId },
+  'member.removed': { personId: personId, 'canvas?': str },
   'delivery.held': { laneId: id, agent: str, commentIds: arr(id), 'note?': str },
   'comment.answered': { commentId: id, answer: str },
   'thread.seen': { threadId: id },

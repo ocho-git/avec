@@ -43,11 +43,12 @@ import { WARM_IDLE_MS, warmLaneStays } from './capture/web-warm.ts';
 import { routeInventory } from './routes.ts';
 import { currentWebCapture, pendingWebSnapshots, webSnapshotSubjects, webSubjectKey } from './capture/web-budget.ts';
 import { WebProjects } from './web.ts';
-import { readShareConfig, Share, type ShareConfig } from './share.ts';
+import { Share, type ShareConfig } from './share.ts';
+import { Levels } from './levels.ts';
 /** What the owner of a shared project commits, together. */
 const PROJECT_FILES = ['.avec/project.json', '.avec/.gitignore'];
 import { Comparisons } from './compare.ts';
-import { ShareLink, projectShare, saveShareConfig } from './share-link.ts';
+import { ShareLink, projectShare, savedShares, saveShareConfig } from './share-link.ts';
 import { readProjectFile, writeProjectFile } from './project-file.ts';
 import { clearOldStills, convertStills, type Converted } from './keep.ts';
 import { rescaleHelper } from './rescale.ts';
@@ -72,8 +73,10 @@ export interface Daemon {
   iterations: Iterations;
   /** Changes made for someone below level 3 here, and the one gate that keeps them from running (runs.ts). */
   runs: Runs;
-  /** Set when this Mac shares its canvas with a room. */
+  /** Set when this Mac shares a canvas with a room: the first share, for what speaks of one. */
   share?: Share;
+  /** The share of one project, when it is shared. */
+  shareOf: (laneId: string | undefined) => Share | undefined;
   me: Actor & { kind: 'person' };
   /** What the owner's CLI and browser send. Kept in `owner-key` in the daemon's folder. */
   ownerKey: string;
@@ -216,15 +219,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const web = new WebProjects(store.dir, () => [`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...devOrigins], lane => lanes.syncMap(lane));
   lanes.endStaleTurns();
   const me = localPerson();
-  // On this Mac's own page its owner is `me`. Once shared, the room has told us who that is there too.
-  const known = (() => {
-    try {
-      return JSON.parse(store.meta('identity') ?? 'null') as { host: string; owner: { id: string } } | null;
-    } catch {
-      return null;
-    }
-  })();
-  lanes.here = known ? { host: known.host, owners: new Set([me.id, known.owner.id]) } : { owners: new Set([me.id]) };
+  // On this Mac's own page its owner is `me`. Once shared, each room has told us who that is there too.
+  lanes.loadHere(me.id);
   // Versions measured before a restart against a base head that has moved since.
   lanes.remeasureStale();
   const simulators = new Map<string, Simulator>();
@@ -420,6 +416,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       hot.behind(lane.id);
       // Others on a shared canvas can pull this build and run it in their own simulator.
       const versionId = capturedVersion;
+      const share = shareOf(lane.id);
       if (built && share && versionId && read.map.app.bundleId) await share.publishBuild(lane.id, versionId, built.app, read.map.app.bundleId).catch((error) => console.error(`${new Date().toISOString()} the build was not published: ${error instanceof Error ? error.message : error}`));
     }
     // The host just built, launched with hot reload for the next change.
@@ -634,8 +631,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const idle = () => { try { return !Object.keys(store.state.running ?? {}).length && !captureJobs.size && !Object.values(store.state.captures ?? {}).some((c) => c.phase === 'updating'); } catch { return false; } };
   const update = options.update ?? new UpdateChecker({ dir: store.dir, idle });
   update.start();
-  const devices = new Devices(store, lanes, () => share?.config.canvasId ?? store.meta('canvasId'));
+  const devices = new Devices(store, lanes, () => anyShare()?.config.canvasId ?? store.meta('canvasId'));
   store.roomGate = devices.gate;
+  // One level per person on this Mac, under each room's name for it (levels.ts).
+  const levels = new Levels(store, lanes);
   // Each project's last pick, for the canvas's Undo: which takes it brought in and when Avec saved the project before it.
   const lastPicksFile = join(store.dir, 'last-picks.json');
   const lastPicks: Record<string, { iterationId: string; time: number }> = (() => {
@@ -965,7 +964,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     try {
       // Unauthenticated, so only whether a newer version exists, and which.
       const newer = update.status();
-      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(keptAlive ? { keptAlive } : {}), ...(newer ? { update: { available: newer.available, latest: newer.latest, ...(newer.notHere ? { notHere: true, arch: newer.arch } : {}) } } : {}), ...(share ? { share: share.status } : {}), ...(broadcast ? { stream: broadcast.status } : {}) });
+      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(keptAlive ? { keptAlive } : {}), ...(newer ? { update: { available: newer.available, latest: newer.latest, ...(newer.notHere ? { notHere: true, arch: newer.arch } : {}) } } : {}), ...(anyShare() ? { share: openStatus(anyShare()!.status) } : {}), ...(shares.size ? { shares: [...shares.values()].map(({ share, broadcast }) => ({ ...openStatus(share.status), stream: broadcast.status })) } : {}) });
       // The owner's browser gets its cookie here, from the link `avec open` prints. The link carries a code that
       // works once, for a minute, which the CLI asks for with the key; the key itself is never in a link.
       if (req.method === 'POST' && url.pathname === '/open/code') {
@@ -1017,10 +1016,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const laneId = shareRoute[1]!, action = shareRoute[2];
         const lane = own(store.state.lanes, laneId);
         if (!lanes.isLocal(lane)) return json(res, 404, { error: 'Not a local project.' });
-        const other = (share && share.config.laneId !== laneId) || (['starting', 'waiting'].includes(link.state.phase) && link.laneId !== laneId);
+        const share = shares.get(laneId)?.share;
+        // One link is made at a time: another project waiting on its approval holds this one back until it is done.
+        const other = !share && ['starting', 'waiting'].includes(link.state.phase) && link.laneId !== laneId;
         if (req.method === 'GET' && !action) return json(res, 200, other
-          ? { phase: 'other', project: own(store.state.lanes, share?.config.laneId ?? link.laneId ?? '')?.title ?? 'another project' }
-          : share ? { phase: 'shared', url: `${share.config.url}/c/${encodeURIComponent(share.config.canvasId)}`, ...share.status, ...(() => {
+          ? { phase: 'other', project: own(store.state.lanes, link.laneId ?? '')?.title ?? 'another project' }
+          : share ? { phase: 'shared', url: `${share.config.url}/c/${encodeURIComponent(share.config.canvasId)}`, ...(isOwner(req) ? share.status : openStatus(share.status)), ...(() => {
             // The files that make other checkouts of the repository join this canvas, and keep Avec's ignore file out
             // of every checkout's uncommitted count: one commit, by the owner, when they choose.
             const commit = lane ? notCommitted(lane.repoRoot, PROJECT_FILES) : [];
@@ -1028,7 +1029,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           })() }
           : { ...(link.laneId === laneId ? link.state : { phase: 'idle' }), resume: !!projectShare(store.dir, laneId) });
         if (req.method === 'POST' && action) {
-          if (other) return json(res, 409, { error: 'Stop the other project’s sharing before linking this project.' });
+          if (other) return json(res, 409, { error: 'Another project is waiting for its approval on avec.dev. Finish or cancel that first.' });
           if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'Expected JSON.' });
           await readJson(req);
           if (action === 'start') { if (!share) {
@@ -1037,7 +1038,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
             else link.start(laneId, readProjectFile(lane.repoRoot, rooms)?.canvas);
           } }
           else if (action === 'cancel') link.cancel();
-          else { if (share) link.pause(share.config); else link.cancel(); activateShare(undefined); }
+          else { if (link.laneId === laneId) link.cancel(); if (share) { lanes.keepOwner(share.config.canvasId); saveShareConfig(store.dir, { ...share.config, paused: true }); deactivateShare(laneId); } }
           return json(res, 200, { ok: true });
         }
       }
@@ -1114,7 +1115,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         }
         return json(res, 405, { error: 'Unsupported preview request.' });
       }
-      if (req.method === 'GET' && url.pathname === '/projects/shared') return json(res, 200, sharedProjects(share?.config, share?.status.connected ?? false));
+      if (req.method === 'GET' && url.pathname === '/projects/shared') return json(res, 200, sharedProjects([...shares.values()].map(({ share }) => ({ config: share.config, connected: share.status.connected }))));
       if (req.method === 'GET' && url.pathname === '/setup') return json(res, 200, readiness(lanes, url.searchParams.get('cwd') ?? '', lane => web.status(lane)));
       if (req.method === 'POST' && url.pathname === '/connect') {
         const body = await readJson(req);
@@ -1160,6 +1161,37 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
         if (!trustAsks.take(body.token, id)) return json(res, 403, { error: 'That confirmation was used or is more than a minute old. Ask again.' });
         return json(res, 200, { device: devices.trust(id) });
+      }
+      // Whose Mac this is, when a room named someone else: the owner names the person, in their own browser on this
+      // Mac, with a fresh click (ask, then the token back, bound to that person). Never whoever welcomes it next.
+      if (req.method === 'POST' && (url.pathname === '/owner/make/ask' || url.pathname === '/owner/make')) {
+        if (!ownerBrowser(req, { ownOrigins: ownOrigins(), devOrigins, hasOwnerCookie: sameKey(cookie(req.headers.cookie, OWNER_COOKIE), key) })) {
+          return json(res, 403, { error: 'Choose this Mac’s owner from the canvas on this Mac: open it with `avec open`.' });
+        }
+        const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
+        const person = typeof body.person === 'string' ? body.person : '';
+        const naming = () => store.metaPrefixed('ownerConflict:').map(([k]) => [k.slice('ownerConflict:'.length), lanes.ownerConflictIn(k.slice('ownerConflict:'.length))] as const).filter(([, c]) => c?.named.id === person);
+        if (url.pathname === '/owner/make/ask') {
+          // Asked afresh: a revoked link names nobody now, and an email checked since is shown before the yes.
+          for (const [canvas] of naming()) {
+            const share = [...shares.values()].find(({ share }) => share.config.canvasId === canvas)?.share;
+            const found = await share?.askOwner();
+            if (found === 'revoked') lanes.keepOwner(canvas);
+            else if (found) lanes.askOwner(canvas, found);
+          }
+        }
+        const named = naming()[0]?.[1];
+        if (!named) return json(res, 404, { error: 'No canvas names that person as this Mac’s owner now. Its link may have been revoked.' });
+        // A name anyone can choose: without the email they signed in with, nobody can tell who this is.
+        if (!named.named.email) return json(res, 409, { error: `Avec does not know ${named.named.name}’s email yet. Ask them to sign in again on avec.dev, then try again.`, named: named.named });
+        if (url.pathname === '/owner/make/ask') return json(res, 200, { token: trustAsks.ask(`owner:${person}`), named: named.named });
+        if (!trustAsks.take(body.token, `owner:${person}`)) return json(res, 403, { error: 'That confirmation was used or is more than a minute old. Ask again.' });
+        const { made, stopped } = lanes.makeOwner(person, me.id);
+        for (const { share } of [...shares.values()]) {
+          if (share.stopped && made.includes(share.config.canvasId)) activateShare(share.config);
+          else if (stopped.includes(share.config.canvasId)) share.holdForOwner();
+        }
+        return json(res, 200, { ok: true });
       }
       if (req.method === 'POST' && deviceRoute) {
         return devices.remove(deviceRoute[1]!) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'That browser was not trusted on this Mac.' });
@@ -1433,9 +1465,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
       if (req.method === 'POST' && url.pathname === '/pull') {
         const body = await readJson(req);
-        if (!share) throw new Error('This Mac is not on a shared canvas. Run `avec share` first.');
+        if (!shares.size) throw new Error('This Mac is not on a shared canvas. Run `avec share` first.');
         const lane = own(store.state.lanes, String(body.lane ?? ''));
         if (!lane) throw new Error('There is no such lane.');
+        // Through the room of the canvas that sent this project: never another canvas's.
+        const share = shareOn(store.canvasOfLane(lane.id) ?? lane.repo);
+        if (!share) throw new Error('This Mac does not share to that project’s canvas.');
         const build = store.state.builds[lane.id];
         if (!build) throw new Error('That lane has no build to pull yet. Its Mac publishes one when it next builds.');
         // A lane of this Mac's own is its owner's own code. Anyone else's needs a yes to this very version.
@@ -1548,7 +1583,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
       // A Mac that shares its canvas: the page is the room's, where the people, their cursors, the huddle and
       // the shared simulator are. While the room cannot be reached, or with ?local, it stays the page here.
-      const room = req.method === 'GET' ? roomPage(url, share) : undefined;
+      const room = req.method === 'GET' ? roomPage(url, shareOf(url.searchParams.get('project') ?? undefined)) : undefined;
       if (room) {
         res.writeHead(302, { location: room, 'cache-control': 'no-store' });
         return void res.end();
@@ -1675,7 +1710,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         } catch {
           you = undefined;
         }
-        send({ t: 'welcome', canvasId: 'local', head: store.state.seq, logId: store.logId, pong: true, ...(viewer ? {} : { owner: true as const }), ...(you && share ? { you } : {}) });
+        send({ t: 'welcome', canvasId: 'local', head: store.state.seq, logId: store.logId, pong: true, ...(viewer ? {} : { owner: true as const }), ...(you && shares.size ? { you } : {}) });
         const missed = store.since(message.since);
         if (missed.length) send({ t: 'entries', entries: missed });
         unsubscribe = store.subscribe((entry: LogEntry) => send({ t: 'entries', entries: [entry] }));
@@ -1730,27 +1765,54 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     }
   } catch { /* Nothing to start again. */ }
 
-  // A shared canvas: follow the local log up to its room, and bring others' entries down.
-  let share: Share | undefined;
-  let broadcast: Broadcast | undefined;
-  // This Mac's stills against its repository's base, through the room's pictures (compare.ts).
-  const comparisons = new Comparisons(store, lanes, () => share);
+  // Shared projects: each follows the local log up to its canvas's room, and brings others' entries down. One per
+  // project (by lane id; `*` for an older link that names none), each with its own name in its room.
+  const shares = new Map<string, { share: Share; broadcast: Broadcast }>();
+  /** The share of one project, or of the older all-projects link. */
+  const shareOf = (laneId: string | undefined): Share | undefined => (laneId ? shares.get(laneId)?.share : undefined) ?? shares.get('*')?.share;
+  /** A share to this canvas: whose room reads another Mac's pictures and builds there. */
+  const shareOn = (canvasId: string | undefined): Share | undefined => (canvasId ? [...shares.values()].find((s) => s.share.config.canvasId === canvasId)?.share : undefined) ?? shares.get('*')?.share;
+  /** The first share, for what still speaks of one (health, the local page's welcome). */
+  const anyShare = (): Share | undefined => shares.values().next().value?.share;
+  // The projects shared to a canvas, for the room gate. Nothing to say when no share here is to it (nothing comes
+  // from such a room), or for an older all-projects link given to this daemon (tests).
+  devices.sharedOn = (canvasId) => {
+    const to = [...shares.entries()].filter(([, s]) => s.share.config.canvasId === canvasId);
+    return to.length && !to.some(([key]) => key === '*') ? to.map(([key]) => key) : undefined;
+  };
+  // This Mac's stills against its repository's base, through the room of that repository's canvas (compare.ts).
+  const comparisons = new Comparisons(store, lanes, (canvasId) => shareOn(canvasId));
   store.subscribe(comparisons.saw);
-  const activateShare = (config: ShareConfig | undefined) => {
-    share?.stop(); broadcast?.stop();
-    share = config ? new Share(store, lanes, config, me.id, chats, conversations) : undefined;
+  /** Stops one project's sharing here (its saved link stays, paused or not, as the caller left it). */
+  // This Mac's names in rooms are only those it shares to now: a stopped share's name is no longer this Mac's.
+  lanes.sharing = () => [...shares.values()].filter(({ share }) => !share.stopped).map(({ share }) => share.config.canvasId);
+  const deactivateShare = (key: string) => {
+    const was = shares.get(key);
+    if (!was) return;
+    was.share.stop(); was.broadcast.stop();
+    shares.delete(key);
+    lanes.loadHere(me.id);
+  };
+  const activateShare = (config: ShareConfig) => {
+    const key = config.laneId ?? '*';
+    deactivateShare(key);
+    const share = new Share(store, lanes, config, me.id, chats, conversations);
     // Someone on the shared canvas: what they have in view, and the sizes they chose. Only an order and a wish for this
     // Mac's own drawing; the Duo is never booted for it.
-    if (share) share.onInView = (laneId, from, keys) => { hot.inView(laneId, hintKeys(own(store.state.maps, laneId), keys.filter((k) => k.length <= 300)), `room:${from}`); wanted(laneId); };
-    broadcast = config ? new Broadcast(store, lanes, config, () => {
+    share.onInView = (laneId, from, keys) => { hot.inView(laneId, hintKeys(own(store.state.maps, laneId), keys.filter((k) => k.length <= 300)), `room:${from}`); wanted(laneId); };
+    const broadcast = new Broadcast(store, lanes, config, () => {
       const configured = Object.keys(settings.devices).filter(id => (!config.laneId || config.laneId === id) && own(store.state.lanes, id) && !own(store.state.lanes, id)!.host);
       const live = configured.length === 1 ? liveSimulator(configured[0]) : undefined;
       return live && { laneId: live.lane.id, sim: live.sim };
-    }) : undefined;
-    if (config) repositoryCanvas(config);
-    share?.start(); broadcast?.start();
-    if (share) comparisons.sweep();
-    if (broadcast) void rescaleHelper(store.dir);
+    });
+    // A room that names another owner, or this Mac as another canvas does: that share stops and says why; it stays
+    // listed for its status, its name not this Mac's.
+    share.onRefused = () => { broadcast.stop(); lanes.loadHere(me.id); };
+    shares.set(key, { share, broadcast });
+    repositoryCanvas(config);
+    share.start(); broadcast.start();
+    comparisons.sweep();
+    void rescaleHelper(store.dir);
   };
   /**
    * The shared project is a checkout of a repository whose canvas this is: its committed file says so for the next
@@ -1764,9 +1826,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   };
   const rooms = options.rooms ?? process.env.AVEC_ROOMS ?? 'https://avec.dev';
   const link = new ShareLink(store.dir, rooms, activateShare);
-  const savedShare = options.share ?? readShareConfig(store.dir);
-  // Legacy all-project links must be scoped explicitly before they can resume.
-  if (savedShare && !savedShare.paused && (savedShare.laneId || options.share)) activateShare(savedShare);
+  // Every project's saved link that is not paused, and a link given to this daemon. Legacy all-project links must be
+  // scoped explicitly before they can resume.
+  const saved = options.share ? [options.share] : savedShares(store.dir);
+  for (const config of saved) if (!config.paused && (config.laneId || options.share)) activateShare(config);
 
   /** Whose a lane is, by the name they last wrote under. */
   function ownerName(lane: Lane): string {
@@ -1799,11 +1862,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     return new Promise<void>((resolve) => {
       wakes.stop();
       runs.close();
+      iterations.close();
       chats.stop();
       approvals.stop();
-      share?.stop();
+      for (const key of [...shares.keys()]) deactivateShare(key);
+      levels.stop();
       comparisons.stop();
-      broadcast?.stop();
       for (const ws of [...sockets.clients, ...touches.clients]) ws.terminate();
       sockets.close();
       touches.close();
@@ -1815,7 +1879,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     });
   };
 
-  return { port, store, lanes, runs, iterations, web, me, ownerKey: key, viewKey: viewSecret, agentKey: agentSecret, hot, get share() { return share; }, close };
+  return { port, store, lanes, runs, iterations, web, me, ownerKey: key, viewKey: viewSecret, agentKey: agentSecret, hot, get share() { return anyShare(); }, shareOf, close };
+}
+
+/** A share's status for the open `/health`: who says this Mac is theirs, with emails, is for the owner's routes only. */
+function openStatus<T extends { ownerConflict?: unknown }>(status: T): Omit<T, 'ownerConflict'> {
+  const { ownerConflict: _, ...rest } = status;
+  return rest;
 }
 
 /** Owner routes are everything but these and `/health`. Hooks and the plugin's tools call these with the agent key. */
