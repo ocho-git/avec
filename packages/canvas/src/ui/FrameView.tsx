@@ -27,6 +27,8 @@ interface FrameViewProps {
   scroll?: number;
   /** Makes each copy its own download, so the speed check does not share one decoded image. */
   bust?: string | undefined;
+  /** A picture of an older version, shown dimmed until this version's is drawn. */
+  behind?: boolean;
 }
 
 function srcFor(frame: Frame, base: string, devicePixels: number, bust?: string): string {
@@ -47,7 +49,7 @@ const release = (el: HTMLImageElement | null) => () => {
 };
 
 /** One still on the surface, with its lines above it. Positions are in world units; the layer does the zoom. */
-export const FrameView = memo(function FrameView({ tileController, placed, lines, detail, devicePixels, imageBase, rounded, selected, compareWith, scroll = 0, bust }: FrameViewProps) {
+export const FrameView = memo(function FrameView({ tileController, placed, lines, detail, devicePixels, imageBase, rounded, selected, compareWith, scroll = 0, bust, behind }: FrameViewProps) {
   const frame = useSettled(placed.frame, srcFor(placed.frame, imageBase, devicePixels, bust));
   const host = useRef<HTMLDivElement>(null);
   const src = srcFor(frame, imageBase, devicePixels, bust);
@@ -78,6 +80,7 @@ export const FrameView = memo(function FrameView({ tileController, placed, lines
       data-subject={subjectKey(frame.subject)}
       data-detail={detail}
       data-selected={selected || undefined}
+      data-behind={behind || undefined}
       data-card={detail !== 'none' || undefined}
       // A web state's card is wide (its viewports sit side by side): the rings hug the page inside it instead.
       data-ring={frame.web ? 'still' : undefined}

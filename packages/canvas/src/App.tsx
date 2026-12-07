@@ -1,4 +1,4 @@
-import { DUO_SIZES, SIZE_ORDER, representativeWebScreens, sizeOf, subjectKey, webTemplateGroups } from '@avec/protocol';
+import { DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf, subjectKey, webTemplateGroups } from '@avec/protocol';
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -253,8 +253,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const stills = laneId ? framesAsOf(state, laneId, picked ?? undefined) : [];
     // The Duo is offered as soon as the map has it: choosing it is what boots its simulator.
     const duo = !!map?.app.devices?.some(g => g.family === 'duo');
-    if (!stills.some(f => f.subject.size) && !duo) return { sizes: [] as string[], ownSize: undefined };
-    const names = new Set([...stills.flatMap(f => { const n = sizeOf(f); return n ? [n] : []; }), ...(duo ? DUO_SIZES : [])]);
+    // Other sizes are drawn when someone chooses one, so the map's sizes are offered before any picture of them exists.
+    const offered = map?.app.previewHost ? mapSizes(map).map(s => s.name) : [];
+    if (!stills.some(f => f.subject.size) && !duo && !offered.length) return { sizes: [] as string[], ownSize: undefined };
+    const names = new Set([...stills.flatMap(f => { const n = sizeOf(f); return n ? [n] : []; }), ...(duo ? DUO_SIZES : []), ...offered]);
     return { sizes: SIZE_ORDER.filter(n => names.has(n)), ownSize: stills.map(f => f.subject.size ? undefined : sizeOf(f)).find(Boolean) };
   }, [state, revs.frames, laneId, picked, map]);
   const frames = useMemo(() => {
@@ -277,9 +279,38 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (!laneId) return;
     // The Duo chosen (or all sizes) asks for its pictures even before there are any.
     const duoAsked = (deviceSize === 'all' || deviceSize.startsWith('iPhone Duo')) && sizes.some(n => n.startsWith('iPhone Duo'));
-    inViewTimer.current = setTimeout(() => store.sendInView(laneId, [...new Set([...shown.filter(f => f.laneId === laneId).map(f => subjectKey(f.subject)), ...(duoAsked ? [`screen:*@${deviceSize === 'all' ? DUO_SIZES[0] : deviceSize}`] : [])])]), 250);
-  }, [store, laneId, deviceSize, sizes]);
+    // The size chosen (every size, for all of them) is asked for even before there are pictures of it: the Mac draws
+    // another size only when someone wants it.
+    const chosen = deviceSize === 'all' ? sizes.filter(n => n !== ownSize && !n.startsWith('iPhone Duo')) : deviceSize !== 'own' && sizes.includes(deviceSize) && !deviceSize.startsWith('iPhone Duo') ? [deviceSize] : [];
+    inViewTimer.current = setTimeout(() => {
+      const keys = [...new Set([...shown.filter(f => f.laneId === laneId).map(f => subjectKey(f.subject)), ...(duoAsked ? [`screen:*@${deviceSize === 'all' ? DUO_SIZES[0] : deviceSize}`] : []), ...chosen.map(n => `screen:*@${n}`)])];
+      lastInView.current = { laneId, keys };
+      store.sendInView(laneId, keys);
+    }, 250);
+  }, [store, laneId, deviceSize, sizes, ownSize]);
+  // Said again every few minutes while the page is open: the Mac forgets a page's view after ten quiet minutes.
+  const lastInView = useRef<{ laneId: string; keys: string[] } | undefined>(undefined);
+  useEffect(() => {
+    const again = setInterval(() => { const last = lastInView.current; if (last) store.sendInView(last.laneId, last.keys); }, 4 * 60_000);
+    return () => clearInterval(again);
+  }, [store]);
   /* eslint-enable react-hooks/exhaustive-deps */
+
+  // Another size shows its older picture, dimmed, until this version's is drawn: the project's own size of the same
+  // screen is newer than it.
+  const behind = useMemo(() => {
+    const out = new Set<Id>();
+    if (!laneId) return out;
+    const n = (id: Id) => state.versions[id]?.n ?? 0;
+    const ownAt = new Map<string, number>();
+    for (const f of framesAsOf(state, laneId, picked ?? undefined)) if (!f.subject.size && !f.subject.flowId) ownAt.set(subjectKey(f.subject), n(f.versionId));
+    for (const f of frames) {
+      if (!f.subject.size || f.subject.size.startsWith('iPhone Duo')) continue;
+      const own = ownAt.get(subjectKey({ ...f.subject, size: undefined }));
+      if (own !== undefined && own > n(f.versionId)) out.add(f.id);
+    }
+    return out;
+  }, [state, revs.frames, laneId, picked, frames]);
 
   // While "changed" is on, what it showed stays, even as it is looked at. New changes join it.
   const kept = useRef<Set<Id>>(new Set());
@@ -1493,6 +1524,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         strokes={strokes}
         media={media}
         compares={compares}
+        behind={behind}
         tool={tool}
         inkColor={ink}
         onStroke={onStroke}

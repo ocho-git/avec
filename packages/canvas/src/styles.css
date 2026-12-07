@@ -372,6 +372,12 @@ body {
   color: var(--faint);
 }
 
+/* A size not drawn for this version yet: its older picture, quiet, until the new one comes. */
+.frame[data-behind] .frame-still {
+  opacity: 0.45;
+  transition: opacity 200ms ease-out;
+}
+
 .frame-version {
   flex: 0 0 auto;
   margin-left: auto;

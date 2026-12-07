@@ -54,6 +54,8 @@ interface SurfaceProps {
   media: readonly Media[];
   /** Stills shown as before and after, by frame id. */
   compares: ReadonlyMap<Id, Compare>;
+  /** Pictures of an older version shown until this version's are drawn, by frame id. */
+  behind?: ReadonlySet<Id>;
   /** The mark in a changed still's header was pressed. */
   /** Frames this viewer has not looked at. */
   tool: Tool;
@@ -967,6 +969,7 @@ export function Surface(props: SurfaceProps) {
               compareWith={comparing ? { frame: comparing.before, label: comparing.label } : undefined}
               scroll={tallFor(placed) ? scrolls.current.get(placed.key) ?? 0 : 0}
               bust={copy}
+              behind={props.behind?.has(placed.frame.id)}
             />
           );
         })}
