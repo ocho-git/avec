@@ -7669,7 +7669,7 @@ button:disabled {
   border: calc(var(--u) * 3) solid #e5a50a;
   border-top-color: transparent;
   border-radius: 50%;
-  transform: rotate(45deg);
+  transform: scaleX(-1) rotate(45deg);
 }
 
 .lw-tab {
@@ -7705,68 +7705,554 @@ button:disabled {
   font-size: calc(var(--u) * 19.5);
 }
 
-/* The canvas: its own page in a frame, covered until asked, so scrolling the page passes over it. */
-.landing-window {
+/* The canvas, drawn: three screens of one branch at a size you can read, and the thread asked on it. Sizes are in
+   cqw of the browser pane, so it scales with the window; text stays at sizes you can read. */
+.mc {
   position: relative;
   container-type: inline-size;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
   background: var(--surface);
 }
 
-.landing-window iframe {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  pointer-events: none;
-}
-
-.landing-window[data-live] iframe {
-  pointer-events: auto;
-}
-
-/* The button sits at the top, level with the canvas's corner bars: a thread card always opens below them (BELOW_BARS), so it is never covered. */
-.landing-window-cover {
+.mc-bar {
   position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: start center;
-  padding-top: 18px;
-  cursor: pointer;
-  background: transparent;
+  z-index: 3;
+  top: 12px;
+  left: 12px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-/* A phone-wide canvas has no room between its bars, and opens a thread as a sheet from the bottom: the button goes just below the bars. */
-@container (max-width: 520px) {
-  .landing-window-cover {
-    padding-top: 84px;
-  }
-}
-
-.landing-window-cta {
+.mc-app,
+.mc-branches {
   display: inline-flex;
   align-items: center;
-  height: 40px;
-  padding: 0 18px;
-  border-radius: 999px;
-  background: var(--text);
-  color: var(--panel);
-  font-size: 14px;
-  font-weight: 500;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
-  transition: transform 200ms var(--ease);
+  height: 36px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--hairline), 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.mc-app {
+  gap: 8px;
+  padding: 0 12px 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mc-app svg {
+  height: 13px;
+  width: auto;
+}
+
+.mc-branches {
+  gap: 2px;
+  padding: 3px;
+}
+
+.mc-branch {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--dim);
+  cursor: pointer;
+  transition: background-color 150ms var(--ease), color 150ms var(--ease);
+}
+
+.mc-branch[aria-checked='true'] {
+  background: var(--press);
+  color: var(--text);
+}
+
+.mc-full {
+  margin-left: auto;
+  font-size: 12.5px;
+  color: var(--dim);
+  text-decoration: none;
 }
 
 @media (hover: hover) {
-  .landing-window-cover:hover .landing-window-cta {
-    transform: scale(1.04);
+  .mc-branch:hover,
+  .mc-full:hover {
+    color: var(--text);
   }
 }
 
-.landing-window-cover:focus-visible .landing-window-cta {
+.mc-stage {
+  position: absolute;
+  inset: 64px 0 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 4cqw;
+  padding-top: 2.5cqw;
+  animation: mc-in 260ms var(--ease);
+}
+
+.mc-screen {
+  width: 25cqw;
+  margin: 0;
+}
+
+.mc-screen figcaption {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0 2px 8px;
+  font-size: 12.5px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.mc-version {
+  color: var(--accent);
+}
+
+.mc-phone {
+  position: relative;
+  aspect-ratio: 390 / 844;
+}
+
+.mc-phone img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 2.4cqw;
+  box-shadow: 0 0 0 1px var(--hairline), 0 6px 20px rgba(0, 0, 0, 0.08);
+}
+
+.mc-phone .mc-after {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  box-shadow: none;
+  transition: opacity 500ms var(--ease), clip-path 700ms var(--ease);
+}
+
+.mc-phone .mc-after[data-on] {
+  opacity: 1;
+}
+
+.mc-phone[data-dragging] .mc-after,
+.mc-phone[data-dragging] .mc-split-line {
+  transition: none;
+}
+
+/* The new version's outline, drawn over both halves so the divider never cuts it. */
+.mc-screen[data-changed] .mc-phone::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  border-radius: 2.4cqw;
+  box-shadow: 0 0 0 2px var(--accent);
+  pointer-events: none;
+}
+
+/* Before and after: a divider you drag across the screen. */
+.mc-split {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
+
+.mc-split-line {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: left 700ms var(--ease), opacity 300ms var(--ease);
+}
+
+.mc-split-line[data-shown] {
+  opacity: 1;
+}
+
+.mc-split-knob {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--hairline), 0 4px 12px rgba(0, 0, 0, 0.16);
+  transform: translate(-50%, -50%);
+}
+
+.mc-split-knob::before,
+.mc-split-knob::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border: solid var(--text);
+  border-width: 0 0 1.5px 1.5px;
+}
+
+.mc-split-knob::before {
+  left: 7px;
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.mc-split-knob::after {
+  right: 7px;
+  transform: translateY(-50%) rotate(-135deg);
+}
+
+.mc-split:focus-visible ~ .mc-split-line .mc-split-knob,
+.mc-split-line:has(~ .mc-split:focus-visible) .mc-split-knob {
   outline: 2px solid var(--accent);
-  outline-offset: 3px;
+  outline-offset: 2px;
+}
+
+.mc-split-tag {
+  position: absolute;
+  z-index: 1;
+  bottom: 3%;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 300ms var(--ease);
+}
+
+.mc-split-tag[data-side='before'] {
+  left: 4%;
+}
+
+.mc-split-tag[data-side='after'] {
+  right: 4%;
+}
+
+.mc-split-tag[data-shown] {
+  opacity: 1;
+}
+
+/* A comment's pin: the first letter of who asked, on the spot they asked about. */
+.mc-pin {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  border-radius: 14px 14px 14px 4px;
+  background: var(--text);
+  color: var(--panel);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 0 0 2px var(--panel), 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+
+.mc-pin:not([data-open])::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  box-shadow: 0 0 0 2px var(--text);
+  animation: mc-pulse 1800ms var(--ease) infinite;
+}
+
+.mc-thread {
+  position: absolute;
+  z-index: 4;
+  width: clamp(250px, 33cqw, 300px);
+  margin-top: -14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--hairline), 0 12px 32px rgba(0, 0, 0, 0.14);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  animation: mc-in 200ms var(--ease);
+}
+
+/* Beside the phone, never over it: the screen that changes stays in view. */
+.mc-thread[data-side='right'] {
+  left: calc(100% + 18px);
+}
+
+.mc-thread[data-side='left'] {
+  right: calc(100% + 18px);
+}
+
+.mc-comment {
+  margin: 0;
+}
+
+.mc-comment + .mc-comment {
+  margin-top: 10px;
+}
+
+.mc-who {
+  display: block;
+  margin-bottom: 2px;
+  font-weight: 600;
+}
+
+.mc-mention {
+  color: var(--accent);
+}
+
+.mc-reply {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+  animation: mc-in 260ms var(--ease);
+}
+
+.mc-send {
+  height: 32px;
+  margin-top: 10px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--panel);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mc-compose {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 18px;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.mc-field {
+  flex: 1;
+  min-width: 0;
+  min-height: 1.45em;
+  margin: 0;
+  padding: 4px 0;
+}
+
+.mc-caret {
+  display: inline-block;
+  width: 1.5px;
+  height: 1.1em;
+  margin-left: 1px;
+  vertical-align: -0.15em;
+  background: currentColor;
+  animation: mc-blink 1s steps(1) infinite;
+}
+
+@keyframes mc-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.mc-send-round {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--text);
+  color: var(--panel);
+  cursor: pointer;
+  transition: opacity 160ms var(--ease), transform 120ms var(--ease);
+}
+
+.mc-send-round:active,
+.mc-send-round[data-pressing] {
+  transform: scale(0.88);
+}
+
+.mc-send-round .lw-i {
+  width: 16px;
+  height: 16px;
+}
+
+.mc-send-round:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.mc-send-round:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.mc-working {
+  animation: mc-breathe 1200ms ease-in-out infinite;
+}
+
+.lw-dots {
+  display: grid;
+  grid-template-columns: repeat(2, calc(var(--u) * 6));
+  gap: calc(var(--u) * 4);
+  margin-right: calc(var(--u) * 4);
+}
+
+.lw-dots i {
+  width: calc(var(--u) * 6);
+  height: calc(var(--u) * 6);
+  border-radius: 50%;
+  background: #d97757;
+  opacity: 0.3;
+  animation: lw-dot 1200ms var(--ease) infinite;
+}
+
+/* Clockwise: top left, top right, bottom right, bottom left. */
+.lw-dots i:nth-child(2) {
+  animation-delay: 300ms;
+}
+.lw-dots i:nth-child(4) {
+  animation-delay: 600ms;
+}
+.lw-dots i:nth-child(3) {
+  animation-delay: 900ms;
+}
+
+@keyframes lw-dot {
+  0%,
+  50%,
+  100% {
+    opacity: 0.3;
+    transform: scale(0.8);
+  }
+  20% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.lw-shimmer {
+  background: linear-gradient(90deg, var(--dim) 0 40%, var(--text) 50%, var(--dim) 60% 100%) 100% 0 / 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: lw-shimmer 1600ms linear infinite;
+}
+
+@keyframes lw-shimmer {
+  to {
+    background-position: 0 0;
+  }
+}
+
+.lw-time {
+  margin-left: calc(var(--u) * 4);
+  font-variant-numeric: tabular-nums;
+}
+
+.mc-working {
+  margin: 10px 0 0;
+  color: var(--dim);
+}
+
+.mc-again {
+  margin-top: 8px;
+  padding: 0;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.mc-send:focus-visible,
+.mc-again:focus-visible,
+.mc-pin:focus-visible,
+.mc-branch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.lw-in {
+  animation: mc-in 260ms var(--ease);
+}
+
+@keyframes mc-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes mc-pulse {
+  from {
+    opacity: 0.6;
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+
+@keyframes mc-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* A narrow pane: the branch names come first, and the link to the full canvas waits for more room. */
+/* A narrow pane: only the screen the thread is on, with the thread beside it. */
+@container (max-width: 560px) {
+  .mc-full,
+  .mc-app {
+    display: none;
+  }
+  .mc-stage {
+    inset: 58px 0 0;
+    justify-content: flex-start;
+    padding-left: 5cqw;
+  }
+  .mc-screen:not([data-asked]) {
+    display: none;
+  }
+  .mc-screen {
+    width: 31cqw;
+  }
+  .mc-thread[data-side] {
+    left: calc(100% + 3cqw);
+    right: auto;
+    width: 60cqw;
+    min-width: 0;
+    padding: 10px 12px;
+    font-size: 12.5px;
+  }
+  .mc-send-round {
+    width: 24px;
+    height: 24px;
+  }
+  .mc-compose {
+    padding-left: 10px;
+  }
 }
 
 .landing-change {
@@ -7907,16 +8393,49 @@ button:disabled {
   }
 }
 
+/* Safari's address bar: only on a phone, where the canvas stands alone. */
+.lw-safari {
+  display: none;
+}
+
 @media (max-width: 900px) {
   .lw {
     --u: 0.72px;
     grid-template-columns: minmax(0, 1fr);
     aspect-ratio: auto;
   }
+  .lw-left,
+  .lw-tabs,
+  .lw-toolbar {
+    display: none;
+  }
   .lw-right {
     border-left: 0;
-    border-top: 1px solid var(--hairline);
-    height: 420px;
+    height: 600px;
+  }
+  .lw-safari {
+    display: flex;
+    justify-content: center;
+    flex: 0 0 auto;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .lw-safari-url {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    height: 36px;
+    border-radius: 12px;
+    background: var(--press);
+    font-size: 14px;
+    color: var(--text);
+  }
+  .lw-safari-url .lw-i {
+    width: 14px;
+    height: 14px;
+    color: var(--dim);
   }
   .lw-chat {
     padding-bottom: calc(var(--u) * 26);
@@ -7927,7 +8446,19 @@ button:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .landing-window-cta {
+  .mc-stage,
+  .mc-thread,
+  .mc-reply,
+  .lw-in,
+  .mc-working,
+  .lw-working,
+  .lw-dots i,
+  .lw-shimmer,
+  .mc-pin::after {
+    animation: none;
+  }
+  .mc-phone .mc-after,
+  .mc-split-line {
     transition: none;
   }
   .landing-sheet,

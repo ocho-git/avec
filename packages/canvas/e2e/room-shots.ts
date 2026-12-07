@@ -129,7 +129,7 @@ try {
       }
     }
   }
-    // By screen (slice 3): the demo's three branches as three checkouts of one repository, on Teo's and Mira's Macs,
+    // By screen (slice 3): the demo's three branches as three checkouts of one repository, on Teo's and Jip's Macs,
     // each still compared with main's as their Macs would say it. Rows show main's stills and only what differs.
   if (only === 'rows') {
     const out = join(docs, 'together');
@@ -159,7 +159,7 @@ try {
       if (!others.has(String(v.laneId))) others.set(String(v.laneId), distances[d++ % distances.length]!);
       v.base = { branch: 'main', commit: 'a'.repeat(40), ...others.get(String(v.laneId))! };
     }
-    // Fold on merge (slice 7), with --fold: Mira's activity-list had work of its own, then is merged into main, whose
+    // Fold on merge (slice 7), with --fold: Jip's activity-list had work of its own, then is merged into main, whose
     // checkout has made the merge's version and not captured it yet.
     const fold = process.argv.includes('--fold');
     if (fold) {

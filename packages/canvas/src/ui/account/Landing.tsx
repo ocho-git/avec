@@ -1,9 +1,9 @@
 // avec.dev for someone not signed in: what Avec is and why you would want it, a prompt that sets it up from inside
 // Claude Code, a sample canvas to look around in, one change from comment to new version, and a way to sign in.
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RoomApi } from '../../auth/api.ts';
 import { releaseNotes, VERSION } from '../../release.ts';
-import { STORY } from './demo-story.ts';
+import { PANE, STORY } from './demo-story.ts';
 import { isEmailSignInLink } from '../../route.ts';
 import { CheckIcon, CloseIcon } from '../icons.tsx';
 import { Logo } from '../Logo.tsx';
@@ -24,12 +24,14 @@ export const PROMPT = `Set up Avec for this app.
 4. Tell me to click Share in the project's canvas when I want others to see it.`;
 
 /**
- * The demo is Coin, a made-up money app (examples/coin), on a canvas built by fixtures/demo.ts. It opens on the
- * thread the landing page tells: Mira asking for a bigger balance, and Claude's change.
+ * The demo is Coin, a made-up money app (examples/coin), on a canvas built by fixtures/demo.ts. The full canvas opens
+ * on the balance thread the pane tells: Michel asking for a bigger balance, Jip handing it to Claude, and the change.
  */
-const DEMO = `/demo#thread=${STORY.thread}`;
-/** On a narrower page the frame is too small for a thread beside the screens: it opens on all of them instead. */
-const DEMO_WIDE = '(min-width: 1100px)';
+const DEMO = `/demo#thread=${PANE[0]!.thread.id}`;
+/** The full canvas for each branch of the drawn one. */
+const FULL: Record<string, string> = { main: DEMO, 'send-redesign': '/demo#lane=lane_coin_send', 'activity-list': '/demo#lane=lane_coin_activity' };
+/** How long Claude "works" in the drawn canvas before its reply and the new still land. */
+const WORK_MS = 2800;
 
 export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void }) {
   // Back from a sign-in link sent by email: the sheet opens by itself, so the sign-in can finish.
@@ -72,11 +74,12 @@ export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void 
           <h2 id="change-title" className="landing-h2">
             One change, start to finish
           </h2>
-          <p className="landing-sub">From the same canvas. {STORY.who} asked on the screen itself; Claude changed the code on the Mac that runs the branch and took the screen again.</p>
+          <p className="landing-sub">From the same canvas. You ask on the screen itself; Claude changes the code on the Mac that runs the branch and updates the screenshots in Avec.</p>
           <div className="landing-steps">
             <Shot src={STORY.before} label="Before" />
             <div className="landing-thread">
               <Bubble who={STORY.who} text={STORY.ask} />
+              <Bubble who={STORY.tag.who} text={STORY.tag.text} />
               <Bubble who="Claude" agent text={STORY.reply} />
               <p className="landing-thread-note">The reply is one line, with the before and after attached.</p>
             </div>
@@ -85,7 +88,7 @@ export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void 
         </section>
 
         <footer className="landing-foot">
-          <span>Made by Jip van der Velde, for a few friends.</span>
+          <span>♥ Make AI collaborative again. By <a href="https://ocho.so">Ocho</a>.</span>
           <span className="landing-foot-links">
             <a href={GITHUB}>GitHub</a>
             <a href={X}>@jipvandervelde</a>
@@ -163,16 +166,74 @@ function Prompt() {
 
 /**
  * Avec inside the Claude app, drawn to its proportions: the conversation on the left, the canvas in a browser tab on
- * the right. The conversation is the demo canvas's own thread (Mira's ask and Claude's reply); the canvas is live.
- * It takes the pointer only once asked, so the page still scrolls past it; on a phone it opens on its own page.
+ * the right. The canvas is drawn, not the real one: three of Coin's screens per branch at a size you can read, and the
+ * one thread asked on that branch. Send it to Claude and the conversation on the left runs, the reply lands in the
+ * thread and the screen changes to its next version. The real canvas is one link away. On a phone the conversation
+ * goes, and the canvas sits in a Safari window of its own.
  */
+type Step = 'asked' | 'working' | 'done';
+
 function Demo() {
-  const [live, setLive] = useState(false);
-  const [src] = useState(() => (matchMedia(DEMO_WIDE).matches ? DEMO : '/demo'));
-  const open = () => {
-    if (matchMedia('(max-width: 900px), (pointer: coarse)').matches) location.assign(DEMO);
-    else setLive(true);
+  const [branch, setBranch] = useState(0);
+  const [step, setStep] = useState<Step>('asked');
+  const [open, setOpen] = useState(true);
+  const lane = PANE[branch]!;
+  const thread = lane.thread;
+  // Your reply types itself into the field; you only send it.
+  const [typed, setTyped] = useState(0);
+  const [pressing, setPressing] = useState(false);
+  // Typing waits until the canvas is on screen, so it is not over before anyone looks.
+  const [seen, setSeen] = useState(false);
+  const mc = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = mc.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([e]) => e?.isIntersecting && (setSeen(true), io.disconnect()), { threshold: 0.5 });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  const reply = thread.tag?.text ?? '';
+  useEffect(() => {
+    if (step !== 'asked' || !open || !reply || !seen) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return setTyped(reply.length);
+    setTyped(0);
+    setPressing(false);
+    let n = 0;
+    // Typed, a beat, then Send is pressed for you.
+    const send = () => {
+      setPressing(true);
+      t = setTimeout(() => setStep('working'), 160);
+    };
+    let t = setTimeout(function next() {
+      setTyped(++n);
+      t = n < reply.length ? setTimeout(next, 45) : setTimeout(send, 800);
+    }, 700);
+    return () => clearTimeout(t);
+  }, [step, open, reply, seen]);
+  useEffect(() => {
+    if (step !== 'working') return;
+    const t = setTimeout(() => setStep('done'), WORK_MS);
+    return () => clearTimeout(t);
+  }, [step]);
+  // Once the new version is in, a divider slides to the middle: before on the left, after on the right, yours to drag.
+  const [split, setSplit] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    setSplit(0);
+    if (step !== 'done') return;
+    const t = setTimeout(() => setSplit(50), 900);
+    return () => clearTimeout(t);
+  }, [step, branch]);
+  // The stills a branch can show, loaded before they are needed so a switch or a change never waits on the network.
+  useEffect(() => {
+    for (const l of PANE) for (const src of [...l.screens.map((s) => s.src), l.thread.before]) new Image().src = src;
+  }, []);
+  const choose = (i: number) => {
+    setBranch(i);
+    setStep('asked');
+    setOpen(true);
   };
+  const screen = PANE[branch]!.screens[thread.screen]!.title;
   return (
     <section className="landing-demo" aria-label="Avec inside Claude">
       <div className="landing-app">
@@ -197,22 +258,37 @@ function Demo() {
                 <Ico d={LIST} />
               </span>
             </div>
-            <div className="lw-chat">
+            <div className="lw-chat" aria-live="polite">
               <p className="lw-you">Set up Avec for this app.</p>
               <p className="lw-claude">Avec is running, and your canvas is open in the browser tab.</p>
               <p className="lw-tool">
                 Ran 2 commands <Ico d={CHEVRON_RIGHT} small />
               </p>
-              <p className="lw-you">
-                <span className="lw-who">
-                  {STORY.who}, on {STORY.screen}
-                </span>
-                {STORY.ask}
-              </p>
-              <p className="lw-tool">
-                Edited app.js and styles.css <Ico d={CHEVRON_RIGHT} small />
-              </p>
-              <p className="lw-claude">{STORY.reply}</p>
+              {step !== 'asked' && (
+                <Fragment key={`ask-${branch}`}>
+                  <p className="lw-you lw-in">
+                    <span className="lw-who">
+                      {thread.who}, on {screen}
+                    </span>
+                    {thread.ask}
+                  </p>
+                  {thread.tag && (
+                    <p className="lw-you lw-in">
+                      <span className="lw-who">{thread.tag.who}</span>
+                      {thread.tag.text}
+                    </p>
+                  )}
+                </Fragment>
+              )}
+              {step === 'working' && <Working />}
+              {step === 'done' && (
+                <>
+                  <p className="lw-tool lw-in">
+                    Edited app.js and styles.css <Ico d={CHEVRON_RIGHT} small />
+                  </p>
+                  <p className="lw-claude lw-in">{thread.reply}</p>
+                </>
+              )}
             </div>
             <div className="lw-compose" aria-hidden="true">
               <Ico d={PLUS} />
@@ -254,19 +330,161 @@ function Demo() {
                 <Ico d={DOTS} heavy />
               </span>
             </div>
-            <div className="landing-window" data-live={live || undefined}>
-              <iframe src={src} title="A sample canvas: Coin, a made-up money app" loading="lazy" tabIndex={live ? 0 : -1} />
-              {!live && (
-                <button type="button" className="landing-window-cover" onClick={open}>
-                  <span className="landing-window-cta">Look around</span>
-                </button>
-              )}
+            <div className="lw-safari" aria-hidden="true">
+              <span className="lw-safari-url">
+                <Ico d={LOCK} small />
+                avec.dev
+              </span>
+            </div>
+            <div className="mc" ref={mc}>
+              <div className="mc-bar">
+                <span className="mc-app">
+                  <Logo />
+                  <span>Coin</span>
+                </span>
+                <div className="mc-branches" role="radiogroup" aria-label="Branch">
+                  {PANE.map((l, i) => (
+                    <button key={l.branch} type="button" role="radio" aria-checked={i === branch} className="mc-branch" onClick={() => choose(i)}>
+                      {l.branch}
+                    </button>
+                  ))}
+                </div>
+                <a className="mc-full" href={FULL[lane.branch]}>
+                  Open the canvas
+                </a>
+              </div>
+              <div className="mc-stage" key={lane.branch}>
+                {lane.screens.map((s, i) => {
+                  const asked = i === thread.screen;
+                  const after = asked && step === 'done';
+                  return (
+                    <figure className="mc-screen" key={s.title} data-asked={asked || undefined} data-changed={after || undefined}>
+                      <figcaption>
+                        {s.title}
+                        {asked && <span className="mc-version">{after ? 'New version' : step === 'working' ? 'Claude is working' : ''}</span>}
+                      </figcaption>
+                      <div className="mc-phone" data-dragging={(asked && dragging) || undefined}>
+                        <img src={asked ? thread.before : s.src} alt={`Coin, ${s.title}`} draggable={false} />
+                        {asked && <img src={s.src} alt="" aria-hidden={!after} className="mc-after" data-on={after || undefined} draggable={false} style={after ? { clipPath: `inset(0 0 0 ${split}%)` } : undefined} />}
+                        {after && (
+                          <>
+                            <span className="mc-split-line" data-shown={split > 0 || undefined} style={{ left: `${split}%` }} aria-hidden="true">
+                              <span className="mc-split-knob" />
+                            </span>
+                            <span className="mc-split-tag" data-side="before" data-shown={split > 0 || undefined}>
+                              Before
+                            </span>
+                            <span className="mc-split-tag" data-side="after" data-shown={split > 0 || undefined}>
+                              After
+                            </span>
+                            <input
+                              type="range"
+                              className="mc-split"
+                              min={0}
+                              max={100}
+                              value={split}
+                              aria-label="Before and after"
+                              onChange={(e) => setSplit(Number(e.target.value))}
+                              onPointerDown={() => setDragging(true)}
+                              onPointerUp={() => setDragging(false)}
+                              onBlur={() => setDragging(false)}
+                            />
+                          </>
+                        )}
+                        {asked && (
+                          <button
+                            type="button"
+                            className="mc-pin"
+                            style={{ left: `${thread.pin.x * 100}%`, top: `${thread.pin.y * 100}%` }}
+                            data-open={open || undefined}
+                            aria-label={`${thread.who}'s comment on ${s.title}`}
+                            aria-expanded={open}
+                            onClick={() => setOpen(!open)}
+                          >
+                            {thread.who[0]}
+                          </button>
+                        )}
+                        {asked && open && (
+                          <div className="mc-thread" data-side={i === lane.screens.length - 1 ? 'left' : 'right'} style={{ top: `${thread.pin.y * 100}%` }}>
+                            <p className="mc-comment">
+                              <span className="mc-who">{thread.who}</span>
+                              <Mention text={thread.ask} />
+                            </p>
+                            {thread.tag && step !== 'asked' && (
+                              <p className="mc-comment lw-in">
+                                <span className="mc-who">{thread.tag.who}</span>
+                                <Mention text={thread.tag.text} />
+                              </p>
+                            )}
+                            {step === 'asked' && thread.tag && (
+                              <div className="mc-compose">
+                                <p className="mc-field" aria-label={`'s reply`}>
+                                  <Mention text={reply.slice(0, typed)} />
+                                  {typed < reply.length && <span className="mc-caret" aria-hidden="true" />}
+                                </p>
+                                <button type="button" className="mc-send-round" data-pressing={pressing || undefined} aria-label="Send" disabled={typed < reply.length} onClick={() => setStep('working')}>
+                                  <Ico d={ARROW_UP} heavy small />
+                                </button>
+                              </div>
+                            )}
+                            {step === 'asked' && !thread.tag && (
+                              <button type="button" className="mc-send" onClick={() => setStep('working')}>
+                                Send to Claude
+                              </button>
+                            )}
+                            {step === 'working' && <p className="mc-working">Claude is changing the code on your Mac…</p>}
+                            {step === 'done' && (
+                              <>
+                                <p className="mc-comment mc-reply">
+                                  <span className="mc-who">Claude</span>
+                                  {thread.reply}
+                                </p>
+                                <button type="button" className="mc-again" onClick={() => setStep('asked')}>
+                                  Show it again
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </figure>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>
       </div>
     </section>
   );
+}
+
+/** A comment with its @mention set apart, as the canvas does. */
+/** Claude at work, as Claude draws it: four dots taking turns, the step shimmering, and the seconds so far. */
+function Working() {
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setSecs((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <p className="lw-tool lw-in lw-working">
+      <span className="lw-dots" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+        <i />
+      </span>
+      <span className="lw-shimmer">Editing app.js and styles.css</span>
+      <span className="lw-time">{secs}s</span>
+      <Ico d={CHEVRON_RIGHT} small />
+    </p>
+  );
+}
+
+function Mention({ text }: { text: string }) {
+  const parts = text.split(/(@claude)/);
+  return <>{parts.map((p, i) => (p === '@claude' ? <span key={i} className="mc-mention">{p}</span> : p))}</>;
 }
 
 /** A line icon, 24 units, drawn thin like the app's own. */
@@ -286,6 +504,7 @@ const CHEVRON_RIGHT = 'M10 7l5 5-5 5';
 const SHARE = 'M12 15V3 M8 7l4-4 4 4 M5 11v7a3 3 0 003 3h8a3 3 0 003-3v-7';
 const LIST = 'M9 6h11 M9 12h11 M9 18h11 M4 6h.01 M4 12h.01 M4 18h.01';
 const GLOBE = 'M12 3a9 9 0 100 18 9 9 0 000-18z M3 12h18 M12 3c3 3 3 15 0 18 M12 3c-3 3-3 15 0 18';
+const ARROW_UP = 'M12 19V5 M6 11l6-6 6 6';
 const PLUS = 'M12 5v14 M5 12h14';
 const RELOAD = 'M20 12a8 8 0 11-2.6-5.9 M20 4v5h-5';
 const SCREEN = 'M4 6a2 2 0 012-2h12a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2z M9 21h6';
@@ -294,6 +513,7 @@ const PANEL_RIGHT = 'M6 4h12a3 3 0 013 3v10a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 
 const POINTER = 'M5 4.8l14 6.5-6 2-2.2 6z';
 const PANEL_TOP = 'M6 4h12a3 3 0 013 3v10a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3z M3 10h18';
 const DOTS = 'M5 12h.01 M12 12h.01 M19 12h.01';
+const LOCK = 'M7 11h10a1 1 0 011 1v7a1 1 0 01-1 1H7a1 1 0 01-1-1v-7a1 1 0 011-1z M9 11V8a3 3 0 016 0v3';
 const MIC = 'M12 15a3 3 0 003-3V6a3 3 0 00-6 0v6a3 3 0 003 3z M6 11a6 6 0 0012 0 M12 17v4';
 
 function Shot({ src, label }: { src: string; label: string }) {
