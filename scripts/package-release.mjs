@@ -1,14 +1,16 @@
 // Build a self-contained Mac archive with the current Node runtime and prebuilt canvas.
 // No publishing or changes to the user's installation. Run on each supported Mac architecture.
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { pinPluginNode } from '../packages/cli/src/plugin-node.ts';
 import { RELEASE_PUBLIC_KEY } from '../packages/daemon/src/release-key.ts';
 import { withReleaseKey } from './release-key-line.mjs';
-if (process.platform !== 'darwin') throw new Error('Build releases on macOS for their target architecture.');
+/** A refusal is one plain line, not a stack trace. */
+const refuse = (why) => { console.error(why); process.exit(1); };
+if (process.platform !== 'darwin') refuse('Build releases on macOS for their target architecture.');
 const root = resolve(import.meta.dirname, '..');
 // One version, written in several places: the plugin for Claude and for Codex, the marketplace, the tool server.
 const version = JSON.parse(readFileSync(join(root, 'packages/plugin/.claude-plugin/plugin.json'), 'utf8')).version;
@@ -18,17 +20,18 @@ const written = {
   'the marketplace': JSON.parse(readFileSync(join(root, '.claude-plugin/marketplace.json'), 'utf8')).plugins.find((p) => p.name === 'avec')?.version,
   'the tool server': /const VERSION = '([^']+)'/.exec(readFileSync(join(root, 'packages/plugin/bin/tools.mjs'), 'utf8'))?.[1],
 };
-for (const [where, said] of Object.entries(written)) if (said !== version) throw new Error(`The version in ${where} is ${said}, not ${version}. No release was made.`);
+for (const [where, said] of Object.entries(written)) if (said !== version) refuse(`The version in ${where} is ${said}, not ${version}. No release was made.`);
 // Every release is signed: Avec installs by itself only what this key signed. The private key lives outside the
 // repository, at the path AVEC_RELEASE_KEY names (docs/RELEASING.md), and matches the public key in release-key.ts.
 // Checked before anything is built.
-const keyPath = process.env.AVEC_RELEASE_KEY ? resolve(process.env.AVEC_RELEASE_KEY) : undefined;
-if (!keyPath) throw new Error('Set AVEC_RELEASE_KEY to the path of the release signing key. See docs/RELEASING.md. No release was made.');
-if (keyPath === root || keyPath.startsWith(root + '/')) throw new Error('The release signing key must live outside the repository. No release was made.');
+// Where `npm run release:key` puts it, unless AVEC_RELEASE_KEY names another place.
+const keyPath = resolve(process.env.AVEC_RELEASE_KEY || join(homedir(), '.avec-release', 'signing-key.pem'));
+if (keyPath === root || keyPath.startsWith(root + '/')) refuse('The release signing key must live outside the repository. No release was made.');
+if (!existsSync(keyPath)) refuse(`No release signing key at ${keyPath}. Make one once with npm run release:key (docs/RELEASING.md), or set AVEC_RELEASE_KEY. No release was made.`);
 const privateKey = createPrivateKey(readFileSync(keyPath, 'utf8'));
-if (privateKey.asymmetricKeyType !== 'ec' || privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw new Error('The release key must be ECDSA P-256, which macOS’s own openssl checks. See docs/RELEASING.md. No release was made.');
-if (!RELEASE_PUBLIC_KEY) throw new Error('Put the public half of the release key in packages/daemon/src/release-key.ts first. See docs/RELEASING.md. No release was made.');
-if (createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString().trim() !== RELEASE_PUBLIC_KEY.trim()) throw new Error('That key does not match the public key in release-key.ts. No release was made.');
+if (privateKey.asymmetricKeyType !== 'ec' || privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1') refuse('The release key must be ECDSA P-256, which macOS’s own openssl checks. See docs/RELEASING.md. No release was made.');
+if (!RELEASE_PUBLIC_KEY) refuse('release-key.ts has no public key. npm run release:key makes the key and writes it in (docs/RELEASING.md). No release was made.');
+if (createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString().trim() !== RELEASE_PUBLIC_KEY.trim()) refuse('That key does not match the public key in release-key.ts. No release was made.');
 execFileSync('npm', ['run', 'build', '-w', '@avec/canvas'], { cwd: root, stdio: 'inherit' });
 const temp = mkdtempSync(join(tmpdir(), 'avec-release-')), stage = join(temp, 'avec');
 const output = resolve(process.argv[2] ?? join(root, 'output', 'releases'));
@@ -74,5 +77,7 @@ try {
   // The one-line install is a download of the release, so the line fetches what that version shipped, not main.
   // With the release key's public half written in, so the one-line install checks the signature too.
   writeFileSync(join(output, 'install.sh'), withReleaseKey(readFileSync(join(root, 'scripts/install.sh'), 'utf8'), RELEASE_PUBLIC_KEY));
-  console.log(`Built and signed ${archive}. Upload it with its .sha256, .sha256.sig and install.sh. No release was published.`);
+  console.log(`Built and signed ${archive}. No release was published. To publish it (both architectures in one release):`);
+  console.log(`  gh release create v${version} ${archive} ${archive}.sha256 ${archive}.sha256.sig ${join(output, 'install.sh')} --title 'Avec ${version}' --notes '…'`);
+  console.log(`  then, from the other Mac's build: gh release upload v${version} <its .tar.gz, .sha256 and .sha256.sig>`);
 } finally { rmSync(temp, { recursive: true, force: true }); }
