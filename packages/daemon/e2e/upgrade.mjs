@@ -39,10 +39,20 @@ const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 writeFileSync(keyFile, pair.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
 const publicPem = pair.publicKey.export({ type: 'spki', format: 'pem' }).toString().trim();
 let cleaned = false;
-/** Removes the key, the scratch worktrees (never left in the repository) and, unless --keep, the scratch folder. Once. */
+/**
+ * Stops every Avec this run started, synchronously, so it runs on Ctrl-C too: those the launchd stand-in keeps (its
+ * records under the scratch folder) and each scratch home's own daemon, the friend's included.
+ */
+function killDaemons() {
+  const launchd = join(S, 'launchd');
+  for (const f of existsSync(launchd) ? readdirSync(launchd).filter((f) => f.endsWith('.json')) : []) { try { process.kill(JSON.parse(readFileSync(join(launchd, f), 'utf8')).pid, 'SIGKILL'); } catch {} }
+  for (const home of ['home', 'friend']) { try { process.kill(Number(readFileSync(join(S, home, 'Library', 'Application Support', 'Avec', 'daemon.pid'), 'utf8')), 'SIGKILL'); } catch {} }
+}
+/** Stops this run's daemons, removes the key, the scratch worktrees (never left in the repository) and, unless --keep, the scratch folder. Once. */
 function cleanUp() {
   if (cleaned) return;
   cleaned = true;
+  killDaemons();
   rmSync(keyDir, { recursive: true, force: true });
   for (const tree of Object.values(trees)) if (existsSync(tree)) spawnSync('git', ['worktree', 'remove', '--force', tree], { cwd: repo });
   spawnSync('git', ['worktree', 'prune'], { cwd: repo });
@@ -248,8 +258,6 @@ try {
   await new Promise((resolve) => { const c = spawn(join(home2, '.local', 'share', 'avec', 'bin', 'avec'), ['stop'], { env: env2 }); c.on('close', resolve); });
 } finally {
   try { await avec(['stop']); } catch {}
-  for (const f of existsSync(join(S, 'launchd')) ? readdirSync(join(S, 'launchd')).filter((f) => f.endsWith('.json')) : []) { try { process.kill(JSON.parse(readFileSync(join(S, 'launchd', f), 'utf8')).pid, 'SIGKILL'); } catch {} }
-  try { process.kill(Number(readFileSync(join(avecHome, 'daemon.pid'), 'utf8')), 'SIGKILL'); } catch {}
   gh.close();
   cleanUp();
   console.log('\n' + results.join('\n'));

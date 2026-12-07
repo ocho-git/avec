@@ -4,34 +4,36 @@
 // someone below level 3 runs as soon as anything builds or serves it: a web dev server reloads it, a Swift macro or
 // build plugin runs at build time, the built app runs in the simulator. So running it counts as starting a process.
 //
-// The rule holds a repository from a moment in time, not a chat:
+// The rule is about trees, not chats:
 //
-// - When such a person's words are handed to an agent here (delivered to a chat, a woken turn, a Codex chat, takes,
-//   or shown to it as a thread's context), their repository is marked: "requests waiting since <time>, from <who>".
-//   The repository is every lane that shares its git folder, worktrees inside and outside its folder, now and later.
-//   The mark is stored at that moment (`mark:<repo>`).
-// - While it is marked, the whole repository is held once anything may have changed in it: a version of any of its
-//   worktrees made since, or a tool that may change files (anything but a short list of reading tools) run by a chat
-//   that was handed the words. Nothing serves it live either (a preview would reload the next edit). Anything that
-//   asks to run makes a version of every worktree first; one Avec cannot read is held, and the card says why.
-// - One card per repository, on one of its worktrees: who asked and since when, the owner's own edits if any, and
-//   every other worktree changed since, each at its newest version. Yes: exactly those versions build and the mark is
-//   cleared; a worktree that changed after the card was asked makes it ask again instead. No: it stays unbuilt and
-//   marked, with "Build it after all" and "Back to normal" (the owner fixed it by hand).
-// - The chat that was handed the words carries the mark into another repository only when it is seen working there
-//   (`held-source:<session>`); that repository is marked the same way from that moment.
-// - While a turn of that chat runs there, a yes is recorded and nothing builds until it ends; a turn that goes quiet
-//   for a few minutes is taken as ended, so the card shows, and counted as having changed files.
+// - Once such a person's words are handed to an agent anywhere in a project (a chat, a woken turn, a Codex chat, takes,
+//   a thread shown as context, a take picked), the project is guarded (`guard:<repo>`): every worktree of its
+//   repository, any project whose folder holds one of them, and any repository inside them. Only the owner's Back to
+//   normal ends it: not a yes, not a turn ending, not time. Kept across a restart; one that cannot be read is guarded.
+// - While guarded, nothing builds or serves the live folder. What runs is a private copy in Avec's folder (tree.ts),
+//   brought up to the live folder when something asks to run, and hashed whole (ignored files and installed packages
+//   included). It runs only when that hash is one the owner approved for that worktree. Right before the process
+//   starts (its abort registered first), the copy is hashed again and checked; nothing changes the copy until it ends.
+// - A tree not approved gets one card for that worktree, updated in place as the tree changes: who asked, guarded since
+//   when, what changed since the last approved tree (file names, for the owner only), with Build this, Don't build and
+//   Back to normal. A yes approves exactly the tree on the card. The owner's own edits ask too.
+// - Hooks and sessions never decide: a chat seen working in another project only guards that one too, and a yes
+//   while a chat works is fine (it approves the tree on the card, not what the chat writes next).
 //
-// Everything is in the store's meta: a restart reads it back exactly. `mayRun` is the one gate every build, capture,
-// preview start, live screen and take asks. Only the Mac's owner answers (`run.allowed`, `run.declined`).
-import { own, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+// `mayRun` is the gate every build, capture, preview start, live screen and take asks; `exec` is where a process
+// starts. Only the Mac's owner answers (`run.allowed`, `run.declined`).
+import { MAX_CHANGES, own, judgedAs, laneOfTake, levelOn, ownsLane, runDeclined, runOpen, type Actor, type Comment, type Id, type Lane, type LogEntry, type RunWait, type Take } from '@avec/protocol';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { rename, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { readMap } from './capture/flows.ts';
+import { avecGitAsync, gitForCopy } from './git.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
-import { guarded } from './guard.ts';
+import { CopyRefused, outputsHash, outputsIn, restoreCopy, wipeOutputs, changedPaths, ensurePrivateDir, hashTree, pointsOutside, syncCopy, under, walk, writeGit, type Forbidden } from './tree.ts';
 
 const system = { kind: 'system' } as const;
 
@@ -62,15 +64,17 @@ export function namesOf(people: readonly Who[]): string {
   const names = people.map((p) => p.name);
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
-const named = (people: Who[]) => ({ by: people[0]!, ...(people.length > 1 ? { others: people.slice(1) } : {}) });
+const named = (people: Who[]) => ({ by: people[0] ?? { id: 'someone', name: 'Someone' }, ...(people.length > 1 ? { others: people.slice(1) } : {}) });
 const unique = (people: Who[]): Who[] => people.filter((p, i) => people.findIndex((q) => q.id === p.id) === i);
-const names = (card: RunWait, people: Who[]) => people.length === 1 + (card.others?.length ?? 0) && people.every((p) => p.id === card.by.id || card.others?.some((o) => o.id === p.id));
+const names = (card: RunWait, people: Who[]) => {
+  const want = people.length ? people : [{ id: 'someone', name: 'Someone' }];
+  return want.length === 1 + (card.others?.length ?? 0) && want.every((p) => p.id === card.by.id || card.others?.some((o) => o.id === p.id));
+};
 
 /**
- * Tools that only read: running one changes nothing a build would pick up. Every other tool counts as one that may
- * change files, unknown ones and other servers' tools included. Avec's own tools are matched by their exact names, as
- * the plugin's server (`plugin_avec_avec`) or a server added by hand as `avec`: never another server that has `avec`
- * in its name.
+ * Tools that only read. A chat that was handed someone's words and runs anything else in another project guards that
+ * project too. Avec's own tools are matched by their exact names, as the plugin's server (`plugin_avec_avec`) or a
+ * server added by hand as `avec`: never another server that has `avec` in its name.
  */
 const READING = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebFetch', 'WebSearch', 'TodoWrite', 'ToolSearch']);
 const AVEC_READING = /^mcp__plugin_avec_avec__(read_comment_context|reply_to_comment|show_on_canvas|build_app|capture_screens|approve)$/;
@@ -89,99 +93,85 @@ export function definesAvecServer(root: string): boolean {
   }
 }
 
-/** A chat that was handed such words: whose, and the repositories it has carried them into, with when. */
-interface Source { people: Who[]; repos: Record<string, number> }
+/** A guarded project, as kept in `guard:<repo>`: since when, whose words, and the folders of its worktrees. */
+/** `wide`: words reached a chat Avec could not name, so every project on this Mac is guarded with this one. */
+interface Guard { since: number; people: Who[]; roots: string[]; wide?: true }
 
-/** A repository's mark, as kept in `mark:<repo>`. */
-interface Mark {
-  /** Each hand-over: when, and whose words. */
-  asks: { at: number; who: Who }[];
-  /** Requests up to this time are answered: the owner's yes, or Back to normal. */
-  cleared?: number;
-  /** The owner said no: it stays until they build it after all or go back to normal. */
-  no?: { by: Id; at: number };
-  /** The owner's yes, for every worktree's version on the card, waiting for a running turn to end. `upTo`: when that
-   * card was asked; requests that came later were not on it, and a yes leaves them waiting. */
-  yes?: { versions: Record<Id, Id>; by: Id; at: number; upTo?: number };
-  /** The worktree the repository's card is on, once it showed. */
-  card?: Id;
-  /** A chat that was handed the words ran a tool that may change files since: the whole repository is held. */
-  wrote?: { at: number; tool: string };
-  /** Worktrees Avec could not read while requests waited, and why: held, whatever their newest version says. */
-  unread?: Record<Id, string>;
-  /** Per worktree: its web preview was stopped for the mark, and starts again with what an answer lets through. */
-  lanes: Record<Id, { preview?: true }>;
-}
+/** A chat that was handed such words: whose, and the repositories it has been seen working in. Wording and reach only. */
+/**
+ * A chat that was handed someone's words: who, and each project it was seen in. `cleared`: projects the owner put back
+ * to normal since, which the same words never guard again (only new words do).
+ */
+interface Source { people: Who[]; repos: Record<string, number>; cleared?: Record<string, number> }
 
-/** What the repository's card should say now: its worktree, each changed worktree's version, whose requests, why. */
-interface Want {
-  card: Lane;
-  versions: Record<Id, Id>;
-  people: Who[];
-  since: number;
-  mine: boolean;
-  unread?: string;
-  /** A tool that may change files still runs there. */
-  working?: true;
-}
+/** A worktree's (or a take's) copy as last hashed: its tree and every file's digest, or why it could not be read. */
+interface Current { hash?: string; files?: Map<string, string>; unread?: string; /** The lane's version the copy was read at (`prepare`). */ version?: Id }
 
 /** Why the gate says no. */
 export type Wait =
   | { kind: 'first'; people: Who[] }
-  | { kind: 'working'; people: Who[]; agent: 'claude' | 'codex' }
-  | { kind: 'held'; people: Who[]; answer: 'waiting' | 'no' };
+  | { kind: 'held'; people: Who[]; answer: 'waiting' | 'no'; unread?: string; /** The copy's map serves from the owner's own dev server, which Avec does not show while guarded. */ ownServer?: true };
+
+/** What the card and the owner are told about a guarded web project that uses its own dev server. */
+export const OWN_SERVER_LINE = 'This project uses your own dev server. While guarded Avec does not show it.';
 
 /** What the owner is told when the gate stops their own build, capture or preview. */
 export function waitLine(wait: Exclude<Wait, { kind: 'first' }>): string {
-  const names = namesOf(wait.people);
-  if (wait.kind === 'working') return `${wait.agent === 'codex' ? 'Codex' : 'Claude'} is still working on a change asked for by ${names}. Nothing builds until it finishes and you say yes on the canvas, in your own browser.`;
-  if (wait.answer === 'no') return `You said no to building ${names}’s change. On the canvas, in your own browser, choose Build it after all, or Back to normal once you have fixed it by hand.`;
-  return `${names} asked for a change here, which waits for your yes on the canvas, in your own browser.`;
+  const names = namesOf(wait.people) || 'Someone';
+  if (wait.unread) return `Avec can’t read this project, so nothing builds: ${wait.unread}`;
+  if (wait.ownServer) return `${OWN_SERVER_LINE} On the canvas, in your own browser, choose Back to normal to show it again.`;
+  if (wait.answer === 'no') return `You said no to building this project as it is now. On the canvas, in your own browser, choose Build it after all, or Back to normal.`;
+  return `This project is guarded since ${names}’s request: what is in it now builds after your yes on the canvas, in your own browser.`;
 }
 
 /** What the agent is told when the gate stops its build or capture. */
 export function agentWaitLine(wait: Exclude<Wait, { kind: 'first' }>): string {
-  const names = namesOf(wait.people);
-  if (wait.kind === 'held' && wait.answer === 'no') return `The owner said no to building this change, asked for by ${names}. Reply without building.`;
-  return `This change was asked for by ${names}, who may not start processes on this Mac. The build waits for its owner to say yes on the canvas. Finish the change and reply without building.`;
+  const names = namesOf(wait.people) || 'someone';
+  if (wait.answer === 'no') return `The owner said no to building this project as it is now. Reply without building.`;
+  return `This project is guarded since ${names}’s request, who may not start processes on this Mac. A build waits for its owner to say yes on the canvas. Finish the change and reply without building.`;
 }
 
 export interface RunsOptions {
   /** Stops whatever runs the lane's code now: its web preview (starting or running) and any build. Says whether a preview was. */
   stopPreview(lane: Lane): boolean;
+  /** Stops a take's build that is running now (its abort, so it says why); its processes are killed besides. */
+  stopTake?(takeId: Id): void;
   /** Builds the lane and takes its stills as after any turn, and starts its web preview again if `preview`. */
   run(lane: Lane, preview: boolean): void;
+  /** A guard began on the lane, or ended (Back to normal): what Avec knew was built from its copy no longer counts. */
+  guardChanged?(lane: Lane, guarded: boolean): void;
+  /** Every process started on a project's code, for tests: where, and the copy's tree when guarded. */
+  executed?(laneId: Id, root: string, tree: string | undefined): void;
 }
 
 export class Runs {
   readonly store: Store;
   readonly lanes: Lanes;
-  /** How long a held turn may show no sign of life before it counts as ended. */
-  quietMs = 3 * 60_000;
-  /** How long a tool that may change files, begun and never reported ended, counts as still writing. */
-  openToolMs = 600_000;
-  /** How long a yes's clearing is kept for a held chat's write to put the mark back (until a new turn starts). */
-  clearedByYesMs = 600_000;
   #options: RunsOptions;
   /** Takes whose build waits, by take id: the build to run on a yes. Kept in memory only (docs/OPEN.md). */
   #takes = new Map<Id, { build: () => Promise<unknown>; queued?: true }>();
+  /** Each copy as last hashed, by lane or take id. Read again after a restart. */
+  #current = new Map<Id, Current>();
+  /** One thing at a time on a copy: bringing it up to date, or a process running from it. */
+  #locks = new Map<Id, Promise<unknown>>();
 
   constructor(store: Store, lanes: Lanes, options: RunsOptions) {
     this.store = store;
     this.lanes = lanes;
     this.#options = options;
-    for (const [repo, kept] of Object.entries(read<Record<string, Record<string, { n: number; at: number }>>>(store.meta('open-tools')) ?? {})) this.#open.set(repo, new Map(Object.entries(kept)));
-    // A lane never leaves a marked repository because where its git folder points changed (lanes.ts `repoOf`).
-    lanes.keepsRepo = (key) => {
-      const kept = read<Partial<Mark>>(store.meta(`mark:${key}`));
-      return !!kept && this.#asks({ asks: kept.asks ?? [], ...(kept.cleared !== undefined ? { cleared: kept.cleared } : {}), lanes: {} }).length > 0;
-    };
+    // A lane never leaves a guarded repository because where its git folder points changed (lanes.ts `repoOf`).
+    lanes.keepsRepo = (key) => this.store.meta(`guard:${key}`) !== undefined;
     this.#migrate();
+    // Copies made before output folders were left out may hold the live folder's caches: wiped before their next use.
+    if (this.store.meta('copies-outputs') !== '1') {
+      for (const lane of this.#lanes()) this.#wipe.add(lane.id);
+      this.store.setMeta('copies-outputs', '1');
+    }
     store.subscribe((entry) => this.#onEntry(entry));
     lanes.onSeen = (sessionId, lane) => this.see(sessionId, lane);
-    lanes.onTool = (sessionId, tool, where, phase) => this.tool(sessionId, tool, where, phase);
-    lanes.freshFor = (lane) => this.#marked(lane);
-    // The plugin's tool hooks skip Avec while no project is paused only once this Mac's daemon says it keeps the
+    lanes.onTool = (sessionId, tool, where) => this.tool(sessionId, tool, where);
+    lanes.freshFor = (lane) => this.#guardOf(lane) !== undefined;
+    // The plugin's tool hooks skip Avec while no project is guarded only once this Mac's daemon says it keeps the
     // `watching` file: an older daemon never writes it and relies on every tool call (`watches`, with its process id).
     // And which Node to start the plugin's hooks with, so nothing on a project's PATH decides it.
     try {
@@ -191,62 +181,20 @@ export class Runs {
     rmSync(join(this.store.dir, 'watching'), { force: true });
     this.#syncWatch();
     lanes.onHanded = (laneId, sessionId, comments) => this.handed(laneId, sessionId, comments);
-    // A yes that waited for a turn when this Mac stopped builds once nothing holds it; a quiet held turn ends.
-    this.#timer = setInterval(guarded('the build check', () => this.tick()), 20_000);
-    this.#timer.unref();
-    setImmediate(() => { if (!this.#closed) void this.tick(); });
+    // The owner is told which projects came up guarded after the update, and why, with Back to normal on each card.
+    if (this.#migrated.length) setImmediate(() => { for (const lane of this.#migrated.splice(0)) void this.#refresh(lane).then(() => { if (!this.#closed) this.ask(lane, true); }); });
   }
 
-  #timer: ReturnType<typeof setInterval>;
   #closed = false;
-  /** Stops the clock that looks at held turns, before the store closes. */
   close(): void {
     this.#closed = true;
-    clearInterval(this.#timer);
     // An Avec started after this one may be an older one, which relies on every tool call.
     try { if (readFileSync(join(this.store.dir, 'watches'), 'utf8') === String(process.pid)) rmSync(join(this.store.dir, 'watches'), { force: true }); } catch { /* Gone already. */ }
-    // Nothing is watched once this Avec stops; the next one writes it again while something is marked.
     if (this.#watchStamp !== undefined) rmSync(join(this.store.dir, 'watching'), { force: true });
   }
 
-  /**
-   * Ends held turns gone quiet, so their cards show, and builds what a yes let through once nothing holds it. Each
-   * marked repository's worktrees are read off the event loop first, then decided on.
-   */
-  async tick(): Promise<void> {
-    if (this.#closed || this.#ticking) return;
-    this.#ticking = true;
-    try {
-      // A tool that may change files, begun long ago and never reported ended, is over: its chat died with it.
-      let expired = false;
-      for (const open of this.#open.values()) for (const [sessionId, o] of open) if (Date.now() - o.at >= this.openToolMs) { open.delete(sessionId); expired = true; }
-      if (expired) this.#saveOpen();
-      const seen = new Set<string>();
-      for (const lane of this.#lanes()) {
-        const repo = this.lanes.repoOf(lane);
-        if (seen.has(repo) || !this.#marked(lane)) continue;
-        seen.add(repo);
-        // A card that says a chat is working, once nothing does any more (a tool whose chat died never says it ended):
-        // asked again, so the owner can answer it.
-        const card = this.store.state.runs?.[this.#mark(lane).card ?? lane.id];
-        if (card?.working && (runOpen(card) || runDeclined(card)) && !this.#want(lane, true)?.working) { this.#afterTools(lane); continue; }
-        if (!this.#mark(lane).yes && !this.#stale(lane)) continue;
-        await this.prepare(lane).catch(() => undefined);
-        if (this.#closed) return;
-        this.#working(lane);
-        if (this.#mark(lane).yes) this.#tryRun(lane);
-      }
-    } finally {
-      this.#ticking = false;
-    }
-  }
-  #ticking = false;
-
-  /** Whether a held turn in the lane's repository has gone quiet, so the sweep will end it. */
-  #stale(lane: Lane): boolean {
-    const repo = this.lanes.repoOf(lane);
-    return this.#running().some((turn) => this.#source(turn.sessionId)?.repos[repo] !== undefined && Date.now() - this.lanes.lastSign(turn.sessionId) > this.quietMs);
-  }
+  /** Nothing to sweep any more: kept for callers. */
+  async tick(): Promise<void> { /* The guard has no clock. */ }
 
   // Who may
 
@@ -260,58 +208,114 @@ export class Runs {
     return unique(comments.flatMap((c) => (c.author.kind === 'person' && this.restricted(lane, judgedAs(c.author)!) ? [{ id: judgedAs(c.author)!, name: c.author.name }] : [])));
   }
 
-  // What is kept
+  // Guards
 
-  #source(sessionId: string | undefined): Source | undefined {
-    const kept = sessionId ? read<Partial<Source> & { people: Who[] }>(this.store.meta(`held-source:${sessionId}`)) : undefined;
-    // Kept by the Avec before (c637ada) as `{ people, since }`: carried nowhere yet, until it is seen working somewhere.
-    return kept ? { people: kept.people, repos: kept.repos ?? {} } : undefined;
+  /** Every guard kept, by repository; `undefined` for one that cannot be read (it guards its repository all the same). */
+  #guards(): [string, Guard | undefined][] {
+    return this.store.metaPrefixed('guard:').map(([key, value]) => {
+      const g = read<Guard>(value);
+      const ok = g && typeof g.since === 'number' && Array.isArray(g.people) && Array.isArray(g.roots);
+      return [key.slice('guard:'.length), ok ? g : undefined];
+    });
   }
 
-  /** The lane's repository's mark. One kept by the Avec before this one (c985a3d), per lane, is read as one mark. */
-  #mark(lane: Lane): Mark {
-    const kept = read<Mark & { lanes: Record<Id, { cleared?: number; no?: { by: Id; at: number }; yes?: unknown; marked?: Id; preview?: true }> }>(this.store.meta(`mark:${this.lanes.repoOf(lane)}`));
-    if (!kept) return { asks: [], lanes: {} };
-    const old = Object.values(kept.lanes ?? {}).some((h) => h.cleared !== undefined || h.no || h.yes || h.marked);
-    if (!old) return { ...kept, lanes: kept.lanes ?? {} };
-    // Answered for the repository only as far as every one of its lanes was; a no on any is a no; a yes that waited
-    // asks again; a lane held for a change git does not show holds the whole repository.
-    const cleared = Math.min(...this.#repo(lane).map((l) => kept.lanes[l.id]?.cleared ?? -1));
-    const no = Object.values(kept.lanes).find((h) => h.no)?.no;
-    const marked = Object.values(kept.lanes).some((h) => h.marked);
-    return {
-      asks: kept.asks ?? [], ...(cleared >= 0 ? { cleared } : {}), ...(no ? { no } : {}), ...(marked ? { wrote: { at: Date.now(), tool: 'an edit git does not show' } } : {}),
-      lanes: Object.fromEntries(Object.entries(kept.lanes).flatMap(([id, h]) => (h.preview ? [[id, { preview: true as const }]] : []))),
-    };
+  /** The folders a guard covers: the ones kept with it, and every worktree of its repository now. */
+  #roots(repo: string, guard: Guard | undefined): string[] {
+    return [...(guard?.roots ?? []), ...this.#lanes().filter((l) => this.lanes.repoOf(l) === repo).map((l) => l.repoRoot)];
   }
 
-  /** Saves a repository's mark, and the older Avec's key for each of its lanes, so going back keeps the hold. */
-  #save(lane: Lane, mark: Mark): void {
-    this.store.setMeta(`mark:${this.lanes.repoOf(lane)}`, JSON.stringify(mark));
-    this.#syncWatch();
-    const asks = this.#asks(mark);
-    for (const at of this.#repo(lane)) {
-      const old = this.store.meta(`run-hold:${at.id}`);
-      // With the whole mark beside what the older Avec reads: a mark found only here is restored exactly (`#migrate`).
-      if (asks.length) this.store.setMeta(`run-hold:${at.id}`, JSON.stringify({ by: asks[0]!.who, preview: mark.lanes[at.id]?.preview === true, since: asks[0]!.at, mark }));
-      else if (old !== undefined && old !== 'null') this.store.setMeta(`run-hold:${at.id}`, 'null');
+  /**
+   * Whether the lane is guarded, and since when and for whom: its repository is, or a guarded folder holds it or is
+   * inside it. Several guards are one: everyone in them, since the earliest.
+   */
+  #guardOf(lane: Lane): Guard | undefined {
+    const repo = this.lanes.repoOf(lane);
+    let found: Guard | undefined;
+    for (const [key, guard] of this.#guards()) {
+      // A guard of words Avec could not place covers every project on this Mac, those registered after it too, but not
+      // one the owner put back to normal since it began.
+      const wide = !!guard?.wide && !(Number(this.store.meta(`normal-since:${lane.id}`)) >= guard.since);
+      const covers = key === repo || wide || this.#roots(key, guard).some((root) => nests(root, lane.repoRoot));
+      if (!covers) continue;
+      const g = guard ?? { since: 0, people: [], roots: [] };
+      found = found ? { since: Math.min(found.since, g.since), people: unique([...found.people, ...g.people]), roots: [], ...(found.wide || g.wide ? { wide: true as const } : {}) } : { ...g, roots: [] };
     }
+    return found;
+  }
+
+  /** Guarded web projects whose copy's map serves from the owner's own dev server (`prepare`). */
+  #ownServer = new Set<Id>();
+  /** Whether a guarded project's approved copy serves from the owner's own dev server, which Avec does not show. */
+  ownServer(lane: Lane): boolean {
+    return this.#guardOf(lane) !== undefined && this.#ownServer.has(lane.id);
+  }
+
+  /** Whether the lane is guarded now. */
+  guarded(lane: Lane): boolean {
+    return this.#guardOf(lane) !== undefined;
+  }
+
+  /** This Mac's lanes a guard on `lane`'s project covers, `lane` among them. */
+  #covered(lane: Lane): Lane[] {
+    const all = this.#lanes().filter((l) => l.id === lane.id || this.#guardOf(l) !== undefined && this.#related(lane, l));
+    return all.some((l) => l.id === lane.id) ? all : [lane, ...all];
+  }
+  #related(a: Lane, b: Lane): boolean {
+    return this.lanes.repoOf(a) === this.lanes.repoOf(b) || nests(a.repoRoot, b.repoRoot);
+  }
+
+  /**
+   * Someone's words are handed to an agent on this project: from now on it is guarded, in their name too. Whatever
+   * runs its code now stops; each worktree's copy is made, so the card can say what changes from here.
+   */
+  #guard(lane: Lane, people: Who[], wide = false): void {
+    const repo = this.lanes.repoOf(lane);
+    const kept = read<Guard>(this.store.meta(`guard:${repo}`));
+    const roots = [...new Set([...(kept?.roots ?? []), ...this.#roots(repo, undefined), lane.repoRoot])];
+    const g: Guard = { since: kept?.since ?? Date.now(), people: unique([...(kept?.people ?? []), ...people]), roots, ...(wide || kept?.wide ? { wide: true as const } : {}) };
+    const same = kept && g.people.length === kept.people.length && roots.length === kept.roots.length && !!g.wide === !!kept.wide;
+    if (same) return;
+    this.store.setMeta(`guard:${repo}`, JSON.stringify(g));
+    this.#syncWatch();
+    const covered = this.#covered(lane);
+    for (const each of covered) this.store.deleteMeta(`normal-since:${each.id}`);
+    for (const each of covered) {
+      this.#writeOld(each, g);
+      this.#options.guardChanged?.(each, true);
+      this.#stop(each);
+    }
+    // Whatever runs from these projects' folders now, previews, builds and takes' builds among them, is killed in
+    // this same turn: nothing started from the live folder keeps running once someone's words reach it. The copy is
+    // brought up to date only once they are gone (`prepare`).
+    const ids = new Set(covered.map((l) => l.id));
+    for (const id of ids) this.#wipe.add(id);
+    for (const [id, owner] of this.#ownerOf) {
+      if (!ids.has(owner)) continue;
+      if (id !== owner) this.#options.stopTake?.(id);
+      this.#kill(id);
+    }
+    for (const each of covered) void this.#refresh(each);
+  }
+
+  /** The guard as the Avec before this one reads it (`run-hold:<lane>`), so going back keeps the project held. */
+  #writeOld(lane: Lane, g: Guard | undefined): void {
+    const old = this.store.meta(`run-hold:${lane.id}`);
+    if (g) this.store.setMeta(`run-hold:${lane.id}`, JSON.stringify({ by: g.people[0] ?? { id: 'someone', name: 'Someone' }, since: g.since, preview: this.#wantsPreview(lane.id) }));
+    else if (old !== undefined && old !== 'null') this.store.setMeta(`run-hold:${lane.id}`, 'null');
   }
 
   /**
    * The marker file the plugin's tool hooks look for before they start at all (`watching` in the daemon's folder):
-   * there while any repository on this Mac is marked, so tool calls cost next to nothing otherwise.
+   * there while any project on this Mac is guarded, or any chat carries someone's words (it guards each project it is
+   * seen in next), so tool calls cost next to nothing otherwise. Nothing is safe only because of it: the gate reads
+   * the guard, never this file, and every route a build or a preview takes asks the gate.
    */
   #syncWatch(): void {
-    const on = this.#lanes().some((lane) => this.#marked(lane));
+    const on = this.#guards().length > 0 || this.store.metaPrefixed('held-source:').length > 0;
     const file = join(this.store.dir, 'watching');
     const stamp = () => { try { const s = statSync(file); return `${s.ino}:${s.mtimeMs}`; } catch { return undefined; } };
     try {
-      // The file Avec wrote, untouched: one removed (or removed and made again) in the meantime let tool hooks skip
-      // Avec, so every turn running since counts as unseen (lanes.ts `unproven`).
       if (on && this.#watchStamp !== undefined && stamp() !== this.#watchStamp) {
-        console.error(`${new Date().toISOString()} ${file} was removed or replaced while a project was paused: running turns count as unseen`);
-        this.lanes.setWatching(false);
         this.#watchStamp = undefined;
         rmSync(file, { force: true });
       }
@@ -320,151 +324,102 @@ export class Runs {
     } catch (error) {
       console.error(`${new Date().toISOString()} could not ${on ? 'write' : 'remove'} ${file}: ${error instanceof Error ? error.message : error}`);
     }
-    this.lanes.setWatching(on && existsSync(file));
   }
   #watchStamp: string | undefined;
 
-  #change(lane: Lane, change: (mark: Mark) => void): Mark {
-    const mark = this.#mark(lane);
-    change(mark);
-    this.#save(lane, mark);
-    return mark;
-  }
-
-  /** Holds kept by the Avecs before this one (6c32fcb, c637ada), read once: each marks its repository from when it began. */
+  /**
+   * Holds kept by the Avecs before this one, read once: a repository whose requests still waited, or a lane held by
+   * an older key, is guarded from when it began. Never weaker than what was kept.
+   */
+  /** Projects that came up guarded from an older Avec's records: each gets its card once Avec is up, saying whose request. */
+  #migrated: Lane[] = [];
   #migrate(): void {
-    const answered = new Map<string, boolean>();
     for (const lane of this.#lanes()) {
-      const mark = this.#mark(lane);
-      const waiting = this.#asks(mark).length > 0;
+      const repo = this.lanes.repoOf(lane);
+      if (this.store.meta(`guard:${repo}`) !== undefined) continue;
+      const people: Who[] = [];
+      let since = Date.now();
+      const mark = read<{ asks?: { at: number; who: Who }[]; cleared?: number }>(this.store.meta(`mark:${repo}`));
+      // Under this Avec's rule words once handed stay in the chat, so a mark cleared since can still guard: one asked in
+      // the last week, or one a chat that is still open received. Older ones come up as they were (the card says which
+      // came up guarded, and why).
+      for (const a of mark?.asks ?? []) if (this.#stillCarried(repo, a)) { people.push(a.who); since = Math.min(since, a.at); }
       const raw = this.store.meta(`run-hold:${lane.id}`);
-      // This Avec writes the older key for every lane of a repository whose requests wait. Cleared on all of them while
-      // they still wait: the older Avec ran in between and its owner said yes there. Cleared on some only: it asks again.
-      if (waiting && raw !== undefined) {
-        const repo = this.lanes.repoOf(lane);
-        answered.set(repo, (answered.get(repo) ?? true) && raw === 'null');
-        continue;
-      }
-      const at = Date.now();
-      // The hold of the Avec from 6c32fcb: whoever asked, from when it began.
-      const old = read<{ by?: Who; also?: Who[]; since?: number; preview?: boolean; mark?: Mark }>(raw);
-      if (old?.mark && !waiting) {
-        // This Avec's own, found only beside the older key: restored as it was, `wrote` and all.
-        Object.assign(mark, old.mark, { lanes: { ...old.mark.lanes } });
-      } else if (old?.by && !waiting) {
-        for (const who of unique([old.by, ...(old.also ?? [])])) mark.asks.push({ at: old.since ?? 0, who });
-        if (old.preview) (mark.lanes[lane.id] ??= {}).preview = true;
-        // What the chat did since is not known: held as if it wrote, never weaker than the hold it was.
-        mark.wrote ??= { at, tool: 'an edit the Avec before this one did not keep' };
-      }
-      // The hold of the Avec from c637ada: its held version and its no, and the chats seen there.
-      const kept = read<{ sources?: Record<string, { people: Who[]; since: number }>; held?: { people: Who[]; answer: 'waiting' | 'no'; by?: Id }; preview?: true }>(this.store.meta(`hold:${lane.id}`));
-      if (kept && !waiting && !old?.by) {
-        const sources = Object.entries(kept.sources ?? {});
-        const people = unique([...(kept.held?.people ?? []), ...sources.flatMap(([, s]) => s.people)]);
-        // A held version is held from before it was made; requests with no version yet, from when they came.
-        const since = kept.held ? 0 : Math.min(...sources.map(([, s]) => s.since));
-        for (const who of people) mark.asks.push({ at: since, who });
-        if (people.length && kept.held?.answer === 'no') mark.no = { by: kept.held.by ?? '', at };
-        if (kept.preview) (mark.lanes[lane.id] ??= {}).preview = true;
-        for (const [sessionId] of sources) {
-          const source = this.#source(sessionId);
-          if (source) this.store.setMeta(`held-source:${sessionId}`, JSON.stringify({ ...source, repos: { ...source.repos, [this.lanes.repoOf(lane)]: since } } satisfies Source));
-        }
-      }
-      if (kept) this.store.deleteMeta(`hold:${lane.id}`);
-      if (((old?.by || old?.mark) && !waiting) || kept) this.#save(lane, mark);
-    }
-    for (const [repo, yes] of answered) {
-      const lane = this.#lanes().find((l) => this.lanes.repoOf(l) === repo);
-      // Answered by the Avec before this one, which kept no time: everything up to now.
-      if (yes && lane) this.#clear(lane, Date.now());
+      const old = read<{ by?: Who; also?: Who[]; since?: number }>(raw);
+      if (old?.by) { people.push(old.by, ...(old.also ?? [])); since = Math.min(since, old.since ?? since); }
+      const kept = read<{ held?: { people: Who[] }; sources?: Record<string, { people: Who[] }> }>(this.store.meta(`hold:${lane.id}`));
+      if (kept) { people.push(...(kept.held?.people ?? []), ...Object.values(kept.sources ?? {}).flatMap((s) => s.people)); this.store.deleteMeta(`hold:${lane.id}`); }
+      // Kept but unreadable: guarded all the same.
+      const unreadable = raw !== undefined && raw !== 'null' && !old;
+      if (!people.length && !unreadable) continue;
+      this.store.setMeta(`guard:${repo}`, JSON.stringify({ since, people: unique(people), roots: [lane.repoRoot] } satisfies Guard));
+      this.#migrated.push(lane);
     }
   }
 
-  // Marks
-
-  /** The requests not yet answered, oldest first. */
-  #asks(mark: Mark): { at: number; who: Who }[] {
-    const cleared = mark.cleared ?? -1;
-    return mark.asks.filter((a) => a.at > cleared).sort((a, b) => a.at - b.at);
-  }
-
-  /** Whether the lane's repository has requests waiting. */
-  #marked(lane: Lane): boolean {
-    return this.#asks(this.#mark(lane)).length > 0;
+  /** An older Avec's request on a repository that still matters after the update: recent, or held by an open chat. */
+  #stillCarried(repo: string, ask: { at: number; who: Who }): boolean {
+    if (Date.now() - ask.at < 7 * 86_400_000) return true;
+    const state = this.store.state;
+    for (const [commentId, d] of Object.entries(state.delivered)) {
+      const comment = own(state.comments, commentId);
+      if (!comment || comment.author.kind !== 'person' || judgedAs(comment.author) !== ask.who.id) continue;
+      const lane = own(state.lanes, own(state.threads, comment.threadId)?.anchor.laneId ?? '');
+      if (!lane || this.lanes.repoOf(lane) !== repo) continue;
+      // Open: never said it ended, and handed the words in the last month (a chat idle longer is taken as closed).
+      if (this.store.meta(`chat-ended:${d.sessionId}`) === undefined && Date.now() - d.at < 30 * 86_400_000) return true;
+    }
+    return false;
   }
 
   /**
    * Words from someone below level 3 are handed to an agent on this project (a chat, a woken turn, a Codex chat,
-   * takes): from now on its repository is held once anything changes, and nothing serves it live. The chat, if one,
-   * carries them on.
+   * takes): it is guarded from now on. The chat, if one, guards any other project it is seen working in.
    */
   hold(laneId: Id, who: Who | Who[], sessionId?: string): void {
     const lane = this.#local(laneId);
     if (!lane) return;
     const people = Array.isArray(who) ? who : [who];
-    const at = Date.now();
     if (sessionId) {
       const known = this.#source(sessionId);
       const repo = this.lanes.repoOf(lane);
-      this.store.setMeta(`held-source:${sessionId}`, JSON.stringify({ people: unique([...(known?.people ?? []), ...people]), repos: { ...known?.repos, [repo]: known?.repos[repo] ?? at } } satisfies Source));
+      // New words, wherever they arrive: every project the owner put back to normal is guarded again once the chat is
+      // seen there, since the owner looked at the project before these words reached it.
+      this.store.setMeta(`held-source:${sessionId}`, JSON.stringify({ people: unique([...(known?.people ?? []), ...people]), repos: { ...known?.repos, [repo]: known?.repos[repo] ?? Date.now() }, cleared: {} } satisfies Source));
     }
-    this.#markRepo(lane, people, at);
+    this.#guard(lane, people);
   }
 
   /**
-   * The one place that decides whether text handed to an agent marks its project: comments delivered to a chat, the
-   * thread read as context, the comment that started a thread given along with a follow-up. Whoever wrote any of it
-   * below level 3 marks the repository now.
+   * The one place that decides whether text handed to an agent guards its project: comments delivered to a chat, the
+   * thread read as context, the comment that started a thread given along with a follow-up.
    */
   handed(laneId: Id, sessionId: string | undefined, comments: readonly Comment[]): void {
     const lane = this.#local(laneId);
     if (!lane) return;
     const by = this.restrictedAuthors(lane, comments);
-    if (by.length) this.hold(lane.id, by, sessionId || undefined);
+    if (!by.length) return;
+    if (sessionId) return this.hold(lane.id, by, sessionId);
+    // Handed to a chat Avec cannot name (a linked app's chat, a thread read without a session): where it goes next is
+    // not knowable, so every project on this Mac is guarded, and its card says why.
+    this.#guard(lane, by);
+    for (const each of this.#lanes()) if (this.#local(each.id)) this.#guard(each, by, true);
   }
 
-  #markRepo(lane: Lane, people: Who[], at: number): void {
-    const mark = this.#mark(lane);
-    const waiting = this.#asks(mark);
-    // Someone whose request already waits is waiting since then, and the card is not asked again; but their newest
-    // words are kept (one entry besides the first), so a yes to a card asked before them leaves them waiting.
-    const again = people.filter((who) => waiting.some((a) => a.who.id === who.id));
-    for (const who of again) {
-      const first = waiting.find((a) => a.who.id === who.id)!;
-      mark.asks = mark.asks.filter((a) => a === first || a.who.id !== who.id || a.at <= (mark.cleared ?? -1));
-      mark.asks.push({ at, who });
-    }
-    const fresh = people.filter((who) => !waiting.some((a) => a.who.id === who.id));
-    if (!fresh.length) {
-      if (again.length) this.#save(lane, mark);
-      return;
-    }
-    for (const who of fresh) mark.asks.push({ at, who });
-    // The card goes where the words came in, unless the repository's card already shows elsewhere.
-    mark.card ??= lane.id;
-    this.#save(lane, mark);
-    this.#stopRepo(lane);
-    this.ask(lane);
+  #source(sessionId: string | undefined): Source | undefined {
+    const kept = sessionId ? read<Partial<Source> & { people: Who[] }>(this.store.meta(`held-source:${sessionId}`)) : undefined;
+    return kept ? { people: kept.people, repos: kept.repos ?? {}, cleared: kept.cleared ?? {} } : undefined;
   }
 
-  /**
-   * Something of a chat shows in a project's folder (a hook, a tool call, a build request): a chat handed such words
-   * carries them into that repository the first time it is seen working there, and marks it from that moment.
-   */
+  /** A chat that was handed such words shows in another project (a hook, a tool call, a build request): that one is guarded too. */
   see(sessionId: string, lane: Lane): void {
     const source = this.#source(sessionId);
     if (!source || !this.#local(lane.id)) return;
     const repo = this.lanes.repoOf(lane);
-    if (source.repos[repo] !== undefined) {
-      // Already carried here: while its requests wait, it stops whatever serves the project.
-      if (this.#marked(lane)) this.#stop(lane);
-      return;
-    }
-    const at = Date.now();
-    this.store.setMeta(`held-source:${sessionId}`, JSON.stringify({ ...source, repos: { ...source.repos, [repo]: at } } satisfies Source));
-    this.#markRepo(lane, source.people, at);
+    // The owner put this project back to normal after these words: they do not guard it again.
+    if (source.cleared?.[repo] !== undefined) return;
+    if (source.repos[repo] === undefined) this.store.setMeta(`held-source:${sessionId}`, JSON.stringify({ ...source, repos: { ...source.repos, [repo]: Date.now() } } satisfies Source));
+    this.#guard(lane, source.people);
   }
 
   /** A chat that names its session builds, captures or asks something in a project. */
@@ -472,394 +427,430 @@ export class Runs {
     if (sessionId) this.see(sessionId, lane);
   }
 
-  /**
-   * A chat runs a tool. Anything but a reading tool may have changed files, seen by git or not (an ignored file, a
-   * submodule, another repository's folder): every repository it works in whose requests still wait is held as a whole
-   * from now on, whichever chat ran it (a fork or a reopened chat has a new id), and so is every repository a chat that
-   * was handed the words carried them into.
-   */
-  tool(sessionId: string, tool: string, where: Lane[] = [], phase?: 'before' | 'after'): void {
+  /** A chat runs a tool: one that may change files, from a chat that was handed such words, guards where it ran. */
+  tool(sessionId: string, tool: string, where: Lane[] = []): void {
     if (readsOnly(tool) && !(tool.startsWith('mcp__') && where.some((lane) => definesAvecServer(lane.repoRoot)))) return;
-    const repos = new Map<string, Lane>();
-    for (const lane of where) { const local = this.#local(lane.id); if (local) repos.set(this.lanes.repoOf(local), local); }
-    for (const repo of Object.keys(this.#source(sessionId)?.repos ?? {})) {
-      const lane = this.#lanes().find((l) => this.lanes.repoOf(l) === repo);
-      if (lane && !repos.has(repo)) repos.set(repo, lane);
-    }
-    const now = Date.now();
-    for (const [repo, lane] of repos) {
-      // A tool's before hook comes before it writes: until its after hook, it may still be writing.
-      const open = this.#open.get(repo) ?? new Map<string, { n: number; at: number }>();
-      // Its after hook too: it was writing until then, so a read that began meanwhile may hold half of it.
-      if (phase === 'after') { const n = (open.get(sessionId)?.n ?? 1) - 1; if (n > 0) open.set(sessionId, { n, at: now }); else open.delete(sessionId); }
-      else if (phase === 'before') open.set(sessionId, { n: (open.get(sessionId)?.n ?? 0) + 1, at: now });
-      this.#activity.set(repo, now);
-      if (this.#source(sessionId)?.repos[repo] !== undefined) this.#heldActivity.set(repo, now);
-      this.#open.set(repo, open);
-      this.#saveOpen();
-      this.#wrote(lane, tool);
-      // The last such tool there ended: its card no longer says a chat is working.
-      if (phase === 'after' && !open.size) this.#afterTools(lane);
-    }
+    for (const lane of where) this.see(sessionId, lane);
+  }
+
+  /** A chat's turn ended. Nothing for the guard: kept for callers. */
+  chatStopped(_sessionId: string): void { /* The guard does not follow chats. */ }
+
+  // Copies
+
+  #dir(): string { return join(this.store.dir, 'copies'); }
+  /** The lane's (or take's) private copy: one stable path, so build caches keyed on it stay warm. */
+  copyOf(id: Id): string { return join(this.#dir(), safe(id)); }
+  #file(id: Id, what: 'copy' | 'hash' | 'approved' | 'base' | 'outputs' | 'outputs-hash'): string { return join(this.#dir(), `${safe(id)}.${what}.json`); }
+
+  /** One thing at a time on a copy. */
+  #lock<T>(id: Id, fn: () => Promise<T>): Promise<T> {
+    const before = this.#locks.get(id) ?? Promise.resolve();
+    const run = before.catch(() => undefined).then(fn);
+    const tail = run.catch(() => undefined);
+    this.#locks.set(id, tail);
+    void tail.then(() => { if (this.#locks.get(id) === tail) this.#locks.delete(id); });
+    return run;
+  }
+
+  /** Lanes of their own inside a folder, as paths under it: left out of its copy. */
+  #nested(root: string): string[] {
+    return [...new Set([...this.#lanes().flatMap((l) => (l.repoRoot !== root ? [under(root, l.repoRoot)] : [])).filter((p): p is string => !!p), '.claude/worktrees'])];
   }
 
   /**
-   * A chat's turn ended (its Stop hook), whether or not it is one of this Mac's lanes: a tool it began and never
-   * reported ending is over.
+   * Brings the lane's (or take's) copy up to its live folder and hashes it, when the project is guarded: what the next
+   * decision reads. What serves the copy stops first, if anything in it changes. Off the event loop.
    */
-  chatStopped(sessionId: string): void {
-    for (const [repo, open] of this.#open) {
-      if (!open.delete(sessionId)) continue;
-      this.#saveOpen();
-      const lane = this.#lanes().find((l) => this.lanes.repoOf(l) === repo);
-      if (lane && !open.size) this.#afterTools(lane);
-    }
-  }
-  /**
-   * The last tool that may change files in a repository ended: an open card asks again, without "a chat is working",
-   * and, when no turn runs there to make its version as it ends (a tool after a chat's stop), once the worktrees are
-   * read (off the event loop) again for what the tool left, if that is newer than it names: a yes on a card that named that older version would find the files changed and ask again, with nothing
-   * on the card to say why.
-   */
-  #afterTools(lane: Lane): void {
-    const shown: RunWait | undefined = this.store.state.runs?.[this.#mark(lane).card ?? lane.id];
-    const saidNoWhileWorking = !!shown?.working && runDeclined(shown);
-    // An open card; or one said no to while a chat worked, which says so until it is asked again.
-    if (!runOpen(shown) && !saidNoWhileWorking) return;
-    this.ask(lane, true);
-    this.#answer(lane, () => {
-      const card = this.store.state.runs?.[this.#mark(lane).card ?? lane.id];
-      // A turn still running there makes its version as it ends, with its chat named: left to it.
-      const running = new Set(Object.values(this.store.state.running).map((t) => this.store.state.turns[t]?.laneId));
-      if (!runOpen(card) || this.#repo(lane).some((l) => running.has(l.id))) return;
-      this.#syncRepo(lane);
-      if (!this.#current(card, this.#want(lane, true))) this.ask(lane, true);
-    });
-  }
-  /** Tools that may change files, begun and not yet ended, per repository and chat: kept across a restart. */
-  #open = new Map<string, Map<string, { n: number; at: number }>>();
-  #saveOpen(): void {
-    const kept = Object.fromEntries([...this.#open].filter(([, m]) => m.size).map(([repo, m]) => [repo, Object.fromEntries(m)]));
-    this.store.setMeta('open-tools', JSON.stringify(kept));
-  }
-  /** Whether a tool that may change files may be writing in the lane's repository now (begun in the last ten minutes, not ended), or wrote since `since`. */
-  #writing(lane: Lane, since: number): boolean {
-    const repo = this.lanes.repoOf(lane);
-    const recent = [...(this.#open.get(repo)?.values() ?? [])].some((o) => Date.now() - o.at < this.openToolMs);
-    return (this.#activity.get(repo) ?? 0) >= since || recent;
-  }
-  /** When a tool that may change files last ran in each repository (any chat), or a version was made there. */
-  #activity = new Map<string, number>();
-  /** The same, for chats that carried someone's words into it. */
-  #heldActivity = new Map<string, number>();
-  /** Lanes a yes let through, with the version it read: their next build starts only on exactly that. */
-  #yesBuilds = new Map<Id, Id>();
-  /**
-   * Worktrees inside another of the same repository that a yes did not name, at the version they had then: the outer
-   * one's build compiles what is on disk under its folder, theirs included, so it starts only while they are unchanged.
-   */
-  #yesNested = new Map<Id, Id>();
-  /** Lanes whose build after a yes started: their own pin no longer holds their next build, but still an outer one's. */
-  #yesSpent = new Set<Id>();
-  /** A repository a yes just cleared, with its mark, until a new turn starts there (ten minutes at most): a held chat's write before then puts it back. */
-  #clearedByYes = new Map<string, { at: number; mark: Mark }>();
-  /** Repositories whose yes was taken back after its card closed (the files changed before the build): the next card says it asks again. */
-  #againAfterYes = new Set<string>();
-
-  /** The repository, if its requests wait, is held as a whole from now on: something may have changed files in it. */
-  #wrote(lane: Lane, why: string): void {
-    const mark = this.#mark(lane);
-    if (!this.#asks(mark).length) return;
-    // A yes given before this, waiting for a turn to end, no longer covers what is there: it asks again.
-    const revoked = !!mark.yes;
-    if (mark.wrote && !revoked) return;
-    delete mark.yes;
-    mark.wrote ??= { at: Date.now(), tool: why.slice(0, 120) };
-    this.#save(lane, mark);
-    this.#stopRepo(lane);
-    this.ask(lane, revoked);
-  }
-
-  /** A yes waiting for a turn covers only what it was given for: a new version anywhere in the repository asks again. */
-  #revokeYes(lane: Lane): void {
-    const mark = this.#mark(lane);
-    if (!mark.yes) return;
-    delete mark.yes;
-    this.#save(lane, mark);
-    this.ask(lane, true);
-  }
-
-  /** This Mac's lanes in the same repository as `lane`, itself included. */
-  #repo(lane: Lane): Lane[] {
-    const repo = this.lanes.repoOf(lane);
-    const all = this.#lanes().filter((other) => other.id === lane.id || this.lanes.repoOf(other) === repo);
-    return all.some((l) => l.id === lane.id) ? all : [lane, ...all];
-  }
-
-  /** This Mac's own lanes. */
-  #lanes(): Lane[] {
-    return Object.values(this.store.state.lanes).filter((lane) => this.#local(lane.id)?.id === lane.id && !lane.retiredAt);
-  }
-
-  // What is held
-
-  #newest(lane: Lane): Id | undefined {
-    return this.store.state.laneVersions[lane.id]?.at(-1);
-  }
-
-  /**
-   * Makes a version of every worktree of the repository as it is now. While its requests wait, one Avec cannot read
-   * is noted with why (and so held); a read that works again takes the note away.
-   */
-  #syncRepo(lane: Lane): void {
-    this.lanes.forgetRepos();
-    const marked = this.#marked(lane);
-    const unread: Record<Id, string> = {};
-    for (const each of this.#repo(lane)) {
-      if (marked && this.lanes.gitMoved(each)) { unread[each.id] = 'The project’s git folder changed.'; continue; }
+  async prepare(lane: Lane, take?: { id: Id; root: string }, keepRunning = false): Promise<void> {
+    if (this.#closed || !this.#guardOf(lane)) return;
+    const id = take?.id ?? lane.id;
+    const live = take?.root ?? lane.repoRoot;
+    let stopped = false;
+    await this.#lock(id, async () => {
+      if (this.#closed) return;
+      const copy = this.copyOf(id);
+      // The newest version before the copy is read: what it holds is that version or newer, never older, so stills of
+      // what runs from it are never labelled with a version newer than they show.
+      const version = take ? undefined : this.store.state.laneVersions[lane.id]?.at(-1);
       try {
-        // While marked, a worktree is read even while a chat works there; the end of a held chat's own turn makes its
-        // version instead (and holds everything until then).
-        this.lanes.syncVersion(each, marked && !this.#heldTurnIn(each));
+        await ensurePrivateDir(this.#dir());
+        // Nothing started from the live folder runs on while its copy is made (a guard that just began killed them).
+        if ([...this.#alive.get(id) ?? []].some((c) => this.#startedIn.get(c) !== copy)) { this.#kill(id); await this.#gone(id); }
+        const busy = this.alive(id) > 0;
+        const ran = this.#ran.get(id);
+        // A capture of what runs never stops it: the tree it reads is the one that started, which the owner approved.
+        if (busy && keepRunning && ran) { this.#current.set(id, ran); return; }
+        const outputs = await this.#outputsFor(id, live);
+        // When the guard begins (and once after an update), output a copy may hold from before is wiped: a guarded build
+        // starts from caches of its own (Avec 0924eac cloned the live folder's).
+        if (this.#wipe.has(id) && !busy) { await wipeOutputs(copy, outputs); this.#wipe.delete(id); this.#forgetOutputs(id); }
+        // Nothing started from the copy sees it change: it is stopped, and gone, before the first file does. While it
+        // runs, only a change in the live folder stops it, never what it wrote itself.
+        const before = async () => { stopped = true; if (!take) this.#stop(lane); this.#kill(id); await this.#gone(id); };
+        const synced = await syncCopy(live, copy, this.#file(id, 'copy'), { git: 'all', folders: this.#nested(live), outputs }, before, this.#forbid(lane, id), busy);
+        if (synced.untouched && ran) { this.#current.set(id, ran); return; }
+        let git: ReturnType<typeof gitForCopy>;
+        try { git = gitForCopy(live); } catch { git = undefined; }
+        await writeGit(copy, git);
+        // Avec's own `.git` in the copy is never part of the tree: a commit is not a change to approve.
+        const hashed = await hashTree(copy, this.#file(id, 'hash'), { git: 'root', outputs }, synced.entries);
+        this.#current.set(id, { hash: hashed.hash, files: hashed.files, ...(version ? { version } : {}) });
+        // What the copy's map serves from: the owner's own dev server (no command) is never shown while guarded.
+        if (!take) {
+          const m = readMap(copy);
+          if (m && !('problems' in m) && m.map.app.web && !m.map.app.web.command?.length) this.#ownServer.add(id); else this.#ownServer.delete(id);
+        }
+        // A take's changes are shown against its project's (`holdTake`): it has no base of its own.
+        if (!take && !existsSync(this.#file(id, 'approved')) && !existsSync(this.#file(id, 'base'))) await saveJson(this.#file(id, 'base'), Object.fromEntries(hashed.files));
       } catch (error) {
-        if (!marked) continue;
         const raw = error instanceof Error ? error.message : String(error);
-        unread[each.id] = whyUnread(raw, each.repoRoot);
-        console.error(`${new Date().toISOString()} ${each.title}: Avec could not read the working copy, so it stays held: ${raw.split('\n').find((l) => l.trim())?.trim().slice(0, 500) ?? 'git did not answer'}`);
+        const unread = error instanceof CopyRefused ? raw : whyUnread(raw, live);
+        if (!(error instanceof CopyRefused)) console.error(`${new Date().toISOString()} ${lane.title}: Avec could not copy the project, so it stays held: ${raw.split('\n')[0]?.slice(0, 500)}`);
+        this.#current.set(id, { unread });
+      }
+    });
+    // A preview stopped only because the live folder was touched (the tree is still one the owner approved) starts again.
+    const cur = this.#current.get(id);
+    if (stopped && !take && !this.#closed && cur?.hash && this.#approved(id).includes(cur.hash)) this.#run(lane);
+  }
+
+  /** Which folders are output in this project (`tree.ts` `outputsIn`), read from git there and kept for the copy. */
+  async #outputsFor(id: Id, live: string): Promise<(rel: string, name: string) => boolean> {
+    let ignored: string[] | undefined;
+    try { ignored = (await avecGitAsync(live, ['ls-files', '-z', '-o', '-i', '--exclude-standard', '--directory'], { work: true, maxBuffer: 64_000_000 })).split('\0').filter(Boolean); } catch { /* Not git: nothing is output. */ }
+    if (ignored) await saveJson(this.#file(id, 'outputs'), ignored).catch(() => undefined);
+    return outputsIn(ignored ?? []);
+  }
+  /** The same, as last read: what the copy's hash right before a start leaves out. */
+  #outputsKept(id: Id): (rel: string, name: string) => boolean {
+    return outputsIn(read<string[]>(readText(this.#file(id, 'outputs'))) ?? []);
+  }
+  /** Copies whose output folders are wiped before their next update: the guard just began, or Avec was updated. */
+  #wipe = new Set<Id>();
+  /** The tree that last started from each copy, with its files: what runs there until it exits. */
+  #ran = new Map<Id, Current>();
+  /** What the output folders of each copy held when its last process exited (`outputsHash`): checked before the next start. */
+  #outputsAt(id: Id): string | undefined { return readText(this.#file(id, 'outputs-hash'))?.trim() || undefined; }
+  #forgetOutputs(id: Id): void { rmSync(this.#file(id, 'outputs-hash'), { force: true }); }
+  #outputsSaving = new Map<Id, Promise<void>>();
+
+  /** The same, then the card, for whatever just changed (a version, a turn's end, the guard itself). */
+  async #refresh(lane: Lane): Promise<void> {
+    if (this.#closed) return;
+    const done = this.prepare(lane).catch(() => undefined).then(() => { if (!this.#closed) this.ask(lane); });
+    this.#inflight.add(done);
+    try { await done; } finally { this.#inflight.delete(done); }
+  }
+  #inflight = new Set<Promise<void>>();
+  /** Resolves once no copy is being brought up to date, nothing runs from one, and every answer is carried out. */
+  async idle(): Promise<void> {
+    for (;;) {
+      const busy = [...this.#inflight, ...this.#locks.values(), ...(this.#answering ? [this.#answering] : [])];
+      if (!busy.length) return;
+      await Promise.allSettled(busy);
+    }
+  }
+
+  /** The trees the owner approved for a lane (or take), newest last. */
+  #approved(id: Id): string[] {
+    return read<string[]>(this.store.meta(`approved:${id}`)) ?? [];
+  }
+  async #approve(id: Id, tree: string): Promise<void> {
+    this.store.setMeta(`approved:${id}`, JSON.stringify([...this.#approved(id).filter((t) => t !== tree), tree].slice(-50)));
+    const cur = this.#current.get(id);
+    if (cur?.hash === tree && cur.files) await saveJson(this.#file(id, 'approved'), Object.fromEntries(cur.files)).catch(() => undefined);
+  }
+
+  /** What the card compares with: the last approved tree, or the one when the guard began. */
+  #baseline(id: Id): Record<string, string> {
+    for (const what of ['approved', 'base'] as const) {
+      const kept = read<Record<string, string>>(readText(this.#file(id, what)));
+      if (kept) return kept;
+    }
+    return {};
+  }
+
+  // The gate
+
+  /** The same as `mayRun`, with a guarded project's copy brought up to date first (off the event loop): what every route asks. */
+  async mayRunNow(lane: Lane, serve = false, starting = false, keepRunning = false): Promise<Wait | undefined> {
+    await this.prepare(lane, undefined, keepRunning);
+    if (this.#closed) throw new Error('Avec is stopping.');
+    return this.mayRun(lane, serve, starting);
+  }
+
+  /**
+   * Whether the lane's code may run now: build, capture, show it live, or (with `serve`) start its preview. Undefined
+   * when it may (from its copy, when guarded: `exec`); else why not, with the card made sure of.
+   */
+  mayRun(lane: Lane, serve = false, _starting = false): Wait | undefined {
+    if (this.lanes.newCheckout(lane.id, true) !== undefined) {
+      this.ask(lane);
+      return { kind: 'first', people: this.heldFor(lane) };
+    }
+    const guard = this.#guardOf(lane);
+    if (!guard) return undefined;
+    const cur = this.#current.get(lane.id);
+    if (cur?.hash && this.#approved(lane.id).includes(cur.hash)) {
+      // Approved, but what it would show is the owner's own server, which Avec did not start from the copy.
+      if (!serve || !this.#ownServer.has(lane.id)) return undefined;
+      this.ask(lane, true);
+      return { kind: 'held', people: guard.people, answer: 'waiting', ownServer: true };
+    }
+    this.ask(lane, true);
+    return { kind: 'held', people: guard.people, answer: this.store.meta(`guard-no:${lane.id}`) ? 'no' : 'waiting', ...(cur?.unread ? { unread: cur.unread } : {}) };
+  }
+
+  /**
+   * Starts a process on the lane's (or a take's) code; `start` gets the folder to run in. Not guarded at this moment:
+   * the live folder, at once, in this same turn of the event loop. Guarded: its copy, hashed again now (whoever stops
+   * it registered its abort before this) and refused unless that tree is approved; the copy stays as it is until
+   * `start`'s promise settles.
+   */
+  exec<T>(lane: Lane, start: (root: string, keep: (child: ChildProcess) => void) => T | Promise<T>, take?: { id: Id; root: string }): Promise<T> {
+    const id = take?.id ?? lane.id;
+    if (!this.#guardOf(lane)) {
+      const root = take?.root ?? lane.repoRoot;
+      try {
+        this.#options.executed?.(id, root, undefined);
+        return Promise.resolve(start(root, this.#keep(id, lane.id, root)));
+      } catch (error) {
+        return Promise.reject(error);
       }
     }
-    if (!marked) return;
-    const mark = this.#mark(lane);
-    if (JSON.stringify(mark.unread ?? {}) === JSON.stringify(unread)) return;
-    if (Object.keys(unread).length) mark.unread = unread;
-    else delete mark.unread;
-    this.#save(lane, mark);
-  }
-
-  /** Whether a chat that carried requests into this lane's repository is running a turn in the lane now. */
-  #heldTurnIn(lane: Lane): boolean {
-    const repo = this.lanes.repoOf(lane);
-    return this.#running().some((t) => t.laneId === lane.id && this.#source(t.sessionId)?.repos[repo] !== undefined);
+    return this.#lock(id, async () => {
+      const copy = this.copyOf(id);
+      const live = take?.root ?? lane.repoRoot;
+      const outputs = this.#outputsKept(id);
+      let hashed: Awaited<ReturnType<typeof hashTree>>;
+      try {
+        if (this.alive(id) === 0) {
+          // What the last process wrote in the copy is put back as approved, and its output folders are checked: changed
+          // since it exited (by anything but it) means wiped, so a build never starts on output it did not make.
+          const keep = new Set((this.#current.get(id)?.files ?? new Map(Object.entries(this.#baseline(id)))).keys());
+          await restoreCopy(live, copy, this.#file(id, 'copy'), { outputs }, keep);
+          await this.#outputsSaving.get(id);
+          const was = this.#outputsAt(id);
+          const now = await outputsHash(copy, outputs);
+          if (now.roots.length && now.hash !== was) await wipeOutputs(copy, outputs);
+        }
+        hashed = await hashTree(copy, this.#file(id, 'hash'), { git: 'root', outputs });
+      } catch {
+        throw new Error('Avec’s copy of this project is not ready. Build again.');
+      }
+      const tree = hashed.hash;
+      if (!this.#approved(id).includes(tree)) {
+        this.#current.set(id, { hash: tree, files: hashed.files });
+        if (!take) setImmediate(() => { if (!this.#closed) this.ask(lane, true); });
+        throw new Error('This project changed since its tree was approved, so it asks again on the canvas.');
+      }
+      this.#options.executed?.(id, copy, tree);
+      const version = this.#current.get(id)?.version;
+      this.#ran.set(id, { hash: tree, files: hashed.files, ...(version ? { version } : {}) });
+      this.#current.set(id, { hash: tree, files: hashed.files, ...(version ? { version } : {}) });
+      // What it says back names the project, never the copy: the agent reads it.
+      try {
+        return scrubbed(await start(copy, this.#keep(id, lane.id, copy)), copy);
+      } catch (error) {
+        throw scrubbed(error, copy);
+      }
+    });
   }
 
   /**
-   * Whether the repository is held, and what its card says: every worktree with a version since the first waiting
-   * request, or all of them when a chat ran a tool that may change files or a worktree could not be read.
+   * Refuses a command (a preview's server, a build) that would read or run something outside the folder it starts in,
+   * while the project is guarded: the live folder or Avec's by full path, another project, the home folder, a climb.
    */
-  #want(lane: Lane, always = false): Want | undefined {
-    const mark = this.#mark(lane);
-    const asks = this.#asks(mark);
-    if (!asks.length) return undefined;
-    const since = asks[0]!.at;
-    const repo = this.#repo(lane);
-    const unread = Object.entries(mark.unread ?? {}).find(([id]) => repo.some((l) => l.id === id));
-    const all = !!mark.wrote || !!unread;
-    const state = this.store.state;
-    const changed = repo.filter((l) => {
-      const newest = own(state.versions, this.#newest(l) ?? '');
-      return newest && (all || newest.createdAt >= since);
-    });
-    if (!changed.length && !always) return undefined;
-    // The owner's own edits: a version since then made by a chat nobody handed such words.
-    const mine = repo.some((l) => (state.laneVersions[l.id] ?? []).some((id) => {
-      const v = own(state.versions, id);
-      return v && v.createdAt >= since && v.sessionId !== undefined && !this.#source(v.sessionId);
-    }));
-    const card = repo.find((l) => l.id === mark.card) ?? changed[0] ?? lane;
-    const versions: Record<Id, Id> = {};
-    for (const l of [card, ...changed]) { const v = this.#newest(l); if (v) versions[l.id] = v; }
-    const why = unread ? `${repo.find((l) => l.id === unread[0])?.title ?? 'a worktree'}: ${unread[1]}` : undefined;
-    // A chat is working: a tool that may change files is open there, or a turn of a chat that carried the requests here
-    // runs (and has been heard from lately), which may start another.
-    const working = [...(this.#open.get(this.lanes.repoOf(lane))?.values() ?? [])].some((o) => Date.now() - o.at < this.openToolMs)
-      || this.#running().some((turn) => this.#source(turn.sessionId)?.repos[this.lanes.repoOf(lane)] !== undefined && Date.now() - this.lanes.lastSign(turn.sessionId) <= this.quietMs);
-    return { card, versions, people: unique(asks.map((a) => a.who)), since, mine, ...(why ? { unread: why } : {}), ...(working ? { working: true as const } : {}) };
+  checkCommand(lane: Lane, root: string, argv: readonly string[]): void {
+    if (!this.#guardOf(lane) || root === lane.repoRoot) return;
+    const forbid: Forbidden = { live: realOf(lane.repoRoot), ...this.#forbid(lane, lane.id) };
+    for (const arg of argv) {
+      const why = pointsOutside(arg, '', forbid) ?? (arg.includes(lane.repoRoot) ? 'names the project’s own folder by its full path' : undefined);
+      if (why) throw new Error(`Its command ${why}, so it would run something outside the approved project. Make the path relative to the project.`);
+    }
   }
 
-  /** The versions a card or a yes names: their files are kept (lanes.ts `tidyRepos`). */
+  /** What a copy's files and commands may never name: Avec's folder, and every other project and copy on this Mac. */
+  #forbid(lane: Lane, id: Id): Omit<Forbidden, 'live'> {
+    const own = this.copyOf(id);
+    const others = this.#lanes().filter((l) => l.id !== lane.id && !nests(l.repoRoot, lane.repoRoot) && !nests(lane.repoRoot, l.repoRoot)).map((l) => realOf(l.repoRoot));
+    return { avec: realOf(this.store.dir), others: [...others, ...this.#copies().filter((c) => c !== own)], home: realOf(homedir()) };
+  }
+  /**
+   * Removes a copy and everything Avec keeps beside it (its hash, approvals, base, outputs) and the builds made from it
+   * (`derived/<id>-guarded`). Not while anything started from it runs. Returns whether it went.
+   */
+  forgetCopy(id: Id): boolean {
+    if (this.alive(id) > 0) return false;
+    rmSync(this.copyOf(id), { recursive: true, force: true });
+    for (const what of ['copy', 'hash', 'approved', 'base', 'outputs', 'outputs-hash'] as const) rmSync(this.#file(id, what), { force: true });
+    rmSync(join(this.store.dir, 'derived', `${id}-guarded`), { recursive: true, force: true });
+    for (const map of [this.#current, this.#ran]) map.delete(id);
+    this.#ownServer.delete(id);
+    return true;
+  }
+
+  /**
+   * Copies nothing needs any more: a lane's once it is retired, or back to normal for more than a day; a take's once
+   * its take is gone (or its iteration over); and any copy of an id Avec no longer knows. Run with the git tidy.
+   */
+  tidyCopies(now = Date.now()): Id[] {
+    const state = this.store.state;
+    const ids = new Set<Id>();
+    try { for (const name of readdirSync(this.#dir())) ids.add(name.replace(/\.(copy|hash|approved|base|outputs|outputs-hash)\.json$/, '')); } catch { return []; }
+    const gone: Id[] = [];
+    for (const id of ids) {
+      const lane = own(state.lanes, id);
+      const take = laneOfTake(state, id);
+      let drop: boolean;
+      if (lane) {
+        const since = Number(this.store.meta(`normal-since:${id}`));
+        drop = !!lane.retiredAt || (!this.#guardOf(lane) && Number.isFinite(since) && since > 0 && now - since > 86_400_000);
+      } else if (take) {
+        const it = state.iterations[state.takeOf[id] ?? ''];
+        drop = !it || !['planning', 'running', 'ready'].includes(it.status);
+      } else drop = true;
+      if (drop && this.forgetCopy(id)) gone.push(id);
+    }
+    return gone;
+  }
+
+  #copies(): string[] {
+    return [...this.#ownerOf.keys(), ...this.#lanes().map((l) => l.id)].map((id) => this.copyOf(id));
+  }
+
+  // What runs from a project's folders: every process `exec` started, until it exits.
+  #alive = new Map<Id, Set<ChildProcess>>();
+  #startedIn = new WeakMap<ChildProcess, string>();
+  /** The lane a take (or lane) id belongs to. */
+  #ownerOf = new Map<Id, Id>();
+  /** Process groups started from each copy or folder, by their leader's pid: a build's helpers outlive the leader. */
+  #groups = new Map<number, Id>();
+  #keep(id: Id, laneId: Id, root: string): (child: ChildProcess) => void {
+    return (child) => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      this.#ownerOf.set(id, laneId);
+      const set = this.#alive.get(id) ?? new Set();
+      this.#alive.set(id, set.add(child));
+      this.#startedIn.set(child, root);
+      if (child.pid) this.#groups.set(child.pid, id);
+      const done = () => {
+        set.delete(child);
+        if (set.size || this.#alive.get(id) !== set) return;
+        this.#alive.delete(id);
+        this.#ownerOf.delete(id);
+        // The last process from the copy is gone: what its output folders hold now is what it left.
+        if (root === this.copyOf(id)) {
+          const saving = outputsHash(root, this.#outputsKept(id)).then((h) => writeFile(this.#file(id, 'outputs-hash'), h.hash, { mode: 0o600 })).catch(() => undefined);
+          this.#outputsSaving.set(id, saving);
+          void saving.finally(() => { if (this.#outputsSaving.get(id) === saving) this.#outputsSaving.delete(id); });
+        }
+      };
+      child.once('exit', done);
+      child.once('error', done);
+    };
+  }
+  /** Kills, at once, every process started from the lane's (or take's) folders, with their process groups. */
+  #kill(id: Id): void {
+    for (const child of this.#alive.get(id) ?? []) {
+      try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* not a group of its own */ }
+      try { child.kill('SIGKILL'); } catch { /* gone */ }
+    }
+  }
+  /** Resolves once none of them is alive, nor anything in their process groups; refuses to go on after 15 s. */
+  async #gone(id: Id): Promise<void> {
+    const deadline = Date.now() + 15_000;
+    const groupAlive = () => [...this.#groups].some(([pid, of]) => {
+      if (of !== id) return false;
+      try { process.kill(-pid, 0); return true; } catch { this.#groups.delete(pid); return false; }
+    });
+    while (this.#alive.get(id)?.size || groupAlive()) {
+      for (const [pid, of] of this.#groups) if (of === id) { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }
+      if (Date.now() > deadline) throw new CopyRefused('A process started from this project is still running, so Avec does not change its copy under it.');
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+  /**
+   * The version a guarded lane's running preview serves: the one its copy was read at when it started. Stills taken of
+   * it carry this version, not a newer one the live folder has since. Undefined when not guarded or nothing runs.
+   */
+  servedVersion(lane: Lane): Id | undefined {
+    if (!this.#guardOf(lane) || this.alive(lane.id) === 0) return undefined;
+    return this.#ran.get(lane.id)?.version;
+  }
+
+  /** How many processes started from the lane's (or take's) folders are alive now: for tests. */
+  alive(id: Id): number { return this.#alive.get(id)?.size ?? 0; }
+
+  /** Stops what runs the lane's code, remembering to start its preview again with what an answer lets through. */
+  #stop(lane: Lane): void {
+    if (this.#options.stopPreview(lane) && !this.#wantsPreview(lane.id)) this.store.setMeta(`guard-preview:${lane.id}`, '1');
+  }
+  #wantsPreview(id: Id): boolean { return this.store.meta(`guard-preview:${id}`) === '1'; }
+
+  /** Everyone whose words guard the project, while what is in it now waits for a yes; empty otherwise. */
+  heldFor(lane: Lane): Who[] {
+    const guard = this.#guardOf(lane);
+    const cur = this.#current.get(lane.id);
+    return guard && !(cur?.hash && this.#approved(lane.id).includes(cur.hash)) ? guard.people : [];
+  }
+
+  /** The versions a card names: their files are kept (lanes.ts `tidyRepos`). */
   keptVersions(): Set<Id> {
     const ids = new Set<Id>();
     for (const card of Object.values(this.store.state.runs ?? {})) {
       ids.add(card.versionId);
       for (const also of card.also ?? []) ids.add(also.versionId);
     }
-    for (const lane of this.#lanes()) for (const id of Object.values(this.#mark(lane).yes?.versions ?? {})) ids.add(id);
     return ids;
   }
 
-  /** Everyone whose request is in the project's newest change; empty when it is not held. */
-  heldFor(lane: Lane): Who[] {
-    return this.#want(lane)?.people ?? [];
-  }
-
-  /** This Mac's own running turns. Turn ops for its lanes come only from itself (devices.ts leaves out the room's). */
-  #running(): { sessionId: string; turnId: Id; laneId: Id; agent: 'claude' | 'codex' }[] {
-    const state = this.store.state;
-    return Object.entries(state.running).flatMap(([sessionId, turnId]) => {
-      const turn = state.turns[turnId];
-      return turn && turn.endedAt === undefined && this.#local(turn.laneId)?.id === turn.laneId ? [{ sessionId, turnId, laneId: turn.laneId, agent: turn.agent === 'codex' || sessionId.startsWith('codex:') ? 'codex' as const : 'claude' as const }] : [];
-    });
-  }
-
   /**
-   * A turn of a chat that carried requests into this repository, running now. One quiet for longer than `quietMs` is
-   * taken as ended (its end is logged, so its change becomes a version and its card shows).
-   */
-  #working(lane: Lane): { people: Who[]; agent: 'claude' | 'codex'; turnId: Id } | undefined {
-    const repo = this.lanes.repoOf(lane);
-    let found: { people: Who[]; agent: 'claude' | 'codex'; turnId: Id } | undefined;
-    for (const turn of this.#running()) {
-      const source = this.#source(turn.sessionId);
-      if (!source || source.repos[repo] === undefined) continue;
-      if (Date.now() - this.lanes.lastSign(turn.sessionId) > this.quietMs) {
-        this.lanes.endStaleTurns(this.quietMs, Date.now(), (s) => s === turn.sessionId);
-        continue;
-      }
-      found = { people: unique([...(found?.people ?? []), ...source.people]), agent: found?.agent ?? turn.agent, turnId: found?.turnId ?? turn.turnId };
-    }
-    return found;
-  }
-
-  // The gate
-
-  /**
-   * Whether the lane's code may run now: build, capture, show it live, or (with `serve`) start its preview, which
-   * reloads every later edit. Undefined when it may; else why not, with the card made sure of and what runs there
-   * stopped. Every path that runs project code asks this, and asks again just before the process starts.
-   */
-  /** The same, with a marked repository's working copies read off the event loop first: what every route asks. */
-  async mayRunNow(lane: Lane, serve = false, starting = false): Promise<Wait | undefined> {
-    await this.prepare(lane);
-    return this.mayRun(lane, serve, starting);
-  }
-
-  /** Reads a marked repository's worktrees off the event loop, for the decision that follows (lanes.ts `prepare`). */
-  async prepare(lane: Lane): Promise<void> {
-    if (this.#marked(lane)) await this.lanes.prepare(this.#repo(lane));
-  }
-
-  /** `starting`: asked just before the process starts, so a yes's pinned version is spent once it passes. */
-  mayRun(lane: Lane, serve = false, starting = false): Wait | undefined {
-    // A yes cleared the repository, but a chat that carried someone's words wrote there before the build started:
-    // the mark is back, as written, and asks again.
-    const repo = this.lanes.repoOf(lane);
-    const cleared = this.#clearedByYes.get(repo);
-    // Kept ten minutes at most, unless a held chat wrote there since the yes: then it is never let lapse into a build.
-    if (cleared && Date.now() - cleared.at > this.clearedByYesMs && (this.#heldActivity.get(repo) ?? 0) <= cleared.at) { this.#clearedByYes.delete(repo); this.#unpin(lane); }
-    else if (cleared) {
-      // What a yes builds is what it read, to the byte: the build's own snapshot now must be that version, and so must
-      // every other worktree the yes named, and every worktree inside this one's folder, which its build compiles too.
-      const read = this.#yesSpent.has(lane.id) ? undefined : this.#yesBuilds.get(lane.id);
-      const inside = (l: Lane) => l.id !== lane.id && l.repoRoot.startsWith(`${lane.repoRoot.replace(/\/+$/, '')}/`);
-      let moved = false;
-      for (const each of this.#repo(lane)) {
-        const pinned = inside(each) ? this.#yesBuilds.get(each.id) ?? this.#yesNested.get(each.id) : this.#yesSpent.has(each.id) ? undefined : this.#yesBuilds.get(each.id);
-        if (pinned === undefined) continue;
-        try { this.lanes.syncVersion(each); } catch { moved = true; }
-        moved ||= this.#newest(each) !== pinned;
-        if (moved) break;
-      }
-      if (moved || (this.#heldActivity.get(repo) ?? 0) > cleared.at) {
-        this.#clearedByYes.delete(repo);
-        this.#unpin(lane);
-        this.#againAfterYes.add(repo);
-        const { yes: _, ...mark } = cleared.mark;
-        this.#save(lane, { ...mark, cleared: (mark.asks[0]?.at ?? 1) - 1, wrote: { at: Date.now(), tool: moved ? 'a change after the yes was read' : 'a write before the build started' } });
-      } else if (read !== undefined && starting) this.#yesSpent.add(lane.id);
-    }
-    if (this.lanes.newCheckout(lane.id, true) !== undefined) {
-      this.ask(lane);
-      return { kind: 'first', people: this.heldFor(lane) };
-    }
-    // The working copies as they are now are what would run: an edit not yet a version becomes one first, in every
-    // worktree of a marked repository. One that cannot be read is held.
-    if (this.#marked(lane)) this.#syncRepo(lane);
-    else try { this.lanes.syncVersion(lane); } catch { /* Nothing waits here: judged on the newest version known. */ }
-    const working = this.#working(lane);
-    if (working) {
-      this.#stopRepo(lane);
-      this.ask(lane, serve);
-      return { kind: 'working', people: working.people, agent: working.agent };
-    }
-    const want = this.#want(lane, serve);
-    if (!want) return undefined;
-    this.#stopRepo(lane);
-    this.ask(lane, true);
-    return { kind: 'held', people: want.people, answer: this.#mark(lane).no ? 'no' : 'waiting' };
-  }
-
-  /** Stops what runs the lane's code for the mark, remembering to start its preview again with what an answer lets through. */
-  #stop(lane: Lane): void {
-    if (this.#options.stopPreview(lane) && !this.#mark(lane).lanes[lane.id]?.preview) this.#change(lane, (m) => { (m.lanes[lane.id] ??= {}).preview = true; });
-  }
-
-  #stopRepo(lane: Lane): void {
-    for (const each of this.#repo(lane)) this.#stop(each);
-  }
-
-  /**
-   * The repository's one card, when it needs one and the canvas does not show it yet: when it is held, or (`always`)
-   * whenever requests wait, as when a preview is refused or a held turn ended. A new worktree's first build is asked
-   * on its own card, or on the repository's when that is on it.
+   * The lane's card, when it needs one and the canvas does not show it yet: guarded, with a tree not approved that
+   * changed since the last approved one, or (`always`) one something asked to run. Updated in place as the tree
+   * changes. A new worktree's first build is asked on its own card, or on this one.
    */
   ask(lane: Lane, always = false): void {
-    // An answer on the repository's card is being decided (`#answer`): the card stays as the owner answered it.
-    if (this.#pending.has(this.lanes.repoOf(lane))) return;
+    if (this.#pending.has(lane.id)) return;
+    const guard = this.#guardOf(lane);
+    if (!guard) return this.#askFirst(lane);
+    const cur = this.#current.get(lane.id);
+    if (!cur) { void this.#refresh(lane); return; }
     const state = this.store.state;
-    const want = this.#want(lane, always);
-    if (!want) {
-      this.#askFirst(lane);
-      return;
+    const card = state.runs?.[lane.id];
+    const ownServer = this.#ownServer.has(lane.id);
+    if (cur.hash && this.#approved(lane.id).includes(cur.hash) && !ownServer) {
+      // Back to a tree the owner approved: its card goes.
+      if (card?.guarded && (runOpen(card) || runDeclined(card))) this.store.append(system, { type: 'run.closed', laneId: lane.id });
+      return this.#askFirst(lane);
     }
-    const mark = this.#mark(lane);
-    if (mark.card !== want.card.id) this.#change(lane, (m) => { m.card = want.card.id; });
-    // Every other worktree: its first build on a card of its own, or no card (the repository's is elsewhere).
-    for (const other of this.#repo(lane)) {
-      if (other.id === want.card.id) continue;
-      const card = state.runs?.[other.id];
-      if (this.lanes.newCheckout(other.id) !== undefined) this.#askFirst(other);
-      else if (card && card.by.id !== NEW_CHECKOUT_BY && (runOpen(card) || runDeclined(card))) this.store.append(system, { type: 'run.closed', laneId: other.id });
-    }
-    const at = want.card;
-    const newest = want.versions[at.id];
-    if (!newest) return;
-    const also = Object.entries(want.versions).filter(([id]) => id !== at.id).map(([laneId, versionId]) => ({ laneId, versionId }));
-    const first = this.lanes.newCheckout(at.id) !== undefined;
-    const card = state.runs?.[at.id];
-    const same = card && card.versionId === newest && sameAlso(card.also, also);
-    // Said yes to these very versions, waiting for a turn to end: the card says so as it is.
-    if (same && card.allowedAt !== undefined && mark.yes && sameVersions(mark.yes.versions, want.versions)) return;
-    const no = mark.no;
-    // One card for one change: while a chat still works on it, the card is asked once, not again as each version
-    // lands. It is asked again, in the same place, once the chat stops, and only then can it be said yes to, so no yes
-    // is ever given to a version the chat is still changing.
-    // A no given meanwhile stays the same card too: said no to, it is not asked again per version either.
-    if (card && card.working && want.working && (no ? runDeclined(card) : runOpen(card)) && card.by.id !== NEW_CHECKOUT_BY && names(card, want.people) && !!card.mine === want.mine
-      && !!card.firstBuild === first && card.unread === want.unread && sameLanes(card.also, also)) return;
-    // Asked again after a yes: the yes no longer covers what would be built. Kept on the card until it is answered.
-    const repo = this.lanes.repoOf(lane);
-    const again = (!!card && card.by.id !== NEW_CHECKOUT_BY && card.allowedAt !== undefined && !card.back) || this.#againAfterYes.has(repo) || (!!card?.again && runOpen(card) && !no);
-    this.#againAfterYes.delete(repo);
-    const shows = same && card.by.id !== NEW_CHECKOUT_BY && names(card, want.people) && !!card.mine === want.mine && !!card.firstBuild === first && card.since === want.since && card.unread === want.unread && !!card.working === !!want.working && !!card.again === again && (no ? runDeclined(card) : runOpen(card));
-    if (shows) return;
+    const changed = cur.files ? changedPaths(this.#baseline(lane.id), cur.files) : [];
+    if (!always && !cur.unread && !changed.length && !(card?.guarded && (runOpen(card) || runDeclined(card)))) return;
+    const versionId = state.laneVersions[lane.id]?.at(-1) ?? card?.versionId;
+    if (!versionId) return;
+    const first = this.lanes.newCheckout(lane.id) !== undefined;
+    const no = this.store.meta(`guard-no:${lane.id}`);
+    if (card?.guarded && card.tree === cur.hash && card.unread === cur.unread && names(card, guard.people) && card.since === guard.since && !!card.wide === !!guard.wide && !!card.ownServer === ownServer && !!card.firstBuild === first && (no ? runDeclined(card) : runOpen(card))) return;
     this.store.append(system, {
-      type: 'run.waiting', laneId: at.id, versionId: newest, ...named(want.people), since: want.since,
-      ...(first ? { firstBuild: true as const } : {}), ...(want.mine ? { mine: true as const } : {}), ...(no ? { declined: no.by } : {}),
-      ...(also.length ? { also } : {}), ...(want.unread ? { unread: want.unread } : {}), ...(want.working ? { working: true as const } : {}), ...(again ? { again: true as const } : {}), closes: true,
+      type: 'run.waiting', laneId: lane.id, versionId, ...named(guard.people), since: guard.since, guarded: true, ...(guard.wide ? { wide: true as const } : {}), ...(ownServer ? { ownServer: true as const } : {}),
+      // Every change for the owner's yes (`changes`, grouped on the card); `changed` for canvases before it.
+      ...(cur.hash ? { tree: cur.hash } : {}), ...(changed.length ? { changed: changed.slice(0, 30).map((c) => c.path), ...(changed.length > 30 ? { changedMore: changed.length - 30 } : {}), changes: changed.slice(0, MAX_CHANGES), changeCount: changed.length } : {}),
+      ...(first ? { firstBuild: true as const } : {}), ...(no ? { declined: no } : {}), ...(cur.unread ? { unread: cur.unread } : {}), closes: true,
     });
   }
 
   /** A new worktree's first build, on a card of its own, when nothing else is asked there. */
   #askFirst(lane: Lane): void {
-    const newest = this.#newest(lane);
+    const newest = this.store.state.laneVersions[lane.id]?.at(-1);
     if (!newest || this.lanes.newCheckout(lane.id) === undefined) return;
     const card = this.store.state.runs?.[lane.id];
     if (runOpen(card) && card.versionId === newest && card.by.id === NEW_CHECKOUT_BY) return;
-    if (runOpen(card) && card.firstBuild && card.by.id !== NEW_CHECKOUT_BY && this.#want(lane, true)) return;
+    if (runOpen(card) && card.guarded) return;
     this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: newest, by: { id: NEW_CHECKOUT_BY, name: lane.title } });
   }
 
-  /** A new worktree's first build was asked for: the card for it, with any held change on the same card. */
+  /** A new worktree's first build was asked for: the card for it. */
   askCheckout(lane: Lane): void {
     this.ask(lane);
   }
@@ -867,20 +858,29 @@ export class Runs {
   // Takes
 
   /**
-   * Whether a take's build waits: the takes were asked for by someone below level 3, or the gate stops its project.
-   * Then the card names them all and `build` runs on the owner's yes.
+   * Whether a take's build waits: its project is guarded and the take's tree (its own copy, prepared first) is not
+   * approved, or the takes were asked for by someone below level 3, or it is the project's first build. Then the card
+   * names them and `build` runs on the owner's yes.
    */
   holdTake(lane: Lane, take: Take, build: () => Promise<unknown>): boolean {
     const state = this.store.state;
     const it = state.iterations[state.takeOf[take.id] ?? ''];
-    const wait = this.mayRun(lane);
     const people: Who[] = [];
     if (it?.author.kind === 'person' && this.restricted(lane, it.author.id)) people.push({ id: it.author.id, name: it.author.name });
-    people.push(...(wait?.people ?? []));
+    const first = this.lanes.newCheckout(lane.id, true) !== undefined;
+    const guard = this.#guardOf(lane);
+    const cur = this.#current.get(take.id);
+    const approved = !!cur?.hash && this.#approved(take.id).includes(cur.hash);
+    people.push(...(guard?.people ?? []));
     const versionId = take.versionId ?? it?.takes.find((t) => t.id === take.id)?.versionId;
-    if ((!people.length && !wait) || !versionId) return false;
+    if ((!people.length && !first) || (guard && approved && !first) || !versionId) return false;
     this.#takes.set(take.id, { build });
-    this.store.append(system, { type: 'run.waiting', laneId: take.id, versionId, ...named(people.length ? unique(people) : [{ id: NEW_CHECKOUT_BY, name: lane.title }]), ...(wait?.kind === 'first' ? { firstBuild: true as const } : {}) });
+    const card = state.runs?.[take.id];
+    if (runOpen(card) && card.tree === cur?.hash && names(card, unique(people))) return true;
+    // What the take changes, against the project as its owner last approved it (or as it was when the guard began).
+    const changed = cur?.files ? changedPaths(this.#baseline(lane.id), cur.files) : [];
+    const changes = changed.length ? { changed: changed.slice(0, 30).map((c) => c.path), ...(changed.length > 30 ? { changedMore: changed.length - 30 } : {}), changes: changed.slice(0, MAX_CHANGES), changeCount: changed.length } : {};
+    this.store.append(system, { type: 'run.waiting', laneId: take.id, versionId, ...named(people.length ? unique(people) : [{ id: NEW_CHECKOUT_BY, name: lane.title }]), ...(first ? { firstBuild: true as const } : {}), ...(guard ? { guarded: true as const, since: guard.since, ...(cur?.hash ? { tree: cur.hash } : {}), ...(cur?.unread ? { unread: cur.unread } : {}), ...changes } : {}) });
     return true;
   }
 
@@ -890,30 +890,21 @@ export class Runs {
     return card?.allowedAt !== undefined && ownsLane(lane, card.allowedBy ?? '', this.lanes.here);
   }
 
-  /** A take whose card the owner said yes to builds once its project's first build is allowed and no held turn runs there. */
+  /** A take whose card the owner said yes to builds once its project's first build is allowed. */
   #runTake(lane: Lane, takeId: Id): void {
     const take = this.#takes.get(takeId);
     if (!take) return void console.log(`${new Date().toISOString()} a take’s build was allowed, but this Mac restarted since: its stills stay as they are`);
-    const wait = this.mayRun(lane);
-    if (wait?.kind === 'first' || wait?.kind === 'working') {
-      take.queued = true;
-      const turn = this.#working(lane);
-      const card = this.store.state.runs?.[takeId];
-      if (turn && card && card.queuedTurn !== turn.turnId) this.store.append(system, { type: 'run.queued', laneId: takeId, versionId: card.versionId, turnId: turn.turnId });
-      return;
-    }
+    if (this.lanes.newCheckout(lane.id, true) !== undefined) { take.queued = true; return; }
     this.#takes.delete(takeId);
     void take.build().catch((error) => console.error(`${new Date().toISOString()} a take’s build failed: ${error instanceof Error ? error.message : error}`));
   }
 
   /**
    * Someone picks a take: its change comes into the project as a version of its own. Asked for or picked by someone
-   * below level 3, the project is marked in their name first, unless the owner said yes to that take's card.
+   * below level 3, the project is guarded in their name.
    */
   picking(lane: Lane, person: Id, takeId: Id): void {
     const state = this.store.state;
-    const card = state.runs?.[takeId];
-    if (card?.allowedAt !== undefined && ownsLane(lane, card.allowedBy ?? '', this.lanes.here)) return;
     const it = state.iterations[state.takeOf[takeId] ?? ''];
     const people: Who[] = [];
     if (it?.author.kind === 'person' && this.restricted(lane, it.author.id)) people.push({ id: it.author.id, name: it.author.name });
@@ -953,58 +944,16 @@ export class Runs {
       }
       case 'turn.started': {
         const lane = this.#local(op.laneId);
-        // A new turn after a yes is the owner's own work again: what it writes is not the answered request's. But while
-        // the yes's build has not started, what it builds stays pinned: a turn begun meanwhile (a comment waking a chat,
-        // the owner typing) that writes makes the card ask again, never rides in under that yes.
-        if (lane && !this.#repo(lane).some((l) => this.#yesBuilds.has(l.id) && !this.#yesSpent.has(l.id))) { this.#clearedByYes.delete(this.lanes.repoOf(lane)); this.#unpin(lane); }
         if (lane) this.see(op.sessionId, lane);
         return;
       }
-      case 'version.created': {
-        const lane = this.#local(op.version.laneId);
-        if (!lane || lane.id !== op.version.laneId) return;
-        this.#activity.set(this.lanes.repoOf(lane), Date.now());
-        if (op.version.sessionId) this.see(op.version.sessionId, lane);
-        const yes = this.#mark(lane).yes;
-        if (yes && !Object.values(yes.versions).includes(op.version.id)) this.#revokeYes(lane);
-        if (this.#want(lane)) { this.#stopRepo(lane); this.ask(lane); }
-        return;
-      }
+      case 'version.created':
       case 'turn.ended': {
-        // A tool with no after hook (it failed) is over once its turn is.
-        let ended = false;
-        for (const open of this.#open.values()) ended = open.delete(op.sessionId) || ended;
-        if (ended) this.#saveOpen();
-        const lane = this.#local(op.laneId);
-        if (!lane) return;
-        this.#syncWatch(); // A `watching` file removed during the turn makes it unseen.
-        const source = this.#source(op.sessionId);
-        // A turn Avec cannot vouch only read (it did not see every tool call before it ran, or the chat's harness does
-        // not say) counts as having written, in its project and wherever its chat carried someone's words.
-        const unseen = this.lanes.unproven(op.sessionId);
-        if (unseen) {
-          const repos = new Map<string, Lane>([[this.lanes.repoOf(lane), lane]]);
-          for (const repo of Object.keys(source?.repos ?? {})) { const at = this.#lanes().find((l) => this.lanes.repoOf(l) === repo); if (at && !repos.has(repo)) repos.set(repo, at); }
-          for (const at of repos.values()) this.#wrote(at, unseen);
-        }
-        if ((source || unseen) && this.#marked(lane)) {
-          // What it left in the working copies is a version now, and the card shows if anything is held. A chat that
-          // only read and answered leaves nothing to answer.
-          this.#syncRepo(lane);
-          this.ask(lane);
-        }
-        // A yes that waited for a turn builds now, if nothing else holds it; so does a take's.
-        const seen = new Set<string>();
-        for (const other of this.#lanes()) {
-          const repo = this.lanes.repoOf(other);
-          if (seen.has(repo)) continue;
-          seen.add(repo);
-          if (this.#mark(other).yes) this.#tryRun(other);
-        }
-        for (const [takeId, take] of this.#takes) {
-          const of = this.#local(takeId);
-          if (take.queued && of) this.#runTake(of, takeId);
-        }
+        // A new tree, or the end of a turn that wrote one: a guarded project's card says so.
+        const lane = this.#local(op.type === 'version.created' ? op.version.laneId : op.laneId);
+        if (op.type === 'version.created' && op.version.sessionId && lane) this.see(op.version.sessionId, lane);
+        if (lane && this.#guardOf(lane)) void this.#refresh(lane);
+        if (op.type === 'turn.ended') this.#syncWatch();
         return;
       }
       case 'run.allowed':
@@ -1018,33 +967,20 @@ export class Runs {
     }
   }
 
-  /** Whether the card shows exactly what the repository's card should say now: else a newer card is asked. */
-  #current(card: RunWait, want: Want | undefined): want is Want {
-    return !!want && want.card.id === card.laneId && want.versions[card.laneId] === card.versionId && sameAlso(card.also, Object.entries(want.versions).filter(([id]) => id !== card.laneId).map(([laneId, versionId]) => ({ laneId, versionId }))) && !want.unread;
-  }
-
-  /**
-   * An answer on a card is decided once a marked repository's worktrees are read off the event loop: reading them
-   * here would block the daemon for seconds. Answers are decided in the order they came; the card they name is
-   * checked as they are decided, so an answer to a card replaced in the meantime is refused, as it would be anyway.
-   */
-  #answer(lane: Lane, decide: () => void): void {
-    const marked = this.#marked(lane);
-    if (!marked && !this.#answering) return decide();
-    const repo = this.lanes.repoOf(lane);
-    this.#pending.add(repo);
-    const prepared = marked ? this.prepare(lane).catch(() => undefined) : Promise.resolve();
-    const next = (this.#answering ?? Promise.resolve()).then(() => prepared).then(() => {
-      this.#pending.delete(repo);
-      if (!this.#closed) decide();
-    }).catch((error) => console.error(`${new Date().toISOString()} an answer on a card failed: ${error instanceof Error ? error.message : error}`)).finally(() => this.#pending.delete(repo));
+  /** Answers are carried out one at a time, in the order they came. */
+  #answer(lane: Lane, decide: () => void | Promise<void>): void {
+    this.#pending.add(lane.id);
+    const next = (this.#answering ?? Promise.resolve()).then(async () => {
+      this.#pending.delete(lane.id);
+      if (!this.#closed) await decide();
+    }).catch((error) => console.error(`${new Date().toISOString()} an answer on a card failed: ${error instanceof Error ? error.message : error}`)).finally(() => this.#pending.delete(lane.id));
     const tail = next.finally(() => { if (this.#answering === tail) this.#answering = undefined; });
     this.#answering = tail;
   }
   #answering: Promise<void> | undefined;
-  /** Repositories with an answer being decided: their card is not replaced meanwhile. */
-  #pending = new Set<string>();
-  /** Resolves once every answer given so far is decided. */
+  /** Lanes with an answer being carried out: their card is not replaced meanwhile. */
+  #pending = new Set<Id>();
+  /** Resolves once every answer given so far is carried out. */
   async answered(): Promise<void> {
     while (this.#answering) await this.#answering;
   }
@@ -1062,149 +998,107 @@ export class Runs {
     }
     if (card.allowedAt !== entry.at || card.allowedBy !== by) return;
     if ((card.firstBuild === true || card.by.id === NEW_CHECKOUT_BY) && this.lanes.newCheckout(lane.id) !== undefined) this.lanes.checkoutAllowed(lane.id);
-    if (laneId !== lane.id) return this.#answer(lane, () => this.#runTake(lane, laneId));
-    // A first build's own card: it runs, unless its repository is held, whose card then shows.
-    if (card.by.id === NEW_CHECKOUT_BY) return this.#marked(lane) ? this.ask(lane, true) : this.#run(lane);
-    // The rest reads every worktree: decided once they are read off the event loop, on the card as it is then.
-    this.#answer(lane, () => {
-      const now = this.store.state.runs?.[laneId];
-      if (!now || now.versionId !== versionId || now.allowedAt !== entry.at || now.allowedBy !== by) return;
-      // A tool may be writing as the yes is read, or wrote since it was given: what was read is not what is there.
-      // A card for what is there now.
-      if (this.#marked(lane) && this.#writing(lane, entry.at)) { this.#syncRepo(lane); return this.ask(lane, true); }
-      this.#decideYes(entry as LogEntry & { actor: { kind: 'person'; name: string } }, lane, now, by, back);
+    const name = entry.actor.name;
+    // Back to normal: the guard ends for the whole project, whatever is in it now.
+    if (back) return this.#answer(lane, () => this.#backToNormal(lane, name));
+    // A take: its tree, as its card showed it.
+    if (laneId !== lane.id) {
+      return this.#answer(lane, async () => {
+        if (card.tree) await this.#approve(laneId, card.tree);
+        this.#runTake(lane, laneId);
+      });
+    }
+    // A first build's own card: it runs, unless the project is guarded, whose card then shows.
+    if (card.by.id === NEW_CHECKOUT_BY) return this.#guardOf(lane) ? this.ask(lane, true) : this.#run(lane);
+    this.#answer(lane, async () => {
+      // A copy being brought up to date finishes first: what it holds is then what the card is checked against.
+      await this.#lock(lane.id, async () => undefined);
+      // Exactly the tree on the card is approved. What builds next is the live folder brought up again: the same tree
+      // builds at once; one that moved on since asks again.
+      if (card.tree) await this.#approve(lane.id, card.tree);
+      const said = this.store.meta(`guard-no:${lane.id}`) !== undefined;
+      if (said) this.store.deleteMeta(`guard-no:${lane.id}`);
+      if (said) this.#tell(lane, `${name} said yes after all, so this change is being built.`, 'done');
+      this.#taken(lane);
+      this.#run(lane);
     });
   }
 
-  #decideYes(entry: LogEntry & { actor: { kind: 'person'; name: string } }, lane: Lane, card: RunWait, by: Id, back: boolean): void {
-    // Back to normal: the owner fixed or reverted it by hand. What is there now is theirs: the mark is cleared.
-    if (back) {
-      this.#syncRepo(lane);
-      const all = this.#repo(lane);
-      this.#clear(lane, card.at);
-      this.#taken(lane);
-      for (const each of all) this.#run(each);
-      return;
+  /** Back to normal: the owner looked at it. The project and everything its guard covered run as before. */
+  #backToNormal(lane: Lane, _name: string): void {
+    const all = this.#covered(lane);
+    const repos = new Set(all.map((l) => this.lanes.repoOf(l)));
+    for (const [key, guard] of this.#guards()) {
+      if (repos.has(key) || this.#roots(key, guard).some((root) => all.some((l) => nests(root, l.repoRoot)))) this.store.deleteMeta(`guard:${key}`);
     }
-    // A yes builds exactly what its card named: every worktree is made a version first, and one that changed since
-    // (or one Avec cannot read) asks again instead.
-    this.#syncRepo(lane);
-    const want = this.#want(lane, true);
-    if (!want) {
-      this.#taken(lane);
-      return this.#run(lane);
+    // The chats that carried words here carry them no more into these projects: only new words guard them again.
+    const at = Date.now();
+    for (const [key, value] of this.store.metaPrefixed('held-source:')) {
+      const source = read<Source>(value);
+      if (!source?.repos) continue;
+      const hit = Object.keys(source.repos).filter((r) => repos.has(r));
+      if (!hit.length) continue;
+      const repos2 = { ...source.repos };
+      for (const r of hit) delete repos2[r];
+      this.store.setMeta(key, JSON.stringify({ ...source, repos: repos2, cleared: { ...source.cleared, ...Object.fromEntries(hit.map((r) => [r, at])) } } satisfies Source));
     }
-    // The card names exactly who asked and since when: a request that came after it was asked (while this answer
-    // was decided, or a woken turn's) is not covered by it, and a newer card asks.
-    if (!this.#current(card, want) || !names(card, want.people) || card.since !== want.since) return this.ask(lane, true);
-    if (this.#mark(lane).no) this.#tell(lane, `${entry.actor.name} said yes after all, so this change is being built.`, 'done');
-    this.#change(lane, (m) => { m.yes = { versions: want.versions, by, at: entry.at, upTo: card.at }; delete m.no; });
-    this.#tryRun(lane);
+    // A guard that still covers one of them (an outer project guarded on its own) stays.
+    for (const each of all) {
+      this.store.deleteMeta(`guard-no:${each.id}`);
+      // A wide guard begun before this no longer covers it: the owner put it back to normal since.
+      this.store.setMeta(`normal-since:${each.id}`, String(at));
+      this.#writeOld(each, this.#guardOf(each));
+      if (!this.#guardOf(each)) this.#options.guardChanged?.(each, false);
+    }
+    this.#syncWatch();
+    for (const each of all) {
+      const card = this.store.state.runs?.[each.id];
+      if (card && card.by.id !== NEW_CHECKOUT_BY && (card.allowedAt !== undefined || runDeclined(card) || runOpen(card))) this.store.append(system, { type: 'run.closed', laneId: each.id });
+    }
+    for (const each of all) if (!this.#guardOf(each)) this.#run(each);
   }
 
-  /** The owner's no: nothing is built and the repository stays marked; whoever asked is told. */
+  /** The owner's no: nothing builds and the project stays guarded; whoever asked is told. */
   #no(entry: LogEntry, laneId: Id, versionId: Id): void {
     const lane = this.#local(laneId);
     const card = this.store.state.runs?.[laneId];
     if (!lane || lane.id !== laneId || entry.actor.kind !== 'person' || !ownsLane(lane, entry.actor.id, this.lanes.here)) return;
     const by = entry.actor.id;
     if (!card || card.versionId !== versionId || card.declinedAt !== entry.at || card.declinedBy !== by) return;
-    if (!this.#marked(lane)) return;
-    this.#syncRepo(lane);
-    this.#change(lane, (m) => { m.no = { by, at: entry.at }; delete m.yes; });
-    this.#stopRepo(lane);
-    // A worktree that changed since the card was asked: the no stands on the newer card.
-    if (!this.#current(card, this.#want(lane, true))) this.ask(lane, true);
+    if (!this.#guardOf(lane)) return;
+    this.store.setMeta(`guard-no:${lane.id}`, by);
+    this.#stop(lane);
     this.#tell(lane, `${entry.actor.name} said no to building this change, so it stays unbuilt.`, 'not_done');
   }
 
-  /** Builds what a yes let through once no held turn runs: exactly those versions, or a newer card asks. */
-  #tryRun(lane: Lane): void {
-    const yes = this.#mark(lane).yes;
-    if (!yes) return;
-    const working = this.#working(lane);
-    const at = this.#repo(lane).find((l) => this.store.state.runs?.[l.id]?.allowedAt !== undefined && yes.versions[l.id] === this.store.state.runs?.[l.id]?.versionId);
-    if (working) {
-      // The card says so while that very turn runs: "Building when Claude finishes".
-      const card = at && this.store.state.runs?.[at.id];
-      if (at && card && card.queuedTurn !== working.turnId) this.store.append(system, { type: 'run.queued', laneId: at.id, versionId: card.versionId, turnId: working.turnId });
-      return;
-    }
-    this.#syncRepo(lane);
-    const want = this.#want(lane, true);
-    if (want && (want.unread || !sameVersions(yes.versions, want.versions))) {
-      this.#change(lane, (m) => { delete m.yes; });
-      return this.ask(lane, true);
-    }
-    const repo = this.lanes.repoOf(lane);
-    if ((this.#activity.get(repo) ?? 0) > yes.at) {
-      this.#change(lane, (m) => { delete m.yes; });
-      return this.ask(lane, true);
-    }
-    const run = this.#repo(lane).filter((l) => yes.versions[l.id] !== undefined || this.#mark(lane).lanes[l.id]?.preview);
-    this.#clearedByYes.set(repo, { at: Date.now(), mark: this.#mark(lane) });
-    this.#unpin(lane);
-    for (const [id, version] of Object.entries(yes.versions)) this.#yesBuilds.set(id, version);
-    // A worktree inside another, not named: pinned as it is now (just read above), for the outer one's build.
-    const all = this.#repo(lane);
-    for (const each of all) {
-      if (yes.versions[each.id] !== undefined || !all.some((o) => o.id !== each.id && each.repoRoot.startsWith(`${o.repoRoot.replace(/\/+$/, '')}/`))) continue;
-      const now = this.#newest(each);
-      if (now !== undefined) this.#yesNested.set(each.id, now);
-    }
-    this.#clear(lane, yes.upTo ?? yes.at);
-    this.#taken(lane);
-    for (const each of run) this.#run(each);
-  }
-
   /**
-   * The owner's Try again on a card Avec could not read: the worktrees are read again (off the event loop) and the card
-   * asked for what is there now. Never a yes: nothing builds from it.
+   * The owner's Try again on a card Avec could not read: the copy is brought up again and the card asked for what is
+   * there now. Never a yes: nothing builds from it.
    */
   recheck(lane: Lane): void {
-    this.#answer(lane, () => { this.#syncRepo(lane); this.ask(lane, true); });
+    this.#answer(lane, async () => { await this.prepare(lane).catch(() => undefined); this.ask(lane, true); });
   }
 
-  /** A yes's pinned versions in the repository are spent or void. */
-  #unpin(lane: Lane): void {
-    for (const each of this.#repo(lane)) { this.#yesBuilds.delete(each.id); this.#yesNested.delete(each.id); this.#yesSpent.delete(each.id); }
-  }
-
-  /**
-   * The repository's requests up to `upTo` (when the card answered was asked) are answered: they are cleared, keeping
-   * which previews to start again. Requests that came after it stay, so the repository stays held for them.
-   */
-  #clear(lane: Lane, upTo: number): void {
-    const mark = this.#mark(lane);
-    const later = mark.asks.filter((a) => a.at > upTo);
-    this.#save(lane, { asks: later, cleared: upTo, lanes: Object.fromEntries(Object.entries(mark.lanes).flatMap(([id, h]) => (h.preview ? [[id, { preview: true as const }]] : []))) });
-  }
-
-  /**
-   * The repository's answered card goes once its answer is carried out: the page tells a yes this Mac took from one
-   * it never took (an older Avec there cannot read the answer), which stays on the card.
-   */
+  /** The lane's answered card goes once its answer is carried out. */
   #taken(lane: Lane): void {
-    for (const each of this.#repo(lane)) {
-      const card = this.store.state.runs?.[each.id];
-      if (card && card.by.id !== NEW_CHECKOUT_BY && card.allowedAt !== undefined) this.store.append(system, { type: 'run.closed', laneId: each.id });
-    }
+    const card = this.store.state.runs?.[lane.id];
+    if (card && card.by.id !== NEW_CHECKOUT_BY && card.allowedAt !== undefined) this.store.append(system, { type: 'run.closed', laneId: lane.id });
   }
 
-  /** Runs the lane as after any turn, starting its preview again if the mark stopped it. */
+  /** Runs the lane as after any turn, starting its preview again if the guard stopped it. */
   #run(lane: Lane): void {
-    const preview = this.#mark(lane).lanes[lane.id]?.preview === true;
-    if (preview) this.#change(lane, (m) => { delete m.lanes[lane.id]; });
+    const preview = this.#wantsPreview(lane.id);
     if (this.mayRun(lane, preview)) return;
+    if (preview) this.store.deleteMeta(`guard-preview:${lane.id}`);
     this.#options.run(lane, preview);
   }
 
-  /** One line from the agent in every thread on this repository whose words wait. */
+  /** One line from the agent in every thread on this project whose words guard it. */
   #tell(lane: Lane, text: string, status: 'done' | 'not_done'): void {
-    const asks = this.#asks(this.#mark(lane));
-    const ids = new Set(asks.map((a) => a.who.id));
-    const since = (asks[0]?.at ?? Date.now()) - 60_000;
-    const repo = new Set(this.#repo(lane).map((l) => l.id));
+    const guard = this.#guardOf(lane);
+    const ids = new Set((guard?.people ?? []).map((p) => p.id));
+    const since = (guard?.since ?? Date.now()) - 60_000;
+    const repo = new Set(this.#covered(lane).map((l) => l.id));
     const state = this.store.state;
     const threads = new Set<Id>();
     for (const [commentId, delivered] of Object.entries(state.delivered)) {
@@ -1221,21 +1115,36 @@ export class Runs {
     }
   }
 
+  /** This Mac's own lanes. */
+  #lanes(): Lane[] {
+    return Object.values(this.store.state.lanes).filter((lane) => this.#local(lane.id)?.id === lane.id && !lane.retiredAt);
+  }
+
   /** This Mac's own lane (or a take of one), when `laneId` is one. */
   #local(laneId: Id | undefined): Lane | undefined {
     const state = this.store.state;
     const lane = own(state.lanes, laneId ?? '') ?? own(state.lanes, laneOfTake(state, laneId ?? '') ?? '');
-    return lane && (lane.host === undefined || lane.host === this.lanes.here.host) ? lane : undefined;
+    return this.lanes.isLocal(lane) ? lane : undefined;
   }
 }
 
-function sameVersions(a: Record<Id, Id>, b: Record<Id, Id>): boolean {
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
+/** Whether one folder holds the other, or they are the same. */
+function nests(a: string, b: string): boolean {
+  const x = a.replace(/\/+$/, ''), y = b.replace(/\/+$/, '');
+  return x === y || y.startsWith(`${x}/`) || x.startsWith(`${y}/`);
 }
 
-function sameAlso(a: readonly { laneId: Id; versionId: Id }[] | undefined, b: readonly { laneId: Id; versionId: Id }[]): boolean {
-  return sameVersions(Object.fromEntries((a ?? []).map((x) => [x.laneId, x.versionId])), Object.fromEntries(b.map((x) => [x.laneId, x.versionId])));
+/** An id as a file name. */
+const safe = (id: Id) => id.replace(/[^A-Za-z0-9_-]/g, '_');
+
+function readText(path: string): string | undefined {
+  try { return readFileSync(path, 'utf8'); } catch { return undefined; }
+}
+
+async function saveJson(path: string, value: unknown): Promise<void> {
+  const tmp = `${path}.${process.pid}.tmp`;
+  await writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
+  await rename(tmp, path);
 }
 
 function read<T>(text: string | undefined): T | undefined {
@@ -1246,8 +1155,15 @@ function read<T>(text: string | undefined): T | undefined {
   }
 }
 
-/** The same worktrees, whatever versions they are at. */
-function sameLanes(a: readonly { laneId: Id }[] | undefined, b: readonly { laneId: Id }[]): boolean {
-  const x = new Set((a ?? []).map((e) => e.laneId));
-  return x.size === b.length && b.every((e) => x.has(e.laneId));
+function realOf(path: string): string {
+  try { return realpathSync(path); } catch { return path; }
+}
+
+/** The copy's path taken out of what a process said (an error, a build's output): the project's own paths instead. */
+function scrubbed<T>(value: T, copy: string): T {
+  const real = realOf(copy);
+  const clean = (text: string) => text.split(`${real}/`).join('').split(`${copy}/`).join('').split(real).join('.').split(copy).join('.');
+  if (value instanceof Error) { value.message = clean(value.message); if (value.stack) value.stack = clean(value.stack); return value; }
+  if (value && typeof value === 'object' && typeof (value as { errors?: unknown }).errors === 'string') return { ...value, errors: clean((value as unknown as { errors: string }).errors) };
+  return value;
 }

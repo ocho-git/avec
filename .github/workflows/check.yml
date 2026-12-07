@@ -29,7 +29,7 @@ jobs:
       # Claude Code for the plugin's hook tests (`claude plugin test`, no login needed); test:quick fails in CI without it.
       - run: npm install -g @anthropic-ai/claude-code
       - run: npx tsc -p tsconfig.json
-      # Everything but the hold table, which has its own job below.
+      # Everything but the guard's model test, which has its own job below.
       - run: npm run test:quick
       - run: npm run build -w @avec/canvas
   hold:
@@ -42,5 +42,5 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      # Every chain the reviews of the hold found, through the real daemon, each run twice.
+      # Random walks over hands, writes, builds, answers and restarts: every build ran an approved tree, or the project was not guarded.
       - run: npm run test:hold

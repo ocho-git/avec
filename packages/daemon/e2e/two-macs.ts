@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { apply, emptyState } from '@avec/protocol';
 import { heldChange, heldLine, requestLine, requestState } from '../../canvas/src/model/asks.ts';
+import { firstProject, projectLabel } from '../../canvas/src/model/projects.ts';
 
 const REPO = new URL('../../../', import.meta.url).pathname;
 const CLI = join(REPO, 'packages/cli/src/main.ts');
@@ -420,8 +421,18 @@ try {
   fact(`her still taken before she shared ${herStillInRoom ? 'reaches' : 'does not reach'} the room within 20 s`);
   const frames = room10.ops('frame.captured').filter((e) => kitchens.some((k: any) => k.op.lane.id === e.op.frame.laneId));
   fact(`stills are per lane: ${frames.length} in the room for the two Kitchens, ${frames.filter((e) => e.op.frame.laneId === laneId).length} his`);
-  const firstShown = Object.values((() => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return st; })().lanes).find((l: any) => !l.retiredAt) as any;
-  fact(`a room page with no ?project= shows the first project in the log: "${firstShown?.title}" on ${firstShown?.host === jipShare.host ? 'his' : 'her'} Mac; the room has no switcher, so her Kitchen is reached only by link`);
+  // What the page opens on with no ?project=, and what its switcher calls each Kitchen: the page's own rules
+  // (canvas/src/model/projects.ts), on the room's log as it is now, for each of them as the room knows them.
+  const roomState = (() => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return st; })();
+  // His browser session from before the room restarted is gone too.
+  jip.cookie = (await signIn('Jip')).cookie;
+  const [jipId, annaId] = await Promise.all([jip, anna].map((p) => api(p, 'GET', '/api/me').then((m) => m.person.id as string)));
+  // Her Garden was shared to this canvas earlier on, so it counts as hers here too: she opens on a project of her own.
+  const opens = (id: string) => firstProject(roomState.lanes, id, canvas.id);
+  check('a room page with no project named opens on the viewer’s own project: his Kitchen for him, one of hers for her', opens(jipId)?.id === laneId && opens(annaId)?.owner === annaId && opens(annaId)?.host !== jipShare.host, JSON.stringify({ his: opens(jipId)?.title, hers: opens(annaId)?.title }));
+  const names = new Map([[jipId, 'Jip'], [annaId, 'Anna']]);
+  const labels = kitchens.map((e: any) => projectLabel(roomState.lanes[e.op.lane.id]!, roomState.lanes, (id) => names.get(id) ?? 'Someone'));
+  check('the switcher names the two Kitchens by their owners', labels.includes('Kitchen · Jip') && labels.includes('Kitchen · Anna'), JSON.stringify(labels));
   const onHerKitchen = await room10.propose(thread(kitchens.find((e: any) => e.op.lane.host === herShare.host)!.op.lane.id, 'Which one is this?'));
   const reachedHer = await annaLocal.find('his comment on her Kitchen', (e) => e.op.type === 'thread.opened' && e.op.comment.text === 'Which one is this?', 10_000).then(() => true, () => false);
   check('a comment on her Kitchen goes to her Mac', onHerKitchen.t === 'ack' && reachedHer);

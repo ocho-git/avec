@@ -266,7 +266,8 @@ export class Room {
    * `canvasOwner`: who owns the canvas, so the Mac can check changes to its threads by the same rule as the room.
    */
   hostHello(host: Id, have: number, owner?: Person, canvasOwner?: Id): ServerMessage[] {
-    const missed = this.#for({ kind: 'host', host, owner: { kind: 'person', id: '', name: '' } }, this.#after(have));
+    // As its owner sees them: names of changed files on that person's other Mac's lanes, nobody else's.
+    const missed = this.#for({ kind: 'host', host, owner: owner ?? { kind: 'person', id: '', name: '' } }, this.#after(have));
     return [
       { t: 'welcome', workStatus: true, canvasId: this.canvasId, head: this.head, logId: this.#storage.logId(), yours: this.#marks.get(host) ?? 0, ...(owner ? { you: { host, owner: { id: owner.id, name: owner.name }, ...(canvasOwner ? { canvasOwner } : {}) } } : {}) },
       ...(missed.length ? [{ t: 'entries', entries: missed } satisfies ServerMessage] : []),
@@ -303,7 +304,7 @@ export class Room {
     for (const entry of [...entries].sort((a, b) => a.seq - b.seq)) {
       if (entry.seq <= upTo) continue;
       upTo = entry.seq;
-      const taken = fromHost(entry, this.state, host, owner, now, canvasOwner);
+      const taken = fromHost(entry, this.state, host, owner, now, canvasOwner, this.canvasId);
       if (typeof taken === 'string') {
         refused.push({ seq: entry.seq, reason: taken });
         this.#marks.set(host, upTo); // Looked at and turned down: not asked for again, after a sleep too.

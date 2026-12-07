@@ -232,3 +232,24 @@ test('dropping takes stops the agents still building them', async () => {
     delete process.env.AVEC_TEST_HANG;
   }
 });
+
+test('takes go in Avec’s own folder; this Avec’s takes in the old ~/.avec/takes move there once, git knowing, and another Avec’s stay', async () => {
+  const { root, store, lanes, lane } = setup();
+  const old = temp('old-takes');
+  // One of this Avec's iterations with a take's worktree in the old place, and a folder that is someone else's.
+  const it = ask(store, lane, 1);
+  const { addAvecWorktree, commitOf } = await import('../src/git.ts');
+  const base = commitOf(root, sh(root, 'git', 'rev-parse', 'HEAD^{tree}'), 'base');
+  addAvecWorktree(root, join(old, it.id, 'A'), base);
+  mkdirSync(join(old, 'it_another'));
+  const moved = new Iterations(store, lanes, { oldTakesDir: old, capture: async () => ({ frames: 0, problems: [] }) });
+  assert.equal(moved.takesDir, join(store.dir, 'takes'));
+  assert.ok(existsSync(join(moved.takesDir, it.id, 'A', 'Pill.swift')), 'the take’s worktree moved');
+  assert.ok(!existsSync(join(old, it.id)));
+  assert.ok(existsSync(join(old, 'it_another')), 'another Avec’s folder stays');
+  assert.match(avecGit(root, ['worktree', 'list']), new RegExp(join(moved.takesDir, it.id, 'A').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'git tracks it where it is now');
+  // Once: a second start moves nothing.
+  addAvecWorktree(root, join(old, 'it_late', 'A'), base);
+  new Iterations(store, lanes, { oldTakesDir: old, capture: async () => ({ frames: 0, problems: [] }) });
+  assert.ok(existsSync(join(old, 'it_late', 'A')));
+});

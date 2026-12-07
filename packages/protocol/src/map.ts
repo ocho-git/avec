@@ -134,6 +134,28 @@ export function matchesElement(pattern: string, identifier: string): boolean {
  * Checks a parsed `.avec/map.json`. Returns the problems found, in plain words the agent can act on.
  * An empty list means the map is usable.
  */
+/** A relative path that stays in the checkout: no leading slash or `~`, no `..`, no backslash. */
+const inside = (v: string) => !v.startsWith('/') && !v.startsWith('~') && !v.includes('\\') && !v.includes('\0') && !v.split('/').includes('..');
+
+/**
+ * What a guarded build checks in the map it reads from Avec's copy (runs.ts): every path it names stays in the checkout,
+ * and a command's program is one inside it by a relative path or an installed one by full path. Not part of
+ * `validateMap`, so maps that work today keep working on projects nobody else's words reached.
+ */
+export function mapPathProblems(map: ScreenMap): string[] {
+  const problems: string[] = [];
+  const app = map.app ?? {};
+  if (app.project !== undefined && (typeof app.project !== 'string' || !app.project || !inside(app.project))) problems.push('"app.project" must be a path inside the checkout, relative to its root.');
+  for (const key of ['scheme', 'bundleId'] as const) if (app[key] !== undefined && (typeof app[key] !== 'string' || /[\0\n\r]/.test(app[key]!))) problems.push(`"app.${key}" must be a name.`);
+  for (const key of ['command', 'build'] as const) {
+    const first = app.web?.[key]?.[0];
+    if (typeof first === 'string' && first.includes('/') && (first.startsWith('/') ? first.split('/').includes('..') : !inside(first))) problems.push(`"app.web.${key}" must run a program inside the checkout, by a relative path, or an installed one by its full path.`);
+  }
+  if (app.web?.cwd !== undefined && !inside(app.web.cwd)) problems.push('"app.web.cwd" must stay inside the checkout.');
+  for (const screen of map.screens ?? []) if (screen.source !== undefined && (typeof screen.source !== 'string' || !inside(screen.source))) problems.push(`The source of "${String(screen.id)}" must be a path inside the checkout.`);
+  return problems;
+}
+
 export function validateMap(input: unknown): string[] {
   const problems: string[] = [];
   const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);

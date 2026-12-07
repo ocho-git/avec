@@ -2,7 +2,8 @@
 // Everything goes through a queue, so two jobs never use the simulator at once (spike 3: a launch during a
 // test run made xcodebuild hang for ten minutes).
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -80,8 +81,50 @@ export function endedByAvec(udid: string, bundleId: string): number {
   return Math.max(endedAt.get(udid) ?? 0, endedAt.get(`${udid}/${bundleId}`) ?? 0);
 }
 
+/** The app last installed for each bundle on each simulator, by path: a launch while a project is guarded checks where it was built. */
+const installed = new Map<string, string>();
+export const installedApp = (udid: string, bundleId: string): string | undefined => installed.get(`${udid}|${bundleId}`);
+/** Forgets where these bundles' installed apps came from, on every simulator: a guard began or ended for them. */
+export function forgetInstalls(bundleIds: ReadonlySet<string>): void {
+  for (const key of [...installed.keys()]) if (bundleIds.has(key.slice(key.indexOf('|') + 1))) installed.delete(key);
+}
+
+/**
+ * What an app runs, for comparing two copies of it: a digest of its executable and the libraries beside it (a Debug
+ * build's code is in `<name>.debug.dylib`). Undefined when it cannot be read.
+ */
+export async function appDigest(app: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await run('/usr/bin/plutil', ['-extract', 'CFBundleExecutable', 'raw', join(app, 'Info.plist')]);
+    const names = [stdout.trim(), ...readdirSync(app).filter((n) => n.endsWith('.dylib')).sort()];
+    const hash = createHash('sha256');
+    for (const name of names) { if (!name || !existsSync(join(app, name))) return undefined; hash.update(name).update('\0').update(readFileSync(join(app, name))); }
+    return hash.digest('hex');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The bundle a `simctl` call starts, when it starts one: `launch` names it after its flags and the simulator, and
+ * `openurl` starts whichever app takes the link (`null`: not known). `undefined`: the call starts nothing.
+ */
+export function launchedBy(args: readonly string[]): { udid: string; bundleId: string | null } | undefined {
+  if (args[0] === 'openurl') return { udid: args[1] ?? '', bundleId: null };
+  if (args[0] !== 'launch') return undefined;
+  const plain = args.slice(1);
+  let i = 0;
+  while (i < plain.length && plain[i]!.startsWith('-')) i++;
+  return { udid: plain[i] ?? '', bundleId: plain[i + 1] ?? null };
+}
+
 export class Simulator {
   readonly udid: string;
+  /**
+   * Asked before anything is launched on this simulator (server.ts: the guard). `bundleId` null: a link, whose app is
+   * not known; `app`: where the installed app was built, when Avec installed it. Throws to refuse.
+   */
+  mayLaunch?: (bundleId: string | null, app: string | undefined) => void | string | Promise<void | string>;
   /**
    * Port of serve-sim's local server for this simulator, bound to 127.0.0.1 by serve-sim. The port asked for is
    * only a wish: when a server already runs for the device, serve-sim reuses it and reports that one's port.
@@ -108,12 +151,45 @@ export class Simulator {
    * Booting and installing get longer.
    */
   simctl(...args: string[]): Promise<{ stdout: string; stderr: string }> {
-    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000, timeout: simctlTimeout(args, this.timeouts), killSignal: 'SIGKILL' });
+    return this.simctlWith({}, ...args);
   }
 
   /** `simctl` with extra environment. A variable named `SIMCTL_CHILD_X` reaches a launched app as `X`. */
-  simctlWith(env: Record<string, string>, ...args: string[]): Promise<{ stdout: string; stderr: string }> {
-    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000, env: { ...process.env, ...env }, timeout: simctlTimeout(args, this.timeouts), killSignal: 'SIGKILL' });
+  async simctlWith(env: Record<string, string>, ...args: string[]): Promise<{ stdout: string; stderr: string }> {
+    // Every launch on this simulator passes here, whoever asks for it: a guarded project's code starts only as built
+    // from its approved copy.
+    const launch = launchedBy(args);
+    if (!launch || !this.mayLaunch) return this.xcrun(args, env);
+    const ask = () => this.mayLaunch!(launch.bundleId, launch.bundleId ? installedApp(launch.udid, launch.bundleId) : undefined);
+    // A path back: the app must be that one. What the simulator holds is compared with it first, and put back from it
+    // when it differs (installed over by hand, or by something Avec does not know of).
+    const expected = await ask();
+    if (typeof expected === 'string' && launch.bundleId) await this.#verify(launch.udid, launch.bundleId, expected);
+    const out = await this.xcrun(args, env);
+    // A guard that began while this launch was on its way: asked again, and the app ended if the answer changed.
+    if (launch.bundleId) {
+      try { await ask(); } catch (error) {
+        await this.xcrun(['terminate', launch.udid, launch.bundleId]).catch(() => undefined);
+        throw error;
+      }
+    }
+    return out;
+  }
+
+  /** Makes sure the simulator runs `app` for `bundleId`: reinstalled from it when what is installed differs. */
+  async #verify(udid: string, bundleId: string, app: string): Promise<void> {
+    const want = await appDigest(app);
+    if (!want) throw new Error('The app built from the approved project cannot be read. It is built again first.');
+    const container = (await this.xcrun(['get_app_container', udid, bundleId, 'app']).catch(() => ({ stdout: '' }))).stdout.trim();
+    if (container && (await appDigest(container)) === want) return;
+    await this.install(app);
+    const again = (await this.xcrun(['get_app_container', udid, bundleId, 'app']).catch(() => ({ stdout: '' }))).stdout.trim();
+    if (!again || (await appDigest(again)) !== want) throw new Error('What is installed on the simulator is not the app built from the approved project.');
+  }
+
+  /** The one place `xcrun simctl` runs. */
+  protected xcrun(args: readonly string[], env: Record<string, string> = {}): Promise<{ stdout: string; stderr: string }> {
+    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000, ...(Object.keys(env).length ? { env: { ...process.env, ...env } } : {}), timeout: simctlTimeout(args, this.timeouts), killSignal: 'SIGKILL' });
   }
 
   /** Boots the simulator if needed and makes sure serve-sim is attached to it. */
@@ -325,8 +401,10 @@ export class Simulator {
     const bundleId = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', join(appPath, 'Info.plist')]).then(({ stdout }) => stdout.trim() || undefined, () => undefined);
     // Not known: nothing is marked, so a real crash of any app is never hidden (the host may then show one card too many).
     if (bundleId) markEnded(this.udid, bundleId);
+    // Whatever was installed before under this bundle is replaced: until this one is in, nothing of it counts as known.
+    if (bundleId) installed.delete(`${this.udid}|${bundleId}`);
     await this.simctl('install', this.udid, appPath);
-    if (bundleId) markEnded(this.udid, bundleId);
+    if (bundleId) { markEnded(this.udid, bundleId); installed.set(`${this.udid}|${bundleId}`, appPath); }
   }
 
   /**

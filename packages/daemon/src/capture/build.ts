@@ -1,9 +1,10 @@
 // Builds the lane's app for the simulator and installs it, so flows are walked on what the code is now.
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { Lane, ScreenMap } from '@avec/protocol';
+import { mapPathProblems, type Lane, type ScreenMap } from '@avec/protocol';
+import { readMap } from './flows.ts';
 import { coverageSettings } from './coverage.ts';
 import type { Simulator } from './simulator.ts';
 
@@ -22,34 +23,108 @@ export function stopBuilds(laneId: string): void {
  * Returns how long the build took and where the app is, or undefined when there was nothing to build.
  * The build carries the compiler's coverage counters, so a still can say which code drew it (coverage.ts).
  */
-export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, sim: Simulator, target: { scheme?: string; bundleId?: string } = map.app, extra: { settings: readonly string[]; derived: string } = { settings: [], derived: join(home, 'derived', lane.id) }): Promise<{ seconds: number; app: string; derived: string } | undefined> {
+/** Where a process on a lane's code starts (runs.ts `exec`): the live folder, or Avec's private copy while guarded. */
+export type Exec = (lane: Lane, start: (root: string, keep: (child: ChildProcess) => void) => Promise<unknown>) => Promise<unknown>;
+export const live: Exec = (lane, start) => start(lane.repoRoot, () => {});
+
+/** Where builds from a guarded project's approved copy go: a folder of their own, never the live builds'. */
+export const guardedDerived = (home: string, laneId: string) => join(home, 'derived', `${laneId}-guarded`);
+
+/** Whether an app was built from a guarded project's approved copy (it lies in a `guardedDerived` folder). */
+export function builtFromCopy(home: string, app: string): boolean {
+  const derived = join(home, 'derived') + '/';
+  return app.startsWith(derived) && /^[^/]+-guarded\//.test(app.slice(derived.length));
+}
+
+export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, sim: Simulator, target: { scheme?: string; bundleId?: string } = map.app, extra: { settings: readonly string[]; derived: string } = { settings: [], derived: join(home, 'derived', lane.id) }, exec: Exec = live): Promise<{ seconds: number; app: string; derived: string; root: string } | undefined> {
   const { project } = map.app;
-  const { scheme, bundleId } = target;
+  const { scheme } = target;
+  let wanted = target.bundleId;
   if (!project || !scheme) return undefined;
-  const { derived } = extra;
+  // Builds from the private copy (a guarded project) keep a derived folder of their own: going in and out of the
+  // guard would otherwise rebuild everything each way (measured: 27 s against 2 s on a small app with pods).
+  let derived = extra.derived;
+  let settings = extra.settings;
   const started = Date.now();
   const abort = new AbortController();
   const mine = running.get(lane.id) ?? new Set();
   running.set(lane.id, mine.add(abort));
+  let root = lane.repoRoot;
   try {
-    await run('xcodebuild', ['build', '-project', join(lane.repoRoot, project), '-scheme', scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...extra.settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal });
+    // The stop is registered above, before the gate hashes the copy: a stop meanwhile is seen here.
+    await exec(lane, (at, keep) => {
+      if (abort.signal.aborted) throw new Error('stopped');
+      root = at;
+      // What builds is read from the folder the gate handed over: while guarded, the copy whose tree the owner
+      // approved, never the live map a chat may be editing.
+      let build = { project, scheme };
+      if (at !== lane.repoRoot) {
+        derived = guardedDerived(home, lane.id);
+        // Hot reload is off while guarded (it compiles live files): the copy builds with today's settings only.
+        settings = [];
+        const read = readMap(at);
+        if (!read || 'problems' in read) throw new Error('The screen map in the approved project is missing or broken, and it names the app to build.');
+        const paths = mapPathProblems(read.map);
+        if (paths.length) throw new Error(paths.join(' '));
+        const inner = target === map.app ? read.map.app : read.map.app.previewHost;
+        if (!read.map.app.project || !inner?.scheme) throw new Error('The screen map in the approved project names no project and scheme to build.');
+        build = { project: read.map.app.project, scheme: inner.scheme };
+        wanted = inner.bundleId;
+      }
+      return inGroup('xcodebuild', ['build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, keep);
+    });
   } catch (error) {
-    if (abort.signal.aborted) throw new Error('The build was stopped: a change waits for its owner.');
+    if (abort.signal.aborted) throw new Error('The build was stopped: the project is guarded.');
+    if (!(error as { stdout?: unknown }).stdout && !(error as { stderr?: unknown }).stderr && error instanceof Error && !/xcodebuild/.test(error.message)) throw error;
     const output = String((error as { stdout?: string }).stdout ?? '') + String((error as { stderr?: string }).stderr ?? '');
     const errors = output.split('\n').filter((line) => /error:/.test(line)).slice(0, 8);
     throw new Error(`The app did not build.\n${errors.join('\n') || output.slice(-1500)}`);
   } finally {
     mine.delete(abort);
   }
-  if (abort.signal.aborted) throw new Error('The build was stopped: a change waits for its owner.');
+  if (abort.signal.aborted) throw new Error('The build was stopped: the project is guarded.');
   const products = join(derived, 'Build', 'Products', 'Debug-iphonesimulator');
   const apps = existsSync(products) ? readdirSync(products).filter((name) => name.endsWith('.app')) : [];
   let app: string | undefined;
   for (const name of apps) {
     const { stdout } = await run('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', join(products, name, 'Info.plist')]).catch(() => ({ stdout: '' }));
-    if (!bundleId || stdout.trim() === bundleId) { app = join(products, name); break; }
+    if (!wanted || stdout.trim() === wanted) { app = join(products, name); break; }
   }
-  if (!app) throw new Error(`The build finished but no app${bundleId ? ` with bundle id ${bundleId}` : ''} was found in ${products}.`);
+  if (!app) throw new Error(`The build finished but no app${wanted ? ` with bundle id ${wanted}` : ''} was found.`);
   await sim.install(app);
-  return { seconds: Math.round((Date.now() - started) / 1000), app, derived };
+  return { seconds: Math.round((Date.now() - started) / 1000), app, derived, root };
+}
+
+/**
+ * Runs a command in a process group of its own, as `execFile` would (its output, an error with `stdout` and `stderr`
+ * when it fails), so that stopping it stops everything it started: xcodebuild's build service and script phases
+ * outlive xcodebuild itself otherwise. `keep` is handed the leader (runs.ts waits for its whole group).
+ */
+export function inGroup(command: string, args: string[], options: { maxBuffer: number; timeout: number; signal: AbortSignal }, keep: (child: ChildProcess) => void): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    keep(child);
+    let stdout = '', stderr = '', size = 0, why: string | undefined;
+    const killGroup = (reason: string) => { why ??= reason; try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
+    const add = (into: 'out' | 'err') => (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > options.maxBuffer) return killGroup('maxBuffer exceeded');
+      if (into === 'out') stdout += chunk; else stderr += chunk;
+    };
+    child.stdout!.on('data', add('out'));
+    child.stderr!.on('data', add('err'));
+    const timer = setTimeout(() => killGroup('timed out'), options.timeout);
+    const onAbort = () => killGroup('stopped');
+    options.signal.addEventListener('abort', onAbort, { once: true });
+    if (options.signal.aborted) onAbort();
+    child.once('error', (error) => { clearTimeout(timer); reject(Object.assign(error, { stdout, stderr })); });
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
+      options.signal.removeEventListener('abort', onAbort);
+      // Whatever it left running in its group goes with it.
+      try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* the group is gone */ }
+      if (code === 0 && !why) resolve({ stdout, stderr });
+      else reject(Object.assign(new Error(`${command} ${why ?? (signal ? `was killed (${signal})` : `failed (${code})`)}`), { stdout, stderr }));
+    });
+  });
 }

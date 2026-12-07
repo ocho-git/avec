@@ -463,3 +463,16 @@ test('a no on a card goes up from its own Mac only, never from the pane', () => 
   assert.match(String(take({ at: 4, actor: { kind: 'person', id: 'p_jip', name: 'Jip', pane: true }, op: { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_card0001' } }, 'host_jip', jip)), /pane answers nothing/);
   assert.equal(typeof take({ at: 5, actor: jip, op: { type: 'run.declined', laneId: 'lane_zwaailicht', versionId: 'v_card0001' } }, 'host_jip', jip), 'object');
 });
+
+test('a Mac names its project a checkout of this canvas’s repository only: another canvas’s, or a made-up one, is dropped', () => {
+  const lane: Lane = { id: 'lane_kitchen01', title: 'Kitchen', platform: 'ios', repoRoot: '/Users/jip/Kitchen', branch: 'main', owner: 'p_local', createdAt: 0 };
+  const register = (repo: string | undefined, canvasId?: string) => {
+    const taken = fromHost({ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: { ...lane, ...(repo ? { repo } : {}) } } }, new Log().state, 'host_jip', jip, 10, false, canvasId);
+    assert.equal(typeof taken, 'object');
+    return (taken as { op: { lane: Lane } }).op.lane.repo;
+  };
+  assert.equal(register('c_kitchen1', 'c_kitchen1'), 'c_kitchen1', 'this canvas: kept');
+  assert.equal(register('c_other001', 'c_kitchen1'), undefined, 'another canvas: dropped, the lane still registers');
+  assert.equal(register('c_kitchen1'), undefined, 'a room that does not say which canvas it is keeps none');
+  assert.equal(register(undefined, 'c_kitchen1'), undefined);
+});

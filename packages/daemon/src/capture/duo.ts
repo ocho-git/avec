@@ -41,6 +41,11 @@ export interface DuoOptions {
   hot: HotHosts;
   /** Both gates, as hot reload checks them. */
   mayRun(lane: Lane): boolean;
+  /**
+   * Whether the last built host may go on the Duo: while its project is guarded, only one built from the approved copy
+   * (build.ts `builtFromCopy`). One built from the live folder before the guard began waits for the next build.
+   */
+  mayInstall?(lane: Lane, app: string): boolean;
   devices: DuoDevices;
   idleMs?: number;
   now?: () => number;
@@ -135,6 +140,7 @@ export class DuoGroup {
       if (!ready) {
         const built = this.#apps.get(lane.id);
         if (!built) return { frames: [], problems: ['iPhone Duo: the preview host has not been built yet.'] };
+        if (this.#options.mayInstall && !this.#options.mayInstall(lane, built.app)) return { frames: [], problems: ['iPhone Duo: the project is guarded, so it waits for a build from the approved project.'] };
         await sim.install(built.app);
         // It runs the code it was built from; a newer version is then reloaded into it, as on the project's own
         // simulator. What it cannot reload waits for the next build: no older code is shown as this version.

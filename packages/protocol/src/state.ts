@@ -100,6 +100,22 @@ export interface RunWait {
   again?: true;
   /** The yes was Back to normal: the owner fixed it by hand. */
   back?: true;
+  /**
+   * The project is guarded (runs.ts): this card asks for one tree of it, by hash. A yes approves exactly that tree;
+   * Back to normal ends the guard and is offered on an open card too.
+   */
+  guarded?: true;
+  tree?: string;
+  /** What changed since the last approved tree, by path: its Mac's owner alone is sent these (share.ts `forViewer`). */
+  changed?: string[];
+  changedMore?: number;
+  /** Every change since the last yes (up to MAX_CHANGES), and how many there were: the owner's alone (share.ts). */
+  changes?: { path: string; how: 'added' | 'removed' | 'changed' | 'mode' }[];
+  changeCount?: number;
+  /** Every project on the Mac is guarded with this one: the words reached a chat Avec could not name. */
+  wide?: true;
+  /** Guarded, and it serves from the owner's own dev server, which Avec does not show then. */
+  ownServer?: true;
   at: Time;
   allowedAt?: Time;
   allowedBy?: Id;
@@ -465,6 +481,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       (state.runs ??= {})[op.laneId] = {
         laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.others?.length ? { others: op.others.slice(0, 20) } : {}), ...(op.firstBuild ? { firstBuild: true as const } : {}), ...(op.mine ? { mine: true as const } : {}), ...(op.since !== undefined ? { since: op.since } : {}),
         ...(op.also?.length ? { also: op.also.slice(0, 50) } : {}), ...(op.unread ? { unread: op.unread.slice(0, 300) } : {}), ...(op.working ? { working: true as const } : {}), ...(op.closes ? { closes: true as const } : {}), ...(op.again ? { again: true as const } : {}), at: entry.at,
+        ...(op.guarded ? { guarded: true as const } : {}), ...(op.tree ? { tree: op.tree } : {}), ...(op.changed?.length ? { changed: op.changed.slice(0, 30).map((p) => p.slice(0, 300)) } : {}), ...(op.changedMore ? { changedMore: op.changedMore } : {}), ...(op.changes?.length ? { changes: op.changes.slice(0, 500).map((c) => ({ path: c.path.slice(0, 300), how: c.how })) } : {}), ...(op.changeCount ? { changeCount: op.changeCount } : {}), ...(op.wide ? { wide: true as const } : {}), ...(op.ownServer ? { ownServer: true as const } : {}),
         ...(op.declined ? { declinedAt: entry.at, declinedBy: op.declined } : {}),
       };
       break;
@@ -489,7 +506,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       // for files it is still changing. The card is asked again once it stops; only the first build alone and a no meanwhile.
       if (run.working) break;
       // An open card; or one said no to, which the owner may still build after all or take back to normal.
-      if (op.back ? !runDeclined(run) : !runOpen(run) && !runDeclined(run)) break;
+      if (op.back ? !runDeclined(run) && !(run.guarded && runOpen(run)) : !runOpen(run) && !runDeclined(run)) break;
       if (op.back) run.back = true;
       run.allowedAt = entry.at;
       run.allowedBy = entry.actor.id;

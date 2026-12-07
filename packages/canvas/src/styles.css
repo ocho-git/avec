@@ -3406,6 +3406,88 @@ button:disabled {
   }
 }
 
+/* A guarded card's changes: groups folded until opened, every path, what decides what runs marked. */
+.hold-changes {
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  overflow: hidden;
+}
+
+.hold-changes-group + .hold-changes-group {
+  border-top: 1px solid var(--hairline);
+}
+
+.hold-changes-group summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 500;
+  cursor: default;
+  list-style: none;
+}
+
+.hold-changes-group summary::-webkit-details-marker {
+  display: none;
+}
+
+.hold-changes-count {
+  color: var(--dim);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.hold-changes-group ul {
+  max-height: 180px;
+  margin: 0;
+  padding: 0 10px 6px;
+  overflow: auto;
+  list-style: none;
+}
+
+.hold-changes-group li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 18px;
+  color: var(--dim);
+}
+
+.hold-changes-group li[data-runs] {
+  color: var(--text);
+}
+
+.hold-changes-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-family: var(--mono, ui-monospace, monospace);
+}
+
+.hold-changes-how {
+  flex: none;
+  color: var(--dim);
+}
+
+.hold-changes-group li[data-runs] .hold-changes-how {
+  color: var(--orange);
+}
+
+.hold-card-body .hold-changes-more {
+  padding: 6px 10px;
+  border-top: 1px solid var(--hairline);
+  font-size: 12px;
+  color: var(--dim);
+}
+
 /* Other people on a shared canvas. Cursors sit in the layer that pans and zooms, and are drawn page-sized. */
 .peer-cursor {
   position: absolute;
@@ -6421,6 +6503,23 @@ button:disabled {
 
 .select[data-open] .select-chevron {
   transform: rotate(180deg);
+}
+
+/* Only the chevron: the choice is named beside it (the shared canvas's project, after its title in the bar). */
+.select.select-compact {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  justify-content: center;
+  padding: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.select-menu .select-option {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .select-value {

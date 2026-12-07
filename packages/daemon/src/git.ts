@@ -223,6 +223,40 @@ export function headOf(root: string): { branch?: string; commit?: string } {
   return OID.test(text) ? { commit: text } : {};
 }
 
+/**
+ * What the private copy's own `.git` holds (tree.ts `writeGit`), read from the project's files as `headOf` reads them:
+ * HEAD, its branch's commit and the tags, each name checked, and where its objects are. A reftable repository's tags
+ * are left out. Undefined when the folder is no checkout.
+ */
+export function gitForCopy(root: string): { head: string; refs: Record<string, string>; objects: string; sha256: boolean } | undefined {
+  const at = locate(root);
+  if (!at) return undefined;
+  const { branch, commit } = headOf(root);
+  const refs: Record<string, string> = {};
+  if (branch && commit) refs[`refs/heads/${branch}`] = commit;
+  if (!existsSync(join(at.common, 'reftable'))) {
+    for (const line of (read(join(at.common, 'packed-refs')) ?? '').split('\n')) {
+      const [oid, name] = line.trim().split(' ');
+      if (name?.startsWith('refs/tags/') && validRef(name) && oid && OID.test(oid)) refs[name] = oid;
+    }
+    const walkTags = (dir: string, prefix: string) => {
+      let names: string[] = [];
+      try { names = readdirSync(dir); } catch { return; }
+      for (const name of names) {
+        const ref = `${prefix}/${name}`;
+        if (!validRef(ref)) continue;
+        let st: Stats; try { st = lstatSync(join(dir, name)); } catch { continue; }
+        if (st.isDirectory()) walkTags(join(dir, name), ref);
+        else if (st.isFile()) { const oid = read(join(dir, name))?.trim(); if (oid && OID.test(oid)) refs[ref] = oid; }
+      }
+    };
+    walkTags(join(at.common, 'refs', 'tags'), 'refs/tags');
+  }
+  const head = branch ? `ref: refs/heads/${branch}` : commit ?? '';
+  if (!head) return undefined;
+  return { head, refs, objects: join(at.common, 'objects'), sha256: (commit ?? '').length === 64 };
+}
+
 export function currentBranch(root: string): string {
   const head = headOf(root);
   return head.branch ?? head.commit?.slice(0, 7) ?? 'HEAD';
