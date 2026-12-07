@@ -578,8 +578,9 @@ const rows: Row[] = [
     steps: [
       ...asks(P, 's1'),
       ['Anna’s version', stop(P, 's1'), {}],
-      ['Cy’s words reach s2: the card names both', say(P, 's2', cy), { mark: { p: 'Anna, Cy (wrote)' }, card: { p: 'Anna, Cy' } }],
-      ['s2’s turn', prompt(P, 's2'), {}],
+      // A card names whose words may be in what it shows: Cy's, once a turn has had them.
+      ['Cy’s words reach s2', say(P, 's2', cy), { mark: { p: 'Anna, Cy (wrote)' }, card: { p: 'Anna' } }],
+      ['s2’s turn: the card names both', prompt(P, 's2'), { card: { p: 'Anna, Cy' } }],
       ['s2 edits', edit(P, P, 's2'), {}],
       ['Cy’s version', stop(P, 's2'), {}],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
@@ -620,6 +621,7 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['a turn of s1 takes them and ends', async (w) => { await prompt(P, 's1')(w); await stop(P, 's1')(w); }, { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['the chat is reopened as s9 and edits: any chat’s edit in a marked project counts', own(P, 's9'), { card: { p: 'Anna + mine' }, mark: { p: 'Anna (wrote)' } }],
       ['its build waits', agentBuild(P, 's9'), { refused: true }],
       ['yes', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
@@ -804,6 +806,7 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['a turn of s1 takes them and ends', async (w) => { await prompt(P, 's1')(w); await stop(P, 's1')(w); }, { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['a file git cannot read appears', lock(P), {}],
       ['the owner’s capture waits: the card says Avec could not read it', ownerCapture(P), { refused: true, card: { p: 'Anna (unread)' } }],
       ['a yes while it still cannot be read asks again, and builds nothing', yes(P), {}],
@@ -1303,20 +1306,23 @@ const rows: Row[] = [
     steps: [
       ...asks(P),
       ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
-      ['yes, and Cy’s words reach the chat while it is read', async (w) => { yes(P)(w); say(P, 's1', cy)(w); await w.own.runs.answered(); }, { card: { p: 'Anna, Cy' }, mark: { p: 'Anna, Cy (wrote)' }, built: 0 }],
+      // Cy's words reached the chat after the card: no turn has had them yet, so the yes waits for that turn to end.
+      ['yes, and Cy’s words reach the chat while it is read', async (w) => { yes(P)(w); say(P, 's1', cy)(w); await w.own.runs.answered(); }, { card: { p: '-' }, mark: { p: 'Anna, Cy (wrote) (yes waits)' }, built: 0 }],
+      ['the turn that takes Cy’s words runs and ends: the yes covered only Anna, so a card names both', async (w) => { await prompt(P, 's1')(w); await stop(P, 's1')(w); }, { card: { p: 'Anna, Cy' }, mark: { p: 'Anna, Cy (wrote)' }, built: 0 }],
       ['a yes to the card that names both builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
   },
   {
-    name: 'R2: Anna asks again as the yes to her card is read: it builds what the card showed, and her new request stays held',
+    name: 'R2: Anna asks again as the yes to her card is read: the yes waits for that turn, whose edit asks again',
     projects: [{ name: P }],
     noRestart: 'an answer being decided is this Avec’s own memory',
     steps: [
       ...asks(P),
       ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
-      ['yes, and Anna’s new words reach the chat while it is read', async (w) => { await sleep(5); yes(P)(w); say(P, 's1', anna)(w); await w.own.runs.answered(); }, { card: { p: '-' }, mark: { p: 'Anna' }, built: 1 }],
-      ['her words start a turn: the pin is spent', prompt(P, 's1'), {}],
-      ['it edits: held, on a new card', edit(P, P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      // No yes is taken while a request handed to a chat has not been through a turn.
+      ['yes, and Anna’s new words reach the chat while it is read', async (w) => { await sleep(5); yes(P)(w); say(P, 's1', anna)(w); await w.own.runs.answered(); }, { card: { p: '-' }, mark: { p: 'Anna (wrote) (yes waits)' }, built: 0 }],
+      ['her words start a turn', prompt(P, 's1'), { built: 0 }],
+      ['it edits: the yes no longer covers it, and a new card asks', edit(P, P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' }, built: 0 }],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
     ],
   },
@@ -1328,7 +1334,7 @@ const rows: Row[] = [
       ...asks(P),
       ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
       ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
-      ['the chat writes again with no new prompt', async (w) => { write(P)(w); await tool(P, 's1', 'Bash')(w); }, {}],
+      ['the chat writes again with no new prompt: its requests are back at once', async (w) => { write(P)(w); await tool(P, 's1', 'Bash')(w); }, { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['ten minutes on', async (w) => { w.own.runs.clearedByYesMs = 1; await sleep(5); }, {}],
       ['the owner’s capture still waits: held again, as written', async (w) => { await ownerCapture(P)(w); w.own.runs.clearedByYesMs = 600_000; }, { refused: true, card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
     ],
@@ -1341,7 +1347,7 @@ const rows: Row[] = [
       ...asks(P),
       ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
       ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
-      ['the chat writes again with no new prompt', async (w) => { write(P)(w); await tool(P, 's1', 'Bash')(w); }, {}],
+      ['the chat writes again with no new prompt: its requests are back at once', async (w) => { write(P)(w); await tool(P, 's1', 'Bash')(w); }, { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['the owner’s capture waits: held again, as written', ownerCapture(P), { refused: true, card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
     ],
   },
@@ -1403,7 +1409,7 @@ test('a take: its card names everyone whose words are in it, and waits for a yes
   const runs = new Runs(store, lanes, { stopPreview: () => false, run: () => undefined });
   try {
   // Cy's words marked the project and made its newest version; Anna asked for the takes.
-  runs.hold(lane.id, { id: 'p_cy', name: 'Cy' }, 's_cy');
+  runs.hold(lane.id, { id: 'p_cy', name: 'Cy' });
   writeFileSync(join(root, 'A.swift'), 'let a = 7\n');
   lanes.syncVersion(lane);
   store.append(anna, { type: 'iteration.asked', iteration: { id: 'it_000001', laneId: lane.id, anchor: { screenId: 'Home' }, prompt: 'bolder', count: 2 } });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -50,5 +51,19 @@ test('the project file is never written through a link: not a linked folder, not
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('the project file is read from the descriptor that was checked: a pipe there never blocks, and is no answer', () => {
+  const root = mkdtempSync(join(tmpdir(), 'avec-project-file-'));
+  try {
+    mkdirSync(join(root, '.avec'));
+    execFileSync('mkfifo', [join(root, '.avec/project.json')]);
+    const started = Date.now();
+    assert.equal(readProjectFile(root, 'https://avec.dev'), undefined);
+    assert.ok(Date.now() - started < 1000, 'no wait on a pipe with no writer');
+    assert.equal(writeProjectFile(root, { canvas: 'c_kitchen1', room: 'https://avec.dev' }), false, 'nothing written over it');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

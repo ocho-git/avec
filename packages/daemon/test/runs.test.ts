@@ -168,7 +168,8 @@ test('a hold kept by the Avec from c637ada is read back, its no and all, and its
   assert.equal(JSON.parse(store.meta(`run-hold:${lane.id}`)!).by.name, 'Anna', 'the 6c32fcb key is written for it');
   store.append(me, { type: 'run.allowed', laneId: lane.id, versionId: store.state.runs![lane.id]!.versionId });
   await runs.answered();
-  assert.equal(runs.mayRun(lane), undefined, 'built after all');
+  // Built after all: the build starts (asking the gate as it does), which spends the yes.
+  assert.equal(runs.mayRun(lane, false, true), undefined, 'built after all');
   runs.see('s_old', lane);
   writeFileSync(join(lane.repoRoot, 'A.swift'), 'let a = 41\n');
   version(store, lane, 'v_000041', 's_old');
