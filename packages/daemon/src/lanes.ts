@@ -26,8 +26,12 @@ import { hasMod } from './chat-plugin.ts';
 export { newId };
 /** At most this many versions are measured at once (git.ts `baseDistance`). */
 const MEASURING_AT_ONCE = 2;
-/** After the base moves on, this Mac's versions are measured again once it has been still this long. */
+/** After the base moves on, this Mac's versions are measured again once it has been still this long, */
 const REMEASURE_AFTER_MS = 3_000;
+/** or once it has been moving this long, whichever is first, */
+const REMEASURE_MAX_MS = 15_000;
+/** and never sooner than this after the last time, per repository: a busy base is measured against now and then. */
+const REMEASURE_GAP_MS = 30_000;
 const system: Actor = { kind: 'system' };
 
 /**
@@ -442,23 +446,31 @@ export class Lanes {
   }
 
   /** Per lane, the newest version waiting to be measured: an older one waiting is replaced, never measured. */
-  #toMeasure = new Map<Id, { lane: Lane; versionId: Id; tree: string }>();
+  #toMeasure = new Map<Id, { lane: Lane; versionId: Id; tree: string; head: string | undefined }>();
   /** Measurements running now, at most `MEASURING_AT_ONCE`. */
   #measuring = new Set<Promise<void>>();
   /** Per repository, the base's commit the versions here were last measured against, and a pending re-measure. */
   #baseHeads = new Map<string, string | undefined>();
   #remeasure = new Map<string, ReturnType<typeof setTimeout>>();
-  /** How long the base must be still before this Mac's versions are measured again (tests make it short). */
+  /** Per repository, since when a re-measure has been waiting, and when the last round began. */
+  #waitingSince = new Map<string, number>();
+  #lastRound = new Map<string, number>();
+  /** How long the base must be still, how long it may keep moving, and the least time between rounds (tests make them short). */
   remeasureMs = REMEASURE_AFTER_MS;
+  remeasureMaxMs = REMEASURE_MAX_MS;
+  remeasureGapMs = REMEASURE_GAP_MS;
 
   /**
    * How far a new version is from the base, measured off the event loop and said afterwards (`version.measured`):
    * against the room's base checkout's commit when this Mac has it, else its own default branch (git.ts `baseDistance`).
    * Queued: per lane one runs and only the newest waits behind it, and at most two run at once in all.
    */
-  measure(lane: Lane, versionId: Id, tree: string): void {
+  measure(lane: Lane, versionId: Id, tree: string, head?: string): void {
+    // The checkout's commit as the version was made, or as its first measure found it: a later HEAD is not this version's.
+    let at = head ?? this.store.state.versions[versionId]?.base?.head;
+    if (at === undefined) try { at = headOf(lane.repoRoot).commit; } catch { /* Not a checkout any more: nothing to measure. */ }
     this.#toMeasure.delete(lane.id);
-    this.#toMeasure.set(lane.id, { lane, versionId, tree });
+    this.#toMeasure.set(lane.id, { lane, versionId, tree, head: at });
     this.#nextMeasure();
   }
 
@@ -472,18 +484,19 @@ export class Lanes {
       const laneId = next.lane.id;
       this.#toMeasure.delete(laneId);
       this.#measuringLanes.add(laneId);
-      const job: Promise<void> = this.#measureNow(next.lane, next.versionId, next.tree)
+      const job: Promise<void> = this.#measureNow(next.lane, next.versionId, next.tree, next.head)
         .catch(() => undefined)
         .finally(() => { this.#measuring.delete(job); this.#measuringLanes.delete(laneId); this.#nextMeasure(); });
       this.#measuring.add(job);
     }
   }
 
-  async #measureNow(lane: Lane, versionId: Id, tree: string): Promise<void> {
+  async #measureNow(lane: Lane, versionId: Id, tree: string, at: string | undefined): Promise<void> {
     const state = this.store.state;
     const base = lane.repo ? baseLane(state, lane.repo) : undefined;
     const head = base && base.id !== lane.id && lane.repo ? baseHeadOf(state, lane.repo) : undefined;
-    const found = await baseDistance(lane.repoRoot, tree, base && head ? { branch: base.branch, commit: head } : undefined);
+    if (!at) return;
+    const found = await baseDistance(lane.repoRoot, tree, base && head ? { branch: base.branch, commit: head } : undefined, at);
     const version = this.store.state.versions[versionId];
     if (!found || !version) return;
     const said: VersionBase = { branch: found.branch, commit: found.commit, ...(found.against ? { against: found.against } : {}), head: found.head, ahead: found.ahead, behind: found.behind, files: found.files };
@@ -493,25 +506,53 @@ export class Lanes {
 
   /**
    * The base moved on (its checkout's newest version says another commit): this Mac's versions in that repository
-   * were measured against where it was, so each lane's newest is measured again, once things settle.
+   * were measured against where it was, so each lane's newest is measured again once the base has been still a moment,
+   * at most `remeasureMaxMs` after it began moving, and not within `remeasureGapMs` of the last round. The first head
+   * seen (after a start) measures again only the versions measured against another.
    */
   #baseMoved(repo: string): void {
     const head = baseHeadOf(this.store.state, repo);
-    if (!this.#baseHeads.has(repo)) { this.#baseHeads.set(repo, head); return; }
-    if (this.#baseHeads.get(repo) === head) return;
+    const first = !this.#baseHeads.has(repo);
+    if (!first && this.#baseHeads.get(repo) === head) return;
     this.#baseHeads.set(repo, head);
+    if (first) { this.#remeasureRound(repo); return; }
+    const now = Date.now();
+    const since = this.#waitingSince.get(repo) ?? now;
+    this.#waitingSince.set(repo, since);
+    const due = Math.max(Math.min(now + this.remeasureMs, since + this.remeasureMaxMs), (this.#lastRound.get(repo) ?? -Infinity) + this.remeasureGapMs);
     clearTimeout(this.#remeasure.get(repo));
-    const timer = setTimeout(() => {
-      this.#remeasure.delete(repo);
-      const state = this.store.state;
-      for (const lane of Object.values(state.lanes)) {
-        if (lane.repo !== repo || lane.retiredAt || !this.isLocal(lane) || baseLane(state, repo)?.id === lane.id) continue;
-        const newest = own(state.versions, state.laneVersions[lane.id]?.at(-1) ?? '');
-        if (newest) this.measure(lane, newest.id, newest.tree);
-      }
-    }, this.remeasureMs);
+    const timer = setTimeout(() => this.#remeasureRound(repo), Math.max(0, due - now));
     timer.unref?.();
     this.#remeasure.set(repo, timer);
+  }
+
+  /** Each of this Mac's lanes in the repository whose newest version is not measured against the base's head now. */
+  #remeasureRound(repo: string): void {
+    clearTimeout(this.#remeasure.get(repo));
+    this.#remeasure.delete(repo);
+    this.#waitingSince.delete(repo);
+    const state = this.store.state;
+    const head = baseHeadOf(state, repo);
+    for (const lane of Object.values(state.lanes)) {
+      if (lane.repo !== repo || lane.retiredAt || !this.isLocal(lane) || baseLane(state, repo)?.id === lane.id) continue;
+      const newest = own(state.versions, state.laneVersions[lane.id]?.at(-1) ?? '');
+      if (!newest || (newest.base && (head === undefined || newest.base.commit === head))) continue;
+      this.measure(lane, newest.id, newest.tree);
+      // The gap runs from a round that measured something: one with nothing to do holds nothing back.
+      this.#lastRound.set(repo, Date.now());
+    }
+  }
+
+  /**
+   * After a start: each repository's base head is taken as seen, and this Mac's newest versions measured against an
+   * older one (before the restart) are measured again, rather than waiting for the base to move.
+   */
+  remeasureStale(): void {
+    const repos = new Set(Object.values(this.store.state.lanes).filter((l) => l.repo && !l.retiredAt && this.isLocal(l)).map((l) => l.repo!));
+    for (const repo of repos) {
+      if (this.#baseHeads.has(repo)) continue;
+      this.#baseMoved(repo);
+    }
   }
 
   /** How many measurements run now (tests). */

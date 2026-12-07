@@ -12,7 +12,7 @@ import { Store } from '../src/store.ts';
 
 const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
 
-function setup(t: { after: (f: () => void) => void }) {
+function setup(t: { after: (f: () => void) => void }, close = true) {
   const repo = realpathSync(mkdtempSync(join(tmpdir(), 'avec-measure-')));
   const home = mkdtempSync(join(tmpdir(), 'avec-measure-home-'));
   t.after(() => { rmSync(repo, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
@@ -30,7 +30,8 @@ function setup(t: { after: (f: () => void) => void }) {
   const lanes = new Lanes(store);
   lanes.here = { owners: new Set(['p_me']) };
   lanes.remeasureMs = 20;
-  t.after(() => store.close());
+  lanes.remeasureGapMs = 0;
+  if (close) t.after(() => store.close());
   // His checkout on main, on another Mac: the base, at the first commit.
   const his: Lane = { id: 'lane_hismain', title: 'Kitchen', platform: 'web', repoRoot: '/his', branch: 'main', owner: 'p_his', host: 'host_his', createdAt: 1, repo: 'cv_k' };
   store.append({ kind: 'system' }, { type: 'lane.registered', lane: his });
@@ -39,7 +40,7 @@ function setup(t: { after: (f: () => void) => void }) {
   hisAt(first);
   const mine = lanes.register(repo, 'p_me');
   store.append({ kind: 'system' }, { type: 'lane.registered', lane: { ...store.state.lanes[mine.id]!, repo: 'cv_k' } });
-  return { store, lanes, mine: store.state.lanes[mine.id]!, his, hisAt, first, second, repo };
+  return { store, lanes, mine: store.state.lanes[mine.id]!, his, hisAt, first, second, repo, home };
 }
 const measuredOf = (store: Store, laneId: string) => [...store.since(0)].filter((e): e is LogEntry & { op: { type: 'version.measured' } } => e.op.type === 'version.measured' && e.op.laneId === laneId);
 
@@ -83,4 +84,70 @@ test('only the newest version waiting on a lane is measured, and at most two run
   await lanes.measured();
   const said = measuredOf(store, mine.id).slice(before).map((e) => e.op.versionId);
   assert.deepEqual(said, ['v_one', 'v_four'], 'the first ran at once; of those waiting, only the newest');
+});
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const newestOf = (store: Store, laneId: string) => store.state.versions[store.state.laneVersions[laneId]!.at(-1)!]!;
+
+test('a base that keeps moving is measured against within the upper limit, and rounds keep a gap', async (t) => {
+  const { store, lanes, mine, hisAt, first, second } = setup(t);
+  await lanes.measured();
+  // Still for 100 ms would be needed, but it moves every 30 ms: measured anyway by 150 ms after it began.
+  lanes.remeasureMs = 100; lanes.remeasureMaxMs = 150; lanes.remeasureGapMs = 0;
+  const before = measuredOf(store, mine.id).length;
+  const started = Date.now();
+  let i = 0;
+  while (Date.now() - started < 400) { hisAt(i++ % 2 ? first : second); await wait(30); }
+  await lanes.measured();
+  assert.ok(measuredOf(store, mine.id).length - before >= 2, 'measured while it was still moving, more than once');
+  // A gap: right after a round, another move waits for the gap, not the quiet time.
+  await wait(200);
+  lanes.remeasureMs = 10; lanes.remeasureMaxMs = 1000; lanes.remeasureGapMs = 400;
+  await wait(450); await lanes.measured(); // the last round is longer ago than the gap
+  const last = newestOf(store, mine.id).base?.commit;
+  const next = last === first ? second : first;
+  hisAt(next); // a round at once (the last was long ago)
+  await wait(60); await lanes.measured();
+  assert.equal(newestOf(store, mine.id).base?.commit, next);
+  hisAt(last!); // within the gap
+  await wait(150); await lanes.measured();
+  assert.equal(newestOf(store, mine.id).base?.commit, next, 'not yet: within the gap');
+  await wait(700); await lanes.measured();
+  assert.equal(newestOf(store, mine.id).base?.commit, last, 'after the gap');
+});
+
+test('after a restart, a version measured against an older base head is measured again at once', async (t) => {
+  const { store, lanes, mine, hisAt, first, second, home } = setup(t, false);
+  await lanes.measured();
+  assert.equal(newestOf(store, mine.id).base?.commit, first);
+  store.close();
+  // While this Mac was off, his main moved on.
+  const again = new Store(home);
+  t.after(() => again.close());
+  again.append({ kind: 'system' }, { type: 'version.created', version: { id: 'v_hislater', laneId: 'lane_hismain', n: 9, kind: 'commit', tree: 't', files: [], summary: '', createdAt: 9, base: { branch: 'main', commit: second, head: second, ahead: 0, behind: 0, files: 0 } } });
+  void hisAt;
+  const restarted = new Lanes(again);
+  restarted.here = { owners: new Set(['p_me']) };
+  restarted.remeasureStale();
+  await restarted.measured();
+  assert.equal(newestOf(again, mine.id).base?.commit, second);
+  // Measured against the head it now has: nothing more said for it.
+  const count = measuredOf(again, mine.id).length;
+  restarted.remeasureStale();
+  await restarted.measured();
+  assert.equal(measuredOf(again, mine.id).length, count);
+});
+
+test('measured again, a version keeps its own commit, not where the checkout has moved since', async (t) => {
+  const { store, lanes, mine, hisAt, second, repo } = setup(t);
+  await lanes.measured();
+  const own = newestOf(store, mine.id).base?.head;
+  // A new commit in the checkout, with no version made for it yet.
+  writeFileSync(join(repo, 'D.swift'), 'let d = 1\n');
+  sh(repo, 'add', '-A'); sh(repo, 'commit', '-qm', 'more');
+  lanes.remeasureMs = 10;
+  hisAt(second);
+  await wait(80); await lanes.measured();
+  const v = newestOf(store, mine.id);
+  assert.deepEqual([v.base?.commit, v.base?.head, v.base?.ahead], [second, own, 1]);
 });

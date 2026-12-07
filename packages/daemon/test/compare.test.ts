@@ -306,4 +306,12 @@ test('what is kept about pictures is trimmed, the oldest first', () => {
   const waits = new Map(Array.from({ length: 3 }, (_, i) => [`k${i}`, i] as const));
   keep(waits, 1);
   assert.deepEqual([...waits.keys()], ['k2']);
+  // Set again, a key counts as new: the oldest is the one not touched since.
+  const results = new Map([['a', 1], ['b', 2], ['c', 3]]);
+  results.set('a', 4);
+  keep(results, 2, 'a');
+  assert.deepEqual([...results], [['c', 3], ['a', 4]]);
+  const seen = new Set(['a', 'b', 'c']);
+  keep(seen, 2, 'a');
+  assert.deepEqual([...seen], ['c', 'a']);
 });
