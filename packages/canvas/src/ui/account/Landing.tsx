@@ -87,7 +87,7 @@ export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void 
         </section>
 
         <footer className="landing-foot">
-          <span>Made by Jip van der Velde, for a few friends.</span>
+          <span>♥ Make AI collaborative again. By Ocho.</span>
           <span className="landing-foot-links">
             <a href={GITHUB}>GitHub</a>
             <a href={X}>@jipvandervelde</a>
