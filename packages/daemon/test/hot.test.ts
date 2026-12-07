@@ -1036,6 +1036,70 @@ test('after a reload only the project’s own size is drawn; a size someone pick
   } finally { console.log = log; }
 });
 
+test('a size someone else picks never brings the host in front: not over the owner\'s live view, not from behind; it is drawn on the owner\'s next pass', async () => {
+  const s = setup();
+  writeFileSync(join(s.root, '.avec', 'host', 'PreviewHostApp.swift'), '// host\nINJECTION_BUNDLE_NOTIFICATION AvecSizes\n');
+  await running(s);
+  const sim = onScreen(s.sim);
+  const tree = edit(s.root);
+  const versionId = 'v_turn1';
+  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: versionId, laneId: s.lane.id, n: 11, kind: 'turn', tree, files: [], summary: 'x', createdAt: Date.now() } });
+  const log = console.log;
+  console.log = () => undefined;
+  try {
+    assert.ok(await reloadPreviews(s.hot, s.store, s.lane, oneState, sim, tree, versionId, () => undefined));
+    const se = () => Object.values(s.store.state.frames).filter((f) => f.subject.size === 'iPhone SE 3' && f.versionId === versionId).length;
+    const launches = () => s.sim.calls.filter((c) => c[0] === 'launch').length;
+    // The owner watches the app live: the host is behind it.
+    s.hot.behind(s.lane.id);
+    let live = true;
+    const before = launches();
+    s.hot.inView(s.lane.id, ['screen:Home/list@iPhone SE 3'], 'room:anna');
+    await catchUp(s.hot, s.store, s.lane, sim, () => live);
+    assert.equal(launches(), before, 'no launch over the live view');
+    assert.equal(se(), 0, 'not drawn yet');
+    // Live view closed, the host still behind: someone else's hint alone does not bring it forward either.
+    live = false;
+    s.hot.inView(s.lane.id, ['screen:Home/list@iPhone SE 3'], 'room:anna');
+    await catchUp(s.hot, s.store, s.lane, sim, () => live);
+    assert.equal(launches(), before, 'no launch from behind for someone else');
+    assert.equal(se(), 0);
+    // The owner's own page says something: that pass brings the host forward and draws what Anna chose.
+    s.hot.inView(s.lane.id, ['screen:Home/list'], 'here:owner');
+    await catchUp(s.hot, s.store, s.lane, sim, () => live);
+    assert.equal(launches(), before + 1, 'brought forward once, for the owner');
+    assert.equal(se(), 2, 'Anna\'s size, light and dark');
+  } finally { console.log = log; }
+});
+
+test('an exact pass stopped for something newer is taken again once on the next catch-up, without the owner scrolling', async () => {
+  const s = setup();
+  writeFileSync(join(s.root, '.avec', 'host', 'PreviewHostApp.swift'), '// host\nINJECTION_BUNDLE_NOTIFICATION AvecSizes\n');
+  await running(s);
+  const sim = onScreen(s.sim);
+  const tree = edit(s.root);
+  const versionId = 'v_turn1';
+  s.store.append({ kind: 'system' }, { type: 'version.created', version: { id: versionId, laneId: s.lane.id, n: 11, kind: 'turn', tree, files: [], summary: 'x', createdAt: Date.now() } });
+  const log = console.log;
+  console.log = () => undefined;
+  try {
+    assert.ok(await reloadPreviews(s.hot, s.store, s.lane, oneState, sim, tree, versionId, () => undefined));
+    // The owner had the light picture in view; that pass was stopped for something newer (its view already counted).
+    s.hot.inView(s.lane.id, ['screen:Home/list'], 'here:owner');
+    s.hot.ownerViewChanged(s.lane.id);
+    s.hot.exactDropped(s.lane.id);
+    const light = () => s.store.state.frames[s.store.state.current[s.lane.id]![subjectKey({ screenId: 'Home', stateId: 'list', appearance: 'light' })]!]!;
+    assert.equal(light().sizePreview, true);
+    await catchUp(s.hot, s.store, s.lane, sim);
+    assert.equal(light().sizePreview, undefined, 'taken on the next catch-up');
+    // Once: a retry that is stopped again waits for the owner's next look.
+    s.hot.exactDropped(s.lane.id);
+    assert.equal(s.hot.exactAgain(s.lane.id), true);
+    s.hot.exactDropped(s.lane.id);
+    assert.equal(s.hot.exactAgain(s.lane.id), false, 'not again and again');
+  } finally { console.log = log; }
+});
+
 test('the host says where live content is when it opens a state; what it says is checked', async () => {
   const s = setup();
   writeFileSync(join(s.root, '.avec', 'host', 'PreviewHostApp.swift'), '// host\nINJECTION_BUNDLE_NOTIFICATION AvecSizes\n');

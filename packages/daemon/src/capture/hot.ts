@@ -190,6 +190,8 @@ export class HotHosts {
   #hosts = new Map<string, Host>();
   #inView = new Map<string, Map<string, { keys: string[]; at: number }>>();
   #chosen = new Map<string, Map<string, number>>();
+  /** Lanes the owner's own pages said something about since the last catch-up (`ownerAsked`). */
+  #ownerAsked = new Set<string>();
   /** What the owner's pages had in view when an exact pass was last started for it (`ownerViewChanged`). */
   #ownerViewSeen = new Map<string, string>();
   /** What the last redraw of each lane drew: its version, the states, the code, and the other sizes drawn. */
@@ -502,6 +504,7 @@ export class HotHosts {
         for (const page of room.slice(0, Math.max(0, room.length - MAX_ROOM_PAGES))) pages.delete(page);
       }
       this.#inView.set(laneId, pages);
+      if (!from.startsWith('room:')) this.#ownerAsked.add(laneId);
       // A size someone chose, or has a picture of in view, is drawn after every change for half an hour.
       const chosen = this.#chosen.get(laneId) ?? new Map<string, number>();
       for (const [size, at] of chosen) if (at < now - CHOSEN_MS) chosen.delete(size);
@@ -538,6 +541,40 @@ export class HotHosts {
     if (this.#ownerViewSeen.get(laneId) === now) return false;
     this.#ownerViewSeen.set(laneId, now);
     return true;
+  }
+
+  /**
+   * Whether the owner's own pages said something about the lane since this was last asked. Only such a pass may bring
+   * the host in front of another app: other people's hints never cause anything visible on the simulator.
+   */
+  ownerAsked(laneId: string): boolean {
+    return this.#ownerAsked.delete(laneId);
+  }
+
+  #exactAgain = new Set<string>();
+  #exactRetried = new Set<string>();
+  /** An exact pass stopped for something newer: the next catch-up takes it again, once (`exactAgain`). */
+  exactDropped(laneId: string): void {
+    if (this.#exactRetried.delete(laneId)) return; // The retry was stopped too: the owner's next look takes it.
+    this.#exactAgain.add(laneId);
+  }
+
+  /** An exact pass ran to its end: a later stop gets its one retry again. */
+  exactFinished(laneId: string): void {
+    this.#exactRetried.delete(laneId);
+  }
+
+  /** Whether a catch-up takes the exact stills again after a stopped pass. `fresh`: the owner's view changed anyway. */
+  exactAgain(laneId: string, fresh = false): boolean {
+    const again = this.#exactAgain.delete(laneId);
+    if (fresh) this.#exactRetried.delete(laneId);
+    else if (again) this.#exactRetried.add(laneId);
+    return again;
+  }
+
+  /** Whether the lane's host is in front on its simulator (not behind the app for flows or the live view). */
+  inFront(laneId: string): boolean {
+    return this.#front.has(laneId);
   }
 
   /** The sizes someone chose for a lane in the last half hour, by name. */

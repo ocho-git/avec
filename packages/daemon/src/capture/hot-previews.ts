@@ -107,7 +107,7 @@ export function exactSoon(hot: HotHosts, store: Store, lane: Lane, map: ScreenMa
  * version, in the running host. Other sizes chosen in the last half hour first, what is in view of them first; then
  * the exact stills of what is in view at the project's own size. Nothing when the host has moved on or a gate waits.
  */
-export async function catchUp(hot: HotHosts, store: Store, lane: Lane, sim: Simulator): Promise<void> {
+export async function catchUp(hot: HotHosts, store: Store, lane: Lane, sim: Simulator, live: () => boolean = () => false): Promise<void> {
   const drawn = hot.drawnFor(lane.id);
   const current = () => !!drawn && hot.running(lane.id) === drawn.tree && own(store.state.laneVersions, lane.id)?.at(-1) === drawn.versionId && hot.mayRun(lane);
   if (!drawn || !current() || !hot.drawsSizes(lane)) return;
@@ -115,14 +115,20 @@ export async function catchUp(hot: HotHosts, store: Store, lane: Lane, sim: Simu
   if (!ownAt) return;
   const chosen = hot.chosen(lane.id);
   const sizes = otherSizes(ownAt, mapSizes(drawn.map)).filter((s) => chosen.has(s.name) && !drawn.sizes.has(s.name));
-  if (sizes.length) {
+  // Drawing needs the host in front. It is brought there only for the owner's own pages and never over the owner's
+  // live view; otherwise what other people chose waits, undrawn, for a pass that may (the next capture, the owner's look).
+  const owner = hot.ownerAsked(lane.id);
+  const mayDraw = !live() && (hot.inFront(lane.id) || owner);
+  if (sizes.length && !mayDraw) console.log(`${new Date().toISOString()} ${lane.title}: ${sizes.map((s) => s.name).join(', ')} chosen; drawn when the preview host is next in front`);
+  if (sizes.length && mayDraw) {
     for (const size of sizes) drawn.sizes.add(size.name);
     const started = Date.now();
     const shot = await sim.queue.run(async () => (current() ? await drawSizes(hot, store, lane, drawn.map, sim, drawn.versionId, sizes) : undefined));
     if (shot) console.log(`${new Date().toISOString()} ${lane.title}: ${sizes.map((s) => s.name).join(', ')} chosen: ${shot.frames.length} previews in ${Date.now() - started} ms${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}`);
   }
   // Exact stills follow the owner's own pages only, and only when what they have in view changed.
-  if (current() && hot.ownerViewChanged(lane.id)) await exactSoon(hot, store, lane, drawn.map, sim, drawn.versionId);
+  const changed = hot.ownerViewChanged(lane.id), again = hot.exactAgain(lane.id, changed);
+  if (current() && (changed || again)) await exactSoon(hot, store, lane, drawn.map, sim, drawn.versionId);
 }
 
 /**
@@ -157,6 +163,9 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
     });
     const alive = await sim.queue.run(() => hot.alive(lane.id, sim));
     if (!alive) hot.lost(lane.id);
+    // Stopped for something newer: the next catch-up takes it again once, without waiting for the owner to scroll.
+    if (shot.dropped) hot.exactDropped(lane.id);
+    else hot.exactFinished(lane.id);
     console.log(`${new Date().toISOString()} ${lane.title}: ${shot.frames.length} exact still${shot.frames.length === 1 ? '' : 's'} in ${Date.now() - started} ms${changed.size > take.size ? ` (${changed.size - take.size} not in view wait)` : ''} (at most ${(matched * 100).toFixed(2)}% of a screen apart from its preview)${carried ? `, ${carried} carried over unchanged` : ''}${shot.dropped ? ', then stopped: something newer came' : ''}${shot.problems.length ? `; ${shot.problems.join('; ')}` : ''}${alive ? '' : '; the preview host stopped'}`);
   } catch (error) {
     console.error(`${new Date().toISOString()} ${lane.title}: the exact stills were not taken: ${error instanceof Error ? error.message : error}`);

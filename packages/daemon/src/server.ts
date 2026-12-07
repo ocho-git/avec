@@ -545,7 +545,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const lane = own(store.state.lanes, laneId);
       const udid = hot.udidOf(laneId);
       const sim = udid ? simulators.get(udid) : undefined;
-      if (lane && sim) void catchUp(hot, store, lane, sim).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: drawing what was asked for failed: ${error instanceof Error ? error.message : error}`));
+      if (lane && sim) void catchUp(hot, store, lane, sim, () => showing.has(sim.udid)).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: drawing what was asked for failed: ${error instanceof Error ? error.message : error}`));
     }), 150));
   };
   const duo = new DuoGroup({ hot, mayRun: theGate(runs), devices: macDuo((udid) => { const sim = simulators.get(udid) ?? makeSimulator(udid); simulators.set(udid, sim); return sim; }, serveSim, { get: () => store.meta('duo-udid'), set: (udid) => store.setMeta('duo-udid', udid) }) });
