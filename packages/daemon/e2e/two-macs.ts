@@ -373,7 +373,43 @@ try {
   await until('the old page still answers', () => old.got.some((m) => m.t === 'pong'), 5000).then(() => check('the old page stays connected', old.open_), () => check('the old page stays connected', false));
   const shaped = await old.propose({ type: 'comment.added', comment: { id: 'c_old', threadId: hello.thread.id, text: 'From an old page.' } });
   check('an op in an older shape is refused, not taken half', shaped.t === 'reject', JSON.stringify(shaped));
-  for (const p of [jipLocal, jipRoom, annaRoom, annaLocal, again, old]) p.close();
+
+  // 10. Two people, one repository (facts first, for the design): the friend clones the owner's project to her Mac and
+  // shares it to the same canvas. What is checked is what holds today; what is only seen is printed as a fact.
+  const fact = (what: string) => console.log(`  fact: ${what}`);
+  // The room restarted in 8: his page there is a new one.
+  const room10 = await roomPage(jip, canvas.id).open();
+  await owner(annaMac, 'POST', `/projects/${annaLane.id}/share/stop`, {});
+  const herRoot = join(annaMac.home, 'Kitchen');
+  execFileSync('git', ['clone', '-q', kitchen.root, herRoot], { env: { ...process.env, HOME: annaMac.home }, stdio: 'ignore' });
+  const herLane = await owner(annaMac, 'POST', '/lanes', { cwd: herRoot, agent: 'claude' });
+  const herFirst = await annaLocal.find('her clone\'s first build card', (e) => e.op.type === 'run.waiting' && e.op.laneId === herLane.id);
+  await annaLocal.propose({ type: 'run.allowed', laneId: herLane.id, versionId: herFirst.op.versionId });
+  const herStart = await owner(annaMac, 'POST', `/projects/${herLane.id}/web/start`, {}).then(() => 'started', (e: Error) => e.message);
+  const herStill = await annaLocal.find('a still of her clone', (e) => e.op.type === 'frame.captured' && e.op.frame.laneId === herLane.id, 30_000).catch(() => undefined);
+  fact(`her clone's preview: ${herStart}; a still ${herStill ? 'arrives' : 'does not arrive in 30 s'} (the committed .avec/map.json names the owner's port, ${kitchen.webPort})`);
+  // Her browser session from before the room restarted is gone at the room's API: she signs in again.
+  anna.cookie = (await signIn('Anna')).cookie;
+  const herShare = await share(annaMac, herLane.id, anna, canvas.id);
+  check('the friend shares her clone of the same repository to the same canvas', herShare.canvasId === canvas.id, JSON.stringify({ canvas: herShare.canvasId, host: herShare.host }));
+  fact(`her Mac is ${herShare.host === annaShare.host ? 'the same host as' : 'a new host, not'} the one that shared Garden: each link makes its own`);
+  const kitchens = await until('both Kitchens in the room', () => { const l = room10.ops('lane.registered').filter((e) => e.op.lane.title === 'Kitchen'); return l.length >= 2 && l; }, 40_000).catch(async (e) => { console.log(JSON.stringify({ lanes: room10.ops('lane.registered').map((x) => [x.op.lane.title, x.op.lane.host, x.origin]), herLane, status: await owner(annaMac, 'GET', `/projects/${herLane.id}/share`), log: annaMac.log().slice(-1500) })); throw e; });
+  check('both Macs\' checkouts are in one room, as two projects with the same name', kitchens.length === 2 && kitchens[0].op.lane.host !== kitchens[1].op.lane.host && kitchens[0].op.lane.id !== kitchens[1].op.lane.id);
+  fact(`lanes in the room: ${kitchens.map((e: any) => `${e.op.lane.id} "${e.op.lane.title}" ${e.op.lane.branch} on ${e.op.lane.host === jipShare.host ? 'his' : 'her'} Mac`).join('; ')}`);
+  fact('nothing in a lane names its repository: no remote, no shared id; only a title, a branch and a path on its own Mac');
+  const versionsOf = (id: string) => room10.ops('version.created').filter((e) => e.op.version.laneId === id).map((e) => e.op.version);
+  const his = versionsOf(laneId), hers = versionsOf(kitchens.find((e: any) => e.op.lane.host === herShare.host)!.op.lane.id);
+  fact(`versions are per lane: his ${his.map((v: any) => `#${v.n}`).join(',')}, hers ${hers.map((v: any) => `#${v.n}`).join(',') || 'none'}; her first tree ${hers[0]?.tree === his[0]?.tree ? 'equals' : 'differs from'} his first (same commit, so the same git tree)`);
+  const frames = room10.ops('frame.captured').filter((e) => kitchens.some((k: any) => k.op.lane.id === e.op.frame.laneId));
+  fact(`stills are per lane: ${frames.length} in the room for the two Kitchens, ${frames.filter((e) => e.op.frame.laneId === laneId).length} his`);
+  const firstShown = Object.values((() => { const st = emptyState(); for (const e of room10.entries()) apply(st, e); return st; })().lanes).find((l: any) => !l.retiredAt) as any;
+  fact(`a room page with no ?project= shows the first project in the log: "${firstShown?.title}" on ${firstShown?.host === jipShare.host ? 'his' : 'her'} Mac; the room has no switcher, so her Kitchen is reached only by link`);
+  const onHerKitchen = await room10.propose(thread(kitchens.find((e: any) => e.op.lane.host === herShare.host)!.op.lane.id, 'Which one is this?'));
+  const reachedHer = await annaLocal.find('his comment on her Kitchen', (e) => e.op.type === 'thread.opened' && e.op.comment.text === 'Which one is this?', 10_000).then(() => true, () => false);
+  check('a comment on her Kitchen goes to her Mac', onHerKitchen.t === 'ack' && reachedHer);
+  const reachedHim = jipLocal.entries().some((e) => e.op.type === 'thread.opened' && e.op.comment.text === 'Which one is this?');
+  fact(`his own Mac ${reachedHim ? 'also gets' : 'does not get'} that comment`);
+  for (const p of [jipLocal, jipRoom, annaRoom, annaLocal, again, old, room10]) p.close();
   listening.stop();
 } catch (error) {
   failed = error;
