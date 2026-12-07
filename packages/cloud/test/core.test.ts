@@ -405,3 +405,29 @@ test('a date the room could not store is put right when it wakes', () => {
   const woke = new Room('c1', { load: () => kept, append: (entry) => void kept.push(entry), logId: () => 'log-1' });
   assert.ok(woke.state.seenAt?.[lane.id]);
 });
+
+test('a lane that drops its repository loses its date; one that flaps is held back; dates never tie', () => {
+  seq = 0;
+  const room = new Room('c1', storage());
+  let eveSeq = 0;
+  const eve = (op: Op): LogEntry => ({ seq: ++eveSeq, at: 1, actor: { kind: 'system' }, op });
+  const early = { ...lane, id: 'lane_evexxxx', repo: 'c1', branch: 'main' };
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: early })], 1000);
+  room.forward('host_mac', jip, [own({ type: 'lane.registered', lane: { ...lane, id: 'lane_jipmain', repo: 'c1' } })], 1000);
+  assert.deepEqual([room.state.seenAt?.[early.id], room.state.seenAt?.['lane_jipmain']], [1000, 1001], 'the same millisecond: in the order the room took them');
+  // Eve drops the repository: her date goes, so coming back with it is dated anew, after Jip's.
+  const { repo: _, ...bare } = early;
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: bare })], 2000);
+  assert.equal(room.state.seenAt?.[early.id], undefined);
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: early })], 3000);
+  assert.equal(baseLane(room.state, 'c1')?.id, 'lane_jipmain');
+  // She flips between main and a branch: after three dates in ten minutes, no more until it settles.
+  for (let i = 0; i < 4; i++) room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: { ...early, branch: 'x' } }), eve({ type: 'lane.registered', lane: early })], 4000 + i);
+  assert.equal(room.state.seenAt?.[early.id], undefined, 'held back');
+  const before = room.head;
+  room.forward('host_eve', anna, [eve({ type: 'lane.registered', lane: { ...early, branch: 'x' } }), eve({ type: 'lane.registered', lane: early })], 5000);
+  assert.equal(room.head - before, 2, 'a flip adds only its own two entries');
+  // Settled: the next thing any Mac sends after the window dates it.
+  room.forward('host_mac', jip, [own({ type: 'turn.started', turnId: 'turn_later1', laneId: 'lane_jipmain', sessionId: 's9' })], 4000 + 11 * 60_000);
+  assert.ok(room.state.seenAt?.[early.id]);
+});

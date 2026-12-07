@@ -26,7 +26,7 @@ function setup(t: test.TestContext) {
   const roomPictures = new Map<string, Buffer>();
   const asked: string[] = [];
   const room = { fromRoom: async (path: string) => { asked.push(path); return roomPictures.get(path.split('?')[0]!); } };
-  const comparisons = new Comparisons(store, lanes, () => room, 20);
+  const comparisons = new Comparisons(store, lanes, () => room, 20, 10);
   store.subscribe(comparisons.saw);
   t.after(() => comparisons.stop());
   let n = 0;
@@ -147,7 +147,9 @@ test('a base picture of another size is not decoded: changed all over', async (t
   const f = await still(mine.id, await screen());
   await comparisons.idle();
   assert.equal(said(store, f), undefined, 'larger than any still: refused');
-  roomPictures.set(`images/${b.image.hash}`, await roomCopy(sharp(await screen()).resize(100, 80), 100));
+  // That picture is not asked for again; his next still, at another size, is not decoded either.
+  const b2 = await still(base.id, await screen(14));
+  roomPictures.set(`images/${b2.image.hash}`, await roomCopy(sharp(await screen()).resize(100, 80), 100));
   const g = await still(mine.id, await screen(12));
   await comparisons.idle();
   assert.deepEqual(said(store, g)?.boxes, [{ x: 0, y: 0, width: 120, height: 80 }]);
@@ -214,4 +216,29 @@ test('a missing base picture is asked for once for every still that shares it; o
   await new Promise((r) => setTimeout(r, 120));
   await comparisons.idle();
   assert.ok(asked.slice(before).every((p) => !p.includes('not-a-hash')));
+});
+
+test('a base that flips is compared once it settles, and a picture compared before is not fetched again', async (t) => {
+  const { store, comparisons, lane, still, asked } = setup(t);
+  const his = lane('lane_his', 'main', 'host_his'), eve = lane('lane_eve', 'main', 'host_eve'), mine = lane('lane_b', 'feature');
+  const hisShot = await still(his.id, await screen());
+  await still(eve.id, await screen(10, '#cc2200'));
+  let n = 0;
+  const date = (laneId: string, cleared?: true) => store.copyDown({ seq: ++n, at: 1000 + n, actor: { kind: 'system' }, op: { type: 'lane.seen', laneId, ...(cleared ? { cleared } : {}) } });
+  date(his.id); date(eve.id);
+  const f = await still(mine.id, await screen());
+  await comparisons.idle();
+  assert.equal(said(store, f)?.baseFrameId, hisShot.id);
+  const fetched = () => asked.filter((p) => p.startsWith('images/')).length;
+  const before = fetched();
+  // His lane leaves main and comes back, again and again: Eve's is the base in between, then his again.
+  for (let i = 0; i < 5; i++) { date(his.id, true); date(his.id); }
+  await comparisons.idle();
+  assert.ok(fetched() - before <= 1, `fetched ${fetched() - before} times for ten flips`);
+  // Back to his: the result kept from before, nothing fetched.
+  date(eve.id, true);
+  const now = fetched();
+  date(his.id, true); date(his.id);
+  await comparisons.idle();
+  assert.equal(fetched(), now, 'his picture again: compared from what was kept');
 });

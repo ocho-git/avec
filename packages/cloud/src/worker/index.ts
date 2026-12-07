@@ -1,6 +1,6 @@
 // The Worker in front of every shared canvas. It decides who a request is from, then hands sockets to the
 // canvas's room and pictures to R2. Everything else is a file of the canvas page.
-import { readDetails, thumbnailWidths } from '@avec/protocol';
+import { MAX_ROOM_PICTURE_BYTES, readDetails, thumbnailWidths } from '@avec/protocol';
 import { socialPreview, withSocialHead } from '../social.ts';
 import { handleApi, signedIn } from '../api.ts';
 import { apiDeps, devLogin, identify, type Env } from './auth.ts';
@@ -181,7 +181,7 @@ export default {
         if (!who || who.kind !== 'host') return text(401, 'Not signed in.');
         if (width && !thumbnailWidths.includes(Number(width) as (typeof thumbnailWidths)[number])) return text(400, 'Not a width we keep.');
         const size = Number(request.headers.get('content-length'));
-        if (!request.body || !(size > 0) || size > 12_000_000) return text(413, 'A picture can be at most 12 MB.');
+        if (!request.body || !(size > 0) || size > MAX_ROOM_PICTURE_BYTES) return text(413, 'A picture can be at most 12 MB.');
         const bytes = await request.arrayBuffer();
         const meta = { httpMetadata: { contentType: pictureType(request.headers.get('content-type')) }, customMetadata: { host: who.host } };
         await env.IMAGES.put(width ? `${mine(who.host)}@${width}` : mine(who.host), bytes, meta);

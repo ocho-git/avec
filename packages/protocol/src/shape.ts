@@ -73,6 +73,8 @@ const frame = obj({
 });
 /** At most this many regions and change boxes in a still's details, and this long each of a region's texts. */
 export const MAX_DETAIL_REGIONS = 5000, MAX_DETAIL_BOXES = 2000, MAX_REGION_TEXT = 2000;
+/** The largest picture the room keeps (the Worker refuses more): what a Mac may read back. */
+export const MAX_ROOM_PICTURE_BYTES = 12_000_000;
 /** At most this many boxes, and moved regions, in one `frame.compared`: what a Mac sends (compare.ts). */
 export const MAX_COMPARED_MOVED = 200;
 const regionTexts = ['label', 'value', 'identifier', 'parent', 'component', 'source', 'classes'] as const;
