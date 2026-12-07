@@ -7985,9 +7985,67 @@ button:disabled {
   outline-offset: 2px;
 }
 
-.mc-working,
-.lw-working {
+.mc-working {
   animation: mc-breathe 1200ms ease-in-out infinite;
+}
+
+.lw-dots {
+  display: grid;
+  grid-template-columns: repeat(2, calc(var(--u) * 6));
+  gap: calc(var(--u) * 4);
+  margin-right: calc(var(--u) * 4);
+}
+
+.lw-dots i {
+  width: calc(var(--u) * 6);
+  height: calc(var(--u) * 6);
+  border-radius: 50%;
+  background: #d97757;
+  opacity: 0.3;
+  animation: lw-dot 1200ms var(--ease) infinite;
+}
+
+/* Clockwise: top left, top right, bottom right, bottom left. */
+.lw-dots i:nth-child(2) {
+  animation-delay: 300ms;
+}
+.lw-dots i:nth-child(4) {
+  animation-delay: 600ms;
+}
+.lw-dots i:nth-child(3) {
+  animation-delay: 900ms;
+}
+
+@keyframes lw-dot {
+  0%,
+  50%,
+  100% {
+    opacity: 0.3;
+    transform: scale(0.8);
+  }
+  20% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.lw-shimmer {
+  background: linear-gradient(90deg, var(--dim) 0 40%, var(--text) 50%, var(--dim) 60% 100%) 100% 0 / 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: lw-shimmer 1600ms linear infinite;
+}
+
+@keyframes lw-shimmer {
+  to {
+    background-position: 0 0;
+  }
+}
+
+.lw-time {
+  margin-left: calc(var(--u) * 4);
+  font-variant-numeric: tabular-nums;
 }
 
 .mc-working {
@@ -8271,6 +8329,8 @@ button:disabled {
   .lw-in,
   .mc-working,
   .lw-working,
+  .lw-dots i,
+  .lw-shimmer,
   .mc-pin::after {
     animation: none;
   }

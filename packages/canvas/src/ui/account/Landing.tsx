@@ -31,7 +31,7 @@ const DEMO = `/demo#thread=${PANE[0]!.thread.id}`;
 /** The full canvas for each branch of the drawn one. */
 const FULL: Record<string, string> = { main: DEMO, 'send-redesign': '/demo#lane=lane_coin_send', 'activity-list': '/demo#lane=lane_coin_activity' };
 /** How long Claude "works" in the drawn canvas before its reply and the new still land. */
-const WORK_MS = 1600;
+const WORK_MS = 2800;
 
 export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void }) {
   // Back from a sign-in link sent by email: the sheet opens by itself, so the sign-in can finish.
@@ -271,7 +271,7 @@ function Demo() {
                   )}
                 </Fragment>
               )}
-              {step === 'working' && <p className="lw-tool lw-in lw-working">Editing app.js and styles.css</p>}
+              {step === 'working' && <Working />}
               {step === 'done' && (
                 <>
                   <p className="lw-tool lw-in">
@@ -426,6 +426,28 @@ function Demo() {
 }
 
 /** A comment with its @mention set apart, as the canvas does. */
+/** Claude at work, as Claude draws it: four dots taking turns, the step shimmering, and the seconds so far. */
+function Working() {
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setSecs((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <p className="lw-tool lw-in lw-working">
+      <span className="lw-dots" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+        <i />
+      </span>
+      <span className="lw-shimmer">Editing app.js and styles.css</span>
+      <span className="lw-time">{secs}s</span>
+      <Ico d={CHEVRON_RIGHT} small />
+    </p>
+  );
+}
+
 function Mention({ text }: { text: string }) {
   const parts = text.split(/(@claude)/);
   return <>{parts.map((p, i) => (p === '@claude' ? <span key={i} className="mc-mention">{p}</span> : p))}</>;
