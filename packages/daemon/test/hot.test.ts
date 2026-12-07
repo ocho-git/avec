@@ -1018,6 +1018,11 @@ test('the caps: six files since the build, or a reload over five seconds (the 20
   assert.equal(RELOAD_MAX_MS, 5000);
 });
 
+test('a hint naming the record’s own properties draws nothing', () => {
+  const mapped = { ...map, screens: [{ id: 'Home', states: [{ id: 'list' }] }] } as unknown as ScreenMap;
+  assert.deepEqual(hintKeys(mapped, ['screen:__proto__/list', 'screen:Home/constructor', 'screen:constructor/list', '__proto__', 'screen:Home/list@toString']), []);
+});
+
 test('someone else’s hint keeps only pictures the map has, and the sizes chosen stay few', () => {
   const mapped = { ...map, app: { ...map.app, devices: [{ family: 'iphone', sizes: ['iPhone SE 3', 'iPhone Air'] }] }, screens: [{ id: 'Home', states: [{ id: 'list' }, { id: 'empty' }] }] } as unknown as ScreenMap;
   assert.deepEqual(hintKeys(mapped, [

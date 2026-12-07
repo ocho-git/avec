@@ -1,5 +1,5 @@
 // A project's preview stills after a change, through hot reload when it can, otherwise through today's build.
-import { captureAppearances, mapSizes, subjectKey, type Frame, type Id, type Lane, type ScreenMap } from '@avec/protocol';
+import { own, captureAppearances, mapSizes, subjectKey, type Frame, type Id, type Lane, type ScreenMap } from '@avec/protocol';
 import { newId } from '../ids.ts';
 import { forLog, previousFrame } from './stills.ts';
 import type { Store } from '../store.ts';
@@ -65,8 +65,8 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
     console.log(`${new Date().toISOString()} ${lane.title}: the preview host stopped after a reload; building it again`);
     return Promise.resolve(undefined);
   };
-  const own = hot.drawsSizes(lane) ? ownSize(sim.screen) : undefined;
-  if (!own) {
+  const ownAt = hot.drawsSizes(lane) ? ownSize(sim.screen) : undefined;
+  if (!ownAt) {
     // A host file from before off-screen drawing, or a simulator of a size Avec does not know: exact stills first.
     const shot = await capturePreviews(store, lane, map, sim, undefined, undefined, versionId, { open: (preview) => hot.open(lane, sim, preview) });
     if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) return crashed();
@@ -82,8 +82,8 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
   // The project's own size always; another only when someone has chosen it in the last half hour (the rest are drawn
   // when chosen, `catchUp`).
   const chosen = hot.chosen(lane.id);
-  const others = otherSizes(own, mapSizes(map)).filter((s) => chosen.has(s.name));
-  const drawn = await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, [own, ...others], own));
+  const others = otherSizes(ownAt, mapSizes(map)).filter((s) => chosen.has(s.name));
+  const drawn = await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, [ownAt, ...others], ownAt));
   hot.drew(lane.id, { versionId, map, tree, sizes: new Set(others.map((s) => s.name)) });
   if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) return crashed();
   const kinds = (kind: TallKind) => [...drawn.tall].filter(([, k]) => k === kind).map(([state]) => state);
@@ -116,12 +116,12 @@ export function exactSoon(hot: HotHosts, store: Store, lane: Lane, map: ScreenMa
  */
 export async function catchUp(hot: HotHosts, store: Store, lane: Lane, sim: Simulator): Promise<void> {
   const drawn = hot.drawnFor(lane.id);
-  const current = () => !!drawn && hot.running(lane.id) === drawn.tree && store.state.laneVersions[lane.id]?.at(-1) === drawn.versionId && hot.mayRun(lane);
+  const current = () => !!drawn && hot.running(lane.id) === drawn.tree && own(store.state.laneVersions, lane.id)?.at(-1) === drawn.versionId && hot.mayRun(lane);
   if (!drawn || !current() || !hot.drawsSizes(lane)) return;
-  const own = ownSize(sim.screen);
-  if (!own) return;
+  const ownAt = ownSize(sim.screen);
+  if (!ownAt) return;
   const chosen = hot.chosen(lane.id);
-  const sizes = otherSizes(own, mapSizes(drawn.map)).filter((s) => chosen.has(s.name) && !drawn.sizes.has(s.name));
+  const sizes = otherSizes(ownAt, mapSizes(drawn.map)).filter((s) => chosen.has(s.name) && !drawn.sizes.has(s.name));
   if (sizes.length) {
     for (const size of sizes) drawn.sizes.add(size.name);
     const started = Date.now();
@@ -142,7 +142,7 @@ function ownInView(hot: HotHosts, lane: Lane): Set<string> {
  * project's newest any more. Never throws: what it could not take stays a preview.
  */
 export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, versionId: Id, generation: number): Promise<void> {
-  const stale = () => hot.generation(lane.id) !== generation || store.state.laneVersions[lane.id]?.at(-1) !== versionId || !hot.mayRun(lane) || hot.running(lane.id) === undefined;
+  const stale = () => hot.generation(lane.id) !== generation || own(store.state.laneVersions, lane.id)?.at(-1) !== versionId || !hot.mayRun(lane) || hot.running(lane.id) === undefined;
   if (stale()) return;
   const started = Date.now();
   try {
@@ -172,7 +172,7 @@ export async function exactStills(hot: HotHosts, store: Store, lane: Lane, map: 
  * why the preview stays instead.
  */
 export async function joinExact(store: Store, lane: Lane, versionId: Id, key: string, shot: ScreenCapture, barPoints: number, matched: (differing: number) => void = () => undefined, live: { screen: PointRect[]; preview: PointRect[] } = { screen: [], preview: [] }): Promise<Partial<ScreenCapture> | string> {
-  const preview = store.state.frames[store.state.current[lane.id]?.[key] ?? ''];
+  const preview = own(store.state.frames, own(own(store.state.current, lane.id) ?? {}, key));
   if (!preview?.sizePreview || preview.versionId !== versionId) return 'its preview is not of this version, which stays as it is.';
   const image = store.image(preview.image.hash);
   if (!image) return 'its preview’s picture is missing; the preview stays.';
@@ -194,13 +194,13 @@ export async function joinExact(store: Store, lane: Lane, versionId: Id, key: st
  */
 export function carryExact(store: Store, lane: Lane, map: ScreenMap, versionId: Id): { take: Set<string>; carried: number } {
   const state = store.state;
-  const current = state.current[lane.id] ?? {};
+  const current = own(state.current, lane.id) ?? {};
   const take = new Set<string>();
   const carry: Frame[] = [];
   for (const appearance of captureAppearances(map)) for (const screen of map.screens) for (const st of screen.states) {
     if (!st.preview) continue;
     const key = subjectKey({ screenId: screen.id, stateId: st.id, appearance });
-    const preview = state.frames[current[key] ?? ''];
+    const preview = own(state.frames, own(current, key));
     // Taken already, or not drawn for this version: nothing to do here.
     if (!preview?.sizePreview || preview.versionId !== versionId) continue;
     const before = preview && preview.versionId === versionId && preview.sizePreview && !preview.change ? previousFrame(state, preview) : undefined;

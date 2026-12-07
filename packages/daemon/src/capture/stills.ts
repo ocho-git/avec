@@ -57,7 +57,7 @@ export class Stills {
         const stored = await this.#store.putStill(capture.png);
         // The same picture as the one already shown for this screen, with the same regions: nothing to log. The screen
         // keeps its still from the version that last changed it.
-        const shown = this.#store.state.frames[this.#store.state.current[this.#lane.id]?.[subjectKey(capture.subject)] ?? ''];
+        const shown = own(this.#store.state.frames, own(own(this.#store.state.current, this.#lane.id) ?? {}, subjectKey(capture.subject)));
         if (shown && shown.image.hash === stored.hash && !shown.sizePreview === !capture.sizePreview && shown.source === capture.source
           && JSON.stringify(shown.regions) === JSON.stringify(capture.regions) && JSON.stringify(shown.pinned) === JSON.stringify(capture.pinned)) {
           this.unchanged++;

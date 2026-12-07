@@ -1,4 +1,4 @@
-import { DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf, subjectKey, webTemplateGroups } from '@avec/protocol';
+import { own, DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf, subjectKey, webTemplateGroups } from '@avec/protocol';
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -307,7 +307,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const behind = useMemo(() => {
     const out = new Set<Id>();
     if (!laneId) return out;
-    const n = (id: Id) => state.versions[id]?.n ?? 0;
+    const n = (id: Id) => own(state.versions, id)?.n ?? 0;
     const ownAt = new Map<string, number>();
     for (const f of framesAsOf(state, laneId, picked ?? undefined)) if (!f.subject.size && !f.subject.flowId) ownAt.set(subjectKey(f.subject), n(f.versionId));
     for (const f of frames) {
