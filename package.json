@@ -8,6 +8,7 @@
   "scripts": {
     "test": "AVEC_NO_UPDATE_CHECK=1 node --test \"packages/*/test/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json",
+    "e2e:claude": "AVEC_NO_UPDATE_CHECK=1 node packages/daemon/e2e/claude-live.ts",
     "codex:types": "node packages/daemon/scripts/codex-types.mjs"
   },
   "devDependencies": {

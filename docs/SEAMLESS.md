@@ -267,7 +267,7 @@ Track B comes before setup because it changes what setup has to install.
 | Item | State | Blocked by |
 | --- | --- | --- |
 | A · one-line install | Done (`install.sh`) | A published release, and the npm and GitHub names, before strangers can use it |
-| A · `/avec`: start, register, platform, simulator, canvas beside the chat | Done; not seen in a real chat | Jip's checks 9, 10, 12; a scripted headless check now covers the hooks and delivery (below) |
+| A · `/avec`: start, register, platform, simulator, canvas beside the chat | Done; not seen in the app | Jip's checks 9, 10, 12. `npm run e2e:claude` now checks the hooks, tool server, delivery, reply and hold against a real headless `claude` |
 | A · first build asks once | Done | Nothing |
 | A · a teammate's setup from the committed project | Partly: built, never tried by a second person | A second person and Mac |
 | A · versions on every connection, `avec doctor` round trip | Done | Nothing |
@@ -277,7 +277,7 @@ Track B comes before setup because it changes what setup has to install.
 | B2 · a version every turn, hand edits through git | Done | Nothing |
 | B2 · `show_on_canvas` | Not started | Nothing |
 | B3 · selection travels with the next prompt | Not started | Nothing |
-| B4 · three-part quiet delivery, quiet tool rows, status line | Done; not seen in a real chat | Jip's check 9; the scripted check covers what the CLI can show |
+| B4 · three-part quiet delivery, quiet tool rows, status line | Done; not seen in the app | Jip's check 9. The command line delivers through the prompt hook instead, which `npm run e2e:claude` checks |
 | B4 · bursts as one line | Done | Nothing |
 | B4 · pace per lane, the band, the pane | Not started (decided: not now) | Nothing |
 | B5 · Codex | Partly (`docs/build/C1-codex.md`) | A Codex restart to see its hooks run |

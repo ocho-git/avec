@@ -731,7 +731,8 @@ export class Lanes {
     if (!e.session_id || !e.cwd) return r(undefined);
     // Only a prompt someone typed makes a worktree a lane: other hooks only find lanes that are there.
     const lane = this.laneAt(e.cwd, e.hook_event_name === 'UserPromptSubmit');
-    const tool = (e.hook_event_name === 'PreToolUse' || e.hook_event_name === 'PostToolUse') ? e.tool_name || 'a tool with no name' : undefined;
+    // A failed call ends with PostToolUseFailure instead of PostToolUse (Claude Code, seen headless 7 December 2026).
+    const tool = (e.hook_event_name === 'PreToolUse' || e.hook_event_name === 'PostToolUse' || e.hook_event_name === 'PostToolUseFailure') ? e.tool_name || 'a tool with no name' : undefined;
     if (!lane) {
       // Not one of our lanes: say nothing, change nothing. A chat handed someone's words still says what it ran.
       if (tool) this.onTool?.(e.session_id, tool, this.#touches(e), e.hook_event_name === 'PreToolUse' ? 'before' : 'after');
@@ -862,11 +863,11 @@ export class Lanes {
     if (!proof) return;
     if (agent !== 'claude') proof.why ??= 'Codex does not tell Avec every tool call before it runs';
     if (!e.avec_tools) proof.why ??= 'the chat runs an older Avec plugin, which does not tell Avec every tool call';
-    // Matched by the tool call's id: a call whose hook came only after it ran was not seen in time. A call with no
-    // after hook (it failed) proves nothing either way: its before hook already counted.
+    // Matched by the tool call's id: a call whose hook came only after it ran was not seen in time. A failed call ends
+    // with PostToolUseFailure; a refused one has no after hook, which proves nothing either way: its before hook counted.
     const id = e.tool_use_id;
     if (e.hook_event_name === 'PreToolUse') { proof.pre++; if (id) proof.open.add(id); }
-    if (e.hook_event_name === 'PostToolUse') {
+    if (e.hook_event_name === 'PostToolUse' || e.hook_event_name === 'PostToolUseFailure') {
       proof.post++;
       if (id ? !proof.open.delete(id) : proof.post > proof.pre) proof.why ??= 'a tool call ran that Avec did not see before it ran';
     }

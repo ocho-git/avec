@@ -949,7 +949,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if ((payload.hook_event_name === 'Stop' || payload.hook_event_name === 'StopFailure') && payload.session_id) runs.chatStopped(payload.session_id);
         const { answer, ack, nack } = lanes.hook(payload);
         const sent = Number(url.searchParams.get('sent')), wait = Number(url.searchParams.get('wait'));
-        if (payload.session_id && sent && wait && Date.now() - sent > wait - 500 && (payload.hook_event_name === 'PreToolUse' || payload.hook_event_name === 'PostToolUse')) lanes.late(payload.session_id);
+        if (payload.session_id && sent && wait && Date.now() - sent > wait - 500 && (payload.hook_event_name === 'PreToolUse' || payload.hook_event_name === 'PostToolUse' || payload.hook_event_name === 'PostToolUseFailure')) lanes.late(payload.session_id);
         if (!answer) return void res.writeHead(200).end(); // An empty 2xx injects nothing.
         // Comments in the answer are delivered once it is written; a dropped connection offers them again.
         if (res.destroyed) return nack();
