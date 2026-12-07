@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
-import { CHOSEN_MS, hintKeys, HOT_RELOAD_DEFAULT, HOT_SETTINGS, HotHosts, type HotOptions, IN_VIEW_MS, liveRects, MAX_CHOSEN, MAX_PAGES_PER_PERSON, MAX_ROOM_PAGES, RELOAD_MAX_FILES, RELOAD_MAX_MS, theGate } from '../src/capture/hot.ts';
+import { xcodePath, CHOSEN_MS, hintKeys, HOT_RELOAD_DEFAULT, HOT_SETTINGS, HotHosts, type HotOptions, IN_VIEW_MS, liveRects, MAX_CHOSEN, MAX_PAGES_PER_PERSON, MAX_ROOM_PAGES, RELOAD_MAX_FILES, RELOAD_MAX_MS, theGate } from '../src/capture/hot.ts';
 import { buildPreviews, catchUp, exactSoon, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
@@ -141,13 +141,13 @@ for (const size of IPHONE_SIZES) for (const dark of [false, true]) {
 }
 
 /** A build that writes a log with each Swift file's compile command, as Xcode does with the hot settings. */
-function fakeBuild(root: string, builds: { n: number }) {
+function fakeBuild(root: string, builds: { n: number }, logged: (path: string) => string = (path) => path) {
   return (async (_home: string, _lane: Lane, _map: ScreenMap, _sim: unknown, target: { scheme?: string }, extra: { derived: string }) => {
     if (!target?.scheme) return undefined; // As buildAndInstall: no scheme, nothing to build.
     builds.n++;
     const logs = join(extra.derived, 'Logs', 'Build');
     mkdirSync(logs, { recursive: true });
-    const files = ['Home.swift', 'Other.swift'].map((f) => join(root, f));
+    const files = ['Home.swift', 'Other.swift'].map((f) => logged(join(root, f)));
     const line = `0#1"/Applications/Xcode.app/usr/bin/swift-frontend -frontend -c ${files.map((f) => `-primary-file ${f}`).join(' ')} -module-name App -o /tmp/x.o`;
     writeFileSync(join(logs, `${builds.n}.xcactivitylog`), gzipSync(Buffer.from(`${line}\r`)));
     return { seconds: 1, app: '/tmp/App.app', derived: extra.derived };
@@ -306,6 +306,21 @@ test('a file that is not Swift, a new file, and a file with no kept command each
   rmSync(join(s.root, 'New.swift'));
   writeFileSync(join(s.root, '.avec', 'host', 'PreviewHostApp.swift'), '// host changed INJECTION_BUNDLE_NOTIFICATION\n');
   assert.match((await s.hot.reload(s.lane, s.sim, treeOf(s.root)) as { reason: string }).reason, /no compile command for .avec\/host\/PreviewHostApp.swift/);
+});
+
+test('a project in a temporary folder reloads: its compile commands are found under the path Xcode logs (/tmp, /var)', async () => {
+  assert.equal(xcodePath('/private/tmp/a/B.swift'), '/tmp/a/B.swift');
+  assert.equal(xcodePath('/private/var/folders/x/B.swift'), '/var/folders/x/B.swift');
+  assert.equal(xcodePath('/private/etc/B.swift'), '/private/etc/B.swift');
+  assert.equal(xcodePath('/Users/me/private/tmp/B.swift'), '/Users/me/private/tmp/B.swift');
+  const s = setup();
+  assert.match(s.root, /^\/private\/(tmp|var)\//, 'the test folder is one Xcode logs without /private');
+  s.allow();
+  const hot: HotHosts = new HotHosts({ home: s.store.dir, mayRun: theGate(s.runs), reloads: () => true, library: async () => '/lib/AvecHotReload', build: fakeBuild(s.root, s.builds, xcodePath), reloadMs: 3000 });
+  assert.ok(await hot.build(s.lane, map, s.sim));
+  assert.equal(await hot.launch(s.lane, map, s.sim, treeOf(s.root)), true);
+  writeFileSync(join(s.root, 'Home.swift'), view.replace('Text(title)', 'Text(title).bold()'));
+  assert.equal((await hot.reload(s.lane, s.sim, treeOf(s.root))).kind, 'reloaded');
 });
 
 test('did not compile: said with file and line, and the host keeps the last good code', async () => {

@@ -504,7 +504,8 @@ export class HotHosts {
       if (status !== 'M') return { reason: `${path} was ${status === 'A' ? 'added' : status === 'D' ? 'removed' : 'changed'}` };
       const shape = shapeChange(show(lane.repoRoot, from, path), show(lane.repoRoot, to, path), path);
       if (shape) return { reason: shape };
-      const absolute = [join(lane.repoRoot, path), realpath(join(lane.repoRoot, path))].find((p) => commands.has(p));
+      const local = join(lane.repoRoot, path);
+      const absolute = [local, realpath(local), xcodePath(local), xcodePath(realpath(local))].find((p) => commands.has(p));
       if (!absolute) return { reason: `Avec has no compile command for ${path} yet` };
       files.push(absolute);
     }
@@ -781,6 +782,11 @@ function show(root: string, tree: string, path: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** How Xcode writes a path in its build log: a folder under /private/tmp or /private/var as /tmp or /var. */
+export function xcodePath(path: string): string {
+  return path.replace(/^\/private(?=\/(?:tmp|var)\/)/, '');
 }
 
 function realpath(path: string): string {
