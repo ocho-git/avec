@@ -123,7 +123,7 @@ export class Share {
   }
 
   get status(): ShareStatus {
-    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHead, pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
+    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
   }
 
   start(): void {
@@ -215,7 +215,7 @@ export class Share {
     // room had when it answered, and copying one down early would move this Mac's place past the rest.
     let hello = false;
     const sayHello = (have: number) => { hello = true; ws.send(JSON.stringify({ t: 'host', canvasId, have } satisfies ClientMessage)); };
-    ws.on('open', () => sayHello(this.#store.roomHead));
+    ws.on('open', () => sayHello(this.#store.roomHeadOf(canvasId)));
     ws.on('message', guarded('a message from the room', (raw) => {
       alive = true;
       const text = String(raw);
@@ -224,7 +224,7 @@ export class Share {
       if (!message) return;
       if (message.t === 'welcome') {
         // A different room than last time: say hello again, having nothing of it yet.
-        if (message.logId && this.#store.enterRoom(message.logId)) return void sayHello(0);
+        if (message.logId && this.#store.enterRoom(message.logId, canvasId)) return void sayHello(0);
         hello = false;
         // Which Mac the room takes this for, and who its owner is there. Remembered, so the owner's own
         // comments on the shared canvas are known as theirs even after a restart with no network.
@@ -252,7 +252,7 @@ export class Share {
       } else if (message.t === 'entries') {
         if (hello) return;
         // Someone else's comment, another Mac's lane. Copying it down is what wakes this Mac's agent.
-        for (const entry of message.entries) this.#store.copyDown(entry);
+        for (const entry of message.entries) this.#store.copyDown(entry, canvasId);
       } else if (message.t === 'conversationWatch') {
         for (const off of this.#conversationStops) off();
         this.#conversationStops = message.watchers.filter(w => this.includes(w.target.laneId)).map((w) => this.#conversations?.watch(w.target, w.person.id, (update) => this.#say({ t: 'conversationItems', update, to: w.to })) ?? (() => {}));
