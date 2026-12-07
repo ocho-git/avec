@@ -9440,3 +9440,12 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   line-height: 1.45;
   color: var(--dim);
 }
+
+/* Fold on merge (slice 7): a row whose merged variant left before the base caught up, in a quiet word. */
+.group-fold {
+  align-self: center;
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+}

@@ -2,7 +2,7 @@ import { own, DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf,
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { askMineLane, checkoutFrames, CHECKOUT_FILTERS, compareWithBase, liveAmong, sharedCheckouts, whoOf, type CheckoutFilter } from './model/together.ts';
+import { askMineLane, checkoutFrames, foldNotes, CHECKOUT_FILTERS, compareWithBase, liveAmong, sharedCheckouts, whoOf, type CheckoutFilter } from './model/together.ts';
 import { barTitle, firstProject, projectId, projectStorage, projectUrl, switcherProjects } from './model/projects.ts';
 import { friendFirstLook, friendLevelChanged } from './model/friend.ts';
 import { LocalHome } from './ui/account/LocalHome.tsx';
@@ -314,6 +314,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const [checkoutFilter, setCheckoutFilter] = useState<CheckoutFilter>(() => { const v = storage.getItem('checkouts'); return v === 'all' || v === 'one' ? v : 'screens'; });
   // In a repository's rows: whose each variant is, its branch and how far from the base (model/together.ts).
   const who = useMemo(() => (picked === null && checkouts.length > 1 && checkoutFilter !== 'one' ? (f: Frame) => whoOf(state, f, (id) => personName(state, id, names)) : undefined), [state, revs.lanes, revs.versions, picked, checkouts, checkoutFilter, names]);
+  // Fold on merge (slice 7): rows whose merged variant has left before the base caught up say so.
+  const foldNoteMap = useMemo(() => (who && checkoutFilter === 'screens' ? foldNotes(state, lane) : undefined), [who, checkoutFilter, state, lane, revs.versions, revs.frames, revs.lanes]);
   // In a repository's rows, a variant is compared with its row's base (slice 5), not with its own version before.
   const againstBase = useMemo(() => (who ? (f: Frame) => compareWithBase(state, f, (id) => personName(state, id, names)) : undefined), [who, state, revs.frames, names]);
   // A variant shown beside its base, large, over the canvas; or as a wipe there.
@@ -1775,6 +1777,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     >
       <Surface
         who={who}
+        foldNotes={foldNoteMap}
         onVisible={sendInView}
         localImages={source === 'daemon'}
         web={(liveWeb || display === 'full' && source === 'daemon' && picked === null && tool !== 'diff') && map?.app.web ? { ...webRuntime, savedOnly: webSnapshots || picked !== null || tool === 'inspect', enableLive: () => { setWebSnapshots(false); if (tool === 'inspect') { setTool('select'); setWebMode('browse'); } }, examples:exampleGroups, chooseExample, mode: tool === 'inspect' ? 'inspect' : tool === 'note' ? 'comment' : webMode, browse: () => setWebMode('browse'), resize: (id, width, height) => { setWebSizes(s => { const next = { ...s, [id]: { width, height } }; storage.setItem('web-sizes', JSON.stringify(next)); return next; }); }, pick: (placed, region) => { select({ kind: 'frame', frameId: placed.frame.id, key: placed.key, region }); } } : undefined}

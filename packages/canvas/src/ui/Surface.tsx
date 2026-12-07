@@ -43,6 +43,8 @@ interface SurfaceProps {
   localImages?: boolean;
   /** A repository's rows: whose each variant is (none for the base's own stills), shown on it and as faces on its row. */
   who?: ((frame: Frame) => Who | undefined) | undefined;
+  /** A repository's rows: a word on a row whose merged variant the base has not caught up with yet, by screen. */
+  foldNotes?: ReadonlyMap<string, string> | undefined;
   web?: WebControls | undefined;
   layout: Layout;
   /** Which layout and lane this is: the first look, and a saved place, are per view. */
@@ -884,6 +886,7 @@ export function Surface(props: SurfaceProps) {
               <div className="group-title">
                 <span className="group-pill">{group.title}</span>
                 {props.who && <RowFaces faces={rowFaces(layout.frames.filter((p) => p.groupId === group.id).map((p) => lines.get(p.key)?.who))} />}
+                {first && props.foldNotes?.get(first.frame.subject.screenId) && <span className="group-fold">{props.foldNotes.get(first.frame.subject.screenId)}</span>}
                 {webRow && k >= 0.35 && (
                   <>
                     {!webLive && (

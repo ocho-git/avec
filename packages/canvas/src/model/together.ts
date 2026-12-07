@@ -1,8 +1,8 @@
 // A repository with several checkouts on the canvas, by screen (docs/PLAN.md "Two people, one project", slice 3):
 // each screen's base still, from the default branch's checkout, with a variant beside it from each checkout whose still
 // differs. The lane filter picks this, every checkout's stills, or one checkout as it was before.
-import { askedAnchor, baseFrameOf, baseHeadOf, baseLane, checkoutsOf, commentsOf, differsFromBase, mayAskInstead, subjectKey, withoutInvisible, type Anchor, type CanvasState, type Frame, type Lane, type Thread, type VersionBase } from '@avec/protocol';
-import { framesAsOf, mergeBoxes, type ChangeMarks } from './versions.ts';
+import { askedAnchor, baseFrameOf, baseHeadOf, baseLane, checkoutsOf, onDefaultBranch, commentsOf, differsFromBase, mayAskInstead, subjectKey, withoutInvisible, type Anchor, type CanvasState, type Frame, type Lane, type Thread, type VersionBase } from '@avec/protocol';
+import { framesAsOf, framesOfVersion, mergeBoxes, type ChangeMarks } from './versions.ts';
 
 /** `screens`: the base and what differs from it; `all`: every checkout's stills; `one`: the opened checkout alone. */
 export type CheckoutFilter = 'screens' | 'all' | 'one';
@@ -32,6 +32,8 @@ export function checkoutFrames(state: CanvasState, lane: Lane | undefined, filte
   const out: Frame[] = base ? framesAsOf(state, base.id) : [];
   for (const other of all) {
     if (other.id === base?.id) continue;
+    // Merged (slice 7): its variants leave the rows; the base shows its work, or will once it has captured it.
+    if (filter === 'screens' && foldOf(state, other)) continue;
     for (const frame of framesAsOf(state, other.id)) {
       if (filter === 'screens' && !differsFromBase(state, frame)) continue;
       out.push(frame);
@@ -164,4 +166,41 @@ export function askMineText(state: CanvasState, thread: Thread): { text: string;
 /** Threads repeated from this one on other checkouts, oldest first. */
 export function askedInstead(state: CanvasState, threadId: string): Thread[] {
   return Object.values(state.threads).filter((t) => t.askedFrom === threadId).sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/**
+ * Fold on merge (slice 7): a checkout off the default branch whose work is all in a default branch, with nothing left
+ * uncommitted (its Mac measured it 0 ahead, 0 files), after it had commits of its own. `in-base`: in the base checkout's own commit, and the base has
+ * captured that version. `base-updating`: merged, but the base has not caught up: its newest version has no stills yet,
+ * or the merge is on its Mac's own main, which the base checkout does not have. Null keeps its variants: not merged,
+ * not measured, or measured against a base commit that has since moved (until its Mac measures it again).
+ */
+export type Fold = 'in-base' | 'base-updating';
+export function foldOf(state: CanvasState, lane: Lane): Fold | null {
+  if (!lane.repo || lane.retiredAt || onDefaultBranch(lane)) return null;
+  const base = baseLane(state, lane.repo);
+  if (!base || base.id === lane.id) return null;
+  const d = distanceOf(state, lane.id);
+  if (!d || d.ahead !== 0 || d.files !== 0) return null;
+  // It had work of its own once: a branch just made off main, with nothing on it yet, has not been merged.
+  if (!state.workedOn?.[lane.id]) return null;
+  const head = baseHeadOf(state, lane.repo);
+  if (d.against === 'room') {
+    if (d.commit !== head) return null;
+    const newest = state.laneVersions[base.id]?.at(-1);
+    return newest && framesOfVersion(state, newest).length === 0 ? 'base-updating' : 'in-base';
+  }
+  // On its own Mac's main: merged there, the base checkout lacks that commit until it pulls.
+  return d.commit === head ? 'in-base' : 'base-updating';
+}
+
+/** For the rows of a repository: the screens where a merged checkout had a variant the base has not caught up with. */
+export function foldNotes(state: CanvasState, lane: Lane | undefined): Map<string, string> {
+  const notes = new Map<string, string>();
+  if (!lane?.repo) return notes;
+  for (const other of checkoutsOf(state, lane.repo)) {
+    if (foldOf(state, other) !== 'base-updating') continue;
+    for (const frame of framesAsOf(state, other.id)) if (differsFromBase(state, frame)) notes.set(frame.subject.screenId, 'Merged · base updating');
+  }
+  return notes;
 }

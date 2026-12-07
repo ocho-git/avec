@@ -159,6 +159,17 @@ try {
       if (!others.has(String(v.laneId))) others.set(String(v.laneId), distances[d++ % distances.length]!);
       v.base = { branch: 'main', commit: 'a'.repeat(40), ...others.get(String(v.laneId))! };
     }
+    // Fold on merge (slice 7), with --fold: Mira's activity-list had work of its own, then is merged into main, whose
+    // checkout has made the merge's version and not captured it yet.
+    const fold = process.argv.includes('--fold');
+    if (fold) {
+      const act = 'lane_coin_activity';
+      const versionId = [...log].reverse().map((e) => e.op).filter((op) => op.type === 'version.created').map((op) => (op as unknown as { version: { id: string; laneId: string } }).version).find((v) => v.laneId === act)!.id;
+      const sys = { kind: 'system' };
+      log.push(extra({ type: 'version.measured', laneId: act, versionId, base: { branch: 'main', commit: 'a'.repeat(40), against: 'room', head: 'd'.repeat(40), ahead: 1, behind: 0, files: 3 } }, sys));
+      log.push(extra({ type: 'version.created', version: { id: 'v_main_merge', laneId: lane.id, n: 99, kind: 'commit', tree: 't', files: [], summary: 'Merge activity-list', createdAt: at + 50_000, base: { branch: 'main', commit: 'c'.repeat(40), head: 'c'.repeat(40), ahead: 0, behind: 0, files: 0 } } }, sys));
+      log.push(extra({ type: 'version.measured', laneId: act, versionId, base: { branch: 'main', commit: 'c'.repeat(40), against: 'room', head: 'd'.repeat(40), ahead: 0, behind: 1, files: 0 } }, sys));
+    }
     for (const [filter, file] of [['screens', 'by-screen'], ['all', 'all-checkouts']] as const) {
       for (const width of [390, 1280]) {
         const page = await browser.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 1, colorScheme: 'light' });
@@ -166,7 +177,8 @@ try {
         await open(page, [], '?project=lane_coin_send');
         await page.waitForTimeout(600);
         console.log(`rows ${file} ${width}: ${JSON.stringify(await page.evaluate(() => ({ filter: document.querySelector('.bar-checkouts')?.textContent, frames: [...document.querySelectorAll('.frame-title, [data-frame-title]')].map((n) => n.textContent).slice(0, 12) })))}`);
-        await page.screenshot({ path: join(out, `${label}-rows-${file}-${width}.png`) });
+        await page.screenshot({ path: join(out, `${label}-rows-${fold ? 'fold-' : ''}${file}-${width}.png`) });
+        if (fold) console.log(`fold ${file} ${width}: ${JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('.group-fold')].map((n) => n.textContent)))}`);
         if (width === 1280 && filter === 'screens') {
           await page.locator('.bar-checkouts').click();
           await page.waitForTimeout(400);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { apply, emptyState, type Actor, type Frame, type Lane, type Op } from '@avec/protocol';
-import { askedInstead, askMineAnchor, askMineLane, askMineText, checkoutFrames, compareWithBase, distanceLine, distanceOf, liveAmong, rowFaces, sharedCheckouts, whoOf } from '../src/model/together.ts';
+import { foldNotes, foldOf, askedInstead, askMineAnchor, askMineLane, askMineText, checkoutFrames, compareWithBase, distanceLine, distanceOf, liveAmong, rowFaces, sharedCheckouts, whoOf } from '../src/model/together.ts';
 
 const sys: Actor = { kind: 'system' };
 function canvas() {
@@ -166,4 +166,47 @@ test('Ask mine instead: the asker’s own checkout of that project, the same scr
   assert.deepEqual(askMineText(state, state.threads['th_bidi']!), { text: 'Make it eulb', removed: 3 });
   log({ type: 'thread.opened', thread: { id: 'th_hers', anchor: { laneId: port.id, screenId: 'Menu' }, status: 'open', createdAt: 2, askedFrom: 'th_his' }, comment: { id: 'c_hers', threadId: 'th_hers', author: anna, text: 'make Send blue', mentions: [], createdAt: 2 } });
   assert.deepEqual(askedInstead(state, 'th_his').map((t) => t.id), ['th_hers']);
+});
+
+test('fold on merge: a merged branch’s variants leave the rows; until the base has the merge, its rows say so', () => {
+  const { state, log, lane, still } = canvas();
+  const his = lane('lane_his', 'p_jip', 'main');
+  const port = lane('lane_port', 'p_anna', 'anna/port');
+  const fresh = lane('lane_fresh', 'p_anna', 'anna/new');
+  const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40);
+  const version = (laneId: string, id: string, base?: object) => log({ type: 'version.created', version: { id, laneId, n: 1, kind: 'commit', tree: 't', files: [], summary: '', createdAt: 1, ...(base ? { base } : {}) } as never });
+  const measured = (laneId: string, versionId: string, base: object) => log({ type: 'version.measured', laneId, versionId, base: base as never });
+  version(his.id, 'v_his1', { branch: 'main', commit: A, head: A, ahead: 0, behind: 0, files: 0 });
+  const home = still(his.id, 'Home', 'a');
+  // Her branch has a commit of its own: a variant.
+  version(port.id, 'v_port1');
+  measured(port.id, 'v_port1', { branch: 'main', commit: A, against: 'room', head: B, ahead: 1, behind: 0, files: 0 });
+  const hers = still(port.id, 'Home', 'b');
+  log({ type: 'frame.compared', laneId: port.id, frameId: hers.id, baseFrameId: home.id, ratio: 0.2, boxes: [], moved: [] });
+  assert.equal(foldOf(state, port), null);
+  assert.ok(checkoutFrames(state, his, 'screens')!.some((f) => f.id === hers.id));
+  // A branch just made, nothing on it: never "merged", whatever it measures.
+  version(fresh.id, 'v_fresh1');
+  measured(fresh.id, 'v_fresh1', { branch: 'main', commit: A, against: 'room', head: A, ahead: 0, behind: 0, files: 0 });
+  assert.equal(foldOf(state, fresh), null);
+  // Merged into his main: his checkout moves to the merge commit, makes a version, and has not captured it yet.
+  version(his.id, 'v_his2', { branch: 'main', commit: C, head: C, ahead: 0, behind: 0, files: 0 });
+  measured(port.id, 'v_port1', { branch: 'main', commit: C, against: 'room', head: B, ahead: 0, behind: 1, files: 0 });
+  assert.equal(foldOf(state, port), 'base-updating');
+  assert.ok(!checkoutFrames(state, his, 'screens')!.some((f) => f.id === hers.id), 'her variant left the row');
+  assert.ok(checkoutFrames(state, his, 'all')!.some((f) => f.id === hers.id), 'every checkout’s stills still has it');
+  assert.equal(foldNotes(state, his).get('Home'), 'Merged · base updating');
+  // His checkout captures the merged commit: the base has it, the note goes.
+  log({ type: 'frame.captured', frame: { id: 'f_his_home2', laneId: his.id, versionId: 'v_his2', subject: { screenId: 'Home' }, source: 'web', title: 'Home', image: { hash: 'b'.repeat(32), width: 2, height: 2, scale: 1 }, regions: [], capturedAt: 9 } });
+  assert.equal(foldOf(state, port), 'in-base');
+  assert.equal(foldNotes(state, his).size, 0);
+  // Measured against a base commit that has moved on since: kept until its Mac measures it again.
+  version(his.id, 'v_his3', { branch: 'main', commit: A, head: A, ahead: 0, behind: 0, files: 0 });
+  assert.equal(foldOf(state, port), null);
+  // Uncommitted edits on the merged branch: still a variant.
+  measured(port.id, 'v_port1', { branch: 'main', commit: A, against: 'room', head: B, ahead: 0, behind: 1, files: 2 });
+  assert.equal(foldOf(state, port), null);
+  // Merged on her Mac's own main, which his checkout does not have: base updating.
+  measured(port.id, 'v_port1', { branch: 'main', commit: B, head: B, ahead: 0, behind: 1, files: 0 });
+  assert.equal(foldOf(state, port), 'base-updating');
 });
