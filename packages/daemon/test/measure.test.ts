@@ -166,3 +166,42 @@ test('a checkout switched to another branch is registered again with it, before 
   lanes.syncBranch(now);
   assert.equal(store.state.seq, seq);
 });
+
+test('a detached HEAD keeps the last branch: a rebase has not left it, and the base keeps its date', async (t) => {
+  const { store, lanes, mine, repo } = setup(t);
+  await lanes.measured();
+  const seq = store.state.seq;
+  sh(repo, 'checkout', '-q', '--detach');
+  assert.equal(lanes.syncBranch(store.state.lanes[mine.id]!).branch, 'feature');
+  assert.equal(store.state.seq, seq, 'nothing registered while detached');
+  sh(repo, 'checkout', '-q', 'main');
+  assert.equal(lanes.syncBranch(store.state.lanes[mine.id]!).branch, 'main');
+});
+
+test('a branch name longer than a lane keeps is cut to fit, and a refused record leaves the lane as it was', async (t) => {
+  const { store, lanes, mine, repo } = setup(t, false);
+  await lanes.measured();
+  const long = ['x', 'b'.repeat(150), 'c'.repeat(150), 'd'.repeat(150)].join('/');
+  sh(repo, 'checkout', '-q', '-b', long);
+  const now = lanes.syncBranch(store.state.lanes[mine.id]!);
+  assert.equal(now.branch, long.slice(0, 300));
+  assert.equal(store.state.lanes[mine.id]!.branch, long.slice(0, 300));
+  // Versions keep coming on that branch.
+  writeFileSync(join(repo, 'D.swift'), 'let d = 1\n');
+  assert.doesNotThrow(() => lanes.syncVersion(store.state.lanes[mine.id]!));
+  // A closed store: the lane comes back unchanged instead of throwing.
+  sh(repo, 'checkout', '-q', 'main');
+  store.close();
+  assert.equal(lanes.syncBranch(now).branch, long.slice(0, 300));
+});
+
+test('registering again writes a changed branch and changed platforms in one record', async (t) => {
+  const { store, lanes, mine, repo } = setup(t);
+  await lanes.measured();
+  sh(repo, 'checkout', '-q', 'main');
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { dev: 'vite' } }));
+  const seq = store.state.seq;
+  const again = lanes.register(repo, 'p_me');
+  assert.deepEqual([again.branch, again.platforms], ['main', ['web']]);
+  assert.equal(store.state.seq, seq + 1);
+});

@@ -306,7 +306,20 @@ export function gitForCopy(root: string): { head: string; refs: Record<string, s
 
 export function currentBranch(root: string): string {
   const head = headOf(root);
-  return head.branch ?? head.commit?.slice(0, 7) ?? 'HEAD';
+  return head.branch !== undefined ? branchLabel(head.branch) : head.commit?.slice(0, 7) ?? 'HEAD';
+}
+
+/** The longest branch name a lane keeps (the lane record's `branch` limit in protocol `shape.ts`). */
+export const MAX_BRANCH = 300;
+
+/**
+ * A branch name as a lane records it: git allows up to 1024 bytes, the lane keeps the first `MAX_BRANCH` UTF-16 units
+ * (as the shape counts them), never half a character.
+ */
+export function branchLabel(branch: string): string {
+  if (branch.length <= MAX_BRANCH) return branch;
+  const cut = branch.slice(0, MAX_BRANCH);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
 /** The subject of the checkout's last commit, read from the commit object itself (no signature is checked). */
@@ -1059,10 +1072,13 @@ export async function baseDistance(root: string, tree: string, room?: { branch: 
     if (!Number.isInteger(ahead) || !Number.isInteger(behind)) return undefined;
     // Squashed or rebased in: still ahead by its own commits, but every file it changed reads the same in the default
     // branch's commit. Only for a branch with work, and a bounded one: a huge change is never called merged by this.
+    // Its own try: a slow or oversized answer here leaves the branch not landed, and the rest of the measurement stands.
     let landed = false;
     if (ahead > 0 && files > 0 && files <= LANDED_MAX_FILES) {
-      const differs = new Set((await git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', `${against.commit}^{tree}`, tree])).split('\0').filter(Boolean));
-      landed = changed.every((path) => !differs.has(path));
+      try {
+        const differs = new Set((await git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', `${against.commit}^{tree}`, tree])).split('\0').filter(Boolean));
+        landed = changed.every((path) => !differs.has(path));
+      } catch { landed = false; }
     }
     const found: Distance = { branch: against.branch, commit: against.commit, ...(against.room ? { against: 'room' as const } : {}), head, ahead, behind, files: Math.min(MAX_DISTANCE, files), ...(landed ? { landed: true as const } : {}) };
     distances.set(key, found);

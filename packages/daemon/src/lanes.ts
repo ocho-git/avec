@@ -12,7 +12,7 @@ import {
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
 import { sameBuildInputs } from './build-inputs.ts';
-import { useKnownCheckouts, avecGitHome, baseDistance, avecRepoFor, commonDir, currentBranch, diffTrees, dropOldRefs, dropRefs, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync, tidyAvecRepo } from './git.ts';
+import { useKnownCheckouts, avecGitHome, baseDistance, avecRepoFor, commonDir, branchLabel, currentBranch, diffTrees, dropOldRefs, dropRefs, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync, tidyAvecRepo } from './git.ts';
 import { newId } from './ids.ts';
 import { STALE_MS } from './native.ts';
 import { describeAnchor, fenceFor, heldFor, quote, renderDelivery, type Delivery } from './delivery.ts';
@@ -380,14 +380,9 @@ export class Lanes {
     if (!project) prepareWeb(root);
     const platforms = platformsAt(root);
     if (existing) {
-      const moved = this.syncBranch(existing);
-      if (moved !== existing) { this.syncMap(moved); return moved; }
-      if (JSON.stringify(existing.platforms) !== JSON.stringify(platforms)) {
-        const updated = { ...existing, platform: platforms[0]!, platforms };
-        this.store.append(system, { type: 'lane.registered', lane: updated });
-        this.syncMap(updated); return updated;
-      }
-      this.syncMap(existing); return existing;
+      // Its branch and its platforms as the checkout has them now, in one record when either changed.
+      const updated = this.syncBranch(existing, platforms);
+      this.syncMap(updated); return updated;
     }
     const id = newId('lane');
     // Every new checkout's first build waits for its owner's yes on the canvas: its map's commands have not run here.
@@ -1084,15 +1079,22 @@ export class Lanes {
   /**
    * The lane as its checkout is now: re-registered when its branch is no longer the one the log has, so the room dates
    * it again (a checkout that leaves main is no longer the base) and its variants are judged by the branch they are on.
+   * A detached HEAD (a rebase or a pull --rebase in progress) keeps the last branch until HEAD is on a branch again:
+   * it has not left that branch. With `platforms` (from `register`), changed platforms are written in the same record.
+   * Never throws: a record the log refuses, or a closed store, leaves the lane as it was.
    */
-  syncBranch(lane: Lane): Lane {
+  syncBranch(lane: Lane, platforms?: Lane['platforms']): Lane {
     if (lane.retiredAt || !this.isLocal(lane)) return lane;
-    let branch: string;
-    try { branch = currentBranch(lane.repoRoot); } catch { return lane; }
     const now = this.store.state.lanes[lane.id] ?? lane;
-    if (branch === now.branch) return now;
-    const updated = { ...now, branch };
-    this.store.append(system, { type: 'lane.registered', lane: updated });
+    let branch: string | undefined;
+    try { branch = headOf(lane.repoRoot).branch; } catch { /* Not readable now: the branch stays. */ }
+    const named = branch !== undefined ? branchLabel(branch) : now.branch;
+    const samePlatforms = !platforms || JSON.stringify(now.platforms) === JSON.stringify(platforms);
+    if (named === now.branch && samePlatforms) return now;
+    const updated: Lane = { ...now, branch: named, ...(samePlatforms ? {} : { platform: platforms![0]!, platforms }) };
+    try {
+      this.store.append(system, { type: 'lane.registered', lane: updated });
+    } catch { return now; }
     return this.store.state.lanes[lane.id] ?? updated;
   }
 

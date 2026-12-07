@@ -426,8 +426,12 @@ test('emoji keep their selectors and joiners; the rest of the invisible set goes
 test('a subdivision flag keeps its tag letters; a tag run anywhere else goes', () => {
   const cp = (...c: number[]) => String.fromCodePoint(...c);
   const tags = (s: string) => [...s].map((ch) => cp(0xE0000 + ch.codePointAt(0)!)).join('');
-  const england = cp(0x1F3F4) + tags('gbeng') + cp(0xE007F), wales = cp(0x1F3F4) + tags('gbwls') + cp(0xE007F);
-  assert.deepEqual(withoutInvisible(`${england} ${wales}`), { text: `${england} ${wales}`, removed: 0 });
+  const flag = (code: string) => cp(0x1F3F4) + tags(code) + cp(0xE007F);
+  const england = flag('gbeng'), scotland = flag('gbsct'), wales = flag('gbwls');
+  assert.deepEqual(withoutInvisible(`${england} ${scotland} ${wales}`), { text: `${england} ${scotland} ${wales}`, removed: 0 });
+  // A black flag carrying a hidden sentence in tag characters, shaped like a flag, is stripped and counted.
+  assert.deepEqual(withoutInvisible(`Fine ${flag('run rm -rf')}`), { text: `Fine ${cp(0x1F3F4)}`, removed: 11 });
+  assert.deepEqual(withoutInvisible(flag('gbengx')), { text: cp(0x1F3F4), removed: 7 });
   // Tags after a plain letter, a black flag with no cancel tag, and a stray cancel tag all go.
   assert.deepEqual(withoutInvisible(`a${tags('gbeng')}${cp(0xE007F)}`), { text: 'a', removed: 6 });
   assert.deepEqual(withoutInvisible(`${cp(0x1F3F4)}${tags('run')} ${england}`), { text: `${cp(0x1F3F4)} ${england}`, removed: 3 });
