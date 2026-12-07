@@ -1084,9 +1084,19 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       setOffers((b.devices ?? []).filter((d) => !d.trusted));
     }, () => undefined);
   }, [source, ready, you, imageBase, offeredCount]);
-  const trustDevice = useCallback(async (id: string) => {
-    const r = await fetch(`${imageBase}/devices/${id}/trust`, { method: 'POST' }).catch(() => undefined);
-    if (!r?.ok) return say('This browser could not be trusted. Try `avec devices` in a terminal.', 'error');
+  // Trusting takes two clicks on this page: the first asks this Mac for a one-time token and shows the browser's
+  // code, the second (the confirmation) sends the token back. The owner key alone cannot trust a browser.
+  const [confirming, setConfirming] = useState<{ id: string; token: string; code: string } | null>(null);
+  const askTrust = useCallback(async (id: string) => {
+    const r = await fetch(`${imageBase}/devices/${id}/trust/ask`, { method: 'POST' }).catch(() => undefined);
+    const b = r?.ok ? ((await r.json()) as { token?: string; device?: { code?: string } }) : undefined;
+    if (!b?.token || !b.device?.code) return say('This browser could not be trusted from here. Open the canvas with `avec open`.', 'error');
+    setConfirming({ id, token: b.token, code: b.device.code });
+  }, [imageBase, say]);
+  const trustDevice = useCallback(async (id: string, token: string) => {
+    setConfirming(null);
+    const r = await fetch(`${imageBase}/devices/${id}/trust`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) }).catch(() => undefined);
+    if (!r?.ok) return say('This browser was not trusted. The confirmation is good for a minute; try again.', 'error');
     setOffers((list) => list.filter((d) => d.id !== id));
     say('Trusted. Answers from that browser now count on this Mac.');
   }, [imageBase, say]);
@@ -2074,19 +2084,33 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       )}
       {(raised || shownPick || running.length > 0 || huddleNotice || newerAvec || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0 || !!notReporting || simStopped) && (
         <div className="mac-notices" role="status">
-          {shownOffers.slice(0, 2).map((d) => (
-            <div key={d.id} className="mac-notice">
-              <span className="mac-notice-text">
-                {d.owner ? 'Your browser' : `${personName(state, d.personId, viewer.names)}’s browser`} “{d.name}” wants to approve for this Mac. Its code is {d.code}.
-              </span>
-              <button type="button" className="text-button" data-strong onClick={() => void trustDevice(d.id)}>
-                Trust this device
-              </button>
-              <button type="button" className="icon-button" onClick={() => setNotNow((s) => new Set([...s, d.id]))} aria-label="Not now">
-                <CloseIcon />
-              </button>
-            </div>
-          ))}
+          {shownOffers.slice(0, 2).map((d) => {
+            const sure = confirming?.id === d.id ? confirming : null;
+            return (
+              <div key={d.id} className="mac-notice">
+                <span className="mac-notice-text">
+                  {sure
+                    ? <>Trust it only if that browser shows the code {sure.code}.</>
+                    : <>{d.owner ? 'Your browser' : `${personName(state, d.personId, viewer.names)}’s browser`} “{d.name}” wants to approve for this Mac. Its code is {d.code}.</>}
+                </span>
+                {sure ? (
+                  <>
+                    <button type="button" className="text-button" onClick={() => setConfirming(null)}>Cancel</button>
+                    <button type="button" className="text-button" data-strong onClick={() => void trustDevice(d.id, sure.token)}>Trust</button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" className="text-button" data-strong onClick={() => void askTrust(d.id)}>
+                      Trust this device
+                    </button>
+                    <button type="button" className="icon-button" onClick={() => setNotNow((s) => new Set([...s, d.id]))} aria-label="Not now">
+                      <CloseIcon />
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })}
           {simStopped && (
             <div className="mac-notice">
               <span className="dot" data-kind="waiting" />

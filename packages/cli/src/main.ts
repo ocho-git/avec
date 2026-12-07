@@ -251,7 +251,7 @@ const HELP: Record<string, string> = {
   share: 'avec share [address]\n  Link this Mac to a shared canvas; you agree in a signed-in browser.',
   unshare: 'avec unshare\n  Stop sharing from this Mac.',
   pull: 'avec pull [project]\n  Run another person\'s build of a project in a simulator here.',
-  devices: 'avec devices [--trust <id> | --remove <id>]\n  The browsers that may approve for you on this Mac.',
+  devices: 'avec devices [--remove <id>]\n  The browsers that may approve for you on this Mac. Trust one from the canvas (avec open).',
   doctor: 'avec doctor [--json | --report]\n  Check this project\'s setup, then check that the linked Claude chat answers.\n  --report writes one file to send when something is wrong: versions, the checks and the end of Avec\'s log, with no keys.',
   update: 'avec update [--check | --off | --on]\n  Install the newest version after checking the download. Avec also does this by itself when nothing is running.\n  --check only reports. --off stops the updates it makes by itself; --on starts them again.',
   rollback: 'avec rollback\n  Go back to the version installed before this one.',
@@ -505,20 +505,25 @@ try {
       break;
     }
     case 'devices': {
-      // avec devices [--trust <id> | --remove <id>]: browsers that may answer for you on this Mac from the shared canvas.
+      // avec devices [--remove <id>]: browsers that may answer for you on this Mac from the shared canvas.
       await ensureDaemon();
-      const flag = process.argv.indexOf('--remove') > 0 ? '--remove' : process.argv.indexOf('--trust') > 0 ? '--trust' : undefined;
+      // Trusting takes a click in the canvas on this Mac: a key in a terminal is not enough (trust-asks.ts).
+      if (process.argv.indexOf('--trust') > 0) {
+        console.log('Trust a browser from the canvas on this Mac: run `avec open` and choose Trust this device on its notice.');
+        break;
+      }
+      const flag = process.argv.indexOf('--remove') > 0 ? '--remove' : undefined;
       if (flag) {
         const id = process.argv[process.argv.indexOf(flag) + 1];
         if (!id) throw new Error(`Usage: avec devices ${flag} <id>`);
-        await api(`/devices/${encodeURIComponent(id)}/${flag === '--remove' ? 'remove' : 'trust'}`, {});
-        console.log(flag === '--remove' ? 'No longer trusted. Answers from that browser no longer count on this Mac.' : 'Trusted. Answers from that browser now count on this Mac.');
+        await api(`/devices/${encodeURIComponent(id)}/remove`, {});
+        console.log('No longer trusted. Answers from that browser no longer count on this Mac.');
         break;
       }
       const { devices } = (await api('/devices')) as { devices: { id: string; name: string; code: string; trusted: boolean; owner: boolean }[] };
       if (!devices.length) { console.log('No browser has offered itself yet. Open the shared canvas in your browser first.'); break; }
       for (const d of devices) console.log(`${d.trusted ? '✓' : '○'} ${d.name} · ${d.code}${d.owner ? '' : ' (someone else’s)'}  ${d.id}`);
-      if (devices.some((d) => !d.trusted)) console.log('Trust one whose code matches what that browser shows: avec devices --trust <id>, or from the canvas on this Mac (avec open).');
+      if (devices.some((d) => !d.trusted)) console.log('Trust one whose code matches what that browser shows from the canvas on this Mac (avec open).');
       break;
     }
     case 'unshare': {

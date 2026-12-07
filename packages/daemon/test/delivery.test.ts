@@ -153,6 +153,23 @@ test('a chat that acts without asking gets only the owner’s comments; others a
   assert.ok(lanes);
 });
 
+test('a hook with no permission mode changes nothing; a chat whose mode is unknown gets only the owner’s comments', () => {
+  const { store, lanes, lane, say, hook } = setup();
+  // Claude Code sends SessionEnd without permission_mode (seen by e2e:claude): the mode a chat last said stays.
+  hook('UserPromptSubmit', 's-said', { permission_mode: 'default' });
+  hook('Stop', 's-said');
+  hook('SessionEnd', 's-said');
+  assert.equal(store.meta('permission-mode:s-said'), 'default');
+  // A chat that never said its mode is not taken to ask before it acts: other people's words wait.
+  const mine = say(me, 'ddddddd1');
+  const theirs = say(friend, 'ddddddd2');
+  const text = hook('UserPromptSubmit', 's-unsaid') as { hookSpecificOutput: { additionalContext: string } };
+  assert.match(text.hookSpecificOutput.additionalContext, new RegExp(mine.id));
+  assert.doesNotMatch(text.hookSpecificOutput.additionalContext, new RegExp(theirs.id));
+  assert.deepEqual(store.state.held?.[`${lane.id}:claude`]?.commentIds, [theirs.id]);
+  assert.ok(lanes);
+});
+
 test('someone taken off the canvas: what they asked is dropped, and what their turn still asks the owner is a no', async () => {
   const { store, lanes, lane, say, hook } = setup();
   const approvals = new Approvals(store, lanes, { timeoutMs: 60_000 });

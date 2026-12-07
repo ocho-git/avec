@@ -55,6 +55,7 @@ import { OpenCodes, OWNER_ONLY, PANE_ACTOR, viewerMay, VIEWER_OPS, VIEW_COOKIE, 
 import { AGENT_HEADER, agentKey, cookie, OWNER_COOKIE, OWNER_HEADER, ownerKey, sameKey } from './key.ts';
 import { guarded } from './guard.ts';
 import { launchLabel } from './launch-label.ts';
+import { ownerBrowser, TrustAsks } from './trust-asks.ts';
 
 export { admit } from '@avec/protocol';
 
@@ -903,6 +904,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   };
   /** The canvas in a pane Claude can drive (`/avec`): it reads and comments, and answers nothing for the owner. */
   const viewSecret = viewToken(key);
+  const trustAsks = new TrustAsks();
   const isViewer = (req: IncomingMessage): boolean => sameKey(cookie(req.headers.cookie, VIEW_COOKIE), viewSecret);
   /** Agent routes: what hooks and tools call. They never act as the owner, and a browser page may not call them. */
   const agentCaller = (req: IncomingMessage): boolean => req.headers.origin === undefined || ownOrigins().includes(req.headers.origin);
@@ -1117,8 +1119,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // Browsers that may answer for this Mac's owner from the shared canvas. Trusted here only, by the owner.
       if (req.method === 'GET' && url.pathname === '/devices') return json(res, 200, { devices: devices.list() });
       const deviceRoute = /^\/devices\/(dv_[0-9a-f]{24})\/(trust|remove)$/.exec(url.pathname);
+      // Trusting takes the owner's own browser and a fresh click there (trust-asks.ts); removing does not.
+      const trustAsk = /^\/devices\/(dv_[0-9a-f]{24})\/trust\/ask$/.exec(url.pathname);
+      if (req.method === 'POST' && (trustAsk || deviceRoute?.[2] === 'trust')) {
+        if (!ownerBrowser(req, { ownOrigins: ownOrigins(), devOrigins, hasOwnerCookie: sameKey(cookie(req.headers.cookie, OWNER_COOKIE), key) })) {
+          return json(res, 403, { error: 'Trust a browser from the canvas on this Mac: open it with `avec open`.' });
+        }
+        const id = (trustAsk ?? deviceRoute)![1]!;
+        if (!devices.list().some((d) => d.id === id)) return json(res, 404, { error: 'No browser with that id was offered.' });
+        if (trustAsk) return json(res, 200, { token: trustAsks.ask(id), device: devices.list().find((d) => d.id === id) });
+        const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
+        if (!trustAsks.take(body.token, id)) return json(res, 403, { error: 'That confirmation was used or is more than a minute old. Ask again.' });
+        return json(res, 200, { device: devices.trust(id) });
+      }
       if (req.method === 'POST' && deviceRoute) {
-        if (deviceRoute[2] === 'trust') return json(res, 200, { device: devices.trust(deviceRoute[1]!) });
         return devices.remove(deviceRoute[1]!) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'That browser was not trusted on this Mac.' });
       }
 
