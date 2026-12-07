@@ -2,12 +2,12 @@
 // Run with `npm run demo -w @avec/canvas`. It needs nothing but this repo: no daemon, no testbed.
 //
 // It takes every screen of Coin, dark and light, at each version of three branches (capture.ts), keeps a still only where the
-// picture changed, and writes the log a real canvas would have: two made-up people, Mira and Teo, commenting on the
+// picture changed, and writes the log a real canvas would have: two people, Jip and a made-up friend Teo, commenting on the
 // screens, and Claude answering the comments it is tagged in with one line and a new version.
 //
 //   main            Coin as it stands: Freeze as a round button under the card (v2), the balance as the headline (v3)
 //   send-redesign   Teo's branch: recent people above the amount, quick amounts, a button that says who gets it
-//   activity-list   Mira's branch: each day in its own card with its total, and this week's spending as bars
+//   activity-list   Jip's branch: each day in its own card with its total, and this week's spending as bars
 //
 // Writes public/demo/log.json, public/demo/images/<hash> (WebP stills named by the hash of their bytes), and
 // src/ui/account/demo-story.ts, the change the landing page shows and the drawn canvas in its window. Everything in public/demo is replaced.
@@ -30,7 +30,7 @@ const STORY = join(HERE, '..', 'src', 'ui', 'account', 'demo-story.ts');
 /** The first entry's time: Monday 30 November 2026, 09:00 in Amsterdam. */
 const START = Date.UTC(2026, 10, 30, 8, 0);
 
-const MIRA: Actor = { kind: 'person', id: 'p_mira', name: 'Mira' };
+const JIP: Actor = { kind: 'person', id: 'p_jip', name: 'Jip' };
 const TEO: Actor = { kind: 'person', id: 'p_teo', name: 'Teo' };
 
 /** Every still Coin has: its screen and state on the canvas, and how to open it in the app. */
@@ -81,7 +81,7 @@ if (problems.length) throw new Error(`The demo map is not valid: ${problems.join
 /** The three branches, and the app's version behind each of their versions (see examples/coin/app.js). */
 const LANES: { lane: Lane; versions: { v: number; summary: string; turn: boolean }[] }[] = [
   {
-    lane: { id: 'lane_coin_main', title: 'Coin', platform: 'web', repoRoot: '~/Developer/coin', branch: 'main', owner: 'p_mira', agent: 'claude', createdAt: START },
+    lane: { id: 'lane_coin_main', title: 'Coin', platform: 'web', repoRoot: '~/Developer/coin', branch: 'main', owner: 'p_jip', agent: 'claude', createdAt: START },
     versions: [
       { v: 1, summary: 'Home, send, request, activity, card, pots and you', turn: false },
       { v: 2, summary: 'Freeze as the first round button under the card', turn: true },
@@ -96,7 +96,7 @@ const LANES: { lane: Lane; versions: { v: number; summary: string; turn: boolean
     ],
   },
   {
-    lane: { id: 'lane_coin_activity', title: 'Coin', platform: 'web', repoRoot: '~/Developer/coin-activity-list', branch: 'activity-list', owner: 'p_mira', agent: 'claude', createdAt: START, project: 'lane_coin_main' },
+    lane: { id: 'lane_coin_activity', title: 'Coin', platform: 'web', repoRoot: '~/Developer/coin-activity-list', branch: 'activity-list', owner: 'p_jip', agent: 'claude', createdAt: START, project: 'lane_coin_main' },
     versions: [
       { v: 1, summary: 'Branched from main', turn: false },
       { v: 2, summary: 'Each day in its own card with its total; this week as bars', turn: true },
@@ -245,21 +245,21 @@ const freezeAsk = open(FREEZE, TEO, main.id, 'Card', 'card', 'Card.freeze', 'If 
 await claude(FREEZE, freezeAsk, main.id, 1, 'Freeze is now the first of three round buttons under the card, beside Details and PIN; the switch is gone.');
 
 
-// Mira: the balance. The thread the landing page opens on.
+// Jip: the balance. The thread the landing page opens on.
 at(26);
 const BALANCE = 'th_coinBalance01';
-const balanceAsk = open(BALANCE, MIRA, main.id, 'Home', 'balance', 'Home.balance', 'The balance should be the first thing you see. Bigger, with the buttons right under it @claude');
+const balanceAsk = open(BALANCE, JIP, main.id, 'Home', 'balance', 'Home.balance', 'The balance should be the first thing you see. Bigger, with the buttons right under it @claude');
 const balanceReply = 'The balance is now the headline, with this month’s line under it and Send and Request right below.';
 await claude(BALANCE, balanceAsk, main.id, 2, balanceReply);
 
 // People talking to each other: no agent tagged.
 at(18);
 const DAYS = 'th_coinDays00001';
-open(DAYS, MIRA, main.id, 'Activity', 'all', 'Activity.day.today', 'Could each day show what it adds up to? I never know where a day went.');
+open(DAYS, JIP, main.id, 'Activity', 'all', 'Activity.day.today', 'Could each day show what it adds up to? I never know where a day went.');
 at(6);
 say(DAYS, TEO, 'Agreed. It’s a bigger change, so try it on its own branch?');
 at(2);
-say(DAYS, MIRA, 'On it: activity-list.');
+say(DAYS, JIP, 'On it: activity-list.');
 
 at(9);
 const PICK = 'th_coinPick00001';
@@ -275,13 +275,13 @@ const peopleAsk = open(PEOPLE, TEO, send.id, 'Send', 'amount', 'Send.to', 'Put t
 const peopleReply = 'Recent people sit above the amount with Lena ticked, quick amounts below it, and the button says “Send €24 to Lena”.';
 await claude(PEOPLE, peopleAsk, send.id, 1, peopleReply);
 
-// Mira's branch.
+// Jip's branch.
 at(22);
 push(SYSTEM, { type: 'lane.registered', lane: { ...activity, createdAt: clock } });
 await addVersion(activity.id, 0);
 at(6);
 const CARDS = 'th_coinDayCards1';
-const cardsAsk = open(CARDS, MIRA, activity.id, 'Activity', 'all', 'Activity.day.today', 'Give each day its own card with its total, and show me what this week cost @claude');
+const cardsAsk = open(CARDS, JIP, activity.id, 'Activity', 'all', 'Activity.day.today', 'Give each day its own card with its total, and show me what this week cost @claude');
 const cardsReply = 'Each day is a card with its total; this week’s spending sits on top as bars, today lit.';
 await claude(CARDS, cardsAsk, activity.id, 1, cardsReply);
 
@@ -315,9 +315,9 @@ const paneThread = (laneId: string, who: string, ask: Comment, reply: string, sc
   return { who, ask: ask.text, reply, screen, before: src(frames[0]!), after: src(frames.at(-1)!), pin: { x: round((box.x + box.width) / 390), y: round(box.y / 844) } };
 };
 const pane = [
-  { branch: 'main', laneId: main.id, thread: paneThread(main.id, 'Mira', balanceAsk, balanceReply, 0, 'Home.balance') },
+  { branch: 'main', laneId: main.id, thread: paneThread(main.id, 'Jip', balanceAsk, balanceReply, 0, 'Home.balance') },
   { branch: 'send-redesign', laneId: send.id, thread: paneThread(send.id, 'Teo', peopleAsk, peopleReply, 1, 'Send.to') },
-  { branch: 'activity-list', laneId: activity.id, thread: paneThread(activity.id, 'Mira', cardsAsk, cardsReply, 2, 'Activity.day.today') },
+  { branch: 'activity-list', laneId: activity.id, thread: paneThread(activity.id, 'Jip', cardsAsk, cardsReply, 2, 'Activity.day.today') },
 ].map(({ branch, laneId, thread }) => ({ branch, screens: PANE_SCREENS.map(([title, key]) => ({ title, src: src(framesOf(laneId, key).at(-1)!) })), thread }));
 await writeFile(
   STORY,
@@ -325,7 +325,7 @@ await writeFile(
 export const STORY = ${JSON.stringify(
     {
       thread: BALANCE,
-      who: 'Mira',
+      who: 'Jip',
       screen: 'Home',
       ask: balanceAsk.text,
       reply: balanceReply,

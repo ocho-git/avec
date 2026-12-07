@@ -1,7 +1,7 @@
 // Written by fixtures/demo.ts: the change on the demo canvas that the landing page tells. Do not edit by hand.
 export const STORY = {
   "thread": "th_coinBalance01",
-  "who": "Mira",
+  "who": "Jip",
   "screen": "Home",
   "ask": "The balance should be the first thing you see. Bigger, with the buttons right under it @claude",
   "reply": "The balance is now the headline, with this month’s line under it and Send and Request right below.",
@@ -28,7 +28,7 @@ export const PANE = [
       }
     ],
     "thread": {
-      "who": "Mira",
+      "who": "Jip",
       "ask": "The balance should be the first thing you see. Bigger, with the buttons right under it @claude",
       "reply": "The balance is now the headline, with this month’s line under it and Send and Request right below.",
       "screen": 0,
@@ -86,7 +86,7 @@ export const PANE = [
       }
     ],
     "thread": {
-      "who": "Mira",
+      "who": "Jip",
       "ask": "Give each day its own card with its total, and show me what this week cost @claude",
       "reply": "Each day is a card with its total; this week’s spending sits on top as bars, today lit.",
       "screen": 2,

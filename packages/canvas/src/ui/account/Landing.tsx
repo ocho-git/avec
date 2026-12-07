@@ -25,7 +25,7 @@ export const PROMPT = `Set up Avec for this app.
 
 /**
  * The demo is Coin, a made-up money app (examples/coin), on a canvas built by fixtures/demo.ts. The full canvas opens
- * on the thread the landing page tells: Mira asking for a bigger balance, and Claude's change.
+ * on the thread the landing page tells: Jip asking for a bigger balance, and Claude's change.
  */
 const DEMO = `/demo#thread=${STORY.thread}`;
 /** The full canvas for each branch of the drawn one. */
@@ -74,7 +74,7 @@ export function Landing({ api, onSignedIn }: { api: RoomApi; onSignedIn(): void 
           <h2 id="change-title" className="landing-h2">
             One change, start to finish
           </h2>
-          <p className="landing-sub">From the same canvas. {STORY.who} asked on the screen itself; Claude changed the code on the Mac that runs the branch and took the screen again.</p>
+          <p className="landing-sub">From the same canvas. You ask on the screen itself; Claude changes the code on the Mac that runs the branch and updates the screenshots in Avec.</p>
           <div className="landing-steps">
             <Shot src={STORY.before} label="Before" />
             <div className="landing-thread">
