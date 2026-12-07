@@ -296,7 +296,10 @@ export class Simulator {
       reading = again;
       if (same) break;
     }
-    return { png: await this.screenshot(), screen: reading.screen, regions: reading.regions, elements: reading.elements, ...(reading.nameless ? { nameless: true } : {}) };
+    // Right after an app launches the tree can say 0 × 0: the device's size is the last good one read (`tree`), so one
+    // early reading does not fail the whole capture.
+    const screen = reading.screen.width && reading.screen.height ? reading.screen : this.screen ?? reading.screen;
+    return { png: await this.screenshot(), screen, regions: reading.regions, elements: reading.elements, ...(reading.nameless ? { nameless: true } : {}) };
   }
 
   /**

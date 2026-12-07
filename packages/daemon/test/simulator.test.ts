@@ -84,6 +84,21 @@ test('a prompt\'s shape is tapped only while iOS\'s own process is in front; a s
   }
 });
 
+test('a reading of 0 × 0 right after a launch takes the last good size of the device; with none yet it stays 0', async () => {
+  const sim = new Simulator('fake-udid');
+  let screen = { width: 0, height: 0 };
+  Object.assign(sim, {
+    async tree() { if (screen.width && screen.height) sim.screen = screen; return { screen, regions: [], elements: [] }; },
+    async screenshot() { return Buffer.alloc(0); },
+    async foreground() { return 'com.example.app'; },
+  });
+  assert.deepEqual((await sim.capture(0, 0)).screen, { width: 0, height: 0 }, 'nothing good read yet: left as it is, and the still is refused');
+  screen = { width: 402, height: 874 };
+  await sim.capture(0, 0);
+  screen = { width: 0, height: 0 };
+  assert.deepEqual((await sim.capture(0, 0)).screen, { width: 402, height: 874 });
+});
+
 test('a permission simctl does not know fails the app\'s launch', async () => {
   const sim = new Simulator('fake-udid');
   Object.assign(sim, {
