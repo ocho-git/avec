@@ -44,6 +44,8 @@ export interface IterationsOptions {
   derivedDir?: string;
   /** A take is about to come into its project as a version, picked by this person: the hold (runs.ts) may claim it. */
   picking?: (lane: Lane, person: Id, takeId: Id) => void;
+  /** A pick is in: the time Avec saved the project before it under, for taking it back. */
+  picked?: (lane: Lane, iterationId: Id, time: number) => void;
 }
 
 export class Iterations {
@@ -280,8 +282,9 @@ export class Iterations {
     // anything is written.
     this.#options.picking?.(lane, it.pickingBy ?? '', take.id);
     // The take's change, brought into the working copy only, all or nothing (git.ts `pickIntoWorkTree`).
+    let saved: string | undefined;
     try {
-      await pickIntoWorkTree(lane.repoRoot, from.tree, version.tree);
+      ({ saved } = await pickIntoWorkTree(lane.repoRoot, from.tree, version.tree));
     } catch (error) {
       if (error instanceof PickRefused) throw new Error(`${take.letter} could not be brought in. ${error.message}`);
       throw new Error(`${take.letter} could not be brought in, and nothing was changed: ${error instanceof Error ? error.message.split('\n')[0] : error}`);
@@ -297,6 +300,8 @@ export class Iterations {
       version: { id: versionId, laneId: lane.id, n, kind: 'turn', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`), files, summary: `Picked ${take.letter}: ${take.direction}`, createdAt: Date.now() },
     });
     this.store.append(system, { type: 'iteration.ended', iterationId: id, outcome: 'picked', takeId: take.id, versionId });
+    const time = Number(saved?.split('/')[3]);
+    if (Number.isSafeInteger(time)) this.#options.picked?.(lane, id, time);
     this.#clear(it);
   }
 

@@ -27,6 +27,23 @@ export function openIterations(state: CanvasState, laneId: Id | undefined): Iter
     .sort((a, b) => b.createdAt - a.createdAt);
 }
 
+/** The newest iteration in the lane that ended with a pick. */
+export function lastPicked(state: CanvasState, laneId: Id | undefined): Iteration | undefined {
+  let last: Iteration | undefined;
+  for (const it of Object.values(state.iterations)) {
+    if (it.laneId === laneId && it.status === 'picked' && (it.endedAt ?? it.createdAt) >= (last?.endedAt ?? last?.createdAt ?? -Infinity)) last = it;
+  }
+  return last;
+}
+
+/** The pick's quiet line: "Picked take B" when the owner asked for the takes, "Picked Anna’s take B" when someone else did. */
+export function pickedLine(it: Iteration, owners: ReadonlySet<Id>, names: ReadonlyMap<Id, string>): string {
+  const letter = it.takes.find((t) => t.id === it.picked)?.letter;
+  const take = letter ? `take ${letter}` : 'a take';
+  if (it.author.kind !== 'person' || owners.has(it.author.id)) return `Picked ${take}`;
+  return `Picked ${names.get(it.author.id) ?? it.author.name}’s ${take}`;
+}
+
 export function isOver(it: Iteration): boolean {
   return it.status === 'picked' || it.status === 'dropped' || it.status === 'failed';
 }

@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from 'node:stream';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
-import { GIT, PickRefused, avecGitBytes, listPicks, restorePick, useGitHome } from './git.ts';
+import { GIT, PickRefused, avecGitBytes, listPicks, pickUndoable, restorePick, useGitHome } from './git.ts';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -473,9 +473,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   update.start();
   const devices = new Devices(store, lanes, () => share?.config.canvasId ?? store.meta('canvasId'));
   store.roomGate = devices.gate;
+  // Each project's last pick, for the canvas's Undo: which takes it brought in and when Avec saved the project before it.
+  const lastPicksFile = join(store.dir, 'last-picks.json');
+  const lastPicks: Record<string, { iterationId: string; time: number }> = (() => {
+    try { const read = JSON.parse(readFileSync(lastPicksFile, 'utf8')); return read && typeof read === 'object' ? Object.assign(Object.create(null), read) : Object.create(null); } catch { return Object.create(null); }
+  })();
+  const keepLastPicks = () => { try { writeFileSync(lastPicksFile, JSON.stringify(lastPicks) + '\n', { mode: 0o600 }); } catch { /* Undo is offered while the daemon runs. */ } };
   const iterations = new Iterations(store, lanes, {
     capture: captureTake,
     picking: (lane, person, takeId) => runs.picking(lane, person, takeId),
+    picked: (lane, iterationId, time) => { lastPicks[lane.id] = { iterationId, time }; keepLastPicks(); },
     agent: () => settings.takeAgent ?? 'claude',
     model: () => settings.takeModel,
     derivedDir: join(store.dir, 'derived'),
@@ -854,12 +861,27 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         }
       }
       // The picks Avec can take back in a project, and taking one back: the owner's own, from the command line.
-      const picksRoute = /^\/projects\/([A-Za-z0-9_-]+)\/picks(\/restore)?$/.exec(url.pathname);
+      const picksRoute = /^\/projects\/([A-Za-z0-9_-]+)\/picks(\/restore|\/undo)?$/.exec(url.pathname);
       if (picksRoute) {
         const lane = own(store.state.lanes, picksRoute[1]!);
         if (!lane || !lanes.isLocal(lane)) return json(res, 404, { error: 'Not a local project.' });
         if (!isOwner(req)) return json(res, 403, { error: OWNER_ONLY });
         if (req.method === 'GET' && !picksRoute[2]) return json(res, 200, { picks: await listPicks(lane.repoRoot) });
+        // The canvas's Undo for the project's last pick: offered only while taking it back writes over nothing.
+        if (picksRoute[2] === '/undo') {
+          const last = own(lastPicks, lane.id);
+          if (req.method === 'GET') return json(res, 200, last && !(await pickUndoable(lane.repoRoot, last.time).catch(() => 'unknown')) ? { pick: last } : {});
+          if (req.method === 'POST') {
+            const asked = (await readJson(req) as { iterationId?: unknown }).iterationId;
+            if (!last || asked !== last.iterationId) return json(res, 409, { error: 'That pick can no longer be taken back from here. `avec picks` lists what can.' });
+            const why = await pickUndoable(lane.repoRoot, last.time).catch((error) => `Nothing was changed: ${error instanceof Error ? error.message : error}`);
+            if (why) return json(res, 409, { error: `Nothing was changed. ${why}` });
+            try { await restorePick(lane.repoRoot, last.time); } catch (error) { return json(res, 409, { error: error instanceof PickRefused ? error.message : `Nothing was changed: ${error instanceof Error ? error.message : error}` }); }
+            delete lastPicks[lane.id];
+            keepLastPicks();
+            return json(res, 200, { ok: true });
+          }
+        }
         if (req.method === 'POST' && picksRoute[2]) {
           const time = Number((await readJson(req) as { time?: unknown }).time);
           if (!Number.isSafeInteger(time)) return json(res, 400, { error: 'Say which pick, by its time from `avec picks`.' });
