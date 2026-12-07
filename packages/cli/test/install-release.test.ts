@@ -54,6 +54,33 @@ test('rollback swaps current and previous, and refuses when there is nothing to 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('after an update by Avec 0.4.1, which keeps no previous, the release it left becomes previous', async () => {
+  const { adoptPrevious, swapReleases } = await import('../src/release-links.ts');
+  const { symlinkSync, writeFileSync, utimesSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'avec-adopt-'));
+  try {
+    const release = (name: string, age: number) => {
+      mkdirSync(join(dir, 'releases', name, 'bin'), { recursive: true });
+      writeFileSync(join(dir, 'releases', name, 'bin', 'node'), '');
+      const t = Date.now() / 1000 - age;
+      utimesSync(join(dir, 'releases', name), t, t);
+    };
+    release('avec-0.4.0-darwin-arm64-aaaaaaaaaaaa', 300);
+    release('avec-0.4.1-darwin-arm64-bbbbbbbbbbbb', 200);
+    release('avec-0.5.1-darwin-arm64-cccccccccccc', 100);
+    mkdirSync(join(dir, 'releases', '.install-x'));
+    symlinkSync(join(dir, 'releases', 'avec-0.5.1-darwin-arm64-cccccccccccc'), join(dir, 'current'));
+    assert.equal(adoptPrevious(dir, '9.9.9'), undefined, 'no release of that version: nothing linked');
+    assert.match(adoptPrevious(dir, '0.4.1') ?? '', /avec-0\.4\.1-darwin-arm64-bbbbbbbbbbbb$/);
+    assert.equal(adoptPrevious(dir, '0.4.0'), undefined, 'a previous that exists is kept');
+    swapReleases(dir);
+    assert.match(readlinkSync(join(dir, 'current')), /avec-0\.4\.1-/);
+    rmSync(join(dir, 'previous'));
+    // Without a version (avec rollback): the newest other release.
+    assert.match(adoptPrevious(dir) ?? '', /avec-0\.5\.1-/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('avec update --off and --on say so and are kept', async () => {
   const { autoUpdate } = await import('../../daemon/src/update.ts');
   const home = mkdtempSync(join(tmpdir(), 'avec-update-off-'));

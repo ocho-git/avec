@@ -36,7 +36,8 @@ test('install.sh installs the newest release, adds PATH once, and refuses a bad 
   const at = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const home = join(dir, 'home');
   mkdirSync(home);
-  const env = { ...process.env, HOME: home, AVEC_INSTALL_BASE: at, AVEC_INSTALL_API: at, AVEC_INSTALL_SKIP_SETUP: '1' };
+  // A Terminal's own locale: under UTF-8 macOS's sh reads `$name…` as one longer name (the install broke on it).
+  const env = { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', HOME: home, AVEC_INSTALL_BASE: at, AVEC_INSTALL_API: at, AVEC_INSTALL_SKIP_SETUP: '1' };
   const run = () => promisify(execFile)('/bin/sh', [script], { env });
   const { stdout } = await run();
   assert.match(stdout, /Avec 2\.0\.0 is installed\. Open a new terminal, then open a project in Claude and type \/avec\./);
@@ -108,7 +109,7 @@ test('with a release key written in, install.sh checks the signature: a good one
   t.after(() => server.close());
   const at = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   // No Node on the PATH: the check needs nothing but the Mac's own tools.
-  const run = (home: string) => { mkdirSync(home, { recursive: true }); return promisify(execFile)('/bin/sh', [join(dir, 'install.sh')], { env: { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', AVEC_INSTALL_BASE: at, AVEC_INSTALL_API: at, AVEC_INSTALL_SKIP_SETUP: '1' } }); };
+  const run = (home: string) => { mkdirSync(home, { recursive: true }); return promisify(execFile)('/bin/sh', [join(dir, 'install.sh')], { env: { HOME: home, LANG: 'en_US.UTF-8', PATH: '/usr/bin:/bin:/usr/sbin:/sbin', AVEC_INSTALL_BASE: at, AVEC_INSTALL_API: at, AVEC_INSTALL_SKIP_SETUP: '1' } }); };
   const good = await run(join(dir, 'home-good'));
   assert.doesNotMatch(good.stdout, /checksum alone/);
   assert.ok(existsSync(join(dir, 'home-good', '.local/share/avec/current')));
