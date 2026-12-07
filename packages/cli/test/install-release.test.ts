@@ -83,6 +83,13 @@ test('a release is never made unsigned, or with a key kept in the repository', a
   const inside = spawnSync(process.execPath, [script], { env: { ...env, AVEC_RELEASE_KEY: join(root, 'signing-key.pem') }, encoding: 'utf8', timeout: 30_000 });
   assert.notEqual(inside.status, 0);
   assert.match(inside.stderr, /outside the repository/);
+  // Nor through a link that looks outside.
+  const link = mkdtempSync(join(tmpdir(), 'avec-link-'));
+  const { symlinkSync } = await import('node:fs');
+  symlinkSync(root, join(link, 'repo'));
+  const linked = spawnSync(process.execPath, [script], { env: { ...env, AVEC_RELEASE_KEY: join(link, 'repo', 'signing-key.pem') }, encoding: 'utf8', timeout: 30_000 });
+  rmSync(link, { recursive: true, force: true });
+  assert.match(linked.stderr, /outside the repository/);
   // A key of a kind macOS's own openssl cannot check is refused (a throwaway key, made for this test only).
   const { generateKeyPairSync } = await import('node:crypto');
   const away = mkdtempSync(join(tmpdir(), 'avec-key-'));
@@ -105,25 +112,64 @@ test('every place that writes the version says the same one', () => {
   assert.equal(/const VERSION = '([^']+)'/.exec(read('packages/plugin/bin/tools.mjs'))?.[1], version);
 });
 
-test('npm run release:key makes the key once, yours alone, and writes its public half in; it never replaces one', async () => {
+test('npm run release:key makes the key once, yours alone, writes its public half in, finishes a run cut short, and never lands in the repository', async () => {
   const { spawnSync } = await import('node:child_process');
-  const { cpSync, statSync } = await import('node:fs');
+  const { cpSync, statSync, symlinkSync } = await import('node:fs');
   const root = fileURLToPath(new URL('../../..', import.meta.url));
-  // A copy of the two files it touches, so the repository's own release-key.ts is never written by a test.
+  // A copy of what it touches, so the repository's own release-key.ts is never written by a test.
   const away = mkdtempSync(join(tmpdir(), 'avec-key-'));
   try {
-    mkdirSync(join(away, 'repo/scripts'), { recursive: true });
-    mkdirSync(join(away, 'repo/packages/daemon/src'), { recursive: true });
-    cpSync(join(root, 'scripts/make-release-key.mjs'), join(away, 'repo/scripts/make-release-key.mjs'));
-    cpSync(join(root, 'packages/daemon/src/release-key.ts'), join(away, 'repo/packages/daemon/src/release-key.ts'));
-    const run = () => spawnSync(process.execPath, [join(away, 'repo/scripts/make-release-key.mjs')], { env: { ...process.env, AVEC_RELEASE_KEY: join(away, 'k/signing-key.pem') }, encoding: 'utf8' });
-    const made = run();
+    const repo = join(away, 'repo'), source = join(repo, 'packages/daemon/src/release-key.ts');
+    mkdirSync(join(repo, 'scripts'), { recursive: true });
+    mkdirSync(join(repo, 'packages/daemon/src'), { recursive: true });
+    for (const f of ['make-release-key.mjs', 'release-paths.mjs']) cpSync(join(root, 'scripts', f), join(repo, 'scripts', f));
+    const empty = readFileSync(join(root, 'packages/daemon/src/release-key.ts'), 'utf8');
+    writeFileSync(source, empty);
+    const run = (key: string) => spawnSync(process.execPath, [join(repo, 'scripts/make-release-key.mjs')], { env: { ...process.env, AVEC_RELEASE_KEY: key }, encoding: 'utf8' });
+    // A link that looks outside but points into the repository is refused before anything is written.
+    symlinkSync(repo, join(away, 'looks-outside'));
+    const linked = run(join(away, 'looks-outside/k/signing-key.pem'));
+    assert.notEqual(linked.status, 0);
+    assert.match(linked.stderr, /outside the repository/);
+    assert.ok(!existsSync(join(repo, 'k')), 'nothing written through the link');
+    const key = join(away, 'k/signing-key.pem');
+    const made = run(key);
     assert.equal(made.status, 0, made.stderr);
-    assert.equal(statSync(join(away, 'k/signing-key.pem')).mode & 0o777, 0o600);
+    assert.equal(statSync(key).mode & 0o777, 0o600);
     assert.equal(statSync(join(away, 'k')).mode & 0o777, 0o700);
-    assert.match(readFileSync(join(away, 'repo/packages/daemon/src/release-key.ts'), 'utf8'), /RELEASE_PUBLIC_KEY: string \| undefined = "-----BEGIN PUBLIC KEY-----\\n/);
-    const again = run();
-    assert.notEqual(again.status, 0);
-    assert.match(again.stderr, /already\. It was left as it is/);
+    const pem = /= ("-----BEGIN PUBLIC KEY-----\\n[^"]+")/.exec(readFileSync(source, 'utf8'))?.[1];
+    assert.ok(pem);
+    assert.match(run(key).stdout, /Already done/, 'a second run changes nothing');
+    // Cut short after the key was written: the next run finishes from that key, the same public half.
+    writeFileSync(source, empty);
+    const finished = run(key);
+    assert.equal(finished.status, 0, finished.stderr);
+    assert.equal(/= ("-----BEGIN PUBLIC KEY-----\\n[^"]+")/.exec(readFileSync(source, 'utf8'))?.[1], pem);
+    // A folder that was there already keeps its own permissions.
+    mkdirSync(join(away, 'shared'), { mode: 0o755 });
+    writeFileSync(source, empty);
+    assert.equal(run(join(away, 'shared/other.pem')).status, 0);
+    assert.equal(statSync(join(away, 'shared')).mode & 0o777, 0o755);
+  } finally { rmSync(away, { recursive: true, force: true }); }
+});
+
+test('a release ships only what git tracks plus the canvas build, and never a key, a .env, a .git, Avec’s data, a cache or Codex’s program', async () => {
+  const root = fileURLToPath(new URL('../../..', import.meta.url));
+  // @ts-expect-error Plain JavaScript beside the release script.
+  const { releaseFiles, forbidden, listAll, SHIPPED } = await import('../../../scripts/release-files.mjs');
+  const files: string[] = releaseFiles(root);
+  for (const needed of ['package-lock.json', 'packages/cli/src/main.ts', 'packages/plugin/bin/node-hook.sh', 'packages/daemon/src/release-key.ts', 'scripts/install-release.sh', 'packages/canvas/package.json']) assert.ok(files.includes(needed), needed);
+  assert.equal(files.filter((f) => f.endsWith('.test.ts')).length, 0, 'no tests');
+  assert.deepEqual(forbidden(files), [], 'nothing tracked is forbidden');
+  assert.ok(files.every((f) => f.startsWith('packages/') || SHIPPED.some((s: string) => f === s || f.startsWith(`${s}/`))));
+  // The last look over the staged copy catches each kind, wherever it is.
+  const away = mkdtempSync(join(tmpdir(), 'avec-stage-'));
+  try {
+    const put = (path: string) => { mkdirSync(join(away, path, '..'), { recursive: true }); writeFileSync(join(away, path), 'x'); };
+    for (const path of ['bin/avec', 'node_modules/ws/index.js', 'packages/plugin/bin/hook.mjs']) put(path);
+    assert.deepEqual(forbidden(listAll(away)), [], 'a clean stage passes');
+    for (const path of ['.git/HEAD', 'docs/.env', 'node_modules/x/signing-key.pem', 'packages/plugin/node_modules/y/index.js', 'Library/Application Support/Avec/owner-key', 'node_modules/.cache/z', 'node_modules/@openai/codex-darwin-arm64/package.json', 'p/.avec/a']) put(path);
+    const found: string[] = forbidden(listAll(away));
+    for (const what of ['a .git folder', 'a .env file', 'a key file', 'the plugin’s own node_modules', 'Avec’s own data', 'a package cache', 'Codex’s program', 'a project’s .avec folder']) assert.ok(found.some((f) => f.startsWith(what)), `${what}: ${found.join(' | ')}`);
   } finally { rmSync(away, { recursive: true, force: true }); }
 });

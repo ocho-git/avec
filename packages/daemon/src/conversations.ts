@@ -15,6 +15,7 @@ import type { Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
 import { PLUGIN_DIR } from './wake.ts';
 import { desktopLinkKey, desktopTransport, isThreadId, type DesktopLink, type DesktopTransport } from './codex/desktop.ts';
+import { codexReady } from './codex/fetch.ts';
 
 interface Saved { threadId?: string; model?: string; items: ChatItem[]; receipts: Record<string, string>; interrupted?: boolean }
 interface Pending { shown: ChatRequest; request: ServerRequest; timer: NodeJS.Timeout }
@@ -25,6 +26,7 @@ interface Live {
 }
 export type CodexConnect = (cwd: string, handlers: RpcHandlers, env: NodeJS.ProcessEnv) => Promise<Rpc>;
 const connect: CodexConnect = async (cwd, handlers, env) => {
+  await codexReady();
   const rpc = new CodexRpc(cwd, handlers, env);
   try { await rpc.initialize(); return rpc; } catch (e) { await rpc.close(); throw e; }
 };

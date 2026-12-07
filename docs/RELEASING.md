@@ -41,7 +41,7 @@ npm run release
 
 It refuses, in one plain line, without the key, with a key inside the repository, with one that is not P-256, with one
 that does not match `release-key.ts`, or when the version written in the plugin's manifests, the marketplace file and
-the tool server disagree. (`AVEC_RELEASE_KEY` names another key file; a folder after `--` another output folder.) It
+the tool server disagree, or when a shipped file differs from the last commit. (`AVEC_RELEASE_KEY` names another key file; a folder after `--` another output folder.) It ships only what git tracks in its folders plus the canvas build, and refuses if the staged copy holds a key, a `.env`, a `.git`, Avec's own data, a package cache or Codex's program. It
 writes the archive, its `.sha256`, the `.sha256.sig` signature and `install.sh` (with the public key written in) to
 `output/releases/`, and prints the `gh release create` line that publishes them. Build on an Apple silicon Mac and on
 an Intel Mac, and upload both architectures' files to the same release.
@@ -60,5 +60,10 @@ loopback stand-in for GitHub, a scratch home folder and port. What worked:
 - `avec update --auto --to 0.5.2`, and Avec's own idle-time update: installed 0.5.2 by itself within seconds of starting.
 
 Not covered: the Intel build (no Intel Mac here), GitHub itself (its redirects to its asset hosts), and the plugins
-being updated in a real Claude Code install (the scratch home had none). The archive is about 265 MB, most of it the
-pinned Codex binary and Node, which is in it twice (once for Avec, once inside the plugin).
+being updated in a real Claude Code install (the scratch home had none).
+
+**Size.** The archive was 265 MB (726 MB unpacked): the pinned Codex program (359 MB unpacked) and Node twice. It is now
+72 MB (229 MB unpacked, of which Node is 145 MB). Node ships once: the plugin's scripts use the Node Avec runs on.
+Codex's program is fetched the first time Codex is used (about 10 s, into Avec's folder, once per Codex version) and
+kept only if it matches the sha512 in the release's own `package-lock.json`, which the release signature covers
+(`packages/daemon/src/codex/fetch.ts`); checked with a second throwaway-key build, installed and run.
