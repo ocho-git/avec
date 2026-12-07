@@ -7,7 +7,7 @@ import sharp from 'sharp';
 import {
   asksIn, capReply, commentsOf, mayReachAgent, overlayProgress, own,
   type Actor, type AgentKind, type CanvasState, type Comment, type ElementRegion, type Frame, type Here, type Id, type Lane, type LogEntry, type ReplyStatus, type SelectedPick, type Thread,
-  type VersionBase, baseHeadOf, baseLane, judgedAs, levelOn, ownsLane, withoutInvisible, askedAuthors,
+  type VersionBase, baseHeadOf, baseLane, isMyHost, judgedAs, levelOn, ownsLane, withoutInvisible, askedAuthors,
 } from '@avec/protocol';
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
@@ -126,9 +126,12 @@ const KEEP_VERSIONS = 50;
  * The one rule for whether a lane is this Mac's own: born here (no host), or named as this Mac's by the room. Every
  * check that something is local asks this.
  */
-export function isHere(lane: Lane | undefined, here: { host?: string }): lane is Lane {
-  return !!lane && (lane.host === undefined || lane.host === here.host);
+export function isHere(lane: Lane | undefined, here: Here): lane is Lane {
+  return !!lane && (lane.host === undefined || isMyHost(here, lane.host));
 }
+
+/** Who a room says this Mac is: its name there, its owner, and the canvas's owner. */
+export interface RoomIdentity { host: string; owner: { id: string; name: string }; canvasOwner?: string }
 
 export class Lanes {
   readonly store: Store;
@@ -188,6 +191,41 @@ export class Lanes {
    * that itself; it does not take the room's word for it.
    */
   here: Here = {};
+  /**
+   * A room told this Mac who it is there (its welcome's `you`): kept by canvas, and `here` gathers every host and
+   * owner id. The first room ever, or the one the log shared before canvases were counted apart, stays `here.host`:
+   * the name this Mac's one set of levels is kept under (`hostOf`). `localOwner`: this Mac's own page's name for its owner.
+   */
+  knowRoom(canvasId: string, you: RoomIdentity, localOwner: Id): void {
+    this.store.setMeta(`identity:${canvasId}`, JSON.stringify(you));
+    if (you.canvasOwner) this.store.setMeta(`canvasOwner:${canvasId}`, you.canvasOwner);
+    else this.store.deleteMeta(`canvasOwner:${canvasId}`);
+    if (!this.store.meta('identity') || this.store.meta('canvasId') === canvasId) {
+      this.store.setMeta('identity', JSON.stringify(you));
+      this.store.setMeta('canvasId', canvasId);
+      if (you.canvasOwner) this.store.setMeta('canvasOwner', you.canvasOwner);
+    }
+    this.loadHere(localOwner);
+  }
+
+  /** Who this Mac is in a canvas's room, as its welcome said. */
+  identityIn(canvasId: string): RoomIdentity | undefined {
+    const own = this.store.meta(`identity:${canvasId}`) ?? (this.store.meta('canvasId') === canvasId ? this.store.meta('identity') : undefined);
+    try { return own ? JSON.parse(own) as RoomIdentity : undefined; } catch { return undefined; }
+  }
+
+  /** `here` from what the rooms said: every name this Mac has, every id its owner goes by. */
+  loadHere(localOwner: Id): void {
+    const all: RoomIdentity[] = [];
+    for (const key of ['identity', ...this.store.metaPrefixed('identity:').map(([k]) => k)]) {
+      try { const you = JSON.parse(this.store.meta(key) ?? 'null') as RoomIdentity | null; if (you?.host) all.push(you); } catch { /* Not readable: left out. */ }
+    }
+    const primary = all[0];
+    this.here = primary
+      ? { host: primary.host, hosts: new Set(all.map((y) => y.host)), owners: new Set([localOwner, ...all.map((y) => y.owner.id)]) }
+      : { owners: new Set([localOwner]) };
+  }
+
   /**
    * A session showed itself in one of this Mac's projects: a hook from its folder, an edit of a file in it, a shell
    * command naming its folder (runs.ts).

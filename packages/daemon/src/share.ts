@@ -228,15 +228,12 @@ export class Share {
         hello = false;
         // Which Mac the room takes this for, and who its owner is there. Remembered, so the owner's own
         // comments on the shared canvas are known as theirs even after a restart with no network.
-        if (message.you) {
-          this.#store.setMeta('identity', JSON.stringify(message.you));
-          this.#store.setMeta('canvasId', this.config.canvasId);
-          // Who owns the canvas: they may tidy this Mac's threads too, checked here by the room's own rule.
-          if (message.you.canvasOwner) this.#store.setMeta('canvasOwner', message.you.canvasOwner);
-          this.#lanes.here = { host: message.you.host, owners: new Set([this.#localOwner, message.you.owner.id]) };
-        }
+        // Who this Mac is in this room, and who owns the canvas: they may tidy this Mac's threads here too, checked by
+        // the room's own rule.
+        if (message.you) this.#lanes.knowRoom(canvasId, message.you, this.#localOwner);
         this.#workStatus = message.workStatus === true;
-        this.#sent = message.yours ?? 0;
+        // Where to carry on: the entry of this log the room's count for this Mac stands for.
+        this.#sent = this.#store.localFor(canvasId, message.yours ?? 0);
         this.#welcomed = true;
         this.#retry = 1000;
         this.#problem = undefined;
@@ -246,8 +243,10 @@ export class Share {
       } else if (message.t === 'forwarded') {
         // The room turned something of ours down: said in the log here, with why, and kept for the status.
         for (const no of message.refused ?? []) {
-          console.error(`${new Date().toISOString()} the room refused entry ${no.seq} of this Mac's log: ${no.reason}`);
-          this.#refused = { seq: no.seq, reason: no.reason, at: Date.now() };
+          // By the room's count for this Mac: said here by this log's own number.
+          const seq = this.#store.localFor(canvasId, no.seq);
+          console.error(`${new Date().toISOString()} the room refused entry ${seq} of this Mac's log: ${no.reason}`);
+          this.#refused = { seq, reason: no.reason, at: Date.now() };
         }
       } else if (message.t === 'entries') {
         if (hello) return;
@@ -371,7 +370,7 @@ export class Share {
           for (const entry of next) {
             // Progress from before it left the log: it goes up as live state now (`#sayProgress`), never as an entry.
             if (entry.op.type === 'work.updated' || entry.op.type === 'capture.updated') continue;
-            if (this.config.laneId && !projectOp(entry.op, this.config.laneId, this.#store.state, this.#removed, this.config.host)) continue;
+            if (this.config.laneId && !projectOp(entry.op, this.config.laneId, this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId))) continue;
             // An older share that names no lane: everything but worktree lanes, which the owner shares one by one.
             if (!this.config.laneId && this.#worktreeOp(entry.op)) continue;
             const shared = forShare(entry);
@@ -380,7 +379,8 @@ export class Share {
             if (this.#stopped || this.#ws !== ws || ws.readyState !== WebSocket.OPEN) return;
             // Publish metadata immediately, and each frame as soon as its image is available.
             // A slow image must never hold the project header or earlier completed frames hostage.
-            ws.send(JSON.stringify({ t: 'forward', entries: [shared] } satisfies ClientMessage));
+            // Under this room's own count (`outFor`): its gaps say nothing of the rest of this Mac.
+            ws.send(JSON.stringify({ t: 'forward', entries: [{ ...shared, seq: this.#store.outFor(this.config.canvasId, entry.seq) }] } satisfies ClientMessage));
             this.#sent = entry.seq;
           }
           this.#sent = next.at(-1)!.seq;

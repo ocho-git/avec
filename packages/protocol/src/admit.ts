@@ -3,7 +3,7 @@
 import { mayPropose, type Op } from './ops.ts';
 import type { Actor, Anchor } from './records.ts';
 import type { CanvasState } from './state.ts';
-import { judgedAs, levelOn, mayChangeThread, mayRemoveMark, ownsLane, type Here } from './permissions.ts';
+import { isMyHost, judgedAs, levelOn, mayChangeThread, mayRemoveMark, ownsLane, type Here } from './permissions.ts';
 import { deviceKeyOf, deviceSigOf } from './signing.ts';
 import { laneOfTake, runDeclined, runOpen } from './state.ts';
 import { parseMentions } from './text.ts';
@@ -59,7 +59,7 @@ export function admit(proposed: Op, state: CanvasState, me: Actor, hasImage: (ha
     }
     case 'grant.changed': {
       // Only a Mac's owner says what others may do on it.
-      const owns = me.kind === 'person' && typeof proposed.host === 'string' && (proposed.host === here.host ? (here.owners?.has(judged) ?? false) : Object.values(state.lanes).some((lane) => lane.host === proposed.host && lane.owner === judged));
+      const owns = me.kind === 'person' && typeof proposed.host === 'string' && (isMyHost(here, proposed.host) ? (here.owners?.has(judged) ?? false) : Object.values(state.lanes).some((lane) => lane.host === proposed.host && lane.owner === judged));
       if (!owns) return 'Only the owner of that Mac can change who may use it.';
       if (typeof proposed.person !== 'string' || proposed.person.length < 3 || proposed.person.length > 60) return 'No such person.';
       if (proposed.level !== 1 && proposed.level !== 2 && proposed.level !== 3) return 'A level is 1, 2 or 3.';

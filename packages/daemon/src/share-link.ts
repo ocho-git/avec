@@ -1,8 +1,8 @@
 // Local-only linking coordinator. Device and host credentials never go to the canvas page.
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import type { ShareConfig } from './share.ts';
+import { readShareConfig, type ShareConfig } from './share.ts';
 
 export type LinkState =
   | { phase: 'idle' }
@@ -87,4 +87,17 @@ export function projectShare(home: string, laneId: string): ShareConfig | undefi
   try { const config = JSON.parse(readFileSync(file, 'utf8')) as ShareConfig;
     return config.laneId === laneId && typeof config.token === 'string' ? config : undefined;
   } catch { return; }
+}
+
+/**
+ * Every project's saved link (`share-<lane>.json`), paused ones too. A folder from before projects were linked one by
+ * one has only `share.json`: that one, then.
+ */
+export function savedShares(home: string): ShareConfig[] {
+  let names: string[] = [];
+  try { names = readdirSync(home).filter((n) => /^share-[A-Za-z0-9_-]+\.json$/.test(n)); } catch { /* No folder yet. */ }
+  const found = names.map((n) => projectShare(home, n.slice('share-'.length, -'.json'.length))).filter((c): c is ShareConfig => !!c);
+  if (found.length) return found.sort((a, b) => (a.laneId! < b.laneId! ? -1 : 1));
+  const legacy = readShareConfig(home);
+  return legacy ? [legacy] : [];
 }

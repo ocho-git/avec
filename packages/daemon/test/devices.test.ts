@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { signedText, type Actor, type DeviceKey, type LogEntry, type Op, type SignedOp } from '@avec/protocol';
+import { signedText, type Actor, type DeviceKey, type Lane, type LogEntry, type Op, type SignedOp } from '@avec/protocol';
 import { Approvals } from '../src/approvals.ts';
 import { Devices, deviceIdOf } from '../src/devices.ts';
 import { Lanes } from '../src/lanes.ts';
@@ -195,4 +195,39 @@ test('a signed yes held back past the owner’s no is not taken as Build it afte
   assert.equal(t.store.state.runs![t.lane.id]!.allowedAt, undefined);
   const after = { ...yes, after: declinedAt };
   assert.ok(t.fromRoom(jip, { ...after, signed: signOp(after, fromJip) }), 'Build it after all, given on the card said no to');
+});
+
+test('one canvas’s room cannot speak for another canvas’s projects, for a project not shared to it, or for this Mac’s name there', () => {
+  const t = setup();
+  const me = { owner: { id: 'p_jip', name: 'Jip' } };
+  t.lanes.knowRoom('cv_a', { host: 'host_mac', ...me }, 'p_local');
+  t.lanes.knowRoom('cv_b', { host: 'host_mac2', ...me }, 'p_local');
+  assert.deepEqual([...t.lanes.here.hosts!].sort(), ['host_mac', 'host_mac2']);
+  // This Mac's project is shared to A only.
+  t.devices.sharedOn = (canvas) => (canvas === 'cv_a' ? [t.lane.id] : []);
+  const seq = { cv_a: 0, cv_b: 0 } as Record<string, number>;
+  const from = (canvas: string, actor: Actor, op: Op) => t.store.copyDown({ seq: ++seq[canvas]!, at: Date.now(), actor, op }, canvas);
+  const thread = (id: string, laneId: string) => ({ type: 'thread.opened', thread: { id, anchor: { laneId }, status: 'open' as const, createdAt: 1 }, comment: { id: `c_${id}`, threadId: id, author: anna, text: 'hi', mentions: [], createdAt: 1 } }) as Op;
+  assert.ok(from('cv_a', anna, thread('th_000001', t.lane.id)), 'A may comment on the project shared to it');
+  assert.equal(from('cv_b', anna, thread('th_000002', t.lane.id)), undefined, 'B may not: it is not shared there');
+  assert.equal(from('cv_b', anna, { type: 'comment.added', comment: { id: 'c_000009', threadId: 'th_000001', author: anna, text: 'x', mentions: [], createdAt: 2 } }), undefined, 'nor answer in its threads');
+  assert.equal(from('cv_a', anna, { type: 'lane.registered', lane: { ...t.lane, title: 'Mine now' } }), undefined, 'no room says what this Mac’s own project is');
+  // Another Mac's project, sent by A: B may not speak for it.
+  const theirs: Lane = { id: 'lane_theirs', title: 'Garden', platform: 'web', repoRoot: '/g', branch: 'main', owner: 'p_anna', host: 'host_anna', createdAt: 1 };
+  assert.ok(from('cv_a', anna, { type: 'lane.registered', lane: theirs }));
+  assert.equal(t.store.canvasOfLane('lane_theirs'), 'cv_a');
+  assert.equal(from('cv_b', anna, { type: 'lane.registered', lane: { ...theirs, title: 'Taken' } }), undefined, 'B may not register it again');
+  assert.equal(from('cv_b', anna, thread('th_000003', 'lane_theirs')), undefined, 'nor comment on it');
+  assert.ok(from('cv_a', anna, thread('th_000004', 'lane_theirs')), 'A still may');
+  // A grant for this Mac under B's name, sent by A, even signed by the owner's trusted browser: refused.
+  const b = browser();
+  from('cv_a', jip, { type: 'device.offered', personId: 'p_jip', deviceId: b.id, publicKey: b.key, name: 'Safari' });
+  t.devices.trust(b.id);
+  const grant = { type: 'grant.changed', host: 'host_mac2', person: 'p_anna', level: 2 } as const;
+  assert.equal(from('cv_a', jip, { ...grant, signed: signOp(grant, b, Date.now(), 'cv_a') }), undefined, 'a grant under another room’s name');
+  const own = { ...grant, host: 'host_mac' } as const;
+  assert.ok(from('cv_a', jip, { ...own, signed: signOp(own, b, Date.now(), 'cv_a') }), 'its own name there, signed: taken');
+  // A signature made for B is not one for A.
+  const replay = { ...own, level: 3 } as const;
+  assert.equal(from('cv_a', jip, { ...replay, signed: signOp(replay, b, Date.now() + 1, 'cv_b') }), undefined, 'signed for another canvas');
 });

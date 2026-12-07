@@ -8,10 +8,11 @@
 // agent off.
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import {
-  deviceCode, deviceIdFromHash, deviceKeyText, judgedAs, laneOfTake, mayChangeThread, own, ownsLane, signedText, SIGNATURE_MAX_AGE_MS,
+  deviceCode, deviceIdFromHash, deviceKeyText, isMyHost, judgedAs, laneOfTake, mayChangeThread, own, ownsLane, signedText, SIGNATURE_MAX_AGE_MS,
   type DeviceKey, type Id, type Lane, type LogEntry, type SignedOp,
 } from '@avec/protocol';
 import type { Lanes } from './lanes.ts';
+import { lanesOfOp } from './share-scope.ts';
 import type { Store, TrustedDevice } from './store.ts';
 
 const system = { kind: 'system' } as const;
@@ -99,14 +100,14 @@ export class Devices {
   }
 
   /** Why a signed answer from `person` is not taken, or undefined when it is. */
-  #unsigned(op: SignedOp, person: Id): string | undefined {
+  #unsigned(op: SignedOp, person: Id, canvas: string): string | undefined {
     const signed = op.signed;
     if (!signed) return 'Not signed by a browser this Mac trusts.';
     const device: TrustedDevice | undefined = this.store.trustedDevice(signed.device);
     if (!device || device.personId !== person) return 'Signed by a browser this Mac does not trust.';
     const age = this.#now() - signed.at;
     if (age > SIGNATURE_MAX_AGE_MS || age < -60_000) return 'The signature is too old.';
-    const canvasId = this.#canvasId();
+    const canvasId = canvas;
     if (!canvasId) return 'This Mac shares no canvas.';
     if (this.store.meta(`signature-used:${signed.sig}`) !== undefined) return 'That signature was used already.';
     if (!verifySigned(op, canvasId, signed.at, signed.sig, device.publicKey)) return 'The signature does not match.';
@@ -114,8 +115,47 @@ export class Devices {
     return undefined;
   }
 
-  /** The room gate (Store.roomGate): the entry to copy down, or why it is left out. */
-  gate = (entry: LogEntry): LogEntry | string => {
+  /**
+   * The projects shared to a canvas, by lane id: set by the daemon, which holds the shares. Undefined while it does not
+   * say (tests of one share): then only the other checks apply.
+   */
+  sharedOn: ((canvasId: string) => readonly Id[] | undefined) | undefined;
+
+  /**
+   * Why an entry from one canvas's room speaks for something that is not that canvas's: one of this Mac's projects not
+   * shared there, a project another room sent, or this Mac's name in another room. Undefined when it does not.
+   */
+  #elsewhere(entry: LogEntry, canvas: string): string | undefined {
+    const { op } = entry;
+    const state = this.store.state;
+    const removed = new Map<string, string>();
+    if (op.type === 'stroke.removed') { const id = state.strokes[op.strokeId]?.anchor.laneId; if (id) removed.set(op.strokeId, id); }
+    if (op.type === 'media.removed') { const id = state.media[op.mediaId]?.laneId; if (id) removed.set(op.mediaId, id); }
+    const lanes = lanesOfOp(op, state, removed);
+    if (lanes !== 'none') {
+      const shared = this.sharedOn?.(canvas);
+      for (const id of lanes) {
+        if (id === undefined) continue; // Something this log does not know: it changes nothing here.
+        const lane = own(state.lanes, id);
+        if (this.lanes.isLocal(lane) || (!lane && shared?.includes(id))) {
+          if (shared && !shared.includes(id)) return 'That project is not shared to this canvas.';
+          if (op.type === 'lane.registered') return 'Only this Mac says what its own projects are.';
+          continue;
+        }
+        const from = this.store.canvasOfLane(id);
+        if (lane && from !== undefined && from !== canvas) return 'That project belongs to another canvas.';
+      }
+      return undefined;
+    }
+    if (op.type === 'grant.changed' && isMyHost(this.lanes.here, op.host) && op.host !== (this.lanes.identityIn(canvas)?.host ?? this.lanes.here.host)) return 'A grant for this Mac under another canvas’s name.';
+    return undefined;
+  }
+
+  /** The room gate (Store.roomGate): the entry to copy down, or why it is left out. `canvasId`: whose room sent it. */
+  gate = (entry: LogEntry, canvasId = ''): LogEntry | string => {
+    const canvas = canvasId || this.#canvasId() || '';
+    const elsewhere = this.#elsewhere(entry, canvas);
+    if (elsewhere) return elsewhere;
     const { op, actor } = entry;
     const state = this.store.state;
     const here = this.lanes.here;
@@ -126,12 +166,12 @@ export class Devices {
         const lane = this.#local(state.approvals[op.requestId]?.laneId);
         if (!lane) return entry;
         if (!person || !ownsLane(lane, person, here)) return 'Only this Mac’s owner answers for its agents.';
-        return this.#unsigned(op, person) ?? entry;
+        return this.#unsigned(op, person, canvas) ?? entry;
       }
       case 'grant.changed': {
-        if (op.host !== here.host) return entry;
+        if (!isMyHost(here, op.host)) return entry;
         if (!person || !here.owners?.has(person)) return 'Only this Mac’s owner says who may use it.';
-        const why = this.#unsigned(op, person);
+        const why = this.#unsigned(op, person, canvas);
         if (why) return why;
         // Never older than a grant taken before, so an old signature cannot undo a newer grant.
         const key = `grant-signed:${op.person}`;
@@ -150,14 +190,14 @@ export class Devices {
         // Bound to the card it was given on, as it was then: a yes held back past a no is not Build it after all.
         if (op.signed && op.card === undefined) return 'This page is older than its Mac. Reload it, then answer again.';
         if (op.signed && card && (op.card !== card.at || (op.type === 'run.allowed' && op.after !== card.declinedAt))) return 'That card changed since. Look at it again, then answer.';
-        return this.#unsigned(op, person) ?? entry;
+        return this.#unsigned(op, person, canvas) ?? entry;
       }
       case 'thread.resolved':
       case 'thread.reopened':
       case 'thread.released': {
         const thread = own(state.threads, op.threadId);
         if (!thread || !this.#local(thread.anchor.laneId)) return entry;
-        const canvasOwner = person !== undefined && person === this.store.meta('canvasOwner');
+        const canvasOwner = person !== undefined && person === (this.store.meta(`canvasOwner:${canvas}`) ?? ([undefined, canvas].includes(this.store.meta('canvasId')) ? this.store.meta('canvasOwner') : undefined));
         return person && mayChangeThread(state, op.threadId, person, here, canvasOwner) ? entry : 'Only whoever started this thread, the owner of this Mac, or the canvas’s owner can change it.';
       }
       // What this Mac's own agents did, and which of its changes wait, is said by this Mac alone: another Mac's word

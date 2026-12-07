@@ -65,7 +65,7 @@ test('button linking activates without restart and sends only the chosen project
     releaseUpload();
     // The project, its picture, and the project again, now naming the repository's canvas.
     await until(async () => (await status()).connected === true && forwarded.length === 3);
-    assert.equal((await status('private')).phase, 'other');
+    assert.equal((await status('private')).phase, 'idle', 'another project may be shared beside it, by a link of its own');
     assert.ok(!JSON.stringify(await status()).includes('private-host'));
     assert.deepEqual(forwarded.map(e => e.op.type).sort(), ['frame.captured', 'lane.registered', 'lane.registered']);
     assert.equal(forwarded.filter(e => e.op.type === 'lane.registered').map(e => (e.op as { lane: { repo?: string } }).lane.repo).at(-1), 'c_test', 'the project names its repository’s canvas');

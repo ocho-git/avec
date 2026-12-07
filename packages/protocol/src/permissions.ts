@@ -10,7 +10,15 @@ export interface Here {
   host?: Id;
   /** Ids this Mac's owner goes by: the signed-in person, and the Mac's own local name for them. */
   owners?: ReadonlySet<Id>;
+  /**
+   * Every name the rooms give this Mac, `host` among them: one per canvas it shares a project to. A lane named by any
+   * of them is this Mac's. Levels are this Mac's, one per person, kept under `host` (`hostOf`).
+   */
+  hosts?: ReadonlySet<Id>;
 }
+
+/** Whether `host` is one of this Mac's names in a room. */
+export const isMyHost = (here: Here, host: Id | undefined): boolean => host !== undefined && (host === here.host || (here.hosts?.has(host) ?? false));
 
 /** Who a change from the canvas beside a Claude chat is judged as, on every Mac: nobody with a grant. */
 export const PANE_PERSON = 'p_claudepane';
@@ -24,12 +32,13 @@ export function judgedAs(author: { kind: string; id?: Id; pane?: boolean }): Id 
   return author.pane === true ? `${PANE_PERSON}:${author.id ?? ''}` : author.id;
 }
 
-export const hostOf = (lane: Lane | undefined, here: Here = {}): Id | undefined => lane?.host ?? here.host;
+/** The host whose grants judge people on `lane`: its own Mac's, and on this Mac, under whichever room names it, this Mac's one set (`here.host`). */
+export const hostOf = (lane: Lane | undefined, here: Here = {}): Id | undefined => (lane?.host !== undefined && !isMyHost(here, lane.host) ? lane.host : here.host);
 
 /** Whether `person` owns the Mac that hosts `lane`. */
 export function ownsLane(lane: Lane | undefined, person: Id, here: Here = {}): boolean {
   if (!lane) return false;
-  return lane.owner === person || (lane.host === undefined && (here.owners?.has(person) ?? false)) || (lane.host !== undefined && lane.host === here.host && (here.owners?.has(person) ?? false));
+  return lane.owner === person || (lane.host === undefined && (here.owners?.has(person) ?? false)) || (lane.host !== undefined && isMyHost(here, lane.host) && (here.owners?.has(person) ?? false));
 }
 
 /**

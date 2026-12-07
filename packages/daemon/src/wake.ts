@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { own, judgedAs, levelOn, ownsLane, restrictedWordsOf, type CanvasState, type Comment, type Here, type Id, type Lane, type LogEntry } from '@avec/protocol';
 import { DEFAULT_CLAUDE_MODEL, spawnWith } from './iterate.ts';
-import type { Lanes } from './lanes.ts';
+import { isHere, type Lanes } from './lanes.ts';
 import type { Store } from './store.ts';
 
 const system = { kind: 'system' } as const;
@@ -80,7 +80,7 @@ export class Wakes {
     const laneId = entry.op.laneId;
     const lane = own(this.store.state.lanes, laneId);
     // Only lanes of this Mac.
-    if (!lane || (lane.host !== undefined && lane.host !== this.lanes.here.host)) return;
+    if (!lane || !isHere(lane, this.lanes.here)) return;
     const who = entry.actor;
     if (who.kind !== 'person' || levelOn(this.store.state, lane, who.id, this.lanes.here) < 3) {
       this.#say(laneId, null, 'Only people who may start processes on this Mac can wake its agent.');

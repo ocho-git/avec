@@ -169,7 +169,7 @@ test('after time apart both sides catch up, and nothing arrives twice', async ()
   }
   assert.equal(pictures.size, before, 'no picture is sent again');
   assert.deepEqual(kept.map((e) => e.op.type), ['lane.registered', 'version.created', 'frame.captured', 'thread.opened', 'thread.opened', 'thread.opened', 'turn.started', 'turn.ended']);
-  assert.deepEqual(kept.filter((e) => e.origin).map((e) => e.origin!.seq), [1, 2, 3, 6, 7], 'the Mac\'s own entries, by its own numbers; its numbers 4 and 5 were comments from the room');
+  assert.deepEqual(kept.filter((e) => e.origin).map((e) => e.origin!.seq), [1, 2, 3, 4, 5], 'the Mac\'s own entries, by this room\'s count for it: its log\'s 4 and 5 were comments from the room, and leave no gap');
   assert.ok(local < 8);
 });
 
