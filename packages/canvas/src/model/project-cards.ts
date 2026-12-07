@@ -12,10 +12,13 @@ export interface ProjectCard extends CanvasCard {
   /** The project's worktrees on this Mac, by branch, newest first, each opening its own canvas: shown under it, never
    * as projects of their own. */
   branches?: { branch: string; href: string }[];
+  /** Where this project of this Mac is shared: its canvas, and a way to stop, for the Mac's owner. */
+  shared?: { href: string; site: string; connected: boolean; stop?: () => Promise<void> };
 }
 export interface SharedProjects {
   home: string;
-  projects: { id: string; name: string; href: string; connected: boolean }[];
+  /** One per shared project, by the project it shares (`project`) when the Mac says. */
+  projects: { id: string; name: string; href: string; connected: boolean; project?: string }[];
 }
 export function localProjectCard(state: CanvasState, lane: Lane, search: string, imageBase: string): ProjectCard {
   // A website's card shows its home page, as wide as it was captured; anything else, the newest picture.

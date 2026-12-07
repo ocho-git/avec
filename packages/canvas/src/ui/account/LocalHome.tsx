@@ -38,9 +38,25 @@ export function LocalHome({ state, imageBase, note, store }: { state: CanvasStat
       window.removeEventListener('focus', refresh);
     };
   }, [imageBase]);
-  const projects = localProjects(state.lanes).map((lane) => localProjectCard(state, lane, location.search, imageBase));
+  const ownerPage = !!store?.ownerPage();
+  const [stopping, setStopping] = useState<string | null>(null);
+  const stop = useCallback(async (laneId: string) => {
+    setStopping(laneId);
+    try {
+      await fetch(`${imageBase}/projects/${encodeURIComponent(laneId)}/share/stop`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      setShared((now) => ({ ...now, projects: now.projects.filter((p) => p.project !== laneId) }));
+    } catch { /* The next refresh says how it stands. */ } finally { setStopping(null); }
+  }, [imageBase]);
+  // Each local project says where it is shared, one line under its card; a share of no project here stays a card.
+  const byProject = new Map(shared.projects.filter((p) => p.project).map((p) => [p.project!, p]));
+  const projects = localProjects(state.lanes).map((lane) => {
+    const card = localProjectCard(state, lane, location.search, imageBase);
+    const to = byProject.get(lane.id);
+    if (!to) return card;
+    return { ...card, shared: { href: to.href, site: siteOf(to.href), connected: to.connected, ...(ownerPage && stopping !== lane.id ? { stop: () => stop(lane.id) } : {}) } };
+  });
   const cover = projects.find((p) => p.cover)?.cover;
-  const linked: ProjectCard[] = shared.projects.map((project) => ({
+  const linked: ProjectCard[] = shared.projects.filter((p) => !p.project || !projects.some((c) => c.id === p.project)).map((project) => ({
     id: project.id, name: project.name, role: 'member', href: project.href,
     imageBase, detail: project.connected ? 'Shared · Linked to this Mac' : 'Shared · Reconnecting',
     // Local stills already mirrored to this linked room work without cross-site image cookies.
@@ -50,6 +66,11 @@ export function LocalHome({ state, imageBase, note, store }: { state: CanvasStat
 }
 
 const LOCAL_ME = 'p_local';
+
+/** A link's site as people say it: `avec.dev`. */
+function siteOf(href: string): string {
+  try { return new URL(href).host; } catch { return 'the shared canvas'; }
+}
 const NOTHING: Readonly<Record<string, 'silent' | 'restart'>> = {};
 
 /** What waits on the owner across projects, with its answers: the Mac's own page only. */
