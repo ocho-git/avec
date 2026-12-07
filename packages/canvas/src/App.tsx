@@ -1,7 +1,7 @@
 import { representativeWebScreens, webTemplateGroups } from '@avec/protocol';
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { projectId, projectStorage, projectUrl } from './model/projects.ts';
 import { friendFirstLook, friendLevelChanged } from './model/friend.ts';
 import { LocalHome } from './ui/account/LocalHome.tsx';
@@ -35,7 +35,9 @@ import { visibleRegions } from './regions.ts';
 import type { PinLook, PinView, Selection } from './selection.ts';
 import type { CanvasStore } from './store/store.ts';
 import { CommentsPanel } from './ui/CommentsPanel.tsx';
-import { ChevronDown, CloseIcon, CommentsIcon, PeopleIcon, PhoneIcon, ShareIcon } from './ui/icons.tsx';
+import { ChevronDown, CloseIcon, CommentsIcon, MoreDotsIcon, PeopleIcon, PhoneIcon, ShareIcon } from './ui/icons.tsx';
+import { barParts, nextBarLevel } from './model/bar.ts';
+import { BELOW_BARS, threadHome } from './ui/anchor-place.ts';
 import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, heldChangeForMe, heldLine, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
 import { freshPings, needsSeen, peopleInLog, pingWords } from './model/pings.ts';
@@ -1450,6 +1452,20 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     }
     return null;
   }, [draft, draftPlaced, selection, pins, layout, selectedMedia, selectedFrame]);
+  // A thread with no place on the canvas, or no room beside an open panel, opens in the comments panel in place of
+  // the list. Opened there once; the panel closed under it closes it.
+  const laneCapture = lane ? state.captures?.[lane.id] : undefined;
+  const threadInPanel = !!selectedThread && selection?.kind === 'thread' && threadHome({ pinned: panelTarget !== null, narrow, page: controller.viewSize.width, dock: dock.right }) === 'panel';
+  const panelThread = useRef<string | null>(null);
+  useEffect(() => {
+    const id = threadInPanel ? selectedThread!.id : null;
+    if (id && panelThread.current !== id) {
+      setSide(null);
+      showSim(false);
+      setPanels((p) => (narrow ? { navigator: false, comments: true, versions: false } : { ...p, comments: true }));
+    } else if (id && rightTab !== 'comments') setSelection(null);
+    panelThread.current = id;
+  }, [threadInPanel, selectedThread?.id, rightTab, narrow, showSim]);
   const drawingWhere = draftPlaced
     ? [map?.screens.find((x) => x.id === draftPlaced.frame.subject.screenId)?.title ?? draftPlaced.frame.subject.screenId, frameLines(draftPlaced.frame, map, undefined, '', true).state].filter(Boolean).join(' · ')
     : 'On the canvas';
@@ -1465,6 +1481,77 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   if (rightTab !== null) rightLast.current = rightTab;
   const rightShown = useRailMotion(rightRail, rightTab !== null);
   const rightNow = rightTab ?? (rightShown ? rightLast.current : null);
+  // The top-right bar is one row at every width: it gives things up in a fixed order until it fits (see model/bar.ts).
+  // Measured before paint, so a step never shows; anything that changes what it holds starts it from everything again.
+  const rightHead = useRef<HTMLElement>(null);
+  const [barLevel, setBarLevel] = useState(0);
+  const [, setBarLook] = useState(0);
+  const [leftTight, setLeftTight] = useState(false);
+  const barKey = [rightNow, others.length, hs.status, canSim, room, !!lane, empty, narrow].join(':');
+  useLayoutEffect(() => setBarLevel(0), [barKey]);
+  // The page or the panel changing width (it opens and closes in steps): wider starts from everything again,
+  // narrower only looks again.
+  // Watched from when the panel is first drawn (the page may start without it), and again if it is drawn anew.
+  const [barRail, setBarRail] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => { if (rightRail.current !== barRail) setBarRail(rightRail.current); });
+  useEffect(() => {
+    const el = barRail;
+    if (!el) return;
+    let last = el.offsetWidth;
+    const look = () => {
+      const width = el.offsetWidth;
+      if (width > last) setBarLevel(0);
+      else setBarLook((n) => n + 1);
+      last = width;
+    };
+    // The page itself: a bar sized to what it shows does not grow by itself, so it starts from everything.
+    const page = () => setBarLevel(0);
+    const observer = new ResizeObserver(look);
+    observer.observe(el);
+    addEventListener('resize', page);
+    return () => { observer.disconnect(); removeEventListener('resize', page); };
+  }, [barRail]);
+  // What is in the row can grow without this page drawing again (faces arriving, a font loading): look again then.
+  const barItems = useRef<ResizeObserver | null>(null);
+  useEffect(() => () => barItems.current?.disconnect(), []);
+  useLayoutEffect(() => {
+    const el = rightHead.current;
+    if (!el) return;
+    barItems.current ??= new ResizeObserver(() => setBarLook((n) => n + 1));
+    for (const c of el.querySelectorAll('.bar-panels > *, .rail-trail > *, .rail-people > *, .bar-agents > *')) barItems.current.observe(c);
+    // Nothing in the row shrinks but the status line, so a row that does not fit shows as something past its end,
+    // or as the trailing group running back over the panels' buttons.
+    const box = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const end = box.right - (parseFloat(style.paddingRight) || 0);
+    const start = el.querySelector('.bar-panels')?.getBoundingClientRect().right ?? box.left + (parseFloat(style.paddingLeft) || 0);
+    let over = el.scrollWidth > el.clientWidth + 1;
+    for (const c of el.querySelectorAll('.bar-panels > *')) if (c.getBoundingClientRect().right > end + 1) over = true;
+    for (const c of el.querySelectorAll('.rail-trail > :not(.bar-note)')) {
+      const r = c.getBoundingClientRect();
+      if (r.left < start - 1 || r.right > end + 1) over = true;
+    }
+    const next = nextBarLevel(barLevel, over);
+    if (next !== barLevel) return setBarLevel(next);
+    // The left bar takes what this one leaves. Too little for both its name and its version, it keeps the name
+    // (the version while an older one is shown).
+    const right = rightRail.current?.offsetWidth ?? 0;
+    const width = `${right}px`;
+    if (document.documentElement.style.getPropertyValue('--bar-right-w') !== width) document.documentElement.style.setProperty('--bar-right-w', width);
+    const tight = !!rightRail.current && innerWidth - 2 * 12 - 8 - right < 150;
+    if (tight !== leftTight) setLeftTight(tight);
+  });
+  const bar = barParts(barLevel);
+  const [barMore, setBarMore] = useState(false);
+  useEffect(() => { if (bar.inMore.length === 0) setBarMore(false); }, [bar.inMore.length]);
+  useEffect(() => {
+    if (!barMore) return;
+    const away = (e: Event) => { if (!(e.target instanceof Element && e.target.closest('.bar-more'))) setBarMore(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setBarMore(false); };
+    addEventListener('pointerdown', away);
+    addEventListener('keydown', esc);
+    return () => { removeEventListener('pointerdown', away); removeEventListener('keydown', esc); };
+  }, [barMore]);
   // Joined, on a wide page, the huddle's controls are a row of their own under the tabs; otherwise the join button sits by the faces.
   const joinedWide = hs.status === 'joined' && !narrow;
   const huddleBar = room ? (
@@ -1478,7 +1565,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         onShare={(on) => void huddle.setSharing(on)}
         onSameRoom={(on) => huddle.setSameRoom(on)}
         onOptions={chooseHuddleOptions}
-        compact={narrow}
+        compact={narrow || !bar.huddleLabel}
         others={huddlePeople.map((p) => p.name)}
         onFloat={canFloat() ? () => void float() : undefined}
     />
@@ -1561,7 +1648,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         onLooked={onLooked}
       />
       <aside ref={leftRail} className="dock rail rail-left" data-open={leftShown} aria-label="Canvas">
-        <header className="rail-head">
+        <header className="rail-head" data-tight={leftTight ? (picked !== null ? 'version' : 'name') : undefined}>
           {room || source === 'daemon' ? (
             // The logo goes up a level to all projects, on the website and on this Mac alike.
             <a href={room ? '/' : projectUrl(location.search)} className="bar-logo-link" aria-label="Your projects" title="Your projects">
@@ -1644,7 +1731,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             }}
           />
         )}
-        <header className="rail-head" data-tab={rightNow ?? undefined}>
+        <header className="rail-head" ref={rightHead} data-tab={rightNow ?? undefined} data-level={barLevel || undefined}>
           {(!empty || (room && status === 'ready')) && (
             <div className="bar-panels" role="group" aria-label="Panels">
               {!empty && (
@@ -1654,25 +1741,49 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                   {needs.size > 0 && <span className="bar-badge" data-urgent={urgent || undefined}>{needs.size}</span>}
                 </button>
               )}
-              {canSim && (
+              {canSim && (rightTab === 'simulator' || !bar.inMore.includes('simulator')) && (
                 <button type="button" className="icon-button" aria-pressed={rightTab === 'simulator'} onClick={() => showSim(!sim?.open)} aria-label="Simulator" title="Simulator, live  S">
                   <PhoneIcon />
                   <span className="tab-label" aria-hidden="true"><span><span>Simulator</span></span></span>
                 </button>
               )}
-              {room && (
+              {room && (peopleOpen || !bar.inMore.includes('sharing')) && (
                 <button type="button" className="icon-button" aria-pressed={peopleOpen} onClick={togglePeople} aria-label="Sharing" title="Sharing: who is on this canvas, and invites">
                   <PeopleIcon />
                   <span className="tab-label" aria-hidden="true"><span><span>Sharing</span></span></span>
                 </button>
               )}
+              {((canSim && rightTab !== 'simulator' && bar.inMore.includes('simulator')) || (room && !peopleOpen && bar.inMore.includes('sharing'))) && (
+                <span className="bar-more">
+                  <button type="button" className="icon-button" aria-expanded={barMore} onClick={() => setBarMore((m) => !m)} aria-label="More panels" title="More panels">
+                    <MoreDotsIcon />
+                  </button>
+                  {barMore && (
+                    <div className="bar-more-menu" role="menu">
+                      {canSim && rightTab !== 'simulator' && bar.inMore.includes('simulator') && (
+                        <button type="button" role="menuitem" className="bar-more-row" onClick={() => { setBarMore(false); showSim(!sim?.open); }}>
+                          <PhoneIcon />
+                          Simulator
+                        </button>
+                      )}
+                      {room && !peopleOpen && bar.inMore.includes('sharing') && (
+                        <button type="button" role="menuitem" className="bar-more-row" onClick={() => { setBarMore(false); togglePeople(); }}>
+                          <PeopleIcon />
+                          Sharing
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </span>
+              )}
             </div>
           )}
           <div className="rail-trail">
-            <span className="bar-note" role="status">
-              {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : heldNow ? heldLine(heldNow.owner, heldNow.answer) : ''}
+            {/* What the canvas as a whole is doing, once: the connection, a change held, the stills being refreshed. */}
+            <span className="bar-note" role="status" title={laneCapture?.phase === 'failed' && laneCapture.note ? laneCapture.note : undefined}>
+              {status === 'reconnecting' ? 'Reconnecting' : status === 'failed' && source !== 'fixture' ? 'Not connected' : source === 'fixture' && !empty && !narrow ? 'Sample stills' : heldNow ? heldLine(heldNow.owner, heldNow.answer) : laneCapture?.phase === 'failed' ? 'Screen refresh failed · older screens shown' : laneCapture?.phase === 'updating' ? 'Updating screens' : ''}
             </span>
-            {lane && source !== 'fixture' && (['claude', 'codex'] as const).map((agent) => (
+            {lane && source !== 'fixture' && <div className="bar-agents" data-stacked={bar.stacked || undefined}>{(['claude', 'codex'] as const).map((agent) => (
               <AgentFace
                 key={agent}
                 state={state}
@@ -1693,11 +1804,11 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                 {...(viewer.me === null || maySeeChat(state, lane, viewer.me, viewer.here) ? { chat: { open: rightTab === 'chat' && chatAgent === agent, toggle: () => { if (rightTab === 'chat' && chatAgent !== agent) setChatAgent(agent); else { setChatAgent(agent); toggleSide('chat'); } } } } : {})}
                 asks={agent === 'codex' ? conversationViews.get(`${lane.id}:codex`)?.status?.requests?.length : myPings.filter((p) => p.ping.kind === 'approval' && state.approvals[p.ping.commentId]?.laneId === lane.id).length}
               />
-            ))}
+            ))}</div>}
             {room && (others.length > 0 || hs.status !== 'idle') && (
               <div className="rail-people">
               {!joinedWide && huddleBar}
-              {!narrow &&  <LiveFaces huddle={huddle} inHuddle={inHuddleIds} people={others} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
+              {!narrow &&  <LiveFaces huddle={huddle} inHuddle={inHuddleIds} people={others} max={bar.stacked ? 1 : 4} following={following?.personId ?? null} onFollow={(p) => followPerson(p ? { personId: p.person.id, name: p.person.name } : null)} />}
               </div>
             )}
             {!room && source === 'daemon' && (
@@ -1730,7 +1841,21 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           />
         )}
         {rightNow === 'comments' && !empty && (
-          <CommentsPanel rows={rows} needs={needs} needed={needed} filter={inboxFilter} onFilter={setInboxFilter} showResolved={showResolved} onShowResolved={setShowResolved} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
+          threadInPanel && selectedThread ? (
+            <ThreadView
+              state={state}
+              thread={selectedThread}
+              imageBase={imageBase}
+              now={now}
+              propose={propose}
+              onClose={() => setSelection(null)}
+              onList={() => setSelection(null)}
+              onShowCompare={showCompare}
+              comparing={comparing}
+              onCopyLink={copyLink}
+              mayChange={mayChange(selectedThread.id)}
+            />
+          ) : <CommentsPanel rows={rows} needs={needs} needed={needed} filter={inboxFilter} onFilter={setInboxFilter} showResolved={showResolved} onShowResolved={setShowResolved} openThreadId={selection?.kind === 'thread' ? selection.threadId : undefined} now={now} onOpen={openThreadFromList} />
         )}
         {rightNow === 'simulator' && room && lane?.host && (
           <SharedSimPanel
@@ -1788,10 +1913,10 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       ) : null}
 
       {(
-        <Anchored controller={controller} target={panelTarget} narrow={narrow} top={12 + (picked !== null ? 44 : 0)} reserve={{ right: dock.right, bottom: dock.bottom + (narrow ? 0 : 56) }}>
+        <Anchored controller={controller} target={panelTarget} narrow={narrow} top={BELOW_BARS + (picked !== null ? 44 : 0)} reserve={{ right: dock.right, bottom: dock.bottom + (narrow ? 0 : 56) }}>
           {draft && lane ? (
             <DrawingComposer lane={lane} where={drawingWhere} count={draft.strokes.length} onSend={sendDrawing} onClose={() => setDraft(null)} />
-          ) : selectedThread ? (
+          ) : selectedThread && !threadInPanel ? (
             <ThreadView
               state={state}
               thread={selectedThread}

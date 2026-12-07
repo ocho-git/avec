@@ -163,6 +163,13 @@ export const KeepIcon = () => (
   </Icon>
 );
 
+/** Three dots: more of the bar, behind a button. */
+export const MoreDotsIcon = () => (
+  <Icon>
+    <path d="M5.5 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM18.5 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z" />
+  </Icon>
+);
+
 /** People: who is on this canvas. */
 export const PeopleIcon = () => (
   <Icon>
