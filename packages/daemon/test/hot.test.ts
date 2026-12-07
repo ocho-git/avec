@@ -422,6 +422,20 @@ test('a state is opened through the host’s request folder, never a link iOS ma
   assert.equal(s.sim.calls.filter((c) => c[0] === 'launch' && c.length === 3).length, 1, 'brought to the front once, without a relaunch');
 });
 
+test('a size drawn after the flows reaches the host: it is brought forward, not left suspended behind the app', async () => {
+  const s = setup();
+  await running(s);
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const own = ownSize({ width: 402, height: 874 })!;
+  await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, versionId, [own], own);
+  s.sim.away();
+  s.hot.behind(s.lane.id);
+  const se = otherSizes(own, IPHONE_SIZES).find((size) => size.name === 'iPhone SE 3')!;
+  const drawn = await drawSizes(s.hot, s.store, s.lane, oneState, s.sim, versionId, [se]);
+  assert.deepEqual(drawn.problems, []);
+  assert.equal(drawn.frames.length, 2, 'light and dark of the one state');
+});
+
 test('a host behind another app is brought forward: a reload and a state opened after the flows were walked both reach it', async () => {
   const s = setup();
   writeFileSync(join(s.root, '.avec', 'host', 'PreviewHostApp.swift'), '// host\nINJECTION_BUNDLE_NOTIFICATION AvecSizes\n');

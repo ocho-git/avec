@@ -358,6 +358,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       built = await sim.queue.run(async () => { await gateSoon(lane); await assertCaptureTree(lane.repoRoot, capturedTree); return buildAndInstall(store.dir, lane, read.map, sim); });
       await assertCaptureTree(lane.repoRoot, capturedTree);
       flows = await captureFlows(store, lane, read.map, sim, built && { records, app: built.app }, capturedVersion);
+      // The app was in front for the flows: the host behind it is suspended and is brought forward when next asked.
+      hot.behind(lane.id);
       // Others on a shared canvas can pull this build and run it in their own simulator.
       const versionId = capturedVersion;
       if (built && share && versionId && read.map.app.bundleId) await share.publishBuild(lane.id, versionId, built.app, read.map.app.bundleId).catch((error) => console.error(`${new Date().toISOString()} the build was not published: ${error instanceof Error ? error.message : error}`));
@@ -396,6 +398,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if ('app' in what) {
       if (!map.app.bundleId) throw new Error('The map does not name the app.');
       await sim.queue.run(async () => { await gateSoon(lane); return sim.launch(map.app.bundleId!, map.app.launch ?? {}); });
+      hot.behind(lane.id);
       showing.set(sim.udid, { app: true });
       return 'app';
     }

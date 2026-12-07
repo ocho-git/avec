@@ -345,6 +345,11 @@ export class HotHosts {
     return { kind: 'reloaded', ms: Date.now() - started, files: checked.files.map((f) => relative(lane, f)) };
   }
 
+  /** Another app came to the front of this simulator (the app for flows, the live view): the host is behind it now. */
+  behind(laneId: string): void {
+    this.#front.delete(laneId);
+  }
+
   /** Brings the running host in front: a `launch` of a running app brings it forward without starting it again. */
   async #toFront(host: Host, key: string, sim: Sim): Promise<void> {
     await sim.simctl('launch', sim.udid, host.bundleId).catch(() => undefined);
@@ -464,6 +469,8 @@ export class HotHosts {
     const host = this.#hosts.get(lane.id);
     if (!host || !pictures.length) return [];
     if (!this.#options.mayRun(lane)) return [];
+    // A host behind another app is suspended by iOS and draws nothing (seen for a size picked after the flows).
+    if (!this.#front.has(lane.id)) await this.#toFront(host, lane.id, sim);
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const out = join(this.#options.home, 'hot', lane.id, 'sizes', id);
     const ask = join(host.requests, `${id}.sizes`);
