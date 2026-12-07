@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
-import { CHOSEN_MS, hintKeys, HOT_SETTINGS, HotHosts, IN_VIEW_MS, liveRects, MAX_CHOSEN, theGate } from '../src/capture/hot.ts';
+import { CHOSEN_MS, hintKeys, HOT_SETTINGS, HotHosts, IN_VIEW_MS, liveRects, MAX_CHOSEN, RELOAD_MAX_FILES, RELOAD_MAX_MS, theGate } from '../src/capture/hot.ts';
 import { buildPreviews, catchUp, exactSoon, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
@@ -1011,6 +1011,11 @@ test('past the cap of files changed since the build, or after a slow reload, the
   assert.equal((await t.hot.reload(t.lane, t.sim, edit(t.root))).kind, 'reloaded');
   const slow = await t.hot.reload(t.lane, t.sim, edit(t.root, 'title + "?"'));
   assert.ok(slow.kind === 'rebuild' && /the last reload took/.test(slow.reason), slow.kind === 'rebuild' ? slow.reason : slow.kind);
+});
+
+test('the caps: six files since the build, or a reload over five seconds (the 20-edit session took at most 4.5 s at six)', () => {
+  assert.equal(RELOAD_MAX_FILES, 6);
+  assert.equal(RELOAD_MAX_MS, 5000);
 });
 
 test('someone else’s hint keeps only pictures the map has, and the sizes chosen stay few', () => {

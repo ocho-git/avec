@@ -64,7 +64,7 @@ export const GONE_EVERY_MS = 2000;
  * Past this many files changed since the build, or a reload this slow, the next change is a build, which becomes the
  * new start: each reload compiles every file changed since the build again.
  */
-export const RELOAD_MAX_FILES = 8, RELOAD_MAX_MS = 6000;
+export const RELOAD_MAX_FILES = 6, RELOAD_MAX_MS = 5000;
 export const RELOAD_HOOK = 'INJECTION_BUNDLE_NOTIFICATION';
 
 export type ReloadResult =
