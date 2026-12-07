@@ -15,7 +15,7 @@ import { claudePluginInstalled, claudePluginVersion, codexPluginInstalled, insta
 import { hold, held, lockDaemon, release as releaseHold } from './hold.ts';
 import { setAutoUpdate } from '../../daemon/src/update.ts';
 import { RELEASE_PUBLIC_KEY } from '../../daemon/src/release-key.ts';
-import { swapReleases } from './release-links.ts';
+import { adoptPrevious, swapReleases } from './release-links.ts';
 import { agentSpecFor, clearRestarts, installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, pauseBeforeRestart, removeLaunchAgent, removeOldLaunchAgent, runByLaunchd, unloadLaunchAgent, type AgentSpec } from './launch-agent.ts';
 import { codexReady } from '../../daemon/src/codex/fetch.ts';
 
@@ -678,6 +678,7 @@ async function rollback(): Promise<void> {
   const install = thisInstall();
   if (install.kind !== 'release') { console.log(sourceAdvice(install.root)); return; }
   const prefix = install.prefix!;
+  adoptPrevious(prefix); // An update by Avec 0.4.1 kept no `previous`: the release it left is still there.
   if (!existsSync(join(prefix, 'previous'))) throw new Error('There is no earlier version to go back to.');
   const before = held(home);
   hold(home, 'updating');
@@ -700,6 +701,8 @@ async function rollback(): Promise<void> {
 /** The second half of `avec update`, run by the new release: re-pin the plugins and start the daemon again. */
 async function finishUpdate(): Promise<void> {
   const install = thisInstall(), from = option('--from');
+  // Run by the new release after an older one installed it: Avec 0.4.1's installer keeps no `previous`.
+  if (install.kind === 'release' && install.prefix && from) adoptPrevious(install.prefix, from);
   const root = marketplaceRoot();
   const problems: string[] = [];
   if (claudePluginInstalled()) {
