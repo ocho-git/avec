@@ -313,3 +313,15 @@ test('a held change: its Mac’s owner is sent why Avec could not read it; a fri
   assert.ok(hello.some((e) => e.op.type === 'run.waiting') && !JSON.stringify(hello).includes('Secret.swift'), 'nor what a page catches up on');
   assert.ok(JSON.stringify(room.hello(0, { kind: 'person', person: jip })).includes('Secret.swift'));
 });
+
+test('a Mac catching up sees what changed on its owner’s other Mac by name, and nobody else’s', () => {
+  const room = new Room('c1', storage());
+  const lane: Lane = { id: 'lane_laptop01', title: 'Kitchen', platform: 'ios', repoRoot: 'Kitchen', branch: 'main', owner: 'p_jip', createdAt: 0 };
+  room.forward('host_laptop', jip, [{ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane } }]);
+  const tree = 'a'.repeat(64);
+  room.forward('host_laptop', jip, [{ seq: 2, at: 2, actor: { kind: 'system' }, op: { type: 'run.waiting', laneId: lane.id, versionId: 'v_kitchen1', by: { id: 'p_anna', name: 'Anna' }, guarded: true, tree, changed: ['A.swift'] } as Op }]);
+  const waiting = (hello: ReturnType<Room['hostHello']>) => hello.flatMap((m) => (m.t === 'entries' ? m.entries : [])).find((e) => e.op.type === 'run.waiting')?.op as { changed?: string[] } | undefined;
+  assert.ok(waiting(room.hostHello('host_laptop', 0)) === undefined, 'its own entries are not sent back');
+  assert.deepEqual(waiting(room.hostHello('host_desk', 0, jip))?.changed, ['A.swift'], 'the same owner’s other Mac');
+  assert.equal(waiting(room.hostHello('host_anna', 0, anna))?.changed, undefined, 'another person’s Mac');
+});
