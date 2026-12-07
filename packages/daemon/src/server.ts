@@ -39,6 +39,7 @@ import { Lanes, type HookPayload } from './lanes.ts';
 import { parseInput } from './live.ts';
 import { sharedProjects } from './projects.ts';
 import { captureWeb, newWarmPages, webSnapshotFailures } from './capture/web.ts';
+import { WARM_IDLE_MS, warmLaneStays } from './capture/web-warm.ts';
 import { routeInventory } from './routes.ts';
 import { currentWebCapture, pendingWebSnapshots, webSnapshotSubjects, webSubjectKey } from './capture/web-budget.ts';
 import { WebProjects } from './web.ts';
@@ -171,8 +172,6 @@ export const FIRST_BUILD_WAITS = 'Its first build waits for your yes on the canv
 const WAITING_FOR_OWNER = FIRST_BUILD_WAITS;
 /** The previews that ran when Avec stopped for an update, for the new version to start again. */
 const RESUME_PREVIEWS = 'resume-previews.json';
-/** A web project's pages kept open for hot reload close once nobody has said for this long what they have in view. */
-export const WARM_IDLE_MS = 3 * 60_000;
 
 /** A request's address, or undefined for one that is not an address at all (`//`, for one). */
 function parseAddress(path: string | undefined, port: number): URL | undefined {
@@ -720,12 +719,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const webInterestAt = new Map<string, number>();
   const inView = (laneId: string) => Date.now() - (webInterestAt.get(laneId) ?? 0) < WARM_IDLE_MS ? webInterested.get(laneId) ?? [] : [];
   web.onServerExit = (laneId) => warmPages.dropLane(laneId);
-  const warmSweep = setInterval(guarded('closing idle warm pages', () => {
-    for (const laneId of warmPages.lanes()) {
-      const lane = own(store.state.lanes, laneId);
-      if (!lane || lane.retiredAt || !web.status(lane).running || !inView(laneId).length) warmPages.dropLane(laneId);
-    }
-  }), 30_000);
+  const warmSweep = setInterval(guarded('closing idle warm pages', () => warmPages.sweep((laneId) => {
+    const lane = own(store.state.lanes, laneId);
+    return warmLaneStays(lane, !!lane && web.status(lane).running, webInterestAt.get(laneId));
+  })), 30_000);
   warmSweep.unref();
   let closing = false;
   const captureJobs = new Set<Promise<void>>();

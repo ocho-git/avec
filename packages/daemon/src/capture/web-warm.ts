@@ -15,6 +15,10 @@ export const MAX_WARM_TOTAL = 24;
 export const LANDED_MS = 3_000;
 /** Once an update came, how long the HMR lines must stay quiet: Vite logs one line per module it updated. */
 export const SETTLE_MS = 250;
+/** A web project's pages kept open close once nobody has said for this long what they have in view. */
+export const WARM_IDLE_MS = 3 * 60_000;
+/** How long a subject whose warm page hung is taken cold only, before it is kept open again. */
+export const HUNG_BACKOFF_MS = 5 * 60_000;
 /** How long a warm page may take to answer whether it can be trusted; a page that hangs is closed then. */
 export const CHECK_MS = 5_000;
 /** What a dev server says in the page's console once an update is applied: Vite, Next and webpack's own lines. */
@@ -32,6 +36,8 @@ export interface Warm {
   url: string;
   /** The tree of the version its last still showed. */
   tree: string;
+  /** When its last still was taken. */
+  shotAt: number;
   /** When each HMR line came. */
   lines: number[];
   /** The paths it loaded from its own origin (its modules, on Vite), and whether Vite serves it. */
@@ -59,14 +65,25 @@ export function watchModules(page: Page, origin: string): Set<string> {
 }
 
 /**
- * The changed files (repository paths) a warm page could show. On Vite, only those it loaded as modules; elsewhere
- * (Next, webpack: bundles, no paths) every changed file but the map and notes, so an update must come for each change.
+ * Files Vite does not serve as modules of their own but that change what a page shows: a stylesheet pulled in by
+ * `@import`, the page's HTML, a build or style config, the environment.
  */
-export function relevant(warm: Pick<Warm, 'modules'>, root: string, changed: readonly string[]): string[] {
+const UNSEEN = /\.(css|scss|sass|less|styl|stylus|pcss|postcss|html?)$|(^|\/)[^/]*\.config\.[cm]?[jt]s$|(^|\/)(package\.json|tsconfig[^/]*\.json|\.env[^/]*|\.browserslistrc|\.postcssrc[^/]*)$/i;
+
+/**
+ * The changed files (repository paths) a warm page could show, or undefined when that cannot be told (it is taken
+ * cold). On Vite, those it loaded as modules, and none it did not but a stylesheet, HTML or config file, which it may
+ * show without having loaded it by that path; elsewhere (Next, webpack: bundles, no paths) every changed file but the
+ * map and notes, so an update must come for each change.
+ */
+export function relevant(warm: Pick<Warm, 'modules'>, root: string, changed: readonly string[] | undefined): string[] | undefined {
+  if (!changed) return undefined;
   const files = changed.filter((f) => !f.startsWith('.avec/') && !/\.(md|txt)$/i.test(f));
   if (!warm.modules.has('/@vite/client')) return files;
   const paths = [...warm.modules].filter((m) => /\.[^/]+$/.test(m));
-  return files.filter((f) => paths.some((m) => (m.startsWith('/@fs/') ? m.slice(4) === join(root, f) : `/${f}`.endsWith(m))));
+  const loaded = (f: string) => paths.some((m) => (m.startsWith('/@fs/') ? m.slice(4) === join(root, f) : `/${f}`.endsWith(m)));
+  if (files.some((f) => !loaded(f) && UNSEEN.test(f))) return undefined;
+  return files.filter(loaded);
 }
 
 /** The files that differ between two trees (kept in Avec's own git store, as versions are). */
@@ -77,12 +94,15 @@ export async function changedFiles(root: string, from: string, to: string): Prom
 
 /**
  * Whether the page took the update for `files` (repository paths, as on disk now): an HMR line after the newest of
- * them was written, then `SETTLE_MS` with no more lines. No line within `ms`, or a file gone: false, and the page is
- * taken cold, so a still never shows an older version than the one it is saved for. Nothing it could show: true.
+ * them was written and after the page's last still, then `SETTLE_MS` with no more lines. No line within `ms`, or a file gone: false, and the page is
+ * taken cold, so a still never shows an older version than the one it is saved for; so is one whose `files` could
+ * not be told (undefined). Nothing it could show: true.
  */
-export async function landed(warm: Warm, root: string, files: readonly string[], ms = LANDED_MS, settle = SETTLE_MS): Promise<boolean> {
+export async function landed(warm: Warm, root: string, files: readonly string[] | undefined, ms = LANDED_MS, settle = SETTLE_MS): Promise<boolean> {
+  if (!files) return false;
   if (!files.length) return true;
-  let since = 0;
+  // Never a line from before the page's last still, even when a copy kept older save times (rsync -a, cp -p).
+  let since = warm.shotAt;
   for (const file of files) {
     try { since = Math.max(since, statSync(join(root, file)).mtimeMs); } catch { return false; }
   }
@@ -103,9 +123,15 @@ export function bounded<T>(ms: number, drop: () => void, work: () => Promise<T>)
   return Promise.race([work(), late]).finally(() => clearTimeout(timer));
 }
 
+/** Whether a project's warm pages stay open: it is not retired, its preview runs, and someone had it in view lately. */
+export function warmLaneStays(lane: { retiredAt?: number } | undefined, running: boolean, lastInView: number | undefined, now = Date.now()): boolean {
+  return !!lane && !lane.retiredAt && running && lastInView !== undefined && now - lastInView < WARM_IDLE_MS;
+}
+
 export class WarmPages {
   #browser?: Promise<Browser>;
   #pages = new Map<string, Map<string, Warm>>();
+  #hung = new Map<string, number>();
   readonly #launch: () => Promise<Browser>;
   constructor(launch: () => Promise<Browser>) { this.#launch = launch; }
 
@@ -124,7 +150,8 @@ export class WarmPages {
     this.#pages.set(laneId, pages);
     const prior = pages.get(key);
     if (prior && prior.context !== context) { prior.requests.stop(); void prior.context.close().catch(() => {}); }
-    const warm: Warm = { context, page, requests, sig, url: page.url(), tree, lines: [], modules, reloaded: false, used: Date.now() };
+    const now = Date.now();
+    const warm: Warm = { context, page, requests, sig, url: page.url(), tree, shotAt: now, lines: [], modules, reloaded: false, used: now };
     page.on('console', (message) => { if (HMR_LINE.test(message.text())) warm.lines.push(Date.now()); });
     page.on('load', () => { warm.reloaded = true; });
     pages.set(key, warm);
@@ -135,7 +162,20 @@ export class WarmPages {
   }
 
   /** A still of the version with this tree was just taken from it. */
-  shot(warm: Warm, tree: string): void { warm.tree = tree; warm.used = Date.now(); }
+  shot(warm: Warm, tree: string): void { warm.tree = tree; warm.shotAt = warm.used = Date.now(); }
+
+  /** A page that did not answer in time: closed, and its subject is not kept open again for `HUNG_BACKOFF_MS`. */
+  hung(laneId: string, key: string, warm?: Warm): void { this.#hung.set(`${laneId}\0${key}`, Date.now() + HUNG_BACKOFF_MS); this.drop(laneId, key, warm); }
+
+  /** Whether a subject may be kept open: not while it is backing off after it hung. */
+  mayKeep(laneId: string, key: string): boolean {
+    const until = this.#hung.get(`${laneId}\0${key}`);
+    if (until !== undefined && until <= Date.now()) this.#hung.delete(`${laneId}\0${key}`);
+    return !(until && until > Date.now());
+  }
+
+  /** Closes the pages of every project `stays` says no to (`warmLaneStays`). */
+  sweep(stays: (laneId: string) => boolean): void { for (const laneId of this.lanes()) if (!stays(laneId)) this.dropLane(laneId); }
 
   /** The projects with pages open. */
   lanes(): string[] { return [...this.#pages.keys()]; }
@@ -144,7 +184,8 @@ export class WarmPages {
 
   drop(laneId: string, key: string, warm = this.get(laneId, key)): void {
     if (!warm) return;
-    this.#pages.get(laneId)?.delete(key);
+    // Only that page: one kept since under the same subject stays.
+    if (this.get(laneId, key) === warm) this.#pages.get(laneId)?.delete(key);
     warm.requests.stop();
     void warm.context.close().catch(() => {});
   }
