@@ -111,7 +111,7 @@ export const statusLine = (s) => {
   const comments = (n) => (n === 1 ? '1 comment waiting' : `${n} comments waiting`);
   // Named by its branch, so a worktree's chat says which one it is.
   const parts = [branch ? `Avec · ${branch} · linked` : 'Avec · linked'];
-  if (held) parts.push(`paused · ${comments(waiting)} · ${typed ? 'type /avec-resume' : 'run avec connect claude'}`);
+  if (held) parts.push(`paused · ${comments(waiting)} · ${typed ? 'type /avec-resume' : 'run avec resume'}`);
   else if (waiting) parts.push(comments(waiting));
   if (firstBuildWaits) parts.push('first build waits for your yes on the canvas');
   if (updating) parts.push('screens updating');

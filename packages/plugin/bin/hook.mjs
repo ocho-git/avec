@@ -16,6 +16,11 @@ let plugin = '';
 try { plugin = String(JSON.parse(readFileSync(new URL('../.claude-plugin/plugin.json', import.meta.url), 'utf8')).version ?? ''); } catch { /* Said by nobody. */ }
 const params = new URLSearchParams(process.argv.includes('tools') ? { tools: '1', sent: String(started), wait: String(waitMs) } : {});
 if (/^\d+\.\d+\.\d+$/.test(plugin)) params.set('plugin', plugin);
+// How Claude Code was started (`cli`, `claude-desktop`, `sdk-cli` for `claude -p`…) and what kind of session it is: a
+// run nobody types in never takes a project's chat link from the chat a person is typing in.
+for (const [name, value] of [['entry', process.env.CLAUDE_CODE_ENTRYPOINT], ['kind', process.env.CLAUDE_CODE_SESSION_KIND]]) {
+  if (value && /^[a-z0-9-]{1,40}$/.test(value)) params.set(name, value);
+}
 const query = params.size ? `?${params}` : '';
 let input = '';
 for await (const chunk of process.stdin) { input += chunk; if (input.length > 2_000_000) process.exit(0); }

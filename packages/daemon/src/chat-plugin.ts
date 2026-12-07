@@ -30,6 +30,7 @@ const setOnce = (store: Store, key: string, value: string) => {
  */
 export function notePlugin(store: Store, session: string, version: string | null | undefined): void {
   if (!/^[a-zA-Z0-9_-]{6,100}$/.test(session)) return;
+  pruneChats(store);
   setOnce(store, `chat-plugin:${session}`, version && PLUGIN_VERSION.test(version) ? version : 'old');
   // When hooks were last seen on this Mac, by the hour: for doctor's line on the commands.
   setOnce(store, 'claude-hooks-seen', String(Math.floor(Date.now() / 3_600_000) * 3_600_000));
@@ -41,13 +42,38 @@ export function notePlugin(store: Store, session: string, version: string | null
  */
 export function noteMod(store: Store, session: string, commands: unknown): void {
   if (!/^[a-zA-Z0-9_-]{6,100}$/.test(session)) return;
+  let heard = modHeard.get(store);
+  if (!heard) modHeard.set(store, (heard = new Map()));
+  heard.set(session, Date.now());
   const ok = commands !== false;
   setOnce(store, `chat-mod:${session}`, ok ? 'commands' : 'no-commands');
   if (ok) setOnce(store, 'claude-commands-seen', String(Math.floor(Date.now() / 3_600_000) * 3_600_000));
 }
 
-/** Whether this chat runs the mod at all: it links and polls by itself then. */
-export const hasMod = (store: Store, session: string | undefined): boolean => !!session && !!store.meta(`chat-mod:${session}`);
+/**
+ * Whether this chat runs the mod now: it links and polls by itself then (every 1.5 s while open). Its latest report
+ * decides: a chat whose mod has not spoken for `MOD_QUIET_MS` (turned off, or a reload without it) links by typing.
+ */
+export const MOD_QUIET_MS = 30_000;
+const modHeard = new WeakMap<Store, Map<string, number>>();
+export const hasMod = (store: Store, session: string | undefined): boolean => !!session && Date.now() - (modHeard.get(store)?.get(session) ?? 0) < MOD_QUIET_MS;
+
+/** What this Mac keeps per chat, kept a day past its last sign of life (lanes.ts `#remember`). */
+const PER_CHAT = ['chat-plugin:', 'chat-mod:', 'chat-told:', 'chat-ended:'];
+export const CHAT_KEPT_MS = 24 * 60 * 60_000;
+const pruned = new WeakMap<Store, number>();
+/** Drops what is kept for chats gone a day: at most once an hour. */
+export function pruneChats(store: Store, now = Date.now(), force = false): void {
+  if (!force && now - (pruned.get(store) ?? 0) < 3_600_000) return;
+  pruned.set(store, now);
+  for (const prefix of PER_CHAT) for (const [key] of store.metaPrefixed(prefix)) {
+    const session = key.slice(prefix.length);
+    if (now - Number(store.meta(`last-seen:${session}`) ?? 0) < CHAT_KEPT_MS) continue;
+    store.deleteMeta(key);
+    written.get(store)?.delete(key);
+    modHeard.get(store)?.delete(session);
+  }
+}
 /** Whether /avec-connect and /avec-resume exist in this chat. */
 export const hasCommands = (store: Store, session: string | undefined): boolean => !!session && store.meta(`chat-mod:${session}`) === 'commands';
 

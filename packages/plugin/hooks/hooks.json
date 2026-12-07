@@ -45,6 +45,17 @@
         ]
       }
     ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/bin/node-hook.sh\" hook.mjs 2000",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
     "StopFailure": [
       {
         "hooks": [

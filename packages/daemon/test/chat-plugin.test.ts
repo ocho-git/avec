@@ -9,8 +9,8 @@ import { join } from 'node:path';
 import { parseMentions } from '@avec/protocol';
 import { Store } from '../src/store.ts';
 import { Lanes } from '../src/lanes.ts';
-import { chatWords, connectClaude, nativeMessage, noteConnectCall } from '../src/native.ts';
-import { notePlugin, NO_COMMANDS_LINE, setDaemonVersionForTests, staleChat, staleNotice, STALE_WORDS } from '../src/chat-plugin.ts';
+import { chatWords, connectClaude, nativeMessage } from '../src/native.ts';
+import { CHAT_KEPT_MS, hasMod, MOD_QUIET_MS, noteMod, notePlugin, NO_COMMANDS_LINE, pruneChats, setDaemonVersionForTests, staleChat, staleNotice, STALE_WORDS } from '../src/chat-plugin.ts';
 import { readiness } from '../src/readiness.ts';
 
 const person = { kind: 'person' as const, id: 'owner', name: 'Owner' };
@@ -28,7 +28,7 @@ function setup(t: test.TestContext) {
     const c = { id: `c${++n}`, threadId: `t${n}`, text, author: person, mentions: parseMentions(text), createdAt: Date.now() - 1000 };
     store.append(person, { type: 'thread.opened', thread: { id: c.threadId, anchor: { laneId: lane.id }, status: 'open', createdAt: 1 }, comment: c });
   };
-  const prompt = (session: string) => lanes.hook({ session_id: session, cwd: root, hook_event_name: 'UserPromptSubmit' }).answer as { hookSpecificOutput?: { additionalContext?: string } } | undefined;
+  const prompt = (session: string, how: { avec_entry?: string; avec_kind?: string } = {}) => lanes.hook({ session_id: session, cwd: root, hook_event_name: 'UserPromptSubmit', ...how }).answer as { hookSpecificOutput?: { additionalContext?: string } } | undefined;
   const stop = (session: string) => lanes.hook({ session_id: session, cwd: root, hook_event_name: 'Stop' });
   const native = (session: string, action: string, extra = {}) => nativeMessage(store, lanes, 'http://127.0.0.1:4747', { cwd: root, session, action, ...extra }) as any;
   return { store, lanes, lane, root, comment, prompt, stop, native };
@@ -67,7 +67,7 @@ test('without the mod, the chat last typed in gets the comments, with no command
   stop('chat-b');
   assert.equal(store.meta(`binding:${lane.id}:claude`), 'chat-a');
   // Typing there makes it the chat: its prompt carries the comment.
-  assert.match(prompt('chat-b')?.hookSpecificOutput?.additionalContext ?? '', /Make the title bigger/);
+  assert.match(prompt('chat-b', { avec_entry: 'cli' })?.hookSpecificOutput?.additionalContext ?? '', /Make the title bigger/);
   assert.equal(store.meta(`binding:${lane.id}:claude`), 'chat-b');
 });
 
@@ -76,7 +76,7 @@ test('a chat with the mod links through it; a chat without it takes the lane by 
   assert.equal(native('mod-chat', 'hello').connected, true);
   prompt('mod-chat'); // Its own hooks fire too: they leave linking to the mod.
   assert.equal(store.meta(`binding:${lane.id}:claude`), undefined);
-  prompt('plain-chat');
+  prompt('plain-chat', { avec_entry: 'cli' });
   assert.equal(store.meta(`native:${lane.id}:claude`), '');
   assert.equal(store.meta(`binding:${lane.id}:claude`), 'plain-chat');
   // Typing in the mod chat takes it back, and the plain chat's hold goes.
@@ -95,25 +95,89 @@ test('a chat whose app did not register the commands is never told to type one',
   assert.match(native('chat-three', 'hello').note, /type \/avec-connect/);
 });
 
-test('avec connect claude links the chat that runs it, with or without the mod, and lets paused comments go', (t) => {
+test('avec connect claude links the chat that names itself, with or without the mod, and only links: paused comments stay paused', (t) => {
   const { store, lanes, lane, root, prompt, native } = setup(t);
   prompt('chat-a');
   prompt('chat-b');
   lanes.work.save(lane.id, 'claude', { id: 'batch-1', sessionId: 'chat-b', commentIds: [], phase: 'paused', createdAt: Date.now() });
   // Named by Claude Code's session id.
   const linked = connectClaude(store, lanes, root, 'chat-a');
-  assert.equal(linked.resumed, true);
+  assert.equal(linked.paused, true);
+  assert.equal(lanes.work.get(lane.id, 'claude')?.phase, 'paused', 'switching chats never lets paused comments go');
   assert.equal(store.meta(`binding:${lane.id}:claude`), 'chat-a');
-  // A session this lane never saw is not taken at its word; the chat whose tool call ran the command is.
+  // A session this lane never saw is not taken at its word, and nothing is guessed without one.
   assert.throws(() => connectClaude(store, lanes, root, 'stranger-chat'), /from inside the Claude chat/);
-  noteConnectCall(lane.id, 'chat-b', 'cd app && avec connect claude');
-  connectClaude(store, lanes, root, undefined);
-  assert.equal(store.meta(`binding:${lane.id}:claude`), 'chat-b');
+  assert.throws(() => connectClaude(store, lanes, root, undefined), /from inside the Claude chat/);
+  assert.equal(store.meta(`binding:${lane.id}:claude`), 'chat-a');
   // A mod chat is linked through `native:`.
   native('mod-chat', 'hello', { commands: false });
   connectClaude(store, lanes, root, 'mod-chat');
   assert.equal(store.meta(`native:${lane.id}:claude`), 'mod-chat');
   assert.equal(store.meta(`binding:${lane.id}:claude`), '');
+});
+
+test('a chat linked by typing is the lane’s only while open: once it closes or goes quiet, any chat gets the comments, and doctor says so', (t) => {
+  const { store, lanes, lane, root, comment, prompt } = setup(t);
+  const linked = () => readiness(lanes, root, undefined, () => []).checks.some((c) => c.name === 'Chat' && c.detail === 'claude');
+  prompt('chat-c');
+  assert.equal(linked(), true);
+  // It closes.
+  lanes.hook({ session_id: 'chat-c', cwd: root, hook_event_name: 'SessionEnd' });
+  store.setMeta('chat-ended:chat-c', String(Date.now()));
+  assert.equal(lanes.bindingLive(lane.id, 'claude'), false);
+  assert.equal(linked(), false, 'a closed chat is not linked');
+  comment('@claude Make the title bigger');
+  // Another chat's hook carries it, as before any chat was linked.
+  assert.match(prompt('chat-a')?.hookSpecificOutput?.additionalContext ?? '', /Make the title bigger/);
+  // Resumed with the same id, it is open again; quiet past its window, it is not.
+  prompt('chat-c');
+  assert.equal(lanes.bindingLive(lane.id, 'claude'), true);
+  lanes.bindingQuietMs = 0;
+  assert.equal(lanes.bindingLive(lane.id, 'claude'), false);
+  assert.equal(linked(), false);
+});
+
+test('a run nobody types in never takes the link; a typed chat takes it; one that does not say never takes it from an open mod chat', (t) => {
+  const { store, lane, prompt, native } = setup(t);
+  assert.equal(native('mod-chat', 'hello').connected, true);
+  // `claude -p` in the checkout, a background session, the SDK.
+  prompt('print-run', { avec_entry: 'sdk-cli' });
+  prompt('bg-run', { avec_entry: 'cli', avec_kind: 'bg' });
+  prompt('old-plugin');
+  assert.equal(store.meta(`native:${lane.id}:claude`), 'mod-chat');
+  assert.equal(store.meta(`binding:${lane.id}:claude`), undefined);
+  // A person typing in another chat with no mod takes it.
+  prompt('typed-chat', { avec_entry: 'claude-desktop' });
+  assert.equal(store.meta(`native:${lane.id}:claude`), '');
+  assert.equal(store.meta(`binding:${lane.id}:claude`), 'typed-chat');
+  prompt('print-run', { avec_entry: 'sdk-cli' });
+  assert.equal(store.meta(`binding:${lane.id}:claude`), 'typed-chat', 'a headless run never takes it');
+  // From a chat linked by typing, an older plugin's chat takes it as before.
+  prompt('old-plugin-2');
+  assert.equal(store.meta(`binding:${lane.id}:claude`), 'old-plugin-2');
+});
+
+test('whether a chat runs the mod follows its latest report, and what is kept per chat goes a day after it does', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
+  const { store, lane, prompt } = setup(t);
+  noteMod(store, 'mod-chat', true);
+  assert.equal(hasMod(store, 'mod-chat'), true);
+  t.mock.timers.tick(MOD_QUIET_MS + 1);
+  assert.equal(hasMod(store, 'mod-chat'), false, 'a mod that stopped speaking no longer counts');
+  // So typing in it links it as a chat without the mod.
+  prompt('mod-chat', { avec_entry: 'cli' });
+  assert.equal(store.meta(`binding:${lane.id}:claude`), 'mod-chat');
+  notePlugin(store, 'gone-chat', '0.6.0');
+  store.setMeta('chat-told:gone-chat', '1');
+  store.setMeta('last-seen:gone-chat', String(Date.now()));
+  store.setMeta('last-seen:mod-chat', String(Date.now()));
+  t.mock.timers.tick(CHAT_KEPT_MS / 2);
+  store.setMeta('last-seen:mod-chat', String(Date.now()));
+  t.mock.timers.tick(CHAT_KEPT_MS / 2 + 1);
+  pruneChats(store, Date.now(), true);
+  assert.equal(store.meta('chat-plugin:gone-chat'), undefined);
+  assert.equal(store.meta('chat-told:gone-chat'), undefined);
+  assert.equal(store.meta('chat-mod:mod-chat'), 'commands', 'a chat seen within the day keeps its keys');
 });
 
 test('doctor says when hooks arrive but the commands never registered, and when the chat is stale', (t) => {

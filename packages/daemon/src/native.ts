@@ -243,26 +243,16 @@ export class NativeStreams {
   }
 }
 
-/** Chats that just ran `avec connect claude`, by lane: the command's own tool call names its chat (server.ts). */
-const asking = new Map<string, { session: string; at: number }>();
-export const CONNECT_COMMAND = /(^|[\s;&|(])avec\s+connect\s+claude\b/;
-export function noteConnectCall(laneId: string, session: string, command: unknown): void {
-  if (typeof command === 'string' && CONNECT_COMMAND.test(command) && /^[a-zA-Z0-9_-]{6,100}$/.test(session)) asking.set(laneId, { session, at: Date.now() });
-}
-
 /**
- * `avec connect claude`, run by the owner, usually from inside the chat itself: that chat becomes the lane's chat,
- * with or without the mod, and comments paused in it reach it again. The chat is the one the command names (Claude
- * Code gives its tools the chat's id) if this lane knows it, else the one whose tool call ran the command just now.
+ * `avec connect claude`, run by the owner from inside the chat itself: that chat becomes the lane's chat, with or
+ * without the mod. Only linking: comments paused stay paused until `avec resume`. The chat is the one the command
+ * names (Claude Code gives the commands a chat runs its id, `CLAUDE_CODE_SESSION_ID`), and only one this lane knows.
  */
-export function connectClaude(store: Store, lanes: Lanes, cwd: string, named: unknown): { linked: true; lane: string; resumed: boolean; commands: boolean } {
+export function connectClaude(store: Store, lanes: Lanes, cwd: string, named: unknown): { linked: true; lane: string; paused: boolean; commands: boolean } {
   const lane = lanes.laneAt(cwd);
   if (!lane) throw new Error('This folder is not an Avec project. Run avec setup claude in it first.');
-  const recent = asking.get(lane.id);
-  const session = typeof named === 'string' && /^[a-zA-Z0-9_-]{6,100}$/.test(named) && lanes.knowsSession(named, lane.id) ? named
-    : recent && Date.now() - recent.at < 60_000 ? recent.session : undefined;
-  if (!session) throw new Error('Run avec connect claude from inside the Claude chat you want linked, in this project.');
-  asking.delete(lane.id);
+  const session = typeof named === 'string' && /^[a-zA-Z0-9_-]{6,100}$/.test(named) && lanes.knowsSession(named, lane.id) ? named : undefined;
+  if (!session) throw new Error('Run avec connect claude from inside the Claude chat you want linked, in this project: the chat names itself to the command.');
   const work = lanes.work.get(lane.id, 'claude');
   if (work && work.phase === 'sending' && work.sessionId !== session) throw new Error('Finish or review the current canvas batch before switching chats.');
   const key = `native:${lane.id}:claude`, binding = `binding:${lane.id}:claude`;
@@ -275,7 +265,5 @@ export function connectClaude(store: Store, lanes: Lanes, cwd: string, named: un
     if (store.meta(key)) { store.setMeta(key, ''); store.setMeta(`native-seen:${lane.id}:claude`, ''); }
     store.setMeta(binding, session);
   }
-  const resumed = work?.phase === 'paused';
-  if (resumed) lanes.work.resume(lane.id, 'claude');
-  return { linked: true, lane: lane.title, resumed, commands: hasCommands(store, session) };
+  return { linked: true, lane: lane.title, paused: work?.phase === 'paused', commands: hasCommands(store, session) };
 }

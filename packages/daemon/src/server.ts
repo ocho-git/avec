@@ -28,7 +28,7 @@ import { Conversations, type CodexConnect } from './conversations.ts';
 import { Approvals } from './approvals.ts';
 import { Iterations, type TakeAgent } from './iterate.ts';
 import { newId } from './ids.ts';
-import { chatWords, connectClaude, nativeMessage, NativeStreams, nativeUnsent, noteConnectCall, noteMode } from './native.ts';
+import { chatWords, connectClaude, nativeMessage, NativeStreams, nativeUnsent, noteMode } from './native.ts';
 import { notePlugin, staleNotice } from './chat-plugin.ts';
 import { SourceRefresh, assertCaptureTree } from './refresh.ts';
 import { readiness } from './readiness.ts';
@@ -1014,7 +1014,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (req.method === 'POST' && url.pathname === '/hooks') {
         // Only the plugin's hook set that reports every tool call says `tools` (lanes.ts vouches for a turn by it). A
         // tool call's hook answered after the hook gave up waiting counts as one Avec may not have seen in time.
-        const payload = { ...((await readJson(req)) as HookPayload), avec_tools: url.searchParams.get('tools') === '1' };
+        const said = (name: string) => { const v = url.searchParams.get(name); return v && /^[a-z0-9-]{1,40}$/.test(v) ? v : undefined; };
+        const payload = { ...((await readJson(req)) as HookPayload), avec_tools: url.searchParams.get('tools') === '1', avec_entry: said('entry'), avec_kind: said('kind') };
         // A turn's start and end read its working copy, and at the end every worktree of a marked repository: read off
         // the event loop first, so the daemon is not blocked hashing them (lanes.ts `prepare`).
         if (['UserPromptSubmit', 'Stop', 'StopFailure'].includes(payload.hook_event_name ?? '') && typeof payload.cwd === 'string') {
@@ -1028,11 +1029,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         // update is told so once, in a line its own hooks show, whatever plugin it runs.
         const claudeTurn = (payload.agent ?? 'claude') === 'claude' && !!payload.session_id && ['UserPromptSubmit', 'Stop', 'StopFailure'].includes(payload.hook_event_name ?? '') && !!lanes.laneAt(String(payload.cwd ?? ''));
         if (claudeTurn) notePlugin(store, payload.session_id!, url.searchParams.get('plugin'));
-        // `avec connect claude` run by a chat: its own tool call says which chat it is, should the command not know.
-        if (payload.hook_event_name === 'PreToolUse' && payload.session_id && (payload.agent ?? 'claude') === 'claude') {
-          const at = lanes.laneAt(String(payload.cwd ?? ''));
-          if (at) noteConnectCall(at.id, payload.session_id, payload.tool_input?.command);
-        }
+        // A chat that closed says so (its SessionEnd): the lane's link by typing lapses at once (lanes.ts `bindingLive`).
+        if (payload.hook_event_name === 'SessionEnd' && payload.session_id && /^[a-zA-Z0-9_-]{6,100}$/.test(payload.session_id)) store.setMeta(`chat-ended:${payload.session_id}`, String(Date.now()));
         const hooked = lanes.hook(payload);
         const { ack, nack } = hooked;
         const stale = claudeTurn && payload.hook_event_name === 'UserPromptSubmit' && !payload.managed ? staleNotice(store, payload.session_id!) : undefined;

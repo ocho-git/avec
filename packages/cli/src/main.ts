@@ -331,10 +331,10 @@ try {
     case 'connect': {
       await ensureDaemon();
       if (process.argv[3] === 'claude') {
-        // Run by the chat itself: Claude Code gives the commands it runs the chat's id. Without it the daemon goes by
-        // the chat whose tool call ran this just now.
-        const linked = await api('/connect/claude', { cwd: process.cwd(), ...(process.env.CLAUDE_CODE_SESSION_ID ? { session: process.env.CLAUDE_CODE_SESSION_ID } : {}) }) as { lane: string; resumed: boolean };
-        console.log(`Linked ${linked.lane} to this Claude chat: comments reach it now.${linked.resumed ? ' Paused comments are on their way again.' : ''}`);
+        // Run by the chat itself: Claude Code gives the commands it runs the chat's id. Without it, nothing is linked.
+        if (!process.env.CLAUDE_CODE_SESSION_ID) throw new Error('Run avec connect claude from inside the Claude chat you want linked: ask the chat to run it.');
+        const linked = await api('/connect/claude', { cwd: process.cwd(), session: process.env.CLAUDE_CODE_SESSION_ID }) as { lane: string; paused: boolean };
+        console.log(`Linked ${linked.lane} to this Claude chat: comments reach it now.${linked.paused ? ' Comments are paused: avec resume lets them through.' : ''}`);
         break;
       }
       const thread = process.argv[4] ?? process.env.CODEX_THREAD_ID;

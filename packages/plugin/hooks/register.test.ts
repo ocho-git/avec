@@ -195,7 +195,7 @@ test('the status line says what Avec is doing, or the one reason it is not and w
   // Where this app did not register Avec's commands, nothing says to type one.
   expect(statusLine({ project: true, connected: false, commands: false })).toBe('Avec · not linked · send a message here to link')
   expect(statusLine({ project: true, connected: false, otherChat: true, commands: false })).toBe('Avec · in use by another chat · run avec connect claude here')
-  expect(statusLine({ project: true, connected: true, commands: false, status: { waiting: 1, held: true } })).toBe('Avec · linked · paused · 1 comment waiting · run avec connect claude')
+  expect(statusLine({ project: true, connected: true, commands: false, status: { waiting: 1, held: true } })).toBe('Avec · linked · paused · 1 comment waiting · run avec resume')
 })
 
 test('a refusal is told apart, and a stale update hold lapses', () => {

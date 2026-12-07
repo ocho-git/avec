@@ -24,6 +24,17 @@ import { hasMod } from './chat-plugin.ts';
 export { newId };
 const system: Actor = { kind: 'system' };
 
+/**
+ * How a Claude session was started, from what its hooks say: `typed`, a chat a person types in (the terminal, the
+ * desktop app, an editor); `headless`, a run nobody types in (`claude -p`, the SDK, a background session); `unknown`,
+ * from a plugin that does not say.
+ */
+export function chatKind(e: Pick<HookPayload, 'avec_entry' | 'avec_kind'>): 'typed' | 'headless' | 'unknown' {
+  if (e.avec_kind && ['bg', 'daemon', 'daemon-worker'].includes(e.avec_kind)) return 'headless';
+  if (!e.avec_entry) return 'unknown';
+  return /^sdk-|^local-agent$|^bench$/.test(e.avec_entry) ? 'headless' : 'typed';
+}
+
 /** The fields of a Claude Code hook payload that are used here. */
 export interface HookPayload {
   agent?: AgentKind;
@@ -39,6 +50,13 @@ export interface HookPayload {
   /** On `StopFailure`: why the turn ended, such as `rate_limit` or `billing_error`. */
   error?: string;
   transcript_path?: string;
+  /**
+   * Set by the daemon from the hook's own query, not the payload: how Claude Code was started (its
+   * `CLAUDE_CODE_ENTRYPOINT`: `cli`, `claude-desktop`, `sdk-cli` for `claude -p`…) and what kind of session it is
+   * (`CLAUDE_CODE_SESSION_KIND`: `bg` for a background one). An older plugin says neither.
+   */
+  avec_entry?: string;
+  avec_kind?: string;
   /** The session's permission mode as Claude Code reports it: `default`, `plan`, `acceptEdits`, `auto`, `bypassPermissions`… */
   permission_mode?: string;
   /**
@@ -818,6 +836,8 @@ export class Lanes {
     // The session is working again: whatever was offered to it arrived.
     this.#ack(e.session_id);
     this.#remember(e.session_id);
+    // A closed chat that is resumed keeps its id: it is open again.
+    if (e.hook_event_name !== 'SessionEnd' && this.store.meta(`chat-ended:${e.session_id}`)) this.store.deleteMeta(`chat-ended:${e.session_id}`);
     // Wherever the chat shows itself, a held one is seen: here, and in any other project its shell command names.
     this.onSeen?.(e.session_id, lane);
     const where = [lane, ...this.#touches(e).filter((l) => l.id !== lane.id)];
@@ -838,7 +858,7 @@ export class Lanes {
         session.baseTree = this.snap(lane);
         this.#startProof(e, session.agent);
         this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
-        if (session.agent === 'claude' && !e.managed && !this.#woken.has(e.session_id)) this.#claimChat(lane.id, e.session_id);
+        if (session.agent === 'claude' && !e.managed && !this.#woken.has(e.session_id)) this.#claimChat(lane.id, e.session_id, e);
         const waiting = offer ? this.#offerHook(lane.id, actor, e.session_id) : this.#takeText(lane.id, actor, e.session_id);
         this.#watched(e.session_id); // After the words are handed over: they mark the project, and the plugin watches from now.
         const selection = this.#woken.has(e.session_id) ? undefined : this.#selectionLine(lane.id, e.session_id);
@@ -1149,8 +1169,7 @@ export class Lanes {
     // The chat linked last has the lane while it is open; once it has been quiet as long as a closed one, any
     // session of the lane may be handed comments again (the same rule as the linked chat itself, `nativeActive`).
     const bound = this.store.meta(`binding:${laneId}:${agent}`);
-    const boundOpen = bound !== undefined && bound !== '' && (this.store.meta(`native:${laneId}:${agent}`) !== bound || this.nativeActive(laneId, agent));
-    if (bound && boundOpen && bound !== sessionId && !this.#woken.has(sessionId)) return undefined;
+    if (bound && this.bindingLive(laneId, agent) && bound !== sessionId && !this.#woken.has(sessionId)) return undefined;
     if (this.work.get(laneId, agent)?.phase === 'paused') return undefined;
     // Linked desktop chats receive comments through their durable Codex inbox.
     // Hooks (including other chats in this checkout) must not race that delivery.
@@ -1172,13 +1191,20 @@ export class Lanes {
    * lane's chat, as it is with the mod (native.ts `start`). A delivery on its way to another chat finishes there first.
    * A chat with the mod links through it, and is left to it.
    */
-  #claimChat(laneId: Id, sessionId: string): void {
+  #claimChat(laneId: Id, sessionId: string, e: HookPayload): void {
     if (hasMod(this.store, sessionId)) return;
+    // A run no person types in (`claude -p`, the SDK, a background session) never takes the link. One whose plugin
+    // does not say how it was started (from before this Avec) never takes it from a chat open with the mod, and takes
+    // it from one linked by typing as it did before.
+    const how = chatKind(e);
+    if (how === 'headless') return;
+    const native = this.store.meta(`native:${laneId}:claude`);
+    const bound = this.store.meta(`binding:${laneId}:claude`);
+    if (how === 'unknown' && native && native !== sessionId && this.nativeActive(laneId, 'claude')) return;
     const work = this.work.get(laneId, 'claude');
     if (work && !this.work.finished(work, 'claude') && work.sessionId !== sessionId) return;
-    const native = this.store.meta(`native:${laneId}:claude`);
     if (native && native !== sessionId) { this.store.setMeta(`native:${laneId}:claude`, ''); this.store.setMeta(`native-seen:${laneId}:claude`, ''); }
-    if (this.store.meta(`binding:${laneId}:claude`) !== sessionId) this.store.setMeta(`binding:${laneId}:claude`, sessionId);
+    if (bound !== sessionId) this.store.setMeta(`binding:${laneId}:claude`, sessionId);
   }
 
   /**
@@ -1447,6 +1473,22 @@ export class Lanes {
     const session = this.store.meta(`native:${laneId}:claude`);
     if (session) this.touch(session);
     this.#announce();
+  }
+
+  /**
+   * How long a chat linked by typing in it (`binding:`) may stay quiet and still count as open. With no mod it sends
+   * nothing while idle: past this, or once it says it closed (its SessionEnd), any chat of the project is handed
+   * comments again, as before it was linked.
+   */
+  bindingQuietMs = 30 * 60_000;
+
+  /** Whether the chat linked by typing is open: linked, not closed, and heard from within `bindingQuietMs`. */
+  bindingLive(laneId: Id, agent: AgentKind): boolean {
+    const bound = this.store.meta(`binding:${laneId}:${agent}`);
+    if (!bound) return false;
+    // A chat linked through the mod as well is open while the mod is.
+    if (this.store.meta(`native:${laneId}:${agent}`) === bound) return this.nativeActive(laneId, agent);
+    return !this.store.meta(`chat-ended:${bound}`) && Date.now() - this.lastSign(bound) < this.bindingQuietMs;
   }
 
   /** How long a linked chat may stay quiet and still count as open: it polls every 1.5 s while it is (native.ts). */

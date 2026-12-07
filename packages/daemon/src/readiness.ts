@@ -87,8 +87,9 @@ export function readiness(lanes: Lanes, cwd: string, webStatus?: (lane: Lane) =>
   const map = readMap(lane.repoRoot);
   const frameIds = Object.values(state.current[lane.id] ?? {});
   const providers = (['claude', 'codex'] as const).map((agent) => {
-    // A Claude chat without the mod is linked by typing in it (`binding:`), as one with it is through the mod.
-    const linked = agent === 'codex' ? !!store.meta(`codex-desktop:${lane.id}`) : !!(store.meta(`native:${lane.id}:claude`) || store.meta(`binding:${lane.id}:claude`));
+    // A Claude chat without the mod is linked by typing in it (`binding:`), as one with it is through the mod: linked
+    // only while that chat is open (a closed one, or one quiet past its window, is not).
+    const linked = agent === 'codex' ? !!store.meta(`codex-desktop:${lane.id}`) : lanes.nativeActive(lane.id, 'claude') || lanes.bindingLive(lane.id, 'claude');
     const work = lanes.work.get(lane.id, agent);
     const replies = Object.values(state.comments).filter((c) => c.author.kind === 'agent' && c.author.agent === agent && own(state.threads, c.threadId)?.anchor.laneId === lane.id && c.reply?.readReceipt && c.reply.commentIds?.some((id) => work?.commentIds.includes(id)));
     const hook = Object.values(state.turns).filter((t) => t.laneId === lane.id && (t.agent ?? 'claude') === agent).at(-1);
