@@ -1164,6 +1164,43 @@ const rows: Row[] = [
     ],
   },
   {
+    name: 'L5: a worktree inside the project changes between the yes and the project’s build, with no hook seen: held again',
+    projects: [{ name: P }, { name: W, inside: P, device: false }],
+    noRestart: 'what is kept between a yes and its build is this Avec’s own memory',
+    steps: [
+      ['Anna asks in the project', say(P, 's1', anna), { mark: { p: 'Anna', w: 'Anna' } }],
+      ['the turn', prompt(P, 's1'), {}],
+      ['a write in the worktree no hook reports', write(W), {}],
+      ['the refresh makes it a version: one card names both', refresh(W), { card: { p: 'Anna (+w)' } }],
+      ['it stops', stop(P, 's1'), { mark: { p: 'Anna (wrote)', w: 'Anna (wrote)' } }],
+      ['yes; an editor writes in the worktree just before the project’s build starts', (w) => {
+        const runs = w.own.runs;
+        const read = runs.prepare.bind(runs);
+        runs.prepare = async (lane) => {
+          if (lane.id === w.lanes[P]!.id && stored(w, P) === '-') { runs.prepare = read; write(W)(w); }
+          return read(lane);
+        };
+        yes(P)(w);
+      }, { mark: { p: 'Anna (wrote)' }, built: 0 }],
+    ],
+  },
+  {
+    name: 'L6: a held chat runs a shell command after its stop, and a yes comes while it writes: the card asks for what it left, and one more yes builds it',
+    projects: [{ name: P }],
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['the chat starts a shell command after its turn', tool(P, 's1', 'Bash'), {}],
+      ['yes while it runs: asked again, a chat is working', yes(P), { card: { p: 'Anna' }, built: 0 }],
+      ['it writes and ends: the card asks for what it left', async (w) => {
+        write(P)(w);
+        await hook(w, { hook_event_name: 'PostToolUse', session_id: 's1', cwd: w.lanes[P]!.repoRoot, tool_name: 'Bash', tool_input: {} });
+        await w.own.runs.answered();
+      }, { card: { p: 'Anna' } }],
+      ['one yes builds it, with no stop needed', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
     name: 'L2: the held chat writes after the yes, before a new turn: the mark is back and asks again',
     projects: [{ name: P }],
     noRestart: 'what is kept between a yes and its build is this Avec’s own memory',

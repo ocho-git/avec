@@ -56,9 +56,8 @@ test('replayed: a turn that read and replied leaves the marked project buildable
 
   const bash = fixture('bash');
   for (const h of bash.slice(0, -1)) await send(h);
-  // Before the turn ends: no tool is open, the failed one included, so a card does not say a chat is still working.
-  own.runs.ask(now(), true);
-  assert.equal(own.store.state.runs?.[lane.id]?.working, undefined, 'no tool left open');
+  // Before the turn ends: no tool is open, the failed one included. (The card still says a chat is working: its turn runs.)
+  assert.deepEqual(JSON.parse(own.store.meta('open-tools') ?? '{}'), {}, 'no tool left open');
   await send(bash.at(-1)!);
   await own.runs.answered();
   assert.equal(own.runs.mayRun(now())?.kind, 'held', 'a shell turn pauses it');

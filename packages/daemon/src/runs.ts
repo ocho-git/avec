@@ -457,7 +457,7 @@ export class Runs {
       this.#saveOpen();
       this.#wrote(lane, tool);
       // The last such tool there ended: its card no longer says a chat is working.
-      if (phase === 'after' && !open.size && runOpen(this.store.state.runs?.[this.#mark(lane).card ?? lane.id])) this.ask(lane, true);
+      if (phase === 'after' && !open.size) this.#afterTools(lane);
     }
   }
 
@@ -470,8 +470,26 @@ export class Runs {
       if (!open.delete(sessionId)) continue;
       this.#saveOpen();
       const lane = this.#lanes().find((l) => this.lanes.repoOf(l) === repo);
-      if (lane && !open.size && runOpen(this.store.state.runs?.[this.#mark(lane).card ?? lane.id])) this.ask(lane, true);
+      if (lane && !open.size) this.#afterTools(lane);
     }
+  }
+  /**
+   * The last tool that may change files in a repository ended: an open card asks again, without "a chat is working",
+   * and, when no turn runs there to make its version as it ends (a tool after a chat's stop), once the worktrees are
+   * read (off the event loop) again for what the tool left, if that is newer than it names: a yes on a card that named that older version would find the files changed and ask again, with nothing
+   * on the card to say why.
+   */
+  #afterTools(lane: Lane): void {
+    if (!runOpen(this.store.state.runs?.[this.#mark(lane).card ?? lane.id])) return;
+    this.ask(lane, true);
+    this.#answer(lane, () => {
+      const card = this.store.state.runs?.[this.#mark(lane).card ?? lane.id];
+      // A turn still running there makes its version as it ends, with its chat named: left to it.
+      const running = new Set(Object.values(this.store.state.running).map((t) => this.store.state.turns[t]?.laneId));
+      if (!runOpen(card) || this.#repo(lane).some((l) => running.has(l.id))) return;
+      this.#syncRepo(lane);
+      if (!this.#current(card, this.#want(lane, true))) this.ask(lane, true);
+    });
   }
   /** Tools that may change files, begun and not yet ended, per repository and chat: kept across a restart. */
   #open = new Map<string, Map<string, { n: number; at: number }>>();
@@ -491,6 +509,13 @@ export class Runs {
   #heldActivity = new Map<string, number>();
   /** Lanes a yes let through, with the version it read: their next build starts only on exactly that. */
   #yesBuilds = new Map<Id, Id>();
+  /**
+   * Worktrees inside another of the same repository that a yes did not name, at the version they had then: the outer
+   * one's build compiles what is on disk under its folder, theirs included, so it starts only while they are unchanged.
+   */
+  #yesNested = new Map<Id, Id>();
+  /** Lanes whose build after a yes started: their own pin no longer holds their next build, but still an outer one's. */
+  #yesSpent = new Set<Id>();
   /** A repository a yes just cleared, with its mark, until a new turn starts there (ten minutes at most): a held chat's write before then puts it back. */
   #clearedByYes = new Map<string, { at: number; mark: Mark }>();
 
@@ -596,7 +621,10 @@ export class Runs {
     const versions: Record<Id, Id> = {};
     for (const l of [card, ...changed]) { const v = this.#newest(l); if (v) versions[l.id] = v; }
     const why = unread ? `${repo.find((l) => l.id === unread[0])?.title ?? 'a worktree'}: ${unread[1]}` : undefined;
-    const working = [...(this.#open.get(this.lanes.repoOf(lane))?.values() ?? [])].some((o) => Date.now() - o.at < 600_000);
+    // A chat is working: a tool that may change files is open there, or a turn of a chat that carried the requests here
+    // runs (and has been heard from lately), which may start another.
+    const working = [...(this.#open.get(this.lanes.repoOf(lane))?.values() ?? [])].some((o) => Date.now() - o.at < 600_000)
+      || this.#running().some((turn) => this.#source(turn.sessionId)?.repos[this.lanes.repoOf(lane)] !== undefined && Date.now() - this.lanes.lastSign(turn.sessionId) <= this.quietMs);
     return { card, versions, people: unique(asks.map((a) => a.who)), since, mine, ...(why ? { unread: why } : {}), ...(working ? { working: true as const } : {}) };
   }
 
@@ -668,21 +696,26 @@ export class Runs {
     // the mark is back, as written, and asks again.
     const repo = this.lanes.repoOf(lane);
     const cleared = this.#clearedByYes.get(repo);
-    if (cleared && Date.now() - cleared.at > 600_000) { this.#clearedByYes.delete(repo); for (const each of this.#repo(lane)) this.#yesBuilds.delete(each.id); }
+    if (cleared && Date.now() - cleared.at > 600_000) { this.#clearedByYes.delete(repo); this.#unpin(lane); }
     else if (cleared) {
-      // What a yes builds is what it read, to the byte: the build's own snapshot now must be that version.
-      const read = this.#yesBuilds.get(lane.id);
+      // What a yes builds is what it read, to the byte: the build's own snapshot now must be that version, and so must
+      // every other worktree the yes named, and every worktree inside this one's folder, which its build compiles too.
+      const read = this.#yesSpent.has(lane.id) ? undefined : this.#yesBuilds.get(lane.id);
+      const inside = (l: Lane) => l.id !== lane.id && l.repoRoot.startsWith(`${lane.repoRoot.replace(/\/+$/, '')}/`);
       let moved = false;
-      if (read !== undefined) {
-        try { this.lanes.syncVersion(lane); } catch { moved = true; }
-        moved ||= this.#newest(lane) !== read;
+      for (const each of this.#repo(lane)) {
+        const pinned = inside(each) ? this.#yesBuilds.get(each.id) ?? this.#yesNested.get(each.id) : this.#yesSpent.has(each.id) ? undefined : this.#yesBuilds.get(each.id);
+        if (pinned === undefined) continue;
+        try { this.lanes.syncVersion(each); } catch { moved = true; }
+        moved ||= this.#newest(each) !== pinned;
+        if (moved) break;
       }
       if (moved || (this.#heldActivity.get(repo) ?? 0) > cleared.at) {
         this.#clearedByYes.delete(repo);
-        for (const each of this.#repo(lane)) this.#yesBuilds.delete(each.id);
+        this.#unpin(lane);
         const { yes: _, ...mark } = cleared.mark;
         this.#save(lane, { ...mark, cleared: (mark.asks[0]?.at ?? 1) - 1, wrote: { at: Date.now(), tool: moved ? 'a change after the yes was read' : 'a write before the build started' } });
-      } else if (read !== undefined && starting) this.#yesBuilds.delete(lane.id);
+      } else if (read !== undefined && starting) this.#yesSpent.add(lane.id);
     }
     if (this.lanes.newCheckout(lane.id, true) !== undefined) {
       this.ask(lane);
@@ -861,7 +894,7 @@ export class Runs {
       case 'turn.started': {
         const lane = this.#local(op.laneId);
         // A new turn after a yes is the owner's own work again: what it writes is not the answered request's.
-        if (lane) { this.#clearedByYes.delete(this.lanes.repoOf(lane)); for (const each of this.#repo(lane)) this.#yesBuilds.delete(each.id); }
+        if (lane) { this.#clearedByYes.delete(this.lanes.repoOf(lane)); this.#unpin(lane); }
         if (lane) this.see(op.sessionId, lane);
         return;
       }
@@ -1046,10 +1079,23 @@ export class Runs {
     }
     const run = this.#repo(lane).filter((l) => yes.versions[l.id] !== undefined || this.#mark(lane).lanes[l.id]?.preview);
     this.#clearedByYes.set(repo, { at: Date.now(), mark: this.#mark(lane) });
+    this.#unpin(lane);
     for (const [id, version] of Object.entries(yes.versions)) this.#yesBuilds.set(id, version);
+    // A worktree inside another, not named: pinned as it is now (just read above), for the outer one's build.
+    const all = this.#repo(lane);
+    for (const each of all) {
+      if (yes.versions[each.id] !== undefined || !all.some((o) => o.id !== each.id && each.repoRoot.startsWith(`${o.repoRoot.replace(/\/+$/, '')}/`))) continue;
+      const now = this.#newest(each);
+      if (now !== undefined) this.#yesNested.set(each.id, now);
+    }
     this.#clear(lane);
     this.#taken(lane);
     for (const each of run) this.#run(each);
+  }
+
+  /** A yes's pinned versions in the repository are spent or void. */
+  #unpin(lane: Lane): void {
+    for (const each of this.#repo(lane)) { this.#yesBuilds.delete(each.id); this.#yesNested.delete(each.id); this.#yesSpent.delete(each.id); }
   }
 
   /** The repository's requests are answered: its mark is cleared, keeping which previews to start again. */
