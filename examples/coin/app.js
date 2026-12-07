@@ -5,7 +5,7 @@
 //   ?screen=home|send|request|activity|card|pots|profile   which screen (home by default)
 //   &state=…                                                which state of it (see SCREENS below)
 //   &device=phone|tablet                                    the layout (phone by default)
-//   &appearance=dark|light                                  dark by default
+//   &appearance=light|dark                                  light by default
 //   &lane=main|send-redesign|activity-list&v=3              which branch, at which of its versions
 // Without lane and v it shows the newest of main.
 
@@ -13,7 +13,7 @@ const params = new URLSearchParams(location.search);
 const screen = params.get('screen') ?? 'home';
 const state = params.get('state') ?? 'default';
 const device = params.get('device') ?? 'phone';
-const appearance = params.get('appearance') === 'light' ? 'light' : 'dark';
+const appearance = params.get('appearance') === 'dark' ? 'dark' : 'light';
 const lane = params.get('lane') ?? 'main';
 const v = Number(params.get('v') ?? 99);
 
@@ -25,25 +25,25 @@ const has = {
   dayCards: lane === 'activity-list' && v >= 2,
 };
 
-// People: each has a gradient of their own for an avatar, drawn from two hues.
-const ME = { name: 'Rosa Lind', first: 'Rosa', tag: '@rosa', initials: 'RL', hues: [18, 340] };
+// People: each has a colour group of their own for an avatar.
+const ME = { name: 'Rosa Lind', first: 'Rosa', tag: '@rosa', initials: 'RL', colour: 'gray' };
 const PEOPLE = {
-  lena: { name: 'Lena Hart', first: 'Lena', tag: '@lenahart', initials: 'LH', hues: [265, 205] },
-  omar: { name: 'Omar Diaz', first: 'Omar', tag: '@omar', initials: 'OD', hues: [150, 190] },
-  ines: { name: 'Ines Kaya', first: 'Ines', tag: '@ineskaya', initials: 'IK', hues: [330, 25] },
-  sam: { name: 'Sam Ortiz', first: 'Sam', tag: '@samo', initials: 'SO', hues: [45, 15] },
-  noor: { name: 'Noor Vale', first: 'Noor', tag: '@noor', initials: 'NV', hues: [200, 250] },
-  jun: { name: 'Jun Park', first: 'Jun', tag: '@junp', initials: 'JP', hues: [95, 160] },
+  lena: { name: 'Lena Hart', first: 'Lena', tag: '@lenahart', initials: 'LH', colour: 'bubblegum' },
+  omar: { name: 'Omar Diaz', first: 'Omar', tag: '@omar', initials: 'OD', colour: 'turquoise' },
+  ines: { name: 'Ines Kaya', first: 'Ines', tag: '@ineskaya', initials: 'IK', colour: 'coral' },
+  sam: { name: 'Sam Ortiz', first: 'Sam', tag: '@samo', initials: 'SO', colour: 'yellow' },
+  noor: { name: 'Noor Vale', first: 'Noor', tag: '@noor', initials: 'NV', colour: 'blue' },
+  jun: { name: 'Jun Park', first: 'Jun', tag: '@junp', initials: 'JP', colour: 'mint' },
 };
 
-// Shops: a glyph and a category colour each.
+// Shops: a glyph on a disc of their category's colour group.
 const CATS = {
-  food: { name: 'Eating out', hue: 18 },
-  groceries: { name: 'Groceries', hue: 145 },
-  transport: { name: 'Transport', hue: 210 },
-  fun: { name: 'Going out', hue: 285 },
-  income: { name: 'Income', hue: 160 },
-  people: { name: 'People', hue: 40 },
+  food: { name: 'Eating out', colour: 'coral' },
+  groceries: { name: 'Groceries', colour: 'turquoise' },
+  transport: { name: 'Transport', colour: 'blue' },
+  fun: { name: 'Going out', colour: 'bubblegum' },
+  income: { name: 'Income', colour: 'mint' },
+  people: { name: 'People', colour: 'yellow' },
 };
 const SHOPS = {
   rye: { name: 'Rye & Co.', glyph: 'cup', cat: 'food' },
@@ -66,14 +66,14 @@ const ACTIVITY = [
 ];
 
 const POTS = [
-  { id: 'lisbon', name: 'Lisbon in May', saved: 640, goal: 900, hue: 18, glyph: 'plane' },
-  { id: 'bike', name: 'New bike', saved: 310, goal: 1200, hue: 265, glyph: 'bike' },
-  { id: 'rainy', name: 'Rainy day', saved: 1480, goal: 2000, hue: 160, glyph: 'umbrella' },
+  { id: 'lisbon', name: 'Lisbon in May', saved: 640, goal: 900, colour: 'coral', glyph: 'plane' },
+  { id: 'bike', name: 'New bike', saved: 310, goal: 1200, colour: 'bubblegum', glyph: 'bike' },
+  { id: 'rainy', name: 'Rainy day', saved: 1480, goal: 2000, colour: 'turquoise', glyph: 'umbrella' },
 ];
 
 const BALANCE = 2486.2;
-/** The balance over the last 30 days, for the sparkline. */
-const HISTORY = [2215, 2226, 2231, 2238, 2236, 2249, 2262, 2266, 2272, 2270, 2281, 2290, 2297, 2295, 2310, 2318, 2322, 2333, 2340, 2352, 2360, 2371, 2384, 2392, 2405, 2421, 2440, 2455, 2471, 2486];
+/** The balance over the last 30 days, for the line under it. */
+const HISTORY = [2215, 2241, 2226, 2263, 2250, 2291, 2274, 2266, 2302, 2324, 2309, 2296, 2337, 2352, 2330, 2346, 2374, 2363, 2392, 2377, 2403, 2432, 2414, 2408, 2440, 2457, 2445, 2472, 2461, 2486];
 /** Spending per day this week, Monday first; today is Wednesday. */
 const WEEK = [{ d: 'M', n: 24 }, { d: 'T', n: 27.85 }, { d: 'W', n: 43.1 }, { d: 'T', n: 0 }, { d: 'F', n: 0 }, { d: 'S', n: 0 }, { d: 'S', n: 0 }];
 
@@ -93,7 +93,7 @@ function money(n, { sign = false, cents = true, cls = '' } = {}) {
 /** A sum in running text: tabular, no raised parts. */
 const plain = (n, sign = true) => `${sign ? (n < 0 ? '−' : '+') : ''}€${fmt(n)}`;
 
-// Icons: drawn for Coin on a 24 grid, one stroke weight (1.75), round ends.
+// Icons: drawn for Coin on a 24 grid, one stroke weight (2), round ends.
 const P = {
   home: 'M4 10.2 12 4l8 6.2V19a1.5 1.5 0 0 1-1.5 1.5H15v-5.2a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v5.2H5.5A1.5 1.5 0 0 1 4 19z',
   activity: 'M3.5 12h3.2l2.6-6.5 5.2 13 2.6-6.5h3.4',
@@ -141,20 +141,14 @@ const mark = (size = 28) => `<svg class="mark" width="${size}" height="${size}" 
   <path d="M25.4 9.2A11.5 11.5 0 1 0 25.4 22.8" fill="none" stroke="currentColor" stroke-width="5.2" stroke-linecap="round"/>
   <circle cx="16" cy="16" r="3.4" fill="currentColor"/></svg>`;
 
-/** An avatar: the person's own gradient, a soft highlight, and their initials. */
-function avatar(p, size = 44, cls = '') {
-  const [a, b] = p.hues;
-  return `<span class="avatar ${cls}" style="--s:${size}px;--a:${a};--b:${b}"><span>${p.initials}</span></span>`;
-}
-/** A shop's tile: its category's tint and its glyph. */
-function shopTile(shop, size = 44) {
-  const hue = CATS[shop.cat].hue;
-  return `<span class="tile" style="--s:${size}px;--h:${hue}">${icon(shop.glyph)}</span>`;
-}
+/** An avatar: the person's tint with their initials in its deepest shade. */
+const avatar = (p, size = 44, cls = '') => `<span class="avatar c-${p.colour} ${cls}" style="--s:${size}px">${p.initials}</span>`;
+/** A shop: its glyph on a disc of its category's colour. */
+const shopDisc = (shop, size = 44) => `<span class="disc c-${CATS[shop.cat].colour}" style="--s:${size}px">${icon(shop.glyph)}</span>`;
 /** A progress ring with a glyph in it. */
-function ring(fraction, hue, glyph, size = 52) {
-  const r = 22, c = 2 * Math.PI * r;
-  return `<span class="ring" style="--s:${size}px;--h:${hue}"><svg viewBox="0 0 52 52" aria-hidden="true">
+function ring(fraction, colour, glyph, size = 52) {
+  const r = 23, c = 2 * Math.PI * r;
+  return `<span class="ring c-${colour}" style="--s:${size}px"><svg viewBox="0 0 52 52" aria-hidden="true">
     <circle cx="26" cy="26" r="${r}" class="ring-track"/>
     <circle cx="26" cy="26" r="${r}" class="ring-fill" stroke-dasharray="${(c * fraction).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 26 26)"/>
   </svg>${icon(glyph)}</span>`;
@@ -164,20 +158,19 @@ function statusBar() {
   return `<div class="status" aria-hidden="true"><span class="status-time">9:41</span><span class="status-right">
     <svg width="18" height="12" viewBox="0 0 18 12"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5.5" width="3" height="6.5" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg>
     <svg width="16" height="12" viewBox="0 0 16 12"><path d="M8 11.5 5.6 8.9a3.4 3.4 0 0 1 4.8 0zM3.4 6.7a6.6 6.6 0 0 1 9.2 0l-1.4 1.5a4.6 4.6 0 0 0-6.4 0zM1.2 4.5a9.8 9.8 0 0 1 13.6 0l-1.4 1.4a7.8 7.8 0 0 0-10.8 0z"/></svg>
-    <svg width="27" height="13" viewBox="0 0 27 13"><rect x=".5" y=".5" width="23" height="12" rx="3.8" fill="none" stroke="currentColor" opacity=".4"/><rect x="2.5" y="2.5" width="17" height="8" rx="2.2"/><path d="M25 4.5v4a2 2 0 0 0 0-4z" opacity=".45"/></svg>
+    <svg width="27" height="13" viewBox="0 0 27 13"><rect x=".5" y=".5" width="23" height="12" rx="3.8" fill="none" stroke="currentColor" opacity=".4"/><rect x="2.5" y="2.5" width="19" height="8" rx="2.2"/><path d="M25 4.5v4a2 2 0 0 0 0-4z" opacity=".45"/></svg>
   </span></div>`;
 }
 const homeIndicator = () => `<div class="home-indicator" aria-hidden="true"></div>`;
 
-function tabBar(active) {
-  const tabs = [['home', 'Home', 'home'], ['pots', 'Pots', 'pot'], ['activity', 'Activity', 'activity'], ['card', 'Card', 'card'], ['profile', 'You', 'you']];
-  return `<nav class="tabbar" aria-label="Coin">${tabs.map(([s, label, ic]) => `<a class="tab" href="?screen=${s}" ${s === active ? 'aria-current="page"' : ''}>${icon(ic)}<span>${label}</span></a>`).join('')}</nav>`;
-}
+const TABS = [['home', 'Home', 'home'], ['pots', 'Pots', 'pot'], ['activity', 'Activity', 'activity'], ['card', 'Card', 'card'], ['profile', 'You', 'you']];
+const tabBar = (active) => `<nav class="tabbar" aria-label="Coin">${TABS.map(([s, label, ic]) => `<a class="tab" href="?screen=${s}" ${s === active ? 'aria-current="page"' : ''}>${icon(ic)}<span class="hidden">${label}</span></a>`).join('')}</nav>`;
 
-/** A small chart of the balance over a month: a line and a soft fill under it. */
-function sparkline(width = 140, height = 44) {
+/** The balance over a month: one thick line, edge to edge, and a dot where today is. */
+function lineChart(width = 390, height = 170) {
   const min = Math.min(...HISTORY), max = Math.max(...HISTORY);
-  const pts = HISTORY.map((n, i) => [(i / (HISTORY.length - 1)) * width, height - 4 - ((n - min) / (max - min)) * (height - 10)]);
+  const pad = 14, right = width - 26;
+  const pts = HISTORY.map((n, i) => [(i / (HISTORY.length - 1)) * right, height - pad - ((n - min) / (max - min)) * (height - pad * 2)]);
   // A smooth curve through the points (Catmull–Rom, as cubic Béziers).
   const d = pts.map(([x, y], i) => {
     if (!i) return `M${x.toFixed(1)} ${y.toFixed(1)}`;
@@ -186,224 +179,197 @@ function sparkline(width = 140, height = 44) {
     return `C${c1[0].toFixed(1)} ${c1[1].toFixed(1)} ${c2[0].toFixed(1)} ${c2[1].toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)}`;
   }).join('');
   const [lx, ly] = pts.at(-1);
-  return `<svg class="spark" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true">
-    <defs><linearGradient id="sparkfill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".28"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
-    <path d="${d}L${width} ${height}L0 ${height}z" fill="url(#sparkfill)"/>
-    <path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="${lx}" cy="${ly}" r="3.5" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/></svg>`;
+  return `<svg class="chart" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true">
+    <path d="${d}" class="chart-line"/><circle cx="${lx}" cy="${ly}" r="14" class="chart-halo"/><circle cx="${lx}" cy="${ly}" r="6" class="chart-dot"/></svg>`;
 }
+const ranges = () => `<div class="ranges">${['1W', '1M', '1Y', 'All'].map((r) => `<span class="range" ${flag('on', r === '1M')}>${r}</span>`).join('')}</div>`;
 
-/** Spending per day this week, today lit. */
+/** Spending per day this week, today in the accent. */
 function weekBars() {
   const max = Math.max(...WEEK.map((w) => w.n));
   return `<div class="week" aria-label="Spending this week">${WEEK.map((w, i) => `<span class="week-day" ${flag('today', i === 2)} ${flag('future', i > 2)}><span class="week-bar" style="--f:${i > 2 ? 0.06 : Math.max(0.06, w.n / max)}"></span><span class="week-label">${w.d}</span></span>`).join('')}</div>`;
 }
 
 /** One row of activity: who or where, what for, and the sum. */
-function row(a, { detail = false } = {}) {
+function row(a) {
   const p = a.who ? PEOPLE[a.who] : null;
   const shop = a.shop ? SHOPS[a.shop] : null;
-  const title = p ? p.name : shop.name;
-  const lead = p ? avatar(p, 44) : shopTile(shop, 44);
   const sub = a.pending ? `<span class="pending-dot"></span>Pending · ${a.note}` : a.note;
-  return `<a class="row" href="?screen=activity&state=detail" ${detail ? 'data-selected' : ''} ${id(`Activity.row.${a.id}`)}>
-    ${lead}<span class="row-text"><span class="row-title">${title}</span><span class="row-sub">${sub}</span></span>
-    <span class="row-amount" ${flag('in', a.amount > 0)} ${flag('pending', a.pending)}>${plain(a.amount)}</span></a>`;
+  return `<a class="row" href="?screen=activity&state=detail" ${id(`Activity.row.${a.id}`)}>
+    ${p ? avatar(p, 46) : shopDisc(shop, 46)}<span class="row-text"><span class="row-title">${p ? p.name : shop.name}</span><span class="row-sub">${sub}</span></span>
+    <span class="row-amount" ${flag('in', a.amount > 0)} ${flag('pending', a.pending)}>${plain(a.amount)}<span class="row-when">${a.time}</span></span></a>`;
 }
-
 const dayTotal = (day) => ACTIVITY.filter((a) => a.day === day).reduce((s, a) => s + a.amount, 0);
+const POTS_TOTAL = POTS.reduce((s, p) => s + p.saved, 0);
 
-// ——— Screens ————————————————————————————————————————————————————————————————————————————————————————
-
-function homeHeader() {
-  return `<header class="top">
-    <a class="top-me" href="?screen=profile" aria-label="You">${avatar(ME, 36)}</a>
-    <span class="top-brand">${mark(22)}<span>coin</span></span>
-    <a class="icon-button" href="#" aria-label="Notifications">${icon('bell')}<span class="badge-dot"></span></a>
-  </header>`;
-}
-
-function balanceBlock() {
-  if (has.bigBalance) {
-    return `<section class="hero" ${id('Home.balance')}>
-      <p class="eyebrow">Balance</p>
-      ${money(BALANCE, { cls: 'money-hero' })}
-      <div class="hero-foot"><p class="hero-delta"><span class="delta-up">${icon('up')}+€271.30</span> this month</p>${sparkline(92, 30)}</div>
-      <div class="hero-actions">
-        <a class="pill pill-accent pill-big" href="?screen=send&state=amount" ${id('Home.send')}>${icon('up')}Send</a>
-        <a class="pill pill-soft pill-big" href="?screen=request" ${id('Home.request')}>${icon('down')}Request</a>
-      </div>
-    </section>`;
-  }
-  return `<section class="hero hero-small" ${id('Home.balance')}>
-    <div class="hero-row">
-      <div><p class="eyebrow">Balance</p>${money(BALANCE, { cls: 'money-mid' })}</div>
-      ${sparkline(112, 40)}
-    </div>
-  </section>
-  <section class="quick">
-    <a class="quick-item" href="?screen=send&state=amount" ${id('Home.send')}><span class="quick-icon">${icon('up')}</span>Send</a>
-    <a class="quick-item" href="?screen=request" ${id('Home.request')}><span class="quick-icon">${icon('down')}</span>Request</a>
-    <a class="quick-item" href="#"><span class="quick-icon">${icon('plus')}</span>Add</a>
-    <a class="quick-item" href="#"><span class="quick-icon">${icon('split')}</span>Split</a>
-  </section>`;
-}
-
-function potsStrip() {
-  return `<section class="block">
-    <div class="block-head"><h2>Pots</h2><a class="link" href="?screen=pots">€${POTS.reduce((s, p) => s + p.saved, 0).toLocaleString('en-IE')} saved</a></div>
-    <div class="pots-strip">${POTS.map((p) => `<a class="pot-chip" href="?screen=pots" style="--h:${p.hue}">${ring(p.saved / p.goal, p.hue, p.glyph, 44)}<span class="pot-chip-text"><span class="pot-chip-name">${p.name}</span><span class="pot-chip-sum">€${p.saved.toLocaleString('en-IE')}</span></span></a>`).join('')}</div>
-  </section>`;
-}
-
-function splitRow() {
-  return `<a class="split" href="#">
-    <span class="stack">${avatar(PEOPLE.lena, 32)}${avatar(PEOPLE.omar, 32)}${avatar(PEOPLE.jun, 32)}</span>
-    <span class="split-text"><span class="split-title">Dinner at Nori</span><span class="split-sub">Split 4 ways · Lena paid</span></span>
-    <span class="split-owed">€16.25<span>you owe</span></span>
-  </a>`;
-}
-
-function recent(count = 4) {
-  return `<section class="block">
-    <div class="block-head"><h2>Recent</h2><a class="link" href="?screen=activity" ${id('Home.seeAll')}>See all</a></div>
-    <div class="list">${ACTIVITY.slice(0, count).map((a) => row(a)).join('')}</div>
-  </section>`;
-}
+// ——— Home ———————————————————————————————————————————————————————————————————————————————————————————
 
 function home() {
-  if (state === 'new') return homeNew();
+  if (state === 'new') return welcome();
   if (device === 'tablet') return homeTablet();
-  return `${statusBar()}<main class="scroll">${homeHeader()}${balanceBlock()}${splitRow()}${potsStrip()}${recent(has.bigBalance ? 3 : 4)}</main>${tabBar('home')}${homeIndicator()}`;
+  return has.bigBalance ? homeHero() : homeCards();
 }
 
-function homeNew() {
-  const steps = [['Get your card', 'Ready in Wallet in a minute', true], ['Add money', 'From any bank, free', false], ['Invite a friend', 'You both get €10', false]];
-  return `${statusBar()}<main class="scroll">${homeHeader()}
-    <section class="hero hero-new" ${id('Home.balance')}>
-      <p class="eyebrow">Balance</p>${money(0, { cls: 'money-hero money-empty' })}
-      <a class="pill pill-accent pill-big pill-wide" href="#">${icon('plus')}Add money</a>
+/** The first way: a balance card with two buttons, four tiles, and what happened lately. */
+function homeCards() {
+  const max = Math.max(...WEEK.map((w) => w.n));
+  return `${statusBar()}<main class="scroll ground">
+    <header class="page-head"><h1 class="title">Home</h1><a href="?screen=profile" aria-label="You">${avatar(ME, 44)}</a></header>
+    <section class="card balance-card" ${id('Home.balance')}>
+      <div class="card-head"><span class="label">Balance</span><a class="card-link" href="#">Account details${icon('chevron', 'i-dim')}</a></div>
+      ${money(BALANCE, { cls: 'money-card' })}
+      <div class="two"><a class="pill pill-big" href="?screen=request" ${id('Home.request')}>Request</a><a class="pill pill-big" href="?screen=send&state=amount" ${id('Home.send')}>Send</a></div>
     </section>
-    <section class="empty">
-      <svg class="empty-art" width="72" height="64" viewBox="0 0 72 64" aria-hidden="true">
-        <ellipse cx="36" cy="54" rx="24" ry="7" class="ea-a"/><ellipse cx="36" cy="47" rx="24" ry="7" class="ea-b"/>
-        <circle cx="36" cy="22" r="17" class="ea-coin"/><path d="M42.5 16.5a8.5 8.5 0 1 0 0 11" class="ea-c"/>
-      </svg>
-      <span class="row-text"><span class="empty-title">No payments yet</span><span class="empty-sub">Your first one shows up here.</span></span>
-    </section>
-    <section class="setup">
-      <div class="setup-head"><h2>Set up Coin</h2><span class="setup-count">1 of 3</span></div>
-      <div class="setup-bar"><span style="--f:.333"></span></div>
-      ${steps.map(([t, s, done]) => `<div class="setup-step" ${flag('done', done)}><span class="setup-check">${done ? icon('check') : ''}</span><span class="row-text"><span class="row-title">${t}</span><span class="row-sub">${s}</span></span>${icon('chevron', 'i-dim')}</div>`).join('')}
-    </section>
-
+    <div class="tiles">
+      <a class="tile-link" href="?screen=pots"><span class="tile-head">Pots${icon('chevron', 'i-dim')}</span>${ring(POTS[0].saved / POTS[0].goal, POTS[0].colour, POTS[0].glyph, 48)}<span>${money(POTS_TOTAL, { cents: false, cls: 'money-tile' })}<p class="tile-sub">In 3 pots</p></span></a>
+      <a class="tile-link" href="?screen=card"><span class="tile-head">Card${icon('chevron', 'i-dim')}</span><span class="mini-card">${mark(16)}<span>•••• 4821</span></span><p class="tile-sub">€412.60 this month</p></a>
+      <a class="tile-link" href="#"><span class="tile-head">Dinner at Nori</span><span class="stack">${avatar(PEOPLE.lena, 34)}${avatar(PEOPLE.omar, 34)}${avatar(PEOPLE.jun, 34)}</span><span><span class="owe">You owe €16.25</span><p class="tile-sub">Split 4 ways</p></span></a>
+      <a class="tile-link" href="?screen=activity"><span class="tile-head">This week${icon('chevron', 'i-dim')}</span><span class="mini-bars">${WEEK.map((w, i) => `<span style="--f:${i > 2 ? 0.08 : Math.max(0.08, w.n / max)}" ${flag('today', i === 2)}></span>`).join('')}</span><span>${money(94.95, { cls: 'money-tile' })}<p class="tile-sub">Spent so far</p></span></a>
+    </div>
+    <div class="section-head"><h2>Recent</h2><a class="link" href="?screen=activity" ${id('Home.seeAll')}>See all</a></div>
+    <div class="list list-card">${ACTIVITY.slice(0, 4).map(row).join('')}</div>
   </main>${tabBar('home')}${homeIndicator()}`;
+}
+
+/** The newer way: the balance as the headline, a month's line under it, Send and Request right below. */
+function homeHero() {
+  return `${statusBar()}<main class="scroll">
+    <header class="page-head"><a href="?screen=profile" aria-label="You">${avatar(ME, 44)}</a><a class="icon-button" href="#" aria-label="Notifications">${icon('bell')}<span class="badge-dot"></span></a></header>
+    <section class="hero" ${id('Home.balance')}>
+      <p class="label">Balance</p>
+      ${money(BALANCE, { cls: 'money-hero' })}
+      <p class="delta"><b>+€271.30</b>this month</p>
+    </section>
+    ${lineChart(390, 150)}
+    ${ranges()}
+    <div class="two"><a class="pill pill-big pill-soft" href="?screen=request" ${id('Home.request')}>Request</a><a class="pill pill-big pill-accent" href="?screen=send&state=amount" ${id('Home.send')}>Send</a></div>
+    <div class="section-head"><h2>Recent</h2><a class="link" href="?screen=activity" ${id('Home.seeAll')}>See all</a></div>
+    <div class="list">${ACTIVITY.slice(0, 3).map(row).join('')}</div>
+  </main>${tabBar('home')}${homeIndicator()}`;
+}
+
+/** First run: a flat picture of coins and shapes, one line, two buttons. */
+function welcome() {
+  const shapes = [
+    // [kind, x, y, size, colour, turn]
+    ['dot', 40, 60, 26, '#a5daff', 0], ['star', 300, 50, 34, '#f7d267', 12], ['square', 330, 170, 44, '#a4e6bf', 16], ['dot', 70, 300, 18, '#e9b4fa', 0],
+    ['star', 52, 190, 26, '#ffb78f', -10], ['dot', 318, 300, 30, '#f7d267', 0], ['square', 110, 92, 30, '#d2e58d', -14], ['dot', 250, 352, 14, '#a5daff', 0],
+    ['star', 222, 34, 20, '#e9b4fa', 0], ['dot', 150, 356, 22, '#a4e6bf', 0],
+  ];
+  const star = (s) => { const pts = []; for (let k = 0; k < 8; k++) { const r = k % 2 ? s * 0.22 : s / 2, t = (k / 8) * 2 * Math.PI - Math.PI / 2; pts.push(`${(r * Math.cos(t)).toFixed(1)},${(r * Math.sin(t)).toFixed(1)}`); } return `<polygon points="${pts.join(' ')}" stroke-linejoin="round"/>`; };
+  const draw = ([kind, x, y, s, c, r]) => `<g transform="translate(${x} ${y}) rotate(${r})" fill="${c}" stroke="${c}" stroke-width="${kind === 'star' ? 4 : 0}">${kind === 'dot' ? `<circle r="${s / 2}"/>` : kind === 'square' ? `<rect x="${-s / 2}" y="${-s / 2}" width="${s}" height="${s}" rx="${s * 0.28}"/>` : star(s)}</g>`;
+  return `${statusBar()}<main class="welcome" ${id('Home.balance')}>
+    <svg class="welcome-art" viewBox="0 0 370 400" aria-hidden="true">
+      <circle cx="185" cy="205" r="150" fill="none" stroke="var(--hair)" stroke-width="2"/>
+      <circle cx="185" cy="205" r="100" fill="none" stroke="var(--hair)" stroke-width="2"/>
+      ${shapes.map(draw).join('')}
+      <g transform="translate(232 262) rotate(-16)"><ellipse rx="54" ry="20" fill="#e3bb45"/><ellipse cy="-10" rx="54" ry="20" fill="#f7d267"/></g>
+      <circle cx="176" cy="196" r="78" fill="var(--accent)"/>
+      <path d="M210 168A38 38 0 1 0 210 224" fill="none" stroke="#0d344c" stroke-width="17" stroke-linecap="round"/><circle cx="176" cy="196" r="11" fill="#0d344c"/>
+    </svg>
+    <h1>Your money,<br>all in one place.</h1>
+    <p>Add money from any bank and get a card in a minute. Free to start.</p>
+    <div class="welcome-actions"><a class="pill pill-big pill-accent" href="#">Add money</a><a class="pill pill-big pill-line" href="?screen=card">Get your card</a></div>
+  </main>${homeIndicator()}`;
+}
+
+function sidebar(active) {
+  return `<nav class="sidebar" aria-label="Coin"><span class="sidebar-brand">${mark(28)}</span>
+    ${TABS.map(([s, label, ic]) => `<a class="side-item" href="?screen=${s}" aria-label="${label}" ${s === active ? 'aria-current="page"' : ''}>${icon(ic)}</a>`).join('')}
+    <span class="sidebar-me">${avatar(ME, 40)}</span>
+  </nav>`;
 }
 
 function homeTablet() {
   return `${statusBar()}<div class="tablet">
     ${sidebar('home')}
     <main class="tablet-main">
-      <header class="tablet-head"><div><p class="eyebrow">Wednesday 2 December</p><h1 class="title">Good morning, ${ME.first}</h1></div><a class="icon-button" href="#" aria-label="Notifications">${icon('bell')}<span class="badge-dot"></span></a></header>
+      <header class="tablet-head"><h1 class="title">Good morning, ${ME.first}</h1><a class="icon-button" href="#" aria-label="Notifications">${icon('bell')}<span class="badge-dot"></span></a></header>
       <section class="panel panel-hero" ${id('Home.balance')}>
         <div class="panel-hero-text">
-          <p class="eyebrow">Balance</p>${money(BALANCE, { cls: has.bigBalance ? 'money-hero' : 'money-mid' })}
-          <p class="hero-delta"><span class="delta-up">${icon('up')}+€271.30</span> this month</p>
-          <div class="hero-actions"><a class="pill pill-accent pill-big" href="?screen=send&state=amount" ${id('Home.send')}>${icon('up')}Send</a><a class="pill pill-soft pill-big" href="?screen=request" ${id('Home.request')}>${icon('down')}Request</a></div>
+          <p class="label">Balance</p>${money(BALANCE, { cls: has.bigBalance ? 'money-hero' : 'money-card' })}
+          <p class="delta"><b>+€271.30</b>this month</p>
+          <div class="two"><a class="pill pill-big pill-soft" href="?screen=request" ${id('Home.request')}>Request</a><a class="pill pill-big pill-accent" href="?screen=send&state=amount" ${id('Home.send')}>Send</a></div>
         </div>
-        <div class="panel-spark">${sparkline(300, 150)}</div>
+        <div class="panel-chart">${ranges()}${lineChart(330, 150)}</div>
       </section>
       <div class="tablet-grid">
         <section class="panel panel-tall">
-          <div class="block-head"><h2>Recent</h2><a class="link" href="?screen=activity" ${id('Home.seeAll')}>See all</a></div>
-          <div class="list">${ACTIVITY.slice(0, 6).map((a) => row(a)).join('')}</div>
+          <div class="card-head"><h2>Recent</h2><a class="link" href="?screen=activity" ${id('Home.seeAll')}>See all</a></div>
+          <div class="list">${ACTIVITY.slice(0, 6).map(row).join('')}</div>
         </section>
         <section class="panel">
-          <div class="block-head"><h2>Pots</h2><a class="link" href="?screen=pots">€2,430</a></div>
-          <div class="pot-rows">${POTS.map((p) => `<a class="pot-row" href="?screen=pots">${ring(p.saved / p.goal, p.hue, p.glyph, 48)}<span class="row-text"><span class="row-title">${p.name}</span><span class="row-sub">€${(p.goal - p.saved).toLocaleString('en-IE')} to go</span></span><span class="pot-row-sum">€${p.saved.toLocaleString('en-IE')}</span></a>`).join('')}</div>
+          <div class="card-head"><h2>Pots</h2><span class="card-link">€${POTS_TOTAL.toLocaleString('en-IE')}</span></div>
+          <div class="pot-rows">${POTS.map((p) => `<a class="pot-row" href="?screen=pots">${ring(p.saved / p.goal, p.colour, p.glyph, 46)}<span class="row-text"><span class="row-title">${p.name}</span><span class="row-sub">€${(p.goal - p.saved).toLocaleString('en-IE')} to go</span></span><span class="pot-row-sum">€${p.saved.toLocaleString('en-IE')}</span></a>`).join('')}</div>
         </section>
-        <section class="panel panel-week"><div class="spend-head"><div><p class="eyebrow">Spent this week</p>${money(94.95, { cls: 'money-mid' })}</div><span class="spend-vs">${icon('down')}12%</span></div>${weekBars()}</section>
+        <section class="panel"><div class="week-head"><div><p class="label">Spent this week</p>${money(94.95, { cls: 'money-mid' })}</div><span class="vs">12% less</span></div>${weekBars()}</section>
       </div>
     </main>
   </div>${homeIndicator()}`;
 }
 
-function sidebar(active) {
-  const items = [['home', 'Home', 'home'], ['pots', 'Pots', 'pot'], ['activity', 'Activity', 'activity'], ['card', 'Card', 'card'], ['profile', 'You', 'you']];
-  return `<nav class="sidebar" aria-label="Coin"><span class="sidebar-brand">${mark(30)}</span>
-    ${items.map(([s, label, ic]) => `<a class="side-item" href="?screen=${s}" ${s === active ? 'aria-current="page"' : ''}>${icon(ic)}<span>${label}</span></a>`).join('')}
-    <span class="sidebar-me">${avatar(ME, 40)}</span>
-  </nav>`;
-}
+// ——— Send and request ———————————————————————————————————————————————————————————————————————————————
 
-// Send: who, how much, a look before it goes, and the moment it went.
-const keypad = () => `<div class="keypad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'del'].map((k) => `<button class="key" type="button" ${k === 'del' ? 'aria-label="Delete"' : ''}>${k === 'del' ? icon('backspace') : k}</button>`).join('')}</div>`;
-
-function navBar(title, { back = '?screen=home', close = false, right = '' } = {}) {
-  return `<header class="nav"><a class="icon-button" href="${back}" aria-label="${close ? 'Close' : 'Back'}">${icon(close ? 'close' : 'back')}</a><span class="nav-title">${title}</span>${right || '<span class="nav-spacer"></span>'}</header>`;
-}
+const keypad = () => `<div class="keypad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'del'].map((k) => `<button class="key" type="button" ${k === 'del' ? 'aria-label="Delete"' : ''}>${k === 'del' ? icon('back') : k}</button>`).join('')}</div>`;
+const closeButton = (href = '?screen=home') => `<a class="plain-button" href="${href}" aria-label="Close">${icon('close')}</a>`;
 
 function sendPeople() {
   const recent = ['lena', 'omar', 'ines', 'sam', 'noor'];
-  return `${statusBar()}<main class="scroll">${navBar('Send', { close: true })}
-    <label class="search">${icon('search')}<input type="search" name="to" placeholder="Name, @tag or phone…" aria-label="Who to pay" autocomplete="off" spellcheck="false" /></label>
-    <section class="block"><div class="block-head"><h2>Recent</h2></div>
-      <div class="people-row">${recent.map((k) => `<a class="person" href="?screen=send&state=amount">${avatar(PEOPLE[k], 60)}<span>${PEOPLE[k].first}</span></a>`).join('')}</div></section>
-    <section class="block"><div class="block-head"><h2>Everyone</h2></div>
-      <div class="list">${Object.values(PEOPLE).map((p) => `<a class="row" href="?screen=send&state=amount">${avatar(p, 44)}<span class="row-text"><span class="row-title">${p.name}</span><span class="row-sub">${p.tag}</span></span>${icon('chevron', 'i-dim')}</a>`).join('')}</div></section>
+  return `${statusBar()}<main class="scroll">
+    <header class="sheet-head"><h1 class="title">Send</h1>${closeButton()}</header>
+    <label class="search">${icon('search')}<input type="search" name="to" placeholder="Name, @tag or phone" aria-label="Who to pay" autocomplete="off" spellcheck="false" /></label>
+    <div class="section-head"><h2>Recent</h2></div>
+    <div class="people-row">${recent.map((k) => `<a class="person" href="?screen=send&state=amount">${avatar(PEOPLE[k], 62)}<span>${PEOPLE[k].first}</span></a>`).join('')}</div>
+    <div class="section-head"><h2>Everyone</h2></div>
+    <div class="list">${Object.values(PEOPLE).map((p) => `<a class="row" href="?screen=send&state=amount">${avatar(p, 46)}<span class="row-text"><span class="row-title">${p.name}</span><span class="row-sub">${p.tag}</span></span>${icon('chevron', 'i-dim')}</a>`).join('')}</div>
   </main>${homeIndicator()}`;
 }
 
 function sendAmount({ request = false } = {}) {
   const amount = 24;
   const to = PEOPLE.lena;
-  const people = has.sendPeople && !request
-    ? `<div class="pick" ${id('Send.to')}>${['lena', 'omar', 'ines', 'sam', 'noor'].map((k) => `<span class="pick-person" ${k === 'lena' ? 'data-on' : ''}>${avatar(PEOPLE[k], 52)}${k === 'lena' ? `<span class="pick-tick">${icon('check')}</span>` : ''}<span>${PEOPLE[k].first}</span></span>`).join('')}</div>`
+  const people = has.sendPeople && !request;
+  const who = people
+    ? `<div class="pick" ${id('Send.to')}>${['lena', 'omar', 'ines', 'sam', 'noor'].map((k) => `<span class="pick-person" ${flag('on', k === 'lena')}>${avatar(PEOPLE[k], 56)}${k === 'lena' ? `<span class="pick-tick">${icon('check')}</span>` : ''}<span>${PEOPLE[k].first}</span></span>`).join('')}</div>`
     : request
-      ? `<a class="to" href="?screen=send&state=people"><span class="to-label">From</span><span class="to-add">${icon('plus')}Choose people</span></a>`
-      : `<a class="to" href="?screen=send&state=people" ${id('Send.to')}><span class="to-label">To</span>${avatar(to, 28)}<span class="to-name">${to.name}</span>${icon('chevron', 'i-dim')}</a>`;
-  const quick = has.sendPeople && !request ? `<div class="quick-amounts">${[5, 10, 20, 50].map((n) => `<span class="chip" ${n === 20 ? '' : ''}>€${n}</span>`).join('')}</div>` : '';
+      ? `<a class="to" href="?screen=send&state=people"><span class="to-label">From</span><span class="to-add">Choose people</span></a>`
+      : `<a class="to" href="?screen=send&state=people" ${id('Send.to')}><span class="to-label">To</span><span class="to-who">${avatar(to, 30)}${to.name}</span></a>`;
   const button = request
     ? `<a class="pill pill-accent pill-big pill-wide" href="#" ${id('Request.button')}>Request €${amount}</a>`
-    : `<a class="pill pill-accent pill-big pill-wide" href="?screen=send&state=confirm" ${id('Send.button')}>${has.sendPeople ? `Send €${amount} to ${to.first}` : 'Review payment'}</a>`;
-  return `${statusBar()}<main class="amount-screen" ${flag('request', request)} ${flag('people', (has.sendPeople && !request))}>
-    ${navBar(request ? 'Request' : 'Send', { close: true, right: request ? `<a class="icon-button" href="#" aria-label="Share your tag">${icon('share')}</a>` : `<a class="icon-button" href="#" aria-label="Scan a tag">${icon('scan')}</a>` })}
-    ${people}
-    <div class="amount" ${id(request ? 'Request.amount' : 'Send.amount')}><span class="amount-figure">${money(amount, { cents: false, cls: 'money-key' })}<span class="amount-caret"></span></span>
-    <p class="amount-sub">${request ? `Your tag <b>${ME.tag}</b> · anyone can pay it` : `${plain(BALANCE, false)} available`}</p></div>
-    ${quick}
-    <span class="note-field">${icon('note')}${request ? 'What’s it for?' : 'Dinner at Nori'}</span>
+    : `<a class="pill pill-accent pill-big pill-wide" href="?screen=send&state=confirm" ${id('Send.button')}>${people ? `Send €${amount} to ${to.first}` : 'Continue'}</a>`;
+  return `${statusBar()}<main class="amount-screen">
+    <header class="sheet-head"><h1 class="title">${request ? 'Request' : 'Send'}</h1>${closeButton()}</header>
+    ${who}
+    <div class="amount" ${id(request ? 'Request.amount' : 'Send.amount')}>${money(amount, { cents: false, cls: 'money-key' })}
+      <p class="amount-sub">${request ? `Anyone can pay <b>${ME.tag}</b>` : people ? 'Dinner at Nori' : `${plain(BALANCE, false)} available`}</p></div>
+    ${people ? `<div class="quick-amounts">${[5, 10, 24, 50].map((n) => `<span class="chip" ${flag('on', n === 24)}>€${n}</span>`).join('')}</div>` : ''}
+    ${!people ? `<div class="source"><span class="disc disc-accent" style="--s:40px">${mark(20)}</span><span class="row-text"><span class="row-title">${request ? 'Into Coin balance' : 'Coin balance'}</span><span class="row-sub">${request ? 'For: what’s it for?' : 'Note: Dinner at Nori'}</span></span><span class="chip">${request ? 'Add note' : 'Use all'}</span></div>` : ''}
     ${keypad()}
-    <div class="amount-actions">${button}</div>
+    ${button}
   </main>${homeIndicator()}`;
 }
 
 function sendConfirm() {
   const to = PEOPLE.lena;
   return `${sendAmount()}<div class="scrim"></div>
-  <section class="sheet" aria-label="Check and send"><span class="grabber"></span>
-    <div class="confirm-who">${avatar(to, 72)}<span class="confirm-badge">${icon('up')}</span></div>
-    <p class="confirm-line">You’re sending</p>
-    ${money(24, { cls: 'money-confirm' })}
-    <p class="confirm-to">to <b>${to.name}</b> <span class="dim">${to.tag}</span></p>
+  <section class="sheet" aria-label="Check and send">
+    <div class="sheet-bar"><h2>Check and send</h2><a class="icon-button" href="?screen=send&state=amount" aria-label="Close">${icon('close')}</a></div>
+    <div class="sheet-center">${avatar(to, 64)}<p class="sheet-name">${to.name}</p><p class="sheet-when">${to.tag}</p>${money(24, { cls: 'money-sheet' })}</div>
     <div class="facts">
       <div class="fact"><span>From</span><span class="fact-value">${mark(16)}Coin balance</span></div>
       <div class="fact"><span>Note</span><span class="fact-value">Dinner at Nori</span></div>
-      <div class="fact"><span>Arrives</span><span class="fact-value"><span class="live-dot"></span>Instantly</span></div>
+      <div class="fact"><span>Arrives</span><span class="fact-value"><span class="live-dot"></span>Now</span></div>
     </div>
     <a class="pill pill-accent pill-big pill-wide" href="?screen=send&state=sent" ${id('Send.confirm')}>Send €24.00</a>
   </section>${homeIndicator()}`;
 }
 
 function sendSent() {
-  const bits = [[-118, -86, 16, 30], [112, -100, 12, -20], [-150, 6, 10, 60], [148, -14, 20, 15], [-104, 92, 12, -35], [120, 86, 14, 40], [-40, -132, 9, 0], [46, -138, 13, 70], [-170, -56, 7, 0], [176, 50, 8, 0]];
   return `${statusBar()}<main class="sent">
-    <div class="sent-burst" aria-hidden="true">${bits.map(([x, y, s, r]) => `<span class="bit" style="--x:${x}px;--y:${y}px;--s:${s}px;--r:${r}deg"></span>`).join('')}
-      <span class="sent-disc">${icon('check')}</span></div>
-    ${money(24, { cls: 'money-sent' })}
-    <p class="sent-line">sent to Lena</p>
-    <p class="sent-sub">She’ll see it now, with your note “Dinner at Nori”.</p>
-    <div class="sent-actions"><a class="pill pill-soft pill-big" href="#">${icon('split')}Split another</a><a class="pill pill-ink pill-big" href="?screen=home" ${id('Send.done')}>Done</a></div>
+    <span class="sent-disc">${icon('check')}</span>
+    <h1><span class="accent">€24</span> sent<br>to Lena.</h1>
+    <p class="sent-sub">She can use it now. Your note says “Dinner at Nori”.</p>
+    <div class="sent-actions"><a class="pill pill-big pill-ink" href="?screen=home" ${id('Send.done')}>Done</a><a class="pill pill-big pill-soft" href="#">Split another</a></div>
   </main>${homeIndicator()}`;
 }
 
@@ -413,47 +379,50 @@ function send() {
   if (state === 'sent') return sendSent();
   return sendAmount();
 }
+function request() { return sendAmount({ request: true }); }
 
-// Activity.
+// ——— Activity ———————————————————————————————————————————————————————————————————————————————————————
+
 const FILTERS = ['All', 'In', 'Out', 'Card', 'Pending'];
+const filters = () => `<div class="chips" ${id('Activity.filters')}>${FILTERS.map((f, i) => `<span class="chip" ${flag('on', i === 0)}>${f}</span>`).join('')}</div>`;
+const weekCard = () => `<section class="card week-card" ${id('Activity.week')}><div class="week-head"><div><p class="label">Spent this week</p>${money(94.95, { cls: 'money-mid' })}</div><span class="vs">12% less than last week</span></div>${weekBars()}</section>`;
+
 function activity() {
   if (device === 'tablet') return activityTablet();
-  const list = activityList();
-  const body = `${statusBar()}<main class="scroll">
+  const body = `${statusBar()}<main class="scroll ${has.dayCards ? 'ground' : ''}">
     <header class="page-head"><h1 class="title">Activity</h1><a class="icon-button" href="#" aria-label="Search">${icon('search')}</a></header>
-    ${has.dayCards ? `<section class="spend" ${id('Activity.week')}><div class="spend-head"><div><p class="eyebrow">Spent this week</p>${money(94.95, { cls: 'money-mid' })}</div><span class="spend-vs">${icon('down')}12% on last week</span></div>${weekBars()}</section>` : ''}
-    <div class="chips" ${id('Activity.filters')}>${FILTERS.map((f, i) => `<span class="chip" ${i === 0 ? 'data-on' : ''}>${f}</span>`).join('')}</div>
-    ${list}
+    ${has.dayCards ? weekCard() : ''}
+    ${filters()}
+    ${activityList()}
   </main>${tabBar('activity')}${homeIndicator()}`;
-  if (state === 'detail') return `${body}<div class="scrim"></div>${detailSheet()}${homeIndicator()}`;
+  if (state === 'detail') return `${body}<div class="scrim"></div>${detail()}${homeIndicator()}`;
   return body;
 }
 
 function activityList() {
   const days = [...new Set(ACTIVITY.map((a) => a.day))];
+  const rows = (day) => ACTIVITY.filter((a) => a.day === day).map(row).join('');
   if (has.dayCards) {
     return days.map((day) => {
       const t = dayTotal(day);
-      return `<section class="day-card" ${id(`Activity.day.${day.toLowerCase()}`)}><div class="day-head"><span>${day}</span><span class="day-total" ${flag('in', t > 0)}>${plain(t)}</span></div>
-        <div class="list">${ACTIVITY.filter((a) => a.day === day).map((a) => row(a)).join('')}</div></section>`;
+      return `<section class="day-card" ${id(`Activity.day.${day.toLowerCase()}`)}><div class="day-head"><span>${day}</span><span class="day-total" ${flag('in', t > 0)}>${plain(t)}</span></div><div class="list">${rows(day)}</div></section>`;
     }).join('');
   }
-  return days.map((day) => `<section class="day" ${id(`Activity.day.${day.toLowerCase()}`)}><h3 class="day-label">${day}</h3><div class="list">${ACTIVITY.filter((a) => a.day === day).map((a) => row(a)).join('')}</div></section>`).join('');
+  return days.map((day) => `<section class="day" ${id(`Activity.day.${day.toLowerCase()}`)}><h3 class="day-label">${day}</h3><div class="list">${rows(day)}</div></section>`).join('');
 }
 
-function detailSheet(inline = false) {
+function detail(inline = false) {
   const a = ACTIVITY[1];
   const shop = SHOPS[a.shop];
-  return `<section class="${inline ? 'detail-panel' : 'sheet'}" aria-label="Payment" ${id('Activity.detail')}>${inline ? '' : '<span class="grabber"></span>'}
-    <div class="detail-top">${shopTile(shop, 64)}<p class="detail-name">${shop.name}</p><p class="detail-when">Today, ${a.time}</p></div>
-    ${money(a.amount, { cls: 'money-detail' })}
-    <span class="status-pill"><span class="pending-dot"></span>Pending · clears tonight</span>
+  return `<section class="${inline ? 'detail-panel' : 'sheet'}" aria-label="Payment" ${id('Activity.detail')}>
+    ${inline ? '' : `<div class="sheet-bar"><h2>Payment</h2><a class="icon-button" href="?screen=activity" aria-label="Close">${icon('close')}</a></div>`}
+    <div class="sheet-center">${shopDisc(shop, 64)}<p class="sheet-name">${shop.name}</p><p class="sheet-when">Today, ${a.time}</p>${money(a.amount, { cls: 'money-sheet' })}<span class="status-pill"><span class="pending-dot"></span>Pending, clears tonight</span></div>
     <div class="facts">
-      <div class="fact"><span>Card</span><span class="fact-value">Coin card ·· 4821</span></div>
-      <div class="fact"><span>Category</span><span class="fact-value"><span class="cat-dot" style="--h:${CATS.food.hue}"></span>${CATS.food.name}</span></div>
+      <div class="fact"><span>Card</span><span class="fact-value">Coin card •• 4821</span></div>
+      <div class="fact"><span>Category</span><span class="fact-value"><span class="cat-dot c-${CATS.food.colour}"></span>${CATS.food.name}</span></div>
       <div class="fact"><span>Note</span><span class="fact-value">${a.note}</span></div>
     </div>
-    <div class="detail-actions"><a class="pill pill-soft pill-big" href="#">${icon('split')}Split</a><a class="pill pill-soft pill-big" href="#">${icon('help')}Help</a></div>
+    <div class="two"><a class="pill pill-big pill-soft" href="#">Split</a><a class="pill pill-big pill-soft" href="#">Get help</a></div>
   </section>`;
 }
 
@@ -461,24 +430,22 @@ function activityTablet() {
   return `${statusBar()}<div class="tablet">${sidebar('activity')}
     <main class="tablet-main tablet-split">
       <div class="tablet-col">
-        <header class="page-head"><h1 class="title">Activity</h1></header>
-        ${has.dayCards ? `<section class="spend" ${id('Activity.week')}><div class="spend-head"><div><p class="eyebrow">Spent this week</p>${money(94.95, { cls: 'money-mid' })}</div><span class="spend-vs">${icon('down')}12% on last week</span></div>${weekBars()}</section>` : ''}
-        <div class="chips" ${id('Activity.filters')}>${FILTERS.map((f, i) => `<span class="chip" ${i === 0 ? 'data-on' : ''}>${f}</span>`).join('')}</div>
-        ${activityList()}
+        <header class="tablet-head"><h1 class="title">Activity</h1></header>
+        ${has.dayCards ? weekCard() : ''}
+        <div class="ground">${filters()}</div>
+        ${has.dayCards ? activityList() : `<div class="list-card">${activityList()}</div>`}
       </div>
-      <div class="tablet-col tablet-detail">${detailSheet(true)}</div>
+      <div class="tablet-col tablet-detail">${detail(true)}</div>
     </main></div>${homeIndicator()}`;
 }
 
-// Card.
+// ——— Card, pots, you ——————————————————————————————————————————————————————————————————————————————————
+
 function cardFace(frozen) {
   return `<div class="cardface" ${flag('frozen', frozen)} ${id('Card.face')}>
-    <svg class="cardface-art" viewBox="0 0 340 214" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-      ${[0, 1, 2, 3, 4, 5, 6].map((i) => `<circle cx="300" cy="-10" r="${60 + i * 34}" fill="none" stroke="currentColor" stroke-width="${10 - i}" opacity="${0.22 - i * 0.025}"/>`).join('')}
-    </svg>
-    <span class="cardface-brand">${mark(26)}<span>coin</span></span>
-    <svg class="cardface-wave" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="${P.wave}"/></svg>
-    <span class="chip-art" aria-hidden="true"><svg viewBox="0 0 44 34"><rect x=".5" y=".5" width="43" height="33" rx="7"/><path d="M15 .5v33M29 .5v33M.5 12h14M29 12h14.5M.5 22h14M29 22h14.5M15 17h14"/></svg></span>
+    <svg class="cardface-art" viewBox="0 0 300 300" aria-hidden="true"><path d="M232 82A104 104 0 1 0 232 218"/><circle cx="150" cy="150" r="30"/></svg>
+    <span class="cardface-brand">${mark(24)}<span>coin</span></span>
+    <span class="chip-art" aria-hidden="true"></span>
     <span class="cardface-number">•••• 4821</span>
     <span class="cardface-name">Rosa Lind</span>
     ${frozen ? `<span class="frost">${icon('snow')}Frozen</span>` : ''}
@@ -488,47 +455,39 @@ function cardFace(frozen) {
 function card() {
   const frozen = state === 'frozen';
   const spent = 412.6, limit = 1500;
-  const freeze = has.freezeButton
-    ? `<div class="card-actions">
-        <a class="action-tile" href="?screen=card&state=${frozen ? 'default' : 'frozen'}" ${flag('on', frozen)} ${id('Card.freeze')}>${icon('snow')}<span>${frozen ? 'Unfreeze' : 'Freeze'}</span></a>
-        <a class="action-tile" href="#" ${id('Card.details')}>${icon('eye')}<span>Details</span></a>
-        <a class="action-tile" href="#">${icon('lock')}<span>PIN</span></a>
+  const rounds = has.freezeButton
+    ? `<div class="rounds">
+        <a class="round" href="?screen=card&state=${frozen ? 'default' : 'frozen'}" ${flag('on', frozen)} ${id('Card.freeze')}><span class="round-disc">${icon('snow')}</span>${frozen ? 'Unfreeze' : 'Freeze'}</a>
+        <a class="round" href="#" ${id('Card.details')}><span class="round-disc">${icon('eye')}</span>Details</a>
+        <a class="round" href="#"><span class="round-disc">${icon('lock')}</span>PIN</a>
       </div>`
-    : `<div class="card-actions card-actions-two"><a class="action-tile" href="#" ${id('Card.details')}>${icon('eye')}<span>Show details</span></a><a class="action-tile" href="#">${icon('lock')}<span>PIN</span></a></div>`;
+    : `<div class="rounds"><a class="round" href="#" ${id('Card.details')}><span class="round-disc">${icon('eye')}</span>Details</a><a class="round" href="#"><span class="round-disc">${icon('lock')}</span>PIN</a></div>`;
   const toggles = [
-    ...(has.freezeButton ? [] : [['snow', 'Freeze card', frozen, 'Card.freeze']]),
     ['globe', 'Online payments', !frozen, ''], ['wave', 'Contactless', !frozen, ''], ['clock', 'Cash withdrawals', false, ''],
+    ...(has.freezeButton ? [] : [['snow', 'Freeze card', frozen, 'Card.freeze']]),
   ];
-  return `${statusBar()}<main class="scroll">
+  return `${statusBar()}<main class="scroll ground">
     <header class="page-head"><h1 class="title">Card</h1><span class="tag-pill">Virtual</span></header>
     ${cardFace(frozen)}
-    ${freeze}
-    <section class="limit" ${id('Card.limit')}><div class="limit-head"><span class="row-title">Spent this month</span><span class="limit-of">${plain(spent, false)} <span class="dim">of ${plain(limit, false)}</span></span></div>
+    ${rounds}
+    <section class="card limit" ${id('Card.limit')}><div class="limit-head"><span>This month</span><span>${plain(spent, false)} <span class="dim">of ${plain(limit, false)}</span></span></div>
       <div class="limit-bar"><span style="--f:${spent / limit}"></span></div><p class="row-sub">Your own limit. Change it any time.</p></section>
-    <section class="group">${toggles.map(([ic, label, on, did]) => `<div class="setting" ${did ? id(did) : ''}><span class="setting-icon">${icon(ic)}</span><span class="row-title">${label}</span><span class="switch" ${flag('on', on)}></span></div>`).join('')}</section>
+    <section class="group">${toggles.map(([ic, label, on, did]) => `<div class="setting" ${did ? id(did) : ''}>${icon(ic)}<span class="row-title">${label}</span><span class="switch" ${flag('on', on)}></span></div>`).join('')}</section>
   </main>${tabBar('card')}${homeIndicator()}`;
 }
 
-// Pots.
-function potCard(p) {
-  const left = p.goal - p.saved;
-  return `<a class="pot-card" href="#" style="--h:${p.hue}">${ring(p.saved / p.goal, p.hue, p.glyph, 56)}
-    <span class="pot-name">${p.name}</span>${money(p.saved, { cents: false, cls: 'money-pot' })}
-    <span class="pot-goal">€${left.toLocaleString('en-IE')} to go · ${Math.round((p.saved / p.goal) * 100)}%</span></a>`;
-}
 function pots() {
-  const total = POTS.reduce((s, p) => s + p.saved, 0);
-  return `${statusBar()}<main class="scroll">
+  return `${statusBar()}<main class="scroll ground">
     <header class="page-head"><h1 class="title">Pots</h1><a class="icon-button" href="#" aria-label="New pot">${icon('plus')}</a></header>
-    <section class="pots-total" ${id('Pots.total')}><p class="eyebrow">Saved in pots</p>${money(total, { cents: false, cls: 'money-mid' })}<p class="row-sub">+€86 this month, €40 of it from round-ups</p></section>
-    <div class="pots-grid">${POTS.map(potCard).join('')}<a class="pot-card pot-new" href="#"><span class="pot-new-plus">${icon('plus')}</span><span class="pot-name">New pot</span><span class="pot-goal">Save for something</span></a></div>
-    <section class="group"><div class="setting"><span class="setting-icon">${icon('pot')}</span><span class="row-text"><span class="row-title">Round-ups</span><span class="row-sub">Spends round up into Rainy day</span></span><span class="switch" data-on></span></div></section>
+    <section class="pots-total" ${id('Pots.total')}><p class="label">Saved in pots</p>${money(POTS_TOTAL, { cents: false, cls: 'money-card' })}<p class="delta"><b>+€86</b>this month, €40 from round-ups</p></section>
+    <div class="pots-grid">${POTS.map((p) => `<a class="pot-card" href="#">${ring(p.saved / p.goal, p.colour, p.glyph, 52)}<span class="pot-name">${p.name}</span>${money(p.saved, { cents: false, cls: 'money-tile' })}<span class="pot-goal">€${(p.goal - p.saved).toLocaleString('en-IE')} to go</span></a>`).join('')}
+      <a class="pot-card pot-new" href="#"><span class="pot-new-plus">${icon('plus')}</span><span class="pot-name">New pot</span><span class="pot-goal">Save for something</span></a></div>
+    <section class="group"><div class="setting">${icon('pot')}<span class="row-text"><span class="row-title">Round-ups</span><span class="row-sub">Spare change into Rainy day</span></span><span class="switch" data-on></span></div></section>
   </main>${tabBar('pots')}${homeIndicator()}`;
 }
 
-// You: a tag of Coin's own (dots on rings round the mark), and settings.
+/** Coin's own tag: dots on four rings round the mark, and three arcs that say which way is up. */
 function coinTag() {
-  // Dots on four rings, on or off by a fixed pattern, and three arcs on the outer ring that say which way is up.
   const dots = [];
   let seed = 11;
   const rnd = () => ((seed = (seed * 9301 + 49297) % 233280) / 233280);
@@ -538,33 +497,32 @@ function coinTag() {
     for (let k = 0; k < n; k++) {
       if (rnd() < 0.34) continue;
       const t = (k / n) * 2 * Math.PI;
-      dots.push(`<circle cx="${(110 + radius * Math.cos(t)).toFixed(1)}" cy="${(110 + radius * Math.sin(t)).toFixed(1)}" r="3.6"/>`);
+      dots.push(`<circle cx="${(110 + radius * Math.cos(t)).toFixed(1)}" cy="${(110 + radius * Math.sin(t)).toFixed(1)}" r="3.8"/>`);
     }
   }
   const arc = (from, to) => {
-    const R = 96, a = (from * Math.PI) / 180, b = (to * Math.PI) / 180;
+    const R = 97, a = (from * Math.PI) / 180, b = (to * Math.PI) / 180;
     return `<path d="M${(110 + R * Math.cos(a)).toFixed(1)} ${(110 + R * Math.sin(a)).toFixed(1)}A${R} ${R} 0 0 1 ${(110 + R * Math.cos(b)).toFixed(1)} ${(110 + R * Math.sin(b)).toFixed(1)}"/>`;
   };
   return `<svg class="coin-tag" viewBox="0 0 220 220" aria-hidden="true"><g class="coin-tag-dots">${dots.join('')}</g>
     <g class="coin-tag-arcs">${arc(-120, -60)}${arc(0, 60)}${arc(120, 180)}</g>
     <circle cx="110" cy="110" r="27" class="coin-tag-center"/><g transform="translate(94 94)" class="coin-tag-mark"><path d="M25.4 9.2A11.5 11.5 0 1 0 25.4 22.8" fill="none" stroke-width="5.2" stroke-linecap="round"/><circle cx="16" cy="16" r="3.4"/></g></svg>`;
 }
+
 function profile() {
-  const rows = [['bell', 'Notifications', 'All on'], ['shield', 'Privacy and security', 'Face ID'], ['card', 'Linked bank', 'Bank ·· 0193'], ['help', 'Help', '']];
-  return `${statusBar()}<main class="scroll">
-    <header class="nav"><span class="nav-spacer"></span><span class="nav-title"></span><a class="icon-button" href="#" aria-label="Scan">${icon('scan')}</a></header>
-    <section class="me">${avatar(ME, 84, 'avatar-ringed')}<h1 class="title">${ME.name}</h1><p class="me-tag">${ME.tag}</p></section>
-    <section class="tag-card" ${id('Profile.tag')}>${coinTag()}<p class="row-sub">Show this to get paid. coin.me/rosa</p>
-      <div class="tag-actions"><a class="pill pill-soft" href="#">${icon('share')}Share</a><a class="pill pill-soft" href="#">${icon('scan')}Scan</a></div></section>
-    <section class="group">${rows.map(([ic, label, value]) => `<a class="setting" href="#"><span class="setting-icon">${icon(ic)}</span><span class="row-title">${label}</span><span class="setting-value">${value}</span>${icon('chevron', 'i-dim')}</a>`).join('')}</section>
+  const rows = [['bell', 'Notifications', 'All on'], ['shield', 'Privacy and security', 'Face ID'], ['card', 'Linked bank', '•• 0193'], ['help', 'Help', '']];
+  return `${statusBar()}<main class="scroll ground">
+    <header class="page-head"><span></span><a class="icon-button" href="#" aria-label="Scan">${icon('scan')}</a></header>
+    <section class="me">${avatar(ME, 88)}<h1 class="title">${ME.name}</h1><p class="me-tag">${ME.tag}</p></section>
+    <section class="tag-card" ${id('Profile.tag')}>${coinTag()}<p class="row-sub">Show this to get paid · coin.me/rosa</p></section>
+    <div class="rounds"><a class="round" href="#"><span class="round-disc">${icon('share')}</span>Share</a><a class="round" href="#"><span class="round-disc">${icon('scan')}</span>Scan</a><a class="round" href="#"><span class="round-disc">${icon('note')}</span>Copy link</a></div>
+    <section class="group">${rows.map(([ic, label, value]) => `<a class="setting" href="#">${icon(ic)}<span class="row-title">${label}</span><span class="setting-value">${value}</span>${icon('chevron', 'i-dim')}</a>`).join('')}</section>
   </main>${tabBar('profile')}${homeIndicator()}`;
 }
-
-function request() { return sendAmount({ request: true }); }
 
 const SCREENS = { home, send, request, activity, card, pots, profile };
 document.documentElement.dataset.theme = appearance;
 document.documentElement.dataset.device = device;
-document.querySelector('meta[name="theme-color"]').setAttribute('content', appearance === 'dark' ? '#0b0b0d' : '#f2f0ec');
+document.querySelector('meta[name="theme-color"]').setAttribute('content', appearance === 'dark' ? '#000000' : '#ffffff');
 document.getElementById('app').innerHTML = (SCREENS[screen] ?? home)();
 document.fonts.ready.then(() => document.documentElement.setAttribute('data-ready', ''));
