@@ -97,7 +97,7 @@ export class DuoGroup {
   async capture(store: Store, lane: Lane, map: ScreenMap, tree: string, versionId: Id): Promise<{ frames: Id[]; problems: string[] }> {
     const none = { frames: [], problems: [] };
     if (!hasDuo(map) || !this.wanted(lane.id) || !map.app.previewHost) return none;
-    if (!this.#options.mayRun(lane)) return none;
+    if (!(await this.#options.hot.mayRunNow(lane))) return none;
     const { hot, devices } = this.#options;
     // Nothing to run on it yet: the Duo is not booted for nothing. The next capture builds the host and comes back.
     if (hot.running(duoKey(lane.id)) === undefined && !this.#apps.has(lane.id)) return none;

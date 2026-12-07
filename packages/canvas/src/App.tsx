@@ -914,19 +914,22 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   }, [raised, you, propose, say]);
   const running = useMemo(() => (source === 'daemon' ? othersRunning(state, viewer) : []), [state, rev, source, viewer]);
   // Changes made for someone below level 3 on a Mac, waiting for the yes of that Mac's owner, who alone answers.
+  // The cards this page said yes to, while it is open: only for those can it tell that a Mac never took the answer.
+  const answered = useRef(new Set<string>());
   const runAsks = useMemo(() => Object.values(state.runs ?? {}).flatMap((run: RunWait) => {
     const lane = state.lanes[run.laneId] ?? state.lanes[laneOfTake(state, run.laneId) ?? ''];
     if (!lane || !viewer.me || !ownsLane(lane, viewer.me, viewer.here)) return [];
     const mine = true;
     // Said no to: a quiet card, which may still be built after all. Said yes to while a turn still runs: a quiet card
     // while that very turn is the running one, as its Mac says (`run.queued`).
-    if (!runOpen(run) && !runDeclined(run) && !queuedOn(state, run)) return [];
+    if (!runOpen(run) && !runDeclined(run) && !queuedOn(state, run) && !notTaken(run, lane, now, answered.current)) return [];
     return [{ run, lane, mine }];
     // Cards that wait for an answer first; the quiet ones after.
-  }).sort((a, b) => Number(runDeclined(a.run)) - Number(runDeclined(b.run))), [state, rev, viewer]); // eslint-disable-line react-hooks/exhaustive-deps
+  }).sort((a, b) => Number(runDeclined(a.run)) - Number(runDeclined(b.run))), [state, rev, viewer, now]); // eslint-disable-line react-hooks/exhaustive-deps
   const allowRun = useCallback(async (run: RunWait) => {
     const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, card: run.at, ...(run.declinedAt !== undefined ? { after: run.declinedAt } : {}) });
     if (!result.ok) say(result.reason, 'error');
+    else answered.current.add(cardKey(run));
   }, [propose, say]);
   // The worktree's first build alone, asked on the same card as someone's change: the change's own question stays.
   const allowFirstBuild = useCallback(async (run: RunWait) => {
@@ -937,6 +940,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const backToNormal = useCallback(async (run: RunWait) => {
     const result = await propose({ type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, back: true, card: run.at, ...(run.declinedAt !== undefined ? { after: run.declinedAt } : {}) });
     if (!result.ok) say(result.reason, 'error');
+    else answered.current.add(cardKey(run));
   }, [propose, say]);
   // No: the change stays unbuilt, and whoever asked is told in their thread.
   const declineRun = useCallback(async (run: RunWait) => {
@@ -1834,7 +1838,11 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
             // One card for the repository: every worktree changed since, built together on a yes.
             const where = [lane.title, ...(run.also ?? []).map((a) => state.lanes[a.laneId]?.title ?? 'another worktree')];
             const inWhere = where.length < 2 ? where.join('') : `${where.slice(0, -1).join(', ')} and ${where.at(-1)}`;
-            const unread = run.unread ? ` Avec could not read the change, so nothing builds until it can: ${run.unread}` : '';
+            const unread = run.unread ? ` Avec could not read the change, so nothing builds until it can: ${run.unread}.${runDeclined(run) ? ' If it stays that way, check it by hand and choose Back to normal.' : ' If it stays that way, choose Don’t build, check it by hand, then Back to normal.'}` : '';
+            const working = run.working && runOpen(run) ? ' A chat is still working in this project, so this asks again once it stops.' : '';
+            // A preview Avec did not start (the project's own dev server) keeps reloading edits: Avec cannot stop it.
+            const web = state.maps[lane.id]?.app.web;
+            const ownServer = web && !web.command?.length ? ' Your own dev server for it keeps reloading these edits: Avec stops only what it started, so stop that server yourself until you answer.' : '';
             const asked = run.since !== undefined ? ` Asked ${new Date(run.since).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}.` : '';
             const firstBuild = !untrusted && run.firstBuild && run.by.id !== 'new-checkout' && (
               <button type="button" className="text-button" onClick={() => void allowFirstBuild(run)}>
@@ -1846,7 +1854,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               return (
                 <div key={run.laneId} className="mac-notice" data-quiet>
                   <span className="mac-notice-text">
-                    {who} said no to {whose} change in {inWhere}{withMine.replace(/,$/, '')}. Nothing in it builds until you build it after all, or go back to normal once you have fixed it by hand.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}{unread}
+                    {who} said no to {whose} change in {inWhere}{withMine.replace(/,$/, '')}. Nothing in it builds until you build it after all, or go back to normal once you have fixed it by hand.{run.firstBuild ? ' Its build commands have not run on this Mac yet, a question of its own.' : ''}{unread}{working}{ownServer}
                   </span>
                   {firstBuild}
                   {!untrusted && (
@@ -1859,6 +1867,13 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                       Build it after all
                     </button>
                   )}
+                </div>
+              );
+            }
+            if (notTaken(run, lane, now, answered.current)) {
+              return (
+                <div key={run.laneId} className="mac-notice" data-quiet>
+                  <span className="mac-notice-text">{mine ? 'Your Mac' : mac} has not taken your yes to {whose} change. If it runs an older Avec, update Avec on that Mac; until then the change stays unbuilt.</span>
                 </div>
               );
             }
@@ -1876,8 +1891,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                   {untrusted ?? (run.by.id === 'new-checkout'
                     ? `${run.by.name} is new to Avec, and its build commands have not run on ${mac} yet. Build and run it?`
                     : run.firstBuild
-                      ? `${whose} change${withMine} is ready in ${inWhere}, whose build commands have not run on ${mac} yet.${asked}${unread} Allow its first build on its own, or build and run both.`
-                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready in ${inWhere}.${asked}${unread} Build and run it on ${mac}?`)}
+                      ? `${whose} change${withMine} is ready in ${inWhere}, whose build commands have not run on ${mac} yet.${asked}${unread}${working}${ownServer} Allow its first build on its own, or build and run both.`
+                      : `${whose} ${take ? `take ${take.letter}` : 'change'}${withMine} is ready in ${inWhere}.${asked}${unread}${working}${ownServer} Build and run it on ${mac}?`)}
                 </span>
                 {firstBuild}
                 {/* A take nobody wants is left unpicked; a no is for a lane's change. */}
@@ -2029,6 +2044,16 @@ function conversationStatuses<V extends { status?: unknown }>(views: ReadonlyMap
 }
 const sameStatuses = (a: Map<string, { status: unknown }>, b: Map<string, { status: unknown }>): boolean =>
   a.size === b.size && [...a].every(([key, v]) => JSON.stringify(v.status) === JSON.stringify(b.get(key)?.status));
+
+/**
+ * A yes this page gave to a change's card that its Mac has not carried out a while later. Only a card whose Mac said
+ * it closes cards (`closes`) counts: such a Mac closes it once it builds, says it waits for a turn (`run.queued`), or
+ * asks again. Cards answered before, or asked by an older Avec, read as answered.
+ */
+function notTaken(run: RunWait, lane: { id: Id }, now: number, answered: ReadonlySet<string>): boolean {
+  return !!run.closes && answered.has(cardKey(run)) && run.allowedAt !== undefined && !run.queuedTurn && run.by.id !== 'new-checkout' && run.laneId === lane.id && now - run.allowedAt > 20_000;
+}
+const cardKey = (run: RunWait) => `${run.laneId}:${run.at}`;
 
 /** The turn a yes on this card waits for, while it really is the running one: its Mac said so (`run.queued`). */
 function queuedOn(state: CanvasState, run: RunWait): Turn | undefined {

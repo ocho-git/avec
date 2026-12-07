@@ -206,6 +206,7 @@ const HELP: Record<string, string> = {
   stop: 'avec stop\n  Stop Avec. It stays off, even for open Claude chats, until avec start.',
   status: 'avec status\n  Say whether Avec is running.',
   capture: 'avec capture [simulator-id] [--web]\n  Build the app and take its screens, or save web pages, and add them to the canvas.\n  Without an id: the simulator this project used last, else the booted one.',
+  picks: 'avec picks [restore <time>]\n  The takes picked into this project that Avec can take back, newest first.\n  restore puts the files a pick changed back as they were; it refuses if any of them changed since.',
   web: 'avec web start|stop|status|discover|install\n  The project\'s live web preview. install prepares the browser Avec takes snapshots with.',
   share: 'avec share [address]\n  Link this Mac to a shared canvas; you agree in a signed-in browser.',
   unshare: 'avec unshare\n  Stop sharing from this Mac.',
@@ -358,6 +359,22 @@ try {
       console.log(JSON.stringify(await api(`/projects/${lane.id}/web${action === 'status' ? '' : '/' + action}`, action === 'status' ? undefined : {}), null, 2));
       break;
     }
+    case 'picks': {
+      await ensureDaemon();
+      const lane = await api('/lanes', { cwd: process.cwd() });
+      if (process.argv[3] === 'restore') {
+        const time = Number(process.argv[4]);
+        if (!Number.isSafeInteger(time)) throw Error('Usage: avec picks restore <time>, with a time from avec picks.');
+        await api(`/projects/${lane.id}/picks/restore`, { time });
+        console.log('The files that pick changed are back as they were.');
+        break;
+      }
+      if (process.argv[3] !== undefined) throw Error('Usage: avec picks [restore <time>]');
+      const { picks } = await api(`/projects/${lane.id}/picks`) as { picks: { time: number; files: string[] }[] };
+      if (!picks.length) console.log('No picks Avec can take back in this project.');
+      for (const pick of picks) console.log(`${pick.time}  ${new Date(pick.time).toLocaleString()}  ${pick.files.length} file${pick.files.length === 1 ? '' : 's'}: ${pick.files.slice(0, 4).join(', ')}${pick.files.length > 4 ? ' …' : ''}`);
+      break;
+    }
     case 'capture': {
       // avec capture <simulator UDID>: build this lane's app, walk the map's flows, add the stills to the canvas.
       await ensureDaemon();
@@ -461,10 +478,11 @@ try {
       console.log(state ? `Running on ${base}: ${state.lanes} project${state.lanes === 1 ? '' : 's'}. ${state.listening ? 'A chat is listening for comments.' : 'No chat is listening: open Claude Code in a project to pick up comments.'}` : 'Not running.');
       const update = newerAvec(state);
       if (update) console.log(update);
-      const stills = state ? ((await fetch(`${base}/stills`, { headers: ownerHeaders(), signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.json() : undefined), () => undefined)) as { stills: number; tiles: number; bytes: number; files: number; keepDays: number | null; old: { stills: number; bytes: number } } | undefined) : undefined;
+      const stills = state ? ((await fetch(`${base}/stills`, { headers: ownerHeaders(), signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.json() : undefined), () => undefined)) as { stills: number; tiles: number; bytes: number; files: number; keepDays: number | null; old: { stills: number; bytes: number }; git?: { bytes: number; repos: number } } | undefined) : undefined;
       if (stills) {
         const mb = (n: number) => `${(n / 1e6).toFixed(1)} MB`;
         console.log(`Screens: ${stills.stills} kept, ${mb(stills.bytes)}.${stills.files ? ` ${stills.files} still to move over.` : ''}`);
+        if (stills.git?.repos) console.log(`Avec’s copies of your projects’ versions: ${mb(stills.git.bytes)} for ${stills.git.repos} project${stills.git.repos === 1 ? '' : 's'}. Each project keeps its last 50 versions and what a card, a take or a screen still needs; the rest is cleared every 6 hours.`);
         if (stills.old.stills) console.log(stills.keepDays ? `Screens older than ${stills.keepDays} days that nothing shows any more are cleared daily; ${stills.old.stills} are waiting (${mb(stills.old.bytes)}).` : `${stills.old.stills} screens are older than 30 days and shown nowhere; clearing them would free ${mb(stills.old.bytes)}. To clear such screens daily, set "keepStillsDays": 30 in settings.json.`);
       }
       break;

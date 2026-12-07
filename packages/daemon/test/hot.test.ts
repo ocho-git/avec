@@ -217,6 +217,22 @@ test('a held change waits even with the host still running', async () => {
   assert.equal(s.sim.calls.filter((c) => c[0] === 'spawn').length, 0, 'the host was not even asked whether it runs');
 });
 
+test('the gate is read off the event loop before a build, a launch and a reload, and asked as starting just before code goes in', async () => {
+  const s = setup();
+  s.allow();
+  const asked: string[] = [];
+  const hot: HotHosts = new HotHosts({
+    home: s.store.dir, mayRun: (lane, starting) => { asked.push(starting ? 'starting' : 'ask'); return theGate(s.runs)(lane, starting); },
+    prepare: async () => { asked.push('prepare'); }, library: async () => '/lib/AvecHotReload', build: fakeBuild(s.root, s.builds), reloadMs: 3000,
+  });
+  assert.ok(await hot.build(s.lane, map, s.sim));
+  assert.deepEqual(asked.splice(0), ['prepare', 'starting'], 'a build');
+  assert.equal(await hot.launch(s.lane, map, s.sim, treeOf(s.root)), true);
+  assert.deepEqual(asked.splice(0), ['prepare', 'ask', 'prepare', 'starting'], 'a launch');
+  assert.equal((await hot.reload(s.lane, s.sim, edit(s.root))).kind, 'reloaded');
+  assert.deepEqual(asked.splice(0), ['prepare', 'ask', 'prepare', 'starting'], 'a reload of one file');
+});
+
 test('a hold that comes up during a reload stops it before any code goes in', async () => {
   const s = setup();
   s.allow();

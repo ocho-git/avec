@@ -1,9 +1,10 @@
 // What decides what a build runs, and whether a worktree still has it exactly as the commit it was cut from. A
 // worktree of a project its owner already allowed builds without a card only while this says nothing differs.
-import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { ScreenMap } from '@avec/protocol';
-import { git } from './git.ts';
+import { avecGit, locate, snapshot } from './git.ts';
 
 /**
  * The files compared, as git globs. The same list a turn acting on someone else's words may not edit (wake.ts:
@@ -33,12 +34,32 @@ function named(root: string, at: string, words: string[]): string[] {
   return found;
 }
 
+/** A git glob as a regular expression over a path. */
+function globRegex(glob: string): RegExp {
+  let out = '';
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]!;
+    if (glob.startsWith('**/', i)) { out += '(?:.*/)?'; i += 2; }
+    else if (glob.startsWith('/**', i) && i + 3 === glob.length) { out += '/.*'; i += 2; }
+    else if (c === '*') out += '[^/]*';
+    else if (c === '?') out += '[^/]';
+    else out += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${out}$`);
+}
+const COMPARED = BUILD_INPUTS.map(globRegex);
+const INSTALLED_DIRS = /(?:^|\/)(?:node_modules|Pods|\.build|DerivedData|vendor\/bundle)\//;
+const WORKTREES = /(?:^|\/)\.claude\/worktrees\//;
+
+/** Every file in the checkout's tree, as Avec reads it (git.ts): path and mode. */
+function filesIn(root: string, tree = snapshot(root)): { path: string; mode: string }[] {
+  return avecGit(root, ['ls-tree', '-r', '-z', '--full-tree', tree]).split('\0').filter(Boolean).map((e) => ({ mode: e.slice(0, e.indexOf(' ')), path: e.slice(e.indexOf('\t') + 1) }));
+}
+
 /** The files the Makefiles' recipes and the package.json scripts name, as paths in the checkout. */
-export function runnerFiles(root: string): string[] {
+export function runnerFiles(root: string, paths: string[] = filesIn(root).map((f) => f.path)): string[] {
   const found: string[] = [];
-  let files: string[] = [];
-  try { files = git(root, ['ls-files', '--cached', '--others', '--exclude-standard', '--', ':(glob)**/Makefile', ':(glob)**/package.json', ...INSTALLED]).split('\n').filter(Boolean); } catch { return found; }
-  for (const file of files) {
+  for (const file of paths.filter((p) => (p === 'Makefile' || p.endsWith('/Makefile') || p === 'package.json' || p.endsWith('/package.json')) && !INSTALLED_DIRS.test(p))) {
     let text = '';
     try { text = readFileSync(join(root, file), 'utf8'); } catch { continue; }
     const dir = dirname(join(root, file));
@@ -54,11 +75,9 @@ export function runnerFiles(root: string): string[] {
 }
 
 /** The scripts the Xcode projects' build phases name, as paths in the checkout. */
-export function buildPhaseFiles(root: string): string[] {
+export function buildPhaseFiles(root: string, paths: string[] = filesIn(root).map((f) => f.path)): string[] {
   const found: string[] = [];
-  let projects: string[] = [];
-  try { projects = git(root, ['ls-files', '--', ':(glob)**/*.xcodeproj/project.pbxproj']).split('\n').filter(Boolean); } catch { return found; }
-  for (const project of projects) {
+  for (const project of paths.filter((p) => /(?:^|\/)[^/]+\.xcodeproj\/project\.pbxproj$/.test(p))) {
     let text = '';
     try { text = readFileSync(join(root, project), 'utf8'); } catch { continue; }
     const dir = dirname(dirname(join(root, project)));
@@ -72,39 +91,47 @@ export function buildPhaseFiles(root: string): string[] {
 }
 
 /**
- * Whether nothing that decides what the checkout at `root` builds differs from `base`: the files above, every file
- * the map's commands and the Xcode build phases name, and what git could be told not to show. Fails closed.
+ * Whether nothing that decides what the checkout at `root` builds differs from the commit `base`: the files above,
+ * every file the map's commands and the Xcode build phases name, ignored copies of them, links on the way to them, and
+ * submodules. Compared as trees in Avec's own repository (git.ts), so nothing the checkout's git settings say (an
+ * index entry marked unchanged, an exclude list, another ignore file) hides a change. Fails closed.
  */
 export function sameBuildInputs(root: string, base: string, map: ScreenMap | undefined, projectRoot?: string): boolean {
   try {
+    const tree = snapshot(root);
+    const files = filesIn(root, tree);
+    const paths = files.map((f) => f.path);
     const web = map?.app.web;
-    const files = new Set([...named(root, join(root, web?.cwd ?? '.'), [...(web?.command ?? []), ...(web?.build ?? [])]), ...buildPhaseFiles(root), ...runnerFiles(root)]);
-    const specs = ['.avec', ...BUILD_INPUTS.map((glob) => `:(glob)${glob}`), ...[...files].map((p) => `:(literal)${p}`), ...NOT_COMPARED];
-    if (git(root, ['diff', '--name-only', base, '--', ...specs])) return false;
-    if (git(root, ['ls-files', '--others', '--exclude-standard', '--', ...specs])) return false;
-    // A compared file git was told to stop looking at: assume-unchanged (a lowercase tag) or skip-worktree (S).
-    if (git(root, ['ls-files', '-v', '--', ...specs]).split('\n').some((line) => /^[a-zS] /.test(line))) return false;
-    // A compared file git ignores (by .gitignore, the repository's exclude list or the person's own ignore file) is in
-    // no commit: it must be the same as in the project's own checkout, or this worktree brought it.
-    for (const path of git(root, ['ls-files', '--others', '--ignored', '--exclude-standard', '--', ...specs, ...INSTALLED]).split('\n').filter(Boolean)) {
+    const extra = new Set([...named(root, join(root, web?.cwd ?? '.'), [...(web?.command ?? []), ...(web?.build ?? [])]), ...buildPhaseFiles(root, paths), ...runnerFiles(root, paths)]);
+    const compared = (path: string) => !WORKTREES.test(path) && (path === '.avec' || path.startsWith('.avec/') || extra.has(path) || COMPARED.some((re) => re.test(path)));
+    // Changed, added or gone since the commit, committed or not.
+    const changed = avecGit(root, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', base, tree]).split('\0').filter(Boolean);
+    if (changed.some(compared)) return false;
+    // A compared file git ignores is in no commit: it must be the same as in the project's own checkout, or this
+    // worktree brought it.
+    const dir = mkdtempSync(join(tmpdir(), 'avec-index-'));
+    let ignored: string[];
+    try {
+      const specs = ['.avec', ...BUILD_INPUTS.map((glob) => `:(glob)${glob}`), ...[...extra].map((p) => `:(literal)${p}`), ...INSTALLED, ...NOT_COMPARED];
+      ignored = avecGit(root, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...specs], { work: true, env: { GIT_INDEX_FILE: join(dir, 'index') } }).split('\0').filter(Boolean);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+    for (const path of ignored) {
+      if (INSTALLED_DIRS.test(path) || !compared(path)) continue;
       if (!projectRoot || !sameFile(join(root, path), join(projectRoot, path))) return false;
     }
-    // A compared path, or a folder above it, swapped for a link: git does not follow it, the build does.
-    for (const line of git(root, ['ls-files', '-s', '--', ...specs]).split('\n').filter(Boolean)) {
-      const [mode, , , path] = line.split(/\s+/, 4) as [string, string, string, string];
-      if (linkedOnTheWay(root, path, mode === '120000')) return false;
+    // A compared path, or a folder above it, swapped for a link: the build follows it.
+    for (const { path, mode } of files) if (compared(path) && linkedOnTheWay(root, path, mode === '120000')) return false;
+    // Submodules the commit records: one not checked out builds nothing of its own while its folder is empty; one
+    // checked out must hold exactly the tree of the commit recorded (read from its own objects); a folder filled by hand
+    // is never the same.
+    for (const entry of avecGit(root, ['ls-tree', '-r', '-z', '--full-tree', base]).split('\0').filter((e) => e.startsWith('160000 '))) {
+      const commit = entry.split(' ')[2]!.split('\t')[0]!;
+      const path = entry.slice(entry.indexOf('\t') + 1);
+      const folder = join(root, path);
+      if (!hasEntries(folder)) continue;
+      if (lstatSync(folder).isSymbolicLink() || !locate(folder)) return false;
+      if (snapshot(folder) !== avecGit(folder, ['rev-parse', '--verify', '-q', `${commit}^{tree}`]).trim()) return false;
     }
-    // Any submodule not at the commit the project records, or with changes of its own.
-    if (git(root, ['diff', '--name-only', base, '--', '.gitmodules'])) return false;
-    // One not checked out yet (-) builds nothing of its own, while its folder is empty; one at another commit (+), in
-    // conflict (U), or not checked out but filled by hand, does: git compares nothing in that folder.
-    for (const line of git(root, ['submodule', 'status', '--recursive']).split('\n').filter(Boolean)) {
-      if (/^[+U]/.test(line)) return false;
-      const path = /^-\S+ (.+?)(?: \(.*\))?$/.exec(line)?.[1];
-      if (path && hasEntries(join(root, path))) return false;
-    }
-    const links = gitlinks(root);
-    if (links.length && git(root, ['diff', '--name-only', '--ignore-submodules=none', base, '--', ...links.map((p) => `:(literal)${p}`)])) return false;
     return true;
   } catch {
     return false;
@@ -138,9 +165,4 @@ function linkedOnTheWay(root: string, path: string, recordedLink: boolean): bool
     if (link && !(i === parts.length && recordedLink)) return true;
   }
   return false;
-}
-
-/** The submodules' paths, as git records them. */
-function gitlinks(root: string): string[] {
-  return git(root, ['ls-files', '-s']).split('\n').filter((l) => l.startsWith('160000 ')).map((l) => l.split('\t')[1]!).filter(Boolean);
 }

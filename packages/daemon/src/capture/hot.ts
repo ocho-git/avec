@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Lane, ScreenMap } from '@avec/protocol';
-import { git } from '../git.ts';
+import { avecGit, diffTrees } from '../git.ts';
 import type { Lanes } from '../lanes.ts';
 import type { Runs } from '../runs.ts';
 import { buildAndInstall } from './build.ts';
@@ -107,8 +107,13 @@ export function liveRects(value: unknown): PointRect[] {
 
 export interface HotOptions {
   home: string;
-  /** Both gates, checked before every launch and every reload. Says false (and raises the card) when either waits. */
-  mayRun(lane: Lane): boolean;
+  /**
+   * Both gates, checked before every launch and every reload. Says false (and raises the card) when either waits.
+   * `starting`: asked just before the code goes in, so a yes's pinned version is spent once it passes.
+   */
+  mayRun(lane: Lane, starting?: boolean): boolean;
+  /** Reads what the gate decides on off the event loop first (runs.ts `prepare`); asked before every build, launch and reload. */
+  prepare?: (lane: Lane) => Promise<void>;
   library?: (home: string) => Promise<string>;
   build?: typeof buildAndInstall;
   /** How long one file's reload may take. */
@@ -122,8 +127,8 @@ export interface HotOptions {
  * asks again just before its process starts or its code is injected. A reload runs project code, so it waits exactly
  * as a build does. The gate raises the card and stops what runs when it says no.
  */
-export function theGate(runs: Pick<Runs, 'mayRun'>): (lane: Lane) => boolean {
-  return (lane) => runs.mayRun(lane) === undefined;
+export function theGate(runs: Pick<Runs, 'mayRun'>): (lane: Lane, starting?: boolean) => boolean {
+  return (lane, starting = false) => runs.mayRun(lane, false, starting) === undefined;
 }
 
 type Sim = Pick<Simulator, 'udid' | 'simctl' | 'simctlWith' | 'install'>;
@@ -169,7 +174,7 @@ export class HotHosts {
    * Returns undefined when a gate waits. The host is not launched yet: today's stills are taken first (`launch`).
    */
   async build(lane: Lane, map: ScreenMap, sim: Sim): Promise<{ seconds: number; app: string; derived: string } | undefined> {
-    if (!this.#options.mayRun(lane) || !map.app.previewHost) return undefined;
+    if (!(await this.mayRunNow(lane, true)) || !map.app.previewHost) return undefined;
     this.forget(lane.id);
     this.forget(duoKey(lane.id));
     const derived = join(this.#options.home, 'derived', `${lane.id}-hot`);
@@ -184,10 +189,10 @@ export class HotHosts {
    */
   async launch(lane: Lane, map: ScreenMap, sim: Sim, tree: string, key = lane.id): Promise<boolean> {
     const host = map.app.previewHost;
-    if (!host || !this.#options.mayRun(lane)) return false;
+    if (!host || !(await this.mayRunNow(lane))) return false;
     const library = await (this.#options.library ?? hotLibrary)(this.#options.home);
     // A hold may have begun while the library was built.
-    if (!this.#options.mayRun(lane)) return false;
+    if (!(await this.mayRunNow(lane, true))) return false;
     const dir = join(this.#options.home, 'hot', key);
     const requests = join(dir, 'requests');
     const log = join(dir, 'reload.jsonl');
@@ -281,7 +286,7 @@ export class HotHosts {
     this.#front.delete(key);
     const host = this.#hosts.get(key);
     if (!host) return { kind: 'rebuild', reason: 'no preview host was running with hot reload' };
-    if (!this.#options.mayRun(lane)) return { kind: 'waits' };
+    if (!(await this.mayRunNow(lane))) return { kind: 'waits' };
     if (!(await this.alive(key, sim))) {
       this.forget(key);
       return { kind: 'rebuild', reason: 'the preview host had stopped' };
@@ -302,7 +307,7 @@ export class HotHosts {
     };
     for (const file of checked.files) {
       // Asked again just before each file's code goes in: a reload runs project code, as a build does.
-      if (!this.#options.mayRun(lane)) return mixed({ kind: 'waits' });
+      if (!(await this.mayRunNow(lane, true))) return mixed({ kind: 'waits' });
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const request = join(host.requests, `${id}.request`);
       writeFileSync(`${request}.part`, file);
@@ -349,16 +354,15 @@ export class HotHosts {
   /** The files to reload between two trees, or why the change needs a build. */
   check(lane: Lane, from: string, to: string): { files: string[] } | { reason: string } {
     if (from === to) return { files: [] };
-    let changes: string[];
+    let changes: { path: string; status: string }[];
     try {
-      changes = git(lane.repoRoot, ['diff', '--name-status', '--no-renames', from, to]).split('\n').filter(Boolean);
+      changes = diffTrees(lane.repoRoot, from, to);
     } catch {
       return { reason: 'the change could not be read from git' };
     }
     const commands = this.commands(lane.id);
     const files: string[] = [];
-    for (const line of changes) {
-      const [status, path] = line.split('\t') as [string, string];
+    for (const { status, path } of changes) {
       if (!path.endsWith('.swift')) return { reason: `${path} is not Swift code` };
       if (status !== 'M') return { reason: `${path} was ${status === 'A' ? 'added' : status === 'D' ? 'removed' : 'changed'}` };
       const shape = shapeChange(show(lane.repoRoot, from, path), show(lane.repoRoot, to, path), path);
@@ -435,6 +439,12 @@ export class HotHosts {
   /** Both gates, as every launch, reload and draw checks them. */
   mayRun(lane: Lane): boolean {
     return this.#options.mayRun(lane);
+  }
+
+  /** The same, with what it decides on read off the event loop first: before a build, a launch or code going in. */
+  async mayRunNow(lane: Lane, starting = false): Promise<boolean> {
+    await this.#options.prepare?.(lane);
+    return this.#options.mayRun(lane, starting);
   }
 
   /** Whether the project's host file can draw previews at other sizes off screen (`AvecSizes` in the host asset). */
@@ -539,7 +549,8 @@ export class HotHosts {
 
 function show(root: string, tree: string, path: string): string | undefined {
   try {
-    return git(root, ['show', `${tree}:${path}`]);
+    // Through Avec's own repository and its one runner (git.ts): nothing in the project's git can run.
+    return avecGit(root, ['cat-file', 'blob', `${tree}:${path}`]);
   } catch {
     return undefined;
   }

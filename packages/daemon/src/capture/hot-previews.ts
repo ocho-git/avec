@@ -25,18 +25,18 @@ type Shot = { frames: Id[]; problems: string[] };
  * whole scrolling screen, to be run in the background: each exact still replaces its preview as the same screen of
  * the same version, and the pass stops when something newer comes.
  */
-export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, tree: string, versionId: Id, assertTree: () => void): Promise<(Shot & { exact?: () => Promise<void> }) | undefined> {
+export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, tree: string, versionId: Id, assertTree: () => void | Promise<void>): Promise<(Shot & { exact?: () => Promise<void> }) | undefined> {
   if (!hot.usable(lane, map) || hot.running(lane.id) === undefined) return undefined;
   // Exact stills still being taken for an older change stop: this one is newer.
   hot.supersede(lane.id);
   const started = Date.now();
   // The engine compiles the files as they are on disk, and the checks before it read the version's tree: the two must be
   // the same before the reload and after it, or the pictures would be of code that is not this version's.
-  assertTree();
+  await assertTree();
   const result = await sim.queue.run(() => hot.reload(lane, sim, tree));
   if (result.kind === 'waits') throw new Error(RELOAD_WAITS);
   if (result.kind !== 'rebuild') {
-    try { assertTree(); } catch (error) {
+    try { await assertTree(); } catch (error) {
       // Saved again while it compiled: the host may hold code of no version. It is built again for the newer one.
       await sim.queue.run(() => hot.stop(lane.id, sim));
       throw error;
@@ -220,20 +220,20 @@ function crashed(hot: HotHosts, lane: Lane): undefined {
  * Today's path for the preview stills: build, a launch and a still per state, with coverage. With hot reload the
  * build has its settings; `ready` says the host can be launched with the library once the capture is done (`launchHot`).
  */
-export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage: { records: Records }, versionId: Id | undefined, assertTree: () => void): Promise<Shot & { ready: boolean; app?: string }> {
+export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage: { records: Records }, versionId: Id | undefined, assertTree: () => void | Promise<void>): Promise<Shot & { ready: boolean; app?: string }> {
   const host = map.app.previewHost!;
   // Exact stills still being taken for an older change stop: this capture takes them anew.
   hot.supersede(lane.id);
   // Each build asks the gate again as it starts (in `hot.build`, or here): it may have waited its turn in the queue.
-  const hotBuilt = hot.usable(lane, map) ? await sim.queue.run(() => { assertTree(); return hot.build(lane, map, sim); }) : undefined;
+  const hotBuilt = hot.usable(lane, map) ? await sim.queue.run(async () => { await assertTree(); return hot.build(lane, map, sim); }) : undefined;
   // The hot build is turned away only by a gate: then nothing is built at all.
   if (hot.usable(lane, map) && !hotBuilt) throw new Error(RELOAD_WAITS);
-  const built = hotBuilt ?? await sim.queue.run(() => {
-    if (!hot.mayRun(lane)) throw new Error(RELOAD_WAITS);
-    assertTree();
+  const built = hotBuilt ?? await sim.queue.run(async () => {
+    if (!(await hot.mayRunNow(lane, true))) throw new Error(RELOAD_WAITS);
+    await assertTree();
     return buildAndInstall(store.dir, lane, map, sim, host);
   });
-  assertTree();
+  await assertTree();
   const shot = await capturePreviews(store, lane, map, sim, built && { records: coverage.records, app: built.app }, undefined, versionId);
   return { ...shot, ready: !!hotBuilt, ...(hotBuilt ? { app: hotBuilt.app } : {}) };
 }

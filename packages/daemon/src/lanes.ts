@@ -1,6 +1,6 @@
 // Lanes and their attached agent sessions: turn snapshots in, comments out.
 // Consolidates spikes 1 and 2 (docs/spikes/1-turn-snapshot.md, 2-comment-wake.md).
-import { closeSync, existsSync, realpathSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, realpathSync, rmSync, fstatSync, statSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import sharp from 'sharp';
@@ -11,7 +11,7 @@ import {
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
 import { sameBuildInputs } from './build-inputs.ts';
-import { currentBranch, diffTrees, git, headSubject, keepTree, repoRoot, snapshot } from './git.ts';
+import { useKnownCheckouts, avecGitHome, avecRepoFor, commonDir, currentBranch, diffTrees, dropOldRefs, dropRefs, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync, tidyAvecRepo } from './git.ts';
 import { newId } from './ids.ts';
 import { STALE_MS } from './native.ts';
 import { describeAnchor, heldFor, renderDelivery, type Delivery } from './delivery.ts';
@@ -32,13 +32,23 @@ export interface HookPayload {
   cwd?: string;
   tool_name?: string;
   tool_input?: { file_path?: string; command?: string };
+  /** The tool call's own id, the same on its hook before and after it runs. */
+  tool_use_id?: string;
   last_assistant_message?: string;
   /** On `StopFailure`: why the turn ended, such as `rate_limit` or `billing_error`. */
   error?: string;
   transcript_path?: string;
   /** The session's permission mode as Claude Code reports it: `default`, `plan`, `acceptEdits`, `auto`, `bypassPermissions`… */
   permission_mode?: string;
+  /**
+   * Set by the daemon, not the payload: the hook came from a hook set that reports every tool call before it runs
+   * (the plugin's commands carry `tools` since this Avec). A chat started on the older set does not.
+   */
+  avec_tools?: boolean;
 }
+
+/** Why Avec cannot vouch that a turn only read, or undefined when it saw every tool call and each one only read. */
+export type Unproven = string | undefined;
 
 /**
  * Modes in which the agent acts without asking first. A comment from someone other than the Mac's owner is held
@@ -81,6 +91,9 @@ const statuses: readonly ReplyStatus[] = ['done', 'partly', 'not_done', 'questio
 /** What decides what a build runs, besides the screen map and the files its commands name. */
 /** Said to an agent that replies without having read the thread. */
 export const READ_FIRST = 'Read the thread first with read_comment_context: a reply answers a read.';
+
+/** Versions per lane whose files Avec keeps whatever else holds them (`tidyRepos`). */
+const KEEP_VERSIONS = 50;
 
 export class Lanes {
   readonly store: Store;
@@ -141,12 +154,160 @@ export class Lanes {
    * command naming its folder (runs.ts).
    */
   onSeen: ((sessionId: string, lane: Lane) => void) | undefined;
-  /** A session runs a tool (its hooks, or the Codex panel's events): its name, whatever it is (runs.ts). */
-  onTool: ((sessionId: string, tool: string) => void) | undefined;
+  /** Whether the lane's repository is marked (runs.ts): its snapshots are taken afresh, never through the kept index. */
+  freshFor: ((lane: Lane) => boolean) | undefined;
+
+  /** The lane's working copy as a tree, as a decision needs it: afresh while its repository is marked. */
+  snap(lane: Lane): string {
+    if (!this.freshFor?.(lane)) return this.hint(lane);
+    // Read afresh off the event loop just before this decision (`prepare`), or here and now.
+    return this.#ready.get(lane.id) ?? snapshot(lane.repoRoot);
+  }
+
+  /** Trees read afresh off the event loop, by lane: good for the decisions that awaited them, until the event loop turns. */
+  #ready = new Map<Id, string>();
+  /** One read in flight per repository: every decision waiting on it gets the same trees. */
+  #reading = new Map<string, Promise<void>>();
+  /** The read that starts once the running one ends, for the decisions that asked while it ran. */
+  #queued = new Map<string, Promise<void>>();
+
+  /**
+   * Reads the working copies afresh off the event loop, for the decision the caller makes next (`snap`): a marked
+   * repository's every worktree is hashed whole, which would block the daemon for seconds. A read that fails, or a
+   * decision that does not come right after, reads here and now instead: slowness never lets anything through.
+   */
+  prepare(lanes: Lane[]): Promise<void> {
+    const live = lanes.filter((l) => !l.retiredAt && existsSync(l.repoRoot));
+    if (!live.length) return Promise.resolve();
+    const key = this.repoOf(live[0]!);
+    // A read already running began before this decision asked: what changed since would be missed. The decision
+    // waits for one that starts after it, shared with every other decision that asks meanwhile.
+    const running = this.#reading.get(key);
+    if (running) {
+      const queued = this.#queued.get(key);
+      if (queued) return queued;
+      const after = running.catch(() => undefined).then(() => { this.#queued.delete(key); return this.prepare(lanes); });
+      this.#queued.set(key, after);
+      return after;
+    }
+    const read = (async () => {
+      const trees: [Id, string | undefined][] = [];
+      // A few at a time: each is git hashing every file of a worktree.
+      for (let i = 0; i < live.length; i += 4) {
+        trees.push(...await Promise.all(live.slice(i, i + 4).map(async (l): Promise<[Id, string | undefined]> => [l.id, await snapshotAsync(l.repoRoot).catch(() => undefined)])));
+      }
+      for (const [id, tree] of trees) if (tree) this.#ready.set(id, tree); else this.#ready.delete(id);
+      setImmediate(() => { for (const [id, tree] of trees) if (this.#ready.get(id) === tree) this.#ready.delete(id); });
+    })().finally(() => this.#reading.delete(key));
+    this.#reading.set(key, read);
+    return read;
+  }
+
+  /**
+   * Keeps Avec's repositories from only growing (git.ts `tidyAvecRepo`): each lane's newest versions are kept, and
+   * any in `needed` (a card's, a yes's), the versions takes start from and are, the takes of each lane's last ten
+   * iterations, and every tree a still was drawn from. Older versions keep their place in the log; their files go.
+   */
+  async tidyRepos(needed: Set<Id>): Promise<{ repos: number; dropped: number }> {
+    const state = this.store.state;
+    const keepTakes = new Set<Id>();
+    const ended: Record<Id, Id[]> = {};
+    for (const it of Object.values(state.iterations)) {
+      if (it.status === 'planning' || it.status === 'running' || it.status === 'ready') {
+        keepTakes.add(it.id);
+        if (it.fromVersionId) needed.add(it.fromVersionId);
+        for (const take of it.takes) if (take.versionId) needed.add(take.versionId);
+      } else (ended[it.laneId] ??= []).push(it.id);
+    }
+    for (const ids of Object.values(ended)) for (const id of ids.slice(-10)) keepTakes.add(id);
+    const byRepo = new Map<string, Lane[]>();
+    for (const lane of Object.values(state.lanes)) {
+      if (!this.isLocal(lane) || lane.retiredAt || !existsSync(lane.repoRoot)) continue;
+      let repo: string;
+      try { repo = avecRepoFor(lane.repoRoot); } catch { continue; }
+      byRepo.set(repo, [...(byRepo.get(repo) ?? []), lane]);
+    }
+    let dropped = 0;
+    for (const lanes of byRepo.values()) {
+      const kept = new Map<Id, Set<number>>();
+      for (const lane of lanes) {
+        const versions = (state.laneVersions[lane.id] ?? []).map((id) => state.versions[id]).filter((v) => v !== undefined);
+        const ns = new Set(versions.slice(-KEEP_VERSIONS).map((v) => v.n));
+        for (const v of versions) if (needed.has(v.id)) ns.add(v.n);
+        kept.set(lane.id, ns);
+      }
+      const keep = (ref: string): boolean => {
+        const version = /^refs\/avec\/([^/]+)\/(\d+)$/.exec(ref);
+        if (version) {
+          const ns = kept.get(version[1]!);
+          if (ns) return ns.has(Number(version[2]));
+          return !state.lanes[version[1]!]?.retiredAt;
+        }
+        const take = /^refs\/avec\/takes\/([^/]+)\//.exec(ref);
+        if (take) return keepTakes.has(take[1]!);
+        return true;
+      };
+      // What stills were drawn from, and what each running turn started from (its version is made against it).
+      const ids = new Set(lanes.map((l) => l.id));
+      const trees = [...lanes.flatMap((l) => new Records(this.store.dir, l.id).trees()), ...[...this.#sessions.values()].flatMap((s) => (s.baseTree && ids.has(s.laneId) ? [s.baseTree] : []))];
+      try {
+        dropped += (await tidyAvecRepo(lanes[0]!.repoRoot, keep, trees)).dropped;
+      } catch (error) {
+        console.error(`${new Date().toISOString()} ${lanes[0]!.title}: Avec could not tidy its copy of the project: ${error instanceof Error ? error.message.split('\n')[0] : error}`);
+      }
+    }
+    return { repos: byRepo.size, dropped };
+  }
+
+  /**
+   * Removes the refs Avecs before 876e81e kept in each project's own repository (`refs/avec/`), once per repository,
+   * by a git that runs nothing of the project's. Their versions live in Avec's own repositories now.
+   */
+  dropOldRefsOnce(): void {
+    const done = new Set<string>();
+    for (const lane of Object.values(this.store.state.lanes)) {
+      if (!this.isLocal(lane) || lane.retiredAt || !existsSync(lane.repoRoot)) continue;
+      const repo = this.repoOf(lane);
+      if (done.has(repo) || this.store.meta(`old-refs-dropped:${repo}`) !== undefined) continue;
+      done.add(repo);
+      try {
+        dropOldRefs(lane.repoRoot, 'refs/avec/');
+        this.store.setMeta(`old-refs-dropped:${repo}`, String(Date.now()));
+      } catch (error) {
+        console.error(`${new Date().toISOString()} ${lane.title}: could not remove the refs an older Avec kept in the project: ${error instanceof Error ? error.message.split('\n')[0] : error}`);
+      }
+    }
+  }
+
+  /** The working copy as a tree through the index kept for it, a hint only of what changed. */
+  hint(lane: Lane): string {
+    return snapshot(lane.repoRoot, true);
+  }
+
+  /** A session runs a tool (its hooks, or the Codex panel's events): its name, whatever it is, and the projects it works in (runs.ts). */
+  onTool: ((sessionId: string, tool: string, where: Lane[], phase?: 'before' | 'after') => void) | undefined;
+  /**
+   * What Avec saw of each running Claude turn's tool calls, by session: how many before and after they ran, and why
+   * it cannot vouch for them, if it cannot. Kept in memory only: a turn that began before this daemon started has
+   * none, and so counts as unseen.
+   */
+  #proof = new Map<string, { at: number; pre: number; post: number; open: Set<string>; why?: string; watched?: boolean }>();
+  /**
+   * Whether some project on this Mac is marked (runs.ts), so the plugin sends tool calls at all: its tool hooks start
+   * only while the marker file is there. When it last stopped: a turn running since then was not watched throughout.
+   */
+  #watching = false;
+  #unwatchedAt = 0;
+  setWatching(on: boolean): void {
+    if (this.#watching && !on) this.#unwatchedAt = Date.now();
+    this.#watching = on;
+  }
   /** People's text is handed to an agent: delivered, given as context, or read with a thread (runs.ts). */
   onHanded: ((laneId: Id, sessionId: string | undefined, comments: readonly Comment[]) => void) | undefined;
 
   constructor(store: Store) {
+    // Which worktrees a snapshot leaves out is this Mac's own lanes' business (git.ts `useKnownCheckouts`).
+    useKnownCheckouts((common) => this.knownCheckouts(common));
     // Where delivery stood before a restart, as the queue kept it: a paused delivery still reads paused.
     for (const [key, value] of store.metaPrefixed('work:')) {
       try {
@@ -158,6 +319,8 @@ export class Lanes {
     overlayProgress(store.state, store.progress);
     this.store = store;
     this.work = new WorkQueue(store);
+    // The index an older Avec kept in its folder: snapshots are taken in Avec's own repositories now (git.ts).
+    rmSync(join(store.dir, 'index'), { recursive: true, force: true });
     store.subscribe((entry) => this.#onEntry(entry));
   }
   readonly work: WorkQueue;
@@ -165,6 +328,27 @@ export class Lanes {
   // Lanes
 
   /** Registers the checkout that holds `cwd` as a lane. Asking again for the same checkout returns the same lane. */
+  /**
+   * Reads a checkout that is not a lane yet off the event loop, for the registration that follows (`register`): its
+   * first version hashes every file, which for a large project would block the daemon for many seconds.
+   */
+  async readFirst(cwd: string, worktreesOnly = false): Promise<void> {
+    const root = repoRoot(cwd);
+    if (!root || this.#laneAtRoot(root)) return;
+    // From a chat's prompt: only a worktree of a project this Mac has would become a lane (`#worktreeLane`).
+    if (worktreesOnly) {
+      const common = this.#commonDir(root);
+      if (!common || !isLinkedWorktree(root) || !Object.values(this.store.state.lanes).some((l) => this.isLocal(l) && !l.retiredAt && l.repoRoot !== root && this.#commonDir(l.repoRoot) === common)) return;
+    }
+    // What registering writes into a project's own folder first, so it is part of that first version.
+    if (!isLinkedWorktree(root)) { prepareWeb(root); contextDir(root); }
+    const tree = await snapshotAsync(root).catch(() => undefined);
+    if (!tree) return;
+    this.#firstTrees.set(root, tree);
+    setImmediate(() => { if (this.#firstTrees.get(root) === tree) this.#firstTrees.delete(root); });
+  }
+  #firstTrees = new Map<string, string>();
+
   register(cwd: string, owner: Id, agent: AgentKind = 'claude', title?: string, beforeLogged?: (laneId: Id) => void, project?: Id): Lane {
     const root = repoRoot(cwd);
     if (!root) throw new Error(`${cwd} is not inside a git repository.`);
@@ -193,8 +377,10 @@ export class Lanes {
     // The ignore file for the agent's pictures is made now, so it is part of the first version and is never
     // mistaken for something a turn changed. Not in a worktree lane: it would show there as an untracked folder.
     if (!project) contextDir(root);
-    // A first version, so stills have something to belong to before any turn has run.
-    const tree = snapshot(root);
+    // A first version, so stills have something to belong to before any turn has run: read off the event loop
+    // just before (`readFirst`), or here and now.
+    const tree = this.#firstTrees.get(root) ?? snapshot(root);
+    this.#firstTrees.delete(root);
     const firstVersion = newId('v');
     this.store.append(system, {
       type: 'version.created',
@@ -222,7 +408,7 @@ export class Lanes {
       if (!turn || !this.isLocal(state.lanes[turn.laneId])) continue;
       if (now - this.lastSign(sessionId) < olderThanMs) continue;
       // What it ran since its last hook is not known: it counts as having run a tool that may change files (runs.ts).
-      this.onTool?.(sessionId, 'a turn that never said it stopped');
+      this.onTool?.(sessionId, 'a turn that never said it stopped', [state.lanes[turn.laneId]!]);
       this.store.append(system, { type: 'turn.ended', laneId: turn.laneId, sessionId, summary: '' });
       ended++;
     }
@@ -239,13 +425,16 @@ export class Lanes {
    * Makes a version of the working copy as it is now, when it differs from the newest version and no turn made
    * the difference: commits, a pull, edits by hand. Returns the new version's id, if one was made.
    */
-  syncVersion(lane: Lane): Id | undefined {
+  syncVersion(lane: Lane, midTurn = false): Id | undefined {
     const state = this.store.state;
     if (lane.retiredAt || !existsSync(lane.repoRoot)) return undefined; // Its folder is gone: nothing to read.
-    if (Object.values(state.turns).some((t) => t.laneId === lane.id && t.endedAt === undefined && state.running[t.sessionId] === t.id)) return undefined; // A turn is running: its end makes the version.
+    // A turn is running: its end makes the version. Unless the gate asks (`midTurn`): what is there now is what would
+    // run, so it becomes a version now, and the turn's own version counts from there.
+    const running = Object.values(state.turns).filter((t) => t.laneId === lane.id && t.endedAt === undefined && state.running[t.sessionId] === t.id);
+    if (running.length && !midTurn) return undefined;
     const versions = state.laneVersions[lane.id] ?? [];
     const last = state.versions[versions.at(-1) ?? ''];
-    const tree = snapshot(lane.repoRoot);
+    const tree = this.snap(lane);
     if (!last || last.tree === tree) return undefined;
     const files = diffTrees(lane.repoRoot, last.tree, tree).map((f) => ({ ...f, source: 'git' as const }));
     if (!files.length) return undefined;
@@ -254,6 +443,7 @@ export class Lanes {
       type: 'version.created',
       version: { id, laneId: lane.id, n, kind: 'commit', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`), files, summary: headSubject(lane.repoRoot), createdAt: Date.now() },
     });
+    for (const turn of running) { const session = this.#sessions.get(turn.sessionId); if (session?.baseTree) session.baseTree = tree; }
     return id;
   }
 
@@ -294,15 +484,70 @@ export class Lanes {
   notLanes: string[] = [join(homedir(), '.avec', 'takes')];
   /** Each checkout's shared git folder, as git said: worktrees of one repository share it. */
   #commonDirs = new Map<string, string | undefined>();
-  /** The repository a lane belongs to: its shared git folder, which every worktree of it has, inside or outside its folder. */
+  /**
+   * The repository a lane belongs to: its shared git folder, which every worktree of it has, inside or outside its
+   * folder, named as the disk names it (links resolved, the folder's own case), with its device and inode kept beside.
+   *
+   * Kept per lane in the store. When it changes (a `.git` file or `commondir` now points elsewhere) while the
+   * repository it was is marked, the lane stays in the marked one, after a restart too, and says its git folder
+   * changed (`gitMoved`): what a chat writes into a git folder never moves a lane out from under its mark.
+   */
   repoOf(lane: Lane): string {
-    return this.#commonDir(lane.repoRoot) ?? lane.repoRoot;
+    const now = this.#commonDir(lane.repoRoot) ?? lane.repoRoot;
+    const kept = this.#repoKeys.get(lane.id) ?? (JSON.parse(this.store.meta(`repo-of:${lane.id}`) ?? 'null') as { key: string; dev: number; ino: number } | null);
+    if (kept && kept.key !== now) {
+      if (this.keepsRepo(kept.key)) {
+        this.#repoKeys.set(lane.id, kept);
+        let same = false;
+        try { const s = statSync(now); same = s.dev === kept.dev && s.ino === kept.ino && kept.ino !== 0; } catch { /* Gone: moved. */ }
+        // The same folder by another path is the same repository; any other folder is a move.
+        if (same) this.#gitMoved.delete(lane.id);
+        else this.#gitMoved.add(lane.id);
+        return kept.key;
+      }
+    } else if (kept) {
+      this.#repoKeys.set(lane.id, kept);
+      this.#gitMoved.delete(lane.id);
+      return now;
+    }
+    let id = { dev: 0, ino: 0 };
+    try { const s = statSync(now); id = { dev: s.dev, ino: s.ino }; } catch { /* Not there: the path alone. */ }
+    const key = { key: now, ...id };
+    this.#repoKeys.set(lane.id, key);
+    this.#gitMoved.delete(lane.id);
+    this.store.setMeta(`repo-of:${lane.id}`, JSON.stringify(key));
+    return now;
+  }
+  #repoKeys = new Map<Id, { key: string; dev: number; ino: number }>();
+  #gitMoved = new Set<Id>();
+  /**
+   * This Mac's lanes in the repository whose shared git folder is `common`: what a snapshot of another of them leaves
+   * out (git.ts), as each is a project of its own, held with the rest of the repository (runs.ts reads every worktree).
+   */
+  knownCheckouts(common: string): Set<string> {
+    const out = new Set<string>();
+    for (const lane of Object.values(this.store.state.lanes)) {
+      if (!this.isLocal(lane) || lane.retiredAt || this.#commonDir(lane.repoRoot) !== common) continue;
+      try { out.add(realpathSync.native(lane.repoRoot)); } catch { /* Gone. */ }
+    }
+    return out;
+  }
+  /** Set by runs.ts: whether a repository has requests waiting, so a lane cannot leave it. */
+  keepsRepo: (key: string) => boolean = () => false;
+  /** Whether the lane's git folder changed while its repository was marked: it stays held, and its card says so. */
+  gitMoved(lane: Lane): boolean {
+    this.repoOf(lane);
+    return this.#gitMoved.has(lane.id);
+  }
+  /** Reads every checkout's shared git folder afresh next time (a chat may have changed where it points). */
+  forgetRepos(): void {
+    this.#commonDirs.clear();
   }
   #commonDir(root: string): string | undefined {
     if (!this.#commonDirs.has(root)) {
       let dir: string | undefined;
       try {
-        dir = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+        dir = commonDir(root);
       } catch {
         dir = undefined;
       }
@@ -324,7 +569,7 @@ export class Lanes {
     if (!common) return undefined;
     // A detached worktree has no branch to name it by, and is someone's scratch space, not a line of work.
     let branch = '';
-    try { branch = git(root, ['branch', '--show-current']); } catch { /* Not readable: no lane. */ }
+    try { branch = headOf(root).branch ?? ''; } catch { /* Not readable: no lane. */ }
     if (!branch) return undefined;
     const project = Object.values(this.store.state.lanes).find((lane) => this.isLocal(lane) && lane.repoRoot !== root && this.#commonDir(lane.repoRoot) === common);
     if (!project) return undefined;
@@ -361,7 +606,9 @@ export class Lanes {
     if (!fresh && cached && Date.now() - cached.at < 5_000) return cached.same;
     let same = false;
     try {
-      const base = git(lane.repoRoot, ['merge-base', 'HEAD', git(project.repoRoot, ['rev-parse', 'HEAD'])]);
+      const mine = headOf(lane.repoRoot).commit, theirs = headOf(project.repoRoot).commit;
+      if (!mine || !theirs) throw new Error('No commits to compare.');
+      const base = mergeBase(lane.repoRoot, mine, theirs);
       const read = readMap(lane.repoRoot);
       same = sameBuildInputs(lane.repoRoot, base, read && !('problems' in read) ? read.map : undefined, project.repoRoot);
     } catch { same = false; }
@@ -378,7 +625,7 @@ export class Lanes {
     if (!this.#worktrees.has(root)) {
       let linked = false;
       try {
-        linked = git(root, ['rev-parse', '--path-format=absolute', '--git-dir']) !== this.#commonDir(root);
+        linked = isLinkedWorktree(root);
       } catch {
         linked = false;
       }
@@ -403,8 +650,7 @@ export class Lanes {
       const home = this.store.state.lanes[lane.project ?? ''];
       if (home && existsSync(home.repoRoot)) {
         try {
-          const refs = git(home.repoRoot, ['for-each-ref', '--format=%(refname)', `refs/avec/${lane.id}/`]).split('\n').filter(Boolean);
-          for (const ref of refs) git(home.repoRoot, ['update-ref', '-d', ref]);
+          dropRefs(home.repoRoot, `refs/avec/${lane.id}/`);
         } catch {
           // The refs stay; the lane is retired all the same.
         }
@@ -488,7 +734,7 @@ export class Lanes {
     const tool = (e.hook_event_name === 'PreToolUse' || e.hook_event_name === 'PostToolUse') ? e.tool_name || 'a tool with no name' : undefined;
     if (!lane) {
       // Not one of our lanes: say nothing, change nothing. A chat handed someone's words still says what it ran.
-      if (tool) this.onTool?.(e.session_id, tool);
+      if (tool) this.onTool?.(e.session_id, tool, this.#touches(e), e.hook_event_name === 'PreToolUse' ? 'before' : 'after');
       return r(undefined);
     }
     const session = this.#sessions.get(e.session_id) ?? this.#recall(e.session_id) ?? { laneId: lane.id, agent: e.agent ?? 'claude', lastSeen: 0 };
@@ -504,11 +750,10 @@ export class Lanes {
     this.#remember(e.session_id);
     // Wherever the chat shows itself, a held one is seen: here, and in any other project its shell command names.
     this.onSeen?.(e.session_id, lane);
-    if (typeof e.tool_input?.command === 'string') {
-      const command = e.tool_input.command;
-      for (const other of Object.values(this.store.state.lanes)) if (other.id !== lane.id && this.isLocal(other) && !other.retiredAt && command.includes(other.repoRoot)) this.onSeen?.(e.session_id, other);
-    }
-    if (tool) this.onTool?.(e.session_id, tool);
+    const where = [lane, ...this.#touches(e).filter((l) => l.id !== lane.id)];
+    for (const other of where.slice(1)) this.onSeen?.(e.session_id, other);
+    this.#see(e, session.agent);
+    if (tool) this.onTool?.(e.session_id, tool, where, e.hook_event_name === 'PreToolUse' ? 'before' : 'after');
     const actor: Actor = { kind: 'agent', agent: session.agent, laneId: lane.id, sessionId: e.session_id };
     if (e.transcript_path && e.hook_event_name === 'UserPromptSubmit') this.store.setMeta(`transcript:${lane.id}:${session.agent}`, JSON.stringify({ sessionId: e.session_id, path: e.transcript_path }));
     if (e.transcript_path && (e.hook_event_name === 'Stop' || e.hook_event_name === 'UserPromptSubmit')) {
@@ -520,27 +765,30 @@ export class Lanes {
       case 'UserPromptSubmit': {
         if (this.#runningHere(e.session_id)) return r(undefined);
         // The "before" picture. Without it, a person's own edits between turns would be credited to the agent.
-        session.baseTree = snapshot(lane.repoRoot);
+        session.baseTree = this.snap(lane);
+        this.#startProof(e, session.agent);
         this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
         const waiting = offer ? this.#offerHook(lane.id, actor, e.session_id) : this.#takeText(lane.id, actor, e.session_id);
+        this.#watched(e.session_id); // After the words are handed over: they mark the project, and the plugin watches from now.
         if (!waiting) return r(undefined);
         return r({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: waiting } }, offer);
       }
       case 'PostToolUse': {
-        const paths = e.tool_input?.file_path ? [e.tool_input.file_path] : session.agent === 'codex' && e.tool_input?.command ? [...e.tool_input.command.matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)].map((m) => m[1]!) : [];
+        // Every tool call has this hook now: only an edit tool's path is a file it changed (Read has one too).
+        const paths = e.tool_input?.file_path && (session.agent !== 'claude' || /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(e.tool_name ?? '')) ? [e.tool_input.file_path] : session.agent === 'codex' && e.tool_input?.command ? [...e.tool_input.command.matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)].map((m) => m[1]!) : [];
         for (const path of paths) {
           const full = isAbsolute(path) ? path : join(e.cwd, path);
           const rel = relative(lane.repoRoot, full);
           if (rel.startsWith('../') || isAbsolute(rel)) {
             const other = this.laneAt(dirname(full));
-            if (other && other.id !== lane.id) this.onSeen?.(e.session_id, other);
+            if (other && other.id !== lane.id) { where.push(other); this.onSeen?.(e.session_id, other); }
             continue;
           }
           const stills = this.#stillsFor(lane, rel);
           this.store.append(actor, { type: 'file.changed', laneId: lane.id, sessionId: e.session_id, path: rel, tool: e.tool_name ?? 'Edit', ...(stills.length ? { stills } : {}) });
         }
         // An edit in another project carried the chat there just now: it wrote there too.
-        if (tool && paths.length) this.onTool?.(e.session_id, tool);
+        if (tool && paths.length) this.onTool?.(e.session_id, tool, where);
         return r(undefined);
       }
       // Sent instead of `Stop` when the turn ends on an error (out of usage, an API error). Without it the turn would
@@ -567,7 +815,9 @@ export class Lanes {
           const waiting = offer ? this.#offerHook(lane.id, actor, e.session_id) : this.#takeText(lane.id, actor, e.session_id);
           if (waiting || problems.length) {
             // A blocked Stop continues the same native turn without another UserPromptSubmit hook.
-            session.baseTree = snapshot(lane.repoRoot);
+            session.baseTree = this.snap(lane);
+            this.#startProof(e, session.agent);
+            this.#watched(e.session_id);
             this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
             return r({ decision: 'block', reason: [waiting, ...problems].filter(Boolean).join('\n') }, offer && !!waiting);
           }
@@ -596,6 +846,75 @@ export class Lanes {
     const versionId = this.#snapshotTurn(lane, sessionId, session, summary);
     this.store.append(actor, { type: 'turn.ended', laneId: lane.id, sessionId, ...(versionId ? { versionId } : {}), summary });
     session.baseTree = undefined;
+    this.#proof.delete(sessionId);
+  }
+
+  // What Avec saw a turn run
+
+  /** A Claude turn begins: from now on every tool call it makes should show here before it runs. */
+  #startProof(e: HookPayload, agent: AgentKind): void {
+    this.#proof.set(e.session_id!, { at: Date.now(), pre: 0, post: 0, open: new Set(), ...(agent !== 'claude' ? { why: agent === 'codex' ? 'Codex does not tell Avec every tool call before it runs' : 'its harness does not tell Avec every tool call before it runs' } : !e.avec_tools ? { why: 'the chat runs an older Avec plugin, which does not tell Avec every tool call' } : {}) });
+  }
+
+  /** Any hook of a running turn: counts its tool calls, and notes what makes them impossible to vouch for. */
+  #see(e: HookPayload, agent: AgentKind): void {
+    const proof = this.#proof.get(e.session_id!);
+    if (!proof) return;
+    if (agent !== 'claude') proof.why ??= 'Codex does not tell Avec every tool call before it runs';
+    if (!e.avec_tools) proof.why ??= 'the chat runs an older Avec plugin, which does not tell Avec every tool call';
+    // Matched by the tool call's id: a call whose hook came only after it ran was not seen in time. A call with no
+    // after hook (it failed) proves nothing either way: its before hook already counted.
+    const id = e.tool_use_id;
+    if (e.hook_event_name === 'PreToolUse') { proof.pre++; if (id) proof.open.add(id); }
+    if (e.hook_event_name === 'PostToolUse') {
+      proof.post++;
+      if (id ? !proof.open.delete(id) : proof.post > proof.pre) proof.why ??= 'a tool call ran that Avec did not see before it ran';
+    }
+  }
+
+  /** Whether the plugin was sending tool calls when the turn's words were handed over. */
+  #watched(sessionId: string): void {
+    const proof = this.#proof.get(sessionId);
+    if (proof) proof.watched = this.#watching;
+  }
+
+  /** The projects a tool call touches: its folder, the file it names, and any project folder its command names. */
+  #touches(e: HookPayload): Lane[] {
+    const found = new Map<Id, Lane>();
+    const add = (lane: Lane | undefined) => { if (lane && this.isLocal(lane) && !lane.retiredAt) found.set(lane.id, lane); };
+    if (e.cwd) add(this.laneAt(e.cwd));
+    const path = e.tool_input?.file_path;
+    if (typeof path === 'string' && path) add(this.laneAt(dirname(isAbsolute(path) || !e.cwd ? path : join(e.cwd, path))));
+    const command = e.tool_input?.command;
+    if (typeof command === 'string') for (const other of Object.values(this.store.state.lanes)) if (command.includes(other.repoRoot)) add(other);
+    // Avec's own folder holds the repositories it reads every project through (git.ts) and the `watching` file: a
+    // tool that names it touches every project here.
+    const own = [this.store.dir, avecGitHome()].flatMap((dir) => { try { return [dir, realpathSync(dir)]; } catch { return [dir]; } });
+    const full = typeof path === 'string' && path ? (isAbsolute(path) || !e.cwd ? path : join(e.cwd, path)) : '';
+    if (own.some((dir) => (full && (full === dir || full.startsWith(`${dir}/`))) || (typeof command === 'string' && command.includes(dir)) || (e.cwd && (e.cwd === dir || e.cwd.startsWith(`${dir}/`))))) {
+      for (const other of Object.values(this.store.state.lanes)) add(other);
+    }
+    return [...found.values()];
+  }
+
+  /** A tool call's hook reached Avec only after the hook had given up waiting: it may not have been the only one. */
+  late(sessionId: string): void {
+    const proof = this.#proof.get(sessionId);
+    if (proof) proof.why ??= 'Avec answered a tool call too late to be sure it saw them all';
+  }
+
+  /**
+   * Why Avec cannot vouch that the session's turn, ending now, only read: undefined only for a Claude turn on the
+   * current plugin whose every tool call Avec saw before it ran, at least one of them, each on time.
+   */
+  unproven(sessionId: string): Unproven {
+    if (sessionId.startsWith('codex:')) return 'Codex does not tell Avec every tool call before it runs';
+    const proof = this.#proof.get(sessionId);
+    if (!proof) return 'the chat was working before Avec last started, or Avec did not see it begin';
+    if (proof.why) return proof.why;
+    if (!proof.watched || proof.at <= this.#unwatchedAt) return 'Avec was not watching its tool calls for all of its turn';
+    if (!proof.pre) return 'Avec saw no tool calls from it';
+    return undefined;
   }
 
   /** Makes a version if the working copy changed during the turn. Returns its id. */
@@ -603,7 +922,7 @@ export class Lanes {
     const state = this.store.state;
     const versions = state.laneVersions[lane.id] ?? [];
     const lastTree = state.versions[versions.at(-1) ?? '']?.tree;
-    const tree = snapshot(lane.repoRoot);
+    const tree = this.snap(lane);
     const before = session.baseTree ?? lastTree;
     if (!before || before === tree) return undefined;
     const turn = state.turns[state.running[sessionId] ?? ''];
