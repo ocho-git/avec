@@ -1,3 +1,4 @@
+import { own } from '@avec/protocol';
 // Detect quiet source changes even when the chat cannot run lifecycle hooks.
 import type { Lane } from '@avec/protocol';
 import { snapshotAsync } from './git.ts';
@@ -13,7 +14,7 @@ export class SourceRefresh {
     const previous = this.#seen.get(lane.id);
     if (!previous || previous.tree !== tree) { this.#seen.set(lane.id, { tree, since: now }); return; }
     if (now - previous.since < settleMs) return;
-    if (state.versions[state.laneVersions[lane.id]?.at(-1) ?? '']?.tree === tree) return;
+    if (own(state.versions, state.laneVersions[lane.id]?.at(-1) ?? '')?.tree === tree) return;
     return this.#lanes.syncVersion(lane); // Does not invent an agent or attribute a person's edits to it.
   }
 }

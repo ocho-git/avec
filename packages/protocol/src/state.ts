@@ -96,6 +96,8 @@ export interface RunWait {
   working?: true;
   /** Its Mac closes the card once a yes is carried out: a yes still on it a while later was not taken. */
   closes?: true;
+  /** Asked again after the owner's yes: what it would build changed since, so that yes no longer covers it. */
+  again?: true;
   /** The yes was Back to normal: the owner fixed it by hand. */
   back?: true;
   at: Time;
@@ -459,7 +461,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
       if (entry.actor.kind === 'person') break;
       (state.runs ??= {})[op.laneId] = {
         laneId: op.laneId, versionId: op.versionId, by: op.by, ...(op.others?.length ? { others: op.others.slice(0, 20) } : {}), ...(op.firstBuild ? { firstBuild: true as const } : {}), ...(op.mine ? { mine: true as const } : {}), ...(op.since !== undefined ? { since: op.since } : {}),
-        ...(op.also?.length ? { also: op.also.slice(0, 50) } : {}), ...(op.unread ? { unread: op.unread.slice(0, 300) } : {}), ...(op.working ? { working: true as const } : {}), ...(op.closes ? { closes: true as const } : {}), at: entry.at,
+        ...(op.also?.length ? { also: op.also.slice(0, 50) } : {}), ...(op.unread ? { unread: op.unread.slice(0, 300) } : {}), ...(op.working ? { working: true as const } : {}), ...(op.closes ? { closes: true as const } : {}), ...(op.again ? { again: true as const } : {}), at: entry.at,
         ...(op.declined ? { declinedAt: entry.at, declinedBy: op.declined } : {}),
       };
       break;

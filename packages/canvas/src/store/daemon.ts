@@ -1,7 +1,7 @@
 // The canvas side of the log sync in `@avec/protocol` (wire.ts), against the contract in
 // docs/build/M0-protocol.md: say hello with the last sequence number we have, get `welcome`,
 // then entries in order, first to catch up and then as they happen. Proposals go the same way.
-import { isSignable, parseServerMessage, type ClientMessage, type ConversationResult, type Op, type Presence } from '@avec/protocol';
+import { isSignable, parseServerMessage, type ClientMessage, type ConversationResult, type Op, type Presence, type SelectedPick } from '@avec/protocol';
 import { retry, watchLine, type Liveness, type PageEvents } from './connection.ts';
 import { signOp } from './device-key.ts';
 import type { LogSource, ProposeResult, SourceHandle, SourceSink, UploadResult } from './source.ts';
@@ -73,6 +73,8 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
       let line: Liveness | undefined;
       /** The server said it answers `ping` with `pong`. */
       let pongs = false;
+      /** Welcomed as this Mac's owner's own page. */
+      let ownerPage = false;
       let live = false;
       /** The log our entries came from, as named in its first welcome, or as kept in the browser from before. */
       let logId: string | undefined = sink.knownLogId?.();
@@ -173,6 +175,7 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             everWelcomed = true;
             live = true;
             pongs = message.pong === true;
+            ownerPage = message.owner === true;
             again.worked();
             clearTimeout(timer);
             catchupHead = message.head;
@@ -211,6 +214,10 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
             sink.progress?.(message.progress);
           } else if (message.t === 'listening') {
             sink.listening?.(message.lanes);
+          } else if (message.t === 'reporting') {
+            sink.reporting?.(message.laneId, message.state);
+          } else if (message.t === 'show') {
+            sink.show?.({ laneId: message.laneId, ...(message.screenId ? { screenId: message.screenId } : {}), ...(message.stateId ? { stateId: message.stateId } : {}), ...(message.threadId ? { threadId: message.threadId } : {}) });
           } else if (message.t === 'hosts') {
             sink.hosts?.(message.online);
           } else if (message.t === 'here' || message.t === 'presence' || message.t === 'left') {
@@ -269,6 +276,12 @@ export function daemonSource(options: DaemonOptions = {}): LogSource {
           } catch {
             return false;
           }
+        },
+        ownerPage: () => ownerPage,
+        sendSelected(laneId: string, pick: SelectedPick | null): boolean {
+          // The owner's own page only: the viewer beside a chat never sends one (its daemon ignores it too).
+          if (!live || !socket || !ownerPage) return false;
+          try { socket.send(JSON.stringify({ t: 'selected', laneId, pick } satisfies ClientMessage)); return true; } catch { return false; }
         },
         sendPresence(presence: Presence): boolean {
           if (!live || !socket) return false;

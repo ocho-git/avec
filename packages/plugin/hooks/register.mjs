@@ -420,11 +420,13 @@ export const quietLine = (tool, input, isRunning, isErrored, isInterrupted = fal
     reply_to_comment: ['replying…', null, 'did not reply'],
     build_app: ['building…', 'built the app', 'the build did not finish'],
     capture_screens: ['capturing screens…', 'captured the screens', 'the capture did not finish'],
+    show_on_canvas: ['showing it on the canvas…', null, 'could not show it on the canvas'],
   }[name];
   if (!words) return undefined;
   if (isInterrupted) return { line: `Avec · interrupted · ${words[2]}`, failed: true };
   if (isErrored) return { line: `Avec · ${words[2]} · ctrl+o for why`, failed: true };
   if (isRunning) return { line: `Avec · ${words[0]}`, failed: false };
+  if (name === 'show_on_canvas') return { line: `Avec · showing ${clip(input?.thread ? 'the thread' : input?.screen ?? 'it', 40)} on the canvas`, failed: false };
   if (name === 'reply_to_comment') {
     const said = clip(input?.text);
     return { line: input?.status === 'question' ? `Avec · asked on the canvas: "${said}"` : `Avec · replied on the canvas: "${said}"`, failed: false };
@@ -463,6 +465,12 @@ const TOOLS = [
     quiet: true,
   },
   {
+    name: 'show_on_canvas',
+    description: 'Show a screen or a comment thread on the person\u2019s open Avec canvas, as when they say \u201cshow me checkout\u201d. Name a screen from the project\u2019s screen map (its id or title, optionally a state) or a thread id. Only moves the canvas; changes nothing.',
+    inputSchema: { type: 'object', properties: { screen: { type: 'string', description: 'Screen id or title from .avec/map.json' }, state: { type: 'string', description: 'Optional state id of that screen' }, thread: { type: 'string', description: 'Thread id, instead of a screen' } } },
+    quiet: true,
+  },
+  {
     name: 'build_app',
     description: 'Build this project with its configured native iOS scheme or web build command. Returns ok or build errors. In a mixed project choose runtime ios or web; commands come from the project map, not tool arguments.',
     inputSchema: { type: 'object', properties: { runtime: { type: 'string', enum: ['ios', 'web'], description: 'Optional runtime for a mixed project.' } } },
@@ -480,6 +488,7 @@ const SERVED = new Set(TOOLS.map((t) => `${SERVER_PREFIX}${t.name}`));
 const toolAnswer = (name, body, ok, status) => {
   if (!ok) throw new Error(body?.error ?? `Avec answered ${status}.`);
   if (name === 'reply_to_comment') return `Posted (${body.status}): ${body.text}`;
+  if (name === 'show_on_canvas') return body.pages ? `Showing ${body.shown} on the canvas.` : `No canvas is open on this Mac; ${body.shown} will not show until one is.`;
   // A build that waits (a new project's first, or one someone else asked for) is not a failure: the daemon's words.
   if ((name === 'build_app' || name === 'capture_screens') && body.ok === false && body.waits) return String(body.errors);
   if (name === 'build_app') return body.ok ? `Built in ${body.seconds ?? '?'} s.` : `The build failed:\n${body.errors}`;
@@ -530,7 +539,9 @@ const ANSWERED = 'This read was answered already. Read the thread again to reply
 const answerTool = async ($, s, name, input, headers) => {
   let response;
   try {
-    response = name === 'read_comment_context'
+    response = name === 'show_on_canvas'
+      ? await $.http.fetch(`${BASE}/tools/show`, { method: 'POST', headers, body: JSON.stringify({ cwd: s.cwd, session: s.id, screen: input?.screen, state: input?.state, thread: input?.thread }) })
+      : name === 'read_comment_context'
       ? await $.http.fetch(`${BASE}/tools/context?thread=${encodeURIComponent(input?.thread ?? '')}&agent=claude&session=${encodeURIComponent(s.id)}`, { headers })
       : await $.http.fetch(`${BASE}/tools/reply`, { method: 'POST', headers, body: JSON.stringify({ ...input, receipt: input?.receipt ?? s.receipts?.get(input?.thread), agent: 'claude', session: s.id }) });
   } catch { throw new Error(DOWN); }

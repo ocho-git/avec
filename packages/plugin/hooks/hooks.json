@@ -34,6 +34,17 @@
         ]
       }
     ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/bin/tool-hook.sh\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "StopFailure": [
       {
         "hooks": [

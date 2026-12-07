@@ -3,7 +3,8 @@
 import './node-version.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { hostname, tmpdir } from 'node:os';
+import { homedir, hostname, tmpdir } from 'node:os';
+import { logEvents, redactReport } from './report.ts';
 import { dirname, join, resolve } from 'node:path';
 import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -198,6 +199,33 @@ async function showReadiness(roundTrip = false): Promise<void> {
   else console.log(report.ready ? 'Not working yet: no Claude chat answered. Open one in this project and type /avec, then run avec doctor again.' : 'Not working yet. Do what the lines above say, then run avec doctor again.');
 }
 
+/**
+ * `avec doctor --report`: one file to send when something is wrong. What runs where (versions), the project checks,
+ * and the end of Avec's log as times and event names only, with key-shaped strings taken out and the home folder as ~.
+ */
+async function writeReport(): Promise<string> {
+  const run = (cmd: string, args: string[]) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 10_000 }); return (r.stdout || r.stderr || '').trim() || `(${cmd} did not answer)`; };
+  const running = await health();
+  let checks = 'Avec is not running.';
+  if (running) try { checks = JSON.stringify(await api(`/setup?cwd=${encodeURIComponent(process.cwd())}`), null, 2); } catch (error) { checks = `The checks did not answer: ${error instanceof Error ? error.message : error}`; }
+  let log = '';
+  try { log = logEvents(readFileSync(join(home, 'daemon.log'), 'utf8').split('\n').slice(-300)); } catch { log = '(no daemon.log)'; }
+  const text = [
+    `Avec report, ${new Date().toISOString()}`,
+    `Avec: ${thisInstall().version ?? 'from source'} · running: ${running ? `yes, pid ${running.pid ?? '?'}, ${running.lanes} projects` : 'no'}`,
+    `macOS: ${run('/usr/bin/sw_vers', ['-productVersion'])} · Node: ${process.version} · git: ${run('/usr/bin/git', ['--version'])}`,
+    `Claude Code: ${run('claude', ['--version'])} · Avec plugin: ${claudePluginVersion() ?? 'none listed by Claude Code'}, ${installedPluginCopies().length} copies on disk`,
+    `Codex: ${CODEX_VERSION} pinned`,
+    '', '## Project checks', checks,
+    '', '## The end of Avec\'s log, as times and event names (none of its text)', log,
+  ].join('\n');
+  const clean = redactReport(text, homedir());
+  // Outside the project, so it is never committed by mistake: a folder of its own in the temporary folder.
+  const file = join(mkdtempSync(join(tmpdir(), 'avec-report-')), `avec-report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.txt`);
+  writeFileSync(file, clean + '\n', { mode: 0o600 });
+  return file;
+}
+
 /** One entry per command: how to call it and what it does. `--help` after a command prints its entry and runs nothing. */
 const HELP: Record<string, string> = {
   open: 'avec open [--no-browser] [--no-start] [--view] [--codex]\n  Start Avec if needed, add this project and open its canvas with a link that works once, for a minute.\n  --no-start adds the project without starting its web preview, so none of its own commands run.\n  --view makes a link that shows the canvas and takes comments but cannot answer anything for you.',
@@ -212,7 +240,7 @@ const HELP: Record<string, string> = {
   unshare: 'avec unshare\n  Stop sharing from this Mac.',
   pull: 'avec pull [project]\n  Run another person\'s build of a project in a simulator here.',
   devices: 'avec devices [--trust <id> | --remove <id>]\n  The browsers that may approve for you on this Mac.',
-  doctor: 'avec doctor [--json]\n  Check this project\'s setup, then check that the linked Claude chat answers.',
+  doctor: 'avec doctor [--json | --report]\n  Check this project\'s setup, then check that the linked Claude chat answers.\n  --report writes one file to send when something is wrong: versions, the checks and the end of Avec\'s log, with no keys.',
   update: 'avec update [--check | --off | --on]\n  Install the newest version after checking the download. Avec also does this by itself when nothing is running.\n  --check only reports. --off stops the updates it makes by itself; --on starts them again.',
   rollback: 'avec rollback\n  Go back to the version installed before this one.',
   connect: 'avec connect codex [chat-id]\n  Link this project to a Codex chat.',
@@ -321,6 +349,7 @@ try {
       break;
     }
     case 'doctor': {
+      if (process.argv.includes('--report')) { console.log(`Wrote ${await writeReport()}. Send it to whoever helps you. It holds versions, the project checks, and the end of Avec’s log as times, event names and counts, none of the log’s own text; keys are taken out and your home folder is written as ~.`); break; }
       if (!process.argv.includes('--json')) console.log(`Avec Codex runtime: ${CODEX_VERSION} (pinned)`);
       if (!await health()) throw new Error('Avec is not running. Run avec start.');
       await showReadiness(true);

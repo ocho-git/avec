@@ -13,7 +13,7 @@ const headers = () => agentHeaders({ 'content-type': 'application/json', ...(pro
 const externalCodex = process.env.AVEC_AGENT === 'codex' && process.env.AVEC_MANAGED !== '1';
 
 /** This plugin's version, said to the host: the same as its manifest's. */
-const VERSION = '0.5.0';
+const VERSION = '0.5.1';
 const receipts = new Map();
 /** Receipts already answered, with the reply they carried: one reply per read. */
 const replied = new Map();
@@ -54,6 +54,11 @@ const tools = [
     description:
       'Capture this lane\'s screens as they are now: Avec builds the app, walks the screen map in the lane\'s simulator (or snapshots the web preview) and puts fresh stills on the canvas. It waits its turn behind other simulator work and can take minutes. Returns how many stills were taken and any problems.',
     inputSchema: { type: 'object', properties: { runtime: { type: 'string', enum: ['ios', 'web'], description: 'Optional runtime for a mixed project.' }, cwd: { type: 'string', description: 'Absolute working directory of the app checkout. Optional when Avec knows this chat\'s checkout.' } } },
+  },
+  {
+    name: 'show_on_canvas',
+    description: 'Show a screen or a comment thread on the person\u2019s open Avec canvas, as when they say \u201cshow me checkout\u201d. Name a screen from the project\u2019s screen map (its id or title, optionally a state) or a thread id. Only moves the canvas; changes nothing.',
+    inputSchema: { type: 'object', properties: { screen: { type: 'string', description: 'Screen id or title from .avec/map.json' }, state: { type: 'string', description: 'Optional state id of that screen' }, thread: { type: 'string', description: 'Thread id, instead of a screen' } } },
   },
   {
     name: 'approve',
@@ -151,6 +156,12 @@ async function call(name, args) {
     if (!ok) throw new Error(body.error ?? `Avec answered ${status}.`);
     if (body.ok === false) return String(body.errors ?? 'The capture did not finish.');
     return `${body.frames} screens taken in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
+  }
+  if (name === 'show_on_canvas') {
+    const response = await fetch(`${base}/tools/show`, { method: 'POST', headers: headers(), body: JSON.stringify({ cwd: process.env.PWD ?? process.cwd(), ...asker(), screen: args?.screen, state: args?.state, thread: args?.thread }) });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error ?? `Avec answered ${response.status}.`);
+    return body.pages ? `Showing ${body.shown} on the canvas.` : `No canvas is open on this Mac; ${body.shown} will not show until one is.`;
   }
   // One reply per read, as the daemon rules it: the same reply again (a retry) goes through; any other is refused, in
   // the daemon's words, until the thread is read again.

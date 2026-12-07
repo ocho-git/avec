@@ -749,16 +749,20 @@ export async function pickIntoWorkTree(root: string, from: string, to: string, o
   const time = Date.now();
   const saved = keepTree(root, now, `picks/${time}/before`, 'avec: the working copy before a pick');
   const realRoot = realpathSync.native(root);
-  const done: typeof plan = [];
+  /** Each file written, with what was there before (`before`) and exactly what the pick left (`wrote`, absent for a removal). */
+  const done: { step: (typeof plan)[number]; before?: Buffer; wrote?: { bytes: Buffer; mode: number } }[] = [];
   const made: string[] = [];
-  /** The file's folder, made folder by folder, none of them a link, and inside the project once resolved. */
-  const folderOf = (path: string): string => {
+  /**
+   * The file's folder, folder by folder, none of them a link, and inside the project once resolved. Made where missing
+   * (`make`); else undefined when one is missing. Synchronous, so nothing changes between this and the write after it.
+   */
+  const folderOf = (path: string, make = true): string | undefined => {
     const segments = path.split('/').slice(0, -1);
     for (let i = 1; i <= segments.length; i++) {
       const dir = join(root, ...segments.slice(0, i));
       let st: Stats | undefined;
       try { st = lstatSync(dir); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-      if (!st) { mkdirSync(dir); made.push(dir); st = lstatSync(dir); }
+      if (!st) { if (!make) return undefined; mkdirSync(dir); made.push(dir); st = lstatSync(dir); }
       if (!st.isDirectory()) throw new PickRefused(`A folder on the way to ${path} became a link or a file while the pick was being written.`);
     }
     const dir = join(root, ...segments);
@@ -767,37 +771,46 @@ export async function pickIntoWorkTree(root: string, from: string, to: string, o
     if (real !== want && real.toLowerCase() !== want.toLowerCase()) throw new PickRefused(`The folder of ${path} now leads outside the project.`);
     return dir;
   };
-  /** The file is still exactly what the check saw: the same bytes and mode, or still absent. */
-  const unchanged = async (step: (typeof plan)[number]): Promise<boolean> => {
+  /** The file is exactly these bytes with this mode (permission bits), or absent when `want` is undefined. Synchronous. */
+  const isExactly = (file: string, want: { bytes: Buffer; mode: number } | undefined): boolean => {
     let st: Stats | undefined;
-    try { st = lstatSync(join(root, step.path)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    if (!step.seen) return !st;
-    if (!st?.isFile() || st.mode !== step.seen.mode) return false;
-    return readFileSync(join(root, step.path)).equals(await blob(root, step.seen.oid));
+    try { st = lstatSync(file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    if (!want) return !st;
+    return !!st?.isFile() && (st.mode & 0o7777) === want.mode && readFileSync(file).equals(want.bytes);
   };
   try {
     for (const step of plan) {
-      const dir = folderOf(step.path);
-      const file = join(dir, basename(step.path));
+      // Read from git first: from the check below to the rename, nothing awaits, so an edit cannot slip in between.
+      const before = step.seen ? await blob(root, step.seen.oid) : undefined;
       const bytes = step.write ? await blob(root, step.write.oid) : undefined;
+      const dir = folderOf(step.path)!;
+      const file = join(dir, basename(step.path));
       // Checked again as it is written: an edit made since the check is never written over.
-      if (!(await unchanged(step))) throw new PickRefused(`${step.path} changed while the pick was being written, so nothing was brought in.`);
-      if (bytes) writeBeside(file, bytes, modeFor(step.write!.mode, step.seen?.mode), !step.seen);
+      if (!isExactly(file, step.seen ? { bytes: before!, mode: step.seen.mode & 0o7777 } : undefined)) throw new PickRefused(`${step.path} changed while the pick was being written, so nothing was brought in.`);
+      const mode = bytes ? modeFor(step.write!.mode, step.seen?.mode) : 0;
+      if (bytes) writeBeside(file, bytes, mode, !step.seen);
       else rmSync(file);
-      done.push(step);
+      done.push({ step, ...(before ? { before } : {}), ...(bytes ? { wrote: { bytes, mode } } : {}) });
       options.afterWrite?.(step.path);
     }
   } catch (error) {
-    for (const step of done.reverse()) {
+    // Put back only what is still exactly as the pick left it, through the same folder checks as the write. Anything
+    // changed since (the owner's edit, a file made again, a folder turned into a link) is left as it is, and named.
+    const left: string[] = [];
+    for (const { step, before, wrote } of done.reverse()) {
       try {
-        const file = join(root, step.path);
-        if (step.seen) writeBeside(file, await blob(root, step.seen.oid), step.seen.mode & 0o7777, false);
-        else rmSync(file, { force: true });
+        const dir = folderOf(step.path, false);
+        const file = dir && join(dir, basename(step.path));
+        if (!file || !isExactly(file, wrote)) { left.push(step.path); continue; }
+        if (!step.seen) rmSync(file);
+        else writeBeside(file, before!, step.seen.mode & 0o7777, !wrote);
       } catch (undo) {
-        console.error(`${new Date().toISOString()} could not put back ${step.path} after a failed pick (kept on ${saved}): ${undo instanceof Error ? undo.message : undo}`);
+        left.push(step.path);
+        if (!(undo instanceof PickRefused)) console.error(`${new Date().toISOString()} could not put back ${step.path} after a failed pick (kept on ${saved}): ${undo instanceof Error ? undo.message : undo}`);
       }
     }
     for (const dir of made.reverse()) try { rmdirSync(dir); } catch { /* Not empty: something else is in it now. */ }
+    if (left.length && error instanceof Error) error.message += ` These were left as they are, since they or their folder changed after the pick wrote them: ${list(left)}. The project as it was before the pick is kept on ${saved}.`;
     throw error;
   }
   // What the pick left, as the version before it with these files changed: `avec picks restore` goes back from it.

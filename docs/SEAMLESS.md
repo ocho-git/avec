@@ -260,6 +260,38 @@ Track B comes before setup because it changes what setup has to install.
 4. **The default pace:** picked by itself (as they come when idle, at a pause while you type)? I would say yes.
 5. **Worktree sessions become lanes by themselves?** I would say yes; it is the plan's step 5 with almost no interface to design.
 
+## Where Part 2 stands (7 December 2026)
+
+"Jip's checks" are the two-minute steps in spike notes 9, 10, 12, 14 and 15.
+
+| Item | State | Blocked by |
+| --- | --- | --- |
+| A · one-line install | Done (`install.sh`) | A published release, and the npm and GitHub names, before strangers can use it |
+| A · `/avec`: start, register, platform, simulator, canvas beside the chat | Done; not seen in the app | Jip's checks 9, 10, 12. `npm run e2e:claude` now checks the hooks, tool server, delivery, reply and hold against a real headless `claude` |
+| A · first build asks once | Done | Nothing |
+| A · a teammate's setup from the committed project | Partly: built, never tried by a second person | A second person and Mac |
+| A · versions on every connection, `avec doctor` round trip | Done | Nothing |
+| A · updates by themselves, `avec rollback` | Done, quiet until signed | Jip's release signing key, then a release |
+| B1 · one conversation: side panel, headless continue | Done | Jip's check 15 (the app showing turns a headless run added) |
+| B1 · worktree sessions as lanes | Done; the project page does not list them under their project yet | Nothing |
+| B2 · a version every turn, hand edits through git | Done | Nothing |
+| B2 · `show_on_canvas` | Done: a screen (by id or title, with a state) or a thread; every open page of this Mac's canvas follows it on the lane it shows | Nothing |
+| B3 · selection travels with the next prompt | Done for the chat: what the owner selects on this Mac's canvas (a screen, an element and its source file, or a thread) is added to the chat's next prompt, once per selection. The chip above the prompt in the app is not built | Nothing |
+| B4 · three-part quiet delivery, quiet tool rows, status line | Done; not seen in the app | Jip's check 9. The command line delivers through the prompt hook instead, which `npm run e2e:claude` checks |
+| B4 · bursts as one line | Done | Nothing |
+| B4 · pace per lane, the band, the pane | Not started (decided: not now) | Nothing |
+| B5 · Codex | Partly (`docs/build/C1-codex.md`) | A Codex restart to see its hooks run |
+| C · Share in one button | Done | Jip's one share (the referrer) |
+| C · the friend's page names the project before sign-in | Partly: the title and preview card do; no picture of the screens on the page itself | Nothing |
+| C · one email invite that signs in | Not started | A Firebase service-account key as a Worker secret |
+| C · land on what changed, one hint | Done: a first look that cannot show everything readably centres the newest version's still; a shared canvas says "Tap (or Click) a screen to comment." once per browser | Nothing |
+| C · one address once shared | Not now | Jip's check 14 |
+| C · held stream instead of the poll | Done | Nothing |
+| Robust · status line and canvas chip in the same words | Partly | Nothing |
+| Robust · "Claude is not reporting" with a Fix button | Done: a Claude chat writing its transcript in a project that never reached Avec shows the notice on the owner's own pages; Fix installs or updates the plugin (as `avec setup claude`), then "Restart this Claude chat to finish" until it reports. Never seen with a real broken plugin | — |
+| Robust · checked on every push | Written (`.github/workflows/check.yml`: typecheck, tests, canvas build on macOS); never run | A push |
+| Robust · `avec doctor --report` | Done: one file with versions, the checks and the end of the log, keys and link codes taken out, home as ~ | Nothing |
+
 ## What was built (1 December 2026, version 0.5.0)
 
 Both parts, joined on one branch and not yet released. Part 1 is the other thread's work (its notes are in `docs/OPEN.md` and the commit history); Part 2 is below.

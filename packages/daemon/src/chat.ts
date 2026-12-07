@@ -4,10 +4,12 @@
 // never what a tool returned, never a shell command itself (it may hold a secret): those stay on this Mac.
 // Who may see it is checked by the room and again here, by `maySeeChat`.
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, relative } from 'node:path';
-import { CHAT_MAX_ITEMS, CHAT_MAX_TEXT, type ChatItem, type Id } from '@avec/protocol';
+import { own, CHAT_MAX_ITEMS, CHAT_MAX_TEXT, type ChatItem, type Id } from '@avec/protocol';
 import type { Store } from './store.ts';
+import { guarded } from './guard.ts';
 
 /**
  * How much of the end of a transcript is read for the history. Transcripts hold screenshots inline, so a short
@@ -20,17 +22,34 @@ export function transcriptDir(root: string, home = homedir()): string {
   return join(home, '.claude', 'projects', root.replace(/[^A-Za-z0-9]/g, '-'));
 }
 
-/** The transcript written to most recently: the lane's current session, a woken turn's fork included. */
+/** The transcript written to most recently: the lane's current session, a woken turn's fork included. A file that goes
+ * away while it is looked at is skipped. */
 export function newestTranscript(dir: string): string | undefined {
-  if (!existsSync(dir)) return undefined;
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return undefined; }
   let best: { path: string; at: number } | undefined;
-  for (const name of readdirSync(dir)) {
+  for (const name of names) {
     if (!name.endsWith('.jsonl')) continue;
     const path = join(dir, name);
-    const at = statSync(path).mtimeMs;
+    let at: number;
+    try { at = statSync(path).mtimeMs; } catch { continue; }
     if (!best || at > best.at) best = { path, at };
   }
   return best?.path;
+}
+
+/** The same, off the event loop, looking at no more than `max` transcripts; with when it was last written. */
+export async function newestTranscriptAsync(dir: string, max = 2000): Promise<{ path: string; at: number } | undefined> {
+  let names: string[];
+  try { names = await readdir(dir); } catch { return undefined; }
+  let best: { path: string; at: number } | undefined;
+  for (const name of names.filter((n) => n.endsWith('.jsonl')).slice(0, max)) {
+    const path = join(dir, name);
+    let at: number;
+    try { at = (await stat(path)).mtimeMs; } catch { continue; }
+    if (!best || at > best.at) best = { path, at };
+  }
+  return best;
 }
 
 /** A comment block as the daemon hands it over now: fenced by a delimiter made up for each delivery, named by its comment id. */
@@ -63,7 +82,7 @@ export type CommentLookup = (ref: CommentRef) => { who: string; text: string } |
 export function logLookup(store: Pick<Store, 'state'>): CommentLookup {
   return (ref) => {
     const state = store.state;
-    const comment = ref.commentId ? state.comments[ref.commentId] : Object.values(state.comments).find((c) => c.threadId === ref.threadId && c.text.trim() === ref.text);
+    const comment = ref.commentId ? own(state.comments, ref.commentId) : Object.values(state.comments).find((c) => c.threadId === ref.threadId && c.text.trim() === ref.text);
     return comment && comment.author.kind === 'person' ? { who: comment.author.name, text: comment.text } : undefined;
   };
 }
@@ -226,7 +245,7 @@ export class Chats {
   }
 
   #root(laneId: Id): string | undefined {
-    const lane = this.store.state.lanes[laneId];
+    const lane = own(this.store.state.lanes, laneId);
     // Only a lane of this Mac: one born here carries no host in this Mac's log.
     return lane && lane.host === undefined ? lane.repoRoot : undefined;
   }
@@ -259,7 +278,7 @@ export class Chats {
     if (!w) {
       const root = this.#root(laneId);
       const path = root && this.#path(laneId, root);
-      const timer = setInterval(() => this.#poll(laneId), this.#pollMs);
+      const timer = setInterval(guarded('reading a chat', () => this.#poll(laneId)), this.#pollMs);
       timer.unref();
       let next = 0;
       try { next = path ? statSync(path).size : 0; } catch { /* Read from the start once it is there. */ }

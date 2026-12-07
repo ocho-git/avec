@@ -2,10 +2,10 @@
 import { apply, emptyProgress, emptyState, LogGapError, overlayProgress, SLICES, touches, type CanvasState, type LogEntry, type Op, type Presence, type Progress, type Slice } from '@avec/protocol';
 import { ChatHub } from './chat.ts';
 import { ConversationHub } from './conversations.ts';
-import type { ChatTarget, ConversationCommand, ConversationResult } from '@avec/protocol';
+import type { ChatTarget, ConversationCommand, ConversationResult, SelectedPick } from '@avec/protocol';
 import { PresenceHub } from './presence.ts';
 import { indexedCache, type LogCache } from './logcache.ts';
-import type { LogSource, ProposeResult, SourceHandle, SourceName, SourceSink, SourceStatus, UploadResult, You } from './source.ts';
+import type { LogSource, ProposeResult, SourceHandle, SourceName, SourceSink, SourceStatus, Shown, UploadResult, You } from './source.ts';
 
 export interface Snapshot {
   state: CanvasState;
@@ -28,6 +28,10 @@ export interface Snapshot {
   online: readonly string[] | null;
   /** On this Mac's own page while it shares: which Mac this is, and its owner in the room. */
   you: You | null;
+  /** The last place this Mac's agent asked the page to show, numbered so the same place twice still moves it. */
+  shown?: Shown & { n: number };
+  /** Projects of this Mac whose Claude chat does not report, and whether the Fix ran (its chat must be restarted). */
+  reporting?: Record<string, 'silent' | 'restart'>;
 }
 
 const allRevs = (n: number): Record<Slice, number> => Object.fromEntries(SLICES.map((s) => [s, n])) as Record<Slice, number>;
@@ -183,6 +187,14 @@ export class CanvasStore {
         overlayProgress(this.state, progress);
         this.set({ rev: this.snapshot.rev + 1, revs: bump(this.snapshot.revs, ['progress']) });
       },
+      reporting: (laneId, state) => {
+        const next = { ...(this.snapshot.reporting ?? {}) };
+        if (state) next[laneId] = state; else delete next[laneId];
+        this.set({ reporting: next });
+      },
+      show: (target) => {
+        if (live) this.set({ shown: { ...target, n: (this.snapshot.shown?.n ?? 0) + 1 } });
+      },
       hosts: (online) => {
         if (!live) return;
         const now = this.snapshot.online;
@@ -253,6 +265,16 @@ export class CanvasStore {
   propose(op: Op): Promise<ProposeResult> {
     if (!this.handle) return Promise.resolve({ ok: false, reason: 'Not connected.' });
     return this.handle.propose(op);
+  }
+
+  /** What the owner has selected on a lane, in words: this Mac's chat gets it with its next prompt. */
+  select(laneId: string, pick: SelectedPick | null): void {
+    this.handle?.sendSelected?.(laneId, pick);
+  }
+
+  /** Whether this page is this Mac's owner's own, not the viewer beside a chat. */
+  ownerPage(): boolean {
+    return this.handle?.ownerPage?.() ?? false;
   }
 
   /** Opens a lane's conversation with its agent (null: closes it). */

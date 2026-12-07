@@ -1,0 +1,140 @@
+// What the hold card on a Mac's own canvas says: a change made for someone else waits for its owner's yes before it
+// builds. One card, in a few short parts: a title that says what is waiting, one quiet line of facts (when, where, with
+// whose edits), at most one note when something stands in the way, and the answers. Pure, so every state can be
+// rendered and tested from plain input.
+
+export type HoldAction = 'firstBuild' | 'decline' | 'build' | 'back' | 'buildAfter' | 'recheck';
+
+export interface HoldInput {
+  /** Waiting for an answer, said no to, a yes the Mac has not taken, or a yes waiting for a chat to finish. */
+  kind: 'waiting' | 'declined' | 'notTaken' | 'queued';
+  /** "Anna’s", "Anna and Bo’s". */
+  whose: string;
+  /** The worktrees a yes builds: "Checkout", "Checkout and Onboarding". */
+  where: string;
+  /** "this Mac", "Bo’s Mac". */
+  mac: string;
+  /** The letter of a take, when the change is one. */
+  take?: string;
+  /** A worktree new to Avec: its name. Asked on its own, with no person behind it. */
+  newCheckout?: string;
+  /** Its build commands have not run on that Mac yet. */
+  firstBuild?: boolean;
+  /** The owner's own edits are in it too. */
+  mine?: boolean;
+  /** When the first request in it came, already put in words: "Mon 2:05 PM". */
+  asked?: string;
+  /** Asked again after the owner's yes: what it would build changed since. */
+  again?: boolean;
+  /** Why Avec could not read the change, as the Mac says it. */
+  unread?: string;
+  /** A chat's tool that may change files was still running when this was asked. */
+  working?: boolean;
+  /** The project's own dev server keeps reloading these edits: Avec did not start it, so cannot stop it. */
+  ownServer?: boolean;
+  /** This page can ask its Mac to read the change again (its own page, not the shared canvas). */
+  mayRecheck?: boolean;
+  /** This browser cannot answer for that Mac: the line that says so, instead of the answers. */
+  untrusted?: string | null;
+  /** Who said no: "You", "Bo". */
+  declinedBy?: string;
+  /** The chat a queued yes waits for. */
+  agent?: 'claude' | 'codex';
+}
+
+export interface HoldNote {
+  /** `wait`: it sorts itself out. `warn`: someone has to look. */
+  tone: 'wait' | 'warn';
+  text: string;
+}
+
+export interface HoldView {
+  /** Answered or waiting on something else: no shadow, dimmer, no strong answer. */
+  quiet: boolean;
+  title: string;
+  /** One line of facts, joined with a middle dot. */
+  meta?: string;
+  notes: HoldNote[];
+  actions: HoldAction[];
+}
+
+export const HOLD_LABEL: Record<HoldAction, string> = {
+  firstBuild: 'Allow first build',
+  decline: 'Don’t build',
+  build: 'Build and run',
+  back: 'Back to normal',
+  buildAfter: 'Build it after all',
+  recheck: 'Try again',
+};
+
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+export function holdView(input: HoldInput): HoldView {
+  const notes: HoldNote[] = [];
+  const answers = !input.untrusted;
+  const what = input.take ? `take ${input.take}` : 'change';
+
+  if (input.kind === 'queued') {
+    return { quiet: true, title: `Building when ${input.agent === 'codex' ? 'Codex' : 'Claude'} finishes`, meta: `${input.whose} ${what} in ${input.where}`, notes, actions: [] };
+  }
+  if (input.kind === 'notTaken') {
+    return {
+      quiet: true,
+      title: `${capital(input.mac)} hasn’t taken your yes`,
+      meta: `${input.whose} ${what} in ${input.where} stays unbuilt`,
+      notes: [{ tone: 'warn', text: `If ${input.mac} runs an older Avec, update Avec on it.` }],
+      actions: [],
+    };
+  }
+
+  // Why it asks again, then what stands in the way, most pressing first.
+  if (input.again && input.kind === 'waiting') notes.push({ tone: 'wait', text: 'Changed since you said yes, so it asks again.' });
+  if (input.unread) {
+    const where = input.unread.includes(': ') ? input.unread.slice(0, input.unread.indexOf(': ')) : '';
+    const why = where ? input.unread.slice(where.length + 2) : input.unread;
+    const fix = input.kind === 'declined' ? 'If it stays that way, check it by hand, then Back to normal.' : 'If it stays that way, choose Don’t build, check it by hand, then Back to normal.';
+    // The Mac's reason is a sentence in plain words: "The project’s git folder is damaged." Named by worktree.
+    const plain = where ? why.replace(/^The project’s /, `${where}’s `) : why;
+    notes.push({ tone: 'warn', text: `Avec can’t read the change. ${plain.replace(/([^.])$/, '$1.')} Nothing builds until it can. ${fix}` });
+  }
+  if (input.working && input.kind === 'waiting') notes.push({ tone: 'wait', text: 'A chat is still working in this project. This asks again when it stops.' });
+  if (input.ownServer) notes.push({ tone: 'warn', text: 'Your own dev server keeps reloading these edits. Stop it until you answer: Avec only stops what it started.' });
+  if (input.untrusted) notes.push({ tone: 'wait', text: input.untrusted });
+
+  const facts = [
+    input.asked ? `Asked ${input.asked}` : undefined,
+    input.mine ? 'With your edits since' : undefined,
+  ];
+
+  if (input.kind === 'declined') {
+    if (input.firstBuild) facts.push('First build not allowed yet');
+    return {
+      quiet: true,
+      title: `${input.declinedBy ?? 'You'} said no to ${input.whose} ${what}`,
+      meta: [`In ${input.where}`, ...facts.slice(1)].filter(Boolean).join(' · '),
+      notes: [{ tone: 'wait', text: input.unread ? 'Nothing in it builds. Go back to normal once you’ve fixed it by hand.' : 'Nothing in it builds. Build it after all, or go back to normal once you’ve fixed it by hand.' }, ...notes],
+      // Unreadable: nothing would build, so no Build it after all; Try again reads it again.
+      actions: answers ? [...(input.firstBuild && !input.unread ? ['firstBuild' as const] : []), 'back', ...(input.unread ? (input.mayRecheck ? ['recheck' as const] : []) : ['buildAfter' as const])] : [],
+    };
+  }
+
+  if (input.newCheckout) {
+    return {
+      quiet: false,
+      title: `${input.newCheckout} is new to Avec`,
+      meta: `Its build commands haven’t run on ${input.mac} yet`,
+      notes,
+      actions: answers ? ['build'] : [],
+    };
+  }
+
+  if (input.firstBuild) notes.unshift({ tone: 'wait', text: `Its build commands haven’t run on ${input.mac} yet. You can allow just the first build.` });
+  return {
+    quiet: false,
+    title: input.unread ? `Avec can’t read ${input.whose} ${what} in ${input.where}` : `${input.whose} ${what} is ready in ${input.where}`,
+    meta: facts.filter(Boolean).join(' · ') || undefined,
+    notes,
+    // Unreadable: nothing would build, so the main answer is not offered; Try again reads it again.
+    actions: answers ? (input.unread ? [...(input.take ? [] : ['decline' as const]), ...(input.mayRecheck ? ['recheck' as const] : [])] : [...(input.firstBuild ? ['firstBuild' as const] : []), ...(input.take ? [] : ['decline' as const]), 'build']) : [],
+  };
+}

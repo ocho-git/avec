@@ -5,7 +5,7 @@
 // the owner, and nobody else; the room emails them if it stays unseen. Their answer comes back as
 // `approval.answered`, which this Mac takes only from its owner, whatever the room says. With no answer in time,
 // it is a no.
-import { ownsLane, type Id, type LogEntry } from '@avec/protocol';
+import { own, ownsLane, type Id, type LogEntry } from '@avec/protocol';
 import { relative } from 'node:path';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
@@ -79,7 +79,7 @@ export class Approvals {
   ask(laneId: Id, sessionId: string, tool: string, input: Record<string, unknown>): Id {
     // Waiting on a permission is a sign of life: the turn is not swept as stale while it waits.
     this.lanes.touch(sessionId);
-    const lane = this.store.state.lanes[laneId];
+    const lane = own(this.store.state.lanes, laneId);
     const requestId = newId('ap');
     let resolve!: (answer: Answer) => void;
     const settled = new Promise<Answer>((r) => (resolve = r));
@@ -116,7 +116,7 @@ export class Approvals {
     if (op.type !== 'approval.answered') return;
     const pending = this.#pending.get(op.requestId);
     if (!pending) return;
-    const lane = this.store.state.lanes[pending.laneId];
+    const lane = own(this.store.state.lanes, pending.laneId);
     // Only the owner of this Mac lets its agent do something, checked here whatever the room said. `expired` is
     // this Mac's own word.
     const fromOwner = entry.actor.kind === 'person' && ownsLane(lane, entry.actor.id, this.lanes.here);
@@ -136,7 +136,7 @@ export class Approvals {
   #dropFor(personId: Id): void {
     const state = this.store.state;
     const sessions = new Set(Object.entries(state.delivered).filter(([id]) => {
-      const author = state.comments[id]?.author;
+      const author = own(state.comments, id)?.author;
       return author?.kind === 'person' && author.id === personId;
     }).map(([, d]) => d.sessionId));
     for (const [requestId, pending] of [...this.#pending]) {

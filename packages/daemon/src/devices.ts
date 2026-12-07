@@ -8,7 +8,7 @@
 // agent off.
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import {
-  deviceCode, deviceIdFromHash, deviceKeyText, judgedAs, laneOfTake, mayChangeThread, ownsLane, signedText, SIGNATURE_MAX_AGE_MS,
+  deviceCode, deviceIdFromHash, deviceKeyText, judgedAs, laneOfTake, mayChangeThread, own, ownsLane, signedText, SIGNATURE_MAX_AGE_MS,
   type DeviceKey, type Id, type Lane, type LogEntry, type SignedOp,
 } from '@avec/protocol';
 import type { Lanes } from './lanes.ts';
@@ -94,7 +94,7 @@ export class Devices {
   /** This Mac's own lane (or a take of one), when `laneId` is one. */
   #local(laneId: Id | undefined): Lane | undefined {
     const state = this.store.state;
-    const lane = state.lanes[laneId ?? ''] ?? state.lanes[laneOfTake(state, laneId ?? '') ?? ''];
+    const lane = own(state.lanes, laneId ?? '') ?? own(state.lanes, laneOfTake(state, laneId ?? '') ?? '');
     return lane && (lane.host === undefined || lane.host === this.lanes.here.host) ? lane : undefined;
   }
 
@@ -155,7 +155,7 @@ export class Devices {
       case 'thread.resolved':
       case 'thread.reopened':
       case 'thread.released': {
-        const thread = state.threads[op.threadId];
+        const thread = own(state.threads, op.threadId);
         if (!thread || !this.#local(thread.anchor.laneId)) return entry;
         const canvasOwner = person !== undefined && person === this.store.meta('canvasOwner');
         return person && mayChangeThread(state, op.threadId, person, here, canvasOwner) ? entry : 'Only whoever started this thread, the owner of this Mac, or the canvas’s owner can change it.';
@@ -171,7 +171,7 @@ export class Devices {
       case 'version.created':
         return this.#local(op.version.laneId) ? 'Only this Mac says what its own agents do.' : entry;
       case 'comment.delivered':
-        return this.#local(state.threads[state.comments[op.commentId]?.threadId ?? '']?.anchor.laneId) ? 'Only this Mac says what its own agents do.' : entry;
+        return this.#local(own(state.threads, state.comments[op.commentId]?.threadId ?? '')?.anchor.laneId) ? 'Only this Mac says what its own agents do.' : entry;
       // What this Mac trusts is said by this Mac alone.
       case 'device.trusted':
         return 'Only this Mac says which browsers it trusts.';

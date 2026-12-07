@@ -11,12 +11,13 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { WebSocket } from 'ws';
-import { forShare, maySeeChat, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
+import { forShare, maySeeChat, own, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
 import type { Lanes } from './lanes.ts';
 import type { Chats } from './chat.ts';
 import type { Conversations } from './conversations.ts';
 import type { Store } from './store.ts';
+import { guarded } from './guard.ts';
 
 export interface ShareConfig {
   /** Where the rooms are, e.g. `https://avec.dev`. */
@@ -89,7 +90,7 @@ export class Share {
    */
   includes(laneId: string): boolean {
     if (this.config.laneId) return this.config.laneId === laneId;
-    return !this.#store.state.lanes[laneId]?.project;
+    return !own(this.#store.state.lanes, laneId)?.project;
   }
   #remember(entry: LogEntry): void {
     if (entry.op.type === 'stroke.added') this.#removed.set(entry.op.stroke.id, entry.op.stroke.anchor.laneId);
@@ -167,19 +168,19 @@ export class Share {
     this.#ws = ws;
     this.#welcomed = false;
     let alive = true;
-    const beat = setInterval(() => {
+    const beat = setInterval(guarded('the room beat', () => {
       // The room answers "ping" without waking. No answer since the last one means the line is dead.
       if (!alive) return void ws.terminate();
       alive = false;
       if (ws.readyState === WebSocket.OPEN) ws.send('ping');
-    }, 30_000);
+    }), 30_000);
     beat.unref();
     // Between a hello and its welcome, entries are left alone: the catch-up after the welcome holds every one the
     // room had when it answered, and copying one down early would move this Mac's place past the rest.
     let hello = false;
     const sayHello = (have: number) => { hello = true; ws.send(JSON.stringify({ t: 'host', canvasId, have } satisfies ClientMessage)); };
     ws.on('open', () => sayHello(this.#store.roomHead));
-    ws.on('message', (raw) => {
+    ws.on('message', guarded('a message from the room', (raw) => {
       alive = true;
       const text = String(raw);
       if (text === 'pong') return;
@@ -225,14 +226,14 @@ export class Share {
       } else if (message.t === 'chatWant') {
         if (!this.includes(message.laneId)) return;
         // Someone opened a lane's conversation. The room checked who may; this Mac checks again before any of it leaves.
-        const lane = this.#store.state.lanes[message.laneId];
+        const lane = own(this.#store.state.lanes, message.laneId);
         if (!this.#chats || !lane || !maySeeChat(this.#store.state, lane, message.person, this.#lanes.here)) return;
         this.#say({ t: 'chatItems', laneId: message.laneId, items: this.#chats.history(message.laneId), reset: true, to: message.to });
       } else if (message.t === 'chatWatch') {
         // Follow the lanes someone is watching, and only those.
         this.#chats?.watchOnly(message.lanes.filter(id => this.includes(id)), (laneId, u) => this.#say({ t: 'chatItems', laneId, items: u.items, ...(u.reset ? { reset: true } : {}) }), this.#chatStops);
       }
-    });
+    }));
     ws.on('unexpected-response', (_request, response) => {
       this.#problem = response.statusCode === 401 ? 'The room did not accept this Mac. Share the canvas again.' : `The room answered ${response.statusCode}.`;
       ws.terminate();
@@ -254,7 +255,7 @@ export class Share {
    * in the log. The same build is not sent twice.
    */
   async publishBuild(laneId: string, versionId: string, app: string, bundleId: string): Promise<void> {
-    if (!this.includes(laneId) || this.#store.state.builds[laneId]?.versionId === versionId) return;
+    if (!this.includes(laneId) || own(this.#store.state.builds, laneId)?.versionId === versionId) return;
     const dir = mkdtempSync(join(tmpdir(), 'avec-build-'));
     try {
       const zip = join(dir, 'app.zip');
@@ -273,12 +274,12 @@ export class Share {
    * Running it is running someone else's code on this Mac: the caller asks this Mac's owner first.
    */
   async fetchBuild(laneId: string): Promise<{ app: string; bundleId: string; dir: string }> {
-    const build = this.#store.state.builds[laneId];
+    const build = own(this.#store.state.builds, laneId);
     if (!build) throw new Error('That lane has no build to pull yet. Its Mac publishes one when it next builds.');
     // Only a build whose hash its own Mac logged: the room's storage is not trusted to hand back the same bytes.
     if (!build.sha256 || !/^[0-9a-f]{64}$/.test(build.sha256)) throw new Error('That build was published without a hash, so it cannot be checked. Its Mac publishes a new one when it next builds.');
     // The room keeps each Mac's builds apart: ask for the one from the lane's own Mac (this one, for a lane born here).
-    const lane = this.#store.state.lanes[laneId];
+    const lane = own(this.#store.state.lanes, laneId);
     const host = lane ? lane.host ?? this.config.host : undefined;
     if (!host) throw new Error('There is no such lane.');
     const response = await fetch(`${this.config.url}/c/${this.config.canvasId}/builds/${build.versionId}?host=${encodeURIComponent(host)}`, { headers: this.#headers() });
@@ -311,7 +312,7 @@ export class Share {
   /** Where delivery and captures stand on this Mac's shared lanes, sent to the room whole: it keeps only the latest. */
   #sayProgress(): void {
     if (!this.#welcomed) return;
-    this.#say({ t: 'progress', progress: progressOf(this.#store.progress, (laneId) => this.includes(laneId) && this.#lanes.isLocal(this.#store.state.lanes[laneId])) });
+    this.#say({ t: 'progress', progress: progressOf(this.#store.progress, (laneId) => this.includes(laneId) && this.#lanes.isLocal(own(this.#store.state.lanes, laneId))) });
   }
 
   /** Sends up what the room does not have yet, oldest first, a batch at a time. One run at a time. */

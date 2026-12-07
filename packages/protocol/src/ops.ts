@@ -116,7 +116,7 @@ export type Op =
   /** `also`: the other worktrees of the same repository changed since, each at the version a yes builds: one card for all. */
   /** `unread`: Avec could not read a worktree's change while requests waited, and why: a yes builds nothing until it can. */
   /** `closes`: its Mac closes the card once a yes is carried out (`run.closed`), so a page can tell a yes it never took. */
-  | { type: 'run.waiting'; laneId: Id; versionId: Id; by: { id: Id; name: string }; others?: { id: Id; name: string }[]; firstBuild?: true; mine?: true; declined?: Id; since?: Time; also?: { laneId: Id; versionId: Id }[]; unread?: string; working?: true; closes?: true }
+  | { type: 'run.waiting'; laneId: Id; versionId: Id; by: { id: Id; name: string }; others?: { id: Id; name: string }[]; firstBuild?: true; mine?: true; declined?: Id; since?: Time; also?: { laneId: Id; versionId: Id }[]; unread?: string; working?: true; closes?: true; again?: true }
   /**
    * The Mac's owner says yes: build and run it, and its first build too if the card asks that. `firstBuild`: a yes to
    * the first build alone, while the change itself stays waiting or said no to. `back`: after a no, Back to normal:

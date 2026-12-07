@@ -7,7 +7,7 @@ import type { CanvasState, Frame, Id, Lane, Media } from '@avec/protocol';
 import { CHROME_HEIGHT, detailFor, frameLines, type Detail } from '../chrome.ts';
 import { imageUrl, pickDensity, pickWidth, pictureBudget, withinBudget } from '../images.ts';
 import type { Layout, PlacedFrame } from '../layout/index.ts';
-import { firstLook } from '../layout/view.ts';
+import { firstLook, latestChange } from '../layout/view.ts';
 import { GRID } from '../layout/grid.ts';
 import { distanceToStroke, INK_WIDTH, polygonPath, smoothStroke, STEADY, strokeBox, strokeOutline, type InkPoint, type PlacedStroke } from '../model/ink.ts';
 import { bandOf as tallBand, bandOfRect, clampScroll, pictureBox, scrollToShow, shiftOf, tallOf, toFrame, toPicture, type Tall } from '../model/tall.ts';
@@ -309,7 +309,7 @@ export function Surface(props: SurfaceProps) {
     if (layout.frames.length === 0 && layout.missing.length === 0) return;
     if (lookedAt.current === viewKey || !sized) return;
     lookedAt.current = viewKey;
-    const v = savedViewport ?? firstLook(layout, controller.viewSize, insets);
+    const v = savedViewport ?? firstLook(layout, controller.viewSize, insets, latestChange(layout, lane ? state.laneVersions[lane.id] : undefined));
     controller.set(v);
     setBand(bandOf(v.k));
     setRestK(v.k);
