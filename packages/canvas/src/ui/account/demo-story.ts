@@ -10,7 +10,7 @@ export const STORY = {
   },
   "reply": "Each day is a card with its total; this week’s spending sits on top as bars, today lit.",
   "before": "/demo/images/aad123c89b33b19e6a4eca4186f0bff5",
-  "after": "/demo/images/06cfe3932e300d4b6521c3843db2b701"
+  "after": "/demo/images/2541a18caa0fd79ed66e2d7cd84e1463"
 } as const;
 
 /** The drawn canvas in the landing page's window: each branch's screens and its one thread. */
@@ -34,12 +34,12 @@ export const PANE = [
     "thread": {
       "id": "th_coinBalance01",
       "who": "Michel",
-      "ask": "The balance should be the first thing you see. Bigger, with the buttons right under it",
+      "ask": "Make the balance the whole top of Home: bigger, with how it moved this month, and Send and Request right under it. The tiles can go",
       "tag": {
         "who": "Jip",
         "text": "@claude please update"
       },
-      "reply": "The balance is now the headline, with this month’s line under it and Send and Request right below.",
+      "reply": "The balance now fills the top with this month’s line under it, Send and Request right below, and the tiles are gone.",
       "screen": 0,
       "before": "/demo/images/423560a13778c59098418fb6178b0d17",
       "after": "/demo/images/5dd60908182c2240b413b9af6f7abb5f",
@@ -58,7 +58,7 @@ export const PANE = [
       },
       {
         "title": "Send",
-        "src": "/demo/images/e8ccde13f02b46be49cf29e1d2b06b1a"
+        "src": "/demo/images/ef1df4b423e10141997c66be02f81b15"
       },
       {
         "title": "Activity",
@@ -70,10 +70,10 @@ export const PANE = [
       "who": "Teo",
       "ask": "Put the people I pay most above the amount, and say on the button who gets it @claude",
       "tag": null,
-      "reply": "Recent people sit above the amount with Lena ticked, quick amounts below it, and the button says “Send €24 to Lena”.",
+      "reply": "Recent people sit above the amount with Lena ticked, and the button says “Send €24 to Lena”.",
       "screen": 1,
       "before": "/demo/images/f185815ffb68980ba8f39ba889576a5c",
-      "after": "/demo/images/e8ccde13f02b46be49cf29e1d2b06b1a",
+      "after": "/demo/images/ef1df4b423e10141997c66be02f81b15",
       "pin": {
         "x": 0.949,
         "y": 0.147
@@ -93,7 +93,7 @@ export const PANE = [
       },
       {
         "title": "Activity",
-        "src": "/demo/images/06cfe3932e300d4b6521c3843db2b701"
+        "src": "/demo/images/2541a18caa0fd79ed66e2d7cd84e1463"
       }
     ],
     "thread": {
@@ -107,7 +107,7 @@ export const PANE = [
       "reply": "Each day is a card with its total; this week’s spending sits on top as bars, today lit.",
       "screen": 2,
       "before": "/demo/images/aad123c89b33b19e6a4eca4186f0bff5",
-      "after": "/demo/images/06cfe3932e300d4b6521c3843db2b701",
+      "after": "/demo/images/2541a18caa0fd79ed66e2d7cd84e1463",
       "pin": {
         "x": 0.949,
         "y": 0.223

@@ -341,9 +341,8 @@ function sendAmount({ request = false } = {}) {
     <header class="sheet-head"><h1 class="title">${request ? 'Request' : 'Send'}</h1>${closeButton()}</header>
     ${who}
     <div class="amount" ${id(request ? 'Request.amount' : 'Send.amount')}>${money(amount, { cents: false, cls: 'money-key' })}
-      <p class="amount-sub">${request ? `Anyone can pay <b>${ME.tag}</b>` : people ? 'Dinner at Nori' : `${plain(BALANCE, false)} available`}</p></div>
-    ${people ? `<div class="quick-amounts">${[5, 10, 24, 50].map((n) => `<span class="chip" ${flag('on', n === 24)}>€${n}</span>`).join('')}</div>` : ''}
-    ${!people ? `<div class="source"><span class="disc disc-accent" style="--s:40px">${mark(20)}</span><span class="row-text"><span class="row-title">${request ? 'Into Coin balance' : 'Coin balance'}</span><span class="row-sub">${request ? 'For: what’s it for?' : 'Note: Dinner at Nori'}</span></span><span class="chip">${request ? 'Add note' : 'Use all'}</span></div>` : ''}
+      <p class="amount-sub">${request ? `Anyone can pay <b>${ME.tag}</b>` : `${plain(BALANCE, false)} available`}</p></div>
+    <div class="source"><span class="disc disc-accent" style="--s:40px">${mark(20)}</span><span class="row-text"><span class="row-title">${request ? 'Into Coin balance' : 'Coin balance'}</span><span class="row-sub">${request ? 'For: what’s it for?' : 'Note: Dinner at Nori'}</span></span><span class="chip">${request ? 'Add note' : 'Use all'}</span></div>
     ${keypad()}
     ${button}
   </main>${homeIndicator()}`;
@@ -391,8 +390,8 @@ function activity() {
   if (device === 'tablet') return activityTablet();
   const body = `${statusBar()}<main class="scroll ${has.dayCards ? 'ground' : ''}">
     <header class="page-head"><h1 class="title">Activity</h1><a class="icon-button" href="#" aria-label="Search">${icon('search')}</a></header>
-    ${has.dayCards ? weekCard() : ''}
     ${filters()}
+    ${has.dayCards ? weekCard() : ''}
     ${activityList()}
   </main>${tabBar('activity')}${homeIndicator()}`;
   if (state === 'detail') return `${body}<div class="scrim"></div>${detail()}${homeIndicator()}`;
