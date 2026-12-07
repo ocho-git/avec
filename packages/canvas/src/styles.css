@@ -961,6 +961,10 @@ body {
 }
 
 @media (max-width: 640px) {
+  /* The lane's name comes first on a phone: its branch shows in the panel it opens. */
+  .rail-head .project-branch {
+    display: none;
+  }
   .bar-logo-link {
     display: none;
   }
@@ -8633,6 +8637,7 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .display-mode button[aria-pressed="true"], .appearance-mode button[aria-pressed="true"] { background: var(--control-on, #eee); color: #171717; }
 .web-frame-preview[data-full-page] { overflow: hidden; overscroll-behavior: none; touch-action: none; }
 .tools .display-mode { flex-basis: auto; }
+/* On a narrower page both sit in one row above the tools: appearance on the left, display on the right. */
 @media (max-width: 1100px) { .tools .display-mode { position: absolute; bottom: calc(100% + 8px); right: 0; } }
 
 .web-frame-preview[data-full-page] > .web-capture-limit { position: absolute; bottom: 0; left: 0; right: 0; }
@@ -8645,7 +8650,7 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .element-parents button::after { content: ' ›'; opacity: .5; }
 .surface[data-space="true"] .saved-element-outline { display: none; }
 
-@media (max-width: 1100px) { .tools .appearance-mode { position: absolute; bottom: calc(100% + 50px); right: 0; } }
+@media (max-width: 1100px) { .tools .appearance-mode { position: absolute; bottom: calc(100% + 8px); left: 0; } }
 
 .share-body h3 { margin: 4px 0 12px; font-size: 15px; font-weight: 600; }
 .share-primary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 14px; margin-bottom: 12px; border: 0; border-radius: 9px; background: var(--text); color: var(--surface); font: inherit; text-decoration: none; cursor: pointer; }

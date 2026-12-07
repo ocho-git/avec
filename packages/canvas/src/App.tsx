@@ -84,16 +84,21 @@ const LOCAL_ME = 'p_local';
 type Filter = 'all' | 'changed' | 'open';
 
 const narrowQuery = '(max-width: 640px)';
-function useNarrow(): boolean {
+/** Up to this width the appearance and display choices sit in a row above the tools (see styles.css). */
+const compactQuery = '(max-width: 1100px)';
+/** Page pixels from the top to the bottom of the bars in the corners: a floating panel stays below them. */
+const BARS_BOTTOM = 12 + 54;
+function useMedia(query: string): boolean {
   return useSyncExternalStore(
     (notify) => {
-      const query = matchMedia(narrowQuery);
-      query.addEventListener('change', notify);
-      return () => query.removeEventListener('change', notify);
+      const list = matchMedia(query);
+      list.addEventListener('change', notify);
+      return () => list.removeEventListener('change', notify);
     },
-    () => matchMedia(narrowQuery).matches,
+    () => matchMedia(query).matches,
   );
 }
+const useNarrow = () => useMedia(narrowQuery);
 
 /** The time, to the half minute, for "4 min ago". */
 function useNow(): number {
@@ -214,6 +219,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // Closing it without sending leaves no ink behind, because nothing was sent.
   const [draft, setDraft] = useState<{ strokes: Stroke[]; placedKey: string | null } | null>(null);
   const narrow = useNarrow();
+  const compact = useMedia(compactQuery);
   const now = useNow();
   const propose = useCallback((op: Parameters<CanvasStore['propose']>[0]) => store.propose(op), [store]);
 
@@ -1786,7 +1792,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       ) : null}
 
       {(
-        <Anchored controller={controller} target={panelTarget} narrow={narrow} top={12 + (picked !== null ? 44 : 0)} reserve={{ right: dock.right, bottom: dock.bottom + (narrow ? 0 : 56) }}>
+        <Anchored controller={controller} target={panelTarget} narrow={narrow} top={BARS_BOTTOM + 8 + (picked !== null ? 44 : 0)} reserve={{ right: dock.right, bottom: dock.bottom + (narrow ? 0 : compact ? 104 : 56) }}>
           {draft && lane ? (
             <DrawingComposer lane={lane} where={drawingWhere} count={draft.strokes.length} onSend={sendDrawing} onClose={() => setDraft(null)} />
           ) : selectedThread ? (
