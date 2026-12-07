@@ -12,6 +12,12 @@ export function withProject(url: string, project: string): string {
   } catch { return url; }
 }
 
+/** The canvas a project's committed `.avec/project.json` names, as its Mac passes it along: an id, or nothing. */
+export function suggestedCanvas(search: string): string | undefined {
+  const raw = new URLSearchParams(search).get('canvas') ?? '';
+  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : undefined;
+}
+
 /** The suggested name read back on avec.dev: plain text, one line, at most 80 characters. */
 export function suggestedProject(search: string): string {
   const raw = new URLSearchParams(search).get('project') ?? '';
@@ -24,7 +30,13 @@ interface Canvas { id: string; name: string; role: 'owner' | 'member' | string }
  * Where a linked Mac's project goes. A canvas of yours with the project's name: that one. No canvas of yours: a new
  * one named after the project, with nothing to choose. Otherwise the choice is shown, the new one named already.
  */
-export function destination(canvases: readonly Canvas[], suggested: string): { pick: string; name: string; choose: boolean } {
+export function destination(canvases: readonly Canvas[], suggested: string, wanted?: string): { pick: string; name: string; choose: boolean; notOn?: true } {
+  // The project's committed file names its repository's canvas: that one, when this person is on it.
+  if (wanted) {
+    const named = canvases.find((c) => c.id === wanted);
+    if (named) return { pick: named.id, name: suggested, choose: false };
+    return { ...destination(canvases, suggested), choose: true, notOn: true };
+  }
   const mine = canvases.filter((c) => c.role === 'owner');
   const same = suggested ? mine.find((c) => c.name.trim().toLowerCase() === suggested.toLowerCase()) : undefined;
   if (same) return { pick: same.id, name: suggested, choose: canvases.length > 1 };

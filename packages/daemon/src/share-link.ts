@@ -15,16 +15,19 @@ export class ShareLink {
   laneId?: string;
   state: LinkState = { phase: 'idle' };
   #abort?: AbortController;
+  #canvas: string | undefined;
   private home: string; private rooms: string; private activate: (config: ShareConfig) => void;
   private request: typeof fetch; private interval: number;
   constructor(home: string, rooms: string, activate: (config: ShareConfig) => void, request: typeof fetch = fetch, interval = 2000) {
     this.home = home; this.rooms = rooms; this.activate = activate; this.request = request; this.interval = interval;
   }
 
-  start(laneId: string): void {
+  /** `canvas`: the one the project's committed file names, suggested on the approve page. */
+  start(laneId: string, canvas?: string): void {
     if (this.state.phase === 'starting' || this.state.phase === 'waiting') return;
     this.cancel();
     this.laneId = laneId;
+    this.#canvas = canvas;
     const abort = this.#abort = new AbortController();
     this.state = { phase: 'starting' };
     void this.#run(abort).catch(error => {
@@ -44,7 +47,9 @@ export class ShareLink {
     const link = await started.json() as { device: string; url: string; expires: number };
     if (typeof link.device !== 'string' || !Number.isFinite(link.expires) || new URL(link.url).origin !== origin) throw Error('The sharing service returned an invalid link.');
     if (abort.signal.aborted) return;
-    this.state = { phase: 'waiting', url: link.url, expires: link.expires };
+    const url = new URL(link.url);
+    if (this.#canvas) url.searchParams.set('canvas', this.#canvas);
+    this.state = { phase: 'waiting', url: url.href, expires: link.expires };
     while (Date.now() < link.expires) {
       await new Promise<void>(resolve => {
         const done = () => { clearTimeout(timer); abort.signal.removeEventListener('abort', done); resolve(); };
