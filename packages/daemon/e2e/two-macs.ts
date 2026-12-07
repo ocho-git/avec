@@ -387,7 +387,9 @@ try {
   // His first share wrote the repository's canvas into the project; he commits it, as he is asked to.
   const file = (() => { try { return JSON.parse(readFileSync(join(kitchen.root, '.avec/project.json'), 'utf8')); } catch { return undefined; } })();
   check('his first share wrote .avec/project.json naming the canvas', file?.canvas === canvas.id && file?.room === new URL(ROOM).origin, JSON.stringify(file));
-  execFileSync('git', ['add', '.avec/project.json'], { cwd: kitchen.root, stdio: 'ignore' });
+  const toCommit = (await owner(jipMac, 'GET', `/projects/${laneId}/share`)).commit;
+  check('his share asks him to commit the project file and Avec’s ignore file together', JSON.stringify(toCommit) === JSON.stringify(['.avec/project.json', '.avec/.gitignore']), JSON.stringify(toCommit));
+  execFileSync('git', ['add', '.avec/project.json', '.avec/.gitignore'], { cwd: kitchen.root, stdio: 'ignore' });
   execFileSync('git', ['commit', '-qm', 'Avec project'], { cwd: kitchen.root, env: { ...process.env, HOME: jipMac.home }, stdio: 'ignore' });
   const herRoot = join(annaMac.home, 'Kitchen');
   execFileSync('git', ['clone', '-q', kitchen.root, herRoot], { env: { ...process.env, HOME: annaMac.home }, stdio: 'ignore' });

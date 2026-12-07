@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from 'node:stream';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
-import { GIT, PickRefused, avecGitBytes, listPicks, pickUndoable, restorePick, useGitHome } from './git.ts';
+import { GIT, PickRefused, avecGitBytes, listPicks, notCommitted, pickUndoable, restorePick, useGitHome } from './git.ts';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -43,6 +43,8 @@ import { routeInventory } from './routes.ts';
 import { currentWebCapture, pendingWebSnapshots, webSnapshotSubjects, webSubjectKey } from './capture/web-budget.ts';
 import { WebProjects } from './web.ts';
 import { readShareConfig, Share, type ShareConfig } from './share.ts';
+/** What the owner of a shared project commits, together. */
+const PROJECT_FILES = ['.avec/project.json', '.avec/.gitignore'];
 import { Comparisons } from './compare.ts';
 import { ShareLink, projectShare, saveShareConfig } from './share-link.ts';
 import { readProjectFile, writeProjectFile } from './project-file.ts';
@@ -999,7 +1001,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const other = (share && share.config.laneId !== laneId) || (['starting', 'waiting'].includes(link.state.phase) && link.laneId !== laneId);
         if (req.method === 'GET' && !action) return json(res, 200, other
           ? { phase: 'other', project: own(store.state.lanes, share?.config.laneId ?? link.laneId ?? '')?.title ?? 'another project' }
-          : share ? { phase: 'shared', url: `${share.config.url}/c/${encodeURIComponent(share.config.canvasId)}`, ...share.status }
+          : share ? { phase: 'shared', url: `${share.config.url}/c/${encodeURIComponent(share.config.canvasId)}`, ...share.status, ...(() => {
+            // The files that make other checkouts of the repository join this canvas, and keep Avec's ignore file out
+            // of every checkout's uncommitted count: one commit, by the owner, when they choose.
+            const commit = lane ? notCommitted(lane.repoRoot, PROJECT_FILES) : [];
+            return commit.length ? { commit } : {};
+          })() }
           : { ...(link.laneId === laneId ? link.state : { phase: 'idle' }), resume: !!projectShare(store.dir, laneId) });
         if (req.method === 'POST' && action) {
           if (other) return json(res, 409, { error: 'Stop the other project’s sharing before linking this project.' });
