@@ -196,7 +196,13 @@ export class Lanes {
    * owner id. The first room ever, or the one the log shared before canvases were counted apart, stays `here.host`:
    * the name this Mac's one set of levels is kept under (`hostOf`). `localOwner`: this Mac's own page's name for its owner.
    */
-  knowRoom(canvasId: string, you: RoomIdentity, localOwner: Id): void {
+  knowRoom(canvasId: string, you: RoomIdentity, localOwner: Id): string | undefined {
+    // Whose Mac this is was settled by the first room that welcomed it; a room cannot make someone else its owner.
+    const owner = this.macOwner();
+    if (owner !== undefined && you.owner.id !== owner) return 'This canvas’s room says this Mac belongs to someone else. Sharing to it stopped: share the project again, signed in as yourself.';
+    // Each room names this Mac by a name of its own: one already another canvas's would mix the two up.
+    for (const [other, identity] of this.#identities()) if (other !== canvasId && identity.host === you.host) return 'This canvas’s room names this Mac as another canvas does. Sharing to it stopped.';
+    if (owner === undefined) this.store.setMeta('macOwner', you.owner.id);
     this.store.setMeta(`identity:${canvasId}`, JSON.stringify(you));
     if (you.canvasOwner) this.store.setMeta(`canvasOwner:${canvasId}`, you.canvasOwner);
     else this.store.deleteMeta(`canvasOwner:${canvasId}`);
@@ -206,6 +212,24 @@ export class Lanes {
       if (you.canvasOwner) this.store.setMeta('canvasOwner', you.canvasOwner);
     }
     this.loadHere(localOwner);
+    return undefined;
+  }
+
+  /** The room person id of this Mac's owner: from the first room that welcomed it, never changed by another. */
+  macOwner(): Id | undefined {
+    const kept = this.store.meta('macOwner');
+    if (kept !== undefined) return kept;
+    try { return (JSON.parse(this.store.meta('identity') ?? 'null') as RoomIdentity | null)?.owner.id; } catch { return undefined; }
+  }
+
+  /** Who this Mac is in each canvas's room it was welcomed in, by canvas, the one before canvases were told apart too. */
+  #identities(): [string, RoomIdentity][] {
+    const all: [string, RoomIdentity][] = [];
+    const legacy = this.store.meta('canvasId');
+    for (const [key, value] of [...(legacy !== undefined ? [[`identity:${legacy}`, this.store.meta(`identity:${legacy}`) ?? this.store.meta('identity') ?? 'null']] : []), ...this.store.metaPrefixed('identity:').filter(([k]) => k !== `identity:${legacy}`)]) {
+      try { const you = JSON.parse(value!) as RoomIdentity | null; if (you?.host) all.push([key!.slice('identity:'.length), you]); } catch { /* Not readable: left out. */ }
+    }
+    return all;
   }
 
   /** Who this Mac is in a canvas's room, as its welcome said. */
@@ -214,16 +238,27 @@ export class Lanes {
     try { return own ? JSON.parse(own) as RoomIdentity : undefined; } catch { return undefined; }
   }
 
-  /** `here` from what the rooms said: every name this Mac has, every id its owner goes by. */
+  /** The canvas whose room names this Mac `host`, while this Mac shares to it. */
+  canvasOfHost(host: Id): string | undefined {
+    const sharing = this.sharing ? new Set(this.sharing()) : undefined;
+    return this.#identities().find(([canvas, you]) => you.host === host && (!sharing || sharing.has(canvas)))?.[0];
+  }
+
+  /** The canvases this Mac shares a project to now: set by the daemon. Unset (tests), every canvas it was welcomed in. */
+  sharing: (() => Iterable<string>) | undefined;
+
+  /**
+   * `here` from what the rooms said: this Mac's name in each room it shares to now, and the name its levels are kept
+   * under (the first room's, `here.host`) always. Its owner is who this Mac's own page knows, and who the first room
+   * said; never anyone a later room names.
+   */
   loadHere(localOwner: Id): void {
-    const all: RoomIdentity[] = [];
-    for (const key of ['identity', ...this.store.metaPrefixed('identity:').map(([k]) => k)]) {
-      try { const you = JSON.parse(this.store.meta(key) ?? 'null') as RoomIdentity | null; if (you?.host) all.push(you); } catch { /* Not readable: left out. */ }
-    }
-    const primary = all[0];
-    this.here = primary
-      ? { host: primary.host, hosts: new Set(all.map((y) => y.host)), owners: new Set([localOwner, ...all.map((y) => y.owner.id)]) }
-      : { owners: new Set([localOwner]) };
+    const primary = (() => { try { return JSON.parse(this.store.meta('identity') ?? 'null') as RoomIdentity | null; } catch { return null; } })();
+    const sharing = this.sharing ? new Set(this.sharing()) : undefined;
+    const hosts = new Set(this.#identities().filter(([canvas]) => !sharing || sharing.has(canvas)).map(([, you]) => you.host));
+    const owner = this.macOwner();
+    const owners = new Set([localOwner, ...(owner !== undefined ? [owner] : [])]);
+    this.here = primary?.host ? { host: primary.host, hosts: new Set([primary.host, ...hosts]), owners } : { owners };
   }
 
   /**

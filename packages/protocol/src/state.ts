@@ -42,6 +42,8 @@ export interface CanvasState {
   builds: Record<Id, { versionId: Id; bundleId: string; bytes: number; sha256?: string; at: Time }>;
   /** People taken off the canvas, and when. Absent on a canvas nobody has left. */
   removed?: Record<Id, Time>;
+  /** On a Mac that shares to several canvases: people taken off one of them, by canvas, and when. Only that canvas's projects. */
+  removedIn?: Record<Id, Record<Id, Time>>;
   /** Per lane and agent (`laneId:agent`): comments its Mac holds back from the agent, and why. */
   held?: Record<string, { commentIds: Id[]; note?: string; at: Time }>;
   /** Per person, per thread: when they last looked at it. */
@@ -373,6 +375,13 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     case 'member.removed': {
       // Only the room writes this; whoever holds the log checks that before it gets in.
       if (entry.actor.kind !== 'system') break;
+      // Said by one canvas's room on a Mac that shares to several: that canvas's projects only, and the levels its
+      // owner set stay as they are (a grant made after it counts again, `removedOn`).
+      if (op.canvas !== undefined) {
+        const was = ((state.removedIn ??= {})[op.canvas] ??= {});
+        was[op.personId] = Math.max(was[op.personId] ?? 0, entry.at);
+        break;
+      }
       (state.removed ??= {})[op.personId] = Math.max(state.removed[op.personId] ?? 0, entry.at);
       for (const host of Object.keys(state.grants)) delete state.grants[host]![op.personId];
       break;

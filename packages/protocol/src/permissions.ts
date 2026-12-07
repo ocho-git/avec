@@ -73,11 +73,22 @@ export function wasRemoved(state: CanvasState, person: Id): boolean {
  * What a person may do on the Mac that hosts `lane`. Its owner may do everything that can be granted.
  * Someone taken off the canvas may do nothing (0), until that Mac's owner grants them something again.
  */
+/**
+ * When `person` was taken off the canvas of `lane`'s repository, on a Mac that shares to several and was told by that
+ * canvas's room alone (`member.removed` with its canvas). Undefined when they were not.
+ */
+export function removedOn(state: CanvasState, lane: Lane | undefined, person: Id): number | undefined {
+  return lane?.repo !== undefined ? state.removedIn?.[lane.repo]?.[person] : undefined;
+}
+
 export function levelOn(state: CanvasState, lane: Lane | undefined, person: Id, here: Here = {}): Level | 0 {
   if (ownsLane(lane, person, here)) return 3;
   const host = hostOf(lane, here);
   const grant = host ? state.grants[host]?.[person] : undefined;
   if (wasRemoved(state, person) && !(grant && ownsLane(lane, grant.by, here))) return 0;
+  // Off that project's canvas: nothing there, until the Mac's owner grants them something again after it.
+  const off = removedOn(state, lane, person);
+  if (off !== undefined && !(grant && ownsLane(lane, grant.by, here) && grant.at > off)) return 0;
   // A grant counts only from the Mac's owner. Whoever holds the log checks that before it gets in; this is
   // the second lock on the same door.
   return grant && ownsLane(lane, grant.by, here) ? grant.level : 1;
@@ -94,9 +105,9 @@ export function mayReachAgent(state: CanvasState, comment: Comment, here: Here =
   if (comment.author.kind !== 'person') return 'yes'; // An agent's own words are not a prompt from someone.
   const lane = state.lanes[state.threads[comment.threadId]?.anchor.laneId ?? ''];
   // Written before its author was taken off the canvas, or while they are off it: it stays with people.
-  const removedAt = state.removed?.[comment.author.id];
+  const removedAt = Math.max(state.removed?.[comment.author.id] ?? -Infinity, removedOn(state, lane, comment.author.id) ?? -Infinity);
   const author = judgedAs(comment.author)!;
-  if (!ownsLane(lane, author, here) && removedAt !== undefined && comment.createdAt <= removedAt) return 'rejected';
+  if (!ownsLane(lane, author, here) && comment.createdAt <= removedAt) return 'rejected';
   const level = levelOn(state, lane, author, here);
   if (level === 0) return 'rejected';
   if (level >= 2) return 'yes';

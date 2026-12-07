@@ -945,7 +945,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     try {
       // Unauthenticated, so only whether a newer version exists, and which.
       const newer = update.status();
-      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(keptAlive ? { keptAlive } : {}), ...(newer ? { update: { available: newer.available, latest: newer.latest, ...(newer.notHere ? { notHere: true, arch: newer.arch } : {}) } } : {}), ...(anyShare() ? { share: anyShare()!.status } : {}), ...(shares.size ? { shares: [...shares.values()].map(({ share, broadcast }) => ({ project: share.config.laneId, canvas: share.config.canvasId, ...share.status, stream: broadcast.status })) } : {}) });
+      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(keptAlive ? { keptAlive } : {}), ...(newer ? { update: { available: newer.available, latest: newer.latest, ...(newer.notHere ? { notHere: true, arch: newer.arch } : {}) } } : {}), ...(anyShare() ? { share: anyShare()!.status } : {}), ...(shares.size ? { shares: [...shares.values()].map(({ share, broadcast }) => ({ ...share.status, stream: broadcast.status })) } : {}) });
       // The owner's browser gets its cookie here, from the link `avec open` prints. The link carries a code that
       // works once, for a minute, which the CLI asks for with the key; the key itself is never in a link.
       if (req.method === 'POST' && url.pathname === '/open/code') {
@@ -1734,11 +1734,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const comparisons = new Comparisons(store, lanes, (canvasId) => shareOn(canvasId));
   store.subscribe(comparisons.saw);
   /** Stops one project's sharing here (its saved link stays, paused or not, as the caller left it). */
+  // This Mac's names in rooms are only those it shares to now: a stopped share's name is no longer this Mac's.
+  lanes.sharing = () => [...shares.values()].filter(({ share }) => !share.stopped).map(({ share }) => share.config.canvasId);
   const deactivateShare = (key: string) => {
     const was = shares.get(key);
     if (!was) return;
     was.share.stop(); was.broadcast.stop();
     shares.delete(key);
+    lanes.loadHere(me.id);
   };
   const activateShare = (config: ShareConfig) => {
     const key = config.laneId ?? '*';
@@ -1752,6 +1755,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const live = configured.length === 1 ? liveSimulator(configured[0]) : undefined;
       return live && { laneId: live.lane.id, sim: live.sim };
     });
+    // A room that names another owner, or this Mac as another canvas does: that share stops and says why; it stays
+    // listed for its status, its name not this Mac's.
+    share.onRefused = () => { broadcast.stop(); lanes.loadHere(me.id); };
     shares.set(key, { share, broadcast });
     repositoryCanvas(config);
     share.start(); broadcast.start();

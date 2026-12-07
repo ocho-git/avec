@@ -26,14 +26,6 @@ export class Levels {
     this.#store.onCopied = undefined;
   }
 
-  /** The canvas whose room names this Mac `host`. */
-  #canvasOf(host: Id): string | undefined {
-    for (const [key, value] of this.#store.metaPrefixed('identity:')) {
-      try { if ((JSON.parse(value) as { host?: string }).host === host) return key.slice('identity:'.length); } catch { /* Not readable. */ }
-    }
-    return undefined;
-  }
-
   /** A level its owner set under one of this Mac's names: the same under the others. */
   #saw(entry: LogEntry): void {
     const { op, actor } = entry;
@@ -46,7 +38,7 @@ export class Levels {
     for (const host of new Set([here.host, ...(here.hosts ?? [])])) {
       if (!host || host === op.host) continue;
       if (this.#store.state.grants[host]?.[op.person]?.level === op.level) continue;
-      const canvas = host === here.host ? undefined : this.#canvasOf(host);
+      const canvas = host === here.host ? undefined : this.#lanes.canvasOfHost(host);
       if (host !== here.host && !(canvas && this.#store.seenIn(canvas, op.person))) continue;
       this.#write(actor, host, op.person, op.level);
     }

@@ -112,7 +112,7 @@ export class Approvals {
 
   #onEntry(entry: LogEntry): void {
     const op = entry.op;
-    if (op.type === 'member.removed' && entry.actor.kind === 'system') return this.#dropFor(op.personId);
+    if (op.type === 'member.removed' && entry.actor.kind === 'system') return this.#dropFor(op.personId, op.canvas);
     if (op.type !== 'approval.answered') return;
     const pending = this.#pending.get(op.requestId);
     if (!pending) return;
@@ -133,14 +133,16 @@ export class Approvals {
    * Someone was taken off the canvas: whatever their agent turns still ask of the owner ends as a no. A turn counts
    * as theirs when a comment of theirs was handed to its session.
    */
-  #dropFor(personId: Id): void {
+  #dropFor(personId: Id, canvas?: Id): void {
     const state = this.store.state;
+    // Off one canvas only: its projects' turns alone (`member.removed` with its canvas).
+    const onCanvas = (requestId: Id) => canvas === undefined || own(state.lanes, state.approvals[requestId]?.laneId ?? '')?.repo === canvas;
     const sessions = new Set(Object.entries(state.delivered).filter(([id]) => {
       const author = own(state.comments, id)?.author;
       return author?.kind === 'person' && author.id === personId;
     }).map(([, d]) => d.sessionId));
     for (const [requestId, pending] of [...this.#pending]) {
-      if (!sessions.has(state.approvals[requestId]?.sessionId ?? '')) continue;
+      if (!sessions.has(state.approvals[requestId]?.sessionId ?? '') || !onCanvas(requestId)) continue;
       clearTimeout(pending.timer);
       this.#pending.delete(requestId);
       pending.resolve('expired');

@@ -588,9 +588,11 @@ try {
   const orchard = await project(annaMac, 'Orchard', 'Pick');
   const orchardLane = await lane(annaMac, herPage, orchard.root);
   const orchardShare = await share(annaMac, orchardLane.id, anna, allotment.id);
-  const health = await owner(annaMac, 'GET', '/health');
-  const bothOn = (health.shares ?? []).filter((x: any) => x.connected);
-  check('her Mac keeps two projects shared at once, each to its own canvas, both connected', bothOn.length === 2 && new Set(bothOn.map((x: any) => x.canvas)).size === 2 && bothOn.some((x: any) => x.project === herLane.id && x.canvas === canvas.id) && bothOn.some((x: any) => x.project === orchardLane.id && x.canvas === allotment.id), JSON.stringify(health.shares));
+  const listed = await owner(annaMac, 'GET', '/projects/shared');
+  const bothOn = (listed.projects ?? []).filter((x: any) => x.connected);
+  check('her Mac keeps two projects shared at once, each to its own canvas, both connected', bothOn.length === 2 && bothOn.some((x: any) => x.project === herLane.id && x.id === canvas.id) && bothOn.some((x: any) => x.project === orchardLane.id && x.id === allotment.id), JSON.stringify(listed));
+  const health = JSON.stringify(await fetch(`${annaMac.base}/health`).then((r) => r.json()));
+  check('her Mac’s open health check names no project or canvas', [herLane.id, orchardLane.id, canvas.id, allotment.id].every((x) => !health.includes(x)), health);
   check('each room knows her Mac by a name of its own', orchardShare.host !== herShare.host && orchardShare.host !== annaShare.host, JSON.stringify([orchardShare.host, herShare.host, annaShare.host]));
   const hisA = await roomPage(jip, canvas.id).open(), hersB = await roomPage(anna, allotment.id).open();
   const orchardInB = await hersB.find('her Orchard', (e) => e.op.type === 'lane.registered' && e.op.lane.title === 'Orchard', 20_000);

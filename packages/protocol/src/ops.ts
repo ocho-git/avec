@@ -77,7 +77,7 @@ export type Op =
    * Someone was taken off the canvas. Only the room writes this, as itself. From then on they may do nothing on any
    * Mac (level 0), until a Mac's owner grants them something again. What they wrote before stays with people.
    */
-  | { type: 'member.removed'; personId: Id }
+  | { type: 'member.removed'; personId: Id; /** On a Mac's own log: the canvas whose room said it, set by that Mac as it copies it down. It counts on that canvas's projects alone. */ canvas?: Id }
   /**
    * The lane's Mac holds these comments back from its agent, and says why. Today: the open chat runs in a mode
    * that lets the agent act without asking, and the comments are not from the Mac's owner. No ids clears it.

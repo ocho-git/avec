@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import sharp, { type Sharp } from 'sharp';
+import { recordsOf, type RecordKind } from './record-ids.ts';
 import { Tiles } from './tiles.ts';
 import { apply, emptyProgress, fitDetails, own, emptyState, framesOf, isProgress, overlayProgress, takeProgress, type Actor, type CanvasState, type DeviceKey, type FrameDetails, type Id, type LogEntry, type Op, type Progress } from '@avec/protocol';
 
@@ -21,6 +22,11 @@ export interface TrustedDevice {
 export function avecHome(): string {
   return process.env.AVEC_HOME ?? join(homedir(), 'Library', 'Application Support', 'Avec');
 }
+
+/** A record's origin when this Mac made it. */
+export const LOCAL = '';
+/** A record's origin when a room sent it before this log told rooms apart and named no canvas: any canvas's, then. */
+export const ROOM_UNKNOWN = '?';
 
 export class Store {
   readonly dir: string;
@@ -94,14 +100,45 @@ export class Store {
     const known = this.#db.prepare("select value from meta where key = 'logId'").get() as { value: string } | undefined;
     this.logId = known?.value ?? randomUUID();
     if (!known) this.#db.prepare("insert into meta (key, value) values ('logId', ?)").run(this.logId);
-    for (const entry of this.since(0)) { apply(this.state, entry); this.#fill(entry.op); }
     // Which canvas each lane and browser the rooms sent came from. Copied before that was kept: the canvas this log
     // shared then (meta `canvasId`).
     const legacy = this.meta('canvasId');
-    for (const row of this.#db.prepare('select op, canvas from log where room is not null').all() as { op: string; canvas: string | null }[]) {
-      const canvas = row.canvas ?? legacy;
-      if (canvas) this.#cameFrom(JSON.parse(row.op) as Op, canvas);
+    const canvasOf = new Map((this.#db.prepare('select seq, canvas from log where room is not null').all() as { seq: number; canvas: string | null }[]).map((r) => [r.seq, r.canvas ?? legacy ?? ROOM_UNKNOWN]));
+    for (const entry of this.since(0)) {
+      const refs = recordsOf(entry.op, this.state);
+      apply(this.state, entry);
+      this.#fill(entry.op);
+      const canvas = canvasOf.get(entry.seq);
+      this.#keepOrigins(refs, canvas ?? LOCAL);
+      if (canvas && canvas !== ROOM_UNKNOWN) this.#cameFrom(entry.op, canvas);
     }
+  }
+
+  /** Where each record this log holds came from, by kind and id: a canvas's room, or this Mac (`LOCAL`). The first to make it. */
+  #origins = new Map<string, { canvas: string; lane?: Id }>();
+  #keepOrigins(refs: ReturnType<typeof recordsOf>, canvas: string): void {
+    for (const ref of refs) {
+      if (!ref.creates) continue;
+      const key = `${ref.kind}:${ref.id}`;
+      if (!this.#origins.has(key)) this.#origins.set(key, { canvas, ...(ref.lane !== undefined ? { lane: ref.lane } : {}) });
+    }
+  }
+  /** Where a record came from: a canvas id, `LOCAL` for this Mac, `ROOM_UNKNOWN` for a room before rooms were told apart. */
+  originOf(kind: RecordKind, id: Id): { canvas: string; lane?: Id } | undefined {
+    return this.#origins.get(`${kind}:${id}`);
+  }
+  /** The canvas an entry from a room counts as: the one named, else the one this log shared before canvases were told apart. */
+  roomCanvas(canvasId: string): string {
+    return canvasId || this.meta('canvasId') || ROOM_UNKNOWN;
+  }
+  /** The Macs a canvas's room has shown here, by the projects it sent: the only hosts it may speak of. */
+  hostsShownBy(canvas: string): Set<Id> {
+    const hosts = new Set<Id>();
+    for (const lane of Object.values(this.state.lanes)) {
+      const from = this.originOf('lane', lane.id)?.canvas;
+      if (lane.host !== undefined && (from === canvas || (from === ROOM_UNKNOWN && canvas !== LOCAL))) hosts.add(lane.host);
+    }
+    return hosts;
   }
 
   /** Lanes and browsers by the canvas whose room sent them: another room may not speak for them. */
@@ -109,7 +146,9 @@ export class Store {
   #deviceCanvases = new Map<Id, Set<string>>();
   #cameFrom(op: Op, canvas: string): void {
     if (op.type === 'lane.registered' && !this.#laneCanvas.has(op.lane.id)) this.#laneCanvas.set(op.lane.id, canvas);
-    if (op.type === 'device.offered') { const set = this.#deviceCanvases.get(op.deviceId) ?? new Set(); set.add(canvas); this.#deviceCanvases.set(op.deviceId, set); }
+    // Offered there only when the log holds that offer: the same person's same key (the id is the key's hash).
+    const held = op.type === 'device.offered' ? this.state.devices?.[op.deviceId] : undefined;
+    if (op.type === 'device.offered' && held?.personId === op.personId && JSON.stringify(held.publicKey) === JSON.stringify(op.publicKey)) { const set = this.#deviceCanvases.get(op.deviceId) ?? new Set(); set.add(canvas); this.#deviceCanvases.set(op.deviceId, set); }
   }
   /** The canvas whose room first sent this lane, or undefined for this Mac's own lanes and ones never sent. */
   canvasOfLane(laneId: Id): string | undefined {
@@ -212,8 +251,8 @@ export class Store {
       return undefined;
     }
     const canvas = canvasId || this.meta('canvasId');
-    if (canvas) this.#cameFrom(kept.op, canvas);
     const added = this.#add({ seq: this.state.seq + 1, at: kept.at, actor: kept.actor, op: kept.op, room: entry.seq }, canvasId || undefined);
+    if (canvas) this.#cameFrom(kept.op, canvas);
     if (canvas) this.onCopied?.(added, canvas);
     return added;
   }
@@ -280,9 +319,11 @@ export class Store {
   #add(entry: LogEntry, canvasId?: string): LogEntry {
     const { at, actor, op } = entry;
     this.#db.prepare('insert into log (seq, at, actor, op, room, canvas) values (?, ?, ?, ?, ?, ?)').run(entry.seq, at, JSON.stringify(actor), JSON.stringify(op), entry.room ?? null, canvasId ?? null);
+    const refs = recordsOf(op, this.state);
     // The state keeps and later edits objects from the op, so it gets its own copy.
     apply(this.state, structuredClone(entry));
     this.#fill(op);
+    this.#keepOrigins(refs, entry.room === undefined ? LOCAL : this.roomCanvas(canvasId ?? ''));
     // A listener may append in response (a comment arrives, so it is handed to the agent). Listeners must still
     // see entries in order, so anything appended meanwhile waits its turn here.
     this.#outbox.push(entry);

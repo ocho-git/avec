@@ -108,6 +108,9 @@ export class Share {
   #chats: Chats | undefined;
   /** Someone on the canvas has these pictures of a lane in view (`from`: their connection). */
   onInView?: (laneId: string, from: string, keys: string[]) => void;
+  /** The room's welcome was refused (another owner, or a name another canvas gives this Mac): this share stopped. */
+  onRefused?: (why: string) => void;
+  get stopped(): boolean { return this.#stopped; }
   #chatStops = new Map<string, () => void>();
   #conversations?: Conversations;
   #conversationStops: (() => void)[] = [];
@@ -230,7 +233,15 @@ export class Share {
         // comments on the shared canvas are known as theirs even after a restart with no network.
         // Who this Mac is in this room, and who owns the canvas: they may tidy this Mac's threads here too, checked by
         // the room's own rule.
-        if (message.you) this.#lanes.knowRoom(canvasId, message.you, this.#localOwner);
+        const wrong = message.you ? this.#lanes.knowRoom(canvasId, message.you, this.#localOwner) : undefined;
+        if (wrong) {
+          console.error(`${new Date().toISOString()} ${wrong}`);
+          this.stop();
+          this.#welcomed = false;
+          this.#problem = wrong;
+          this.onRefused?.(wrong);
+          return;
+        }
         this.#workStatus = message.workStatus === true;
         // Where to carry on: the entry of this log the room's count for this Mac stands for.
         this.#sent = this.#store.localFor(canvasId, message.yours ?? 0);

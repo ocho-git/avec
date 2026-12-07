@@ -12,10 +12,14 @@ import {
   type DeviceKey, type Id, type Lane, type LogEntry, type SignedOp,
 } from '@avec/protocol';
 import type { Lanes } from './lanes.ts';
+import { OVERWRITES, recordsOf } from './record-ids.ts';
 import { lanesOfOp } from './share-scope.ts';
-import type { Store, TrustedDevice } from './store.ts';
+import { LOCAL, ROOM_UNKNOWN, type Store, type TrustedDevice } from './store.ts';
 
 const system = { kind: 'system' } as const;
+
+/** Whether a record's origin is this room: the same canvas, or a room before rooms were told apart. */
+const sameRoom = (origin: string | undefined, room: string): boolean => origin !== undefined && origin !== LOCAL && (origin === room || origin === ROOM_UNKNOWN || room === ROOM_UNKNOWN);
 
 /** The device id a key must have: `dv_` and the start of the SHA-256 of its coordinates. */
 export function deviceIdOf(key: DeviceKey): Id {
@@ -148,12 +152,57 @@ export class Devices {
       return undefined;
     }
     if (op.type === 'grant.changed' && isMyHost(this.lanes.here, op.host) && op.host !== (this.lanes.identityIn(canvas)?.host ?? this.lanes.here.host)) return 'A grant for this Mac under another canvas’s name.';
+    // Another Mac's grant: only one this room has shown here, by a project it sent.
+    if (op.type === 'grant.changed' && !isMyHost(this.lanes.here, op.host) && !this.store.hostsShownBy(this.store.roomCanvas(canvas)).has(op.host)) return 'A grant for a Mac this canvas has not shown.';
+    return undefined;
+  }
+
+  /** Whether a lane (or a take, as its lane) is the canvas's: one of this Mac's shared there, or one its room sent. */
+  #belongs(laneId: Id | undefined, room: string): boolean {
+    if (laneId === undefined) return false;
+    const state = this.store.state;
+    const id = laneOfTake(state, laneId) ?? laneId;
+    const lane = own(state.lanes, id);
+    if (this.lanes.isLocal(lane)) { const shared = this.sharedOn?.(room); return !shared || shared.includes(id); }
+    return sameRoom(this.store.originOf('lane', id)?.canvas, room);
+  }
+
+  /**
+   * Why an entry from a room names a record that is not that room's to make or touch, or undefined when it does not.
+   * A room makes only ids nobody holds yet (one that keeps the first record may say it again, from the same room), and
+   * touches only records it sent, or ones this Mac made on a project of that canvas. A record keeps the lane it was
+   * made on: an op that names it on another lane is refused.
+   */
+  #foreign(entry: LogEntry, room: string): string | undefined {
+    const { op } = entry;
+    for (const ref of recordsOf(op, this.store.state)) {
+      const had = this.store.originOf(ref.kind, ref.id);
+      if (!had) continue;
+      if (ref.lane !== undefined && had.lane !== undefined && ref.lane !== had.lane) return 'That names something of another project.';
+      if (ref.creates) {
+        if (OVERWRITES.has(ref.kind)) return 'That id is in use already.';
+        if (ref.kind === 'device' && op.type === 'device.offered') {
+          // The same browser on another canvas: its id is its key's hash, so the same id with the same key is the same browser.
+          const held = this.store.state.devices?.[ref.id];
+          if (held && held.personId === op.personId && JSON.stringify(held.publicKey) === JSON.stringify(op.publicKey)) continue;
+          return 'That id is in use already.';
+        }
+        if (!sameRoom(had.canvas, room)) return 'That id is in use already.';
+        continue;
+      }
+      if (sameRoom(had.canvas, room)) continue;
+      if (had.canvas === LOCAL && this.#belongs(had.lane, room)) continue;
+      return 'That belongs to another canvas.';
+    }
     return undefined;
   }
 
   /** The room gate (Store.roomGate): the entry to copy down, or why it is left out. `canvasId`: whose room sent it. */
   gate = (entry: LogEntry, canvasId = ''): LogEntry | string => {
     const canvas = canvasId || this.#canvasId() || '';
+    const room = this.store.roomCanvas(canvas);
+    const foreign = this.#foreign(entry, room);
+    if (foreign) return foreign;
     const elsewhere = this.#elsewhere(entry, canvas);
     if (elsewhere) return elsewhere;
     const { op, actor } = entry;
@@ -217,6 +266,9 @@ export class Devices {
         return this.#local(op.laneId) ? 'Only this Mac says how far its own versions are.' : entry;
       case 'comment.delivered':
         return this.#local(own(state.threads, state.comments[op.commentId]?.threadId ?? '')?.anchor.laneId) ? 'Only this Mac says what its own agents do.' : entry;
+      // Taken off one canvas: off that canvas's projects on this Mac, never off the others' (removedOn).
+      case 'member.removed':
+        return room === ROOM_UNKNOWN ? { ...entry, op: { type: 'member.removed', personId: op.personId } } : { ...entry, op: { type: 'member.removed', personId: op.personId, canvas: room } };
       // What this Mac trusts is said by this Mac alone.
       case 'device.trusted':
         return 'Only this Mac says which browsers it trusts.';
