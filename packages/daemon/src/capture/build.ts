@@ -25,16 +25,26 @@ export function stopBuilds(laneId: string): void {
  */
 /** Where a process on a lane's code starts (runs.ts `exec`): the live folder, or Avec's private copy while guarded. */
 export type Exec = (lane: Lane, start: (root: string, keep: (child: ChildProcess) => void) => Promise<unknown>) => Promise<unknown>;
-const live: Exec = (lane, start) => start(lane.repoRoot, () => {});
+export const live: Exec = (lane, start) => start(lane.repoRoot, () => {});
 
-export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, sim: Simulator, target: { scheme?: string; bundleId?: string } = map.app, exec: Exec = live): Promise<{ seconds: number; app: string; root: string } | undefined> {
+/** Where builds from a guarded project's approved copy go: a folder of their own, never the live builds'. */
+export const guardedDerived = (home: string, laneId: string) => join(home, 'derived', `${laneId}-guarded`);
+
+/** Whether an app was built from a guarded project's approved copy (it lies in a `guardedDerived` folder). */
+export function builtFromCopy(home: string, app: string): boolean {
+  const derived = join(home, 'derived') + '/';
+  return app.startsWith(derived) && /^[^/]+-guarded\//.test(app.slice(derived.length));
+}
+
+export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, sim: Simulator, target: { scheme?: string; bundleId?: string } = map.app, extra: { settings: readonly string[]; derived: string } = { settings: [], derived: join(home, 'derived', lane.id) }, exec: Exec = live): Promise<{ seconds: number; app: string; derived: string; root: string } | undefined> {
   const { project } = map.app;
   const { scheme } = target;
   let wanted = target.bundleId;
   if (!project || !scheme) return undefined;
   // Builds from the private copy (a guarded project) keep a derived folder of their own: going in and out of the
   // guard would otherwise rebuild everything each way (measured: 27 s against 2 s on a small app with pods).
-  let derived = join(home, 'derived', lane.id);
+  let derived = extra.derived;
+  let settings = extra.settings;
   const started = Date.now();
   const abort = new AbortController();
   const mine = running.get(lane.id) ?? new Set();
@@ -49,7 +59,9 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
       // approved, never the live map a chat may be editing.
       let build = { project, scheme };
       if (at !== lane.repoRoot) {
-        derived = join(home, 'derived', `${lane.id}-guarded`);
+        derived = guardedDerived(home, lane.id);
+        // Hot reload is off while guarded (it compiles live files): the copy builds with today's settings only.
+        settings = [];
         const read = readMap(at);
         if (!read || 'problems' in read) throw new Error('The screen map in the approved project is missing or broken, and it names the app to build.');
         const paths = mapPathProblems(read.map);
@@ -59,7 +71,7 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
         build = { project: read.map.app.project, scheme: inner.scheme };
         wanted = inner.bundleId;
       }
-      return inGroup('xcodebuild', ['build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, keep);
+      return inGroup('xcodebuild', ['build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, keep);
     });
   } catch (error) {
     if (abort.signal.aborted) throw new Error('The build was stopped: the project is guarded.');
@@ -80,7 +92,7 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
   }
   if (!app) throw new Error(`The build finished but no app${wanted ? ` with bundle id ${wanted}` : ''} was found.`);
   await sim.install(app);
-  return { seconds: Math.round((Date.now() - started) / 1000), app, root };
+  return { seconds: Math.round((Date.now() - started) / 1000), app, derived, root };
 }
 
 /**

@@ -1,6 +1,6 @@
 // Comments, threads and where their pins go. Pure.
 import {
-  commentsOf, taggedAgents,
+  commentsOf, sizeOf, taggedAgents,
   type AgentKind, type Anchor, type CanvasState, type Comment, type Frame, type Id, type Rect, type ReplyStatus, type Stroke, type Thread,
 } from '@avec/protocol';
 import { strokeBox } from './ink.ts';
@@ -27,6 +27,9 @@ export function anchorFor(frame: Frame, element?: string): Anchor {
   const anchor: Anchor = { laneId: frame.laneId, screenId: frame.subject.screenId, ...(frame.subject.appearance ? { appearance: frame.subject.appearance } : {}) };
   if (frame.subject.stateId !== undefined) anchor.stateId = frame.subject.stateId;
   if (element) anchor.element = element;
+  // Remembered, never matched on: the comment shows on every size, at the same element.
+  const size = sizeOf(frame);
+  if (size) anchor.size = size;
   return anchor;
 }
 

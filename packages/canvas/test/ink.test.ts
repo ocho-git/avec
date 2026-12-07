@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { Stroke } from '@avec/protocol';
 import { flowsLayout } from '../src/layout/flows.ts';
 import { gridLayout } from '../src/layout/grid.ts';
+import { placeKey } from '../src/layout/types.ts';
 import {
   anchorStroke, placeStrokes, polygonPath, pressureFactor, sameDrawing, smoothStroke, strokeBox, strokeOutline, strokesToShow, type InkPoint,
 } from '../src/model/ink.ts';
@@ -93,7 +94,7 @@ test('a stroke on a still shows on every placement of that still, in every view'
   const grid = gridLayout({ frames: [list, step, detail], map });
   const inGrid = placeStrokes([s], grid.frames, 'grid');
   // Not on the flow step of the same screen and state: that is a different picture.
-  assert.deepEqual(inGrid.map((p) => p.key), ['s1@list']);
+  assert.deepEqual(inGrid.map((p) => p.key), [`s1@${placeKey(list)}`]);
   const flows = flowsLayout({ frames: [list, step, detail], map });
   const inFlows = placeStrokes([s], flows.frames, 'flows');
   assert.equal(inFlows.length, flows.frames.filter((p) => p.frame.id === 'list').length);
@@ -165,7 +166,7 @@ test('a stroke drawn on a flow step names the step, and shows only there', () =>
   const { anchor } = anchorStroke(line(4, (i) => [s.x + 10 + i, s.y + 10]), layout.frames, 'lane', 'grid');
   assert.deepEqual(anchor, { laneId: 'lane', screenId: 'List', stateId: 'default', flowId: 'open', stepIndex: 0 });
   const placed = placeStrokes([stroke('s9', anchor)], layout.frames, 'grid');
-  assert.deepEqual(placed.map((p) => p.key), ['s9@step']);
+  assert.deepEqual(placed.map((p) => p.key), [`s9@${placeKey(step)}`]);
 });
 
 test('the panel floats 20 px right of its still, lines up with its top, and stays in view', async () => {

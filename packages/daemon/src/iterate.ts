@@ -3,13 +3,13 @@
 // Picking one brings its change into the lane's working copy as a new version; the rest stay as refs.
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, rmdirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { levelOn, own, type Actor, type Here, type Id, type Iteration, type Lane, type LogEntry, type MapScreen, type ScreenMap, type Take } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
-import { PickRefused, addAvecWorktree, commitOf, diffTrees, keepTree, pickIntoWorkTree, removeAvecWorktree, snapshot } from './git.ts';
+import { PickRefused, addAvecWorktree, avecGit, commitOf, diffTrees, keepTree, pickIntoWorkTree, removeAvecWorktree, snapshot } from './git.ts';
 import { quote } from './delivery.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
@@ -30,8 +30,13 @@ export const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-5';
 export type TakeAgent = 'claude' | 'codex' | { command: string[] };
 
 export interface IterationsOptions {
-  /** Where the takes' worktrees go. Outside any project, so no other project's instructions reach the agent. */
+  /**
+   * Where the takes' worktrees go: `takes` in Avec's own folder by default. Outside any project, so no other project's
+   * instructions reach the agent.
+   */
   takesDir?: string;
+  /** Where takes went before (`OLD_TAKES_DIR`), for tests. */
+  oldTakesDir?: string;
   agent?: () => TakeAgent;
   /**
    * Whether the person who asked for an iteration may start processes on this Mac (level 3, or its owner). A Codex take
@@ -54,6 +59,9 @@ export interface IterationsOptions {
   picked?: (lane: Lane, iterationId: Id, time: number) => void;
 }
 
+/** Where takes went before they moved into Avec's own folder. */
+export const OLD_TAKES_DIR = join(homedir(), '.avec', 'takes');
+
 export class Iterations {
   readonly store: Store;
   readonly lanes: Lanes;
@@ -66,8 +74,41 @@ export class Iterations {
     this.store = store;
     this.lanes = lanes;
     this.#options = options;
-    this.takesDir = options.takesDir ?? join(homedir(), '.avec', 'takes');
+    this.takesDir = options.takesDir ?? join(store.dir, 'takes');
+    if (!options.takesDir) this.#moveOldTakes();
     store.subscribe((entry) => this.#onEntry(entry));
+  }
+
+  /**
+   * Takes used to go in `~/.avec/takes`, outside Avec's folder. Once, the worktrees of this Avec's own iterations there
+   * move into `takesDir` (git moves each, so Avec's repository keeps track of it); one git cannot move is removed, and
+   * its take keeps its version and stills. Anything else there is another Avec's and is left alone.
+   */
+  #moveOldTakes(): void {
+    if (this.store.meta('takes-moved') === '1') return;
+    const old = this.#options.oldTakesDir ?? OLD_TAKES_DIR;
+    try {
+      if (old === this.takesDir || !existsSync(old)) return;
+      let moved = 0;
+      for (const it of Object.values(this.store.state.iterations)) {
+        const from = join(old, it.id);
+        const lane = own(this.store.state.lanes, it.laneId);
+        if (!existsSync(from) || !lane || !this.#local(lane)) continue;
+        const to = join(this.takesDir, it.id);
+        mkdirSync(to, { recursive: true });
+        for (const letter of readdirSync(from)) {
+          try { avecGit(lane.repoRoot, ['worktree', 'move', join(from, letter), join(to, letter)]); } catch { removeAvecWorktree(lane.repoRoot, join(from, letter)); }
+        }
+        rmSync(from, { recursive: true, force: true });
+        moved++;
+      }
+      // Only a folder this Avec emptied goes; another Avec's takes keep it.
+      if (moved) try { rmdirSync(old); } catch { /* Not empty: another Avec's takes. */ }
+    } catch (error) {
+      console.error(`${new Date().toISOString()} the takes in ${old} were not moved: ${error instanceof Error ? error.message : error}`);
+    } finally {
+      this.store.setMeta('takes-moved', '1');
+    }
   }
 
   #here(): Here {

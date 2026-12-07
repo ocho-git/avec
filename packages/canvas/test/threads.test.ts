@@ -28,8 +28,8 @@ test('ids are what the daemon accepts', () => {
 });
 
 test('an anchor names the screen, the state and the element, never a position', () => {
-  assert.deepEqual(anchorFor(listFrame, 'List.row.1'), { laneId: 'lane', screenId: 'List', stateId: 'default', element: 'List.row.1' });
-  assert.deepEqual(anchorFor(stepFrame), { laneId: 'lane', screenId: 'List' });
+  assert.deepEqual(anchorFor(listFrame, 'List.row.1'), { laneId: 'lane', screenId: 'List', stateId: 'default', element: 'List.row.1', size: 'iPhone 18 Pro' });
+  assert.deepEqual(anchorFor(stepFrame), { laneId: 'lane', screenId: 'List', size: 'iPhone 18 Pro' });
 });
 
 test('frames match an anchor exactly, loosely (one side has no state), or not at all', () => {
@@ -44,7 +44,7 @@ test('frames match an anchor exactly, loosely (one side has no state), or not at
 
 test('pins sit on the element in each frame that shows it, from that frame\'s own regions', () => {
   const layout = gridLayout({ frames: [listFrame, emptyFrame, stepFrame], map });
-  const t = thread('t1', { laneId: 'lane', screenId: 'List', stateId: 'default', element: 'List.row.1' });
+  const t = thread('t1', { laneId: 'lane', screenId: 'List', stateId: 'default', element: 'List.row.1', size: 'iPhone 18 Pro' });
   const pins = placePins([t], layout.frames);
   const on = (id: string) => pins.filter((p) => p.frameId === id);
   const list = layout.frames.find((p) => p.frame.id === 'list')!;

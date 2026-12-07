@@ -1,0 +1,7 @@
+[
+  {"name": "iPhone SE 3", "width": 375, "height": 667, "scale": 2, "top": 20, "bottom": 0},
+  {"name": "iPhone 17e", "width": 390, "height": 844, "scale": 3, "top": 47, "bottom": 34},
+  {"name": "iPhone 18 Pro", "width": 402, "height": 874, "scale": 3, "top": 62, "bottom": 34},
+  {"name": "iPhone Air", "width": 420, "height": 912, "scale": 3, "top": 68, "bottom": 34},
+  {"name": "iPhone 18 Pro Max", "width": 440, "height": 956, "scale": 3, "top": 62, "bottom": 34}
+]

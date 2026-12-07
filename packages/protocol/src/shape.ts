@@ -9,7 +9,7 @@
 // Kept loose where it can be: an honest Mac one version ahead of the room may say a phase the room has not
 // heard of yet, and must not be refused for it. What `apply` repairs (a still's scale written as null by old
 // captures) is accepted as it is.
-import type { Op } from './ops.ts';
+import { framesOf, type Op } from './ops.ts';
 
 type Check = (value: unknown) => boolean;
 
@@ -48,7 +48,7 @@ const stillImage = obj({ hash: str, width: num, height: num, scale: either(num, 
 const place = obj({ view: str, x: num, y: num });
 const signed = isObject;
 // As `admit` holds a browser's anchor: a screen or state of at most 200 characters, an element of 500, a path of 2048.
-const anchor = obj({ laneId: id, 'appearance?': text(10), 'screenId?': text(200), 'stateId?': text(200), 'element?': text(500), 'web?': obj({ path: text(2048), viewport: size, scroll: obj({ x: num, y: num }), rect, 'label?': text(200), 'mode?': text(10), 'versionId?': id, 'referenceFrameId?': id }), 'flowId?': text(200), 'stepIndex?': num, 'place?': place });
+const anchor = obj({ laneId: id, 'appearance?': text(10), 'screenId?': text(200), 'stateId?': text(200), 'element?': text(500), 'size?': text(40), 'web?': obj({ path: text(2048), viewport: size, scroll: obj({ x: num, y: num }), rect, 'label?': text(200), 'mode?': text(10), 'versionId?': id, 'referenceFrameId?': id }), 'flowId?': text(200), 'stepIndex?': num, 'place?': place });
 const actor = obj({ kind: str });
 const comment = obj({
   id: id, threadId: id, author: actor, text: text(4000), mentions: arr(obj({ kind: str })), createdAt: num,
@@ -60,16 +60,65 @@ const version = obj({
   id: id, laneId: id, n: num, kind: str, tree: str, 'ref?': str, 'commit?': str, 'sessionId?': str, 'turnId?': id,
   files: arr(obj({ path: str, status: str, source: str })), summary: str, createdAt: num,
 });
+const region = obj({ kind: str, frame: rect, 'identifier?': str, 'label?': str, 'value?': str, 'parent?': str, 'component?': str, 'source?': str, 'classes?': str });
 const frame = obj({
   id: id, laneId: id, versionId: id, source: str, title: str, image: stillImage, capturedAt: num,
-  subject: obj({ screenId: str, 'appearance?': str, 'stateId?': str, 'flowId?': str, 'stepIndex?': num }),
-  regions: arr(obj({ kind: str, frame: rect, 'identifier?': str, 'label?': str, 'value?': str, 'parent?': str, 'component?': str, 'source?': str, 'classes?': str })),
+  subject: obj({ screenId: str, 'appearance?': str, 'stateId?': str, 'flowId?': str, 'stepIndex?': num, 'size?': str }),
+  regions: arr(region),
   'web?': obj({ path: str, viewport: size, 'ready?': str, 'timeoutMs?': num, 'steps?': arr(obj({ selector: str })) }),
   'webCapture?': obj({ truncated: bool }),
   'referenceFrameId?': id, 'sourceFile?': str, 'sourceLine?': num,
   'viewport?': size, 'pinned?': obj({ top: num, bottom: num }),
-  'change?': obj({ fromFrameId: id, boxes: arr(rect), ratio: num }),
+  'change?': obj({ fromFrameId: id, boxes: arr(rect), ratio: num }), 'sizePreview?': bool, 'details?': (v) => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v),
 });
+/** At most this many regions and change boxes in a still's details, and this long each of a region's texts. */
+export const MAX_DETAIL_REGIONS = 5000, MAX_DETAIL_BOXES = 2000, MAX_REGION_TEXT = 2000;
+const regionTexts = ['label', 'value', 'identifier', 'parent', 'component', 'source', 'classes'] as const;
+
+/**
+ * A still's details (`Frame.details`) as read from anywhere: every region and box checked as a frame's are in the
+ * log, at most so many, each region's texts at most `MAX_REGION_TEXT` long (cut when `cut`, refused otherwise).
+ * Undefined when it is not details at all.
+ */
+export function readDetails(value: unknown, cut = true): { regions: unknown[]; boxes: unknown[] } | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const v = value as Record<string, unknown>;
+  const boxes = v.boxes === undefined ? [] : v.boxes;
+  if (!Array.isArray(v.regions) || !Array.isArray(boxes) || v.regions.length > MAX_DETAIL_REGIONS || boxes.length > MAX_DETAIL_BOXES) return undefined;
+  if (!boxes.every((b) => rect(b))) return undefined;
+  const regions: unknown[] = [];
+  for (const r of v.regions as unknown[]) {
+    if (typeof r !== 'object' || r === null) return undefined;
+    const each = { ...(r as Record<string, unknown>) };
+    // Cut before the shape is checked, so a text of any length is cut, not refused, when `cut`.
+    for (const f of regionTexts) {
+      if (typeof each[f] !== 'string' || (each[f] as string).length <= MAX_REGION_TEXT) continue;
+      if (!cut) return undefined;
+      each[f] = (each[f] as string).slice(0, MAX_REGION_TEXT);
+    }
+    if (!region(each)) return undefined;
+    regions.push(each);
+  }
+  return { regions, boxes };
+}
+
+/**
+ * A still's details made to fit what every reader takes (`readDetails` without cutting): at most so many regions and
+ * boxes, each text cut to `MAX_REGION_TEXT`, a region of the wrong shape left out. The Mac stores only this, so the
+ * Worker never refuses details for their size.
+ */
+export function fitDetails<D extends { regions: readonly unknown[]; boxes: readonly unknown[] }>(details: D): D {
+  const regions = details.regions.slice(0, MAX_DETAIL_REGIONS).flatMap((r) => {
+    if (typeof r !== 'object' || r === null) return [];
+    const each = { ...(r as Record<string, unknown>) };
+    for (const f of regionTexts) if (typeof each[f] === 'string' && (each[f] as string).length > MAX_REGION_TEXT) each[f] = (each[f] as string).slice(0, MAX_REGION_TEXT);
+    return region(each) ? [each] : [];
+  });
+  return { ...details, regions, boxes: details.boxes.slice(0, MAX_DETAIL_BOXES).filter((b) => rect(b)) } as D;
+}
+
+/** At most this many stills in one `frames.captured`: the sizes of one state. */
+export const MAX_FRAMES_AT_ONCE = 16;
 // As `validateMap` checks it on the Mac before a map is logged: the canvas reads `app.web` and every list.
 const map = obj({
   version: (v) => v === 1,
@@ -95,6 +144,11 @@ const shapes: Record<Op['type'], Record<string, Check>> = {
   'version.created': { version },
   'map.updated': { laneId: id, 'versionId?': id, map },
   'frame.captured': { frame },
+  // Each part laid over `common` must be a whole frame.
+  'frames.captured': {
+    common: isObject,
+    frames: (v) => Array.isArray(v) && v.length > 0 && v.length <= MAX_FRAMES_AT_ONCE && v.every(isObject),
+  },
   'build.published': { laneId: id, versionId: id, bundleId: str, bytes: num, 'sha256?': str },
   'thread.opened': { thread, comment },
   'comment.added': { comment },
@@ -134,5 +188,7 @@ export function badShape(op: unknown): string | undefined {
   if (!isObject(op) || typeof op.type !== 'string') return 'Not an op.';
   const fields = Object.hasOwn(shapes, op.type) ? shapes[op.type as Op['type']] : undefined;
   if (!fields) return 'Not an op this room knows.';
-  return obj(fields)(op) ? undefined : `A ${op.type} with a missing or wrong field.`;
+  if (!obj(fields)(op)) return `A ${op.type} with a missing or wrong field.`;
+  if (op.type === 'frames.captured' && !framesOf(op as Op).every((f) => frame(f))) return 'A frames.captured with a missing or wrong field.';
+  return undefined;
 }

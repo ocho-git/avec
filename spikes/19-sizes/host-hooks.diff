@@ -1,0 +1,43 @@
+diff --git a/.avec/host/PreviewHostApp.swift b/.avec/host/PreviewHostApp.swift
+index c95ed8b..4832d63 100644
+--- a/.avec/host/PreviewHostApp.swift
++++ b/.avec/host/PreviewHostApp.swift
+@@ -15,6 +15,8 @@ import SwiftUI
+ struct AvecPreviewHostApp: App {
+     @State private var request = PreviewRequest.fromLaunchArguments()
+ 
++    init() { SizeRenderer.startIfAsked() }
++
+     var body: some Scene {
+         WindowGroup {
+             HostView(request: request)
+@@ -51,12 +53,14 @@ struct PreviewRequest: Hashable {
+ struct HostView: View {
+     let request: PreviewRequest?
+     @State private var all: [PreviewType] = []
++    // Bumped after each hot reload, so the preview is drawn again with the new code. Nothing in the app's views changes.
++    @State private var reloads = 0
+ 
+     var body: some View {
+         Group {
+             if let request {
+                 if let preview = resolve(request) {
+-                    AnyView(preview.view()).id(request)
++                    AnyView(preview.view()).id(Reload(request: request, count: reloads))
+                 } else {
+                     ContentUnavailableView("No preview here", systemImage: "questionmark.square.dashed",
+                                            description: Text([request.file, request.name ?? request.line.map(String.init) ?? ""].joined(separator: " · ")))
+@@ -70,6 +74,7 @@ struct HostView: View {
+             }
+         }
+         .task { all = FindPreviews.findPreviews() }
++        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("INJECTION_BUNDLE_NOTIFICATION")).receive(on: RunLoop.main)) { _ in reloads += 1 }
+     }
+ 
+     /// By name when given. Otherwise the preview that starts at the line, or the last one that starts above it.
+@@ -83,3 +88,5 @@ struct HostView: View {
+         return (above ?? inFile.first)?.previews.first
+     }
+ }
++
++struct Reload: Hashable { let request: PreviewRequest; let count: Int }

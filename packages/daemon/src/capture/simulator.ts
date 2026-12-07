@@ -10,12 +10,13 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { WebSocket } from 'ws';
 import type { ElementRegion, Rect } from '@avec/protocol';
+import { promptAnswers, systemAlert, systemInFront, type PromptShape } from './alerts.ts';
 import { fingerprint, namedElements, regionsWithin, type AxNode } from './regions.ts';
 
 const run = promisify(execFile);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // serve-sim exports its middleware but not its command, so the command is found beside the middleware.
-const serveSim = join(dirname(createRequire(import.meta.url).resolve('serve-sim/middleware')), 'serve-sim.js');
+export const serveSim = join(dirname(createRequire(import.meta.url).resolve('serve-sim/middleware')), 'serve-sim.js');
 
 export interface ScreenCapture {
   png: Buffer;
@@ -26,6 +27,8 @@ export interface ScreenCapture {
   elements: ElementRegion[];
   /** Set on a stitched still of a whole scrolling screen. `screen` is then the device's screen, not the picture. */
   pinned?: { top: number; bottom: number };
+  /** The tree's root had no name: a system prompt was in front (alerts.ts). */
+  nameless?: boolean;
 }
 
 /** A port on this Mac that nothing is listening on right now. */
@@ -56,19 +59,63 @@ export class Queue {
   }
 }
 
+/** The flag the Device Hub sets in a simulator when it has taken over its input. */
+export const INPUT_CUT = 'com.apple.coredevice.dtuhidd.active';
+
+/** Whether `notifyutil -g` says the Device Hub has cut the simulator's input. */
+export const inputCut = (said: string) => said.trim() === `${INPUT_CUT} 1`;
+
+/**
+ * When Avec itself last ended apps on a simulator: every app (the input repair), by UDID, or one app (an install over
+ * it), by UDID and bundle.
+ */
+const endedAt = new Map<string, number>();
+/** Says Avec is about to end, or has ended, `bundleId` on `udid` (every app when none is named): that is no crash. */
+export function markEnded(udid: string, bundleId?: string, at = Date.now()): void {
+  const key = bundleId ? `${udid}/${bundleId}` : udid;
+  endedAt.set(key, Math.max(endedAt.get(key) ?? 0, at));
+}
+/** When Avec last ended `bundleId` on `udid`, or every app there; 0 if never. */
+export function endedByAvec(udid: string, bundleId: string): number {
+  return Math.max(endedAt.get(udid) ?? 0, endedAt.get(`${udid}/${bundleId}`) ?? 0);
+}
+
+/** The app last installed for each bundle on each simulator, by path: a launch while a project is guarded checks where it was built. */
+const installed = new Map<string, string>();
+export const installedApp = (udid: string, bundleId: string): string | undefined => installed.get(`${udid}|${bundleId}`);
+
+/**
+ * The bundle a `simctl` call starts, when it starts one: `launch` names it after its flags and the simulator, and
+ * `openurl` starts whichever app takes the link (`null`: not known). `undefined`: the call starts nothing.
+ */
+export function launchedBy(args: readonly string[]): { udid: string; bundleId: string | null } | undefined {
+  if (args[0] === 'openurl') return { udid: args[1] ?? '', bundleId: null };
+  if (args[0] !== 'launch') return undefined;
+  const plain = args.slice(1);
+  let i = 0;
+  while (i < plain.length && plain[i]!.startsWith('-')) i++;
+  return { udid: plain[i] ?? '', bundleId: plain[i + 1] ?? null };
+}
+
 export class Simulator {
   readonly udid: string;
+  /**
+   * Asked before anything is launched on this simulator (server.ts: the guard). `bundleId` null: a link, whose app is
+   * not known; `app`: where the installed app was built, when Avec installed it. Throws to refuse.
+   */
+  mayLaunch?: (bundleId: string | null, app: string | undefined) => void;
   /**
    * Port of serve-sim's local server for this simulator, bound to 127.0.0.1 by serve-sim. The port asked for is
    * only a wish: when a server already runs for the device, serve-sim reuses it and reports that one's port.
    */
   port: number;
   readonly queue = new Queue();
-  #repaired = false;
   #input: WebSocket | undefined;
   #touches: Promise<void> = Promise.resolve();
   /** The screen's size in points, once it has been read. It does not change for a simulator. */
   screen: { width: number; height: number } | undefined;
+  /** Which display a screenshot is of, on a device with two (the iPhone Duo: 1 outer, 3 inner). */
+  display: number | undefined;
 
   /** How long a `simctl` call may take (`simctlTimeout`). */
   timeouts = { short: 60_000, long: 5 * 60_000 };
@@ -83,17 +130,28 @@ export class Simulator {
    * Booting and installing get longer.
    */
   simctl(...args: string[]): Promise<{ stdout: string; stderr: string }> {
-    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000, timeout: simctlTimeout(args, this.timeouts), killSignal: 'SIGKILL' });
+    return this.simctlWith({}, ...args);
   }
 
   /** `simctl` with extra environment. A variable named `SIMCTL_CHILD_X` reaches a launched app as `X`. */
-  simctlWith(env: Record<string, string>, ...args: string[]): Promise<{ stdout: string; stderr: string }> {
-    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000, env: { ...process.env, ...env }, timeout: simctlTimeout(args, this.timeouts), killSignal: 'SIGKILL' });
+  async simctlWith(env: Record<string, string>, ...args: string[]): Promise<{ stdout: string; stderr: string }> {
+    // Every launch on this simulator passes here, whoever asks for it: a guarded project's code starts only as built
+    // from its approved copy.
+    const launch = launchedBy(args);
+    if (launch && this.mayLaunch) this.mayLaunch(launch.bundleId, launch.bundleId ? installedApp(launch.udid, launch.bundleId) : undefined);
+    return this.xcrun(args, env);
+  }
+
+  /** The one place `xcrun simctl` runs. */
+  protected xcrun(args: readonly string[], env: Record<string, string> = {}): Promise<{ stdout: string; stderr: string }> {
+    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000, ...(Object.keys(env).length ? { env: { ...process.env, ...env } } : {}), timeout: simctlTimeout(args, this.timeouts), killSignal: 'SIGKILL' });
   }
 
   /** Boots the simulator if needed and makes sure serve-sim is attached to it. */
   async ready(): Promise<void> {
     await this.simctl('bootstatus', this.udid, '-b');
+    // Before anything runs on it: the repair restarts the simulator's input services and closes its apps.
+    await this.repairInput();
     // A fixed clock and full bars, so the status bar is the same in every still and never shows up as a change.
     await this.simctl('status_bar', this.udid, 'override', '--time', '9:41', '--batteryState', 'charged', '--batteryLevel', '100', '--wifiBars', '3', '--cellularBars', '4').catch(() => undefined);
     // The same text size and appearance for every still, whatever someone last set on this simulator.
@@ -126,27 +184,63 @@ export class Simulator {
     }
   }
 
-  async tree(): Promise<{ screen: { width: number; height: number }; regions: ElementRegion[]; elements: ElementRegion[] }> {
+  /** `nameless`: the root has no name, as when a system prompt is in front of every app (alerts.ts). */
+  async tree(): Promise<{ screen: { width: number; height: number }; regions: ElementRegion[]; elements: ElementRegion[]; nameless?: boolean }> {
     const res = await fetch(`http://127.0.0.1:${this.port}/helper/${this.udid}/ax`, { signal: AbortSignal.timeout(15_000) });
     if (!res.ok) throw new Error(`The accessibility tree could not be read (${res.status}).`);
-    const { screen, elements } = namedElements((await res.json()) as AxNode[]);
+    const tree = (await res.json()) as AxNode[];
+    const { screen, elements } = namedElements(tree);
     if (screen.width && screen.height) this.screen = screen;
-    return { screen, elements, regions: regionsWithin(elements, screen) };
+    return { screen, elements, regions: regionsWithin(elements, screen), nameless: !tree[0]?.AXLabel?.trim() };
   }
+
+  /** The app serve-sim says is in front, by bundle: iOS's own (SpringBoard) while one of its prompts is up. */
+  async foreground(): Promise<string | undefined> {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.port}/helper/${this.udid}/foreground`, { signal: AbortSignal.timeout(5000) });
+      if (!res.ok) return undefined;
+      const said = (await res.json()) as { bundleId?: unknown };
+      return typeof said.bundleId === 'string' ? said.bundleId : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The prompt shapes to say no to, from the screen map of what runs here now (`promptAnswers`). */
+  denied = new Set<PromptShape>();
 
   async screenshot(): Promise<Buffer> {
     const dir = mkdtempSync(join(tmpdir(), 'avec-shot-'));
     try {
       const file = join(dir, 'screen.png');
-      await this.simctl('io', this.udid, 'screenshot', '--type=png', file);
+      await this.simctl('io', this.udid, 'screenshot', '--type=png', ...(this.display ? [`--display=${this.display}`] : []), file);
       return readFileSync(file);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
 
-  /** Waits until two readings of the tree in a row are the same, then captures the picture and the tree. */
+  /**
+   * Waits until two readings of the tree in a row are the same, then captures the picture and the tree. A system prompt
+   * over the app (alerts.ts) is answered and the picture taken again: one never ends up in a still.
+   */
   async capture(settleMs = 600, timeoutMs = 6000): Promise<ScreenCapture> {
+    for (let answered = 0; ; answered++) {
+      const shot = await this.#settled(settleMs, timeoutMs);
+      // Read again after the picture: a prompt that came up while it was taken is in it.
+      const after = await this.tree();
+      const alert = systemAlert(shot.elements, !!shot.nameless, this.denied) ?? systemAlert(after.elements, !!after.nameless, this.denied);
+      if (!alert) return shot;
+      // The shape alone is never tapped: iOS's own process must be in front, or it is a screen of the app's (alerts.ts).
+      if (!systemInFront(await this.foreground())) return shot;
+      if (answered === 3) throw new Error(`A system prompt stays over the app: “${alert.title}”. No still was kept.`);
+      console.log(`${new Date().toISOString()} simulator ${this.udid}: answered a system prompt over the app (“${alert.title}”: ${alert.answer.label ?? alert.shape})`);
+      await this.tap(alert.answer.frame, shot.screen);
+      settleMs = 800;
+    }
+  }
+
+  async #settled(settleMs: number, timeoutMs: number): Promise<ScreenCapture> {
     await sleep(settleMs);
     let reading = await this.tree();
     const deadline = Date.now() + timeoutMs;
@@ -157,7 +251,7 @@ export class Simulator {
       reading = again;
       if (same) break;
     }
-    return { png: await this.screenshot(), screen: reading.screen, regions: reading.regions, elements: reading.elements };
+    return { png: await this.screenshot(), screen: reading.screen, regions: reading.regions, elements: reading.elements, ...(reading.nameless ? { nameless: true } : {}) };
   }
 
   /**
@@ -234,24 +328,57 @@ export class Simulator {
     await run(process.execPath, [serveSim, 'type', '--url', `http://127.0.0.1:${this.port}`, '-d', this.udid, text], { timeout: 30_000 });
   }
 
-  /** On Xcode 27 the first taps can be ignored until input is repaired once. It restarts SpringBoard and closes apps. */
+  /**
+   * On Xcode 27 the Device Hub cuts the simulator's own touch and keyboard input on every boot: taps and swipes
+   * reach nothing until the input services are restarted. Checked in 0.1 s; repaired only when cut, which restarts
+   * the input services, closes running apps and needs serve-sim attached again. Returns whether it repaired.
+   */
   async repairInput(): Promise<boolean> {
-    if (this.#repaired) return false;
-    this.#repaired = true;
-    await run(process.execPath, [serveSim, 'repair-input', '-d', this.udid], { timeout: 90_000 });
+    const spawn = (...args: string[]) => this.simctl('spawn', this.udid, ...args);
+    const cut = await spawn('notifyutil', '-g', INPUT_CUT).then(({ stdout }) => inputCut(stdout), () => false);
+    if (!cut) return false;
+    console.log(`${new Date().toISOString()} simulator ${this.udid}: the Device Hub had cut touch input; restoring it`);
+    await spawn('notifyutil', '-s', INPUT_CUT, '0');
+    markEnded(this.udid); // Running apps close with the input services: no app crashed.
+    await spawn('launchctl', 'kickstart', '-k', 'system/com.apple.backboardd');
+    markEnded(this.udid);
+    // serve-sim's connection to the old input services is dead: it is started again.
+    this.#input?.close();
+    this.#input = undefined;
     await run(process.execPath, [serveSim, '-k', this.udid], { timeout: 30_000 }).catch(() => undefined);
-    await this.ready();
+    this.port = 0;
+    await this.simctl('bootstatus', this.udid, '-b');
     return true;
   }
 
   async install(appPath: string): Promise<void> {
+    // Installing over a running app ends it: that is not a crash. Only that app: another app's crash is still one.
+    const bundleId = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', join(appPath, 'Info.plist')]).then(({ stdout }) => stdout.trim() || undefined, () => undefined);
+    // Not known: nothing is marked, so a real crash of any app is never hidden (the host may then show one card too many).
+    if (bundleId) markEnded(this.udid, bundleId);
+    // Whatever was installed before under this bundle is replaced: until this one is in, nothing of it counts as known.
+    if (bundleId) installed.delete(`${this.udid}|${bundleId}`);
     await this.simctl('install', this.udid, appPath);
+    if (bundleId) { markEnded(this.udid, bundleId); installed.set(`${this.udid}|${bundleId}`, appPath); }
+  }
+
+  /**
+   * What the screen map grants (`permissions`) and refuses (`deny`) is set before `bundleId` launches, where
+   * `simctl privacy` can set it; prompts for the rest are answered by their shape (alerts.ts). Default: yes.
+   */
+  async presetPrivacy(bundleId: string, options: { permissions?: string[]; deny?: string[] }, strict = false): Promise<void> {
+    const { revoke, shapes } = promptAnswers(options.deny);
+    this.denied = shapes;
+    // `launch` is strict: a permission simctl does not know fails it, as a typo in the map should.
+    const grant = (permission: string) => this.simctl('privacy', this.udid, 'grant', permission, bundleId);
+    for (const permission of options.permissions ?? []) if (!revoke.includes(permission)) await (strict ? grant(permission) : grant(permission).catch(() => undefined));
+    for (const permission of revoke) await this.simctl('privacy', this.udid, 'revoke', permission, bundleId).catch(() => undefined);
   }
 
   /** Starts the app fresh, with the permissions and location the map asks for, so no system prompt gets in the way. */
-  async launch(bundleId: string, options: { permissions?: string[]; location?: { latitude: number; longitude: number }; arguments?: string[]; env?: Record<string, string> } = {}): Promise<void> {
+  async launch(bundleId: string, options: { permissions?: string[]; deny?: string[]; location?: { latitude: number; longitude: number }; arguments?: string[]; env?: Record<string, string> } = {}): Promise<void> {
     await this.simctl('terminate', this.udid, bundleId).catch(() => undefined);
-    for (const permission of options.permissions ?? []) await this.simctl('privacy', this.udid, 'grant', permission, bundleId);
+    await this.presetPrivacy(bundleId, options, true);
     if (options.location) await this.simctl('location', this.udid, 'set', `${options.location.latitude},${options.location.longitude}`);
     await this.simctlWith(options.env ?? {}, 'launch', this.udid, bundleId, ...(options.arguments ?? []));
   }

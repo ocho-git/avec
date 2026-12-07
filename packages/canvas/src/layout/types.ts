@@ -1,6 +1,6 @@
 // A view is a layout of the same frames. Grid and Flows are built; Map and Play will be other
 // functions with this same shape, so the surface that draws them does not change.
-import type { Frame, Id, Rect, ScreenMap, ViewMode } from '@avec/protocol';
+import { subjectKey, type Frame, type Id, type Rect, type ScreenMap, type ViewMode } from '@avec/protocol';
 
 export interface LayoutInput {
   /** The frames to show: the newest of every subject in the lane, perhaps filtered. */
@@ -78,6 +78,16 @@ export interface Layout {
  * everyone, on any screen size. Notes in empty space are stored as positions in a view's layout.
  */
 export type LayoutFn = (input: LayoutInput) => Layout;
+
+/**
+ * Where a still sits, named by its project and screen rather than by the picture: when a newer picture of the same
+ * screen comes (an exact still after its preview, the next version), the place keeps its key, so what is selected,
+ * how far it is scrolled and the picture on screen until the new one is decoded all stay. A copy keeps its own key.
+ */
+export function placeKey(frame: Frame): string {
+  const copy = frame.id.split('~')[1];
+  return `${frame.laneId}/${subjectKey(frame.subject)}${copy ? `~${copy}` : ''}`;
+}
 
 /** Size of a frame on the canvas, in points. */
 export function frameSize(frame: Frame): { width: number; height: number } {

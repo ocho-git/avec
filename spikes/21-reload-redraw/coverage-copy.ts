@@ -1,0 +1,222 @@
+// Copied from packages/daemon/src/capture/coverage.ts (lines 1-222, unchanged except this line and the @avec/protocol import) for spike 21.
+// Which stills does a change need retaken? The ones that ran the changed code.
+//
+// The app is built with the compiler's coverage counters. While a still is drawn the counters say which
+// functions ran, and that is kept with the still's subject. After a change, the changed lines are set against
+// those functions: a still is retaken when a function it ran changed, or when the change is to something the
+// counters cannot see (a constant, a stored property, an asset). Measured in docs/spikes/7-coverage.md.
+//
+// Reading the source instead does not work: by name every screen reaches every other through navigation.
+import { execFile, execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+
+/** Added to the `xcodebuild` line. Nothing changes in the app's project. */
+export const coverageSettings = ['CLANG_COVERAGE_MAPPING=YES', 'CLANG_ENABLE_CODE_COVERAGE=YES'];
+
+/** First and last line of a function, both included. */
+export type Range = [start: number, end: number];
+/** Per source file, relative to the repo root. */
+export type Ranges = Record<string, Range[]>;
+
+/** What is kept for one still. */
+export interface Record_ {
+  /** Git tree of the source the still was drawn from. */
+  tree: string;
+  /** The functions that ran while it was drawn. */
+  ran: Ranges;
+}
+
+/** One run of the app with its counters going to a folder of its own. */
+export interface Profile {
+  /** Environment for `simctl launch`: where the launched app keeps its counters. */
+  env: Record<string, string>;
+  /** Reads the counters as they are now. `all` is every function in the build; `ran` those that have run. */
+  read(app: string, root: string): Promise<{ all: Ranges; ran: Ranges } | undefined>;
+  /** Removes the folder. */
+  done(): void;
+}
+
+export function profile(): Profile {
+  const dir = mkdtempSync(join(tmpdir(), 'avec-profile-'));
+  return {
+    // %c: the counters live in the file while the app runs, so ending the app from outside loses nothing.
+    env: { SIMCTL_CHILD_LLVM_PROFILE_FILE: join(dir, 'run-%c.profraw') },
+    async read(app, root) {
+      try {
+        const raws = readdirSync(dir).filter((name) => name.endsWith('.profraw')).map((name) => join(dir, name));
+        if (!raws.length) return undefined;
+        const data = join(dir, `read-${Date.now()}.profdata`);
+        await run('xcrun', ['llvm-profdata', 'merge', '-sparse', ...raws, '-o', data]);
+        // A debug build keeps the app's code in a library beside a small launcher.
+        const name = basename(app, '.app');
+        const objects = [join(app, `${name}.debug.dylib`), join(app, name)].filter(existsSync);
+        if (!objects.length) return undefined;
+        const { stdout } = await run('xcrun', ['llvm-cov', 'export', '-format=text', `-instr-profile=${data}`, objects[0]!, ...objects.slice(1).flatMap((o) => ['-object', o])], { maxBuffer: 500_000_000 });
+        return functionsOf(JSON.parse(stdout), root);
+      } catch {
+        return undefined; // No counters is not a failed still: it is then retaken on every change.
+      }
+    },
+    done: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+interface Export {
+  data: { functions: { count: number; filenames: string[]; regions: number[][] }[] }[];
+}
+
+/** Turns `llvm-cov export` into line ranges, for the files under `root` only. */
+export function functionsOf(exported: Export, root: string): { all: Ranges; ran: Ranges } {
+  const all: Ranges = {}, ran: Ranges = {};
+  const prefix = root.endsWith('/') ? root : `${root}/`;
+  for (const fn of exported.data[0]?.functions ?? []) {
+    const file = fn.filenames[0], region = fn.regions[0];
+    if (!file?.startsWith(prefix) || !region) continue;
+    const path = file.slice(prefix.length), range: Range = [region[0]!, region[2]!];
+    (all[path] ??= []).push(range);
+    if (fn.count > 0) (ran[path] ??= []).push(range);
+  }
+  return { all, ran };
+}
+
+/** What changed in one file between two trees. Line numbers are the old file's unless said otherwise. */
+export interface FileChange {
+  path: string;
+  status: 'A' | 'M' | 'D';
+  /** Old lines that were changed or removed. */
+  lines: number[];
+  /** Text put in with nothing taken out: the old line it follows, and the new file's lines it became. */
+  inserts: { after: number; added: Range }[];
+}
+
+/** Parses `git diff -U0 --no-renames` between two trees. */
+export function parseDiff(text: string): FileChange[] {
+  const files: FileChange[] = [];
+  let current: FileChange | undefined;
+  for (const line of text.split('\n')) {
+    const header = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
+    if (header) {
+      current = { path: header[2]!, status: 'M', lines: [], inserts: [] };
+      files.push(current);
+    } else if (current && line.startsWith('new file mode')) {
+      current.status = 'A';
+    } else if (current && line.startsWith('deleted file mode')) {
+      current.status = 'D';
+    } else if (current) {
+      const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (!hunk) continue;
+      const from = Number(hunk[1]), count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      const to = Number(hunk[3]), added = hunk[4] === undefined ? 1 : Number(hunk[4]);
+      if (count === 0) current.inserts.push({ after: from, added: [to, to + added - 1] });
+      else for (let n = from; n < from + count; n++) current.lines.push(n);
+    }
+  }
+  return files;
+}
+
+/** The `#Preview("name") { … }` blocks of a Swift file, by line. The counters do not cover them. */
+export function previewBlocks(text: string): { name: string; range: Range }[] {
+  const found: { name: string; range: Range }[] = [];
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const start = /^\s*#Preview\s*\(\s*"((?:[^"\\]|\\.)*)"/.exec(lines[i]!);
+    if (!start) continue;
+    let depth = 0, opened = false, end = i;
+    for (let j = i; j < lines.length && !(opened && depth === 0); j++) {
+      // Braces inside strings are rare in a preview; a miss here only makes the block a line longer or shorter.
+      for (const c of lines[j]!.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/\/\/.*$/, '')) {
+        if (c === '{') { depth++; opened = true; }
+        else if (c === '}') depth--;
+      }
+      end = j;
+    }
+    found.push({ name: start[1]!, range: [i + 1, end + 1] });
+    i = end;
+  }
+  return found;
+}
+
+/** What one still is, for the question of whether a change touches it. */
+export interface Subject {
+  record: Record_ | undefined;
+  /** The preview that draws it, when it is a preview still: its file's name and its own name. */
+  preview?: { file: string; name: string };
+}
+
+/** Files that cannot change what the app looks like. */
+const inert = /(^|\/)(\.avec\/|docs\/)|\.(md|txt)$|(^|\/)\.gitignore$/;
+const blank = /^\s*(\/\/.*)?$/;
+
+const innermost = (ranges: Range[] | undefined, from: number, to: number): Range | undefined =>
+  (ranges ?? []).filter((r) => r[0] <= from && to <= r[1]).sort((a, b) => a[1] - a[0] - (b[1] - b[0]))[0];
+const has = (ranges: Range[] | undefined, range: Range): boolean => (ranges ?? []).some((r) => r[0] === range[0] && r[1] === range[1]);
+
+export interface Sources {
+  /** Every function of the build the still was drawn from. */
+  all: Ranges;
+  /** A file as it was then, and as it is now. Undefined when it does not exist on that side. */
+  before(path: string): string | undefined;
+  after(path: string): string | undefined;
+}
+
+/**
+ * Does this change mean the still has to be taken again? Returns why, or undefined when it does not.
+ * Errs towards taking it again: anything the counters cannot see counts as touching every still.
+ */
+export function retakeReason(subject: Subject, changes: FileChange[], sources: Sources): string | undefined {
+  const { record, preview } = subject;
+  if (!record) return 'nothing is known about what it ran';
+  const mine = (path: string, name: string) => preview !== undefined && preview.name === name && basename(path) === basename(preview.file);
+  for (const change of changes) {
+    const { path } = change;
+    if (inert.test(path)) continue;
+    // An asset, a string table, the project itself: any still might use it.
+    if (!path.endsWith('.swift')) return `${path} is not Swift source`;
+    // A new file is used by nothing until something else changes to use it, and that change is in the list.
+    if (change.status === 'A') continue;
+    const fns = sources.all[path];
+    const was = sources.before(path);
+    if (was === undefined) return `${path} could not be read as it was`;
+    const old = was.split('\n');
+    const previews = previewBlocks(old.join('\n'));
+    const within = (from: number, to: number): string | undefined => {
+      const fn = innermost(fns, from, to);
+      if (fn) return has(record.ran[path], fn) ? `it ran ${path}:${fn[0]}` : undefined;
+      const block = previews.find((p) => p.range[0] <= from && to <= p.range[1]);
+      if (block) return mine(path, block.name) ? `its preview changed` : undefined;
+      return `${path}:${from} is outside any function`;
+    };
+    for (const line of change.lines) {
+      if (blank.test(old[line - 1] ?? '')) continue; // A comment or an empty line.
+      const reason = within(line, line);
+      if (reason) return reason;
+    }
+    const now = change.inserts.length ? sources.after(path)?.split('\n') ?? [] : [];
+    for (const insert of change.inserts) {
+      // Only comments and empty lines were put in: nothing to draw differently.
+      let silent = now.length > 0;
+      for (let n = insert.added[0]; n <= insert.added[1] && silent; n++) silent = blank.test(now[n - 1] ?? 'x');
+      if (silent) continue;
+      // Put inside a function or a preview: that function or preview changed.
+      if (innermost(fns, insert.after, insert.after + 1) || previews.some((p) => p.range[0] <= insert.after && insert.after + 1 <= p.range[1])) {
+        const reason = within(insert.after, insert.after + 1);
+        if (reason) return reason;
+        continue;
+      }
+      // Put between declarations. New previews, comments and empty lines touch no existing still.
+      const added = previewBlocks(now.join('\n'));
+      for (let n = insert.added[0]; n <= insert.added[1]; n++) {
+        if (blank.test(now[n - 1] ?? '')) continue;
+        const block = added.find((p) => p.range[0] <= n && n <= p.range[1]);
+        if (!block) return `${path}: something new was declared at line ${n}`;
+        if (mine(path, block.name)) return 'its preview changed';
+      }
+    }
+  }
+  return undefined;
+}

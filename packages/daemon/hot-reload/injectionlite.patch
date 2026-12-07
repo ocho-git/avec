@@ -1,0 +1,85 @@
+diff --git a/Sources/InjectionLite/InjectionBase.swift b/Sources/InjectionLite/InjectionBase.swift
+index 8620c64..ec5aa76 100644
+--- a/Sources/InjectionLite/InjectionBase.swift
++++ b/Sources/InjectionLite/InjectionBase.swift
+@@ -29,6 +29,12 @@ open class InjectionBase: NSObject {
+         #if !targetEnvironment(simulator) && !os(macOS)
+         log(APP_NAME+": can only be used in the simulator or unsandboxed macOS")
+         #endif
++        // Avec: nothing is watched. Avec checks each change first (who asked for it, what it changes) and then asks
++        // for the reload of one file (`avecReload`).
++        if getenv("AVEC_RELOAD_REQUESTS") != nil {
++            log(APP_NAME+": reloads only when Avec asks")
++            return
++        }
+         let home = NSHomeDirectory()
+             .replacingOccurrences(of: #"(/Users/[^/]+).*"#, with: "$1",
+                                   options: .regularExpression)
+diff --git a/Sources/InjectionLite/InjectionLite.swift b/Sources/InjectionLite/InjectionLite.swift
+index 937b41d..5205b61 100644
+--- a/Sources/InjectionLite/InjectionLite.swift
++++ b/Sources/InjectionLite/InjectionLite.swift
+@@ -19,6 +19,39 @@ open class InjectionLite: InjectionBase {
+     var recompiler = Recompiler()
+     var reloader = Reloader()
+ 
++    /// Avec: the instance the library started, so a request can reach it.
++    public static var current: InjectionLite?
++
++    public override init() {
++        super.init()
++        Self.current = self
++    }
++
++    /// Avec: compiles every source given and loads them as one library, then calls `done` on the injection queue.
++    /// Avec gives every file changed since the build each time, so the newest library holds all of the changed code:
++    /// two libraries loaded one after the other, each with part of it, stopped the host.
++    public func avecReload(sources: [String], done: @escaping () -> Void) {
++        Reloader.injectionQueue.async {
++            os_unfair_lock_lock(&Self.cacheLock)
++            defer {
++                os_unfair_lock_unlock(&Self.cacheLock)
++                done()
++            }
++            var objects: [String] = []
++            for source in sources {
++                guard let object = self.recompiler.recompile(source: source, dylink: false) else { return }
++                objects.append(object)
++            }
++            guard let dylib = self.recompiler.link(objectFiles: objects) else {
++                log("❌ Linking failed")
++                return
++            }
++            if let (image, classes) = self.reloader.loadAndPatch(in: dylib) {
++                self.reloader.sweeper.sweepAndRunTests(image: image, classes: classes)
++            }
++        }
++    }
++
+     override func inject(source: String) {
+         _ = Self.cacheLock
+         os_unfair_lock_lock(&Self.cacheLock)
+diff --git a/Sources/InjectionLite/Recompiler.swift b/Sources/InjectionLite/Recompiler.swift
+index aa08f53..f8ad667 100644
+--- a/Sources/InjectionLite/Recompiler.swift
++++ b/Sources/InjectionLite/Recompiler.swift
+@@ -295,6 +295,19 @@ public struct Recompiler {
+         return dylib
+     }
+     
++    /// Avec: one library from the objects of several sources.
++    mutating func link(objectFiles: [String]) -> String? {
++        let dylib = tmpbase+".dylib"
++        // Each path in single quotes, any quote in it closed and escaped: a folder name with a space or a quote is one word.
++        let quoted = { (path: String) in "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'" }
++        let linkCommand = Reloader.linkCommand + " " + objectFiles.map(quoted).joined(separator: " ") + " -o " + quoted(dylib)
++        if let errors = Popen.system(linkCommand, errors: true) {
++            log("⚠️ Linking failed:\n\(linkCommand)\nerrors:\n"+errors)
++            return linkingFailed()
++        }
++        return dylib
++    }
++
+     mutating func linkingFailed<R>() -> R? {
+         writeToCache(removing: cacheKey)
+         return nil

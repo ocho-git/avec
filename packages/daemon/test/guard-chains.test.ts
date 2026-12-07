@@ -3,7 +3,7 @@
 // is one chain a review found; the comment on it says which.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +11,7 @@ import { after, test } from 'node:test';
 import WebSocket from 'ws';
 import { forViewer, type Lane, type Op } from '@avec/protocol';
 import { startDaemon } from '../src/server.ts';
-import { Simulator } from '../src/capture/simulator.ts';
+import { launchedBy, Simulator } from '../src/capture/simulator.ts';
 import { VIEW_COOKIE } from '../src/open-codes.ts';
 import { TAKE_CLAUDE_LIMITS, TAKE_CODEX_LIMITS, runAgent } from '../src/iterate.ts';
 
@@ -521,7 +521,7 @@ test('ordinary projects keep working: tracked build folders, Xcode user schemes 
   const { buildAndInstall } = await import('../src/capture/build.ts');
   const { Simulator: Sim } = await import('../src/capture/simulator.ts');
   const read = readMap(copy) as { map: import('@avec/protocol').ScreenMap };
-  await assert.rejects(buildAndInstall(d.store.dir, P, read.map, new Sim('00000000-0000-0000-0000-000000000009'), undefined, (lane, start) => d.runs.exec(lane, start)), /app\.project" must be a path inside the checkout/);
+  await assert.rejects(buildAndInstall(d.store.dir, P, read.map, new Sim('00000000-0000-0000-0000-000000000009'), undefined, undefined, (lane, start) => d.runs.exec(lane, start)), /app\.project" must be a path inside the checkout/);
 });
 
 test('a build’s helpers die with it: its process group is killed and waited for', { timeout: 30_000 }, async (t) => {
@@ -625,4 +625,117 @@ test('a Codex take asked for by someone who may not start processes runs on Clau
   await until('Claude planned the takes', () => existsSync(log));
   await sleep(500);
   assert.match(readFileSync(log, 'utf8'), /--tools {2}|--tools\s+--/, 'planned with no tools at all');
+});
+
+/**
+ * A simulator whose `simctl` is faked below the guard's check (`xcrun`): what is launched, terminated and listed, and
+ * a preview host that draws what it is asked to through its request folder, as the host file's AvecSizes does.
+ */
+class HostSim extends Simulator {
+  calls: string[][] = [];
+  running = new Set<string>();
+  requests: string | undefined;
+  #timer = setInterval(() => this.#answer(), 20);
+  constructor(udid: string) { super(udid); this.#timer.unref(); }
+  override async ready(): Promise<void> {}
+  stop(): void { clearInterval(this.#timer); }
+  protected override async xcrun(args: readonly string[], env: Record<string, string> = {}): Promise<{ stdout: string; stderr: string }> {
+    this.calls.push([...args]);
+    const launch = launchedBy(args);
+    if (launch?.bundleId) { this.running.add(launch.bundleId); if (env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS) this.requests = env.SIMCTL_CHILD_AVEC_RELOAD_REQUESTS; }
+    if (args[0] === 'terminate') this.running.delete(args[2]!);
+    if (args[0] === 'spawn') return { stdout: [...this.running].map((b) => `UIKitApplication:${b}[1]`).join('\n'), stderr: '' };
+    return { stdout: '', stderr: '' };
+  }
+  #answer(): void {
+    const dir = this.requests;
+    if (!dir || !existsSync(dir) || !this.running.has('com.example.PHost')) return;
+    for (const name of readdirSync(dir).filter((n) => n.endsWith('.sizes'))) {
+      const ask = JSON.parse(readFileSync(join(dir, name), 'utf8')) as { out: string; pictures: unknown[] };
+      rmSync(join(dir, name));
+      mkdirSync(ask.out, { recursive: true });
+      ask.pictures.forEach((_p, n) => { writeFileSync(join(ask.out, `${n}.png`), 'png'); writeFileSync(join(ask.out, `${n}.json`), '[]'); appendFileSync(join(ask.out, 'pictures.jsonl'), JSON.stringify({ n }) + '\n'); });
+      appendFileSync(join(ask.out, 'pictures.jsonl'), JSON.stringify({ done: true }) + '\n');
+    }
+  }
+}
+
+/** An `xcodebuild` on the PATH: makes the scheme's app (bundle `com.example.<scheme>`) where it is told, and says where it built. */
+function fakeXcodebuild(t: { after(fn: () => void): void }): string {
+  const bin = temp('bin');
+  const log = join(bin, 'builds');
+  writeFileSync(join(bin, 'xcodebuild'), `#!${process.execPath}
+const { mkdirSync, writeFileSync, appendFileSync } = require('node:fs');
+const a = process.argv.slice(2), at = (f) => a[a.indexOf(f) + 1];
+const app = at('-derivedDataPath') + '/Build/Products/Debug-iphonesimulator/' + at('-scheme') + '.app';
+mkdirSync(app, { recursive: true });
+writeFileSync(app + '/Info.plist', '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.' + at('-scheme') + '</string></dict></plist>');
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ project: at('-project'), derived: at('-derivedDataPath'), args: a }) + '\\n');
+`);
+  chmodSync(join(bin, 'xcodebuild'), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  t.after(() => { process.env.PATH = path; });
+  return log;
+}
+
+test('a guard stops the preview host and the app built from the live folder; while it waits nothing draws, and once approved the host is built, launched and drawn from the copy', { timeout: 60_000 }, async (t) => {
+  const builds = fakeXcodebuild(t);
+  const map = { version: 1, app: { name: 'P', appearances: ['light'], project: 'P.xcodeproj', scheme: 'P', bundleId: 'com.example.P', previewHost: { scheme: 'PHost', bundleId: 'com.example.PHost' } }, screens: [], transitions: [], flows: [] };
+  const p = repo('host', { 'A.swift': '1\n', '.avec/map.json': JSON.stringify(map), '.avec/host/PreviewHostApp.swift': '// INJECTION_BUNDLE_NOTIFICATION AvecSizes\n' });
+  const sims = new Map<string, HostSim>();
+  const d = await boot(temp('home'), (udid) => { const s = sims.get(udid) ?? new HostSim(udid); sims.set(udid, s); return s; });
+  t.after(async () => { for (const s of sims.values()) s.stop(); await d.close(); });
+  const P = add(d, p);
+  const udid = '00000000-0000-0000-0000-0000000000A1';
+  // The project's simulator, as the owner picks it (a map with nothing to take: no capture runs).
+  await fetch(`http://127.0.0.1:${d.port}/capture`, { method: 'POST', headers: owner(d), body: JSON.stringify({ cwd: p, device: udid }) });
+  const sim = sims.get(udid)!;
+  const pm = map as unknown as import('@avec/protocol').ScreenMap;
+  const tree = sh(p, 'git', 'rev-parse', 'HEAD^{tree}');
+  const picture = [{ file: 'A.swift', name: 'A', width: 375, height: 667, scale: 1, top: 20, bottom: 0, dark: false }];
+  const drawn = async () => { let n = 0; await d.hot.draw(P, sim, picture, () => { n++; }); return n; };
+
+  // Before any guard: the host and the app, built from the live folder and running.
+  const { buildAndInstall } = await import('../src/capture/build.ts');
+  assert.ok(await d.hot.build(P, pm, sim));
+  assert.ok(await buildAndInstall(d.store.dir, P, pm, sim));
+  assert.equal(await d.hot.launch(P, pm, sim, tree), true);
+  await sim.launch('com.example.P');
+  assert.equal(await drawn(), 1, 'an unguarded host draws');
+  assert.ok(sim.running.has('com.example.PHost') && sim.running.has('com.example.P'));
+
+  // Anna's words reach a chat: what runs the project's code on the simulator ends, host and app both.
+  ask(d, P, 's_anna');
+  await d.runs.idle();
+  await until('host and app terminated', () => !sim.running.has('com.example.PHost') && !sim.running.has('com.example.P'));
+  assert.equal(d.hot.running(P.id), undefined);
+
+  // Waiting for the owner: sizes draw nothing, nothing launches, and hot reload is off.
+  assert.equal(await drawn(), 0, 'nothing drawn while the change waits');
+  assert.equal(await d.hot.launch(P, pm, sim, tree), false);
+  await assert.rejects(sim.launch('com.example.P'), /approved copy/, 'the app built from the live folder does not start');
+  assert.equal(d.hot.reloads(P), false);
+  assert.deepEqual(await d.hot.reload(P, sim, tree), { kind: 'rebuild', reason: 'hot reload is off while the project is guarded' });
+
+  // Approved: what was built from the live folder still never starts; the host comes back only built from the copy.
+  await yes(d, P);
+  await assert.rejects(d.hot.launch(P, pm, sim, tree), /approved copy/, 'the host built before the guard stays down');
+  await assert.rejects(sim.launch('com.example.P'), /approved copy/);
+  assert.ok(!sim.running.has('com.example.PHost'));
+  const built = await d.hot.build(P, pm, sim);
+  const copy = d.runs.copyOf(P.id);
+  assert.equal(built?.root, copy);
+  const last = JSON.parse(readFileSync(builds, 'utf8').trim().split('\n').at(-1)!) as { project: string; derived: string; args: string[] };
+  assert.equal(last.project, join(copy, 'P.xcodeproj'), 'built from the copy');
+  assert.match(last.derived, /-guarded$/, 'into a folder of its own');
+  assert.ok(!last.args.some((a) => a.includes('interposable')), 'with no hot-reload settings');
+  assert.equal(await d.hot.launch(P, pm, sim, tree), true, 'the host built from the copy starts');
+  assert.equal(await drawn(), 1, 'and draws');
+
+  // The copy changes and waits again: the running host draws nothing until the next yes.
+  writeFileSync(join(p, 'A.swift'), '2\n');
+  await refreshed(d, P);
+  await d.runs.mayRunNow(P);
+  assert.equal(await drawn(), 0);
 });

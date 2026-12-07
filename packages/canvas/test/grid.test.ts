@@ -191,3 +191,13 @@ test('web states align by viewport and wrap variants into rows without enormous 
  for(const a of layout.frames)for(const b of layout.frames)if(a!==b)assert(!intersects(a,b));
  const filtered=gridLayout({frames:[webFrames[20]!],known:webFrames,map:webMap});assert.deepEqual(filtered.frames[0],layout.frames.find(f=>f.frame.id===webFrames[20]!.id));
 });
+
+test('a newer picture of the same screen keeps its place’s key: an exact still after its preview, the next version', () => {
+  const subject = { screenId: 'List', stateId: 'default' };
+  const preview = frame('list', subject, { sizePreview: true });
+  const exact = frame('exact', subject);
+  const before = gridLayout({ frames: [preview], map }).frames[0]!;
+  const after = gridLayout({ frames: [exact], map }).frames[0]!;
+  assert.equal(before.key, after.key, 'what is selected and how far it is scrolled stay');
+  assert.deepEqual([before.x, before.y, before.width, before.height], [after.x, after.y, after.width, after.height], 'nothing moves');
+});

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import sharp, { type Sharp } from 'sharp';
 import { Tiles } from './tiles.ts';
-import { apply, emptyProgress, emptyState, isProgress, overlayProgress, takeProgress, type Actor, type CanvasState, type DeviceKey, type LogEntry, type Op, type Progress } from '@avec/protocol';
+import { apply, emptyProgress, fitDetails, own, emptyState, framesOf, isProgress, overlayProgress, takeProgress, type Actor, type CanvasState, type DeviceKey, type FrameDetails, type LogEntry, type Op, type Progress } from '@avec/protocol';
 
 /** A browser this Mac's owner trusts to sign answers for them, kept on this Mac only. */
 export interface TrustedDevice {
@@ -64,7 +64,7 @@ export class Store {
     const known = this.#db.prepare("select value from meta where key = 'logId'").get() as { value: string } | undefined;
     this.logId = known?.value ?? randomUUID();
     if (!known) this.#db.prepare("insert into meta (key, value) values ('logId', ?)").run(this.logId);
-    for (const entry of this.since(0)) apply(this.state, entry);
+    for (const entry of this.since(0)) { apply(this.state, entry); this.#fill(entry.op); }
   }
 
   /**
@@ -188,6 +188,7 @@ export class Store {
     this.#db.prepare('insert into log (seq, at, actor, op, room) values (?, ?, ?, ?, ?)').run(entry.seq, at, JSON.stringify(actor), JSON.stringify(op), entry.room ?? null);
     // The state keeps and later edits objects from the op, so it gets its own copy.
     apply(this.state, structuredClone(entry));
+    this.#fill(op);
     // A listener may append in response (a comment arrives, so it is handed to the agent). Listeners must still
     // see entries in order, so anything appended meanwhile waits its turn here.
     this.#outbox.push(entry);
@@ -213,6 +214,44 @@ export class Store {
   subscribe(listener: (entry: LogEntry) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  /**
+   * Keeps a frame's details beside the log (`Frame.details`): its regions and change boxes as JSON, named by the
+   * sha256 of those bytes, as the room checks them. Returns the name.
+   */
+  putDetails(details: FrameDetails): string {
+    // Cut to what every reader takes: the room refuses details it would have to cut (protocol `fitDetails`).
+    const bytes = Buffer.from(JSON.stringify(fitDetails(details)));
+    const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+    const path = join(this.dir, 'images', `${hash}.json`);
+    if (!existsSync(path)) writeFileSync(path, bytes);
+    return hash;
+  }
+
+  /** A frame's details as kept here, or undefined when this Mac does not have them. */
+  details(hash: string): FrameDetails | undefined {
+    const bytes = this.detailsBytes(hash);
+    if (!bytes) return undefined;
+    try { return JSON.parse(bytes.toString('utf8')) as FrameDetails; } catch { return undefined; }
+  }
+
+  detailsBytes(hash: string): Buffer | undefined {
+    if (!/^[0-9a-f]{32}$/.test(hash)) return undefined;
+    const path = join(this.dir, 'images', `${hash}.json`);
+    return existsSync(path) ? readFileSync(path) : undefined;
+  }
+
+  /** The frames an entry logged, filled with the details kept beside the log, so everything here reads them as before. */
+  #fill(op: Op): void {
+    for (const logged of framesOf(op)) {
+      const frame = own(this.state.frames, logged.id);
+      if (!frame?.details || frame.regions.length || frame.change?.boxes.length) continue;
+      const details = this.details(frame.details);
+      if (!details) continue;
+      frame.regions = details.regions;
+      if (frame.change) frame.change.boxes = details.boxes;
+    }
   }
 
   /** Stores image bytes under the hash of their content and returns the hash. The same still is stored once. */

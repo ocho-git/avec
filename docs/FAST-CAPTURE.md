@@ -1,95 +1,280 @@
 # Avec: fast capture and device groups
 
-6 December 2026. A plan, nothing built or measured. It follows `docs/SEAMLESS.md` and replaces the plan's hot-reload step (InjectionNext with an annotation per view).
+6 December 2026. The plan after six spikes (`docs/spikes/18` to `23`). It follows `docs/SEAMLESS.md` and replaces the plan's hot-reload step (InjectionNext with an annotation per view). Steps A to D are built, and the project-level hold is merged in: every hot-reload build, launch, reload, draw and Duo capture asks its one gate, again just before a build starts or a file's code goes in, with what it decides on read off the event loop first, and a project is read only through Avec's own repository. See Built, below.
 
-Labels: **read** (from an article or documentation, not tried by us), **to try** (a guess until a spike proves it), **estimate**.
+Labels: **measured** (by a spike on a throwaway copy of zwaailicht, M4 Max), **estimate**.
 
 ## Why
 
-The biggest complaint today: it takes a long time between Claude making a change and the change showing in Avec. And screens are shown on one device only.
+The biggest complaint today is the wait between Claude making a change and the change showing in Avec. Screens are also shown on one device only.
 
-After a turn Avec builds the app, relaunches the preview host once per screen state (again for dark), reads coverage and takes the screenshot: about 5.7 s a still, one at a time, on one simulator. Doing more devices the same way would multiply that.
+After a turn, Avec does three things: it builds the app, relaunches the preview host once per screen state (and again for dark), and takes a screenshot. Each still takes about 4.2 s (measured), one at a time, on one simulator. One change to one view needed 6 stills: **28.8 s** (measured, spike 21).
 
 ## The idea
 
 **One running app, reloaded in place, drawing each changed screen at many sizes.**
 
-1. Claude saves a file. The running preview host takes the new code in about a second, with no build and no relaunch.
+1. Claude saves a file. The running preview host takes the new code with no build and no relaunch.
 2. Coverage already says which screens ran that code. Only those are drawn again.
-3. Each is drawn off screen at every size of its device group, in the same process.
+3. Each one is drawn off screen at every size of its device group, in the same process.
 
-The target: a change shows on the canvas within two seconds, on every iPhone size at once. A full build stays as the fallback.
+The same change as above: **3.7 s from the save to 30 pictures on disk** (6 screens × 5 iPhone sizes, with element regions; measured, spike 21). The first picture is ready about 1.4 s after the save. A full build stays as the fallback.
 
 ## Part 1: hot reload
 
-From an article Jip tested elsewhere (read: `x.com/aswincode/status/2128239979050696812`):
+- **The engine is InjectionLite 3.0.4** (John Holdsworth, MIT), pinned to commit `6deabed`, along with its four dependencies. On save it finds that file's compile command, compiles just that file, loads it into the running host and points calls at the new code.
+- **Inserted, not linked.** The engine and a small shim are one simulator-only library, built once per Xcode version and inserted at launch (`SIMCTL_CHILD_DYLD_INSERT_LIBRARIES`). The app and its project never hold it.
+- **Hot-reload builds take three settings on the command line:** `-Xlinker -interposable`, `-Xfrontend -enable-private-imports`, and no compilation cache. The cold build cost nothing extra here: 9.0 s against 9.0 s (measured).
+- **The shim writes one JSON line per event:** compiled, reloaded, did not compile (with file and line), needs a rebuild. InjectionLite says most of this only in its printed output, which the shim reads.
+- **Save to new pixels: 1.3 to 1.8 s** (median, measured). No view needs an annotation.
 
-- **The engine is InjectionLite** (John Holdsworth, MIT). On save it finds that file's compile command in Xcode's build log, compiles just that file into a small library, loads it into the running app and points calls at the new code.
-- **Inserted, not linked.** The engine and a small shim are one simulator-only library, inserted at launch (`SIMCTL_CHILD_DYLD_INSERT_LIBRARIES`). The app's binary never holds it, so a TestFlight build cannot carry it.
-- **One link flag on hot-reload builds only** (`-Xlinker -interposable`), given on the command line. Normal builds are untouched. These builds cannot use Xcode's compilation cache: about 10% slower cold.
-- **Results a machine can read.** One JSON line per save: reloaded, or did not compile with file and line. A wait command exits 0 or 1.
-- **One worktree at a time.** Only the worktree that launched the app is watched. That is a lane.
-- **His numbers on a large app:** 55 s by rebuild; 7.9 s for a file's first save; 0.9 s after.
+What the spikes found that the plan did not know:
 
-What reloads, by his account: layout, drawing and logic at once or on the next call; setup code on revisiting the screen. A change to a type's shape (a stored property, an enum case) needs a rebuild.
+- **The host must ask for the redraw.** SwiftUI does not draw a view again because its code changed. The preview host listens for the reload and changes the preview's `.id`.
+- **Private views need `-enable-private-imports`.** Without it, a private declaration's symbol cannot be rebound, the engine reports success, and nothing changes. 29 of zwaailicht's 52 views are private.
+- **Avec must keep the compile commands itself.** Xcode keeps only its last few build logs, and an incremental build logs only what it compiled. After a few builds the engine loses a file's command. The daemon saves every compile command per project from each build log.
+- **A stored property added to a view struct crashes the host, and nothing reports it** (5 of 5 tries). On a class, the engine reports it, then loads it anyway on a retry. So Avec decides before reloading: if the diff adds, removes or retypes a stored property, it rebuilds instead. If the host dies anyway, Avec notices, rebuilds and relaunches.
+- **A reload resets the screen's own state** (scroll position, typed text), because the preview is built again. That is right for stills. For the live simulator a person is using, it would undo what they were doing.
 
 In Avec:
-- The daemon launches the lane's preview host with the library inserted, and reads the JSON lines.
-- After a turn: reloaded means redraw the affected screens; "needs a rebuild" or "did not compile" means today's build, with the reason shown.
-- The live simulator updates the same way.
-- The first-build gate and the hold apply unchanged: a hot-reload launch is a build of the project's code, and a reload runs it.
 
-Not known: the article is about UIKit, where its hook marks views dirty. zwaailicht is SwiftUI, and Avec's preview host compiles the app's sources into itself. Both are spike 1.
+- The daemon launches the preview host with the library inserted and reads the JSON lines:
+  - reloaded: redraw the affected screens;
+  - did not compile: say so with file and line, and keep the last good pictures;
+  - needs a rebuild: today's build.
+- **The live simulator keeps today's behaviour** until the reset above is solved. Hot reload redraws stills only, unless the person switches reload on for the live simulator.
+- **The first-build gate and the hold apply to every new path.** A hot-reload launch is a build of the project's code, and a reload runs it.
 
 ## Part 2: many sizes from one simulator
 
-A SwiftUI preview can be drawn off screen at any size, with a device's traits (size class, safe areas, text size, light or dark), and saved as a picture. Snapshot-testing libraries make "iPhone SE, iPhone Pro Max" from one simulator this way.
+The preview host draws a preview off screen at any size: a window with the device's safe areas and traits, `drawHierarchy`, 8-bit sRGB.
 
-| Group | How it is captured | Cost |
+- **About 0.1 s a picture:** 15 pictures in 1.5 s (measured, spike 19).
+- **On a 3x iPhone it matches a real simulator of that size, except for the status bar.** On the 2x SE only the edges of shapes differ.
+- **Element regions are read inside the host:** accessibility switched on in the process, then the elements walked. All 94 elements matched the simulator's own tree, 92 of them with the same frame, at 9 ms a picture (measured, spike 20).
+- **Network images need a second pass.** A picture is drawn again after a short wait, and the second one is kept if it changed.
+
+| Group | How it is captured | Status |
 | --- | --- | --- |
-| iPhone, every size | Off screen in one iPhone simulator | Cheap |
-| iPad, sizes and orientations | Off screen in one iPad simulator. An app knows it is on an iPad; that cannot be faked from an iPhone | One more simulator |
-| iPhone Duo | Its own simulator. Closed, half open and open are states of one screen, since the hinge decides which display is lit | One more simulator, three postures |
-| Mac | The Mac build runs on the Mac itself | No simulator |
+| iPhone, every size | Off screen in the project's own simulator | Built |
+| iPhone Duo | Its own simulator. Closed and open are two sizes of every state | Built |
+| iPad | Off screen in one iPad simulator | Waits for an app that builds for iPad |
+| Mac | The Mac build, run on the Mac | Waits for an app that builds for Mac |
 
-Limits:
-- **Off-screen pictures are not exact:** no real status bar or home indicator, and glass may differ. One real device per group is the reference; the rest are marked as size previews.
-- **Walked flows stay on one device** per group, at first.
-- **Element regions** for pinning comments have to be read inside the app rather than from the simulator. Fine in debug builds; to try.
-- **Simulators cost memory** (3 to 4.5 GB each, measured earlier). A group's simulator boots only when that group is on screen or asked for.
+What the spikes found:
+
+- **The Duo's closed and open are the two states.** Closed lights the outer display (466×678, compact), open the inner one (951×669, regular width). Half open drew the same picture as open. A posture change takes 1.4 to 2.3 s. The status bar is a column on the right on both displays.
+- **Size previews for the Duo are not good enough from an iPhone.** With the Duo's metrics, two of three screens match; a SwiftUI `List` still runs under the side column. The Duo is captured in its own simulator.
+- **zwaailicht is iPhone only.** Its Mac build needs the Mac on the team's provisioning profile. On an iPad it shows as a phone-sized window. iPad and Mac groups wait for an app that builds for them.
+- **A simulator costs about 2 GB of private memory and 3.5 to 4.5 GB of the machine's memory** when kept up. It takes **12 to 17 s from cold to its first picture**, with a minute of 7 to 11 cores (measured, spike 23). A group's simulator boots only when that group is on screen or asked for, and shuts down after a while out of view. A project never has more than its own simulator plus one booted.
 
 ## Part 3: on the canvas
 
-- **Groups by device family:** iPhone, iPhone Duo, iPad, Mac, from what the Xcode project says it supports. The agent records them in the screen map, as it does for web viewports.
-- **A device control beside Light / Dark / Both:** one family, or all side by side. It reuses the grid web pages have for desktop, tablet and mobile.
-- **Comments stay pinned to the element,** show on every device, and remember the device they were made on.
-- **Filled in by need:** the group and size in view first; the rest follow or wait until opened.
-- **Every picture says what it is:** exact (a real simulator) or a size preview.
-
-## To try first
-
-Each on a throwaway clone of zwaailicht under `spikes/<n>/testbed`, with numbers written down.
-
-1. **Hot reload in the preview host, SwiftUI.** Insert the library, edit a view body, a view model and a stored property. Time from save to new pixels. What reloads, what needs a rebuild, and whether it works without an annotation per view.
-2. **One screen at five iPhone sizes, off screen.** Time per picture. Compare each with a real simulator of that size, pixel by pixel, and say what differs.
-3. **Element regions read inside the app,** against what the simulator reports today.
-4. **Reload, then redraw only the screens coverage names.** End to end on one change: save to pictures on disk.
-5. **The iPhone Duo simulator:** the three postures as states, time per posture, and what a size preview cannot show.
-6. **An iPad simulator and the Mac build alongside:** memory and time with all groups up, and with groups booted only when asked for.
+- **Groups by device family:** the screen map lists the project's families and sizes. The agent maintains them, as it does web viewports.
+- **A device control beside Light / Dark / Both:** one size, or all side by side, in the grid web pages have for desktop, tablet and mobile.
+- **Every picture says what it is:** exact (a real simulator at that size) or a size preview. The project's own simulator size is the exact one.
+- **Comments stay pinned to the element,** show on every size, and remember the size they were made on.
+- **What is in view is drawn first.**
+- **Walked flows stay on today's path,** on one device.
 
 ## Order
 
-| Step | What | Estimate |
-| --- | --- | --- |
-| 1 | The six spikes | 3 to 4 days |
-| 2 | Hot reload in the daemon, with today's build as fallback | 3 days |
-| 3 | iPhone sizes off screen, with exact and preview marked | 3 days |
-| 4 | Device groups in the map and on the canvas | 4 days |
-| 5 | Duo, iPad and Mac groups | about a week |
+| Step | What |
+| --- | --- |
+| A | Hot reload in the daemon for the preview host, with today's build as fallback, the compile commands kept, the stored-property check and crash recovery |
+| B | After a reload, redraw only the screens coverage names, off screen, at the project's iPhone sizes, light and dark, with element regions, through the existing stills and tiles |
+| C | Device groups in the screen map and a device control on the canvas |
+| D | The iPhone Duo as its own group, closed and open, booted only when needed |
 
-It starts after 0.5.0 is out, so it builds on the joined code.
+iPad and Mac groups are not built now.
+
+## Built
+
+**Hot reload is off until the reload crash is fixed, then on by default again.** Hot reload stays the intended per-lane default (CLAUDE.md); while a reload can crash the host, a project reloads only when its owner turns it on in `settings.json` (`"hotReload": { "<lane id>": true }`). Off, every change is today's build, exactly (its settings and its folder), and the host from that build runs without the reload library: it still draws the other sizes and the exact stills, and it is never sent a reload. Turning the default back on is one line: `HOT_RELOAD_DEFAULT` in `packages/daemon/src/capture/hot.ts`.
+
+
+Branch `jip/fast-capture-5f70de`, not pushed. Everything below was measured through a throwaway daemon on the throwaway zwaailicht clone, on an iPhone 18 Pro simulator, with one edit to `IncidentDetail.swift` that coverage traces to 6 states (12 pictures in light and dark).
+
+### What happens after a save
+
+1. The daemon checks the change: a stored property added, removed or retyped, a new file, or a file with no kept compile command goes to today's build. The disk must equal the version's tree before the reload and after it, or nothing is drawn.
+2. The running preview host takes the change by hot reload. A reload is all or nothing: if one file of several does not compile, the host is stopped and started again on the code it was built with.
+3. Every changed state is drawn off screen in the host, light and dark, with element regions read in the app: the project's own size always, and another iPhone size only when someone has it chosen now or chose it in the last 30 minutes (remembered per project). These are size previews; the canvas marks them "Preview".
+4. Then the exact still of each changed state at the project's own size, only for pictures someone has in view: its preview with the status bar from one picture of the first screen on screen, kept only once the rest of that first screen matches the top of the preview. Where it does not, the preview stays, marked "Preview", and the log says why and by how much. Nothing is scrolled or stitched, so a tall screen costs what one that fits costs. Each replaces its preview as the same screen of the same version, without moving anything on the canvas. With nobody watching live, this pass runs straight after the previews, before the app is built for the flows. It stops when a newer change or a live view comes. A picture whose preview did not change keeps the exact still of the version before. A picture not in view stays a preview until someone looks at it; then its exact still is taken for the same version. "Someone" is the owner: an exact still opens its state on the simulator's screen, which the owner may be watching, so other people's views never cause one. A picture only a viewer looks at stays a preview, by design. A size a viewer picks is drawn only when the host is already in front and nobody watches live; otherwise it waits for the owner's next look or the next capture, which brings the host forward. A pass stopped for something newer is taken again once, on the next catch-up.
+5. When someone picks a size that is not drawn for this version, the running host draws it then, what is in view first, and the canvas shows the previous version's picture of that size, dimmed, until it lands. A size the map has but nobody has drawn yet is offered all the same.
+6. The iPhone Duo, if someone has it on screen: closed and open of every state, in Avec's own Duo simulator, which starts on the code its app was built from and reloads the newer version into it.
+
+### Measured
+
+Measured on 7 December, on the code merged with the hold's hardening (`codex/codex-integration`), with the 12 own-size pictures of IncidentDetail in view and no other size chosen:
+
+| From the save to | Seconds |
+| --- | --- |
+| The reload done | 1.8 to 1.9 |
+| The project's own size on the canvas, as previews (all that is drawn) | 7.0 to 7.1 on the canvas; 6.2 to 6.4 inside the daemon |
+| The 12 exact stills | 45 to 50 (the pass itself 38 to 42.5 s, about 2.9 s a still; target 45) |
+| A size picked on the canvas, its 12 pictures | 3.3 to 4.5 after the pick (target 3) |
+| The exact stills, when no preview changed (carried over) | 17.7 (before) |
+
+- Before this round the save to the exact stills was 115 to 118 s. It came down in three steps: no flow walked first (with nobody watching live the pass starts straight after the previews), the pass put in the simulator's queue in the same tick (a tick later it waited about 35 s behind the build for the flows), and each still waiting only for what the host's answer does not already say (4.3 s a still down to 2.9: no wait for a blank screen, 0.25 s to settle instead of 0.9, the host looked for once per pass).
+- Only pictures in view get an exact still. In the every-screen save below, 12 were taken in 36 s and 48 wait until someone looks at them.
+- The merge made each source check a raw-byte walk of the project: 52 to 71 ms a snapshot on the clone (154 files). The save to own previews moved by 0 to 0.2 s.
+
+| Every screen (`fontDesign` in the shared preview environment, 30 states, iPhone SE 3 chosen) | Seconds |
+| --- | --- |
+| Own size on the canvas, as previews | 18.2 to 18.9 |
+| All 120 previews (own and SE 3) | 32.4 |
+| The 12 exact stills in view | 69 from the save (the pass 36 s); the other 48 wait until looked at |
+| Before: 300 previews, 60 exact stills | 75; 358 |
+
+- A save that changes nothing a picture shows logs nothing for the other sizes: a picture equal to the one already shown is not logged again.
+- **About 16 s** to the first previews only on a simulator made minutes before, still busy with its first boot, or while other work loads the Mac. Warming the host after it starts made no difference, so it is not done.
+- An exact still costs about 5 s on screen, tall or not (open, settle, one picture, compare). With stitching a tall one took 14 to 25 s, and two of eight came out 300 points short; the save to all 12 exact stills went from 175 to 179 s down to 115 to 118 s.
+- Matched screens were 0.00% apart from their previews (a pixel counts as different when a channel is more than 24 apart; more than 0.2% different is a mismatch).
+- **Still marked "Preview" after the pass:** with live content left out of the comparison, none of the 12 on the last eight IncidentDetail passes, and 1 of 12 once before that (ambulanceOnly, 0.5%). IncidentDetail live in light, 30.8% apart every run before, now matches: its Look Around view is live content. NearbySheet (a map, 4 of 60 before at 0.6 to 2.3%) with its five states in view: 5 exact stills in 16.9 s, none marked, at most 0.00% apart.
+
+### The log per save
+
+What one save writes to the canvas log (`canvas.sqlite`), measured on the clone with the hold merged:
+
+| Save | Entries | Bytes | Of which previews |
+| --- | --- | --- | --- |
+| One screen (IncidentDetail: 6 states, 12 own pictures, 48 other sizes, 12 exact) | 75 | 259 KB | 60 entries, 210 KB |
+| Every screen (`fontDesign` in the shared preview environment: 30 states) | 343 | 685 KB | 300 entries, 639 KB |
+| Every screen, on today's build (`AppClock`, 30 states and 5 flows) | 92 | 233 KB | none |
+| One screen, before sizes on demand | 35 | 36.3 to 36.6 KB | 15 entries, 25.3 KB |
+| One screen, now (own size only, 12 exact in view, 6 flow stills) | 33 | 19.2 to 19.5 KB | 12 entries |
+| Every screen, now (60 own, 120 SE 3 in 4 entries, 12 exact in view) | 79 | 69.9 KB | |
+
+Now a still's regions and change boxes are kept beside the log as one small file named by the hash of its bytes (`images/<hash>.json`, the same place as the pictures); the entry carries the hash (`details`). This Mac fills frames back in as it reads them. The room keeps the file in R2 and checks it against its name; the canvas fetches it once per hash, only when it has a frame that names it. The other sizes go in up to sixteen at a time as one `frames.captured` entry, with what they share said once. A frame is now about 600 bytes alone and about 390 in a group.
+
+The one-screen save is now under the 30 KB target: the other sizes are drawn only when chosen, which also takes about 11 s of drawing off every save (12 previews in 6.5 s instead of 60 in 17.5 s).
+
+- A size preview's entry is about 2 to 3.5 KB (regions included); the picture itself is in R2, not the log.
+- The every-screen save took 29 s to its own-size previews and 90 s to all 300; asking the hold's gate before each step cost nothing measurable (one-screen numbers unchanged: 6.1 s and 17.8 s).
+- In that run the 20 tall exact stills were refused and their whole previews kept, because a system alert covered the screen (below).
+
+### Everyday edits
+
+| Edit | Before opaque type erasure | With it |
+| --- | --- | --- |
+| Change a string | reloaded | reloaded, 6.4 s to previews |
+| Change a colour | reloaded | reloaded, 6.3 s |
+| Change a padding value | reloaded | reloaded, 12.7 s (the Mac was busy) |
+| Add a modifier | the host hung, then a build | reloaded, 6.5 s |
+| Add a subview | the host stopped, then a build | reloaded, 12.3 s (the Mac was busy) |
+| Change a private helper function | reloaded | reloaded, 6.3 s |
+| Remove a modifier | not tried | reloaded, 6.2 s |
+| Change a function in a file with a lazily made `static let` (`AppClock.now`, every screen) | not tried | reloaded, 17.6 to 17.9 s to own previews (30 states), twice |
+| Then change a different file in the same host (IncidentDetail after AppClock, or PreviewSheet after IncidentDetail) | not tried | the host stopped while redrawing, then a build; the same in a host started again for it (below) |
+
+Adding a modifier or a subview changes the concrete type behind `some View`. The reloaded body then returned a type its callers were not built for: the engine said "reloaded" and never finished, or the host stopped. Hot-reload builds now set `SWIFT_ENABLE_OPAQUE_TYPE_ERASURE`, Xcode's own setting for previews, which compiles `some View` as `AnyView`.
+
+- **Web lanes log every page again for each version,** an identical picture included (its file is stored once, by hash). A web lane counts a version done only when every page has a still for it, so skipping an unchanged page made it ask again without end. Native stills still skip a picture identical to the current one.
+
+### What still goes to a build
+
+- A stored property added, removed or retyped (the host would crash).
+- A new file, a file that is not Swift, a file with no kept compile command.
+- A reload the engine itself doubts ("needs a rebuild"), or one that does not finish in 60 s; the log now says the last thing the engine said.
+- Anything while a gate waits: the first build's yes, or the hold.
+
+### What building it found
+
+- **On Xcode 27 the Device Hub cuts a simulator's own touch and keyboard input on every boot.** Taps and swipes reach nothing, in any app, with or without hot reload, so tall screens were not stitched and flow taps failed, on today's path too. It is the OS, not a Mac permission. Before anything runs on a simulator, Avec now checks the flag the Device Hub sets (0.1 s) and, when it is set, clears it and restarts the input services (2 s, once per boot), then attaches serve-sim again. A whole preview is still never replaced by a one-screen exact still, in case a stitch fails.
+- **A scrolling screen is drawn whole off screen where its scroll view grows with the window.** In zwaailicht, 10 of 30 states draw whole: NearbySheet list and withAlert, IncidentDetail live, ambulanceOnly, large and cleared, Menu default and policeHidden, Neighbourhood figures, VehicleTiles all. The other 20 fit on one screen.
+- **A size preview has no status bar.** The exact still brings it.
+- **A host behind another app reads nothing.** iOS suspends it once the app is in front for the flows or the live view. With the exact pass moved before the flows, the next reload waited 60 s for an answer and went to a build, and a size picked then drew nothing for 23 s. The host is now marked behind when the app comes forward and brought to the front before a reload, an open or a draw (a `launch` of a running app, about 0.3 s), and once more when an open gets no answer in 2 s. Measured live: a size picked after a turn that ran a flow drew its 14 previews in 4.0 s.
+- **A system prompt over the app never ends up in a still.** Every picture on a simulator reads the accessibility tree before and after it is taken. A prompt is found by its structure, in any language: the tree's root has no name (an app's root carries the app's name; with a system prompt up it is blank, measured), none of the app's own elements are there, and there are two to four buttons. It is answered by where its buttons are, as iOS lays them out: side by side, yes is on the right; two stacked, yes is the lower one; three or more stacked (location), yes is the second from the bottom and no the bottom one. Then the picture is taken again, up to three prompts; past that no picture is kept and the log says so. The answer is yes unless the screen map says no: `launch.deny` lists permissions to refuse. What `simctl privacy` can set (location, photos, contacts, calendar, camera, microphone and the like) is revoked before launch, so iOS asks nothing; notifications are refused by the side-by-side prompt and tracking by the two stacked one, which `simctl` cannot set. Measured on the clone: a reinstall showed the location prompt, it was found by the blank root and answered "Allow While Using App", and the picture was of the app. A prompt stays up over any app, the preview host too. **Not covered:** alerts the app draws itself (they are part of its screens, and they have the app's name at the root), and a stacked prompt of another permission while a different stacked one is denied (the answer is by shape, not by which permission).
+- **A reload is one library of every file changed since the build.** The engine compiles each file of the request and links them into one library (patched `InjectionLite.avecReload(sources:)`), so a file that does not compile loads nothing and the host keeps its code; nothing is half loaded any more. A file changed and changed back is loaded again, since its last library still holds the edit. Seconds per reload, on the clone: 1 file 1.6 to 2.5 s, 2 files 1.5 to 3.7 s; see the 20-edit session below.
+- **The host still crashes on some reloads, one library or not.** Same place every time: SwiftUI copying a view's value to update its body (`ViewBodyAccessor.updateBody`, a bad pointer: 0x3fe0000000000008, the bits of 0.5 plus 8, or a null one). One library per reload was meant to leave one copy of each file's code; it does not stop it. Measured on a fresh host with IncidentDetail's live state open and one library per reload:
+
+  | Loaded | Crashed |
+  |---|---|
+  | IncidentDetail | 1 of 12 |
+  | IncidentDetail + AppClock | 1 of 10 |
+  | IncidentDetail, then IncidentDetail + AppClock | 1 of 5 |
+  | AppClock + PreviewSheet | 0 of 6 |
+  | IncidentDetail + NearbySheet | 6 of 6 |
+
+  NearbySheet alone also crashed once right after a build. So it is not the number of libraries (a fresh host with one library crashes) and not one pair; IncidentDetail and NearbySheet (the screen with the map) together always do. The edits only change a string or a number. The cause is not found.
+- **After a crash the host does not start again until its simulator does** (6 of 6, and still not after a minute). dyld runs without the simulator's shared cache for that app only (`Library not loaded: /usr/lib/libSystem.B.dylib … no dyld cache`); Settings and the app itself start fine. A build does not help: its launch fails the same way. Shutting the simulator down and booting it took 2 to 5 s, and then the host started. Avec restarts by itself only a simulator it made (the Duo's). A project's own simulator is never restarted silently: its owner's canvas shows "The simulator stopped after a hot reload." with **Restart it**, which only the owner can press; changes go to builds meanwhile.
+- **A reload that stops the host takes the project off hot reload until Avec starts again.** Said once in the log, and with the line above on the owner's canvas. A restart from the build with the change as one library was tried: it launched twice and crashed again twice, so it is gone.
+- **A 20-edit session across seven files** (IncidentDetail, AppClock, NearbySheet, TimeMachine, ExtraViews, Pins, PreviewSheet), each turn one edit, through the daemon on the clone. Seconds per reload by the files in its library: 1 file 1.8 to 2.1 s, 2 files 2.5 to 3.1 s, 3 files 3.0 to 4.3 s, 4 files 3.6 to 4.0 s, 5 files 3.6 to 4.5 s, 6 files 4.5 s. 3 of 17 reloads crashed the host: IncidentDetail + PreviewSheet + AppClock once, and both libraries that held NearbySheet. The restart launched both times it was tried and crashed again both times; a build followed. Three turns were lost to builds stopped by the next edit. The crash sequence asked for (IncidentDetail, then another file, three different files, the same file twice, back to the first) reloaded the first two and crashed on the third. **The caps:** past 6 files changed since the build, or after a reload over 5 s, the next change is a build and becomes the new start (`RELOAD_MAX_FILES`, `RELOAD_MAX_MS`). Six files took at most 4.5 s and seconds grow slowly; the crashes, not the seconds, are what a smaller library would help, and they do not follow the count.
+- **A map is capped at 1,500 pictures per change** (states with a preview × sizes × appearances).
+- **Network images get no second pass yet.**
+- **What is in view, and the chosen size, come from every viewer.** The canvas says which pictures it has in view, and again every four minutes; on a shared canvas the room passes that on to the Mac as a hint (`inViewHint`). Comment level is enough to send it. It is bounded (at most 500 keys of 600 characters), at most one every half second per connection, only after hello, only for a project with a running host, and it can only say which sizes and screens to draw first: the Mac ignores what is not in the map, and drawing still needs the project's gates. A page's hint counts for ten minutes after its last word.
+- **Live content is not compared.** The host says where a map, Look Around, a web view or video is, both in the preview it draws and on screen. The exact pass leaves those parts out of the comparison and takes them from the screen, since a map or a picture from the network never matches pixel for pixel.
+
+### Deploying
+
+**Order: the Worker and the page first, then the Macs.** No Mac with this branch shares a canvas before its Worker and page are deployed.
+
+- A size is part of a picture's subject (`@size` in `subjectKey`). A Worker or page from before this treats every size as the same picture, and the canvas would show a random size of a screen.
+- A viewer's hints need a Worker that passes on `inView` as `inViewHint`. An older Worker drops it (it ignores a message it cannot read), and then a size a friend picks is drawn only when the owner picks it too.
+- The smaller log: an older Worker refuses `frames.captured` (the sizes of a state in one entry; the Mac logs the refusal and goes on, and those sizes are missing on the shared canvas) and has no `/details/<hash>`. Against a Worker that answers 404 there, the Mac sends stills without their details for ten minutes at a time instead of retrying each one, so the queue does not stall; those stills show without regions or change boxes. An older page ignores `frames.captured` and shows new frames without regions. Old entries in the log read as before.
+- What older Macs do with the new ops, checked against b19f741 and v0.4.1: a room entry they do not know (`frames.captured`) is copied down and skipped by their reducer, a server message they cannot read (`inViewHint`) is dropped, and a page message (`inView`) to an older daemon is dropped. Extra fields on a frame (`subject.size`, `sizePreview`, `details`) pass an older Worker's shape check, which only checks the fields it knows.
+
+### Checked in the review before merging
+
+- **Every place that runs a project's code asks the gate as it starts:** the build, the host's launch, each reload (asked again just before the code goes in), a restart from the build, and the Duo's launch and reloads. A draw, an open and an exact still only ask a host that is already running; bringing the host forward never starts it (it did: `simctl launch` of a stopped host started it without the gate or the library), and an open with no host throws instead of opening a link.
+- **No git on a project outside `git.ts`:** the hot paths read trees through `diffTrees` and `avecGit`. The one other git call clones InjectionLite into Avec's own folder, with no system or global config.
+- **Someone else's hint** is admitted by the room at comment level, at most 500 keys of 600 characters, one per half second per connection; on the Mac it is cut to states of screens in the map at sizes the map draws, at most 32 sizes are remembered, and it can only draw in a host the gates already let run, never build.
+- **Tests never reach the owner's own Avec:** every test runs through `npm test`, which loads `scripts/test-guard.mjs`; this branch adds no e2e scripts. Nothing here talks to port 4747 or the LaunchAgent; the one `launchctl` call is inside a simulator (`simctl spawn … launchctl kickstart` of its input services).
+- **Simulators:** Avec drives only the simulator a project names and the Duo simulator it makes for itself; it boots neither one it did not make nor any other.
+- **Ids from a viewer, the room or the log** are read with `own()`, and the new timers (drawing what was asked for, the Duo going idle) run inside `guarded()`.
+- **Nothing crosses projects:** what is in view, the chosen sizes, the last redraw, live content and each host's folder are kept per project, and a room's hint for a project this Mac does not share there is dropped.
+
+### The reload crash: what is known (7 December, time-boxed, unsolved)
+
+- **It reproduces on demand.** Reloading NearbySheet.swift alone into a freshly launched host with IncidentDetail's live state open crashed it 3 of 3 times (twice before the change below and once after it). That is the case to work from.
+- **Three signatures, all inside SwiftUI's graph update, none in the project's own frames** (from the simulator's crash reports, which macOS symbolicates for system frames; it stopped writing them for this app after about twenty in a day):
+  - `ViewBodyAccessor.updateBody` → `__swift_assignWithCopy_strong` → `swift_retain` at 0x8 (IncidentDetail reloads);
+  - `ResolvedButtonStyleBody.StyleBodyAccessor.updateBody` → `BodyAccessor.setBody` → `AGGraphSetOutputValue` → `swift_getTypeName` on type metadata at 0x3fe0000000000000, the bits of the number 0.5 (NearbySheet reloads, 2 of 2 reports);
+  - under lldb, `traceRuleBody` → `AGGraphGetCurrentAttribute` reading freed memory, with the stack too damaged to show more.
+
+  A number read where type metadata should be, and a retain of a value that is not there, both mean a value is read with another type's layout.
+- **Not the opaque-type setting.** The recompile keeps `-enable-experimental-feature OpaqueTypeErasure` (checked in the kept compile command; InjectionLite's command cleanup at 6deabed strips only output and index options), so the reloaded file erases `some View` exactly as the build did.
+- **Not NearbySheet's button style alone.** `FlatControl: ButtonStyle` lived in NearbySheet.swift. Moved to SheetHeader.swift and the host rebuilt, a NearbySheet reload still crashed (1 of 1).
+- **Not a missing redraw.** The host already rebuilds the preview under a new identity on every reload (`.id(AvecReload(…))` over `AnyView`), which is what InjectionNext asks of SwiftUI apps (`enableInjection`), and the crash happens anyway.
+- **What the crashing files share is not obvious.** IncidentDetail has a MapKit `Map` and `LookAroundPreview`; NearbySheet has no map view. Neither declares `@Observable` types or statics. TimeMachine, ExtraViews and Pins have `@State` and `@Environment` too and reloaded cleanly every time. AppClock (statics, no views) and PreviewSheet (no environment) never crashed.
+- **The likeliest cause, not proven:** each reload links a new copy of every type declared in the reloaded file (its metadata and witness tables), while views still alive in the graph (the sheet, the map's representable, the button style) keep the first copy. SwiftUI then meets two "same" types with different identities. Next steps: build InjectionNext's own sample with a view that holds a `UIViewRepresentable` and a custom `ButtonStyle`, to see if it crashes the same way; then reload a NearbySheet with its views moved out one at a time, to find the declaration that does it.
+
+### The reload crash, second session (7 December, time-boxed, stopped reproducing)
+
+A direct harness on my own simulator: a fresh host each time, one preview open, one reload request, the host rebuilt with the hot settings between steps (4 to 12 s).
+
+- **It does not depend on what is on screen.** NearbySheet's reload crashed with ExtraViews' "Siren check" on screen as well as its own "Nearby list" (2 of 2 each); ExtraViews reloaded cleanly with either on screen (2 of 2).
+- **A bisection of NearbySheet.swift pointed at nothing.** With `Route` moved out, then the menu views, NearbySheet still crashed (2 of 2 each). With `IncidentRow` and `UrgencyBadge` moved out it reloaded cleanly, but moved back in, private as before, it still reloaded cleanly (3 of 3). Nothing in the file's declarations explains it.
+- **After that it never crashed again**, in any form: the original NearbySheet.swift and SheetHeader.swift restored (2 of 2), a real edit to NearbySheet (2 of 2), IncidentDetail edited with "Incident, live" on screen (2 of 2), the first reload after a fresh simulator boot (2 of 2), and six edit-and-reload turns over IncidentDetail, NearbySheet and ExtraViews on one host, with the engine's cache on and off (6 of 6 each). Six crashes before, none in about 30 reloads after.
+- **What changed between the two:** the step where the host did not compile (a private type used from another file) made the engine fail one NearbySheet compile. On a failed compile InjectionLite drops that file's entry from its long-term cache of compile commands and fetches a fresh one from the build log. That cache is one file, `/tmp/InjectionLite_<app>_<sdk>_builds.plist`, read before the build log, kept across hosts, builds and Avec homes, and dropped per file only when a compile fails. So a reload may compile with a command from an older build. Its own guard is narrow: a command whose `-filelist` is gone is replaced (a planted command pointing at the other derived folder was replaced at once), but one whose files still exist is used as it is. IncidentDetail's cached command today lacks `OpaqueTypeErasure` (from before that setting) and still reloads cleanly, so a missing flag alone does not crash it. The old NearbySheet entry is gone, so it cannot be checked: **the cache is a lead, not a cause.**
+- **Change made:** a host with reloads now runs with `NO_CACHING=1`, so every reload compiles with the command the current build left in the kept log, and nothing in /tmp is shared between Avec homes or projects of the same name. Hot reload stays off by default: this is not a known fix.
+- **Next, when hot reload is tried again:** the 20-edit session over seven files that crashed 3 of 17 reloads, on a host started with the cache off. If it no longer crashes, the cache was it; if it does, the crash reports again, since this session saw none.
+
+### Measured and estimated
+
+Measured, on the clone through a throwaway daemon (iPhone 18 Pro simulator, iOS 27.0, Xcode 27):
+
+- Seconds per reload by files in the library, 1.8 s for one to 4.5 s for six; 3 of 17 reloads in a 20-edit session crashed the host; the crash rates per pair in the table above.
+- After a crash, the host does not start again until its simulator restarts (every time it was tried); a restart from the build launched twice and crashed again twice.
+- A size picked after a turn that ran a flow: 14 previews in 4.0 s. NearbySheet with its map: 5 exact stills in 16.9 s, at most 0.00% apart.
+- The other numbers under Measured above.
+
+Estimated or chosen, not measured:
+
+- The caps (6 files, 5 s): chosen from the session; a project with heavier files may need others.
+- Whether the crash depends on zwaailicht's views; no other project was tried.
+- The deploy order and what older Macs and Workers do: read from their code, not run against a deployed Worker.
+- The cost of the smaller log and the details files at scale (about 390 bytes a frame in a group is measured; a canvas's whole day is not).
+
+### Nobody has seen yet
+
+- The canvas in a browser: the size control, the "Preview" mark, a preview being replaced by its exact still without a flash, comments on a preview staying pinned.
+- The Duo on the canvas, and a Duo reload after a turn.
+- Any of this on Jip's own Mac or daemon.
 
 ## Open for Jip
 
-1. Does zwaailicht, or the app you have in mind, support iPad and Mac today, or is iPhone plus Duo the real case for now?
-2. Size previews that are near instant but not pixel-exact, with one exact device per group: acceptable?
+1. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.
+2. Is there an app that builds for iPad or Mac to test those groups with?
+

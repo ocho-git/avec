@@ -26,14 +26,14 @@ const has = {
 };
 
 // People: each has a gradient of their own for an avatar, drawn from two hues.
-const ME = { name: 'Rosa Lind', first: 'Rosa', tag: '$rosa', initials: 'RL', hues: [18, 340] };
+const ME = { name: 'Rosa Lind', first: 'Rosa', tag: '@rosa', initials: 'RL', hues: [18, 340] };
 const PEOPLE = {
-  lena: { name: 'Lena Hart', first: 'Lena', tag: '$lenahart', initials: 'LH', hues: [265, 205] },
-  omar: { name: 'Omar Diaz', first: 'Omar', tag: '$omar', initials: 'OD', hues: [150, 190] },
-  ines: { name: 'Ines Kaya', first: 'Ines', tag: '$ineskaya', initials: 'IK', hues: [330, 25] },
-  sam: { name: 'Sam Ortiz', first: 'Sam', tag: '$samo', initials: 'SO', hues: [45, 15] },
-  noor: { name: 'Noor Vale', first: 'Noor', tag: '$noor', initials: 'NV', hues: [200, 250] },
-  jun: { name: 'Jun Park', first: 'Jun', tag: '$junp', initials: 'JP', hues: [95, 160] },
+  lena: { name: 'Lena Hart', first: 'Lena', tag: '@lenahart', initials: 'LH', hues: [265, 205] },
+  omar: { name: 'Omar Diaz', first: 'Omar', tag: '@omar', initials: 'OD', hues: [150, 190] },
+  ines: { name: 'Ines Kaya', first: 'Ines', tag: '@ineskaya', initials: 'IK', hues: [330, 25] },
+  sam: { name: 'Sam Ortiz', first: 'Sam', tag: '@samo', initials: 'SO', hues: [45, 15] },
+  noor: { name: 'Noor Vale', first: 'Noor', tag: '@noor', initials: 'NV', hues: [200, 250] },
+  jun: { name: 'Jun Park', first: 'Jun', tag: '@junp', initials: 'JP', hues: [95, 160] },
 };
 
 // Shops: a glyph and a category colour each.
@@ -346,7 +346,7 @@ function navBar(title, { back = '?screen=home', close = false, right = '' } = {}
 function sendPeople() {
   const recent = ['lena', 'omar', 'ines', 'sam', 'noor'];
   return `${statusBar()}<main class="scroll">${navBar('Send', { close: true })}
-    <label class="search">${icon('search')}<input type="search" name="to" placeholder="Name, $tag or phone…" aria-label="Who to pay" autocomplete="off" spellcheck="false" /></label>
+    <label class="search">${icon('search')}<input type="search" name="to" placeholder="Name, @tag or phone…" aria-label="Who to pay" autocomplete="off" spellcheck="false" /></label>
     <section class="block"><div class="block-head"><h2>Recent</h2></div>
       <div class="people-row">${recent.map((k) => `<a class="person" href="?screen=send&state=amount">${avatar(PEOPLE[k], 60)}<span>${PEOPLE[k].first}</span></a>`).join('')}</div></section>
     <section class="block"><div class="block-head"><h2>Everyone</h2></div>

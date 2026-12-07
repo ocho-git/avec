@@ -15,11 +15,14 @@ import {
   admit, own, parseClientMessage, subjectKey,
   type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type ServerMessage, type Take,
 } from '@avec/protocol';
-import { buildAndInstall, stopBuilds, type Exec } from './capture/build.ts';
+import { buildAndInstall, builtFromCopy, stopBuilds, type Exec } from './capture/build.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
-import { Simulator, Queue } from './capture/simulator.ts';
+import { HotHosts, hintKeys, theGate } from './capture/hot.ts';
+import { buildPreviews, catchUp, launchHot, reloadPreviews } from './capture/hot-previews.ts';
+import { DUO_POSTURES, DuoGroup, hasDuo, macDuo } from './capture/duo.ts';
+import { serveSim, Simulator, Queue } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
 import { agentWaitLine, Runs, waitLine } from './runs.ts';
 import { Devices } from './devices.ts';
@@ -71,6 +74,8 @@ export interface Daemon {
   ownerKey: string;
   /** What the plugin's hooks and tools send on agent routes. Kept in `agent-key` in the daemon's folder. */
   agentKey: string;
+  /** Hot reload in the projects' preview hosts. */
+  hot: HotHosts;
   /** The viewer's cookie: the canvas beside a chat, which answers nothing for the owner. */
   viewKey: string;
   /** The projects' web previews. */
@@ -99,11 +104,13 @@ export interface DaemonOptions {
   fixClaude?: () => Promise<string | undefined>;
   /** Simulator transport override for isolated routing tests. */
   simulator?: (udid: string) => Simulator;
+  /** The hot-reload library, for tests: the path to insert instead of building it. */
+  hotLibrary?: (home: string) => Promise<string>;
   /** Share the canvas with this room. Defaults to what `share.json` in the home folder says, if it is there. */
   share?: ShareConfig;
   /** Sharing service; configured on this Mac, never supplied by a web request. */
   rooms?: string;
-  /** Where takes' worktrees go. Defaults to `~/.avec/takes`. */
+  /** Where takes' worktrees go. Defaults to `takes` in the daemon's folder. */
   takesDir?: string;
   /** How a woken agent's turn runs. Tests put a stand-in here; the default is Claude Code, headless. */
   wakeRun?: WakeRun;
@@ -122,7 +129,11 @@ function localPerson(): Actor & { kind: 'person' } {
   return { kind: 'person', id: 'p_local', name: name || userInfo().username };
 }
 
-export interface Settings { devices: Record<string, string>; trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent; takeModel?: string }
+export interface Settings {
+  devices: Record<string, string>;
+  /** Hot reload per project, by lane id; a project not named uses `HOT_RELOAD_DEFAULT` (capture/hot.ts). */
+  hotReload?: Record<string, boolean>;
+  trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent; takeModel?: string }
 
 /**
  * `settings.json`, with what it leaves out at its default. People edit this file by hand: a file without
@@ -214,7 +225,25 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (!queue) { queue = new Queue(); deviceJobs.set(udid, queue); }
     return queue;
   };
-  const makeSimulator = (udid: string) => options.simulator?.(udid) ?? new Simulator(udid);
+  const makeSimulator = (udid: string) => {
+    const sim = options.simulator?.(udid) ?? new Simulator(udid);
+    sim.mayLaunch = (bundleId, app) => mayLaunch(udid, bundleId, app);
+    return sim;
+  };
+  /**
+   * The guard on a simulator: while a project is guarded, its code starts there only as built from its approved copy.
+   * Refused: an app the copy did not build (or that Avec did not install since it started) under a bundle a guarded
+   * project's map names, or on a simulator a guarded project uses (its own, or the Duo), and any link there.
+   * Apple's own apps start as ever.
+   */
+  const mayLaunch = (udid: string, bundleId: string | null, app: string | undefined): void => {
+    if (bundleId?.startsWith('com.apple.')) return;
+    const guarded = Object.values(store.state.lanes).filter((lane) => !lane.host && runs.guarded(lane));
+    if (!guarded.length || (bundleId && app && builtFromCopy(store.dir, app))) return;
+    const names = (lane: Lane) => { const m = own(store.state.maps, lane.id); return [m?.app.bundleId, m?.app.previewHost?.bundleId]; };
+    const uses = guarded.some((lane) => settings.devices[lane.id] === udid || duo.owns(udid) || (bundleId !== null && names(lane).includes(bundleId)));
+    if (uses) throw new Error('This project is guarded, and what is installed on the simulator was not built from its approved copy. It is built again first.');
+  };
   const canvasDir = options.canvasDir ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'canvas', 'dist');
 
   // Which simulator each lane captures in, remembered across restarts.
@@ -330,9 +359,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const why = [...new Set([...retake].map((key) => reasons.get(key) ?? 'it has no still yet'))].slice(0, 3).join('; ');
       console.log(`${new Date().toISOString()} ${lane.title}: ${files.length} changed file${files.length === 1 ? '' : 's'}, taking ${states(read.map)} of ${states(whole.map)} states and ${read.map.flows.length} of ${whole.map.flows.length} flows again${why ? ` (${why})` : ''}`);
     }
-    if (!read.map.screens.length && !read.map.flows.length) return { frames: 0, problems: [], seconds: 0 };
     const sim = simulators.get(udid) ?? makeSimulator(udid);
     simulators.set(udid, sim);
+    if (!read.map.screens.length && !read.map.flows.length) return { frames: 0, problems: [], seconds: 0 };
     const started = Date.now();
     await sim.queue.run(() => sim.ready()); // Boot it first: installing into a simulator that is shut down fails.
     await gateSoon(lane);
@@ -341,24 +370,45 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // Previews first: they are the steady stills. Then the app itself, for the flows. Each is built only when
     // it has stills to take, or when someone is looking at it live.
     let previews: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
+    let hotReady = false, hotApp: string | undefined, exact: (() => Promise<void>) | undefined;
     if (host && (read.map.screens.length || (was && !('app' in was)))) {
-      const built = await sim.queue.run(async () => { await gateSoon(lane); await assertCaptureTree(lane.repoRoot, capturedTree); return buildAndInstall(store.dir, lane, read.map, sim, host, execIn); });
-      await assertCaptureTree(lane.repoRoot, capturedTree);
-      // Coverage names files as the build saw them: in the folder it built (the private copy, while guarded).
-      previews = await capturePreviews(store, built ? { ...lane, repoRoot: built.root } : lane, read.map, sim, built && { records, app: built.app }, undefined, capturedVersion);
+      // After a turn, the running host takes the change when it can (capture/hot.ts); otherwise today's build.
+      const reloaded = files && capturedTree && capturedVersion && read.map.screens.length ? await reloadPreviews(hot, store, lane, read.map, sim, capturedTree, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree)) : undefined;
+      if (reloaded) ({ exact, ...previews } = reloaded);
+      else ({ ready: hotReady, app: hotApp, ...previews } = await buildPreviews(hot, store, lane, read.map, sim, { records }, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree), async () => {
+        const wait = await runs.mayRunNow(lane, true);
+        return wait && (wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
+      }));
+      // Nobody watching live: the exact stills of what is in view come next, straight from the host, before the app
+      // is built for the flows (they wait behind it in the simulator's queue). With a live view they follow it.
+      if (exact && !was) { void exact().catch(() => undefined); exact = undefined; }
     }
     let built: { seconds: number; app: string; root: string } | undefined;
     let flows: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
     if (read.map.flows.length || (was && 'app' in was)) {
-      built = await sim.queue.run(async () => { await gateSoon(lane); await assertCaptureTree(lane.repoRoot, capturedTree); return buildAndInstall(store.dir, lane, read.map, sim, undefined, execIn); });
+      built = await sim.queue.run(async () => { await gateSoon(lane); await assertCaptureTree(lane.repoRoot, capturedTree); return buildAndInstall(store.dir, lane, read.map, sim, undefined, undefined, execIn); });
       await assertCaptureTree(lane.repoRoot, capturedTree);
       flows = await captureFlows(store, built ? { ...lane, repoRoot: built.root } : lane, read.map, sim, built && { records, app: built.app }, capturedVersion);
+      // The app was in front for the flows: the host behind it is suspended and is brought forward when next asked.
+      hot.behind(lane.id);
       // Others on a shared canvas can pull this build and run it in their own simulator.
       const versionId = capturedVersion;
       if (built && share && versionId && read.map.app.bundleId) await share.publishBuild(lane.id, versionId, built.app, read.map.app.bundleId).catch((error) => console.error(`${new Date().toISOString()} the build was not published: ${error instanceof Error ? error.message : error}`));
     }
+    // The host just built, launched with hot reload for the next change.
+    if (hotReady && capturedTree) {
+      await launchHot(hot, lane, read.map, sim, capturedTree);
+      // Built, so no size but its own was drawn: the sizes someone chose follow in the host now running.
+      if (capturedVersion) { hot.drew(lane.id, { versionId: capturedVersion, map: read.map, tree: capturedTree, sizes: new Set() }); wanted(lane.id); }
+    }
+    // The iPhone Duo, in its own simulator, when someone has it on screen (capture/duo.ts).
+    if (hotApp && capturedTree) duo.built(lane.id, hotApp, capturedTree);
+    if (capturedTree && capturedVersion && hasDuo(read.map)) void duo.capture(store, lane, read.map, capturedTree, capturedVersion).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: iPhone Duo: ${error instanceof Error ? error.message : error}`));
     // The capture borrowed the screen. Put back what someone was looking at, now running the new build.
     if (was) await openLive(lane, sim, was).catch(() => showing.delete(udid));
+    // The previews are on the canvas; the exact stills of the project's own size follow behind, then the screen is
+    // given back to whoever looks at it live.
+    if (exact) void exact().then(() => { const now = showing.get(udid); if (now) return openLive(lane, sim, now).then(() => undefined); }).catch(() => showing.delete(udid));
     return {
       frames: previews.frames.length + flows.frames.length, problems: [...previews.problems, ...flows.problems],
       ...(built ? { buildSeconds: built.seconds } : {}), seconds: Math.round((Date.now() - started) / 1000),
@@ -375,9 +425,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const read = readMap(lane.repoRoot);
     if (!read || 'problems' in read) throw new Error('This lane has no usable screen map.');
     const map = read.map;
+    hot.supersede(lane.id); // Someone looks live: exact stills still being taken in the background stop.
     if ('app' in what) {
       if (!map.app.bundleId) throw new Error('The map does not name the app.');
-      await sim.queue.run(async () => { await gateSoon(lane); return sim.launch(map.app.bundleId!, map.app.launch ?? {}); });
+      // Through the gate's `exec`, as a build: while guarded, the simulator starts only the app built from the copy.
+      await sim.queue.run(async () => { await gateSoon(lane); return execIn(lane, () => sim.launch(map.app.bundleId!, map.app.launch ?? {})); });
+      hot.behind(lane.id);
       showing.set(sim.udid, { app: true });
       return 'app';
     }
@@ -388,7 +441,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       await sim.ready();
       await gateSoon(lane);
       await sim.simctl('ui', sim.udid, 'appearance', what.appearance ?? 'light');
-      await sim.simctl('launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', preview.file, '-previewName', preview.name, '-avecNow', map.app.clock ?? defaultClock);
+      // A host with hot reload is brought forward on the state rather than relaunched, so it keeps its new code.
+      if (await hot.alive(lane.id, sim)) await hot.open(lane, sim, preview);
+      else await execIn(lane, () => sim.simctl('launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', preview.file, '-previewName', preview.name, '-avecNow', map.app.clock ?? defaultClock));
     });
     showing.set(sim.udid, { screenId: what.screenId, stateId: state.id, appearance: what.appearance });
     return `${what.screenId}/${state.id}`;
@@ -436,7 +491,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         // Its project's first build may have come up while it waited; a guarded project builds the take only from
         // its own copy, on a tree the owner approved (runs.ts `exec`).
         if (lanes.newCheckout(lane.id, true) !== undefined) throw new Error(WAITING_FOR_OWNER);
-        return buildAndInstall(store.dir, takeLane, map, sim, host, (_l, start) => runs.exec(lane, start, { id: take.id, root }));
+        return buildAndInstall(store.dir, takeLane, map, sim, host, undefined, (_l, start) => runs.exec(lane, start, { id: take.id, root }));
       });
       const shot = await capturePreviews(store, takeLane, map, sim, undefined, lane.id);
       return { frames: shot.frames.length, problems: shot.problems };
@@ -451,7 +506,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   web.checkCommand = (lane, root, argv) => runs.checkCommand(lane, root, argv);
   const runs = new Runs(store, lanes, {
     stopPreview: (lane) => {
-      // A build of it already running stops too, and so does a capture of its web preview.
+      // A build of it already running stops too, and so does a capture of its web preview, and a host with hot reload:
+      // the next build starts it again.
+      // Its simulator, made if this Avec has not used it yet: what an Avec before a restart launched there runs too.
+      const udid = settings.devices[lane.id];
+      const sim = udid ? simulators.get(udid) ?? makeSimulator(udid) : undefined;
+      if (udid && sim) simulators.set(udid, sim);
+      void hot.stop(lane.id, sim);
+      // The project's app and its preview host, however they were started (the live view, a capture, the flows), are its
+      // code running on the simulator: they end now, and start again only as built from the approved copy.
+      const m = own(store.state.maps, lane.id);
+      if (sim) for (const bundleId of new Set([m?.app.bundleId, m?.app.previewHost?.bundleId])) if (bundleId) void sim.simctl('terminate', sim.udid, bundleId).catch(() => undefined);
+      if (sim) showing.delete(sim.udid);
       stopBuilds(lane.id);
       web.stopBuilds(lane.id);
       webCaptures.get(lane.id)?.abort.abort(new Error('Preview stopped: a change waits for its owner.'));
@@ -467,6 +533,63 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       else requestCapture(lane);
     },
   });
+  // Hot reload in each project's preview host. Both gates come first, before every launch and every reload.
+  const hot = new HotHosts({
+    simulator: makeSimulator,
+    home: store.dir,
+    ...(options.hotLibrary ? { library: options.hotLibrary } : {}),
+    mayRun: theGate(runs),
+    prepare: (lane) => runs.prepare(lane),
+    exec: execIn,
+    guarded: (lane) => runs.guarded(lane),
+    reloads: (lane) => {
+      const on = settings.hotReload && typeof settings.hotReload === 'object' ? own(settings.hotReload, lane.id) : undefined;
+      return typeof on === 'boolean' ? on : undefined;
+    },
+    onStopped: (laneId, udid) => void simulatorStopped(laneId, udid),
+  });
+  // A reload stopped a project's preview host: it builds every change from now on, and on iOS 27.0 its simulator does
+  // not start the host again until it restarts. Avec restarts only a simulator it made (the Duo's); a project's own one
+  // is the owner's to restart, from one line on their canvas.
+  const stoppedSims = new Map<string, string>();
+  const simulatorStopped = async (laneId: string, udid: string) => {
+    const lane = own(store.state.lanes, laneId);
+    console.log(`${new Date().toISOString()} ${lane?.title ?? laneId}: a hot reload stopped the preview host, so this project builds every change until Avec starts again`);
+    if (duo.owns(udid)) {
+      const sim = simulators.get(udid) ?? makeSimulator(udid);
+      await sim.simctl('shutdown', udid).catch(() => undefined);
+      await sim.simctl('boot', udid).catch(() => undefined);
+      return;
+    }
+    stoppedSims.set(laneId, udid);
+    for (const send of ownerPages) send({ t: 'simulatorStopped', laneId, stopped: true });
+  };
+  // Someone chose a size or scrolled to new pictures: what the last redraw left out is drawn now (capture/hot-previews.ts).
+  const catchUps = new Map<string, ReturnType<typeof setTimeout>>();
+  const wanted = (laneId: string) => {
+    clearTimeout(catchUps.get(laneId));
+    if (closing) return; // Closed: nothing is drawn any more, and no timer outlives the daemon.
+    catchUps.set(laneId, setTimeout(guarded('drawing what was asked for', () => {
+      catchUps.delete(laneId);
+      const lane = own(store.state.lanes, laneId);
+      const udid = hot.udidOf(laneId);
+      const sim = udid ? simulators.get(udid) : undefined;
+      if (lane && sim) void catchUp(hot, store, lane, sim, () => showing.has(sim.udid)).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: drawing what was asked for failed: ${error instanceof Error ? error.message : error}`));
+    }), 150));
+  };
+  const duo = new DuoGroup({ hot, mayRun: theGate(runs), mayInstall: (lane, app) => !runs.guarded(lane) || builtFromCopy(store.dir, app), devices: macDuo((udid) => { const sim = simulators.get(udid) ?? makeSimulator(udid); simulators.set(udid, sim); return sim; }, serveSim, { get: () => store.meta('duo-udid'), set: (udid) => store.setMeta('duo-udid', udid) }) });
+  const duoIdle = setInterval(guarded('the Duo going idle', () => void duo.idle().catch(() => undefined)), 60_000);
+  duoIdle.unref();
+  // Someone chose the Duo group: it boots and takes the newest version. Only the owner: it starts a simulator.
+  // How many of the owner's pages have each project's Duo on screen: it is let go only when none has.
+  const duoPages = new Map<string, number>();
+  const lookDuo = (laneId: string, on: boolean) => {
+    const pages = Math.max(0, (duoPages.get(laneId) ?? 0) + (on ? 1 : -1));
+    duoPages.set(laneId, pages);
+    if (!on && pages > 0) return;
+    const lane = own(store.state.lanes, laneId), map = own(store.state.maps, laneId), version = own(store.state.versions, own(store.state.laneVersions, laneId)?.at(-1));
+    if (duo.look(laneId, on) && lane && map && version) void duo.capture(store, lane, map, version.tree, version.id).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: iPhone Duo: ${error instanceof Error ? error.message : error}`));
+  };
   // Browsers the owner trusts to answer from the shared canvas, and the check on what the room copies down.
   // A newer Avec, if GitHub has one. Off with AVEC_NO_UPDATE_CHECK=1.
   // Updates install themselves only when a restart cuts nothing short: no turn running, no capture, no screens updating.
@@ -709,7 +832,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           const again = await runs.mayRunNow(lane, false, true);
           if (again) throw new Error(again.kind === 'first' ? NEW_CHECKOUT : agentWaitLine(again));
           if (store.state.laneVersions[lane.id]?.at(-1) !== pinned) throw new Error('The project changed while its build waited its turn. Build again.');
-          return buildAndInstall(store.dir, lane, read.map, sim, undefined, execIn);
+          return buildAndInstall(store.dir, lane, read.map, sim, undefined, undefined, execIn);
         });
       });
       return built ? { ok: true, seconds: built.seconds } : { ok: false, errors: 'The screen map names no project and scheme to build.' };
@@ -1127,6 +1250,26 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         lookReporting();
         return json(res, 200, { ok: true });
       }
+      // "The simulator stopped after a hot reload" → Restart it, from the owner's own page (the owner check above): the
+      // project's simulator is shut down and booted again. Only the one that simulator stopped on, and only once asked.
+      if (req.method === 'POST' && url.pathname === '/simulators/restart') {
+        const body = await readJson(req);
+        const lane = own(store.state.lanes, String(body.laneId ?? ''));
+        const udid = lane ? stoppedSims.get(lane.id) : undefined;
+        if (!lane || !udid) return json(res, 404, { error: 'No simulator is waiting to restart for this project.' });
+        const sim = simulators.get(udid) ?? makeSimulator(udid);
+        try {
+          await sim.queue.run(async () => {
+            await sim.simctl('shutdown', udid).catch(() => undefined);
+            await sim.simctl('boot', udid);
+          });
+        } catch (error) {
+          return json(res, 500, { error: `The simulator did not start again: ${error instanceof Error ? error.message.split('\n')[0] : error}` });
+        }
+        stoppedSims.delete(lane.id);
+        for (const send of ownerPages) send({ t: 'simulatorStopped', laneId: lane.id, stopped: false });
+        return json(res, 200, { ok: true });
+      }
       // Which checkout a tool call works in, when the agent did not say: the folder it runs in, else its session's lane.
       // The chat points its owner's open canvas at a screen or a thread: "show me checkout". Only this Mac's pages move.
       if (req.method === 'POST' && url.pathname === '/tools/show') {
@@ -1312,6 +1455,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return json(res, 200, { hash, width, height });
       }
 
+      // A still's details, kept beside the log (`Frame.details`).
+      const details = /^\/details\/([0-9a-f]{32})$/.exec(url.pathname);
+      if (req.method === 'GET' && details) {
+        const bytes = store.detailsBytes(details[1]!);
+        if (!bytes) return void res.writeHead(404).end();
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'private, max-age=31536000, immutable' });
+        return void res.end(bytes);
+      }
       // The canvas's side: stored images. The log itself goes over the WebSocket.
       const image = /^\/images\/([0-9a-f]{32})$/.exec(url.pathname);
       if (req.method === 'GET' && image) {
@@ -1395,6 +1546,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       ownerPages.add(send);
       ws.on('close', () => ownerPages.delete(send));
       for (const [laneId, state] of reporting.current()) send({ t: 'reporting', laneId, state });
+      for (const laneId of stoppedSims.keys()) send({ t: 'simulatorStopped', laneId, stopped: true });
       for (const { laneId, words } of chatWordsNow()) if (words) send({ t: 'chatStatus', laneId, words });
     }
     let unsubscribe: (() => void) | undefined;
@@ -1402,6 +1554,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let unprogress: (() => void) | undefined;
     let unchat: (() => void) | undefined;
     let conversationStops: (() => void)[] = [];
+    const duoOn = new Set<string>();
+    // This page's own name for what it has in view, beside other pages' and the room's.
+    const page = `here:${Math.random().toString(36).slice(2, 10)}`;
+    const viewing = new Set<string>();
     ws.on('message', guarded('a canvas message', (raw) => {
       // A page checking its line is alive, as the room answers it.
       if (String(raw) === 'ping') return void (ws.readyState === ws.OPEN && ws.send('pong'));
@@ -1424,6 +1580,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         return;
       }
       // This Mac's own page is its owner's: the conversation of any lane here.
+      if (message.t === 'inView') {
+        // The owner's own pages only, for a project on this Mac: it orders the owner's drawing and can boot the Duo.
+        if (viewer || !own(store.state.lanes, message.laneId)) return;
+        const keys = message.keys.slice(0, 500).filter((k) => k.length <= 300);
+        hot.inView(message.laneId, keys, page);
+        viewing.add(message.laneId);
+        wanted(message.laneId);
+        const on = keys.some((k) => DUO_POSTURES.some((p) => k.endsWith(`@${p.size}`)));
+        if (on !== duoOn.has(message.laneId)) { lookDuo(message.laneId, on); if (on) duoOn.add(message.laneId); else duoOn.delete(message.laneId); }
+        return;
+      }
       if (message.t === 'chat') {
         unchat?.();
         unchat = undefined;
@@ -1467,6 +1634,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       send({ t: 'ack', id: message.id, seq: store.append(actor, op).seq });
     }));
     ws.on('close', () => {
+      for (const laneId of duoOn) lookDuo(laneId, false);
+      for (const laneId of viewing) hot.leftView(laneId, page);
       unsubscribe?.();
       unlisten?.();
       unprogress?.();
@@ -1501,6 +1670,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const activateShare = (config: ShareConfig | undefined) => {
     share?.stop(); broadcast?.stop();
     share = config ? new Share(store, lanes, config, me.id, chats, conversations) : undefined;
+    // Someone on the shared canvas: what they have in view, and the sizes they chose. Only an order and a wish for this
+    // Mac's own drawing; the Duo is never booted for it.
+    if (share) share.onInView = (laneId, from, keys) => { hot.inView(laneId, hintKeys(own(store.state.maps, laneId), keys.filter((k) => k.length <= 300)), `room:${from}`); wanted(laneId); };
     broadcast = config ? new Broadcast(store, lanes, config, () => {
       const configured = Object.keys(settings.devices).filter(id => (!config.laneId || config.laneId === id) && own(store.state.lanes, id) && !own(store.state.lanes, id)!.host);
       const live = configured.length === 1 ? liveSimulator(configured[0]) : undefined;
@@ -1542,6 +1714,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     closing = true; captureAgain.clear(); link.cancel();
     nativeStreams.close();
     clearInterval(refreshTimer);
+    clearInterval(duoIdle);
+    for (const timer of catchUps.values()) clearTimeout(timer);
+    catchUps.clear();
     clearInterval(staleTurns);
     clearInterval(reportingTimer); clearInterval(chatTimer); if (chatLook) clearTimeout(chatLook);
     update.stop();
@@ -1567,7 +1742,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     });
   };
 
-  return { port, store, lanes, runs, iterations, web, me, ownerKey: key, viewKey: viewSecret, agentKey: agentSecret, get share() { return share; }, close };
+  return { port, store, lanes, runs, iterations, web, me, ownerKey: key, viewKey: viewSecret, agentKey: agentSecret, hot, get share() { return share; }, close };
 }
 
 /** Owner routes are everything but these and `/health`. Hooks and the plugin's tools call these with the agent key. */
@@ -1593,7 +1768,7 @@ export function roomPage(url: URL, share: Pick<Share, 'config' | 'status'> | und
   return `${share.config.url.replace(/\/$/, '')}/c/${encodeURIComponent(share.config.canvasId)}`;
 }
 
-const OURS = /^\/(images|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull|stills|touch|projects|open|stop|connect|native|delivery|setup|devices|update)(\/|$)/;
+const OURS = /^\/(images|details|tools|hooks|wait|sync|lanes|capture|health|sim|builds|pull|stills|touch|projects|open|stop|connect|native|delivery|setup|devices|update)(\/|$)/;
 
 /** Serves a file of the built canvas, or its index for any path that is not a file. False when there is no build. */
 function serveCanvas(dir: string, pathname: string, res: ServerResponse): boolean {

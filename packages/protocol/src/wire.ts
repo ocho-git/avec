@@ -52,6 +52,8 @@ export type ClientMessage =
   | { t: 'presence'; presence: Presence }
   /** From a person: show me this lane's conversation with its agent, as it happens (null: stop). */
   | { t: 'chat'; laneId: string | null }
+  /** From a person: the pictures of a lane on their screen, by subject key, so those are drawn first after a change. */
+  | { t: 'inView'; laneId: string; keys: string[] }
   /**
    * From a host: part of a lane's conversation. `reset`: everything shown so far is replaced by these. `to`: for
    * one connection only (the history it asked for); without it, for everyone watching that lane.
@@ -68,6 +70,8 @@ export type ServerMessage =
    * Avec (`silent`), or the Fix ran and the chat has to be restarted (`restart`); null when it reports.
    */
   | { t: 'reporting'; laneId: string; state: 'silent' | 'restart' | null }
+  /** To the owner's own pages: a hot reload stopped the project's preview host and its simulator waits to restart. */
+  | { t: 'simulatorStopped'; laneId: string; stopped: boolean }
   /** Where the project's Claude chat stands, in the status line's words (status-words.ts); null: no chat linked. */
   | { t: 'chatStatus'; laneId: string; words: string[] | null }
   /** Where delivery and captures stand now, on every lane the sender knows of. Beside the log, never in it. */
@@ -118,7 +122,12 @@ export type ServerMessage =
    * the history), or how many are watching each lane now (follow those, and only those).
    */
   | { t: 'chatWant'; laneId: string; person: string; to: string }
-  | { t: 'chatWatch'; lanes: string[] };
+  | { t: 'chatWatch'; lanes: string[] }
+  /**
+   * To a host: what one person (`from`, their connection) has on screen of a lane, by subject key, and the sizes they
+   * chose (`screen:*@<size>`). Only a hint for what to draw first; the host draws only what its map and gates allow.
+   */
+  | { t: 'inViewHint'; laneId: string; keys: string[]; from: string };
 
 /** Looks like a log entry: a number, a time, someone who did it, and an op with a type. Its content is checked by whoever applies it. */
 function isEntry(e: unknown): boolean {
@@ -175,6 +184,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     const presence = parsePresence(o.presence);
     return presence && { t: 'presence', presence };
   }
+  if (o.t === 'inView' && typeof o.laneId === 'string' && o.laneId.length <= 200 && Array.isArray(o.keys) && o.keys.length <= 500 && o.keys.every((k) => typeof k === 'string' && k.length <= 600)) return { t: 'inView', laneId: o.laneId, keys: o.keys as string[] };
   if (o.t === 'selected' && typeof o.laneId === 'string' && o.laneId.length <= 200) {
     if (o.pick === null) return { t: 'selected', laneId: o.laneId, pick: null };
     const pick = o.pick as Record<string, unknown> | undefined;
@@ -218,6 +228,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
     return { t: 'welcome', canvasId: o.canvasId, head: o.head as number, ...(o.workStatus === true ? { workStatus: true } : {}), ...(o.pong === true ? { pong: true } : {}), ...(typeof o.person === 'string' ? { person: o.person } : {}), ...(typeof o.logId === 'string' ? { logId: o.logId } : {}), ...(Number.isInteger(o.yours) ? { yours: o.yours as number } : {}), ...(o.owner === true ? { owner: true as const } : {}), ...known };
   }
   if (o.t === 'chatStatus' && typeof o.laneId === 'string' && o.laneId.length <= 200 && (o.words === null || (Array.isArray(o.words) && o.words.length <= 8 && o.words.every((w) => typeof w === 'string' && w.length <= 80)))) return { t: 'chatStatus', laneId: o.laneId, words: o.words as string[] | null };
+  if (o.t === 'simulatorStopped' && typeof o.laneId === 'string' && o.laneId.length <= 200 && typeof o.stopped === 'boolean') return { t: 'simulatorStopped', laneId: o.laneId, stopped: o.stopped };
   if (o.t === 'reporting' && typeof o.laneId === 'string' && o.laneId.length <= 200 && (o.state === null || o.state === 'silent' || o.state === 'restart')) return { t: 'reporting', laneId: o.laneId, state: o.state as 'silent' | 'restart' | null };
   if (o.t === 'show' && typeof o.laneId === 'string') {
     const str = (v: unknown) => (typeof v === 'string' && v.length <= 200 ? v : undefined);
@@ -256,6 +267,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   }
   if (o.t === 'chatWant' && typeof o.laneId === 'string' && typeof o.person === 'string' && typeof o.to === 'string') return { t: 'chatWant', laneId: o.laneId, person: o.person, to: o.to };
   if (o.t === 'chatWatch' && Array.isArray(o.lanes) && o.lanes.every((l) => typeof l === 'string')) return { t: 'chatWatch', lanes: o.lanes as string[] };
+  if (o.t === 'inViewHint' && typeof o.laneId === 'string' && o.laneId.length <= 200 && typeof o.from === 'string' && o.from.length <= 200 && Array.isArray(o.keys) && o.keys.length <= 500 && o.keys.every((k) => typeof k === 'string' && k.length <= 600)) return { t: 'inViewHint', laneId: o.laneId, keys: o.keys as string[], from: o.from };
   return null;
 }
 

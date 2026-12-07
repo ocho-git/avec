@@ -4,7 +4,7 @@
 // The room sleeps whenever nobody is sending anything, sockets still open, and costs nothing while it does.
 // So: no timers, nothing kept only in memory that matters, and pings answered without waking up.
 import { DurableObject } from 'cloudflare:workers';
-import { DEFAULT_RUNG, RUNGS, emptyProgress, isRung, levelOn, maySeeChat, parseClientMessage, progressOf, rungOfByte, type Progress, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
+import { DEFAULT_RUNG, RUNGS, own, emptyProgress, isRung, levelOn, maySeeChat, parseClientMessage, progressOf, rungOfByte, type Progress, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
 import { Room, closes, splitParts, type RoomStorage, type Who } from '../core.ts';
 import { coverOf, sameGlance, type Glance } from '../glance.ts';
 import { compose, due } from '../mail.ts';
@@ -35,7 +35,13 @@ interface Attached {
   conversations?: ChatTarget[];
   /** Only results of commands routed to this host are allowed back to this viewer. */
   conversationRequests?: Record<string, string>;
+  /** On a person's connection: when it last passed on what it has in view, and for which lane (told when it goes). */
+  inViewAt?: number;
+  inViewLane?: string;
 }
+
+/** What someone has in view goes to the Mac at most this often per connection. */
+export const IN_VIEW_EVERY_MS = 500;
 
 interface Row extends Record<string, SqlStorageValue> {
   seq: number;
@@ -202,6 +208,8 @@ export class CanvasRoom extends DurableObject<Env> {
   #descriptions = new Map<string, Uint8Array>();
   /** When a whole picture was last asked of a Mac for a size, so one viewer cannot make it send nothing else. */
   #asked = new Map<string, number>();
+  /** The newest in-view hint a connection sent inside its half second, sent when the half second ends. */
+  #inViewLater = new Map<WebSocket, { laneId: string; keys: string[]; timer: ReturnType<typeof setTimeout> }>();
 
   #watch(ws: WebSocket): { rung: Rung; waiting: boolean } {
     let watch = this.#watching.get(ws);
@@ -243,6 +251,20 @@ export class CanvasRoom extends DurableObject<Env> {
     if (!fresh && now - (this.#asked.get(key) ?? 0) < 500) return;
     this.#asked.set(key, now);
     this.#text(this.ctx.getWebSockets(`sh:${host}`), { t: 'whole', rung, ...(fresh ? { fresh: true } : {}) });
+  }
+
+  /**
+   * Passes on what a person has in view to the lane's Mac, checked again as it goes (they may have been taken off
+   * since). Tagged with who it is, so the Mac can bound each person's pages.
+   */
+  #passInView(ws: WebSocket, laneId: string, keys: string[]): void {
+    const attached = ws.deserializeAttachment() as Attached | null;
+    if (!attached?.ready || attached.who.kind !== 'person') return;
+    const room = this.#get(attached.canvasId);
+    const lane = own(room.state.lanes, laneId);
+    if (!lane?.host || levelOn(room.state, lane, attached.who.person.id) < 1) return;
+    ws.serializeAttachment({ ...attached, inViewAt: Date.now(), inViewLane: lane.id } satisfies Attached);
+    this.#text(this.ctx.getWebSockets(`host:${lane.host}`), { t: 'inViewHint', laneId: lane.id, keys, from: `${attached.who.person.id}/${attached.conn}` });
   }
 
   #text(sockets: WebSocket[], message: object): void {
@@ -572,6 +594,27 @@ export class CanvasRoom extends DurableObject<Env> {
         this.#text(this.ctx.getWebSockets(`host:${lane.host}`), { t: 'conversationCommand', command: message.command, person: { id: who.person.id, name: who.person.name }, to: attached.conn });
         return;
       }
+      if (message.t === 'inView' && attached.ready) {
+        // Only a hint for what to draw first, from anyone who may comment (level 1), bounded by the parse, and at
+        // most twice a second per connection.
+        // Inside the half second, the newest one is kept and sent when it ends.
+        const lane = own(room.state.lanes, message.laneId);
+        const now = Date.now();
+        if (!lane?.host || levelOn(room.state, lane, who.person.id) < 1) return;
+        const wait = (attached.inViewAt ?? 0) + IN_VIEW_EVERY_MS - now;
+        if (wait > 0) {
+          const later = this.#inViewLater.get(ws);
+          if (later) { later.laneId = lane.id; later.keys = message.keys; return; }
+          this.#inViewLater.set(ws, { laneId: lane.id, keys: message.keys, timer: setTimeout(() => {
+            const kept = this.#inViewLater.get(ws);
+            this.#inViewLater.delete(ws);
+            if (kept) this.#passInView(ws, kept.laneId, kept.keys);
+          }, wait) });
+          return;
+        }
+        this.#passInView(ws, lane.id, message.keys);
+        return;
+      }
       if (message.t === 'chat') {
         // A lane's conversation with its agent: only for its owner, or people it was shared with who may prompt it.
         const { chat: _was, ...rest } = attached;
@@ -688,7 +731,13 @@ export class CanvasRoom extends DurableObject<Env> {
   #gone(ws: WebSocket): void {
     const attached = ws.deserializeAttachment() as Attached | null;
     if (attached?.stream) return this.#streamLeft(ws, attached);
+    const later = this.#inViewLater.get(ws);
+    if (later) { clearTimeout(later.timer); this.#inViewLater.delete(ws); }
     if (attached?.who.kind === 'person' && attached.ready) {
+      // What they had in view no longer counts on the Mac: an empty hint drops their page there.
+      const room = this.#get(attached.canvasId);
+      const lane = attached.inViewLane ? own(room.state.lanes, attached.inViewLane) : undefined;
+      if (lane?.host) this.#text(this.ctx.getWebSockets(`host:${lane.host}`), { t: 'inViewHint', laneId: lane.id, keys: [], from: `${attached.who.person.id}/${attached.conn}` });
       this.#toOthers(ws, { t: 'left', conn: attached.conn });
       this.#glance(this.#get(attached.canvasId), ws);
       if (attached.chat || attached.conversations?.length) this.#tellChatWatch(this.#get(attached.canvasId), ws);

@@ -1,4 +1,4 @@
-import { representativeWebScreens, webTemplateGroups } from '@avec/protocol';
+import { own, DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf, subjectKey, webTemplateGroups } from '@avec/protocol';
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -162,7 +162,7 @@ export function App({ store, controller }: { store: CanvasStore; controller: Vie
 }
 
 function ProjectCanvas({ store, controller, project }: { store: CanvasStore; controller: ViewportController; project: string | undefined }) {
-  const { state, rev, revs, source, status, imageBase, listening, online, you, shown, reporting, chatWords } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { state, rev, revs, source, status, imageBase, listening, online, you, shown, reporting, chatWords, stoppedSims } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [openingTitle] = useState(() => document.title.replace(/\s*· Avec$/, '') || 'Project');
   const [storage] = useState(() => projectStorage(`${location.pathname}:${project ?? 'fixture'}`));
   const [seen] = useState(() => createSeenStore(storage));
@@ -251,7 +251,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   /** The newest iteration still being built or waiting for a pick. */
   const activeTakes = openIterations(state, laneId)[0];
   const [appearance, setAppearance] = useState<'light' | 'dark' | 'both'>(() => { const a = storage.getItem('appearance'); return a === 'dark' || a === 'both' ? a : 'light'; });
-  const viewKey = `${laneId ?? ''}:${view}:${appearance}`;
+  /** `own`: the project's own simulator, exact. A size by name, or `all` side by side (size previews, docs/FAST-CAPTURE.md). */
+  const [deviceSize, setDeviceSize] = useState<string>(() => storage.getItem('device-size') ?? 'own');
+  const viewKey = `${laneId ?? ''}:${view}:${appearance}:${deviceSize}`;
 
   // The state is changed in place, so `rev` is what says it changed, and `revs` which part: what depends on
   // threads only is not worked out again when a still arrives, and the layout not when a comment does.
@@ -273,19 +275,69 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   },[laneId,map,webRuntime.preview]);
   const shownScreens = useMemo(()=>source !== 'daemon' ? new Set(map?.screens.map(s=>s.id)) : representativeWebScreens(map,webExamples,new Set(Object.values(state.threads).filter(t=>t.anchor.laneId===laneId && (t.status==='open' || selection?.kind==='thread' && selection.threadId===t.id)).flatMap(t=>t.anchor.screenId ? [t.anchor.screenId] : []))),[map,webExamples,state,revs.threads,laneId,selection,source]);
   const outlineMap = useMemo(()=>map ? {...map,screens:map.screens.filter(s=>shownScreens.has(s.id))} : map,[map,shownScreens]);
+  /** The sizes this project has pictures at, smallest first, once any size preview exists; and the exact one's. */
+  const { sizes, ownSize } = useMemo(() => {
+    const stills = laneId ? framesAsOf(state, laneId, picked ?? undefined) : [];
+    // The Duo is offered as soon as the map has it: choosing it is what boots its simulator.
+    const duo = !!map?.app.devices?.some(g => g.family === 'duo');
+    // Other sizes are drawn when someone chooses one, so the map's sizes are offered before any picture of them exists.
+    const offered = map?.app.previewHost ? mapSizes(map).map(s => s.name) : [];
+    if (!stills.some(f => f.subject.size) && !duo && !offered.length) return { sizes: [] as string[], ownSize: undefined };
+    const names = new Set([...stills.flatMap(f => { const n = sizeOf(f); return n ? [n] : []; }), ...(duo ? DUO_SIZES : []), ...offered]);
+    return { sizes: SIZE_ORDER.filter(n => names.has(n)), ownSize: stills.map(f => f.subject.size ? undefined : sizeOf(f)).find(Boolean) };
+  }, [state, revs.frames, laneId, picked, map]);
   const frames = useMemo(() => {
     if (!laneId || !lane) return [];
     let stills = framesAsOf(state, laneId, picked ?? undefined);
     const reference = selection?.kind === 'thread' ? state.frames[state.threads[selection.threadId]?.anchor.web?.referenceFrameId ?? ''] : undefined;
     if (reference && reference.laneId === laneId) stills = stills.map(f => f.subject.screenId === reference.subject.screenId && f.subject.stateId === reference.subject.stateId && (f.subject.appearance ?? 'light') === (reference.subject.appearance ?? 'light') && !f.subject.flowId ? reference : f);
     const all = liveWeb ? withWebFrames(stills, map, lane, versions[0]?.id ?? '') : stills;
-    return all.filter(f => appearance === 'both' || (f.subject.appearance ?? 'light') === appearance).filter(f=>f.subject.flowId || !map?.screens.some(s=>s.id===f.subject.screenId && s.webTemplate) || shownScreens.has(f.subject.screenId)).map(f => f.web && webSizes[f.id] ? { ...f, viewport: webSizes[f.id]! } : f);
-  }, [state, revs.frames, revs.threads, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance]);
+    const sized = (f: Frame) => deviceSize === 'all' || (deviceSize === 'own' || !sizes.includes(deviceSize) ? !f.subject.size : (sizeOf(f) ?? deviceSize) === deviceSize);
+    return all.filter(sized).filter(f => appearance === 'both' || (f.subject.appearance ?? 'light') === appearance).filter(f=>f.subject.flowId || !map?.screens.some(s=>s.id===f.subject.screenId && s.webTemplate) || shownScreens.has(f.subject.screenId)).map(f => f.web && webSizes[f.id] ? { ...f, viewport: webSizes[f.id]! } : f);
+  }, [state, revs.frames, revs.threads, laneId, lane, picked, map, versions, webSizes, liveWeb, shownScreens, selection, appearance, deviceSize, sizes]);
   const threads = useMemo(() => (laneId ? threadsOf(state, laneId) : []), [state, revs.threads, laneId]);
   // Since this viewer's last visit. Looking at a frame now clears its dot, not its place in this list.
   const changed = useMemo(() => changedSinceLook(state, frames, seen.atOpen), [state, revs.frames, frames, seen]);
   const openFrames = useMemo(() => framesWithOpenThreads(threads, frames), [threads, frames]);
+  // What is on screen is drawn first after a change: the daemon is told, a moment after the canvas settles.
+  const inViewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const sendInView = useCallback((shown: readonly Frame[]) => {
+    clearTimeout(inViewTimer.current);
+    if (!laneId) return;
+    // The Duo chosen (or all sizes) asks for its pictures even before there are any.
+    const duoAsked = (deviceSize === 'all' || deviceSize.startsWith('iPhone Duo')) && sizes.some(n => n.startsWith('iPhone Duo'));
+    // The size chosen (every size, for all of them) is asked for even before there are pictures of it: the Mac draws
+    // another size only when someone wants it.
+    const chosen = deviceSize === 'all' ? sizes.filter(n => n !== ownSize && !n.startsWith('iPhone Duo')) : deviceSize !== 'own' && sizes.includes(deviceSize) && !deviceSize.startsWith('iPhone Duo') ? [deviceSize] : [];
+    inViewTimer.current = setTimeout(() => {
+      const keys = [...new Set([...shown.filter(f => f.laneId === laneId).map(f => subjectKey(f.subject)), ...(duoAsked ? [`screen:*@${deviceSize === 'all' ? DUO_SIZES[0] : deviceSize}`] : []), ...chosen.map(n => `screen:*@${n}`)])];
+      lastInView.current = { laneId, keys };
+      store.sendInView(laneId, keys);
+    }, 250);
+  }, [store, laneId, deviceSize, sizes, ownSize]);
+  // Said again every few minutes while the page is open: the Mac forgets a page's view after ten quiet minutes.
+  const lastInView = useRef<{ laneId: string; keys: string[] } | undefined>(undefined);
+  useEffect(() => {
+    const again = setInterval(() => { const last = lastInView.current; if (last) store.sendInView(last.laneId, last.keys); }, 4 * 60_000);
+    return () => clearInterval(again);
+  }, [store]);
   /* eslint-enable react-hooks/exhaustive-deps */
+
+  // Another size shows its older picture, dimmed, until this version's is drawn: the project's own size of the same
+  // screen is newer than it.
+  const behind = useMemo(() => {
+    const out = new Set<Id>();
+    if (!laneId) return out;
+    const n = (id: Id) => own(state.versions, id)?.n ?? 0;
+    const ownAt = new Map<string, number>();
+    for (const f of framesAsOf(state, laneId, picked ?? undefined)) if (!f.subject.size && !f.subject.flowId) ownAt.set(subjectKey(f.subject), n(f.versionId));
+    for (const f of frames) {
+      if (!f.subject.size || f.subject.size.startsWith('iPhone Duo')) continue;
+      const own = ownAt.get(subjectKey({ ...f.subject, size: undefined }));
+      if (own !== undefined && own > n(f.versionId)) out.add(f.id);
+    }
+    return out;
+  }, [state, revs.frames, laneId, picked, frames]);
 
   // While "changed" is on, what it showed stays, even as it is looked at. New changes join it.
   const kept = useRef<Set<Id>>(new Set());
@@ -962,6 +1014,21 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // so to its owner's own pages only; Fix installs or updates the plugin, and the chat is then restarted to load it.
   const notReporting = source === 'daemon' && laneId ? reporting?.[laneId] : undefined;
   const [fixingClaude, setFixingClaude] = useState(false);
+  // A hot reload stopped this project's preview host and its simulator will not start it again until it restarts:
+  // the owner restarts it from here (Avec never restarts a project's own simulator by itself). Builds go on meanwhile.
+  const simStopped = source === 'daemon' && !!laneId && !!stoppedSims?.[laneId];
+  const [restartingSim, setRestartingSim] = useState(false);
+  const restartSim = useCallback(async () => {
+    if (!laneId) return;
+    setRestartingSim(true);
+    try {
+      const r = await fetch(`${imageBase}/simulators/restart`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ laneId }) }).catch(() => undefined);
+      const body = (await r?.json().catch(() => ({}))) as { error?: string } | undefined;
+      if (!r?.ok) say(body?.error ?? 'Avec did not answer. The simulator was not restarted.', 'error');
+    } finally {
+      setRestartingSim(false);
+    }
+  }, [laneId, imageBase, say]);
   const fixClaude = useCallback(async () => {
     if (!laneId) return;
     setFixingClaude(true);
@@ -1649,6 +1716,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       style={{ '--dock-left': `${dock.left}px`, '--dock-right': `${dock.right}px`, '--dock-bottom': `${dock.bottom}px`, '--rail-w-right': `${railW}px` } as React.CSSProperties}
     >
       <Surface
+        onVisible={sendInView}
         localImages={source === 'daemon'}
         web={(liveWeb || display === 'full' && source === 'daemon' && picked === null && tool !== 'diff') && map?.app.web ? { ...webRuntime, savedOnly: webSnapshots || picked !== null || tool === 'inspect', enableLive: () => { setWebSnapshots(false); if (tool === 'inspect') { setTool('select'); setWebMode('browse'); } }, examples:exampleGroups, chooseExample, mode: tool === 'inspect' ? 'inspect' : tool === 'note' ? 'comment' : webMode, browse: () => setWebMode('browse'), resize: (id, width, height) => { setWebSizes(s => { const next = { ...s, [id]: { width, height } }; storage.setItem('web-sizes', JSON.stringify(next)); return next; }); }, pick: (placed, region) => { select({ kind: 'frame', frameId: placed.frame.id, key: placed.key, region }); } } : undefined}
         presence={hub}
@@ -1671,6 +1739,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         strokes={strokes}
         media={media}
         compares={compares}
+        behind={behind}
         tool={tool}
         inkColor={ink}
         onStroke={onStroke}
@@ -1946,7 +2015,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         </div>
       )}
 
-      {lane && !(narrow && (panels.navigator || rightTab !== null)) && <Tools appearance={appearance} onAppearance={a => { setAppearance(a); storage.setItem('appearance', a); select(null); }} display={display} onDisplay={next => switchView(next === 'full' ? 'full' : 'grid')} controller={controller} onFit={fitAll} tool={tool} onTool={setTool} ink={ink} onInk={chooseInk} onUndo={undoId ? undo : undefined} />}
+      {lane && !(narrow && (panels.navigator || rightTab !== null)) && <Tools appearance={appearance} onAppearance={a => { setAppearance(a); storage.setItem('appearance', a); select(null); }} sizes={sizes} ownSize={ownSize} deviceSize={deviceSize} onDeviceSize={v => { setDeviceSize(v); storage.setItem('device-size', v); select(null); }} display={display} onDisplay={next => switchView(next === 'full' ? 'full' : 'grid')} controller={controller} onFit={fitAll} tool={tool} onTool={setTool} ink={ink} onInk={chooseInk} onUndo={undoId ? undo : undefined} />}
       {toast ? (
         <div className="hint" data-tone={toast.tone} role={toast.tone === 'error' ? 'alert' : 'status'}>{toast.text}</div>
       ) : hint ? (
@@ -2001,7 +2070,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           ) : null}
         </Anchored>
       )}
-      {(raised || shownPick || running.length > 0 || huddleNotice || newerAvec || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0 || !!notReporting) && (
+      {(raised || shownPick || running.length > 0 || huddleNotice || newerAvec || (activeTakes && !takesOpen) || runAsks.length > 0 || shownOffers.length > 0 || !!notReporting || simStopped) && (
         <div className="mac-notices" role="status">
           {shownOffers.slice(0, 2).map((d) => (
             <div key={d.id} className="mac-notice">
@@ -2016,6 +2085,15 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               </button>
             </div>
           ))}
+          {simStopped && (
+            <div className="mac-notice">
+              <span className="dot" data-kind="waiting" />
+              <span className="mac-notice-text">The simulator stopped after a hot reload.</span>
+              <button type="button" className="text-button" data-strong disabled={restartingSim} onClick={() => void restartSim()}>
+                {restartingSim ? 'Restarting…' : 'Restart it'}
+              </button>
+            </div>
+          )}
           {notReporting && (
             <div className="mac-notice" data-quiet={notReporting === 'restart' || undefined}>
               <span className="dot" data-kind={notReporting === 'restart' ? 'done' : 'waiting'} />
