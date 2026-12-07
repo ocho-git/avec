@@ -150,7 +150,9 @@ test('npm run release:key makes the key once, yours alone, writes its public hal
     mkdirSync(join(repo, 'scripts'), { recursive: true });
     mkdirSync(join(repo, 'packages/daemon/src'), { recursive: true });
     for (const f of ['make-release-key.mjs', 'release-paths.mjs']) cpSync(join(root, 'scripts', f), join(repo, 'scripts', f));
-    const empty = readFileSync(join(root, 'packages/daemon/src/release-key.ts'), 'utf8');
+    // A scratch release-key.ts with no key yet, whatever key this checkout holds.
+    const empty = readFileSync(join(root, 'packages/daemon/src/release-key.ts'), 'utf8').replace(/^export const RELEASE_PUBLIC_KEY: string \| undefined = .*;$/m, 'export const RELEASE_PUBLIC_KEY: string | undefined = undefined;');
+    assert.match(empty, /= undefined;$/m);
     writeFileSync(source, empty);
     const run = (key: string) => spawnSync(process.execPath, [join(repo, 'scripts/make-release-key.mjs')], { env: { ...process.env, AVEC_RELEASE_KEY: key }, encoding: 'utf8' });
     // A link that looks outside but points into the repository is refused before anything is written.
@@ -172,6 +174,11 @@ test('npm run release:key makes the key once, yours alone, writes its public hal
     const finished = run(key);
     assert.equal(finished.status, 0, finished.stderr);
     assert.equal(/= ("-----BEGIN PUBLIC KEY-----\\n[^"]+")/.exec(readFileSync(source, 'utf8'))?.[1], pem);
+    // With a key already in release-key.ts, another key is never made.
+    const other = run(join(away, 'other/signing-key.pem'));
+    assert.notEqual(other.status, 0);
+    assert.match(other.stderr, /already holds a public key/);
+    assert.ok(!existsSync(join(away, 'other/signing-key.pem')));
     // A folder that was there already keeps its own permissions.
     mkdirSync(join(away, 'shared'), { mode: 0o755 });
     writeFileSync(source, empty);
