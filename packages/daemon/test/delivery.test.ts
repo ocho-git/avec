@@ -11,6 +11,7 @@ import { Approvals } from '../src/approvals.ts';
 import { Lanes } from '../src/lanes.ts';
 import { checkZipEntries, unsafeEntry } from '../src/share.ts';
 import { Store } from '../src/store.ts';
+import { avecGit } from '../src/git.ts';
 
 const dirs: string[] = [];
 const temp = (name: string) => {
@@ -443,12 +444,12 @@ test('a worktree lane whose folder is gone is retired: hidden, its refs gone, no
   sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '-b', 'gone', tree);
   const wt = lanes.laneAt(tree, true)!;
   assert.equal(wt.project, lane.id, 'shown under its project');
-  assert.ok(sh(lane.repoRoot, 'git', 'for-each-ref', `refs/avec/${wt.id}/`).length > 0, 'it kept a first version');
+  assert.ok(avecGit(lane.repoRoot, ['for-each-ref', `refs/avec/${wt.id}/`]).length > 0, 'it kept a first version');
   sh(lane.repoRoot, 'git', 'worktree', 'remove', '--force', tree);
   assert.equal(lanes.syncVersion(store.state.lanes[wt.id]!), undefined, 'no error for a folder that is gone');
   assert.equal(lanes.retireGone(), 1);
   assert.ok(store.state.lanes[wt.id]!.retiredAt);
-  assert.equal(sh(lane.repoRoot, 'git', 'for-each-ref', `refs/avec/${wt.id}/`), '', 'its refs are gone');
+  assert.equal(avecGit(lane.repoRoot, ['for-each-ref', `refs/avec/${wt.id}/`]), '', 'its refs are gone');
   assert.equal(lanes.retireGone(), 0, 'once');
   const detached = join(temp('worktrees'), 'detached');
   sh(lane.repoRoot, 'git', 'worktree', 'add', '-q', '--detach', detached);

@@ -11,6 +11,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { commentsOf, replyLimit, signedText, type DeviceKey, type Lane, type Op, type ServerMessage } from '@avec/protocol';
 import { deviceIdOf } from '../src/devices.ts';
 import { startDaemon, Store, type Daemon } from '../src/index.ts';
+import { avecGit } from '../src/git.ts';
 
 const dirs: string[] = [];
 const temp = (name: string) => {
@@ -125,7 +126,7 @@ test('a turn that changes files becomes a version, with shell-made changes found
   ]);
   assert.equal(state.running.s1, undefined);
   // The tree is kept on a private ref and can be read back; the person's own index is untouched.
-  assert.equal(sh(repo, 'git', 'show', `${version.ref}:made-by-shell.txt`), 'hello');
+  assert.equal(avecGit(repo, ['cat-file', 'blob', `${version.ref}:made-by-shell.txt`]).trim(), 'hello');
   assert.equal(sh(repo, 'git', 'diff', '--cached', '--name-only'), '');
   // The working copy shows the turn's own changes, plus Avec's folder, which the daemon made at registration.
   assert.match(sh(repo, 'git', 'status', '--short'), /^M Pill\.swift\n\?\? \.avec\/\n\?\? made-by-shell\.txt$/m);

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import type { Actor, Iteration, Lane } from '@avec/protocol';
+import { avecGit } from '../src/git.ts';
 import { Iterations, askedFor, oneLine, parseDirections } from '../src/iterate.ts';
 import { Lanes } from '../src/lanes.ts';
 import { Store } from '../src/store.ts';
@@ -116,9 +117,11 @@ test('takes are planned, built side by side, and kept apart from the lane', asyn
   assert.equal(store.state.versions[a.versionId!]!.laneId, a.id);
   assert.deepEqual(store.state.versions[a.versionId!]!.files.map((f) => f.path), ['Pill.swift']);
   assert.equal(store.state.laneVersions[lane.id]!.length, 1);
-  // Each take is in its own worktree, and kept on a private ref.
+  // Each take is in its own worktree, and kept on a private ref in Avec's own repository, never the project's.
   assert.ok(existsSync(join(iterations.takesDir, it.id, 'A', 'Pill.swift')));
-  assert.match(sh(lane.repoRoot, 'git', 'show-ref'), new RegExp(`refs/avec/takes/${it.id}/A`));
+  assert.match(avecGit(lane.repoRoot, ['show-ref']), new RegExp(`refs/avec/takes/${it.id}/A`));
+  assert.doesNotMatch(sh(lane.repoRoot, 'git', 'show-ref'), /refs\/avec/);
+  assert.doesNotMatch(sh(lane.repoRoot, 'git', 'worktree', 'list'), /takes/);
   assert.equal(readFileSync(join(lane.repoRoot, 'Pill.swift'), 'utf8'), 'let shape = "plain"\n');
 });
 
@@ -138,8 +141,8 @@ test('picking a take brings its change into the lane as a new version and clears
   assert.equal(v.summary, 'Picked B: Square: a square pill');
   assert.ok(!existsSync(join(iterations.takesDir, it.id)));
   assert.doesNotMatch(sh(lane.repoRoot, 'git', 'worktree', 'list'), /takes/);
-  // The losers stay as refs.
-  assert.match(sh(lane.repoRoot, 'git', 'show-ref'), new RegExp(`refs/avec/takes/${it.id}/A`));
+  // The losers stay as refs, in Avec's own repository.
+  assert.match(avecGit(lane.repoRoot, ['show-ref']), new RegExp(`refs/avec/takes/${it.id}/A`));
   // The person's own index is untouched: the change is in the working copy only.
   assert.equal(sh(lane.repoRoot, 'git', 'diff', '--cached', '--name-only'), '');
 });

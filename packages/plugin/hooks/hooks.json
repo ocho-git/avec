@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" 4000",
+            "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/bin/node-hook.sh\" hook.mjs 4000 tools",
             "timeout": 5
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" 4000",
+            "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/bin/tool-hook.sh\"",
             "timeout": 5
           }
         ]
@@ -25,11 +25,10 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write|NotebookEdit",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" 4000",
+            "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/bin/tool-hook.sh\"",
             "timeout": 5
           }
         ]
@@ -40,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" 4000",
+            "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/bin/node-hook.sh\" hook.mjs 4000 tools",
             "timeout": 5
           }
         ]
@@ -51,12 +50,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" 9000",
+            "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/bin/node-hook.sh\" hook.mjs 9000 tools",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/wait.mjs\"",
+            "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/bin/node-hook.sh\" wait.mjs",
             "asyncRewake": true,
             "timeout": 604800
           }

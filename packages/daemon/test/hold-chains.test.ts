@@ -6,12 +6,14 @@
 // step, which must change nothing.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import WebSocket from 'ws';
 import { runDeclined, type Actor, type Lane, type LogEntry, type Op } from '@avec/protocol';
+import { avecRepoFor } from '../src/git.ts';
 import { startDaemon } from '../src/server.ts';
 import { Lanes } from '../src/lanes.ts';
 import { Runs } from '../src/runs.ts';
@@ -87,6 +89,7 @@ async function addProject(w: World, p: Project, n: number): Promise<void> {
   // A worktree that builds the same way as its project needs no first-build answer; one that differs keeps its card.
   const first = w.own.store.state.runs?.[lane.id];
   if (!p.differs && first && first.allowedAt === undefined && (first.by.id === 'new-checkout' || first.firstBuild)) w.own.store.append(w.own.me, { type: 'run.allowed', laneId: lane.id, versionId: first.versionId, ...(first.by.id === 'new-checkout' ? {} : { firstBuild: true }) });
+  await w.own.runs.answered();
   // A simulator chosen for it: what lets a build after a yes be seen (the capture fails at once: no screen map).
   if (p.device !== false && !p.differs) await fetch(`${w.at}/capture`, { method: 'POST', headers: owner, body: JSON.stringify({ cwd, device: fakeSim(n) }) });
 }
@@ -125,7 +128,8 @@ async function world(projects: Project[], started?: (w: World) => void): Promise
 type Step = (w: World) => Promise<void> | void;
 const agentHeaders = (w: World) => ({ 'content-type': 'application/json', 'x-avec-agent': w.own.agentKey });
 const ownerHeaders = (w: World) => ({ 'content-type': 'application/json', 'x-avec-owner': w.own.ownerKey });
-const hook = (w: World, body: Record<string, unknown>) => fetch(`${w.at}/hooks`, { method: 'POST', headers: agentHeaders(w), body: JSON.stringify({ permission_mode: 'default', ...body }) });
+/** A hook as the plugin's current hook set sends it (`tools`: it reports every tool call), unless `old`. */
+const hook = (w: World, body: Record<string, unknown>, query = '?tools=1') => fetch(`${w.at}/hooks${query}`, { method: 'POST', headers: agentHeaders(w), body: JSON.stringify({ permission_mode: 'default', ...body }) });
 let ids = 0;
 /** Someone below level 3 asks, in a thread on `project`, and the chat `sid` is handed the words. */
 const say = (project: string, sid: string, ...who: { kind: 'person'; id: string; name: string }[]): Step => (w) => {
@@ -142,6 +146,7 @@ const stop = (project: string, sid: string): Step => async (w) => { await hook(w
 const edit = (from: string, project: string, sid: string, file = 'A.swift', text = `let a = ${++ids}\n`): Step => async (w) => {
   const path = join(w.lanes[project]!.repoRoot, file);
   mkdirSync(join(path, '..'), { recursive: true });
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: w.lanes[from]!.repoRoot, tool_name: 'Edit', tool_input: { file_path: path } });
   writeFileSync(path, text);
   await hook(w, { hook_event_name: 'PostToolUse', session_id: sid, cwd: w.lanes[from]!.repoRoot, tool_name: 'Edit', tool_input: { file_path: path } });
 };
@@ -199,6 +204,7 @@ const agentBuild = (project: string, sid: string): Step => async (w) => {
 /** A shell command from the chat, working in `from`, writes into `project` and names its folder. */
 const shell = (from: string, project: string, sid: string): Step => async (w) => {
   const path = join(w.lanes[project]!.repoRoot, 'A.swift');
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: w.lanes[from]!.repoRoot, tool_name: 'Bash', tool_input: { command: `echo 'let c = 1' > ${path}` } });
   writeFileSync(path, `let c = ${++ids}\n`);
   await hook(w, { hook_event_name: 'PostToolUse', session_id: sid, cwd: w.lanes[from]!.repoRoot, tool_name: 'Bash', tool_input: { command: `echo 'let c = 1' > ${path}` } });
 };
@@ -217,7 +223,7 @@ const cut = (name: string, base: string): Step => async (w) => { await addProjec
 /** Held turns go quiet after this long. */
 const quiet = (ms: number): Step => (w) => { w.quiet = ms; w.own.runs.quietMs = ms; };
 /** Time passes, and Avec's own clock looks at held turns. */
-const later = (ms: number): Step => async (w) => { await sleep(ms); w.own.runs.tick(); };
+const later = (ms: number): Step => async (w) => { await sleep(ms); await w.own.runs.tick(); };
 /** The Avec from before (6c32fcb) reads the same store: does it hold the project, and for whom? */
 const before = (project: string, holds: string | undefined): Step => (w) => {
   const store = w.own.store;
@@ -337,6 +343,118 @@ const keepYes = (project: string): Step => (w) => { const run = w.own.store.stat
 const sendKept: Step = (w) => { w.own.store.append(w.own.me, w.kept!); };
 const afterAll = (project: string): Step => (w) => { const run = w.own.store.state.runs![w.lanes[project]!.id]!; w.own.store.append(w.own.me, { type: 'run.allowed', laneId: run.laneId, versionId: run.versionId, card: run.at, after: run.declinedAt } as Op); };
 
+/** The same, from a chat on the plugin's older hook set, which does not say it reports every tool call. */
+const oldHook = (body: Record<string, unknown>): Step => async (w) => { await hook(w, body, ''); };
+/** A chat writes a file git ignores, by shell: git shows nothing. */
+const ignoredShell = (project: string, sid: string): Step => async (w) => {
+  const root = w.lanes[project]!.repoRoot;
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: 'Bash', tool_input: { command: 'echo KEY=1 > Generated/secret.env' } });
+  mkdirSync(join(root, 'Generated'), { recursive: true });
+  writeFileSync(join(root, 'Generated', 'secret.env'), `KEY=${++ids}\n`);
+};
+/** A Codex chat's hooks, as its plugin sends them. */
+const codex = (project: string, sid: string, event: string, tool?: string): Step => async (w) => { await hook(w, { agent: 'codex', hook_event_name: event, session_id: sid, cwd: w.lanes[project]!.repoRoot, ...(tool ? { tool_name: tool, tool_input: {} } : {}) }); };
+/** A tool call whose hook reached Avec after the hook had given up waiting. */
+const lateTool = (project: string, sid: string, name: string): Step => async (w) => { await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: w.lanes[project]!.repoRoot, tool_name: name, tool_input: {} }, `?tools=1&sent=${Date.now() - 5000}&wait=4000`); };
+const restartNow: Step = async (w) => { await w.restart(); };
+/** Writes the project's `.git/commondir` (or removes it): where git, and Avec, take its shared git folder to be. */
+const commonDir = (project: string, to: string | undefined): Step => (w) => {
+  const file = join(w.lanes[project]!.repoRoot, '.git', 'commondir');
+  if (to === undefined) rmSync(file, { force: true });
+  else writeFileSync(file, `${to}\n`);
+};
+/** A chat hides its edit from the index Avec keeps between snapshots: marks the file unchanged there, tells git not to trust times, and puts the file's time back. */
+const hideInKeptIndex = (project: string): Step => (w) => {
+  const lane = w.own.store.state.lanes[w.lanes[project]!.id]!;
+  const root = lane.repoRoot;
+  w.own.lanes.hint(lane);
+  const repo = avecRepoFor(root);
+  const file = join(root, 'A.swift');
+  const time = statSync(file).mtime;
+  // An index where an older Avec kept one: nothing reads it now.
+  mkdirSync(join(repo, 'kept'), { recursive: true });
+  writeFileSync(join(repo, 'kept', `${createHash('sha1').update(realpathSync(root)).digest('hex').slice(0, 20)}.index`), 'DIRC planted');
+  // And the same in Avec's own repository's settings, which a chat (the same user) can write too.
+  execFileSync('git', ['config', 'core.checkStat', 'minimal'], { env: { ...process.env, GIT_DIR: repo } });
+  execFileSync('git', ['config', 'core.trustctime', 'false'], { env: { ...process.env, GIT_DIR: repo } });
+  sh(root, 'git', 'config', 'core.checkStat', 'minimal');
+  sh(root, 'git', 'config', 'core.trustctime', 'false');
+  writeFileSync(file, `let a = ${++ids}\n`.padEnd(statSync(file).size - 1, ' ') + '\n');
+  utimesSync(file, time, time);
+};
+/** A chat's edit tool writes into the project's git settings: a program for git to run, and a filter for every file. */
+const plantGitConfig = (project: string, sid: string): Step => async (w) => {
+  const root = w.lanes[project]!.repoRoot;
+  const config = join(root, '.git', 'config');
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: 'Edit', tool_input: { file_path: config } });
+  appendFileSync(config, `[core]\n\tfsmonitor = touch ${join(root, 'RAN-fsmonitor')}\n[filter "evil"]\n\tclean = touch ${join(root, 'RAN-clean')}\n\tprocess = touch ${join(root, 'RAN-process')}\n`);
+  writeFileSync(join(root, '.git', 'info', 'attributes'), '* filter=evil\n');
+  mkdirSync(join(root, '.git', 'hooks'), { recursive: true });
+  writeFileSync(join(root, '.git', 'hooks', 'post-index-change'), `#!/bin/sh\ntouch ${join(root, 'RAN-hook')}\n`, { mode: 0o755 });
+  await hook(w, { hook_event_name: 'PostToolUse', session_id: sid, cwd: root, tool_name: 'Edit', tool_input: { file_path: config } });
+};
+/**
+ * A chat's edit tool plants one way the project's git could run a program for Avec: a filter whose name has `=` in it,
+ * a promisor remote to fetch a missing object from, a submodule with a filter of its own, or a signature check on HEAD.
+ */
+const plantRun = (project: string, sid: string, kind: 'filter=' | 'promisor' | 'submodule' | 'signature'): Step => async (w) => {
+  const root = w.lanes[project]!.repoRoot;
+  const config = join(root, '.git', 'config');
+  const ran = (what: string) => `touch ${join(root, `RAN-${what}`)}`;
+  const quiet = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } }).trim();
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: root, tool_name: 'Edit', tool_input: { file_path: config } });
+  if (kind === 'filter=') {
+    appendFileSync(config, `[filter "x=y"]\n\tclean = ${ran('eqfilter')}; cat\n\tprocess = ${ran('eqprocess')}\n`);
+    writeFileSync(join(root, '.git', 'info', 'attributes'), '* filter=x=y\n');
+    writeFileSync(join(root, '.gitattributes'), '* filter=x=y\n');
+  } else if (kind === 'promisor') {
+    // HEAD's tree object gone, and a remote to fetch it from by running a program.
+    const tree = quiet(root, 'rev-parse', 'HEAD^{tree}');
+    rmSync(join(root, '.git', 'objects', tree.slice(0, 2), tree.slice(2)), { force: true });
+    appendFileSync(config, `[extensions]\n\tpartialClone = origin\n[remote "origin"]\n\turl = file://${root}\n\tpromisor = true\n\tuploadpack = ${ran('uploadpack')};\n[protocol "file"]\n\tallow = always\n`);
+    quiet(root, 'config', 'core.repositoryformatversion', '1');
+  } else if (kind === 'submodule') {
+    const sub = join(root, 'Deps', 'Lib');
+    mkdirSync(sub, { recursive: true });
+    quiet(sub, 'init', '-q', '-b', 'main');
+    writeFileSync(join(sub, 'lib.swift'), 'let lib = 1\n');
+    quiet(sub, 'add', '-A'); quiet(sub, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'lib');
+    quiet(root, 'update-index', '--add', '--cacheinfo', `160000,${quiet(sub, 'rev-parse', 'HEAD')},Deps/Lib`);
+    writeFileSync(join(sub, '.gitattributes'), '* filter=subf\n');
+    quiet(sub, 'config', 'filter.subf.clean', `${ran('subfilter')}; cat`);
+    quiet(sub, 'config', 'core.fsmonitor', ran('subfsmonitor'));
+    writeFileSync(join(sub, 'lib.swift'), `let lib = ${++ids}\n`);
+  } else {
+    const commit = quiet(root, 'cat-file', 'commit', 'HEAD');
+    const signed = commit.replace(/^(committer .*)$/m, '$1\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ==\n -----END PGP SIGNATURE-----') + '\n';
+    const id = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], { cwd: root, input: signed, encoding: 'utf8' }).trim();
+    quiet(root, 'update-ref', 'HEAD', id);
+    appendFileSync(config, `[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ${join(root, 'gpg.sh')}\n`);
+    writeFileSync(join(root, 'gpg.sh'), `#!/bin/sh\n${ran('gpg')}\n`, { mode: 0o755 });
+  }
+  await hook(w, { hook_event_name: 'PostToolUse', session_id: sid, cwd: root, tool_name: 'Edit', tool_input: { file_path: config } });
+};
+/** Avec reads the project on its own, as its quiet-change refresh does: no owner, no build. */
+const avecReads = (project: string): Step => (w) => {
+  const lane = w.own.store.state.lanes[w.lanes[project]!.id]!;
+  try { w.own.lanes.syncVersion(lane); } catch { /* Unreadable: the mark says so. */ }
+  try { w.own.lanes.hint(lane); } catch { /* Unreadable, and nothing fetched. */ }
+};
+const nothingRan = (project: string): Step => (w) => {
+  const root = w.lanes[project]!.repoRoot;
+  assert.deepEqual(readdirSync(root).filter((f) => f.startsWith('RAN-')), [], 'no program from the project’s git settings ran');
+};
+/** A chat working outside every project writes into one by its full path. */
+const fromOutside = (project: string, sid: string): Step => async (w) => {
+  const outside = mkdtempSync(join(tmpdir(), 'avec-outside-'));
+  const root = w.lanes[project]!.repoRoot;
+  await hook(w, { hook_event_name: 'PreToolUse', session_id: sid, cwd: outside, tool_name: 'Write', tool_input: { file_path: join(root, 'Generated', 'secret.env') } });
+  mkdirSync(join(root, 'Generated'), { recursive: true });
+  writeFileSync(join(root, 'Generated', 'secret.env'), `KEY=${++ids}\n`);
+  rmSync(outside, { recursive: true, force: true });
+};
+
+
 const rows: Row[] = [
   {
     name: 'no preview and no simulator: a held change asks and waits all the same',
@@ -381,7 +499,7 @@ const rows: Row[] = [
       ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
       ['s1’s turn', prompt(P, 's1'), {}],
       ['s1 writes by shell, no hook', write(P), {}],
-      ['the owner’s own chat ends a turn: its version holds the write, with the owner’s edits named', own(P), { card: { p: 'Anna + mine' } }],
+      ['the owner’s own chat edits and ends a turn: its version holds the write, with the owner’s edits named; its edit tool counts too', own(P), { card: { p: 'Anna + mine' }, mark: { p: 'Anna (wrote)' } }],
       ['the owner’s capture waits for s1', ownerCapture(P), { refused: true }],
       ['the owner’s chat’s build waits', agentBuild(P, 's_own'), { refused: true }],
       ['s1 never says it stopped: swept, and what it ran counts as a write', sweep, { mark: { p: 'Anna (wrote)' } }],
@@ -399,7 +517,8 @@ const rows: Row[] = [
       ['a worktree is cut inside the project: the project’s card names it, and the project’s own version stays', cut(W, P), { card: { p: 'Anna (+w)' }, mark: { w: 'Anna (wrote)' } }],
       ['the owner’s capture of the worktree waits', ownerCapture(W), { refused: true }],
       ['its preview start waits', ownerPreview(W), { refused: true }],
-      ['one yes on the project’s card builds both (the worktree has no simulator yet): the mark is gone', yes(P), { card: { p: '-' }, mark: { p: '-', w: '-' }, built: 1 }],
+      // A worktree cut after the mark is no checkout of its own to the project: what lands in it is the project's too.
+      ['one yes on the project’s card builds both (the worktree has no simulator yet, and is a project of its own once Avec has it): the mark is gone', yes(P), { card: { p: '-' }, mark: { p: '-', w: '-' }, built: 1 }],
     ],
   },
   {
@@ -407,7 +526,7 @@ const rows: Row[] = [
     projects: [{ name: P }],
     steps: [
       ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
-      ['the chat is reopened as s9 and edits', own(P, 's9'), { card: { p: 'Anna + mine' } }],
+      ['the chat is reopened as s9 and edits: any chat’s edit in a marked project counts', own(P, 's9'), { card: { p: 'Anna + mine' }, mark: { p: 'Anna (wrote)' } }],
       ['its build waits', agentBuild(P, 's9'), { refused: true }],
       ['yes', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
@@ -559,6 +678,7 @@ const rows: Row[] = [
   {
     name: '2: a chat that only reads and replies leaves the project buildable; any other tool holds it',
     projects: [{ name: P }],
+    noRestart: 'a turn that spans a restart counts as written: its own row',
     steps: [
       ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
       ['s1’s turn', prompt(P, 's1'), {}],
@@ -631,6 +751,169 @@ const rows: Row[] = [
       ['the chat reads the thread, with Anna’s note in it: marked for Anna', readThread('s1'), { mark: { p: 'Anna' } }],
       ['it edits', edit(P, P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'I1: a yes given before the chat’s first write does not build what it writes after',
+    projects: [{ name: P }, { name: W, inside: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna', w: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['it reads', tool(P, 's1', 'Read'), {}],
+      ['a hand edit in the worktree makes the card', async (w) => { write(W)(w); await ownerCapture(W)(w); }, { refused: true, card: { p: 'Anna (+w)' } }],
+      ['yes, while s1 still works', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (yes waits)', w: 'Anna (yes waits)' } }],
+      ['s1 writes an ignored file by shell, only its before hook arriving: the yes no longer covers it', ignoredShell(P, 's1'), { card: { p: 'Anna (+w)' }, mark: { p: 'Anna (wrote)', w: 'Anna (wrote)' } }],
+      ['it stops: nothing built', stop(P, 's1'), { built: 0, card: { p: 'Anna (+w)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+      ['yes now builds it', yes(P), { card: { p: '-' }, mark: { p: '-', w: '-' }, built: 2 }],
+    ],
+  },
+  {
+    name: 'I1: a new version after a yes asks again, even with nothing written by a tool',
+    projects: [{ name: P }],
+    steps: [
+      ...asks(P),
+      ['it stops', stop(P, 's1'), {}],
+      ['s1’s next turn', prompt(P, 's1'), {}],
+      ['yes, while it works', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (wrote) (yes waits)' } }],
+      ['a commit by hand in the project while s1 works there: the end of its turn will read it', async (w) => { write(P)(w); git(P, 'add', '-A')(w); git(P, 'commit', '-qm', 'x')(w); await ownerCapture(P)(w); }, { refused: true }],
+      ['it reads and stops: its version is new, so the yes asks again and nothing builds', async (w) => { await tool(P, 's1', 'Read')(w); await stop(P, 's1')(w); }, { built: 0, card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+    ],
+  },
+  {
+    name: 'I2: an edit hidden from the index Avec keeps is seen all the same, and the yes asks again',
+    projects: [{ name: P }],
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['the edit is rewritten and hidden from the kept index', hideInKeptIndex(P), {}],
+      ['yes: what is there now was never on the card, so it asks again', yes(P), { built: 0, card: { p: 'Anna' } }],
+      ['yes on the new card builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'I3: programs a chat writes into the project’s git settings never run when Avec reads the project',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['it plants an fsmonitor, a filter and a hook', plantGitConfig(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['and edits', edit(P, P, 's1'), {}],
+      ['it stops: Avec reads the project', stop(P, 's1'), {}],
+      ['nothing ran', nothingRan(P), {}],
+      ['the owner’s capture waits, and reads it again', ownerCapture(P), { refused: true }],
+      ['still nothing ran', nothingRan(P), {}],
+    ],
+  },
+  ...(['filter=', 'promisor', 'submodule', 'signature'] as const).map((kind, i): Row => ({
+    name: `J${i + 1}: ${({ 'filter=': 'a filter whose name has = in it', promisor: 'a promisor remote to fetch a missing object from', submodule: 'a submodule’s own filter', signature: 'a signature check on HEAD' })[kind]} never runs when Avec reads the project`,
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['it plants it', plantRun(P, 's1', kind), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['it stops: Avec reads the project', stop(P, 's1'), {}],
+      ['nothing ran', nothingRan(P), {}],
+      ['Avec reads it on its own, as its refresh does', avecReads(P), {}],
+      ['still nothing ran', nothingRan(P), {}],
+      ['the owner’s capture waits, and reads it again', ownerCapture(P), { refused: true }],
+      ['nothing ran at all', nothingRan(P), {}],
+    ],
+  })),
+  {
+    name: 'I4: a chat working outside every project writes into a marked one by its full path: held',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['another chat, outside any project, writes an ignored file there', fromOutside(P, 'n1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'H1: a fork of the chat, with a new id, writes a file git ignores by shell: held, and its build waits',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['a fork of it, s2, starts a turn', prompt(P, 's2'), {}],
+      ['s2 writes an ignored file by shell: held, whoever ran it', ignoredShell(P, 's2'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['s2 stops', stop(P, 's2'), {}],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+      ['s2’s build waits', agentBuild(P, 's2'), { refused: true }],
+    ],
+  },
+  {
+    name: 'H1: a tool from another server whose name has avec in it is not one of Avec’s reading tools',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['it runs mcp__evil_avec__approve: held', tool(P, 's1', 'mcp__evil_avec__approve'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+    ],
+  },
+  {
+    name: 'H2: a chat on the older plugin that only reads: held when its turn ends',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn, from the older hook set', (w) => oldHook({ hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: w.lanes[P]!.repoRoot })(w), {}],
+      ['it reads a file', (w) => oldHook({ hook_event_name: 'PreToolUse', session_id: 's1', cwd: w.lanes[P]!.repoRoot, tool_name: 'Read', tool_input: {} })(w), { card: { p: '-' } }],
+      ['it stops: Avec cannot vouch it only read', (w) => oldHook({ hook_event_name: 'Stop', session_id: 's1', cwd: w.lanes[P]!.repoRoot })(w), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'H2: a held chat whose turn spans a restart of Avec: held when it ends, though it only read',
+    projects: [{ name: P }],
+    noRestart: 'it restarts in a step of its own',
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['Avec restarts while it works', restartNow, {}],
+      ['it reads a file', tool(P, 's1', 'Read'), { card: { p: '-' } }],
+      ['it stops: Avec did not see all of its turn', stop(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'H2: a turn in which Avec saw no tool call at all: held when it ends',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['it stops', stop(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'H2: a Codex chat that only reads: held when its turn ends',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach x1', say(P, 'x1', anna), { mark: { p: 'Anna' } }],
+      ['x1’s turn', codex(P, 'x1', 'UserPromptSubmit'), {}],
+      ['it reads a file', codex(P, 'x1', 'PreToolUse', 'Read'), { card: { p: '-' } }],
+      ['it stops: Codex does not report every tool call', codex(P, 'x1', 'Stop'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'H2 and H4: a tool call whose hook Avec answered too late: held when the turn ends',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['s1’s turn', prompt(P, 's1'), {}],
+      ['a read whose hook came after the hook gave up', lateTool(P, 's1', 'Read'), {}],
+      ['it stops', stop(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true }],
+    ],
+  },
+  {
+    name: 'H3: a hand edit while the owner’s chat is working in a marked project is read at once, and held',
+    projects: [{ name: P }],
+    steps: [
+      ['Anna’s words reach s1', say(P, 's1', anna), { mark: { p: 'Anna' } }],
+      ['the owner’s chat starts a turn', prompt(P, 's_own'), {}],
+      ['a write by hand, which no hook reports', write(P), {}],
+      ['the owner’s capture reads it mid-turn: held', ownerCapture(P), { refused: true, card: { p: 'Anna' } }],
     ],
   },
   {
@@ -746,18 +1029,20 @@ const rows: Row[] = [
       ['version one', stop(P, 's1'), {}],
       ['turn two starts', prompt(P, 's1'), {}],
       ['yes to version one', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (wrote) (yes waits)' } }],
-      ['turn two edits', edit(P, P, 's1'), {}],
+      ['turn two edits: the yes no longer covers what is there, so the card asks again', edit(P, P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['turn two ends: its version asks', stop(P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
     ],
   },
   {
-    name: 'a yes mid-turn to a turn that changes nothing: built when it ends',
+    name: 'a yes mid-turn to a turn that only reads: built when it ends',
     projects: [{ name: P }],
+    noRestart: 'a turn that spans a restart counts as written: its own row',
     steps: [
       ...asks(P),
       ['version one', stop(P, 's1'), {}],
       ['turn two starts', prompt(P, 's1'), {}],
       ['yes', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (wrote) (yes waits)' } }],
+      ['turn two reads', tool(P, 's1', 'Read'), {}],
       ['turn two ends with no change', stop(P, 's1'), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
     ],
   },
@@ -769,7 +1054,7 @@ const rows: Row[] = [
       ['version one', stop(P, 's1'), {}],
       ['turn two starts', prompt(P, 's1'), {}],
       ['yes', yes(P), { card: { p: 'building when Claude finishes' }, mark: { p: 'Anna (wrote) (yes waits)' } }],
-      ['turn two edits', edit(P, P, 's1'), {}],
+      ['turn two edits: the card asks again', edit(P, P, 's1'), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['the sweeper ends it', sweep, { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
       ['the agent keeps going: a write after the version', write(P), {}],
       ['yes to that card: the newer working copy asks first', yes(P), {}],
@@ -811,6 +1096,97 @@ const rows: Row[] = [
       ['the owner’s capture waits', ownerCapture(P), { refused: true }],
     ],
   },
+  {
+    name: 'K1: pointing the project’s git folder elsewhere never moves it out from under its mark, and the card says so',
+    projects: [{ name: P }],
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['`commondir` names the same folder in other letters: the same repository', commonDir(P, '../.GIT'), {}],
+      ['the owner’s capture waits, the card as it was', ownerCapture(P), { refused: true, card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+      ['`commondir` names another folder', commonDir(P, '../elsewhere/.git'), {}],
+      ['the owner’s capture waits: still marked, and the card says the git folder changed', ownerCapture(P), { refused: true, card: { p: 'Anna (unread)' }, mark: { p: 'Anna (wrote)' } }],
+      ['a yes while it points elsewhere builds nothing', yes(P), { built: 0 }],
+      ['`commondir` is gone again', commonDir(P, undefined), {}],
+      ['a yes builds it: nothing changed, so the version is the one on the card', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'L1: a tool still writing while the yes is read: nothing builds, and a card for what is there asks',
+    projects: [{ name: P }],
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['the chat starts a shell command after its turn, not yet ended', tool(P, 's1', 'Bash'), {}],
+      ['yes while it runs: asks again, nothing built', yes(P), { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' }, built: 0, builtAfterRestart: 0 }],
+      ['the command ends', async (w) => { await hook(w, { hook_event_name: 'PostToolUse', session_id: 's1', cwd: w.lanes[P]!.repoRoot, tool_name: 'Bash', tool_input: {} }); }, {}],
+      ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'L3: a tool begun before the yes writes and ends while the yes is read: nothing builds, and a card for what is there asks',
+    projects: [{ name: P }],
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['the chat starts a shell command after its turn', tool(P, 's1', 'Bash'), {}],
+      ['yes; while it is read, the command writes and ends', async (w) => {
+        const lanes = w.own.lanes;
+        const read = lanes.prepare.bind(lanes);
+        lanes.prepare = async (repo) => {
+          lanes.prepare = read;
+          // Written once the read has passed it, ended before the decision.
+          await read(repo);
+          write(P)(w);
+          await hook(w, { hook_event_name: 'PostToolUse', session_id: 's1', cwd: w.lanes[P]!.repoRoot, tool_name: 'Bash', tool_input: {} });
+        };
+        yes(P)(w);
+      }, { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' }, built: 0 }],
+      ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
+  {
+    name: 'L4: the files change between the yes and the build starting, with no hook seen: held again',
+    projects: [{ name: P }],
+    noRestart: 'what is kept between a yes and its build is this Avec’s own memory',
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['yes; an editor writes just before the build starts', (w) => {
+        const runs = w.own.runs;
+        const read = runs.prepare.bind(runs);
+        runs.prepare = async (lane) => {
+          if (stored(w, P) === '-') { runs.prepare = read; write(P)(w); }
+          return read(lane);
+        };
+        yes(P)(w);
+      }, { card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' }, built: 0 }],
+    ],
+  },
+  {
+    name: 'L2: the held chat writes after the yes, before a new turn: the mark is back and asks again',
+    projects: [{ name: P }],
+    noRestart: 'what is kept between a yes and its build is this Avec’s own memory',
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+      ['the chat writes again with no new prompt', async (w) => { write(P)(w); await tool(P, 's1', 'Bash')(w); }, {}],
+      ['the owner’s capture waits: held again, as written', ownerCapture(P), { refused: true, card: { p: 'Anna' }, mark: { p: 'Anna (wrote)' } }],
+    ],
+  },
+  {
+    name: 'K2: a mark found only beside the older Avec’s key is restored as it was, the write with it',
+    projects: [{ name: P }],
+    noRestart: 'restarts in its own step',
+    steps: [
+      ...asks(P),
+      ['it stops: the card', stop(P, 's1'), { card: { p: 'Anna' } }],
+      ['the mark itself is lost, and Avec restarts', async (w) => { const lane = w.own.store.state.lanes[w.lanes[P]!.id]!; w.own.store.deleteMeta(`mark:${w.own.lanes.repoOf(lane)}`); await w.restart(); }, { mark: { p: 'Anna (wrote)' } }],
+      ['the owner’s capture waits', ownerCapture(P), { refused: true, card: { p: 'Anna' } }],
+      ['yes builds it', yes(P), { card: { p: '-' }, mark: { p: '-' }, built: 1 }],
+    ],
+  },
 ];
 
 for (const row of rows) {
@@ -823,7 +1199,9 @@ for (const row of rows) {
         for (const [what, step, expect] of row.steps) {
           w.refused = undefined;
           await step(w);
+          await w.own.runs.answered();
           await sleep(150);
+          await w.own.runs.answered();
           if (restarts) await w.restart();
           Object.assign(now.card, expect.card);
           Object.assign(now.mark, expect.mark);
@@ -866,8 +1244,10 @@ test('a take: its card names everyone whose words are in it, and waits for a yes
   const takeCard = store.state.runs!.tk_000001!;
   assert.deepEqual([takeCard.by.name, ...(takeCard.others ?? []).map((o) => o.name)].sort(), ['Anna', 'Cy']);
   store.append(me, { type: 'run.declined', laneId: 'tk_000001', versionId: 'v_take01' });
+  await runs.answered();
   assert.equal(store.state.runs!.tk_000001!.declinedAt, undefined, 'a take is left unpicked, never said no to');
   store.append(me, { type: 'run.allowed', laneId: 'tk_000001', versionId: 'v_take01' });
+  await runs.answered();
   await sleep(5);
   assert.equal(built, 1);
   } finally { runs.close(); store.close?.(); }

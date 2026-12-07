@@ -6,7 +6,8 @@
 // counters cannot see (a constant, a stored property, an asset). Measured in docs/spikes/7-coverage.md.
 //
 // Reading the source instead does not work: by name every screen reaches every other through navigation.
-import { execFile, execFileSync } from 'node:child_process';
+import { avecGit } from '../git.ts';
+import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -262,6 +263,17 @@ export class Records {
     writeFileSync(this.#file('ran', subject), JSON.stringify({ tree, ran: read.ran } satisfies Record_));
     if (!existsSync(this.#file('all', tree))) writeFileSync(this.#file('all', tree), JSON.stringify(read.all));
   }
+  /** Every tree a still of this lane was drawn from: kept in Avec's repository while the record is (git.ts `tidyAvecRepo`). */
+  trees(): string[] {
+    const trees = new Set<string>();
+    let names: string[] = [];
+    try { names = readdirSync(this.#dir); } catch { return []; }
+    for (const name of names) {
+      if (name.startsWith('all-')) trees.add(name.slice(4, -'.json'.length));
+      else if (name.startsWith('ran-')) try { trees.add((JSON.parse(readFileSync(join(this.#dir, name), 'utf8')) as Record_).tree); } catch { /* Half written: its tree is in an `all-` name too. */ }
+    }
+    return [...trees];
+  }
   /** Forgets a still's record, so it is retaken at the next change. */
   drop(subject: string): void {
     rmSync(this.#file('ran', subject), { force: true });
@@ -270,7 +282,7 @@ export class Records {
 
 const show = (root: string, tree: string, path: string): string | undefined => {
   try {
-    return execFileSync('git', ['show', `${tree}:${path}`], { cwd: root, encoding: 'utf8', maxBuffer: 50_000_000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return avecGit(root, ['cat-file', 'blob', `${tree}:${path}`], { maxBuffer: 50_000_000 });
   } catch {
     return undefined;
   }
@@ -303,7 +315,7 @@ export function retakes(root: string, records: Records, tree: string, subjects: 
     let changes = diffs.get(record.tree);
     if (!changes) {
       try {
-        changes = parseDiff(execFileSync('git', ['diff', '-U0', '--no-renames', '--no-color', '--no-ext-diff', record.tree, tree], { cwd: root, encoding: 'utf8', maxBuffer: 200_000_000 }));
+        changes = parseDiff(avecGit(root, ['diff', '-U0', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', record.tree, tree]));
       } catch {
         answers.set(subject.key, 'the source it was drawn from is gone');
         continue;

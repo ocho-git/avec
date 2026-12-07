@@ -1,5 +1,5 @@
 {
   "mcpServers": {
-    "avec": { "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/tools.mjs"] }
+    "avec": { "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/node-hook.sh", "tools.mjs"] }
   }
 }

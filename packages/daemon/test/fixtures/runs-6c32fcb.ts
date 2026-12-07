@@ -10,7 +10,9 @@
 // the agent's own `build_app`. The log says the build waits (`run.waiting`); the Mac's owner, or someone at level 3
 // here, says yes (`run.allowed`), checked on this Mac, and it builds, takes its stills and restarts the preview as usual.
 import { judgedAs, laneOfTake, levelOn, ownsLane, type Comment, type Id, type Lane, type LogEntry, type Take, type Version } from '@avec/protocol';
-import { git, snapshot } from '../../src/git.ts';
+import { execFileSync } from 'node:child_process';
+import { snapshot } from '../../src/git.ts';
+const git = (root: string, args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 import type { Lanes } from '../../src/lanes.ts';
 import type { Store } from '../../src/store.ts';
 
