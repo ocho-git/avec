@@ -4,7 +4,7 @@
 // room, never code: another Mac's still is read from the room's copy, and this Mac's own is packed the same way first,
 // so two equal screens compare equal.
 import sharp, { type Sharp } from 'sharp';
-import { baseFrameOf, framesOf, isBaseFrame, movedRegions, readDetails, subjectKey, type ElementRegion, type Frame, type Id, type LogEntry } from '@avec/protocol';
+import { baseFrameOf, framesOf, MAX_ROOM_PICTURE_BYTES, isBaseFrame, movedRegions, readDetails, subjectKey, type ElementRegion, type Frame, type Id, type LogEntry } from '@avec/protocol';
 import { compareStills, statusBarPoints, type Difference } from './capture/diff.ts';
 import type { Lanes } from './lanes.ts';
 import { roomCopy } from './share.ts';
@@ -23,12 +23,22 @@ const HASH = /^[0-9a-f]{32}$/, HOST = /^host_[A-Za-z0-9]{3,40}$/;
 const MAX_SIDE = 16383, MAX_PIXELS = 48_000_000;
 /** A base picture that could not be had is asked for again this many times, a little later each time. */
 const RETRIES = 5, RETRY_MS = 15_000;
+/** After a lane moves or is dated, a repository's stills wait this long, so a base that flips is compared once. */
+const SETTLE_MS = 3_000;
+/** Differences kept by the two pictures compared: a base that comes back is not fetched and compared again. */
+const KEPT_RESULTS = 500;
 
 export class Comparisons {
   #queue = new Set<Id>();
   #tries = new Map<Id, number>();
   /** Base pictures the room did not give, until when: stills that share one do not each ask for it again. */
   #missing = new Map<string, number>();
+  /** Base pictures that are not ones to read or decode: never asked for again. */
+  #never = new Set<string>();
+  /** `own hash > base hash` to how they differ, newest last. */
+  #results = new Map<string, Difference>();
+  /** Repositories whose stills are compared again once lanes settle. */
+  #settling = new Map<string, ReturnType<typeof setTimeout>>();
   #timers = new Set<ReturnType<typeof setTimeout>>();
   #running: Promise<void> | undefined;
   #stopped = false;
@@ -38,12 +48,14 @@ export class Comparisons {
   private readonly room: () => Room | undefined;
 
   private readonly retryMs: number;
+  private readonly settleMs: number;
 
-  constructor(store: Store, lanes: Lanes, room: () => Room | undefined, retryMs = RETRY_MS) {
+  constructor(store: Store, lanes: Lanes, room: () => Room | undefined, retryMs = RETRY_MS, settleMs = SETTLE_MS) {
     this.store = store;
     this.lanes = lanes;
     this.room = room;
     this.retryMs = retryMs;
+    this.settleMs = settleMs;
   }
 
   /** For `store.subscribe`: which of this Mac's stills to compare (again) after an entry. */
@@ -54,7 +66,7 @@ export class Comparisons {
       // A checkout joins its repository, moves branch, or the room dates it or takes its date away: the base may
       // have changed, so every one of this Mac's stills in that repository, again.
       const repo = op.type === 'lane.registered' ? op.lane.repo : state.lanes[op.laneId]?.repo;
-      if (repo) for (const lane of Object.values(state.lanes)) if (lane.repo === repo) this.#lane(lane.id);
+      if (repo) this.#settle(repo);
       return;
     }
     for (const frame of framesOf(op)) {
@@ -71,6 +83,18 @@ export class Comparisons {
     }
   };
 
+  /** A repository's stills, compared again once its lanes have been still a moment: the base as it is then wins. */
+  #settle(repo: string): void {
+    if (this.#stopped) return;
+    clearTimeout(this.#settling.get(repo));
+    const timer = setTimeout(() => {
+      this.#settling.delete(repo);
+      for (const lane of Object.values(this.store.state.lanes)) if (lane.repo === repo) this.#lane(lane.id);
+    }, this.settleMs);
+    timer.unref?.();
+    this.#settling.set(repo, timer);
+  }
+
   /** Every one of this Mac's stills in a repository, as when it starts sharing: those compared with today's base are skipped. */
   sweep(): void {
     for (const lane of Object.values(this.store.state.lanes)) if (lane.repo) this.#lane(lane.id);
@@ -78,7 +102,7 @@ export class Comparisons {
 
   /** Settles once nothing waits to be compared (for tests). */
   async idle(): Promise<void> {
-    while (this.#running) await this.#running;
+    while (this.#running || this.#settling.size) await (this.#running ?? new Promise((r) => setTimeout(r, this.settleMs)));
   }
 
   stop(): void {
@@ -86,6 +110,10 @@ export class Comparisons {
     this.#queue.clear();
     this.#tries.clear();
     this.#missing.clear();
+    this.#never.clear();
+    this.#results.clear();
+    for (const t of this.#settling.values()) clearTimeout(t);
+    this.#settling.clear();
     for (const t of this.#timers) clearTimeout(t);
     this.#timers.clear();
   }
@@ -152,7 +180,21 @@ export class Comparisons {
    */
   async #difference(frame: Frame, base: Frame): Promise<Difference | 'later' | 'never'> {
     if (frame.image.hash === base.image.hash) return { ratio: 0, boxes: [] };
-    if (!HASH.test(frame.image.hash) || !HASH.test(base.image.hash)) return 'never';
+    if (!HASH.test(frame.image.hash) || !HASH.test(base.image.hash) || this.#never.has(base.image.hash)) return 'never';
+    const key = `${frame.image.hash}>${base.image.hash}`;
+    const kept = this.#results.get(key);
+    if (kept) return kept;
+    const found = await this.#measure(frame, base);
+    if (found === 'no host') return 'never';
+    if (found === 'never') this.#never.add(base.image.hash);
+    else if (found !== 'later') {
+      this.#results.set(key, found);
+      if (this.#results.size > KEPT_RESULTS) this.#results.delete(this.#results.keys().next().value!);
+    }
+    return found;
+  }
+
+  async #measure(frame: Frame, base: Frame): Promise<Difference | 'later' | 'never' | 'no host'> {
     const own = this.store.image(frame.image.hash);
     if (!own) return 'later';
     const skip = frame.source === 'web' ? 0 : statusBarPoints;
@@ -161,9 +203,10 @@ export class Comparisons {
     if (local) return compareStills(local, own, frame.image.scale, skip);
     // Another Mac's: the room's copy of it, and this one packed as the room would keep it.
     const baseHost = this.store.state.lanes[base.laneId]?.host;
-    if (baseHost !== undefined && !HOST.test(baseHost)) return 'never';
+    // A host that is not one: not asked for, now or later, but the picture is not marked as bad.
+    if (baseHost !== undefined && !HOST.test(baseHost)) return 'no host';
     if ((this.#missing.get(base.image.hash) ?? 0) > Date.now()) return 'later';
-    const bytes = await this.room()?.fromRoom(`images/${base.image.hash}${baseHost ? `?host=${baseHost}` : ''}`, 8_000_000);
+    const bytes = await this.room()?.fromRoom(`images/${base.image.hash}${baseHost ? `?host=${baseHost}` : ''}`, MAX_ROOM_PICTURE_BYTES);
     if (!bytes) { this.#missing.set(base.image.hash, Date.now() + this.retryMs); return 'later'; }
     this.#missing.delete(base.image.hash);
     const ours = sharp(await roomCopy(own, frame.image.width));

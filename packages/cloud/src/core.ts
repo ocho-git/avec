@@ -105,7 +105,12 @@ export function closes(who: Who | undefined, target: { person: string } | { host
 /** How recent a real sign-in must be to approve what an agent does: a day. A stolen session cookie alone is not enough. */
 export const APPROVAL_SIGN_IN_MS = 24 * 3600_000;
 
+/** A lane may come onto a default branch, and be dated, at most this often: a flapping base is held back. */
+const MAX_DATINGS = 3, DATING_WINDOW_MS = 10 * 60_000;
+
 export class Room {
+  /** When each lane was dated lately (`#dateLanes`), in memory: a room that wakes starts again. */
+  #datings = new Map<Id, number[]>();
   readonly canvasId: string;
   #state: CanvasState = emptyState();
   get state(): CanvasState {
@@ -174,17 +179,23 @@ export class Room {
    */
   #dateLanes(now: number): LogEntry[] {
     const seen = this.state.seenAt ?? {};
-    const lanes = Object.values(this.state.lanes).filter((l) => l.repo);
-    const clear = lanes.filter((l) => !onDefaultBranch(l) && seen[l.id] !== undefined);
-    const date = lanes.filter((l) => onDefaultBranch(l) && seen[l.id] === undefined);
-    // Several at once (a wake after this was added): in the order the log put each on a default branch, a
-    // millisecond apart and no later than now.
+    // Every dated lane that is no longer a default-branch checkout of the repository, one that dropped `repo` too.
+    const clear = Object.values(this.state.lanes).filter((l) => seen[l.id] !== undefined && !onDefaultBranch(l));
+    // A lane that came onto a default branch too often lately waits: a flapping lane gets no date, so it is not the
+    // base, and the log does not grow with every flip. It is dated at a later pass once it settles.
+    const recent = (id: Id) => (this.#datings.get(id) ?? []).filter((t) => t > now - DATING_WINDOW_MS);
+    const date = Object.values(this.state.lanes).filter((l) => onDefaultBranch(l) && seen[l.id] === undefined && recent(l.id).length < MAX_DATINGS);
+    // Several at once (a wake after this was added): in the order the log put each on a default branch.
     const order = date.length > 1 ? this.#onDefaultSince(new Set(date.map((l) => l.id))) : new Map<Id, number>();
     date.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || (a.id < b.id ? -1 : 1));
+    // Dates never tie and never go back: each a millisecond after the newest so far, ending at now when they fit.
+    const newest = Math.max(-Infinity, ...Object.values(seen));
+    const first = Math.max(now - (date.length - 1), newest + 1);
     const ops: [number, Op][] = [
       ...clear.map((l): [number, Op] => [now, { type: 'lane.seen', laneId: l.id, cleared: true }]),
-      ...date.map((l, i): [number, Op] => [now - (date.length - 1 - i), { type: 'lane.seen', laneId: l.id }]),
+      ...date.map((l, i): [number, Op] => [first + i, { type: 'lane.seen', laneId: l.id }]),
     ];
+    for (const l of date) this.#datings.set(l.id, [...recent(l.id), now]);
     // Each stored on its own; one that fails stops the rest, which are put right next time. What was kept is sent.
     const out: LogEntry[] = [];
     for (const [at, op] of ops) {
@@ -203,7 +214,7 @@ export class Room {
     const all = this.#base ? [...(this.#storage.since?.(0) ?? this.#entries)] : this.#entries;
     for (const e of all) {
       if (e.op.type !== 'lane.registered' || !ids.has(e.op.lane.id)) continue;
-      if (!onDefaultBranch({ ...e.op.lane, repo: e.op.lane.repo ?? 'x' })) since.delete(e.op.lane.id);
+      if (!onDefaultBranch(e.op.lane)) since.delete(e.op.lane.id);
       else if (!since.has(e.op.lane.id)) since.set(e.op.lane.id, e.seq);
     }
     return since;
@@ -360,9 +371,9 @@ export class Room {
       }
       try {
         appended.push(this.#append(taken));
+        if (taken.op.type === 'lane.registered') appended.push(...this.#dateLanes(now));
         // Its date, when it is on a default branch, or its date taken away. A date that cannot be stored now is put
         // right the next time a lane comes, or when the room wakes.
-        if (taken.op.type === 'lane.registered') appended.push(...this.#dateLanes(now));
       } catch (error) {
         console.error(`canvas ${this.canvasId}: entry ${entry.seq} from ${host} not taken: ${error instanceof Error ? error.message : String(error)}`);
         // Storage failed: nothing of it was kept, and the Mac must send it again. Its place stays where it was,
@@ -377,6 +388,8 @@ export class Room {
         this.#storage.setMark?.(host, upTo);
       }
     }
+    // A lane held back earlier that has settled since gets its date with whatever comes next from any Mac.
+    if (appended.length) appended.push(...this.#dateLanes(now));
     return { reply: { t: 'forwarded', upTo, ...(refused.length ? { refused } : {}) }, appended, refused };
   }
 
