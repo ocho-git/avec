@@ -225,6 +225,21 @@ Adding a modifier or a subview changes the concrete type behind `some View`. The
 - **Ids from a viewer, the room or the log** are read with `own()`, and the new timers (drawing what was asked for, the Duo going idle) run inside `guarded()`.
 - **Nothing crosses projects:** what is in view, the chosen sizes, the last redraw, live content and each host's folder are kept per project, and a room's hint for a project this Mac does not share there is dropped.
 
+### Measured with hot reload off (the shipped default, 7 December)
+
+On 792b362 merged with main, through a throwaway daemon (own HOME, AVEC_HOME and port) on the clone, on a simulator made for it:
+
+| What | Seen |
+| --- | --- |
+| First build and capture, no library | 98 stills in about 12.5 min; no `hot-reload` folder, nothing injected |
+| A turn (one edit to NearbySheet), build and capture | 16 exact stills, 167 to 170 s from the save; with all five flows walked again, about 11 min to the end of the capture |
+| A size picked by the owner, drawn by the host without the library | iPhone Air for every screen: 50 previews in 18.4 s; iPhone SE 3, picked while the capture still ran, 50 previews in 13.5 s once it ended |
+| What the owner has in view changed | Nothing to redo: with no library every still of a build is already exact ("no preview changed") |
+| The host ended by hand, then a turn | A build as usual, 16 exact stills in 167 s; no "simulator stopped" notice and no line about a reload (0 in the log), since nothing was reloaded |
+
+- One false failure on the way: the host never read its request folder when `AVEC_HOME` was given in another letter case than the folder on disk (`…/home` for a folder made as `…/HOME`). macOS opens either; the simulator's app does not. My test setup, not a real install; Avec could pass the folder through `realpath` to be safe.
+- The flow "siren-check" failed at step 4 in both turns ("Nothing on screen matches Siren.matchRow"); the stills were unaffected. Not looked into.
+
 ### The reload crash: what is known (7 December, time-boxed, unsolved)
 
 - **It reproduces on demand.** Reloading NearbySheet.swift alone into a freshly launched host with IncidentDetail's live state open crashed it 3 of 3 times (twice before the change below and once after it). That is the case to work from.
