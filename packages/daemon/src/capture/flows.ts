@@ -40,24 +40,26 @@ export interface StepCapture extends ScreenCapture {
 }
 
 /** Walks one flow from a fresh launch. Stops at the first step it cannot reach, and says why. */
-export async function walkFlow(sim: Simulator, map: ScreenMap, flow: MapFlow, coverage?: { app: string; root: string }): Promise<StepCapture[]> {
+export async function walkFlow(sim: Simulator, map: ScreenMap, flow: MapFlow, coverage?: { app: string; root: string }, stop?: () => boolean): Promise<StepCapture[]> {
   if (!map.app.bundleId) throw new Error('The map needs "app.bundleId" before flows can be walked.');
   // One set of counters for the whole walk: a step is drawn by everything that ran on the way to it.
   const counters = coverage ? profile() : undefined;
   try {
-    return await walk(sim, map, flow, coverage, counters);
+    return await walk(sim, map, flow, coverage, counters, stop);
   } finally {
     counters?.done();
   }
 }
 
-async function walk(sim: Simulator, map: ScreenMap, flow: MapFlow, coverage: { app: string; root: string } | undefined, counters: ReturnType<typeof profile> | undefined): Promise<StepCapture[]> {
+async function walk(sim: Simulator, map: ScreenMap, flow: MapFlow, coverage: { app: string; root: string } | undefined, counters: ReturnType<typeof profile> | undefined, stop?: () => boolean): Promise<StepCapture[]> {
   await sim.launch(map.app.bundleId!, { ...(map.app.launch ?? {}), ...(counters ? { env: counters.env } : {}) });
   const ranSoFar = async () => (counters && coverage ? await counters.read(coverage.app, coverage.root) : undefined);
   const captures: StepCapture[] = [];
   let current = await sim.capture(1500);
 
   for (const [stepIndex, step] of flow.steps.entries()) {
+    // A newer version waits: the step on screen is kept, the walk goes no further (its flows are walked for that one).
+    if (stepIndex > 0 && stop?.()) break;
     const screen = map.screens.find((s) => s.id === step.screen);
     const title = `${flow.title}: ${screen?.title ?? step.screen}`;
     const subject: FrameSubject = { screenId: step.screen, ...(step.state ? { stateId: step.state } : {}), flowId: flow.id, stepIndex };
@@ -111,7 +113,7 @@ function pick(regions: ElementRegion[], pattern: string): ElementRegion | undefi
 }
 
 /** Walks every flow and logs one frame per step, attached to the lane's newest version. */
-export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, capturedVersion?: Id): Promise<{ frames: Id[]; problems: string[] }> {
+export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim: Simulator, coverage?: { records: Records; app: string }, capturedVersion?: Id, stop?: () => boolean): Promise<{ frames: Id[]; problems: string[] }> {
   const versionId = capturedVersion ?? store.state.laneVersions[lane.id]?.at(-1);
   if (!versionId) throw new Error('The lane has no version to attach stills to.');
   return sim.queue.run(async () => {
@@ -120,9 +122,10 @@ export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim
     const stills = new Stills(store, lane, versionId);
     for (const appearance of captureAppearances(map)) await withAppearance(sim, appearance, async () => {
     for (const flow of map.flows) {
+      if (stop?.()) break;
       let steps: StepCapture[];
       try {
-        steps = await walkFlow(sim, map, flow, coverage && { app: coverage.app, root: lane.repoRoot });
+        steps = await walkFlow(sim, map, flow, coverage && { app: coverage.app, root: lane.repoRoot }, stop);
       } catch (error) {
         // One flow that cannot be walked does not take the others down with it.
         problems.push(`Flow "${flow.id}" could not be walked: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
