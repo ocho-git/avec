@@ -11,4 +11,6 @@ test('a newer version carries forward the files of the round it skips: every fil
   // Three versions in a row while a round runs: the next round names all of them.
   const waiting = carried(carried([file('v2.swift')], [file('v3.swift')]), [file('v4.swift', 'D')]);
   assert.deepEqual(waiting.map((f) => f.path), ['v2.swift', 'v3.swift', 'v4.swift']);
+  // A commit step (the same tree, no files) carries nothing: the waiting round's files stay as they were.
+  assert.deepEqual(carried(waiting, []), waiting);
 });
