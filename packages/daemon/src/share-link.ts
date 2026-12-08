@@ -8,7 +8,7 @@ import { repoClaim } from './git.ts';
 export type LinkState =
   | { phase: 'idle' }
   | { phase: 'starting' }
-  | { phase: 'waiting'; url: string; expires: number }
+  | { phase: 'waiting'; url: string; expires: number; oldLinkOpen?: true }
   | { phase: 'linked' }
   | { phase: 'error'; problem: string };
 
@@ -28,9 +28,13 @@ export class ShareLink {
   /**
    * `canvas`: the one the project's committed file names, suggested on the approve page. `repoRoot`: the project's
    * checkout, whose repository goes with the ask (the room checks it on approval). `own`: to a new canvas of its own.
+   * `old`: the link `own` replaces, closed in the room before the new one is asked for (kept to close later if the
+   * room cannot be reached, so its token is never simply dropped while the room still honours it).
    */
-  start(laneId: string, canvas?: string, repoRoot?: string, own = false): void {
-    if (this.state.phase === 'starting' || this.state.phase === 'waiting') return;
+  start(laneId: string, canvas?: string, repoRoot?: string, own = false, old?: ShareConfig): void {
+    if (old) keepUnlink(this.home, old);
+    // Already asking for this project: asked again the same way, it goes on; asked for its own canvas, it asks anew.
+    if ((this.state.phase === 'starting' || this.state.phase === 'waiting') && (this.laneId !== laneId || this.#own || !own)) return;
     this.cancel();
     this.laneId = laneId;
     this.#canvas = own ? undefined : canvas;
@@ -50,6 +54,8 @@ export class ShareLink {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
       signal: AbortSignal.any([abort.signal, AbortSignal.timeout(15_000)]), redirect: 'error',
     });
+    // Links given up earlier are closed first; none kept (nearly always), nothing waits on it.
+    const oldLinkOpen = readUnlinks(this.home).length > 0 && (await flushUnlinks(this.home, this.request)) > 0;
     const repo = this.#repoRoot ? await repoClaim(this.#repoRoot) : undefined;
     const started = await ask('/api/link/start', { name: hostname().replace(/\.local$/, ''), ...(repo ? { repo } : {}) });
     if (!started.ok) throw Error(`Sharing could not start (${started.status}). Try again.`);
@@ -59,7 +65,7 @@ export class ShareLink {
     const url = new URL(link.url);
     if (this.#canvas) url.searchParams.set('canvas', this.#canvas);
     if (this.#own) url.searchParams.set('new', '1');
-    this.state = { phase: 'waiting', url: url.href, expires: link.expires };
+    this.state = { phase: 'waiting', url: url.href, expires: link.expires, ...(oldLinkOpen ? { oldLinkOpen: true as const } : {}) };
     while (Date.now() < link.expires) {
       await new Promise<void>(resolve => {
         const done = () => { clearTimeout(timer); abort.signal.removeEventListener('abort', done); resolve(); };
@@ -97,6 +103,40 @@ export function forgetShareConfig(home: string, laneId: string): void {
     const file = join(home, name);
     try { if ((JSON.parse(readFileSync(file, 'utf8')) as ShareConfig).laneId === laneId) rmSync(file); } catch { /* None kept. */ }
   }
+}
+
+/** Links this Mac gave up but the room may still honour: closed with their own token when the room can be reached. */
+const UNLINK = 'unlink-pending.json';
+type Unlink = { url: string; token: string };
+function readUnlinks(home: string): Unlink[] {
+  try {
+    const list = JSON.parse(readFileSync(join(home, UNLINK), 'utf8')) as unknown;
+    return Array.isArray(list) ? list.filter((u): u is Unlink => typeof u?.url === 'string' && typeof u?.token === 'string') : [];
+  } catch { return []; }
+}
+function writeUnlinks(home: string, list: Unlink[]): void {
+  const file = join(home, UNLINK);
+  if (!list.length) { rmSync(file, { force: true }); return; }
+  writeFileSync(file + '.tmp', JSON.stringify(list), { mode: 0o600 });
+  chmodSync(file + '.tmp', 0o600); renameSync(file + '.tmp', file);
+}
+export function keepUnlink(home: string, config: ShareConfig): void {
+  if (!config.token) return;
+  const list = readUnlinks(home);
+  if (!list.some((u) => u.token === config.token)) writeUnlinks(home, [...list, { url: config.url, token: config.token }]);
+}
+/** Closes every kept link the room will answer for; returns how many are still open. */
+export async function flushUnlinks(home: string, request: typeof fetch = fetch): Promise<number> {
+  const list = readUnlinks(home);
+  if (!list.length) return 0;
+  const left: Unlink[] = [];
+  for (const u of list) {
+    const closed = await request(new URL(u.url).origin + '/api/host/unlink', { method: 'POST', headers: { authorization: `Bearer ${u.token}` }, signal: AbortSignal.timeout(10_000), redirect: 'error' }).then((r) => r.ok, () => false);
+    if (!closed) left.push(u);
+  }
+  // Kept against what else was added meanwhile.
+  writeUnlinks(home, readUnlinks(home).filter((u) => left.some((l) => l.token === u.token) || !list.some((l) => l.token === u.token)));
+  return left.length;
 }
 
 export function projectShare(home: string, laneId: string): ShareConfig | undefined {

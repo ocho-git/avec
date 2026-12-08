@@ -56,6 +56,9 @@ let linkedFor: { id: string; name: string; email?: string } | 'revoked' = { id: 
 let joins = 0;
 /** What `/api/host/owner` says of the asking project's repository, and the claim and name it was sent. */
 let repoAnswer: string | undefined;
+/** How often a Mac asked `/api/host/owner`; down: the stand-in answers it 503, as a slow or broken room might. */
+let ownerAsks = 0;
+let ownerDown = false;
 let repoSent: { repo?: string; project?: string } = {};
 /** Whom the stand-in's welcome names as the Mac's owner. */
 let welcomeAs: Person = jip;
@@ -64,6 +67,8 @@ before(async () => {
   const allowed = (headers: Record<string, unknown>) => headers.authorization === `Bearer ${secret}`;
   http = createServer(async (req, res) => {
     if (req.url === '/api/host/owner') {
+      ownerAsks++;
+      if (ownerDown) return void res.writeHead(503).end();
       if (!allowed(req.headers) || linkedFor === 'revoked') return void res.writeHead(401).end();
       repoSent = { repo: req.headers['x-avec-repo'] as string | undefined, project: req.headers['x-avec-project'] as string | undefined };
       return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ canvas: 'c1', owner: linkedFor, ...(repoAnswer ? { repo: repoAnswer } : {}) }));
@@ -542,6 +547,45 @@ test('a project of another repository than its canvas holds never joins: told pl
   } finally {
     share.stop();
     repoAnswer = undefined;
+    mine.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('it asks again before every redial: a canvas that no longer holds its repository stops it, and a room that cannot answer does not', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'avec-share-redial-'));
+  const repo = mkdtempSync(join(tmpdir(), 'avec-share-redial-git-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@x' } }).trim();
+  git('init', '-q', '-b', 'main'); writeFileSync(join(repo, 'a'), 'a'); git('add', '-A'); git('commit', '-qm', 'one');
+  const mine = new Store(dir);
+  mine.setMeta('macOwner', 'p_jip');
+  mine.append({ kind: 'system' }, { type: 'lane.registered', lane: { id: 'lane_redial0001', title: 'Kitchen app', platform: 'web', repoRoot: repo, branch: 'main', owner: 'p_local', createdAt: 0 } });
+  const linked: ShareConfig = { url: config.url, canvasId: 'c1', host: 'host_mac', token: secret, laneId: 'lane_redial0001' };
+  // The stand-in takes no linked Mac's socket: each dial drops at once, and the Mac redials, as after a lost line.
+  repoAnswer = 'same';
+  const share = new Share(mine, new Lanes(mine), linked);
+  const asks = ownerAsks, joined = joins;
+  share.start();
+  try {
+    await until(() => joins === joined + 1, 'dialed');
+    assert.equal(ownerAsks, asks + 1);
+    // The room cannot be asked before the redial: it dials anyway, so a slow room never stops people sharing.
+    ownerDown = true;
+    await until(() => joins === joined + 2, 'redialed without an answer');
+    assert.equal(ownerAsks, asks + 2, 'asked before redialing');
+    assert.equal(share.stopped, false);
+    // The canvas holds another repository now: asked before the next redial, it stops and dials no more.
+    ownerDown = false;
+    repoAnswer = 'other';
+    await until(() => share.stopped && !!share.status.repoOther, 'stopped at the redial');
+    assert.equal(ownerAsks, asks + 3);
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(joins, joined + 2, 'it never dialed again');
+  } finally {
+    share.stop();
+    repoAnswer = undefined;
+    ownerDown = false;
     mine.close();
     rmSync(dir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });

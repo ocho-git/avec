@@ -4,7 +4,8 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { repoVerdict } from '@avec/protocol';
+import { MAX_REPO_ROOTS, repoVerdict } from '@avec/protocol';
+import { createHash } from 'node:crypto';
 import { repoClaim } from '../src/git.ts';
 
 const env = { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@x', GIT_CONFIG_GLOBAL: '/dev/null' };
@@ -21,7 +22,7 @@ test('a repository’s claim: its clones, forks and worktrees share it, an unrel
   };
   const app = make('app'), other = make('other');
   git(app, 'commit', '-q', '--allow-empty', '-m', 'two');
-  const appClaim = (await repoClaim(app))!;
+  const appClaim = await repoClaim(app);
   assert.equal(appClaim.roots.length, 1);
   assert.match(appClaim.roots[0]!, /^[0-9a-f]{64}$/);
   assert.equal(appClaim.roots[0]!.includes(git(app, 'rev-list', '--max-parents=0', 'HEAD')), false, 'hashed, not the commit id');
@@ -37,7 +38,7 @@ test('a repository’s claim: its clones, forks and worktrees share it, an unrel
   // Unrelated histories merged in: both roots, and still the same repository as before.
   git(app, 'fetch', '-q', other, 'main');
   git(app, 'merge', '-q', '--allow-unrelated-histories', '-m', 'merge', 'FETCH_HEAD');
-  const merged = (await repoClaim(app))!;
+  const merged = await repoClaim(app);
   assert.equal(merged.roots.length, 2);
   assert.equal(repoVerdict(appClaim.roots, merged), 'same');
   // No commit yet: no roots. A shallow clone: cannot prove, never "another".
@@ -47,6 +48,36 @@ test('a repository’s claim: its clones, forks and worktrees share it, an unrel
   execFileSync('git', ['clone', '-q', '--depth', '1', `file://${app}`, join(top, 'shallow')], { env });
   assert.deepEqual(await repoClaim(join(top, 'shallow')), { roots: [], shallow: true });
   assert.equal(repoVerdict(appClaim.roots, await repoClaim(join(top, 'shallow'))), 'unproven');
-  // Not a checkout: no claim at all.
-  assert.equal(await repoClaim(top), undefined);
+  // Not a checkout, or a history it cannot read: said as unknown, never sent as no claim (an older Mac).
+  assert.deepEqual(await repoClaim(top), { roots: [], unknown: true });
+});
+
+test('past the cap of roots, a claim still holds the root its first-parent line starts from', async (t) => {
+  const top = realpathSync(mkdtempSync(join(tmpdir(), 'avec-repo-many-')));
+  t.after(() => rmSync(top, { recursive: true, force: true }));
+  const app = join(top, 'app');
+  execFileSync('git', ['init', '-q', '-b', 'main', app], { env });
+  // The original root is made to hash after every other: a sort-and-slice would drop it. Found by trying messages.
+  const hash = (id: string) => createHash('sha256').update(`avec-repo-root:${id}`).digest('hex');
+  let original = '';
+  for (let i = 0; ; i++) {
+    git(app, 'commit', '-q', '--allow-empty', '-m', `start ${i}`);
+    original = git(app, 'rev-parse', 'HEAD');
+    if (hash(original) > 'e'.repeat(64)) break;
+    git(app, 'update-ref', '-d', 'refs/heads/main');
+  }
+  const before = (await repoClaim(app)).roots;
+  // Twenty unrelated orphan roots merged in.
+  for (let i = 0; i < MAX_REPO_ROOTS + 4; i++) {
+    git(app, 'checkout', '-q', '--orphan', `o${i}`); git(app, 'commit', '-q', '--allow-empty', '-m', `orphan ${i}`);
+    git(app, 'checkout', '-q', 'main'); git(app, 'merge', '-q', '--allow-unrelated-histories', '-m', `merge ${i}`, `o${i}`);
+  }
+  assert.equal(git(app, 'rev-list', '--max-parents=0', 'HEAD').split('\n').length, MAX_REPO_ROOTS + 5);
+  const claim = await repoClaim(app);
+  assert.equal(claim.roots.length, MAX_REPO_ROOTS);
+  assert.ok(claim.roots.includes(hash(original)), 'the original root stays in');
+  assert.equal(repoVerdict(before, claim), 'same');
+  // A clone of it says the same.
+  execFileSync('git', ['clone', '-q', app, join(top, 'clone')], { env });
+  assert.equal(repoVerdict(before, await repoClaim(join(top, 'clone'))), 'same');
 });

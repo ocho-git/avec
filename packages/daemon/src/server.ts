@@ -1089,11 +1089,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'Expected JSON.' });
           const asked = await readJson(req).catch(() => ({} as Record<string, unknown>));
           // To a canvas of its own: the project's repository is another than its canvas holds (share.ts REPO_OTHER).
-          // Its link there is forgotten here, never resumed; nothing it sent is taken back.
+          // Its link there is closed in the room (later, if the room cannot be reached) and forgotten here, never resumed.
           if (action === 'start' && asked.own === true) {
+            const old = share?.config ?? projectShare(store.dir, laneId);
             if (share) deactivateShare(laneId);
+            link.start(laneId, undefined, lane.repoRoot, true, old);
             forgetShareConfig(store.dir, laneId);
-            link.start(laneId, undefined, lane.repoRoot, true);
           } else if (action === 'start') { if (!share) {
             const saved = projectShare(store.dir, laneId);
             if (saved) { const config = { ...saved, paused: false }; saveShareConfig(store.dir, config); activateShare(config); }

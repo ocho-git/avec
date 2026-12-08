@@ -184,30 +184,38 @@ export class Share {
     // that person never opens the room's socket, so nothing comes down, nothing goes up, and no member sees it online.
     if (this.config.dev) return this.#connect();
     this.#checking = true;
-    void this.askOwner().then((found) => {
-      this.#checking = false;
-      if (this.#stopped) return;
-      // The link no longer stands: nothing to dial, and nothing to retry until the project is shared again.
-      if (found === 'revoked') {
-        this.#lanes.keepOwner(this.config.canvasId);
-        this.#stopped = true;
-        this.#problem = LINK_REVOKED;
-        this.onRefused?.(LINK_REVOKED);
-        return;
-      }
-      // Another repository than the one the canvas holds: nothing of this project goes there.
-      if (this.#repo === 'other') {
-        this.#stopped = true;
-        this.#problem = REPO_OTHER;
-        this.onRefused?.(REPO_OTHER);
-        return;
-      }
-      if (found && found.id !== this.#lanes.macOwner()) {
-        this.#lanes.askOwner(this.config.canvasId, found);
-        return this.holdForOwner();
-      }
-      this.#connect();
-    });
+    void this.#gate().then((go) => { this.#checking = false; if (go) this.#connect(); });
+  }
+
+  /**
+   * Asks the room before each dial, the first and every one after a dropped line: whether the link still stands, the
+   * canvas still holds this project's repository and its owner is still the person this Mac's owner said yes to.
+   * True: dial. A room that cannot be asked (slow, offline, older) is no reason to stop people sharing: then it dials.
+   */
+  async #gate(): Promise<boolean> {
+    const found = await this.askOwner();
+    if (this.#stopped) return false;
+    // The link no longer stands: nothing to dial, and nothing to retry until the project is shared again.
+    if (found === 'revoked') {
+      this.#lanes.keepOwner(this.config.canvasId);
+      this.#stopped = true;
+      this.#problem = LINK_REVOKED;
+      this.onRefused?.(LINK_REVOKED);
+      return false;
+    }
+    // Another repository than the one the canvas holds: nothing of this project goes there.
+    if (this.#repo === 'other') {
+      this.#stopped = true;
+      this.#problem = REPO_OTHER;
+      this.onRefused?.(REPO_OTHER);
+      return false;
+    }
+    if (found && found.id !== this.#lanes.macOwner()) {
+      this.#lanes.askOwner(this.config.canvasId, found);
+      this.holdForOwner();
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -397,7 +405,7 @@ export class Share {
       clearInterval(beat);
       if (this.#ws === ws) this.#welcomed = false;
       if (this.#stopped) return;
-      this.#later(this.#retry, () => this.#connect());
+      this.#later(this.#retry, () => void this.#gate().then((go) => { if (go) this.#connect(); }));
       this.#retry = Math.min(this.#retry * 2, 30_000);
     });
   }

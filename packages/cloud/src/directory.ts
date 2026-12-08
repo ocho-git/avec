@@ -3,7 +3,7 @@
 import { hashSecret, newSecret, type SignedIn } from './identity.ts';
 import type { Person } from './core.ts';
 import type { Cover, Glance } from './glance.ts';
-import { joinRoots, parseRepoClaim, provable, repoVerdict, type RepoClaim, type RepoVerdict } from '@avec/protocol';
+import { joinRoots, parseRepoClaim, parseRoots, provable, repoVerdict, type RepoClaim, type RepoVerdict } from '@avec/protocol';
 
 export interface Sql {
   run(sql: string, ...params: (string | number | null)[]): Promise<void>;
@@ -390,7 +390,7 @@ export class Directory {
   /** The hashed root commits of the repository a canvas holds; undefined until its owner's first project says. */
   async canvasRepo(canvasId: string): Promise<string[] | undefined> {
     const row = await this.#repoTolerant(() => this.#sql.first<{ repo: string | null }>('select repo from canvases where id = ?', canvasId), undefined);
-    try { return parseRepoClaim({ roots: JSON.parse(row?.repo ?? 'null') })?.roots; } catch { return undefined; }
+    try { return parseRoots(JSON.parse(row?.repo ?? 'null')); } catch { return undefined; }
   }
 
   /** Returns whether it is kept: not before migration 0009. */
@@ -405,11 +405,11 @@ export class Directory {
   }
 
   /** For the approve page: how this link's project fits each canvas this person is on. */
-  async linkFit(userCode: string, personId: string): Promise<{ claim: 'roots' | 'none' | 'shallow' | 'old'; fit: Record<string, RepoVerdict> }> {
+  async linkFit(userCode: string, personId: string): Promise<{ claim: 'roots' | 'none' | 'shallow' | 'unknown' | 'old'; fit: Record<string, RepoVerdict> }> {
     const claim = await this.#linkClaim(userCode.trim().toLowerCase());
     const fit: Record<string, RepoVerdict> = {};
     for (const c of await this.canvasesOf(personId)) fit[c.id] = repoVerdict(await this.canvasRepo(c.id), claim);
-    return { claim: !claim ? 'old' : claim.shallow ? 'shallow' : claim.roots.length ? 'roots' : 'none', fit };
+    return { claim: !claim ? 'old' : claim.unknown ? 'unknown' : claim.shallow ? 'shallow' : claim.roots.length ? 'roots' : 'none', fit };
   }
 
   /**
@@ -421,6 +421,7 @@ export class Directory {
     if (verdict === 'open' || verdict === 'same') return undefined;
     if (verdict === 'other') return replace && role === 'owner' && provable(claim) ? undefined : 'This project belongs to another repository than the one this canvas holds. Share it to its own canvas.';
     if (!claim) return 'The Mac asking runs an older Avec that cannot say which repository this project is. Update Avec on that Mac, then share again.';
+    if (claim.unknown) return 'Avec could not read this project’s history in time to tell which repository it is. Try sharing again; if it keeps failing, check that git works in the project.';
     if (claim.shallow) return 'Avec cannot tell which repository this project is: it is a shallow clone. Run git fetch --unshallow in it, then share again.';
     return 'This project has no commit yet, so Avec cannot tell which repository it is. Share it to a new canvas, or commit first.';
   }
@@ -460,6 +461,8 @@ export class Directory {
    * A linked Mac about to share says which repository its project is. `other`: it must not join. A canvas with no
    * repository yet takes this one only from its owner's Mac, and only for the project named like the canvas: so a
    * canvas that two repositories were linked onto before keeps the one it was made for, and the other is refused.
+   * It never widens a canvas's roots: a lane can check out any history (one that merged an unrelated library, say),
+   * so only the owner's own approved link adds roots.
    */
   async hostRepo(host: { canvas: string; owner: Person }, claim: RepoClaim | undefined, project: string): Promise<RepoVerdict> {
     const roots = await this.canvasRepo(host.canvas);
@@ -470,7 +473,6 @@ export class Directory {
       if (!canvas || !project || canvas.name.trim().toLowerCase() !== project.trim().toLowerCase()) return 'open';
       return (await this.#setCanvasRepo(host.canvas, claim.roots)) ? 'same' : 'open';
     }
-    if (verdict === 'same') await this.#setCanvasRepo(host.canvas, joinRoots(roots, claim));
     return verdict;
   }
 
