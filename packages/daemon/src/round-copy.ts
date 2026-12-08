@@ -258,7 +258,7 @@ export class RoundCopies {
     writeFileSync(this.#ignored(lane.id), JSON.stringify(now), { mode: 0o600 });
     const sentences: string[] = [];
     if (left.length || scan.seen > scan.most) {
-      const names = [...new Set(left.sort((a, b) => b.bytes - a.bytes).map((i) => i.rel.split('/').slice(0, 2).join('/')))];
+      const names = [...new Set(left.sort((a, b) => b.bytes - a.bytes).map((i) => (i.kind === 'file' && parentOf(i.rel) ? `${parentOf(i.rel)}/` : i.rel)))];
       sentences.push(`This project ignores more files than a round copies (${maxEntries.toLocaleString('en')} entries, ${Math.round(maxBytes / 1024 / 1024)} MB): left out of the round's copy, largest first: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}${scan.seen > scan.most ? ', and more not looked at' : ''}.`);
     }
     if (scan.unreadable.length) sentences.push(`Avec could not read ${scan.unreadable.length === 1 ? 'an ignored file' : `${scan.unreadable.length} ignored files`}, left out of the round's copy: ${scan.unreadable.slice(0, 5).join(', ')}${scan.unreadable.length > 5 ? ` and ${scan.unreadable.length - 5} more` : ''}.`);
