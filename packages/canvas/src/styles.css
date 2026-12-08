@@ -10075,3 +10075,508 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   color: var(--dim);
   white-space: nowrap;
 }
+
+/* The thread panel (ui/ThreadView.tsx): a head with the thread's actions as icons, the conversation on one grid (a
+   24 px column for faces, then the text), scrolled on its own with a soft edge, and the composer pinned at the foot. */
+
+.thread-panel {
+  padding: 0;
+  overflow: hidden;
+}
+
+.thread-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 12px 10px 16px;
+  border-bottom: 1px solid transparent;
+  transition: border-color 120ms var(--ease);
+}
+
+/* A hairline under the head once the conversation has scrolled under it. */
+.thread-panel:has(.thread-body[data-more-above]) .thread-head {
+  border-bottom-color: var(--hairline);
+}
+
+.thread-title {
+  flex: 1;
+  min-width: 0;
+  padding-top: 4px;
+}
+
+.thread-panel .thread-title h2 {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.thread-what {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+.thread-what code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 12px/16px var(--mono);
+}
+
+.thread-head .back-link {
+  margin: 2px 0 0 -6px;
+}
+
+.thread-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.thread-panel .thread-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.thread-panel .thread-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+@media (hover: hover) {
+  .thread-panel .thread-icon:hover {
+    background: var(--press);
+    color: var(--text);
+  }
+}
+
+.thread-panel .thread-icon[aria-expanded='true'] {
+  background: var(--press);
+  color: var(--text);
+}
+
+/* Resolved: the ring filled, in green. Pressing it again reopens. */
+.thread-panel .thread-resolve[aria-pressed='true'] {
+  background: none;
+  color: var(--green);
+}
+
+@media (hover: hover) {
+  .thread-panel .thread-resolve[aria-pressed='true']:hover {
+    background: color-mix(in srgb, var(--green) 12%, transparent);
+    color: var(--green);
+  }
+}
+
+.thread-panel .thread-list-back {
+  margin: 0 -4px 0 -8px;
+}
+
+/* The conversation. */
+.thread-body {
+  --fade-top: 0px;
+  --fade-bottom: 0px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent 100%);
+}
+
+.thread-body[data-more-above] {
+  --fade-top: 12px;
+}
+
+.thread-body[data-more-below] {
+  --fade-bottom: 20px;
+}
+
+.thread-body-in {
+  padding: 4px 16px 6px;
+}
+
+.thread-gutter {
+  display: flex;
+  justify-content: center;
+}
+
+.thread-panel .thread-state {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: center;
+  margin: 0 0 4px;
+  padding: 2px 0 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dim);
+}
+
+.thread-panel .thread-state .dot {
+  width: 7px;
+  height: 7px;
+}
+
+.thread-panel .unheard,
+.thread-panel .thread-links {
+  margin: 0 0 8px 34px;
+}
+
+.thread-panel .thread-links .back-link {
+  margin-left: -6px;
+}
+
+.thread-panel .comments {
+  padding: 4px 0 0;
+}
+
+.thread-panel .comment {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: 10px;
+  padding: 6px 0 8px;
+  border: 0;
+}
+
+.thread-panel .comment-body {
+  min-width: 0;
+}
+
+/* Name, time and how an agent says it went, on one line, centred on the face. */
+.thread-panel .comment-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  min-height: 24px;
+  line-height: 24px;
+}
+
+.thread-panel .comment-author {
+  display: inline;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.thread-panel .comment-time {
+  margin-left: 0;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.thread-panel .comment-head .status {
+  align-self: center;
+  margin-left: 2px;
+}
+
+.thread-panel .comment-text {
+  margin: 0;
+  line-height: 20px;
+}
+
+.thread-panel .comment-text code {
+  padding: 1px 4px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* An agent's face: its mark in its own colour, the size of a person's. */
+.thread-agent {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: color-mix(in srgb, #d97757 15%, var(--panel));
+  color: #d97757;
+}
+
+.thread-agent .agent-mark {
+  width: 13px;
+  height: 13px;
+}
+
+.thread-agent[data-agent='codex'] {
+  background: var(--press);
+  color: var(--text);
+}
+
+.thread-agent[data-agent='none'] {
+  background: var(--placeholder);
+}
+
+/* The owner is asked: the question, then the two answers at its end, the yes filled. */
+.thread-panel .ask-answer {
+  margin: 8px 0 2px;
+  padding: 8px 8px 8px 10px;
+  border-radius: 8px;
+  line-height: 16px;
+}
+
+.thread-panel .ask-buttons {
+  margin-left: auto;
+}
+
+.thread-panel .ask-buttons .text-button {
+  height: 26px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.thread-panel .ask-buttons .text-button[data-strong] {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.thread-panel .ask-quiet {
+  margin: 4px 0 0;
+}
+
+/* What changed with a reply: one line, opening to the screens as small buttons that show before and after. */
+.thread-panel .proof {
+  margin-top: 4px;
+}
+
+.thread-panel .proof-line {
+  height: 24px;
+  font-size: 12px;
+}
+
+.thread-panel .proof-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0 2px;
+}
+
+.thread-panel .proof-list li {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.thread-panel .proof-list button {
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px 0 6px;
+  border-radius: 6px;
+  background: var(--press);
+  font-size: 12px;
+}
+
+.thread-panel .proof-list button::before {
+  display: none;
+}
+
+.thread-panel .proof-list button svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  color: var(--dim);
+}
+
+.thread-panel .proof-list button[data-on] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.thread-panel .proof-list button[data-on] svg {
+  color: var(--accent);
+}
+
+.thread-panel .proof-list .proof-more {
+  background: none;
+}
+
+.thread-panel .proof-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* The composer, pinned under the conversation. A hairline shows only while there is more above it. */
+.thread-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 16px 16px;
+  border-top: 1px solid transparent;
+  transition: border-color 120ms var(--ease);
+}
+
+.thread-panel:has(.thread-body[data-more-below]) .thread-foot {
+  border-top-color: var(--hairline);
+}
+
+.thread-foot .composer {
+  margin: 0;
+}
+
+.thread-foot .composer-field {
+  padding: 5px 5px 5px 12px;
+  border-radius: 10px;
+}
+
+/* What the composer says under it, lined up with the text in the field. Muted; an error stays red. */
+.thread-foot .composer-hint {
+  margin: 6px 12px 0;
+  min-height: 0;
+  line-height: 16px;
+}
+
+.thread-foot .composer-hint:not([role='alert']) {
+  color: var(--dim);
+}
+
+.thread-foot .composer-below,
+.thread-foot .ask-mine-note,
+.thread-foot .ask-mine-head {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.thread-foot .ask-mine-open {
+  align-self: flex-start;
+  height: 24px;
+  margin: -2px 0 6px -6px;
+  padding: 0 6px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+@media (hover: hover) {
+  .thread-foot .ask-mine-open:hover {
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+}
+
+.thread-foot .ask-mine {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* More, behind the dots: a small menu under them. */
+.thread-more-wrap {
+  position: relative;
+}
+
+.thread-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: 248px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--hairline), var(--shadow);
+  animation: arrive 140ms var(--ease);
+}
+
+.thread-menu-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 8px;
+  color: var(--text);
+  text-align: left;
+}
+
+.thread-menu-row:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .thread-menu-row:hover {
+    background: var(--press);
+  }
+}
+
+.thread-menu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.thread-menu-sub {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dim);
+}
+
+.thread-menu-row .switch-track {
+  margin-top: 3px;
+}
+
+.thread-menu-row[aria-checked='true'] .switch-track {
+  background: var(--accent);
+}
+
+.thread-menu-row[aria-checked='true'] .switch-track::after {
+  transform: translateX(9px);
+}
+
+/* A tooltip's key, after its words. */
+.tip-key {
+  margin-left: 8px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.78);
+  font: 500 11px/16px var(--sans);
+}
+
+/* In the comments panel, in place of the list. */
+.rail .thread-panel[data-docked] .thread-head {
+  padding-top: 10px;
+}
+
+@media (max-width: 640px) {
+  .thread-panel {
+    padding: 0;
+  }
+
+  .thread-panel::before {
+    margin: 8px 0 0;
+  }
+
+  .thread-head {
+    padding: 8px 16px 10px 20px;
+  }
+
+  .thread-body-in {
+    padding: 0 20px 6px;
+  }
+
+  .thread-foot {
+    padding: 8px 20px calc(16px + env(safe-area-inset-bottom));
+  }
+
+  .thread-panel .thread-icon {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thread-panel,
+  .thread-menu {
+    animation: none;
+  }
+
+  .thread-foot,
+  .thread-menu-row .switch-track,
+  .thread-menu-row .switch-track::after {
+    transition: none;
+  }
+}

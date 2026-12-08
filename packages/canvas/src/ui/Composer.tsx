@@ -26,12 +26,14 @@ interface ComposerProps {
   initial?: string;
   /** Text someone else wrote, to be read before sending: the field grows to most of the window, and says what is below. */
   tall?: boolean;
+  /** The line under the field takes no room until it has something to say (the thread panel's foot keeps its own padding). */
+  quietHint?: boolean;
 }
 
 const drafts = new Map<string, string>();
 
 /** One field and a send button. A quiet line under it says who will read it. */
-export function Composer({ placeholder, agent, onSend, autoFocus, action, draftKey: rawDraftKey, agentGets, laneId, initial = '', tall = false }: ComposerProps) {
+export function Composer({ placeholder, agent, onSend, autoFocus, action, draftKey: rawDraftKey, agentGets, laneId, initial = '', tall = false, quietHint = false }: ComposerProps) {
   const dir = useDirectory();
   const listening = useListening();
   const draftKey = `${laneId ?? ''}:${rawDraftKey}`;
@@ -196,9 +198,11 @@ export function Composer({ placeholder, agent, onSend, autoFocus, action, draftK
         </button>
       </div>
       {below > 0 && <p className="composer-below">{below === 1 ? '1 more line below' : `${below} more lines below`}</p>}
-      <p className="composer-hint" data-agent={tagged.length > 0 || undefined} role={error ? 'alert' : undefined}>
-        {error ?? (sending ? 'Sending' : trimmed ? hint : ' ')}
-      </p>
+      {(!quietHint || error || sending || trimmed) && (
+        <p className="composer-hint" data-agent={tagged.length > 0 || undefined} role={error ? 'alert' : undefined}>
+          {error ?? (sending ? 'Sending' : trimmed ? hint : ' ')}
+        </p>
+      )}
     </form>
   );
 }
