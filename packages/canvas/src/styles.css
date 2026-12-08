@@ -10075,3 +10075,976 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   color: var(--dim);
   white-space: nowrap;
 }
+
+/* The thread panel (ui/ThreadView.tsx): a head with the thread's actions as icons, the conversation on one grid (a
+   24 px column for faces, then the text), scrolled on its own with a soft edge, and the composer pinned at the foot. */
+
+.thread-panel {
+  padding: 0;
+  overflow: hidden;
+}
+
+.thread-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 12px 10px 16px;
+  border-bottom: 1px solid transparent;
+  transition: border-color 120ms var(--ease);
+}
+
+/* A hairline under the head once the conversation has scrolled under it. */
+.thread-panel:has(.thread-body[data-more-above]) .thread-head {
+  border-bottom-color: var(--hairline);
+}
+
+.thread-title {
+  flex: 1;
+  min-width: 0;
+  padding-top: 4px;
+}
+
+.thread-panel .thread-title h2 {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.thread-what {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+.thread-what code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 12px/16px var(--mono);
+}
+
+.thread-head .back-link {
+  margin: 2px 0 0 -6px;
+}
+
+.thread-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.thread-panel .thread-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.thread-panel .thread-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+@media (hover: hover) {
+  .thread-panel .thread-icon:hover {
+    background: var(--press);
+    color: var(--text);
+  }
+}
+
+.thread-panel .thread-icon[aria-expanded='true'] {
+  background: var(--press);
+  color: var(--text);
+}
+
+/* Resolved: the ring filled, in green. Pressing it again reopens. */
+.thread-panel .thread-resolve[aria-pressed='true'] {
+  background: none;
+  color: var(--green);
+}
+
+@media (hover: hover) {
+  .thread-panel .thread-resolve[aria-pressed='true']:hover {
+    background: color-mix(in srgb, var(--green) 12%, transparent);
+    color: var(--green);
+  }
+}
+
+.thread-panel .thread-list-back {
+  margin: 0 -4px 0 -8px;
+}
+
+/* The conversation. */
+.thread-body {
+  --fade-top: 0px;
+  --fade-bottom: 0px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent 100%);
+}
+
+.thread-body[data-more-above] {
+  --fade-top: 12px;
+}
+
+.thread-body[data-more-below] {
+  --fade-bottom: 20px;
+}
+
+.thread-body-in {
+  padding: 4px 16px 6px;
+}
+
+.thread-gutter {
+  display: flex;
+  justify-content: center;
+}
+
+.thread-panel .thread-state {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: center;
+  margin: 0 0 4px;
+  padding: 2px 0 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dim);
+}
+
+.thread-panel .thread-state .dot {
+  width: 7px;
+  height: 7px;
+}
+
+.thread-panel .unheard,
+.thread-panel .thread-links {
+  margin: 0 0 8px 34px;
+}
+
+.thread-panel .thread-links .back-link {
+  margin-left: -6px;
+}
+
+.thread-panel .comments {
+  padding: 4px 0 0;
+}
+
+.thread-panel .comment {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: 10px;
+  padding: 6px 0 8px;
+  border: 0;
+}
+
+.thread-panel .comment-body {
+  min-width: 0;
+}
+
+/* Name, time and how an agent says it went, on one line, centred on the face. */
+.thread-panel .comment-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  min-height: 24px;
+  line-height: 24px;
+}
+
+.thread-panel .comment-author {
+  display: inline;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.thread-panel .comment-time {
+  margin-left: 0;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.thread-panel .comment-head .status {
+  align-self: center;
+  margin-left: 2px;
+}
+
+.thread-panel .comment-text {
+  margin: 0;
+  line-height: 20px;
+}
+
+.thread-panel .comment-text code {
+  padding: 1px 4px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* An agent's face: its mark in its own colour, the size of a person's. */
+.thread-agent {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: color-mix(in srgb, #d97757 15%, var(--panel));
+  color: #d97757;
+}
+
+.thread-agent .agent-mark {
+  width: 13px;
+  height: 13px;
+}
+
+.thread-agent[data-agent='codex'] {
+  background: var(--press);
+  color: var(--text);
+}
+
+.thread-agent[data-agent='none'] {
+  background: var(--placeholder);
+}
+
+/* The owner is asked: the question, then the two answers at its end, the yes filled. */
+.thread-panel .ask-answer {
+  margin: 8px 0 2px;
+  padding: 8px 8px 8px 10px;
+  border-radius: 8px;
+  line-height: 16px;
+}
+
+.thread-panel .ask-buttons {
+  margin-left: auto;
+}
+
+.thread-panel .ask-buttons .text-button {
+  height: 26px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.thread-panel .ask-buttons .text-button[data-strong] {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.thread-panel .ask-quiet {
+  margin: 4px 0 0;
+}
+
+/* What changed with a reply: one line, opening to the screens as small buttons that show before and after. */
+.thread-panel .proof {
+  margin-top: 4px;
+}
+
+.thread-panel .proof-line {
+  height: 24px;
+  font-size: 12px;
+}
+
+.thread-panel .proof-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0 2px;
+}
+
+.thread-panel .proof-list li {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.thread-panel .proof-list button {
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px 0 6px;
+  border-radius: 6px;
+  background: var(--press);
+  font-size: 12px;
+}
+
+.thread-panel .proof-list button::before {
+  display: none;
+}
+
+.thread-panel .proof-list button svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  color: var(--dim);
+}
+
+.thread-panel .proof-list button[data-on] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.thread-panel .proof-list button[data-on] svg {
+  color: var(--accent);
+}
+
+.thread-panel .proof-list .proof-more {
+  background: none;
+}
+
+.thread-panel .proof-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* The composer, pinned under the conversation. A hairline shows only while there is more above it. */
+.thread-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 16px 16px;
+  border-top: 1px solid transparent;
+  transition: border-color 120ms var(--ease);
+}
+
+.thread-panel:has(.thread-body[data-more-below]) .thread-foot {
+  border-top-color: var(--hairline);
+}
+
+.thread-foot .composer {
+  margin: 0;
+}
+
+.thread-foot .composer-field {
+  padding: 5px 5px 5px 12px;
+  border-radius: 10px;
+}
+
+/* What the composer says under it, lined up with the text in the field. Muted; an error stays red. */
+.thread-foot .composer-hint {
+  margin: 6px 12px 0;
+  min-height: 0;
+  line-height: 16px;
+}
+
+.thread-foot .composer-hint:not([role='alert']) {
+  color: var(--dim);
+}
+
+.thread-foot .composer-below,
+.thread-foot .ask-mine-note,
+.thread-foot .ask-mine-head {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.thread-foot .ask-mine-open {
+  align-self: flex-start;
+  height: 24px;
+  margin: -2px 0 6px -6px;
+  padding: 0 6px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+@media (hover: hover) {
+  .thread-foot .ask-mine-open:hover {
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+}
+
+.thread-foot .ask-mine {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* More, behind the dots: a small menu under them. */
+.thread-more-wrap {
+  position: relative;
+}
+
+.thread-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: 248px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--hairline), var(--shadow);
+  animation: arrive 140ms var(--ease);
+}
+
+.thread-menu-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 8px;
+  color: var(--text);
+  text-align: left;
+}
+
+.thread-menu-row:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .thread-menu-row:hover {
+    background: var(--press);
+  }
+}
+
+.thread-menu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.thread-menu-sub {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dim);
+}
+
+.thread-menu-row .switch-track {
+  margin-top: 3px;
+}
+
+.thread-menu-row[aria-checked='true'] .switch-track {
+  background: var(--accent);
+}
+
+.thread-menu-row[aria-checked='true'] .switch-track::after {
+  transform: translateX(9px);
+}
+
+/* A tooltip's key, after its words. */
+.tip-key {
+  margin-left: 8px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.78);
+  font: 500 11px/16px var(--sans);
+}
+
+/* In the comments panel, in place of the list. */
+.rail .thread-panel[data-docked] .thread-head {
+  padding-top: 10px;
+}
+
+@media (max-width: 640px) {
+  .thread-panel {
+    padding: 0;
+  }
+
+  .thread-panel::before {
+    margin: 8px 0 0;
+  }
+
+  .thread-head {
+    padding: 8px 16px 10px 20px;
+  }
+
+  .thread-body-in {
+    padding: 0 20px 6px;
+  }
+
+  .thread-foot {
+    padding: 8px 20px calc(16px + env(safe-area-inset-bottom));
+  }
+
+  .thread-panel .thread-icon {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thread-panel,
+  .thread-menu {
+    animation: none;
+  }
+
+  .thread-foot,
+  .thread-menu-row .switch-track,
+  .thread-menu-row .switch-track::after {
+    transition: none;
+  }
+}
+
+/* ── Overview (model/overview.ts) ────────────────────────────────────────────────────────────────────────────────
+   Each screen once, as its main state: the still itself, its name above it, and up to two sheets behind it for its
+   other states. No card, no container. Sizes are page pixels (times --inv), so a stack reads as one at any zoom. */
+.surface[data-lens] .group-box,
+.surface[data-lens='stacks'] .section-frame {
+  display: none;
+}
+
+/* The name sits just above the still, and stays at every zoom: on the overview it is the only word there is. */
+.surface[data-lens='stacks'] .group {
+  --above: calc(10px * var(--ls) * var(--inv));
+}
+
+.surface[data-lens='stacks'] .group-title {
+  left: 0;
+  bottom: calc(10px * var(--ls) * var(--inv));
+  width: calc(var(--w) * var(--k) * 1px + 120px);
+  align-items: baseline;
+}
+
+.surface[data-lens] .group-pill,
+.surface[data-lens='stacks'] .ov-meta {
+  opacity: 1;
+}
+
+.surface[data-lens='stacks'] .group-pill {
+  flex: none;
+  max-width: calc(var(--w) * var(--k) * 1px);
+}
+
+/* A section's name: on its first stack's left edge, one small gap above that stack's name. */
+.surface[data-lens='stacks'] .section-label {
+  left: 0;
+  bottom: calc(44px * var(--ls) * var(--inv));
+  max-width: calc(var(--sw) * var(--k) * 1px);
+}
+
+/* An open stack: each screen's name on its stills' left edge. The screen's own states first; its sub views' names
+   smaller and quieter, with a hairline above, so they read as part of it. */
+.surface[data-lens='open'] .group-title {
+  left: 0;
+  width: calc(var(--w) * var(--k) * 1px + 120px);
+}
+
+.surface[data-lens='open'] .group ~ .group .group-pill {
+  font-size: calc(12px * var(--ls));
+  font-weight: 500;
+  color: var(--dim);
+}
+
+.surface[data-lens='open'] .group ~ .group .group-title::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 120px;
+  top: calc(-10px * var(--ls));
+  height: 1px;
+  background: var(--hairline);
+}
+
+.surface[data-lens='stacks']:has(.frame[data-hover]) {
+  cursor: pointer;
+}
+
+.frame[data-stack] {
+  /* Its own stacking context, so the sheets sit behind the still and not behind the page. */
+  isolation: isolate;
+  --step: clamp(8px, calc(var(--w) * var(--k) * 0.04px), 14px);
+  --narrow: clamp(7px, calc(var(--w) * var(--k) * 0.055px), 18px);
+}
+
+.frame[data-stack] .frame-still {
+  box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(0, 0, 0, 0.12), 0 calc(3px * var(--inv)) calc(10px * var(--inv)) rgba(0, 0, 0, 0.14);
+  transition: transform 180ms var(--ease), box-shadow 180ms var(--ease);
+}
+
+/* The sheets: the same shape as the still, each a step lower and a little narrower, lighter, with its own edge and a
+   soft shadow on the one behind it. */
+.ov-sheet {
+  position: absolute;
+  inset: 0 calc(var(--narrow) * var(--inv));
+  z-index: -1;
+  border-radius: var(--corner, calc(12px * var(--inv)));
+  background: color-mix(in srgb, var(--panel) 86%, var(--text));
+  box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(0, 0, 0, 0.2), 0 calc(2px * var(--inv)) calc(6px * var(--inv)) rgba(0, 0, 0, 0.12);
+  transform: translateY(calc(var(--step) * var(--inv)));
+  transition: transform 180ms var(--ease), inset 180ms var(--ease);
+  pointer-events: none;
+}
+
+.ov-sheet[data-n='2'] {
+  z-index: -2;
+  inset: 0 calc(var(--narrow) * 2 * var(--inv));
+  background: color-mix(in srgb, var(--panel) 93%, var(--text));
+  transform: translateY(calc(var(--step) * 2 * var(--inv)));
+}
+
+.frame:not([data-rounded])[data-stack] .ov-sheet {
+  border-radius: calc(6px * var(--inv));
+}
+
+@media (prefers-color-scheme: dark) {
+  .ov-sheet {
+    background: color-mix(in srgb, var(--panel) 80%, white);
+    box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(255, 255, 255, 0.16), 0 calc(1px * var(--inv)) calc(6px * var(--inv)) rgba(0, 0, 0, 0.5);
+  }
+
+  .ov-sheet[data-n='2'] {
+    background: color-mix(in srgb, var(--panel) 90%, white);
+  }
+
+  .frame[data-stack] .frame-still {
+    box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(255, 255, 255, 0.14), 0 calc(1px * var(--inv)) calc(6px * var(--inv)) rgba(0, 0, 0, 0.5);
+  }
+}
+
+/* Under the pointer, or the keyboard: the still lifts and the sheets spread a little. */
+.frame[data-stack][data-hover] .frame-still,
+.frame[data-stack][data-focus] .frame-still {
+  transform: translateY(calc(-2px * var(--inv)));
+}
+
+.frame[data-stack][data-hover] .ov-sheet,
+.frame[data-stack][data-focus] .ov-sheet {
+  transform: translateY(calc(var(--step) * 1.6 * var(--inv)));
+}
+
+.frame[data-stack][data-hover] .ov-sheet[data-n='2'],
+.frame[data-stack][data-focus] .ov-sheet[data-n='2'] {
+  transform: translateY(calc(var(--step) * 3.2 * var(--inv)));
+}
+
+/* The keyboard's ring follows the still's own corners. */
+.frame[data-stack][data-focus] .frame-still {
+  box-shadow: 0 0 0 calc(2px * var(--inv)) var(--panel), 0 0 0 calc(4px * var(--inv)) var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame[data-stack] .frame-still,
+  .ov-sheet {
+    transition: none;
+  }
+}
+
+/* After a stack's name: what it holds, in words, and the open threads inside, both quiet. */
+.ov-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: calc(8px * var(--ls));
+  margin-left: calc(8px * var(--ls));
+  min-width: 0;
+  font-size: calc(12px * var(--ls));
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.ov-open {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 3px;
+}
+
+.ov-glyph {
+  display: inline-flex;
+}
+
+.ov-open svg {
+  width: calc(13px * var(--ls));
+  height: calc(13px * var(--ls));
+}
+
+/* The level: Overview or All screens, both always in view; the one you are on is filled. */
+.ov-level button {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ov-level button:hover {
+  color: var(--text);
+}
+
+.ov-level button[aria-pressed='true'] {
+  background: var(--text);
+  color: var(--panel);
+}
+
+.ov-level button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Inside an open stack: where you are, and the way back. */
+.ov-crumbs {
+  position: absolute;
+  top: calc(var(--bar) + env(safe-area-inset-top) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+  height: 32px;
+  padding: 0 14px 0 4px;
+  border-radius: 16px;
+  background: var(--panel);
+  border: 1px solid var(--panel-line);
+  box-shadow: var(--shadow);
+  white-space: nowrap;
+  animation: arrive-centred 180ms var(--ease);
+}
+
+.ov-crumbs[data-below] {
+  top: calc(var(--bar) + env(safe-area-inset-top) + 56px);
+}
+
+.app[data-narrow] .ov-crumbs {
+  top: calc(env(safe-area-inset-top) + 72px);
+}
+
+.app[data-narrow] .ov-crumbs[data-below] {
+  top: calc(env(safe-area-inset-top) + 116px);
+}
+
+.ov-crumbs button {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ov-crumbs button:hover {
+  background: var(--press);
+  color: var(--text);
+}
+
+.ov-crumbs-sep {
+  color: var(--faint);
+}
+
+.ov-crumbs-here {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.ov-crumbs-count {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 480px) {
+  .ov-crumbs-count {
+    display: none;
+  }
+}
+
+/* On a narrower page the appearance and display sit in a row above the tools: the level goes one row higher. */
+@media (max-width: 1100px) {
+  .tools .ov-level {
+    position: absolute;
+    bottom: calc(100% + 8px + 44px + 8px);
+    right: 0;
+  }
+}
+
+/* The overview's stacks for the keyboard and screen readers: over each still, invisible, taking no pointer. */
+.ov-focus {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+  outline: none;
+}
+
+.ov-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The open stack's name takes the focus on opening, for the keyboard and a screen reader; it is not a control. */
+.ov-crumbs-here:focus {
+  outline: none;
+}
+
+/* Design pass: the lane's head on one type scale. The name leads (13 px, semibold); the branch and the version follow
+   it in one quieter size; the project's chevron belongs to the name it opens. */
+.rail-left .rail-head .project-branch,
+.rail-left .rail-head .bar-version {
+  font-size: 12px;
+}
+
+.rail-left .rail-head .bar-title-button:has(+ .bar-project) {
+  padding-right: 2px;
+}
+
+.rail-left .rail-head .bar-project {
+  margin-left: -6px;
+}
+
+.rail-left .rail-head .project-branch + .bar-version {
+  margin-left: -4px;
+}
+
+/* The branch is in the head already: under it, only what the head cannot say (its Mac is offline). A phone keeps the
+   branch here, where the head has no room for it. */
+.rail-sub-branch + .bar-offline::before {
+  content: ' · ';
+}
+
+@media (min-width: 641px) {
+  .rail-sub-branch {
+    display: none;
+  }
+
+  .rail-sub:not(:has(.bar-offline)) {
+    display: none;
+  }
+}
+
+/* A version's date line stays one line: it is cut, never wrapped under itself. */
+.version-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A phone with both panels left open (the place was saved on a wider page): the right one shows, never neither. */
+@media (max-width: 640px) {
+  .rail-left[data-open='true'] ~ .rail-right[data-open='true'] {
+    display: flex;
+  }
+
+  /* The left sheet covers the right head, and with it what the head's chip says. */
+  body:has(.rail-left[data-open='true']):not(:has(.rail-right[data-open='true'])) .bar-chip {
+    display: none;
+  }
+}
+
+/* Design pass: the canvas's notices and cards are one family. One corner (12 px), one inside edge (14 px for words,
+   6 px round a button), one elevation, one button: 28 px in the quiet fill. A one-line notice is never blue: the accent
+   is kept for a card's one decision (Build and run), at most one per card.
+   The dot before a notice says one thing each: orange, it needs you; blue, it is under way; green, it is live or ready.
+   A notice that only informs has no dot. (A card's notes: grey, it sorts itself out; orange, someone has to look.) */
+.mac-notice {
+  min-height: 40px;
+  padding: 6px 14px;
+  border-radius: 12px;
+}
+
+.mac-notice:has(> button, > a.text-button),
+.mac-notice[data-quiet]:has(> button, > a.text-button) {
+  padding-right: 6px;
+}
+
+.mac-notice > .text-button,
+.canvas-connection .text-button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  background: var(--press);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.mac-notice > .text-button[data-strong] {
+  background: var(--press);
+  color: var(--text);
+}
+
+/* One elevation for the whole family, quiet or not: a quiet one is told by its words, not by sinking. */
+.mac-notice,
+.mac-notice[data-quiet],
+.hold-card,
+.hold-card[data-quiet] {
+  box-shadow: inset 0 0 0 1px var(--hairline), var(--shadow);
+}
+
+.mac-notice > .dot[data-kind='waiting'] {
+  background: var(--orange);
+  box-shadow: none;
+}
+
+/* Comparing the code is the point of the line: it is what stands out in it. */
+.mac-notice-code {
+  color: var(--text);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.mac-notice > .text-button:focus-visible,
+.canvas-connection .text-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .mac-notice > .text-button:hover,
+  .canvas-connection .text-button:hover {
+    filter: brightness(0.96);
+  }
+}
+
+.mac-notice > .text-button:active,
+.canvas-connection .text-button:active {
+  filter: brightness(0.92);
+}
+
+/* Dismiss: the comment panel's header icon, 28 px with a 20 px glyph, 2 px from what is before it, no fill until
+   pointed at. */
+.mac-notice .mac-notice-close {
+  width: 28px;
+  height: 28px;
+  margin-left: -6px;
+  border-radius: 7px;
+  color: var(--dim);
+}
+
+.mac-notice .mac-notice-close svg {
+  width: 20px;
+  height: 20px;
+}
+
+@media (hover: hover) {
+  .mac-notice .mac-notice-close:hover {
+    background: var(--press);
+    color: var(--text);
+  }
+}
+
+/* The connection's own box: the card's corner and edges; what it says in the text colour, why under it quieter. */
+.canvas-connection {
+  padding: 12px 14px;
+  border-radius: 12px;
+  color: var(--text);
+}
+
+.canvas-connection:has(.text-button) {
+  padding: 6px 6px 6px 14px;
+}
+
+.canvas-connection small {
+  color: var(--dim);
+}

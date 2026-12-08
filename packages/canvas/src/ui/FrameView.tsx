@@ -33,6 +33,8 @@ interface FrameViewProps {
   bust?: string | undefined;
   /** A picture of an older version, shown dimmed until this version's is drawn. */
   behind?: boolean;
+  /** The overview: one or two sheets behind the still for the screen's other stills, and the keyboard's ring. */
+  stack?: { depth: 0 | 1 | 2; focus: boolean } | undefined;
 }
 
 function srcFor(frame: Frame, base: string, devicePixels: number, bust?: string): string {
@@ -53,7 +55,7 @@ const release = (el: HTMLImageElement | null) => () => {
 };
 
 /** One still on the surface, with its lines above it. Positions are in world units; the layer does the zoom. */
-export const FrameView = memo(function FrameView({ tileController, placed, lines, detail, devicePixels, imageBase, rounded, selected, compareWith, scroll = 0, bust, behind }: FrameViewProps) {
+export const FrameView = memo(function FrameView({ tileController, placed, lines, detail, devicePixels, imageBase, rounded, selected, compareWith, scroll = 0, bust, behind, stack }: FrameViewProps) {
   const frame = useSettled(placed.frame, srcFor(placed.frame, imageBase, devicePixels, bust));
   const host = useRef<HTMLDivElement>(null);
   const src = srcFor(frame, imageBase, devicePixels, bust);
@@ -92,10 +94,14 @@ export const FrameView = memo(function FrameView({ tileController, placed, lines
       data-rounded={rounded || undefined}
       data-comparing={comparing || undefined}
       data-tall={tall ? true : undefined}
+      data-stack={stack?.depth}
+      data-focus={stack?.focus || undefined}
       style={{ left: placed.x, top: placed.y, width: placed.width, height: placed.height, '--w': placed.width, '--corner': `${corner}px`, ...(tall ? { '--scroll': scroll, '--max': tall.max || 1, '--h': placed.height, '--th': Math.max(24, (placed.height * tall.window) / tall.content) } : {}) } as CSSProperties}
     >
       {/* The card the screen sits in: the panel's colour behind its lines and itself (see `.frame-card`). */}
       {detail !== 'none' && <div className="frame-card" aria-hidden="true" />}
+      {stack && stack.depth > 1 && <span className="ov-sheet" data-n="2" aria-hidden="true" />}
+      {stack && stack.depth > 0 && <span className="ov-sheet" data-n="1" aria-hidden="true" />}
       {compareWith ? (
         <div className="frame-still wipe" data-ready>
           <WipeLayers
