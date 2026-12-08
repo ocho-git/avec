@@ -1180,7 +1180,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
             const share = [...shares.values()].find(({ share }) => share.config.canvasId === canvas)?.share;
             const found = await share?.askOwner();
             if (found === 'revoked') lanes.keepOwner(canvas);
-            else if (found) lanes.askOwner(canvas, found);
+            // The room names this Mac's own owner again: nothing to choose, and the share goes on.
+            else if (found && !lanes.askOwner(canvas, found) && share?.stopped) activateShare(share.config);
           }
         }
         const named = naming()[0]?.[1];

@@ -499,6 +499,11 @@ export class Share {
   }
 
   async #retryAside(): Promise<void> {
+    // Nothing goes up before the room's welcome has said whose Mac this is there (`knowRoom`): asked again later.
+    if (!this.#welcomed) {
+      if (this.#stepAside.size && !this.#stopped) this.#later(this.pictureRetryMs, () => void this.#retryAside());
+      return;
+    }
     for (const hash of [...this.#stepAside]) {
       if (this.#stopped) return;
       try {

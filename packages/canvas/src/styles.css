@@ -7229,6 +7229,78 @@ button:disabled {
   color: var(--dim);
 }
 
+/* The Mac's home page, for its owner: the browsers it trusts, under the setup steps. */
+.trusted {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 28px 0 0;
+  padding-top: 24px;
+  border-top: 1px solid var(--hairline);
+}
+
+.trusted-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.trusted-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+
+.trusted-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.trusted-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: baseline;
+}
+
+.trusted-item[aria-busy] {
+  opacity: 0.6;
+}
+
+.trusted-name {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trusted-stop {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.trusted-meta,
+.trusted-again {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.trusted-again {
+  color: var(--text);
+}
+
 .start-command {
   display: flex;
   align-items: center;
