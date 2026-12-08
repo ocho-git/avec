@@ -733,7 +733,7 @@ export class Lanes {
     const versions = state.laneVersions[lane.id] ?? [];
     const last = own(state.versions, versions.at(-1) ?? '');
     const tree = this.snap(lane);
-    if (last && last.tree === tree) return this.commitStep(lane);
+    if (last && last.tree === tree) return this.commitStep(lane, true);
     if (!last) return undefined;
     const files = diffTrees(lane.repoRoot, last.tree, tree).map((f) => ({ ...f, source: 'git' as const }));
     if (!files.length) return undefined;
@@ -1263,9 +1263,13 @@ export class Lanes {
    * `syncVersion` and at a turn's end. A newest version that does not say its commit (made by Avec 0.5.2 or older) is
    * measured at the new commit instead (`headMoved`).
    */
-  commitStep(lane: Lane): Id | undefined {
+  commitStep(lane: Lane, midTurn = false): Id | undefined {
     if (lane.retiredAt || !this.isLocal(lane)) return undefined;
     const state = this.store.state;
+    // A turn is running: its end makes the step (`#snapshotTurn`), as `syncVersion` waits for it.
+    if (!midTurn && Object.values(state.turns).some((t) => t.laneId === lane.id && t.endedAt === undefined && state.running[t.sessionId] === t.id)) return undefined;
+    // A switch to another branch at the same tree says so, as `syncVersion` does.
+    lane = this.syncBranch(lane);
     const versions = state.laneVersions[lane.id] ?? [];
     const last = own(state.versions, versions.at(-1) ?? '');
     const head = headCommit(lane.repoRoot);
@@ -1307,7 +1311,7 @@ export class Lanes {
     const tree = this.snap(lane);
     const before = session.baseTree ?? lastTree;
     // Nothing changed in the turn, but it may have committed what was shown: the next commit's vX.0.
-    if (!before || before === tree) return lastTree === tree ? this.commitStep(lane) : undefined;
+    if (!before || before === tree) return lastTree === tree ? this.commitStep(lane, true) : undefined;
     const turn = state.turns[state.running[sessionId] ?? ''];
     const byTool = new Set(turn?.touched ?? []);
     const files = diffTrees(lane.repoRoot, before, tree).map((f) => ({ ...f, source: byTool.has(f.path) ? ('tool' as const) : ('git' as const) }));

@@ -1,7 +1,7 @@
 // Versions are named vX.y from the commit each was made at: X steps up when HEAD moves, y counts the changes since.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -9,6 +9,7 @@ import { apply, emptyState, versionNames, type LogEntry, type Op } from '@avec/p
 import { WEB_CAPTURE_CHROME_VERSION, WEB_CAPTURE_SCALE, webSubjectKey } from '../src/capture/web-budget.ts';
 import { SourceRefresh } from '../src/refresh.ts';
 import { webDone } from '../src/web-done.ts';
+import { NO_COMMIT, headCommit } from '../src/git.ts';
 import { Lanes } from '../src/lanes.ts';
 import { Store } from '../src/store.ts';
 
@@ -117,4 +118,67 @@ test('the web queue counts a commit step’s pages as taken: the stills of the v
   // A version with changes of its own counts only its own.
   put({ type: 'version.created', version: { id: 'v_web00003', laneId: 'lane_web00001', n: 3, kind: 'turn', tree: 't2', head: 'b'.repeat(40), files: changed, summary: '', createdAt: 4 } });
   assert.deepEqual([...webDone(state, 'lane_web00001', 'v_web00003')], []);
+});
+
+/** A registered checkout with one commit, and its poll. */
+function checkout(t: { after: (f: () => void) => void }, name: string) {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), `avec-names-${name}-`)));
+  const home = mkdtempSync(join(tmpdir(), `avec-names-${name}-home-`));
+  const store = new Store(home);
+  t.after(() => { store.close(); rmSync(repo, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
+  git(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'A.swift'), 'let a = 1\n');
+  git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'one');
+  const lanes = new Lanes(store);
+  lanes.here = { owners: new Set(['p_me']) };
+  const lane = lanes.register(repo, 'p_me');
+  const poll = new SourceRefresh(lanes);
+  let at = 0;
+  const settle = () => { poll.check(store.state.lanes[lane.id]!, at += 10, 0); poll.check(store.state.lanes[lane.id]!, at += 1, 0); };
+  const names = () => { const n = versionNames(store.state, lane.id); return (store.state.laneVersions[lane.id] ?? []).map((id) => n.get(id)!.text); };
+  return { repo, store, lanes, lane, settle, names };
+}
+
+test('a HEAD that cannot be read is never taken for "no commit yet": nothing is made', (t) => {
+  const { repo, settle, names } = checkout(t, 'unreadable');
+  // The branch's ref turned into a symlink, which Avec does not follow: the commit cannot be told.
+  const ref = join(repo, '.git', 'refs', 'heads', 'main');
+  const commit = git(repo, 'rev-parse', 'HEAD');
+  rmSync(ref);
+  writeFileSync(join(repo, '.git', 'elsewhere'), `${commit}\n`);
+  symlinkSync(join(repo, '.git', 'elsewhere'), ref);
+  assert.equal(headCommit(repo), undefined);
+  settle(); settle();
+  assert.deepEqual(names(), ['v1.0']);
+});
+
+test('an orphan branch is a step to no commit, and its first commit the next', (t) => {
+  const { repo, settle, names } = checkout(t, 'orphan');
+  git(repo, 'checkout', '-q', '--orphan', 'fresh');
+  assert.equal(headCommit(repo), NO_COMMIT);
+  settle();
+  assert.deepEqual(names(), ['v1.0', 'v2.0']);
+  git(repo, 'commit', '-qm', 'fresh start');
+  settle();
+  assert.deepEqual(names(), ['v1.0', 'v2.0', 'v3.0']);
+});
+
+test('while a turn runs, the poll leaves a commit to the turn’s end', (t) => {
+  const { repo, store, lane, lanes, settle, names } = checkout(t, 'turn');
+  store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's_turn' }, { type: 'turn.started', turnId: 'tn_names01', laneId: lane.id, sessionId: 's_turn' });
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'mid-turn');
+  settle(); settle();
+  assert.deepEqual(names(), ['v1.0'], 'a build pinned to the newest version is not told the project changed');
+  store.append({ kind: 'agent', agent: 'claude', laneId: lane.id, sessionId: 's_turn' }, { type: 'turn.ended', laneId: lane.id, sessionId: 's_turn', summary: '' });
+  settle();
+  assert.deepEqual(names(), ['v1.0', 'v2.0']);
+  assert.ok(lanes);
+});
+
+test('a switch to another branch at the same commit and tree is said on the lane at the poll', (t) => {
+  const { repo, store, lane, settle, names } = checkout(t, 'switch');
+  git(repo, 'switch', '-q', '-c', 'other');
+  settle();
+  assert.equal(store.state.lanes[lane.id]!.branch, 'other');
+  assert.deepEqual(names(), ['v1.0'], 'the same commit: no step');
 });
