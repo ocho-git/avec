@@ -10885,3 +10885,58 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .ov-crumbs-here:focus {
   outline: none;
 }
+
+/* Design pass: the lane's head on one type scale. The name leads (13 px, semibold); the branch and the version follow
+   it in one quieter size; the project's chevron belongs to the name it opens. */
+.rail-left .rail-head .project-branch,
+.rail-left .rail-head .bar-version {
+  font-size: 12px;
+}
+
+.rail-left .rail-head .bar-title-button:has(+ .bar-project) {
+  padding-right: 2px;
+}
+
+.rail-left .rail-head .bar-project {
+  margin-left: -6px;
+}
+
+.rail-left .rail-head .project-branch + .bar-version {
+  margin-left: -4px;
+}
+
+/* The branch is in the head already: under it, only what the head cannot say (its Mac is offline). A phone keeps the
+   branch here, where the head has no room for it. */
+.rail-sub-branch + .bar-offline::before {
+  content: ' · ';
+}
+
+@media (min-width: 641px) {
+  .rail-sub-branch {
+    display: none;
+  }
+
+  .rail-sub:not(:has(.bar-offline)) {
+    display: none;
+  }
+}
+
+/* A version's date line stays one line: it is cut, never wrapped under itself. */
+.version-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A phone with both panels left open (the place was saved on a wider page): the right one shows, never neither. */
+@media (max-width: 640px) {
+  .rail-left[data-open='true'] ~ .rail-right[data-open='true'] {
+    display: flex;
+  }
+
+  /* The left sheet covers the right head, and with it what the head's chip says. */
+  body:has(.rail-left[data-open='true']):not(:has(.rail-right[data-open='true'])) .bar-chip {
+    display: none;
+  }
+}
