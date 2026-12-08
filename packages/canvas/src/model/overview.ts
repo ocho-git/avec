@@ -130,6 +130,13 @@ export function stackWords(family: Pick<ScreenFamily, 'states' | 'views'>): stri
 }
 
 /**
+ * The overview's spacing, in points: even gaps between stacks, a little more between rows (each has its name above
+ * it), more again between sections, and a band above each section for its name. An open stack's screens are a gap
+ * apart, its rows a little more.
+ */
+const OV = { gap: 200, row: 300, section: 420, head: 240, openRow: 280 };
+
+/**
  * The overview's places: sections in the grid's order, each a band for its name then rows of stacks, and the
  * sections side by side in rows of their own, so the whole is about twice as wide as it is tall. It depends on the
  * families alone, never on the page's size.
@@ -154,7 +161,7 @@ export function overviewLayout(families: readonly ScreenFamily[], map: ScreenMap
   const named = (s: (typeof ordered)[number]) => !(s.families.length === 1 && s.families[0]!.title === s.title) && s.title !== '';
   if (!ordered.some(named)) ordered = [{ id: 'all', title: '', order: 0, families: ordered.flatMap((s) => s.families) }];
   const sized = families.map((f) => frameSize(f.main));
-  const area = sized.reduce((sum, s) => sum + (s.width + GRID.groupGap) * (s.height + GRID.rowGap), 0);
+  const area = sized.reduce((sum, s) => sum + (s.width + OV.gap) * (s.height + OV.row), 0);
   // One width for the rows of stacks in every section, so a large section wraps as the whole does.
   // Wide enough that the whole comes out near a wide page's shape (16:10), for the most stacks at a readable size.
   const widest = Math.max(...sized.map((s) => s.width)), tallest = Math.max(...sized.map((s) => s.height));
@@ -162,30 +169,30 @@ export function overviewLayout(families: readonly ScreenFamily[], map: ScreenMap
   if (ordered.length === 1) {
     let score = 0;
     for (let n = 1; n <= sized.length; n++) {
-      const w = n * (widest + GRID.groupGap) - GRID.groupGap, h = Math.ceil(sized.length / n) * (tallest + GRID.rowGap);
+      const w = n * (widest + OV.gap) - OV.gap, h = Math.ceil(sized.length / n) * (tallest + OV.row);
       if (Math.min(1.6 / w, 1 / h) > score) { score = Math.min(1.6 / w, 1 / h); rowWidth = w; }
     }
   }
-  const head = map !== undefined && ordered.some(named) ? GRID.sectionHead : 0;
+  const head = map !== undefined && ordered.some(named) ? OV.head : 0;
   // Each section on its own first, from its own top left.
   const measured = ordered.map((section) => {
     const items: { family: ScreenFamily; x: number; y: number; width: number; height: number }[] = [];
     let x = 0, y = head, rowHeight = 0;
     for (const family of section.families) {
       const size = frameSize(family.main);
-      if (x > 0 && x + size.width > rowWidth) { x = 0; y += rowHeight + GRID.rowGap; rowHeight = 0; }
+      if (x > 0 && x + size.width > rowWidth) { x = 0; y += rowHeight + OV.row; rowHeight = 0; }
       items.push({ family, x, y, ...size });
       rowHeight = Math.max(rowHeight, size.height);
-      x += size.width + GRID.groupGap;
+      x += size.width + OV.gap;
     }
     return { section, items, width: Math.max(...items.map((i) => i.x + i.width)), height: y + rowHeight };
   });
   // Then the sections side by side, wrapping like the stacks in them, so a few small ones share a row.
-  const sectionArea = measured.reduce((sum, m) => sum + (m.width + GRID.sectionColGap) * (m.height + GRID.sectionGap), 0);
+  const sectionArea = measured.reduce((sum, m) => sum + (m.width + OV.section) * (m.height + OV.section), 0);
   const width = Math.max(Math.max(...measured.map((m) => m.width)), Math.sqrt(sectionArea * GRID.aspect));
   let sx = 0, sy = 0, shelf = 0;
   for (const m of measured) {
-    if (sx > 0 && sx + m.width > width) { sx = 0; sy += shelf + GRID.sectionGap; shelf = 0; }
+    if (sx > 0 && sx + m.width > width) { sx = 0; sy += shelf + OV.section; shelf = 0; }
     for (const item of m.items) {
       const f = item.family, x = sx + item.x, y = sy + item.y;
       const placed: PlacedFrame = { key: placeKey(f.main), frame: f.main, groupId: f.id, x, y, width: item.width, height: item.height };
@@ -196,11 +203,11 @@ export function overviewLayout(families: readonly ScreenFamily[], map: ScreenMap
     }
     if (head && named(m.section)) layout.sections!.push({ id: m.section.id, title: m.section.title, x: sx, y: sy, width: m.width, height: m.height });
     shelf = Math.max(shelf, m.height);
-    sx += m.width + GRID.sectionColGap;
+    sx += m.width + OV.section;
   }
   // Fitting shows the sections' outlines and names too, which reach past their stacks (see `.section-frame`).
   // Without sections, there is still each stack's name above it, and its sheets below.
-  const edge = head ? 2 * GRID.frameGap : GRID.frameGap;
+  const edge = GRID.frameGap;
   const top = head ? 0 : -2 * GRID.frameGap;
   layout.bounds = { x: -edge, y: top, width: Math.max(...layout.frames.map((p) => p.x + p.width)) + 2 * edge, height: Math.max(...layout.frames.map((p) => p.y + p.height)) + edge - top };
   return layout;
@@ -241,20 +248,20 @@ export function openedLayout(family: ScreenFamily, shown: readonly Frame[], map:
   const [top, ...rest] = blocks;
   const pack = (shelfWidth: number) => {
     const at: { x: number; y: number }[] = [];
-    let y = top ? top.height + GRID.rowGap : 0, sx = 0, shelf = 0, width = top?.width ?? 0;
+    let y = top ? top.height + OV.openRow : 0, sx = 0, shelf = 0, width = top?.width ?? 0;
     for (const b of rest) {
-      if (sx > 0 && sx + b.width > shelfWidth) { sx = 0; y += shelf + GRID.rowGap; shelf = 0; }
+      if (sx > 0 && sx + b.width > shelfWidth) { sx = 0; y += shelf + OV.openRow; shelf = 0; }
       at.push({ x: sx, y });
       width = Math.max(width, sx + b.width);
       shelf = Math.max(shelf, b.height);
-      sx += b.width + GRID.groupGap;
+      sx += b.width + OV.gap;
     }
     return { at, width, height: y + shelf };
   };
   let best = pack(0);
-  let sum = -GRID.groupGap;
+  let sum = -OV.gap;
   for (const b of rest) {
-    sum += b.width + GRID.groupGap;
+    sum += b.width + OV.gap;
     const next = pack(sum);
     // The scale it fits a 16:10 page at, from its width and height.
     if (Math.min(1.6 / next.width, 1 / next.height) > Math.min(1.6 / best.width, 1 / best.height)) best = next;
@@ -269,10 +276,10 @@ export function openedLayout(family: ScreenFamily, shown: readonly Frame[], map:
   };
   if (top) place(top, 0, 0);
   rest.forEach((b, n) => place(b, best.at[n]!.x, best.at[n]!.y));
-  const y = best.height + GRID.rowGap;
+  const y = best.height + OV.openRow;
   // Room round the stills for their cards and, above, the screen's name, so fitting shows them whole.
   const room = GRID.frameGap;
   const width = Math.max(...layout.groups.map((g) => g.x + g.width));
-  layout.bounds = { x: -room, y: -2 * room, width: width + 2 * room, height: y - GRID.rowGap + 3 * room };
+  layout.bounds = { x: -room, y: -2 * room, width: width + 2 * room, height: y - OV.openRow + 3 * room };
   return layout;
 }

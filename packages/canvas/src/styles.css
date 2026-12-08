@@ -10022,6 +10022,36 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   max-width: calc(var(--w) * var(--k) * 1px);
 }
 
+/* A section's name: on its first stack's left edge, one small gap above that stack's name. */
+.surface[data-lens='stacks'] .section-label {
+  left: 0;
+  bottom: calc(44px * var(--ls) * var(--inv));
+  max-width: calc(var(--sw) * var(--k) * 1px);
+}
+
+/* An open stack: each screen's name on its stills' left edge. The screen's own states first; its sub views' names
+   smaller and quieter, with a hairline above, so they read as part of it. */
+.surface[data-lens='open'] .group-title {
+  left: 0;
+  width: calc(var(--w) * var(--k) * 1px + 120px);
+}
+
+.surface[data-lens='open'] .group ~ .group .group-pill {
+  font-size: calc(12px * var(--ls));
+  font-weight: 500;
+  color: var(--dim);
+}
+
+.surface[data-lens='open'] .group ~ .group .group-title::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 120px;
+  top: calc(-10px * var(--ls));
+  height: 1px;
+  background: var(--hairline);
+}
+
 .surface[data-lens='stacks']:has(.frame[data-hover]) {
   cursor: pointer;
 }
@@ -10029,12 +10059,12 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .frame[data-stack] {
   /* Its own stacking context, so the sheets sit behind the still and not behind the page. */
   isolation: isolate;
-  --step: clamp(6px, calc(var(--w) * var(--k) * 0.035px), 12px);
-  --narrow: clamp(6px, calc(var(--w) * var(--k) * 0.05px), 16px);
+  --step: clamp(8px, calc(var(--w) * var(--k) * 0.04px), 14px);
+  --narrow: clamp(7px, calc(var(--w) * var(--k) * 0.055px), 18px);
 }
 
 .frame[data-stack] .frame-still {
-  box-shadow: 0 0 0 calc(1px * var(--inv)) var(--hairline), 0 calc(1px * var(--inv)) calc(3px * var(--inv)) rgba(0, 0, 0, 0.06);
+  box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(0, 0, 0, 0.12), 0 calc(3px * var(--inv)) calc(10px * var(--inv)) rgba(0, 0, 0, 0.14);
   transition: transform 180ms var(--ease), box-shadow 180ms var(--ease);
 }
 
@@ -10045,8 +10075,8 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   inset: 0 calc(var(--narrow) * var(--inv));
   z-index: -1;
   border-radius: var(--corner, calc(12px * var(--inv)));
-  background: color-mix(in srgb, var(--panel) 90%, var(--text));
-  box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(0, 0, 0, 0.14), 0 calc(1px * var(--inv)) calc(4px * var(--inv)) rgba(0, 0, 0, 0.1);
+  background: color-mix(in srgb, var(--panel) 86%, var(--text));
+  box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(0, 0, 0, 0.2), 0 calc(2px * var(--inv)) calc(6px * var(--inv)) rgba(0, 0, 0, 0.12);
   transform: translateY(calc(var(--step) * var(--inv)));
   transition: transform 180ms var(--ease), inset 180ms var(--ease);
   pointer-events: none;
@@ -10055,7 +10085,7 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .ov-sheet[data-n='2'] {
   z-index: -2;
   inset: 0 calc(var(--narrow) * 2 * var(--inv));
-  background: color-mix(in srgb, var(--panel) 95%, var(--text));
+  background: color-mix(in srgb, var(--panel) 93%, var(--text));
   transform: translateY(calc(var(--step) * 2 * var(--inv)));
 }
 
