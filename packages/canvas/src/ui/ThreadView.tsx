@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { resendId, type Pending } from '../model/resend.ts';
 import { Avatar, useDirectory } from './People.tsx';
 import { actorName } from '../model/people.ts';
@@ -13,7 +13,9 @@ import type { ProposeResult } from '../store/source.ts';
 import { useListening } from './listening.ts';
 import { requestLine } from '../model/asks.ts';
 import { Composer } from './Composer.tsx';
-import { CheckIcon, ChevronLeft, CloseIcon, LinkIcon } from './icons.tsx';
+import { CheckIcon, ChevronLeft, CloseIcon, CompareIcon, LinkIcon, MoreDotsIcon } from './icons.tsx';
+import { Tooltip } from './Tooltip.tsx';
+import { AgentMark } from './AgentFace.tsx';
 
 /** Stills arrive about 20 s after a turn ends. Until this long after the version, say they are coming. */
 const CAPTURE_WAIT_MS = 90_000;
@@ -159,161 +161,250 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
   const repeats = askedInstead(state, thread.id);
   const prefill = askMine && asking ? askMineText(state, thread) : undefined;
 
+  const agentMenu = owner && mayChange ? owner : undefined;
+  const stateKind = resolved ? 'resolved' : agent.kind === 'replied' ? agent.status : agent.kind;
+
   return (
-    <aside className="panel" aria-label="Thread" data-docked={onList ? true : undefined}>
-      <header className="panel-head">
+    <aside className="panel thread-panel" aria-label="Thread" data-docked={onList ? true : undefined}>
+      <header className="thread-head">
         {onList && (
-          <button type="button" className="icon-button thread-list-back" onClick={onList} aria-label="Back to all comments" title="Back to all comments">
+          <IconAction label="Back to all comments" onClick={onList} className="thread-list-back">
             <ChevronLeft />
-          </button>
+          </IconAction>
         )}
-        <div className="panel-title">
+        <div className="thread-title">
           <h2>{anchor.where}</h2>
-          <p className="panel-sub">{!thread.anchor.web && anchor.what.includes('.') ? <code>{anchor.what}</code> : anchor.what}</p>
+          <p className="thread-what">{!thread.anchor.web && anchor.what.includes('.') ? <code>{anchor.what}</code> : anchor.what}</p>
           {onBack && (
             <button type="button" className="back-link" onClick={onBack}>
               Back to this comment’s screen
             </button>
           )}
         </div>
-        {mayChange && (
-          <button type="button" className="text-button" onClick={toggle} data-on={resolved || undefined}>
-            {resolved ? 'Reopen' : (
-              <>
-                <CheckIcon />
-                Resolve
-              </>
-            )}
-          </button>
-        )}
-        <button type="button" className="icon-button" onClick={onCopyLink} aria-label="Copy a link to this comment" title="Copy a link to this comment">
-          <LinkIcon />
-        </button>
-        {!onList && (
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
-            <CloseIcon />
-          </button>
-        )}
+        <div className="thread-actions">
+          {mayChange && (
+            <IconAction label={resolved ? 'Reopen' : 'Resolve'} shortcut="R" onClick={() => void toggle()} pressed={resolved} className="thread-resolve">
+              <CheckIcon />
+            </IconAction>
+          )}
+          <IconAction label="Copy a link to this comment" onClick={onCopyLink}>
+            <LinkIcon />
+          </IconAction>
+          {agentMenu && (
+            <MoreMenu>
+              {(close) => (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  className="thread-menu-row"
+                  aria-checked={answering !== undefined}
+                  onClick={() => { close(); void release(); }}
+                >
+                  <span className="thread-menu-text">
+                    <span>{answering ? `${agentName(agentMenu)} answers replies here` : 'Replies stay between people'}</span>
+                    <span className="thread-menu-sub">{answering ? `Take the thread back: replies stay between people, and only a tag reaches ${agentName(agentMenu)}` : `Hand the thread back: ${agentName(agentMenu)} answers every reply here`}</span>
+                  </span>
+                  <span className="switch-track" aria-hidden="true" />
+                </button>
+              )}
+            </MoreMenu>
+          )}
+          {!onList && (
+            <IconAction label="Close" shortcut="Esc" onClick={onClose}>
+              <CloseIcon />
+            </IconAction>
+          )}
+        </div>
       </header>
 
-      {(owner || resolved) && (
-        <div className="thread-state" data-kind={resolved ? 'resolved' : agent.kind === 'replied' ? agent.status : agent.kind} data-unheard={unheard || held?.kind === 'offline' || undefined} data-held={held?.kind}>
-          <span className="dot" />
-          <span>{resolved ? 'Resolved' : held ? requestLine(held) : owner && deliveryLine && agent.kind !== 'replied' ? `${agentName(owner)} · ${deliveryLine}` : desktop && agent.kind !== 'replied' ? desktop.phase === 'error' ? 'Codex · Delivery needs attention' : agent.kind === 'waiting' ? 'Codex · Sending to app chat' : 'Codex · Sent to app chat' : unheard ? `${agentName(owner ?? (agent.kind === 'waiting' ? agent.agent : 'claude'))} · Nobody is listening` : owner ? `${agentName(owner)} · ${shortState(agent)}` : shortState(agent)}</span>
-          {owner && mayChange && (
-            <button
-              type="button"
-              role="switch"
-              className="switch"
-              aria-checked={answering !== undefined}
-              onClick={() => void release()}
-              title={answering ? `Take the thread back: replies stay between people, and only a tag reaches ${agentName(owner)}` : `Hand the thread back: ${agentName(owner)} answers every reply here`}
-            >
-              <span className="switch-track" aria-hidden="true" />
-              {answering ? `${agentName(owner)} answers replies here` : 'Replies stay between people'}
-            </button>
-          )}
-        </div>
-      )}
-
-      {(original || repeats.length > 0) && (
-        <div className="thread-links">
-          {original && (
-            <button type="button" className="back-link" onClick={() => onOpenThread?.(original.id)} disabled={!onOpenThread}>
-              Asked instead of {firstAuthor(original)}’s thread on {state.lanes[original.anchor.laneId]?.branch ?? 'their checkout'}
-            </button>
-          )}
-          {repeats.slice(0, SHOWN_REPEATS).map((t) => (
-            <button key={t.id} type="button" className="back-link" onClick={() => onOpenThread?.(t.id)} disabled={!onOpenThread}>
-              {firstAuthor(t)} asked on {state.lanes[t.anchor.laneId]?.branch ?? 'their checkout'} instead
-            </button>
-          ))}
-          {repeats.length > SHOWN_REPEATS && <span className="thread-links-more">{repeats.length - SHOWN_REPEATS} more asked instead</span>}
-        </div>
-      )}
-
-      {unheard && agent.kind === 'waiting' && (
-        <p className="unheard">
-          Open {agentApp(agent.agent)} in <code>{listening.folder(thread.anchor.laneId)}</code> to pick it up.
-        </p>
-      )}
-
-      <ol className="comments">
-        {comments.map((c, i) => (
-          <li key={c.id} className="comment" data-reply={isAgentReply(c) || undefined}>
-            <div className="comment-head">
-              <span className="comment-author">
-                {c.author.kind === 'person' && <Avatar id={c.author.id} name={c.author.name} size={20} />}
-                {actorName(c.author, dir)}
-              </span>
-              {c.reply && <span className="status" data-status={c.reply.status}>{replyStatusLabel(c.reply.status)}</span>}
-              <span className="comment-time">{timeAgo(c.createdAt, now)}</span>
-            </div>
-            <p className="comment-text">
-              <CommentText text={c.text} />
-            </p>
-            {held?.commentId === c.id && held.kind === 'asking' && held.mine && (
-              <div className="ask-answer">
-                <span>{actorName(c.author, dir)} may not prompt {agentName(held.agent)} on your Mac.</span>
-                <span className="ask-buttons">
-                  <button type="button" className="text-button" data-strong onClick={() => void answer(c.id, true)}>
-                    Allow
-                  </button>
-                  <button type="button" className="text-button" onClick={() => void answer(c.id, false)}>
-                    Don’t allow
-                  </button>
-                </span>
-              </div>
-            )}
-            {held?.commentId === c.id && held.kind === 'rejected' && <p className="ask-quiet">Not passed on to {agentName(held.agent)}</p>}
-            {isAgentReply(c) && c.reply && !sameVersionAsBefore(state, thread, comments, i) && (
-              <Proof state={state} thread={thread} reply={c} now={now} comparing={comparing} onShowCompare={onShowCompare} />
-            )}
-          </li>
-        ))}
-      </ol>
-
-      {askMine && asking ? (
-        <div className="ask-mine">
-          <div className="ask-mine-head">
-            <span>On your checkout, {askMine.branch}. {firstAuthor(thread)}’s thread stays as it is.</span>
-            <button type="button" className="text-button" onClick={() => setAsking(false)}>
-              Cancel
-            </button>
+      <ThreadBody>
+        {(owner || resolved) && (
+          <div className="thread-state" data-kind={stateKind} data-unheard={unheard || held?.kind === 'offline' || undefined} data-held={held?.kind}>
+            <span className="thread-gutter"><span className="dot" data-kind={stateKind} /></span>
+            <span className="thread-state-text">{resolved ? 'Resolved' : held ? requestLine(held) : owner && deliveryLine && agent.kind !== 'replied' ? `${agentName(owner)} · ${deliveryLine}` : desktop && agent.kind !== 'replied' ? desktop.phase === 'error' ? 'Codex · Delivery needs attention' : agent.kind === 'waiting' ? 'Codex · Sending to app chat' : 'Codex · Sent to app chat' : unheard ? `${agentName(owner ?? (agent.kind === 'waiting' ? agent.agent : 'claude'))} · Nobody is listening` : owner ? `${agentName(owner)} · ${shortState(agent)}` : shortState(agent)}</span>
           </div>
-          {askMineGuardedBy && <p className="ask-mine-note">{askMineGuardedBy}’s words: your project will be guarded.</p>}
-          {prefill && prefill.removed > 0 && <p className="ask-mine-note">{prefill.removed === 1 ? '1 invisible formatting character was' : `${prefill.removed} invisible formatting characters were`} taken out.</p>}
-          <Composer
-            draftKey={`ask-mine:${thread.id}`}
-            initial={prefill?.text ?? ''}
-            tall
-            placeholder="Ask on your checkout"
-            action="Ask"
-            agent={askMine.agent}
-            laneId={askMine.id}
-            autoFocus
-            onSend={askInstead}
-          />
-        </div>
-      ) : (
-      <>
-      {askMine && (
-        <button type="button" className="text-button ask-mine-open" onClick={() => setAsking(true)} title={`Open the same request as your own thread on ${askMine.branch}`}>
-          Ask mine instead
-        </button>
-      )}
-      <Composer
-        draftKey={`thread:${thread.id}`}
-        placeholder={resolved ? 'Reopen with a note' : 'Reply'}
-        action={resolved ? 'Reopen' : undefined}
-        agent={lane?.agent}
-        agentGets={answering}
-        laneId={thread.anchor.laneId}
-        onSend={send}
-      />
-      </>
-      )}
+        )}
+
+        {unheard && agent.kind === 'waiting' && (
+          <p className="unheard">
+            Open {agentApp(agent.agent)} in <code>{listening.folder(thread.anchor.laneId)}</code> to pick it up.
+          </p>
+        )}
+
+        {(original || repeats.length > 0) && (
+          <div className="thread-links">
+            {original && (
+              <button type="button" className="back-link" onClick={() => onOpenThread?.(original.id)} disabled={!onOpenThread}>
+                Asked instead of {firstAuthor(original)}’s thread on {state.lanes[original.anchor.laneId]?.branch ?? 'their checkout'}
+              </button>
+            )}
+            {repeats.slice(0, SHOWN_REPEATS).map((t) => (
+              <button key={t.id} type="button" className="back-link" onClick={() => onOpenThread?.(t.id)} disabled={!onOpenThread}>
+                {firstAuthor(t)} asked on {state.lanes[t.anchor.laneId]?.branch ?? 'their checkout'} instead
+              </button>
+            ))}
+            {repeats.length > SHOWN_REPEATS && <span className="thread-links-more">{repeats.length - SHOWN_REPEATS} more asked instead</span>}
+          </div>
+        )}
+
+        <ol className="comments">
+          {comments.map((c, i) => (
+            <li key={c.id} className="comment" data-reply={isAgentReply(c) || undefined}>
+              <span className="thread-gutter">
+                {c.author.kind === 'person' ? <Avatar id={c.author.id} name={c.author.name} size={24} /> : c.author.kind === 'agent' ? (
+                  <span className="thread-agent" data-agent={c.author.agent}><AgentMark agent={c.author.agent} /></span>
+                ) : <span className="thread-agent" data-agent="none" />}
+              </span>
+              <div className="comment-body">
+                <div className="comment-head">
+                  <span className="comment-author">{actorName(c.author, dir)}</span>
+                  <span className="comment-time">{timeAgo(c.createdAt, now)}</span>
+                  {c.reply && <span className="status" data-status={c.reply.status}>{replyStatusLabel(c.reply.status)}</span>}
+                </div>
+                <p className="comment-text">
+                  <CommentText text={c.text} />
+                </p>
+                {held?.commentId === c.id && held.kind === 'asking' && held.mine && (
+                  <div className="ask-answer">
+                    <span>{actorName(c.author, dir)} may not prompt {agentName(held.agent)} on your Mac.</span>
+                    <span className="ask-buttons">
+                      <button type="button" className="text-button" onClick={() => void answer(c.id, false)}>
+                        Don’t allow
+                      </button>
+                      <button type="button" className="text-button" data-strong onClick={() => void answer(c.id, true)}>
+                        Allow
+                      </button>
+                    </span>
+                  </div>
+                )}
+                {held?.commentId === c.id && held.kind === 'rejected' && <p className="ask-quiet">Not passed on to {agentName(held.agent)}</p>}
+                {isAgentReply(c) && c.reply && !sameVersionAsBefore(state, thread, comments, i) && (
+                  <Proof state={state} thread={thread} reply={c} now={now} comparing={comparing} onShowCompare={onShowCompare} />
+                )}
+              </div>
+            </li>
+          ))}
+        </ol>
+      </ThreadBody>
+
+      <footer className="thread-foot">
+        {askMine && asking ? (
+          <div className="ask-mine">
+            <div className="ask-mine-head">
+              <span>On your checkout, {askMine.branch}. {firstAuthor(thread)}’s thread stays as it is.</span>
+              <button type="button" className="text-button" onClick={() => setAsking(false)}>
+                Cancel
+              </button>
+            </div>
+            {askMineGuardedBy && <p className="ask-mine-note">{askMineGuardedBy}’s words: your project will be guarded.</p>}
+            {prefill && prefill.removed > 0 && <p className="ask-mine-note">{prefill.removed === 1 ? '1 invisible formatting character was' : `${prefill.removed} invisible formatting characters were`} taken out.</p>}
+            <Composer
+              draftKey={`ask-mine:${thread.id}`}
+              initial={prefill?.text ?? ''}
+              tall
+              placeholder="Ask on your checkout"
+              action="Ask"
+              agent={askMine.agent}
+              laneId={askMine.id}
+              autoFocus
+              onSend={askInstead}
+            />
+          </div>
+        ) : (
+          <>
+            {askMine && (
+              <Tooltip tip={`Open the same request as your own thread on ${askMine.branch}`} wide>
+                <button type="button" className="text-button ask-mine-open" onClick={() => setAsking(true)}>
+                  Ask mine instead
+                </button>
+              </Tooltip>
+            )}
+            <Composer
+              draftKey={`thread:${thread.id}`}
+              placeholder={resolved ? 'Reopen with a note' : 'Reply'}
+              action={resolved ? 'Reopen' : undefined}
+              agent={lane?.agent}
+              agentGets={answering}
+              laneId={thread.anchor.laneId}
+              onSend={send}
+            />
+          </>
+        )}
+      </footer>
     </aside>
+  );
+}
+
+/** An icon button of the panel: its name read aloud and shown in our tooltip, with its key when it has one. */
+function IconAction({ label, shortcut, onClick, pressed, className, children }: { label: string; shortcut?: string; onClick(): void; pressed?: boolean; className?: string; children: ReactNode }) {
+  return (
+    <Tooltip tip={<>{label}{shortcut && <kbd className="tip-key">{shortcut}</kbd>}</>}>
+      <button type="button" className={`icon-button thread-icon${className ? ` ${className}` : ''}`} onClick={onClick} aria-label={label} aria-pressed={pressed} aria-keyshortcuts={shortcut === 'Esc' ? 'Escape' : shortcut}>
+        {children}
+      </button>
+    </Tooltip>
+  );
+}
+
+/** More of the thread's actions, behind one button: a small menu under it that Escape or a click elsewhere closes. */
+function MoreMenu({ children }: { children: (close: () => void) => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const id = useId();
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
+    addEventListener('pointerdown', away, true);
+    root.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus({ preventScroll: true });
+    return () => removeEventListener('pointerdown', away, true);
+  }, [open]);
+  const close = () => {
+    setOpen(false);
+    root.current?.querySelector<HTMLElement>('.thread-more')?.focus({ preventScroll: true });
+  };
+  return (
+    <div className="thread-more-wrap" ref={root} onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); e.preventDefault(); close(); } }}>
+      <Tooltip tip="More">
+        <button type="button" className="icon-button thread-icon thread-more" aria-label="More" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen((o) => !o)}>
+          <MoreDotsIcon />
+        </button>
+      </Tooltip>
+      {open && (
+        <div className="thread-menu" role="menu" id={id} aria-label="More">
+          {children(close)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The conversation, scrolled on its own between the head and the composer. A soft edge shows at whichever end has more.
+ * It opens at the end, where the latest reply is.
+ */
+function ThreadBody({ children }: { children: ReactNode }) {
+  const el = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ top: false, bottom: false });
+  const measure = () => {
+    const b = el.current;
+    if (!b) return;
+    const top = b.scrollTop > 1, bottom = b.scrollTop + b.clientHeight < b.scrollHeight - 1;
+    setEdges((e) => (e.top === top && e.bottom === bottom ? e : { top, bottom }));
+  };
+  useLayoutEffect(() => {
+    const b = el.current;
+    if (!b) return;
+    b.scrollTop = b.scrollHeight;
+    measure();
+    const seen = new ResizeObserver(measure);
+    seen.observe(b);
+    if (b.firstElementChild) seen.observe(b.firstElementChild);
+    return () => seen.disconnect();
+  }, []);
+  return (
+    <div className="thread-body" ref={el} onScroll={measure} data-more-above={edges.top || undefined} data-more-below={edges.bottom || undefined}>
+      <div className="thread-body-in">{children}</div>
+    </div>
   );
 }
 
@@ -376,9 +467,12 @@ function Proof({ state, thread, reply, now, comparing, onShowCompare }: {
       <ul className="proof-list">
         {list.map((frame) => (
           <li key={frame.id}>
-            <button type="button" onClick={() => onShowCompare(frame)} data-on={comparing.has(frame.id) || undefined} title="Show before and after on the still">
-              <span>{stillName(frame, map)}</span>
-            </button>
+            <Tooltip tip="Show before and after on the still">
+              <button type="button" onClick={() => onShowCompare(frame)} data-on={comparing.has(frame.id) || undefined} aria-pressed={comparing.has(frame.id)}>
+                <CompareIcon />
+                <span>{stillName(frame, map)}</span>
+              </button>
+            </Tooltip>
           </li>
         ))}
         {!all && screens.length > SHOWN && (
