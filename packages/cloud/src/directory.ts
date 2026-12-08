@@ -85,6 +85,19 @@ export class Directory {
   #setVerified(id: string, who: SignedIn): Promise<void> {
     return this.#tolerant(() => this.#sql.run('update people set verified_email = ? where id = ?', who.emailVerified ? who.email ?? null : null, id), undefined);
   }
+  /**
+   * A signed-in person's page sends a fresh Firebase token so their checked email is known without signing out and
+   * in. Only for the same Firebase account as the person's own: never makes a person, never changes whose it is.
+   * Returns whether the token was theirs.
+   */
+  async refreshEmail(personId: string, who: SignedIn): Promise<boolean> {
+    const known = await this.#sql.first<{ id: string }>('select id from people where firebase_uid = ?', who.uid);
+    if (known?.id !== personId) return false;
+    await this.#sql.run('update people set email = ? where id = ?', who.email ?? null, personId);
+    await this.#setVerified(personId, who);
+    return true;
+  }
+
   /** A person's email as Firebase checked it at their last sign-in, if known. */
   async verifiedEmail(id: string): Promise<string | undefined> {
     return (await this.#tolerant(() => this.#sql.first<{ verified_email: string | null }>('select verified_email from people where id = ?', id), undefined))?.verified_email ?? undefined;

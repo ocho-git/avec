@@ -10,6 +10,7 @@ import { Tooltip } from '../Tooltip.tsx';
 import { SimDevice } from '../SimDevice.tsx';
 import { BEZEL_K, RIM_K } from '../sim-hooks.ts';
 import { Logo } from '../Logo.tsx';
+import { checkEmail } from '../../auth/email-check.ts';
 import { Avatar, PeopleDirectory } from '../People.tsx';
 import { NewCanvas, signOut } from './Account.tsx';
 
@@ -25,6 +26,23 @@ export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { pro
   const dir = directoryOf(people, me?.profile ?? null);
   const projects: ProjectCard[] = local?.projects ?? (me?.canvases ?? []).map((c) => ({ ...c, href: canvasPath(c.id), imageBase: canvasPath(c.id) }));
   const first = projects.length === 0;
+  // Signed in before Avec kept checked emails: sent quietly once; asked to sign in again only when that cannot be done.
+  const [signInAgain, setSignInAgain] = useState(false);
+  useEffect(() => {
+    if (!api || !me || local) return;
+    let live = true;
+    void checkEmail(me, {
+      token: async () => (await import('../../auth/firebase.ts')).freshIdToken(),
+      send: (idToken) => api.refreshEmail(idToken),
+    }).then((result) => { if (live) setSignInAgain(result === 'sign-in'); });
+    return () => { live = false; };
+  }, [api, me, local]);
+  const again = async () => {
+    await api?.signOut();
+    const { signOutFirebase } = await import('../../auth/firebase.ts');
+    await signOutFirebase();
+    location.assign('/');
+  };
   return (
     <PeopleDirectory.Provider value={dir}>
       <main className="home">
@@ -60,6 +78,12 @@ export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { pro
           </div>
          <div className="home-body">
          <div className="home-main">
+          {signInAgain && (
+            <p className="home-again" role="status">
+              Sign in again so your Macs can tell it is you.
+              <button type="button" className="text-button" data-strong onClick={() => void again()}>Sign in again</button>
+            </p>
+          )}
           {api && !local && first && (
             <div className="home-new">
               <NewCanvas api={api} onMade={(c) => location.assign(canvasPath(c.id))} label="Make your first project" />

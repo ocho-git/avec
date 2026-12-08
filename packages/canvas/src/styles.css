@@ -9585,6 +9585,18 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   border-radius: 0;
 }
 
+/* avec.dev's home page: one line when this browser must sign in again so a Mac can tell its owner. */
+.home-again {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 0 0 24px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--dim);
+}
+
 /* The Mac's home page: what waits on its owner, above the projects. Nothing at all when nothing waits. */
 .waiting {
   margin: 0 0 32px;

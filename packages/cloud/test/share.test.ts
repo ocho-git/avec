@@ -433,6 +433,28 @@ test('a picture that stepped aside waits for the room’s welcome: a room naming
   }
 });
 
+test('a share that waits for its owner says so on any page, and once nothing waits it is stale, to be asked again', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'avec-share-waits-'));
+  const mine = new Store(dir);
+  mine.setMeta(`ownerConflict:${config.canvasId}`, JSON.stringify({ named: { id: 'p_bram', name: 'Bram' }, at: 1 }));
+  const share = new Share(mine, new Lanes(mine), config);
+  share.start();
+  try {
+    assert.ok(share.stopped);
+    assert.equal(share.status.ownerWaiting, true);
+    assert.equal(share.status.ownerConflict?.named.id, 'p_bram');
+    assert.equal(share.ownerStale, false, 'the choice still waits');
+    // The choice was made or dropped elsewhere: nothing waits, and the share is started again by the daemon.
+    mine.deleteMeta(`ownerConflict:${config.canvasId}`);
+    assert.equal(share.ownerStale, true);
+    assert.equal(share.status.ownerWaiting, true, 'until it is started again');
+  } finally {
+    share.stop();
+    mine.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a share welcomed under the owner before stops the moment its owner names someone else, and waits for their choice after a restart', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'avec-share-owner-'));
   const mine = new Store(dir);

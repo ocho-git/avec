@@ -151,7 +151,17 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
     return json(200, {}, { 'set-cookie': setCookie('', 0) });
   }
 
-  if (route === 'GET /api/me') return json(200, { person: me, profile: await deps.dir.profile(me.id), canvases: await deps.dir.cardsOf(me.id), hosts: await deps.dir.hostsOf(me.id) });
+  // `emailChecked`: whether Avec knows this person's email as Firebase checked it (never the address itself). A page
+  // that sees false sends a fresh token to `/api/me/email`, so a Mac can tell who its owner is.
+  if (route === 'GET /api/me') return json(200, { person: me, profile: await deps.dir.profile(me.id), canvases: await deps.dir.cardsOf(me.id), hosts: await deps.dir.hostsOf(me.id), emailChecked: !!(await deps.dir.verifiedEmail(me.id)) });
+  // The checked email from a fresh Firebase token of this same person, as at sign-in. The email is the token's, never
+  // the page's; a token of another account is refused and changes nothing.
+  if (route === 'POST /api/me/email') {
+    const who = await verified((await body(request)).idToken);
+    if (typeof who === 'string') return refuse(401, who);
+    if (!(await deps.dir.refreshEmail(me.id, who))) return refuse(403, 'That sign-in is someone else.');
+    return json(200, { emailChecked: !!(await deps.dir.verifiedEmail(me.id)) });
+  }
   // How this person shows up to others: their name, and a username to be tagged by.
   if (route === 'POST /api/me') {
     const changed = await deps.dir.setProfile(me.id, await body(request));

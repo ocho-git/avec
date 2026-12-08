@@ -64,6 +64,8 @@ export interface Me {
   profile?: Profile;
   canvases: CanvasCard[];
   hosts: { id: string; name: string; canvas: string }[];
+  /** Whether the room knows this person's email as Firebase checked it. Absent from an older room. */
+  emailChecked?: boolean;
 }
 
 /** `said`: the answer came from the API itself (JSON), not from something else at that address. */
@@ -104,6 +106,10 @@ export class RoomApi {
   /** Our cookie for a Firebase ID token; an invite can go along. `joined` or `inviteProblem` say how that went. */
   session(idToken: string, invite?: string): Promise<Answer<{ person: Person; joined?: string; inviteProblem?: string }>> {
     return this.#ask('POST', '/api/session', invite ? { idToken, invite } : { idToken });
+  }
+  /** My checked email, from a fresh token of my own Firebase account (never an address from the page). */
+  refreshEmail(idToken: string): Promise<Answer<{ emailChecked: boolean }>> {
+    return this.#ask('POST', '/api/me/email', { idToken });
   }
   /** Changes my name or username ("" gives the username up). Refused with a sentence to show as it is. */
   setProfile(change: { name?: string; username?: string }): Promise<Answer<{ profile: Profile }>> {

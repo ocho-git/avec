@@ -850,7 +850,7 @@ test('someone else\'s comment reaches the agent only with the owner\'s grant or 
   daemon.store.setMeta('ownerConflict:cv_noemail', JSON.stringify({ current: { id: 'p_jip', name: 'Jip' }, named: { id: 'p_jip2', name: 'Jip' }, at: 1 }));
   const noEmail = await makeAt('make/ask', page, { person: 'p_jip2' });
   assert.equal(noEmail.status, 409);
-  assert.match(((await noEmail.json()) as { error: string }).error, /sign in again on avec\.dev/);
+  assert.match(((await noEmail.json()) as { error: string }).error, /Open avec\.dev in your browser once, signed in as Jip/);
   assert.equal((await makeAt('make', page, { person: 'p_jip2', token: 'x' })).status, 409);
   daemon.store.deleteMeta('ownerConflict:cv_noemail');
   const forBea = ((await (await makeAt('make/ask', page, { person: 'p_bea' })).json()) as { token: string }).token;
