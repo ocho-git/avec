@@ -598,6 +598,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     guarded: (lane) => runs.guarded(lane),
     // A round compiles from its version's copy (round-copy.ts); never while guarded, when the approved copy builds.
     hold: (lane, run) => rounds.hold(lane.id, run),
+    overtaken: (lane) => captureAgain.get(lane.id)?.native === true,
     roundRoot: (lane, tree) => rounds.rootFor(lane.id, runs.guarded(lane), tree),
     reloads: (lane) => {
       const on = settings.hotReload && typeof settings.hotReload === 'object' ? own(settings.hotReload, lane.id) : undefined;

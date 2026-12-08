@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { subjectKey, type Actor, type Lane, type ScreenMap } from '@avec/protocol';
-import { xcodePath, CHOSEN_MS, hintKeys, HOT_RELOAD_DEFAULT, HOT_SETTINGS, HotHosts, type HotOptions, IN_VIEW_MS, liveRects, MAX_CHOSEN, MAX_PAGES_PER_PERSON, MAX_ROOM_PAGES, RELOAD_MAX_FILES, RELOAD_MAX_MS, theGate } from '../src/capture/hot.ts';
-import { buildPreviews, catchUp, exactSoon, exactStills, launchHot, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
+import { xcodePath, CHOSEN_MS, hintKeys, HOT_RELOAD_DEFAULT, HOT_SETTINGS, HotHosts, type HotOptions, IN_VIEW_MS, liveRects, MAX_CHOSEN, MAX_PAGES_PER_PERSON, MAX_ROOM_PAGES, RELOAD_MAX_FILES, RELOAD_MAX_MS, RELOAD_SLOW_RUNS, theGate } from '../src/capture/hot.ts';
+import { buildPreviews, catchUp, exactSoon, exactStills, launchHot, OVERTAKEN, RELOAD_WAITS, reloadPreviews } from '../src/capture/hot-previews.ts';
 import { WebSocket } from 'ws';
 import { drawSizes, IPHONE_SIZES, otherSizes, ownSize } from '../src/capture/sizes.ts';
 import { markEnded, Queue } from '../src/capture/simulator.ts';
@@ -1157,23 +1157,49 @@ test('the host says where live content is when it opens a state; what it says is
   assert.equal(liveRects(Array.from({ length: 30 }, () => ({ x: 0, y: 0, width: 1, height: 1 }))).length, 20, 'at most twenty');
 });
 
-test('past the cap of files changed since the build, or after a slow reload, the next change is a build', async () => {
+test('past the cap of files changed since the build, or after two slow reloads in a row, the next change is a build', async () => {
   const s = setup(undefined, { maxFiles: 1 });
   await running(s);
   assert.equal((await s.hot.reload(s.lane, s.sim, edit(s.root))).kind, 'reloaded');
   writeFileSync(join(s.root, 'Other.swift'), 'func other() -> Int { 2 }\n');
   const many = await s.hot.reload(s.lane, s.sim, treeOf(s.root));
   assert.ok(many.kind === 'rebuild' && /2 files changed since the build/.test(many.reason), many.kind === 'rebuild' ? many.reason : many.kind);
-  const t = setup(undefined, { maxMs: 0 });
+  // Every reload is over the line here: one slow reload is noise, two in a row make the next change a build.
+  let behind = false;
+  const t = setup(undefined, { maxMs: 0, overtaken: () => behind });
   await running(t);
   assert.equal((await t.hot.reload(t.lane, t.sim, edit(t.root))).kind, 'reloaded');
-  const slow = await t.hot.reload(t.lane, t.sim, edit(t.root, 'title + "?"'));
-  assert.ok(slow.kind === 'rebuild' && /the last reload took/.test(slow.reason), slow.kind === 'rebuild' ? slow.reason : slow.kind);
+  assert.equal((await t.hot.reload(t.lane, t.sim, edit(t.root, 'title + "?"'))).kind, 'reloaded', 'one slow reload: reloaded again');
+  // A round a newer version has overtaken keeps the host as it is: the build is the newest round's.
+  behind = true;
+  assert.equal((await t.hot.reload(t.lane, t.sim, edit(t.root, 'title + "!"'))).kind, 'reloaded', 'overtaken: no build for slowness');
+  behind = false;
+  const slow = await t.hot.reload(t.lane, t.sim, edit(t.root, 'title + "."'));
+  assert.ok(slow.kind === 'rebuild' && /the last 3 reloads took over 0\.0 s/.test(slow.reason), slow.kind === 'rebuild' ? slow.reason : slow.kind);
+  // A fast reload in between starts the count again.
+  const u = setup(undefined, { maxMs: 60_000 });
+  await running(u);
+  assert.equal((await u.hot.reload(u.lane, u.sim, edit(u.root))).kind, 'reloaded');
+  assert.equal((await u.hot.reload(u.lane, u.sim, edit(u.root, 'title + "?"'))).kind, 'reloaded');
 });
 
-test('the caps: six files since the build, or a reload over five seconds (the 20-edit session took at most 4.5 s at six)', () => {
+test('an overtaken round that would need a build takes no stills the slow way: it ends, and the newer version\'s round builds', async () => {
+  const s = setup(undefined, { maxFiles: 1, overtaken: () => true });
+  await running(s);
+  const sim = onScreen(s.sim);
+  assert.equal((await s.hot.reload(s.lane, s.sim, edit(s.root))).kind, 'reloaded');
+  writeFileSync(join(s.root, 'Other.swift'), 'func other() -> Int { 2 }\n');
+  const versionId = s.store.state.laneVersions[s.lane.id]!.at(-1)!;
+  const frames = Object.keys(s.store.state.frames).length;
+  await assert.rejects(reloadPreviews(s.hot, s.store, s.lane, oneState, sim, treeOf(s.root), versionId, () => undefined), (e: Error) => e.message === OVERTAKEN);
+  assert.equal(Object.keys(s.store.state.frames).length, frames, 'nothing drawn');
+  assert.equal(s.builds.n, 1, 'no build: only the first one');
+});
+
+test('the caps: six files since the build, or two reloads in a row over five seconds (the 20-edit session took at most 4.5 s at six; four files once took 5.07 s)', () => {
   assert.equal(RELOAD_MAX_FILES, 6);
   assert.equal(RELOAD_MAX_MS, 5000);
+  assert.equal(RELOAD_SLOW_RUNS, 2);
 });
 
 test('a size chosen for every screen is kept when the map draws it, and chooses that size', () => {

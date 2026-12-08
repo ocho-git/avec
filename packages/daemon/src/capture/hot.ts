@@ -71,6 +71,11 @@ export const GONE_EVERY_MS = 2000;
  */
 export const RELOAD_MAX_FILES = 6, RELOAD_MAX_MS = 5000;
 /**
+ * How many reloads in a row over RELOAD_MAX_MS make the next change a build. One is noise: four files reloaded in
+ * 4.2 to 4.4 s, and once in 5.07 s, and that single one cost a 7.7 minute round (docs/FAST-CAPTURE.md).
+ */
+export const RELOAD_SLOW_RUNS = 2;
+/**
  * Whether a project reloads its preview host when nobody has set it (`hotReload` in settings.json). On: 0 crashes in
  * 67 reloads over two projects (docs/FAST-CAPTURE.md). A crash still takes only that project off until Avec starts
  * again, a project set to false never reloads, and nothing reloads while a project is guarded.
@@ -122,6 +127,8 @@ interface Host {
   loaded: Set<string>;
   /** How long the last reload took. */
   lastMs?: number;
+  /** How many reloads in a row took longer than the line (RELOAD_MAX_MS). */
+  slow?: number;
   /** Launched with the reload library: off, it only draws sizes and opens states, and never reloads. */
   reloads: boolean;
   /** When it was launched: an end by Avec after this (an install, the input repair) is not a crash. */
@@ -183,6 +190,11 @@ export interface HotOptions {
   roundRoot?: (lane: Lane, tree?: string) => string | undefined;
   /** Runs `run` while the round's copy cannot change (round-copy.ts `hold`): around each reload's compile. */
   hold?: <T>(lane: Lane, run: () => Promise<T>) => Promise<T>;
+  /**
+   * Whether a newer version of the project waits for its round: this round is overtaken. It keeps the host as it is
+   * (no build because reloads got slow) and leaves any build to the newest version's round.
+   */
+  overtaken?: (lane: Lane) => boolean;
   /** Whether the project is guarded now (runs.ts): hot reload is off then, since the engine compiles the live files. */
   guarded?: (lane: Lane) => boolean;
   /**
@@ -255,6 +267,9 @@ export class HotHosts {
     if (!round) return exec;
     return (lane, start) => exec(lane, (root, keep) => start(root === lane.repoRoot ? round(lane) ?? root : root, keep));
   }
+
+  /** Whether a newer version of the project waits: its round is overtaken (`overtaken` option). */
+  overtaken(lane: Lane): boolean { return this.#options.overtaken?.(lane) === true; }
 
   /** The folder a reload compiles a project's files in: the round's copy when it has one, else the live folder. */
   sourceRoot(lane: Lane, tree?: string): string { return this.#options.roundRoot?.(lane, tree) ?? lane.repoRoot; }
@@ -452,7 +467,7 @@ export class HotHosts {
     if ('reason' in since) return { kind: 'rebuild', reason: since.reason };
     const files = [...new Set([...since.files, ...host.loaded])].sort();
     if (files.length > (this.#options.maxFiles ?? RELOAD_MAX_FILES)) return { kind: 'rebuild', reason: `${files.length} files changed since the build: a build makes this the new start` };
-    if (host.lastMs !== undefined && host.lastMs > (this.#options.maxMs ?? RELOAD_MAX_MS)) return { kind: 'rebuild', reason: `the last reload took ${(host.lastMs! / 1000).toFixed(1)} s: a build makes this the new start` };
+    if ((host.slow ?? 0) >= RELOAD_SLOW_RUNS && !this.overtaken(lane)) return { kind: 'rebuild', reason: `the last ${host.slow} reloads took over ${((this.#options.maxMs ?? RELOAD_MAX_MS) / 1000).toFixed(1)} s (the last ${(host.lastMs! / 1000).toFixed(1)} s): a build makes this the new start` };
     const started = Date.now();
     // A host behind another app is suspended by iOS and reads no request (seen after the flows were walked).
     await this.#toFront(host, key, sim);
@@ -494,6 +509,7 @@ export class HotHosts {
     }
     host.loaded = new Set(files);
     host.lastMs = Date.now() - started;
+    host.slow = host.lastMs > (this.#options.maxMs ?? RELOAD_MAX_MS) ? (host.slow ?? 0) + 1 : 0;
     host.tree = tree;
     return { kind: 'reloaded', ms: host.lastMs, files: checked.files.map((f) => relative(this.sourceRoot(lane, tree), f)) };
   }
