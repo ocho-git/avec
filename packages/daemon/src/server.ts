@@ -808,6 +808,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (closing || entry.op.type !== 'version.created') return;
     const version = entry.op.version, lane = own(store.state.lanes, version.laneId);
     if (!lanes.isLocal(lane)) return;
+    // A commit of what the version before already showed (`#commitStep`): its pictures are that version's.
+    if (!version.files.length && version.n > 1) return;
     // A moment later: whose words reached the session that made it may be logged just after it.
     setImmediate(() => {
       if (closing) return;

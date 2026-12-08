@@ -129,6 +129,7 @@ Every branch or worktree is a lane on the canvas, with its own agent session, it
 - Each snapshot is uploaded as stills and diffs, so others see your progress without reaching into your machine.
 - Hot reload updates the lane's live frame within seconds for edits inside a view's body.
 - The per-turn snapshots also allow rewinding a lane to before a given prompt.
+- **Versions are named vX.y**, worked out from the log so every Mac and the room say the same name. X goes up each time the lane's commit (HEAD) moves, as Avec sees it: a pull or merge of ten commits is one step, and a rebase or amend never renames older versions. y counts the changes since that commit, so vX.0 is the commit itself and v12.3 the third change after it. A commit of work a version already showed makes the next vX.0 with no new stills: it shows that version's. Internally each version keeps a plain counter `n` (its order, refs and links) and the commit it was made at (`head`). Versions made by Avec 0.5.2 or older have no `head`; theirs is read from what was measured, so their names are a close guess.
 
 ### Across lanes
 
@@ -169,7 +170,7 @@ Designed 7 December 2026, from what `e2e:two` (stage 10) measured when a friend 
 - **The canvas lives on each Mac, not in the project.** The canvas id is in the Mac's data folder (`share-<project>.json`), chosen when someone approves the link code. Nothing is committed, so a second person's checkout has no idea which canvas it belongs to.
 - **A Mac shares one project at a time.** A second one is refused until the first stops.
 - **Both checkouts do reach one room**, as two projects with the same title and branch, different ids and different Macs. Nothing in a project says which repository it is.
-- **Versions and stills are per checkout.** Hers are numbered from #1 again. When both are at the same commit, the commit (and, without local edits, the git tree) is the same, so a common base can be found.
+- **Versions and stills are per checkout.** Hers are named from v1.0 again. When both are at the same commit, the commit (and, without local edits, the git tree) is the same, so a common base can be found.
 - **Comments route correctly.** One on her checkout goes to her Mac and her chat.
 - **The page breaks.** A room page with no `?project=` shows the first project in the log, there is no way to switch, and the two "Kitchen"s can't be told apart.
 

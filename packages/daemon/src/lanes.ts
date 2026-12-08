@@ -12,7 +12,7 @@ import {
 import { Records, stillsThatRan, subjectsOf } from './capture/coverage.ts';
 import { readMap } from './capture/flows.ts';
 import { sameBuildInputs } from './build-inputs.ts';
-import { useKnownCheckouts, avecGitHome, baseDistance, avecRepoFor, commonDir, branchLabel, currentBranch, diffTrees, dropOldRefs, dropRefs, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync, tidyAvecRepo } from './git.ts';
+import { useKnownCheckouts, avecGitHome, baseDistance, avecRepoFor, commonDir, branchLabel, currentBranch, diffTrees, dropOldRefs, dropRefs, headCommit, headOf, headSubject, isLinkedWorktree, keepTree, mergeBase, repoRoot, snapshot, snapshotAsync, tidyAvecRepo } from './git.ts';
 import { newId } from './ids.ts';
 import { STALE_MS } from './native.ts';
 import { describeAnchor, fenceFor, heldFor, quote, renderDelivery, type Delivery } from './delivery.ts';
@@ -558,9 +558,10 @@ export class Lanes {
     const tree = this.#firstTrees.get(root) ?? snapshot(root);
     this.#firstTrees.delete(root);
     const firstVersion = newId('v');
+    const firstHead = headCommit(root);
     this.store.append(system, {
       type: 'version.created',
-      version: { id: firstVersion, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), files: [], summary: headSubject(root), createdAt: Date.now() },
+      version: { id: firstVersion, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), ...(firstHead ? { head: firstHead } : {}), files: [], summary: headSubject(root), createdAt: Date.now() },
     });
     this.measure(lane, firstVersion, tree);
     this.syncMap(lane);
@@ -732,14 +733,14 @@ export class Lanes {
     const versions = state.laneVersions[lane.id] ?? [];
     const last = own(state.versions, versions.at(-1) ?? '');
     const tree = this.snap(lane);
-    if (last && last.tree === tree) { this.headMoved(lane); return undefined; }
+    if (last && last.tree === tree) return this.#commitStep(lane);
     if (!last) return undefined;
     const files = diffTrees(lane.repoRoot, last.tree, tree).map((f) => ({ ...f, source: 'git' as const }));
     if (!files.length) return undefined;
-    const n = versions.length + 1, id = newId('v');
+    const n = versions.length + 1, id = newId('v'), head = headCommit(lane.repoRoot);
     this.store.append(system, {
       type: 'version.created',
-      version: { id, laneId: lane.id, n, kind: 'commit', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`), files, summary: headSubject(lane.repoRoot), createdAt: Date.now() },
+      version: { id, laneId: lane.id, n, kind: 'commit', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`), ...(head ? { head } : {}), files, summary: headSubject(lane.repoRoot), createdAt: Date.now() },
     });
     this.measure(lane, id, tree);
     for (const turn of running) { const session = this.#sessions.get(turn.sessionId); if (session?.baseTree) session.baseTree = tree; }
@@ -1260,6 +1261,30 @@ export class Lanes {
    * but that version now sits at the new commit, so it is measured there. The base's newest measurement is the commit
    * everyone else measures against, so without this a base that commits its own edits would stay at the old commit.
    */
+  /**
+   * The working copy is what the newest version holds, but HEAD moved: the work it showed was committed (or a pull,
+   * a rebase, an amend landed on the same files). That is the next commit's vX.0, with no change and no new pictures:
+   * the canvas shows the newest stills at or below it, which are that version's. Returns its id, if one was made.
+   * A newest version that does not say its commit (made by Avec 0.5.2 or older) is measured at the new commit instead.
+   */
+  #commitStep(lane: Lane): Id | undefined {
+    if (lane.retiredAt || !this.isLocal(lane)) return undefined;
+    const state = this.store.state;
+    const versions = state.laneVersions[lane.id] ?? [];
+    const last = own(state.versions, versions.at(-1) ?? '');
+    const head = headCommit(lane.repoRoot);
+    if (!last || !head) return undefined;
+    if (!last.head) { this.headMoved(lane); return undefined; }
+    if (last.head === head) return undefined;
+    const n = versions.length + 1, id = newId('v');
+    this.store.append(system, {
+      type: 'version.created',
+      version: { id, laneId: lane.id, n, kind: 'commit', tree: last.tree, ref: keepTree(lane.repoRoot, last.tree, `${lane.id}/${n}`, `avec version ${n}`), head, files: [], summary: headSubject(lane.repoRoot), createdAt: Date.now() },
+    });
+    this.measure(lane, id, last.tree);
+    return id;
+  }
+
   headMoved(lane: Lane): void {
     if (lane.retiredAt || !this.isLocal(lane)) return;
     const state = this.store.state;
@@ -1279,17 +1304,18 @@ export class Lanes {
     const lastTree = own(state.versions, versions.at(-1) ?? '')?.tree;
     const tree = this.snap(lane);
     const before = session.baseTree ?? lastTree;
-    if (!before || before === tree) return undefined;
+    // Nothing changed in the turn, but it may have committed what was shown: the next commit's vX.0.
+    if (!before || before === tree) return lastTree === tree ? this.#commitStep(lane) : undefined;
     const turn = state.turns[state.running[sessionId] ?? ''];
     const byTool = new Set(turn?.touched ?? []);
     const files = diffTrees(lane.repoRoot, before, tree).map((f) => ({ ...f, source: byTool.has(f.path) ? ('tool' as const) : ('git' as const) }));
     if (!files.length) return undefined;
     const n = versions.length + 1;
-    const id = newId('v');
+    const id = newId('v'), head = headCommit(lane.repoRoot);
     this.store.append(system, {
       type: 'version.created',
       version: {
-        id, laneId: lane.id, n, kind: 'turn', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`),
+        id, laneId: lane.id, n, kind: 'turn', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`), ...(head ? { head } : {}),
         sessionId, ...(turn ? { turnId: turn.id } : {}), files, summary, createdAt: Date.now(),
       },
     });

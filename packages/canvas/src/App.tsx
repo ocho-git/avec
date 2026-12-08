@@ -1,4 +1,4 @@
-import { own, DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf, subjectKey, webTemplateGroups } from '@avec/protocol';
+import { own, versionName, DUO_SIZES, SIZE_ORDER, mapSizes, representativeWebScreens, sizeOf, subjectKey, webTemplateGroups } from '@avec/protocol';
 import { withWebFrames } from './model/web.ts';
 import { useWebRuntime } from './store/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -1833,7 +1833,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           {lane && <span className="project-branch" title={lane.repoRoot}>{lane.branch}</span>}
           {shownVersion !== undefined && (
             <button type="button" className="bar-version" aria-expanded={leftOpen && panels.versions} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title="Versions  V">
-              v{shownVersion}
+              {versionName(state, versions.find((v) => v.n === shownVersion)) || `v${shownVersion}`}
               <ChevronDown />
             </button>
           )}
@@ -2122,7 +2122,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               placed={selectedFrame}
               region={selection.region}
               screenTitle={screenTitle}
-              lines={frameLines(selectedFrame.frame, map, state.versions[selectedFrame.frame.versionId], screenTitle)}
+              lines={frameLines(selectedFrame.frame, map, versionName(state, selectedFrame.frame.versionId), screenTitle)}
               threads={frameThreads}
               onOpenThread={(id) => select({ kind: 'thread', threadId: id })}
               propose={propose}
@@ -2299,7 +2299,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         const baseOwner = against ? state.lanes[against.before.laneId]?.owner : undefined;
         if (!sideBySide || !frame || !against || !variantLane || !baseOwner) return null;
         const screen = map?.screens.find((s) => s.id === frame.subject.screenId)?.title ?? frame.title;
-        const lines = frameLines(frame, map, state.versions[frame.versionId], screen);
+        const lines = frameLines(frame, map, versionName(state, frame.versionId), screen);
         return (
           <CompareSheet
             frame={frame}

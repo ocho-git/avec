@@ -251,6 +251,11 @@ function resolveRef(at: Located, ref: string, depth = 0): string | undefined {
 }
 
 /** The checkout's HEAD: its branch (none when detached) and commit (none before the first). */
+/** The commit HEAD points at, or undefined (no commits yet, or not a checkout). What a version records as `head`. */
+export function headCommit(root: string): string | undefined {
+  try { return headOf(root).commit || undefined; } catch { return undefined; }
+}
+
 export function headOf(root: string): { branch?: string; commit?: string } {
   const at = locate(root);
   if (!at) throw new Error(`${root} is not a git checkout.`);

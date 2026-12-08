@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { CanvasState, Version } from '@avec/protocol';
+import { versionNames, type CanvasState, type Version } from '@avec/protocol';
 import { timeAgo } from '../model/time.ts';
 import { changedInVersion, filesLabel, sourceLabel, statusLabel } from '../model/versions.ts';
 import { CheckIcon, ChevronLeft } from './icons.tsx';
@@ -19,17 +19,19 @@ export function Versions({ versions, picked, now, onPick, state }: VersionsProps
   const [files, setFiles] = useState<Version | null>(null);
   const newest = versions[0]?.n;
   const shown = picked ?? newest;
+  const names = versions[0] ? versionNames(state, versions[0].laneId) : new Map<string, { text: string; sameAs?: string }>();
+  const name = (v: Version) => names.get(v.id)?.text ?? '';
 
   if (files) {
     const agent = files.files.filter((f) => f.source === 'tool').length;
     return (
-      <div className="dock-pane versions" aria-label={`Files changed in v${files.n}`}>
+      <div className="dock-pane versions" aria-label={`Files changed in ${name(files)}`}>
         <header className="dock-head dock-head-back">
           <button type="button" className="icon-button" onClick={() => setFiles(null)} aria-label="Back to versions">
             <ChevronLeft />
           </button>
           <div className="dock-title">
-            <h2>v{files.n} · {filesLabel(files.files.length)}</h2>
+            <h2>{name(files)} · {filesLabel(files.files.length)}</h2>
             <p className="dock-sub">{agent === files.files.length ? 'All edited by the agent' : agent === 0 ? 'All found by git' : `${agent} edited by the agent, ${files.files.length - agent} found by git`}</p>
           </div>
         </header>
@@ -68,11 +70,12 @@ export function Versions({ versions, picked, now, onPick, state }: VersionsProps
         {versions.map((v) => (
           <li key={v.id} data-picked={v.n === shown || undefined}>
             <button type="button" className="version-pick" onClick={() => onPick(v.n === newest ? null : v.n)} aria-pressed={v.n === shown}>
-              <span className="version-n">v{v.n}</span>
+              <span className="version-n">{name(v)}</span>
               <span className="version-summary">{v.summary || (v.kind === 'commit' ? 'Commit' : 'Turn')}</span>
               <span className="version-meta">
                 {timeAgo(v.createdAt, now)}
                 {v.n === newest ? ' · Latest' : ''}
+                {(() => { const same = names.get(v.id)?.sameAs; return same && state.versions[same] ? ` · Commit of ${name(state.versions[same]!)}` : ''; })()}
                 {(() => { const n = changedInVersion(state, v.id).screens.length; return n > 0 ? ` · ${n} changed` : ''; })()}
               </span>
               <span className="version-check" aria-hidden="true">{v.n === shown && <CheckIcon />}</span>

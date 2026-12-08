@@ -9,12 +9,12 @@ const version: Version = { id: 'v1', laneId: 'lane', n: 12, kind: 'turn', tree: 
 
 test('a preview frame is named by its state and its source line', () => {
   const f = frame('x', { screenId: 'List', stateId: 'empty' }, { title: 'Empty list', sourceFile: 'App/Views/List.swift', sourceLine: 41 });
-  assert.deepEqual(frameLines(f, map, version, 'List'), {
+  assert.deepEqual(frameLines(f, map, 'v12.0', 'List'), {
     title: 'Empty list',
     state: 'Empty',
     source: 'List.swift:41',
     sourcePath: 'App/Views/List.swift:41',
-    version: 'v12',
+    version: 'v12.0',
   });
 });
 

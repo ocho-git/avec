@@ -3,7 +3,7 @@ import { WebRowHead } from './WebRow.tsx';
 import { PlayIcon } from './icons.tsx';
 import { activateWebFrame } from '../model/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties } from 'react';
-import type { CanvasState, Frame, Id, Lane, Media } from '@avec/protocol';
+import { versionName, type CanvasState, type Frame, type Id, type Lane, type Media } from '@avec/protocol';
 import { CHROME_HEIGHT, detailFor, frameLines, type Detail } from '../chrome.ts';
 import { imageUrl, pickDensity, pickWidth, pictureBudget, withinBudget } from '../images.ts';
 import type { Layout, PlacedFrame } from '../layout/index.ts';
@@ -729,7 +729,7 @@ export function Surface(props: SurfaceProps) {
     const screenTitle = (p: PlacedFrame) => map?.screens.find((s) => s.id === p.frame.subject.screenId)?.title ?? groupTitles.get(p.groupId) ?? '';
     const inFlow = layout.view === 'flows';
     const whoOf = props.who;
-    return new Map(layout.frames.map((p) => { const who = whoOf?.(p.frame); return [p.key, { ...frameLines(p.frame, map, state.versions[p.frame.versionId], screenTitle(p), inFlow), ...(who ? { who } : {}) }]; }));
+    return new Map(layout.frames.map((p) => { const who = whoOf?.(p.frame); return [p.key, { ...frameLines(p.frame, map, versionName(state, p.frame.versionId), screenTitle(p), inFlow), ...(who ? { who } : {}) }]; }));
   }, [layout, map, state, props.who]);
 
   const visibleKeys = useMemo(() => new Set(visible.map((p) => p.key)), [visible]);

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { judgedAs, levelOn, own, type Actor, type Here, type Id, type Iteration, type Lane, type LogEntry, type MapScreen, type ScreenMap, type Take } from '@avec/protocol';
 import { readMap } from './capture/flows.ts';
-import { PickRefused, addAvecWorktree, avecGit, commitOf, diffTrees, keepTree, pickIntoWorkTree, removeAvecWorktree, snapshot } from './git.ts';
+import { PickRefused, addAvecWorktree, avecGit, commitOf, diffTrees, headCommit, keepTree, pickIntoWorkTree, removeAvecWorktree, snapshot } from './git.ts';
 import { quote } from './delivery.ts';
 import { newId } from './ids.ts';
 import type { Lanes } from './lanes.ts';
@@ -265,10 +265,10 @@ export class Iterations {
       const tree = snapshot(dir);
       if (tree === fromTree) return void update('failed', { note: said ? `Nothing changed. ${said}` : 'The agent changed nothing.' });
       const files = diffTrees(dir, fromTree, tree).map((f) => ({ ...f, source: 'git' as const }));
-      const versionId = newId('v');
+      const versionId = newId('v'), takeHead = headCommit(dir);
       this.store.append(system, {
         type: 'version.created',
-        version: { id: versionId, laneId: takeId, n: 1, kind: 'turn', tree, ref: keepTree(dir, tree, `takes/${id}/${me.letter}`, `avec take ${me.letter}: ${me.direction}`), files, summary: said || me.direction, createdAt: Date.now() },
+        version: { id: versionId, laneId: takeId, n: 1, kind: 'turn', tree, ref: keepTree(dir, tree, `takes/${id}/${me.letter}`, `avec take ${me.letter}: ${me.direction}`), ...(takeHead ? { head: takeHead } : {}), files, summary: said || me.direction, createdAt: Date.now() },
       });
       console.log(`${new Date().toISOString()} iteration ${id}: take ${me.letter} built in ${Math.round((Date.now() - started) / 1000)} s, ${files.length} files`);
       update('capturing', { versionId, ...(said ? { note: said } : {}) });
@@ -361,11 +361,11 @@ export class Iterations {
     const versions = this.store.state.laneVersions[lane.id] ?? [];
     const last = own(this.store.state.versions, versions.at(-1) ?? '');
     const files = diffTrees(lane.repoRoot, last?.tree ?? from.tree, tree).map((f) => ({ ...f, source: 'git' as const }));
-    const n = versions.length + 1, versionId = newId('v');
+    const n = versions.length + 1, versionId = newId('v'), head = headCommit(lane.repoRoot);
     // A turn's kind, so the lane's stills are taken again for it like after any agent turn.
     this.store.append(system, {
       type: 'version.created',
-      version: { id: versionId, laneId: lane.id, n, kind: 'turn', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`), files, summary: `Picked ${take.letter}: ${take.direction}`, createdAt: Date.now() },
+      version: { id: versionId, laneId: lane.id, n, kind: 'turn', tree, ref: keepTree(lane.repoRoot, tree, `${lane.id}/${n}`, `avec version ${n}`), ...(head ? { head } : {}), files, summary: `Picked ${take.letter}: ${take.direction}`, createdAt: Date.now() },
     });
     this.store.append(system, { type: 'iteration.ended', iterationId: id, outcome: 'picked', takeId: take.id, versionId });
     const time = Number(saved?.split('/')[3]);
