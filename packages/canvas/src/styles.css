@@ -10940,3 +10940,111 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
     display: none;
   }
 }
+
+/* Design pass: the canvas's notices and cards are one family. One corner (12 px), one inside edge (14 px for words,
+   6 px round a button), one elevation, one button: 28 px in the quiet fill. A one-line notice is never blue: the accent
+   is kept for a card's one decision (Build and run), at most one per card.
+   The dot before a notice says one thing each: orange, it needs you; blue, it is under way; green, it is live or ready.
+   A notice that only informs has no dot. (A card's notes: grey, it sorts itself out; orange, someone has to look.) */
+.mac-notice {
+  min-height: 40px;
+  padding: 6px 14px;
+  border-radius: 12px;
+}
+
+.mac-notice:has(> button, > a.text-button),
+.mac-notice[data-quiet]:has(> button, > a.text-button) {
+  padding-right: 6px;
+}
+
+.mac-notice > .text-button,
+.canvas-connection .text-button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  background: var(--press);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.mac-notice > .text-button[data-strong] {
+  background: var(--press);
+  color: var(--text);
+}
+
+/* One elevation for the whole family, quiet or not: a quiet one is told by its words, not by sinking. */
+.mac-notice,
+.mac-notice[data-quiet],
+.hold-card,
+.hold-card[data-quiet] {
+  box-shadow: inset 0 0 0 1px var(--hairline), var(--shadow);
+}
+
+.mac-notice > .dot[data-kind='waiting'] {
+  background: var(--orange);
+  box-shadow: none;
+}
+
+/* Comparing the code is the point of the line: it is what stands out in it. */
+.mac-notice-code {
+  color: var(--text);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.mac-notice > .text-button:focus-visible,
+.canvas-connection .text-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .mac-notice > .text-button:hover,
+  .canvas-connection .text-button:hover {
+    filter: brightness(0.96);
+  }
+}
+
+.mac-notice > .text-button:active,
+.canvas-connection .text-button:active {
+  filter: brightness(0.92);
+}
+
+/* Dismiss: the comment panel's header icon, 28 px with a 20 px glyph, 2 px from what is before it, no fill until
+   pointed at. */
+.mac-notice .mac-notice-close {
+  width: 28px;
+  height: 28px;
+  margin-left: -6px;
+  border-radius: 7px;
+  color: var(--dim);
+}
+
+.mac-notice .mac-notice-close svg {
+  width: 20px;
+  height: 20px;
+}
+
+@media (hover: hover) {
+  .mac-notice .mac-notice-close:hover {
+    background: var(--press);
+    color: var(--text);
+  }
+}
+
+/* The connection's own box: the card's corner and edges; what it says in the text colour, why under it quieter. */
+.canvas-connection {
+  padding: 12px 14px;
+  border-radius: 12px;
+  color: var(--text);
+}
+
+.canvas-connection:has(.text-button) {
+  padding: 6px 6px 6px 14px;
+}
+
+.canvas-connection small {
+  color: var(--dim);
+}
