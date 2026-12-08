@@ -64,6 +64,7 @@ import { Select } from './ui/Select.tsx';
 import { PeoplePanel } from './ui/account/PeoplePanel.tsx';
 import { Avatar, PeopleDirectory } from './ui/People.tsx';
 import { directoryOf } from './model/people.ts';
+import { checkEmail } from './auth/email-check.ts';
 import { canOpenLive, firstSimPlace, type SimPlace } from './model/sim.ts';
 import { keepStill, openInSim } from './store/sim.ts';
 import { roomNow, SimPanel } from './ui/SimPanel.tsx';
@@ -313,7 +314,12 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const ready = status === 'ready';
   useEffect(() => {
     if (!room || !ready) return;
-    void roomApi.me().then((a) => a.ok && setRoomMe(a.value));
+    void roomApi.me().then((a) => {
+      if (!a.ok) return;
+      setRoomMe(a.value);
+      // Signed in before Avec kept checked emails: the page tells the room quietly, once (auth/email-check.ts).
+      void checkEmail(a.value, { token: async () => (await import('./auth/firebase.ts')).freshIdToken(), send: (idToken) => roomApi.refreshEmail(idToken) });
+    });
   }, [room, ready, roomApi]);
   // How each person shows up (name, username, picture), my own profile over mine so a save shows at once.
   const directory = useMemo(() => directoryOf(members, roomMe?.profile ?? null), [members, roomMe]);

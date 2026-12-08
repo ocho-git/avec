@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import { withProject } from './account/share-flow.ts';
+import { ownerStep, sharedLine } from '../model/share-owner.ts';
 
 type MacPerson = { id: string; name: string; email?: string };
 /** A name anyone can choose, with the email they signed in with, which they cannot. */
 const person = (p: MacPerson) => p.email ? `${p.name} (${p.email})` : `${p.name} (email not known yet)`;
 const sameName = (a: MacPerson, b: MacPerson) => a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
 const OWNING = 'The owner can approve tool use and has full say on every project on this Mac.';
+/** Where a person's checked email comes from: their own browser on avec.dev, signed in (auth/email-check.ts). */
+function EmailUnknown({ named, home, checked }: { named: MacPerson; home: string; checked: boolean }) {
+  return <p>{checked ? 'Still not known. ' : `Avec does not know ${named.name}’s email yet, so it cannot say who owns this Mac. `}Open <a href={home} target="_blank" rel="noopener noreferrer">{new URL(home).host}</a> in your browser once, signed in as {named.name}, then check again.</p>;
+}
 
-type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; project?: string; commit?: string[] };
+type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; ownerWaiting?: true; project?: string; commit?: string[] };
 
 export function SharePane({ base, laneId, name }: { base: string; laneId: string; name: string }) {
   const [state, setState] = useState<ShareState | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [copied, setCopied] = useState(false);
+  const [checked, setChecked] = useState(false);
   const popup = useRef<Window | null>(null);
   const endpoint = `${base}/projects/${encodeURIComponent(laneId)}/share`;
   useEffect(() => {
@@ -64,6 +70,10 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       const { token, error: no, named, resolved } = await asked.json() as { token?: string; error?: string; named?: MacPerson; resolved?: true };
       // The canvas names this Mac's owner again: nothing to choose, and sharing goes on.
       if (asked.ok && resolved) return;
+      // Asked afresh, and the email is still not known: said where it is asked, not as an error.
+      if (asked.status === 409 && named && !named.email) return void setChecked(true);
+      // Checked again, and the email is known now: shown first, with its own button, never said yes to unseen.
+      if (!shown && named?.email) return void setChecked(false);
       if (!asked.ok || !token) throw Error(no || 'The owner could not be changed. Open this Mac with avec open, then try again.');
       if (named?.email !== shown) throw Error(`Avec knows ${named?.name ?? 'them'} as ${named?.email ?? 'nobody'} now. Check it above, then confirm again.`);
       const done = await send('make', { person, token });
@@ -76,6 +86,7 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     catch { setError('Could not copy. Open the shared project to copy its address.'); }
   };
   const waiting = state?.phase === 'waiting' || state?.phase === 'starting';
+  const home = (() => { try { return state?.url ? new URL(state.url).origin : 'https://avec.dev'; } catch { return 'https://avec.dev'; } })();
   return <div className="dock-pane share-pane" aria-label="Share"><div className="dock-body share-body">
     <h3>Share {name}</h3>
     <p>Only this project’s screens, comments and updates are shared. Your other local projects stay private.</p>
@@ -84,10 +95,13 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       {!state && <p>Checking sharing…</p>}
       {state?.phase === 'starting' && <p>Preparing your sharing link…</p>}
       {state?.phase === 'waiting' && <><p>Approve this Mac on avec.dev. Screens start appearing there once you do.</p><a className="share-primary" href={state.url && withProject(state.url, name)} target="_blank" rel="noopener" referrerPolicy="origin">Continue on avec.dev ↗</a></>}
-      {state?.phase === 'shared' && <><p>{state.connected ? state.syncing ? `Sending this project… ${state.pictures ?? 0} screens sent. They appear on avec.dev as they arrive.` : 'Sharing is active. Updates sync in the background.' : 'Connecting… Your project will sync when the connection returns.'}</p><div className="share-actions"><a className="share-primary" href={state.url} target="_blank" rel="noopener noreferrer">Open shared project ↗</a><button type="button" className="text-button" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy link'}</button></div><p>Stopping sharing leaves already shared screens and comments on avec.dev.</p>{state.commit?.length ? <p>Commit {state.commit.map((f, i) => <span key={f}>{i ? ' and ' : ''}<code>{f}</code></span>)} together, so other checkouts of this repository join this canvas.</p> : null}</>}
+      {state?.phase === 'shared' && <><p>{sharedLine(state)}</p><div className="share-actions"><a className="share-primary" href={state.url} target="_blank" rel="noopener noreferrer">Open shared project ↗</a><button type="button" className="text-button" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy link'}</button></div><p>Stopping sharing leaves already shared screens and comments on avec.dev.</p>{state.commit?.length ? <p>Commit {state.commit.map((f, i) => <span key={f}>{i ? ' and ' : ''}<code>{f}</code></span>)} together, so other checkouts of this repository join this canvas.</p> : null}</>}
       {state?.phase === 'other' && <p>{state.project} is already sharing from this local server. Open that project and stop sharing before connecting this one.</p>}
     </div>
-    {(error || (state?.problem && !state.ownerConflict)) && <p role="alert">{error || state?.problem}</p>}
+    {(error || (state?.problem && !state.ownerWaiting)) && <p role="alert">{error || state?.problem}</p>}
+    {ownerStep(state).kind === 'elsewhere' && <p>
+      Only this Mac’s owner can confirm who owns it, in their own browser: open <a href={location.origin} target="_blank" rel="noopener noreferrer">{location.origin}</a> there, or run <code>avec open</code> in Terminal.
+    </p>}
     {state?.ownerConflict && (({ current, named }) => current ? <>
       {sameName(current, named)
         ? <p role="alert">Two different accounts are both called {current.name}. This Mac belongs to {person(current)}. This project’s canvas says it is {person(named)}’s.</p>
@@ -99,11 +113,11 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
           ? <button type="button" className="text-button" disabled={busy} onClick={() => void makeOwner(named)}>Make {sameName(current, named) ? person(named) : named.name} the owner of this Mac</button>
           : <button type="button" className="text-button" disabled={busy} onClick={() => void makeOwner(named)}>Check again</button>}
       </div>
-      {!named.email && <p>Avec does not know {named.name}’s email yet. Ask them to sign in again on avec.dev, then check again.</p>}
+      {!named.email && <EmailUnknown named={named} home={home} checked={checked} />}
     </> : <>
       {named.email
         ? <p>Avec will treat {person(named)} as the owner of this Mac. {OWNING}</p>
-        : <p>Avec does not know {named.name}’s email yet, so it cannot say who owns this Mac. Ask them to sign in again on avec.dev, then check again. {OWNING}</p>}
+        : <EmailUnknown named={named} home={home} checked={checked} />}
       <div className="share-actions">
         <button type="button" className="share-primary" disabled={busy} onClick={() => void makeOwner(named)}>{named.email ? `Make ${named.name} the owner and share` : 'Check again'}</button>
         <button type="button" className="text-button" disabled={busy} onClick={() => void command('stop')}>Stop sharing</button>

@@ -37,7 +37,7 @@ async function world() {
       return { status: response.status, body: (await response.json()) as Record<string, any>, set };
     };
   };
-  return { deps, token, browser, clock };
+  return { deps, token, browser, clock, db };
 }
 
 test('sign in, make a canvas, invite a friend, and the friend gets in', async () => {
@@ -278,4 +278,34 @@ test('signing out everywhere and unlinking a Mac close what is open on each canv
   assert.equal(kicks, 3, 'tried three times');
   assert.equal((await jip('DELETE', `/api/c/${one.id}/members/${bob}`)).status, 200, 'asked again, it goes through');
   assert.equal((await bo('DELETE', `/api/c/${one.id}/members/${bob}`)).status, 403, 'only the owner asks');
+});
+
+test('a signed-in page tells the room its person’s checked email from a fresh token of the same account, never from itself', async () => {
+  const w = await world();
+  const jip = w.browser(), anna = w.browser();
+  await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  await anna('POST', '/api/session', { idToken: await w.token('uid-anna', 'anna@example.com') });
+  assert.equal((await jip('GET', '/api/me')).body.emailChecked, true);
+  // Signed in before Avec kept checked emails: the session stands, the email is unknown.
+  w.db.exec('update people set verified_email = null');
+  const me = (await jip('GET', '/api/me')).body;
+  assert.equal(me.emailChecked, false);
+  assert.equal(JSON.stringify(me).includes('jip@example.com'), false, 'the address itself is not in the answer');
+  const id = me.person.id;
+  // Another account's token, an address from the page, a made-up token, another site: nothing changes.
+  assert.equal((await jip('POST', '/api/me/email', { idToken: await w.token('uid-anna', 'anna@example.com') })).status, 403);
+  assert.equal((await jip('POST', '/api/me/email', { idToken: 'made.up.token', email: 'jip@example.com' })).status, 401);
+  assert.equal((await jip('POST', '/api/me/email', { idToken: await w.token('uid-jip', 'jip@example.com') }, 'https://evil.example')).status, 403);
+  assert.equal((await w.browser()('POST', '/api/me/email', { idToken: await w.token('uid-jip', 'jip@example.com') })).status, 401, 'signed in only');
+  assert.equal(await w.deps.dir.verifiedEmail(id), undefined);
+  assert.equal(await w.deps.dir.verifiedEmail((await anna('GET', '/api/me')).body.person.id), undefined, 'nor is Anna’s set by Jip’s page');
+  // Its own fresh token: known now, and a Mac's link says it.
+  const sent = await jip('POST', '/api/me/email', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  assert.deepEqual([sent.status, sent.body], [200, { emailChecked: true }]);
+  assert.equal(await w.deps.dir.verifiedEmail(id), 'jip@example.com');
+  assert.equal((await jip('GET', '/api/me')).body.person.id, id, 'still the same person, same session');
+  // A token for a Firebase account Avec never saw makes nobody.
+  const before = (w.db.prepare('select count(*) as n from people').get() as { n: number }).n;
+  assert.equal((await jip('POST', '/api/me/email', { idToken: await w.token('uid-new', 'new@example.com') })).status, 403);
+  assert.equal((w.db.prepare('select count(*) as n from people').get() as { n: number }).n, before);
 });

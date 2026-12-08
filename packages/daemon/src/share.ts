@@ -13,7 +13,7 @@ import type { Sharp } from 'sharp';
 import { WebSocket } from 'ws';
 import { forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
-import { ownerProblem, type Lanes, type MacPerson, type OwnerConflict } from './lanes.ts';
+import { OWNER_CONFLICT, OWNER_FIRST, ownerProblem, type Lanes, type MacPerson, type OwnerConflict } from './lanes.ts';
 import type { Chats } from './chat.ts';
 import type { Conversations } from './conversations.ts';
 import type { Store } from './store.ts';
@@ -60,6 +60,8 @@ export interface ShareStatus {
   problem?: string;
   /** The room named another owner for this Mac than the first room did: its owner may say it is theirs (`/owner/reset`). */
   ownerConflict?: OwnerConflict;
+  /** Stopped to wait for its owner's choice: said on any page, without whom the room names. */
+  ownerWaiting?: true;
   /** The last entry of this Mac's log the room turned down, and why. */
   refused?: { seq: number; reason: string; at: number };
 }
@@ -128,7 +130,20 @@ export class Share {
   }
 
   get status(): ShareStatus {
-    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#conflict() ? { ownerConflict: this.#conflict() } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
+    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#conflict() ? { ownerConflict: this.#conflict() } : {}), ...(this.#conflict() || this.#ownerHeld() ? { ownerWaiting: true as const } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
+  }
+
+  /** Stopped to wait for its owner's choice. */
+  #ownerHeld(): boolean {
+    return this.#stopped && (this.#problem === OWNER_FIRST || this.#problem === OWNER_CONFLICT);
+  }
+
+  /**
+   * Stopped to wait for its owner's choice, though nothing waits any more (the choice was made or dropped elsewhere):
+   * started again, it asks the room afresh and waits again only if the room still names someone else.
+   */
+  get ownerStale(): boolean {
+    return this.#ownerHeld() && !this.#conflict();
   }
 
   /** Who says this Mac is theirs, while its owner has not chosen: this share waits for that choice. */
