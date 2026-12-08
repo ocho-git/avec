@@ -137,7 +137,7 @@ export class RoomApi {
   }
   /** Which Mac asks, in its own words, and when it started asking (absent on a code from before that was kept). */
   /** Which Mac asks, and how its project fits each canvas of mine (`fit`, from a room since 0.5.4). */
-  linkInfo(code: string): Promise<Answer<{ hostName: string; createdAt?: number; claim?: 'roots' | 'none' | 'shallow' | 'old'; fit?: Record<string, 'open' | 'same' | 'other' | 'unproven'> }>> {
+  linkInfo(code: string): Promise<Answer<{ hostName: string; createdAt?: number; claim?: 'roots' | 'none' | 'shallow' | 'unknown' | 'old'; fit?: Record<string, 'open' | 'same' | 'other' | 'unproven'> }>> {
     return this.#ask('GET', `/api/link/${encodeURIComponent(code)}`);
   }
   /** `replace`: the canvas's owner makes it hold this project's repository instead of the one it holds. */

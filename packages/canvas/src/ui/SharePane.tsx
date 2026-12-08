@@ -12,7 +12,7 @@ function EmailUnknown({ named, home, checked }: { named: MacPerson; home: string
   return <p>{checked ? 'Still not known. ' : `Avec does not know ${named.name}’s email yet, so it cannot say who owns this Mac. `}Open <a href={home} target="_blank" rel="noopener noreferrer">{new URL(home).host}</a> in your browser once, signed in as {named.name}, then check again.</p>;
 }
 
-type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; ownerWaiting?: true; repoOther?: true; project?: string; commit?: string[] };
+type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; ownerWaiting?: true; repoOther?: true; oldLinkOpen?: true; project?: string; commit?: string[] };
 
 export function SharePane({ base, laneId, name }: { base: string; laneId: string; name: string }) {
   const [state, setState] = useState<ShareState | null>(null);
@@ -94,7 +94,7 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     <div aria-live="polite" role="status">
       {!state && <p>Checking sharing…</p>}
       {state?.phase === 'starting' && <p>Preparing your sharing link…</p>}
-      {state?.phase === 'waiting' && <><p>Approve this Mac on avec.dev. Screens start appearing there once you do.</p><a className="share-primary" href={state.url && withProject(state.url, name)} target="_blank" rel="noopener" referrerPolicy="origin">Continue on avec.dev ↗</a></>}
+      {state?.phase === 'waiting' && <><p>Approve this Mac on avec.dev. Screens start appearing there once you do.</p>{state.oldLinkOpen && <p>This project’s old link could not be closed yet. Avec closes it the next time it reaches the room.</p>}<a className="share-primary" href={state.url && withProject(state.url, name)} target="_blank" rel="noopener" referrerPolicy="origin">Continue on avec.dev ↗</a></>}
       {state?.phase === 'shared' && <><p>{sharedLine(state)}</p><div className="share-actions"><a className="share-primary" href={state.url} target="_blank" rel="noopener noreferrer">Open shared project ↗</a><button type="button" className="text-button" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy link'}</button></div><p>Stopping sharing leaves already shared screens and comments on avec.dev.</p>{state.commit?.length ? <p>Commit {state.commit.map((f, i) => <span key={f}>{i ? ' and ' : ''}<code>{f}</code></span>)} together, so other checkouts of this repository join this canvas.</p> : null}</>}
       {state?.phase === 'other' && <p>{state.project} is already sharing from this local server. Open that project and stop sharing before connecting this one.</p>}
     </div>

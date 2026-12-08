@@ -33,10 +33,11 @@ export async function signOutEverywhere(api: RoomApi): Promise<void> {
 }
 
 /** Why a canvas is not offered to this project, in the words the approve page uses. */
-function misfitReason(fit: Fit | undefined, claim: 'roots' | 'none' | 'shallow' | 'old' | undefined): string {
+function misfitReason(fit: Fit | undefined, claim: 'roots' | 'none' | 'shallow' | 'unknown' | 'old' | undefined): string {
   if (fit === 'other') return 'Holds another repository';
   if (claim === 'old') return 'Update Avec on this Mac to share here';
   if (claim === 'shallow') return 'A shallow clone cannot be checked';
+  if (claim === 'unknown') return 'This Mac could not read the project’s history; share again';
   return 'Commit first to share here';
 }
 
@@ -188,7 +189,7 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
   const [own] = useState(() => new URLSearchParams(location.search).get('new') === '1');
   // How the asking project fits each canvas, as the room says it; the room refuses a misfit whatever is picked here.
   const [fit, setFit] = useState<Record<string, Fit> | undefined>(undefined);
-  const [claim, setClaim] = useState<'roots' | 'none' | 'shallow' | 'old' | undefined>(undefined);
+  const [claim, setClaim] = useState<'roots' | 'none' | 'shallow' | 'unknown' | 'old' | undefined>(undefined);
   const [replacing, setReplacing] = useState<string | null>(null);
   const first = destination(me?.canvases ?? [], suggested, wanted, undefined, own);
   const [pick, setPick] = useState<string>(first.pick);

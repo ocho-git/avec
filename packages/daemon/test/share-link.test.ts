@@ -19,9 +19,11 @@ test('button linking activates without restart and sends only the chosen project
   const home = mkdtempSync(join(tmpdir(), 'avec-project-share-'));
   const forwarded: LogEntry[] = [], uploads: string[] = [];
   let approved = false, starts = 0, roomBase = '';
+  const unlinks: string[] = [];
   let releaseUpload!: () => void; const uploadGate = new Promise<void>(resolve => { releaseUpload = resolve; });
   const server = createServer(async (req, res) => {
     const reply = (status: number, body: object) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    if (req.url === '/api/host/unlink') { unlinks.push(req.headers.authorization ?? ''); return void reply(200, {}); }
     if (req.url === '/api/link/start') { starts++; return void reply(200, { device: 'private-device', url: roomBase + '/link?code=abcd-1234', expires: Date.now() + 60000 }); }
     if (req.url === '/api/link/collect') return void reply(approved ? 200 : 202, approved ? { host: 'host_test', token: 'private-host', canvas: 'c_test' } : {});
     if (req.method === 'HEAD') return void res.writeHead(404).end();
@@ -81,7 +83,16 @@ test('button linking activates without restart and sends only the chosen project
     await post('/projects/chosen/share/start');
     await until(async () => (await status()).connected === true);
     assert.equal(starts, 1, 'resume keeps the original room identity');
-    await post('/projects/chosen/share/stop');
+    // To a canvas of its own: the old link is closed in the room with its own secret, forgotten here, and a new one
+    // is asked for a new canvas.
+    approved = false;
+    await fetch(base + '/projects/chosen/share/start', { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': daemon.ownerKey }, body: JSON.stringify({ own: true }) });
+    await until(async () => (await status()).phase === 'waiting');
+    assert.equal(new URL((await status()).url).searchParams.get('new'), '1');
+    assert.deepEqual(unlinks, ['Bearer private-host']);
+    assert.equal(existsSync(join(home, 'share-chosen.json')), false);
+    assert.equal(existsSync(join(home, 'unlink-pending.json')), false);
+    await post('/projects/chosen/share/cancel');
   } finally {
     releaseUpload(); await daemon.close(); for (const client of ws.clients) client.terminate(); ws.close(); server.closeAllConnections();
     await new Promise<void>(r => server.close(() => r())); rmSync(home, { recursive: true, force: true });
@@ -151,4 +162,52 @@ test('a project sent to a canvas of its own forgets its old link, so it is never
     assert.equal(existsSync(join(home, 'share.json')), false, 'nor the old single file, which named it last');
     assert.deepEqual(savedShares(home).map((c) => c.laneId), ['lane_b']);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('to its own canvas: a waiting ask is asked anew with new=1, and the old link is closed in the room, or kept to close later', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'avec-own-canvas-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  let starts = 0, roomCloses = false;
+  const unlinked: string[] = [];
+  const request = (async (input: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    const reply = (status: number, body: object = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    if (path === '/api/link/start') { starts++; return reply(200, { device: 'd', url: `https://room.test/link?code=c${starts}`, expires: Date.now() + 60_000 }); }
+    if (path === '/api/link/collect') return reply(202);
+    if (path === '/api/host/unlink') {
+      // A room from before this route answers 401, as for anyone not signed in.
+      if (!roomCloses) return reply(401);
+      unlinked.push(new Headers(init?.headers).get('authorization')!);
+      return reply(200);
+    }
+    return reply(404);
+  }) as typeof fetch;
+  const link = new ShareLink(home, 'https://room.test', () => undefined, request, 60_000);
+  const url = () => (link.state.phase === 'waiting' ? new URL(link.state.url) : undefined);
+  link.start('app', 'c_old');
+  await until(() => link.state.phase === 'waiting');
+  assert.equal(url()!.searchParams.get('new'), null);
+  // Asked for its own canvas while the first ask still waits: asked anew, for a new canvas, naming none.
+  const old = { laneId: 'app', url: 'https://room.test', canvasId: 'c_old', host: 'host_old', token: 'old-secret' };
+  link.start('app', 'c_old', undefined, true, old);
+  await until(() => starts === 2 && link.state.phase === 'waiting');
+  assert.equal(url()!.searchParams.get('new'), '1');
+  assert.equal(url()!.searchParams.get('canvas'), null);
+  // The room could not close the old link: kept, private to this Mac, and said.
+  assert.equal(link.state.phase === 'waiting' && link.state.oldLinkOpen, true);
+  const kept = join(home, 'unlink-pending.json');
+  assert.equal(statSync(kept).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(kept, 'utf8')), [{ url: 'https://room.test', token: 'old-secret' }]);
+  // Asked the same way again: it goes on, no third ask.
+  link.start('app', undefined, undefined, true);
+  assert.equal(starts, 2);
+  // Next time it shares and the room answers: closed with its own secret, and forgotten.
+  roomCloses = true;
+  link.cancel();
+  link.start('app', undefined, undefined, true);
+  await until(() => starts === 3 && link.state.phase === 'waiting');
+  assert.deepEqual(unlinked, ['Bearer old-secret']);
+  assert.equal(existsSync(kept), false);
+  assert.equal(link.state.phase === 'waiting' && link.state.oldLinkOpen, undefined);
+  link.cancel();
 });

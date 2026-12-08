@@ -345,6 +345,10 @@ test('a canvas holds one repository: another is refused by the room, whatever th
   assert.match((await jip('POST', '/api/link/approve', { user: await start(), canvas: canvas.id })).body.error, /Update Avec/);
   assert.match((await jip('POST', '/api/link/approve', { user: await start({ roots: [], shallow: true }), canvas: canvas.id })).body.error, /shallow clone/);
   assert.match((await jip('POST', '/api/link/approve', { user: await start({ roots: [] }), canvas: canvas.id })).body.error, /no commit yet/);
+  // A Mac that could not read its history says so: told to try again, not to update.
+  const unread = (await jip('POST', '/api/link/approve', { user: await start({ roots: [], unknown: true }), canvas: canvas.id })).body.error;
+  assert.match(unread, /could not read/);
+  assert.doesNotMatch(unread, /Update Avec/);
   // A claim that is not well formed counts as none.
   assert.match((await jip('POST', '/api/link/approve', { user: await start({ roots: ['nope'] }), canvas: canvas.id })).body.error, /Update Avec/);
   // The owner may make it hold another repository, on purpose.
@@ -389,4 +393,37 @@ test('a linked Mac asks before it shares: another repository is told so, and an 
   assert.equal((await ask(jipsMac, 'shallow')).repo, 'unproven');
   assert.equal((await ask(jipsMac, 'none')).repo, 'unproven');
   assert.equal((await ask(jipsMac)).repo, 'unproven', 'an older Mac');
+  assert.equal((await ask(jipsMac, 'unknown')).repo, 'unproven', 'a history its Mac could not read');
+  // A lane that checked out a history merging an unrelated library: the same repository, but the canvas does not
+  // widen to the library's roots, from the owner's Mac or a member's. Only the owner's approved link adds roots.
+  const withLib = repoOf('a', 'd').roots.join(','), lib = repoOf('d').roots.join(',');
+  assert.equal((await ask(jipsMac, withLib, 'zwaailicht')).repo, 'same');
+  assert.equal((await ask(annasMac, withLib, 'zwaailicht')).repo, 'same');
+  assert.deepEqual(await w.deps.dir.canvasRepo(canvas.id), repoOf('a').roots);
+  assert.equal((await ask(annasMac, lib)).repo, 'other', 'the library on its own is still another repository');
+});
+
+test('a Mac closes its own link with its own secret, and nothing else', async () => {
+  const w = await world();
+  const jip = w.browser(), mac = w.browser();
+  await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  const canvas = (await jip('POST', '/api/canvases', { name: 'Zwaailicht' })).body;
+  const link = async () => {
+    const { device, user } = (await mac('POST', '/api/link/start', { name: 'Mac' })).body;
+    await jip('POST', '/api/link/approve', { user, canvas: canvas.id });
+    return (await mac('POST', '/api/link/collect', { device })).body.token as string;
+  };
+  const first = await link(), second = await link();
+  const closed: unknown[] = [];
+  w.deps.disconnect = async (canvasId, target) => { closed.push({ canvasId, target }); };
+  const unlink = async (token: string) => (await handleApi(new Request(`${origin}/api/host/unlink`, { method: 'POST', headers: { authorization: `Bearer ${token}` } }), w.deps))!.status;
+  const owner = async (token: string) => (await handleApi(new Request(`${origin}/api/host/owner`, { headers: { authorization: `Bearer ${token}` } }), w.deps))!.status;
+  assert.equal(await unlink(first), 200);
+  assert.equal(await owner(first), 401, 'its link no longer stands');
+  assert.equal(await owner(second), 200, 'another Mac’s link stands');
+  assert.equal(closed.length, 1, 'its open connection is closed');
+  // Asked again, or with a secret the room never gave: the same plain answer.
+  assert.equal(await unlink(first), 200);
+  assert.equal(await unlink('nope'), 200);
+  assert.equal(closed.length, 1);
 });

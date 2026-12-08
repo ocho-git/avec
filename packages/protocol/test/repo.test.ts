@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_REPO_ROOTS, joinRoots, parseRepoClaim, parseRepoHeader, repoHeader, repoVerdict } from '../src/repo.ts';
+import { MAX_REPO_ROOTS, joinRoots, parseRepoClaim, parseRepoHeader, parseRoots, provable, repoHeader, repoVerdict } from '../src/repo.ts';
 
 const h = (c: string) => c.repeat(64).slice(0, 64);
 
@@ -14,7 +14,7 @@ test('a claim is well formed or nothing: hex hashes only, bounded, sorted, shall
 });
 
 test('the header carries a claim both ways', () => {
-  for (const claim of [{ roots: [h('a'), h('c')] }, { roots: [] }, { roots: [], shallow: true as const }]) assert.deepEqual(parseRepoHeader(repoHeader(claim)), claim);
+  for (const claim of [{ roots: [h('a'), h('c')] }, { roots: [] }, { roots: [], shallow: true as const }, { roots: [], unknown: true as const }]) assert.deepEqual(parseRepoHeader(repoHeader(claim)), claim);
   assert.equal(parseRepoHeader(undefined), undefined);
   assert.equal(parseRepoHeader('a,b'), undefined);
 });
@@ -28,4 +28,27 @@ test('one repository: a root in common; another: none; cannot prove: no commit, 
   assert.equal(repoVerdict([h('a')], { roots: [], shallow: true }), 'unproven');
   assert.equal(repoVerdict([h('a')], undefined), 'unproven');
   assert.deepEqual(joinRoots([h('a')], { roots: [h('c'), h('a')] }), [h('a'), h('c')]);
+});
+
+test('a history its Mac could not read is said as unknown: never another repository, never an older Mac', () => {
+  assert.deepEqual(parseRepoClaim({ roots: [], unknown: true }), { roots: [], unknown: true });
+  assert.deepEqual(parseRepoClaim({ roots: [h('a')], unknown: true }), { roots: [], unknown: true }, 'unknown wins over roots it cannot vouch for');
+  assert.equal(parseRepoClaim({ roots: [], unknown: 'yes' }), undefined);
+  assert.equal(provable({ roots: [], unknown: true }), false);
+  assert.equal(repoVerdict([h('a')], { roots: [], unknown: true }), 'unproven');
+});
+
+test('past the cap, a canvas keeps the roots it was made from: new ones join only while there is room', () => {
+  const many = Array.from({ length: MAX_REPO_ROOTS }, (_, i) => (i + 1).toString(16).padStart(64, '0'));
+  // The canvas's own root sorts last of all: a sort-and-slice would have evicted it.
+  const original = 'f'.repeat(64);
+  const kept = joinRoots([original], { roots: many });
+  assert.equal(kept.length, MAX_REPO_ROOTS);
+  assert.equal(kept[0], original);
+  assert.equal(repoVerdict(kept, { roots: [original] }), 'same');
+  // Full: nothing more joins, nothing kept leaves, the order stays.
+  assert.deepEqual(joinRoots(kept, { roots: ['e'.repeat(64)] }), kept);
+  // Stored roots read back in their own order.
+  assert.deepEqual(parseRoots([h('c'), h('a')]), [h('c'), h('a')]);
+  assert.equal(parseRoots([h('a'), 'x']), undefined);
 });

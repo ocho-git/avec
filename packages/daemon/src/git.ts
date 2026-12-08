@@ -254,36 +254,42 @@ function resolveRef(at: Located, ref: string, depth = 0): string | undefined {
 export const NO_COMMIT = '0'.repeat(40);
 
 /**
- * The commit HEAD points at, `NO_COMMIT` when HEAD names a branch that does not exist yet (a new repository, or
- * `git checkout --orphan`), or undefined when it cannot be told: a read that failed is never taken for "no commit".
- * A version's `head`.
- */
-/**
  * Which repository a checkout is, as a claim for the room (protocol repo.ts): the hashed ids of its root commits,
  * which every clone, fork and worktree of it shares. No commit yet: no roots. A shallow clone: its earliest commits are
- * not its roots, so it says so instead. Undefined when git cannot be read (it is then sent as no claim at all).
+ * not its roots, so it says so instead. `unknown` when git cannot be read in time: never sent as no claim at all,
+ * which would read as an older Mac.
  * Kept per repository: roots change only when unrelated histories are merged in.
  */
-export async function repoClaim(root: string): Promise<RepoClaim | undefined> {
+export async function repoClaim(root: string): Promise<RepoClaim> {
+  const unknown: RepoClaim = { roots: [], unknown: true };
   const at = locate(root);
-  if (!at) return undefined;
+  if (!at) return unknown;
   if (existsSync(join(at.common, 'shallow'))) return { roots: [], shallow: true };
   const head = headCommit(root);
-  if (head === undefined) return undefined;
+  if (head === undefined) return unknown;
   if (head === NO_COMMIT) return { roots: [] };
   const key = `${at.common}\0${head}`;
   const kept = claims.get(key);
   if (kept) return kept;
-  const out = await new Promise<string | undefined>((done) => execFile(GIT, ['--no-pager', 'rev-list', '--max-parents=0', head], { cwd: at.root, env: cleanEnv({ GIT_DIR: at.gitDir }), encoding: 'utf8', maxBuffer: 1_000_000, timeout: 20_000 }, (error, stdout) => done(error ? undefined : stdout)));
-  const ids = out?.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(l));
-  if (!ids?.length) return undefined;
-  const claim = { roots: [...new Set(ids.map((id) => createHash('sha256').update(`avec-repo-root:${id}`).digest('hex')))].sort().slice(0, MAX_REPO_ROOTS) };
+  const roots = (args: string[]) => new Promise<string[] | undefined>((done) => execFile(GIT, ['--no-pager', 'rev-list', ...args, '--max-parents=0', head], { cwd: at.root, env: cleanEnv({ GIT_DIR: at.gitDir }), encoding: 'utf8', maxBuffer: 1_000_000, timeout: 20_000 }, (error, stdout) => done(error ? undefined : stdout.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(l)))));
+  // The root HEAD's first-parent line starts from is the repository's own: it always goes in, whatever else the
+  // history merged, so a history with more roots than the cap still matches the canvas it was made for.
+  const [first, all] = await Promise.all([roots(['--first-parent']), roots([])]);
+  if (!first?.length || !all?.length) return unknown;
+  const hash = (id: string) => createHash('sha256').update(`avec-repo-root:${id}`).digest('hex');
+  const picked = [...new Set([...first.map(hash), ...all.map(hash)])].slice(0, MAX_REPO_ROOTS);
+  const claim = { roots: picked.sort() };
   if (claims.size > 32) claims.clear();
   claims.set(key, claim);
   return claim;
 }
 const claims = new Map<string, RepoClaim>();
 
+/**
+ * The commit HEAD points at, `NO_COMMIT` when HEAD names a branch that does not exist yet (a new repository, or
+ * `git checkout --orphan`), or undefined when it cannot be told: a read that failed is never taken for "no commit".
+ * A version's `head`.
+ */
 export function headCommit(root: string): string | undefined {
   try {
     const at = locate(root);
