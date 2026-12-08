@@ -248,7 +248,7 @@ export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map
     if (!(await hot.mayRunNow(lane, true))) throw await waits();
     await assertTree();
     // Through the gate's `exec`: while guarded, from the approved copy.
-    return buildAndInstall(store.dir, lane, map, sim, host, undefined, hot.exec);
+    return buildAndInstall(store.dir, lane, map, sim, host, undefined, hot.buildExec);
   });
   await assertTree();
   // Coverage names files as the build saw them: in the folder it built (the private copy, while guarded).

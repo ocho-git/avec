@@ -34,6 +34,7 @@ import { newId } from './ids.ts';
 import { chatWords, connectClaude, nativeMessage, NativeStreams, nativeUnsent, noteMode } from './native.ts';
 import { notePlugin, staleNotice } from './chat-plugin.ts';
 import { SourceRefresh, assertCaptureTree, carried } from './refresh.ts';
+import { RoundCopies } from './round-copy.ts';
 import { readiness } from './readiness.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
 import { parseInput } from './live.ts';
@@ -318,6 +319,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
 
   /** Where a process on the lane's code starts (runs.ts `exec`): the live folder, or its private copy while guarded. */
+  const rounds = new RoundCopies(store.dir);
   const execIn: Exec = (lane, start) => runs.exec(lane, start);
   /** The same, with a marked repository read off the event loop first. */
   async function gateSoon(lane: Lane, serve = false): Promise<void> {
@@ -363,9 +365,19 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   async function captureCheckout(lane: Lane, udid: string, files?: ChangedFile[]): Promise<{ frames: number; problems: string[]; buildSeconds?: number; seconds: number }> {
     const capturedVersion = store.state.laneVersions[lane.id]?.at(-1);
     const capturedTree = own(store.state.versions, capturedVersion ?? '')?.tree;
-    await assertCaptureTree(lane.repoRoot, capturedTree);
+    // The round compiles from Avec's own copy of its version (round-copy.ts), made only once that version may run now:
+    // a chat that keeps editing the live folder never ends it, and it finishes under its own version. While guarded,
+    // builds come from the approved copy instead (runs.ts), and the live folder is checked as before.
+    let roundRoot: string | undefined;
+    if (!runs.guarded(lane)) {
+      if (!capturedTree) throw new Error('No version to capture.');
+      await gateSoon(lane);
+      roundRoot = await rounds.at(lane, capturedTree);
+    }
+    const assertTree = roundRoot ? () => rounds.assert(lane.id, capturedTree) : () => assertCaptureTree(lane.repoRoot, capturedTree);
+    await assertTree();
     lanes.syncMap(lane);
-    const whole = readMap(lane.repoRoot);
+    const whole = readMap(roundRoot ?? lane.repoRoot);
     if (!whole) throw new Error('This lane has no .avec/map.json yet. The agent writes it.');
     if ('problems' in whole) throw new Error(`The screen map has problems:\n- ${whole.problems.join('\n- ')}`);
     const records = new Records(store.dir, lane.id);
@@ -397,9 +409,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let hotReady = false, hotApp: string | undefined, exact: (() => Promise<void>) | undefined;
     if (host && (read.map.screens.length || (was && !('app' in was)))) {
       // After a turn, the running host takes the change when it can (capture/hot.ts); otherwise today's build.
-      const reloaded = files && capturedTree && capturedVersion && read.map.screens.length ? await reloadPreviews(hot, store, lane, read.map, sim, capturedTree, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree)) : undefined;
+      const reloaded = files && capturedTree && capturedVersion && read.map.screens.length ? await reloadPreviews(hot, store, lane, read.map, sim, capturedTree, capturedVersion, assertTree) : undefined;
       if (reloaded) ({ exact, ...previews } = reloaded);
-      else ({ ready: hotReady, app: hotApp, ...previews } = await buildPreviews(hot, store, lane, read.map, sim, { records }, capturedVersion, () => assertCaptureTree(lane.repoRoot, capturedTree), async () => {
+      else ({ ready: hotReady, app: hotApp, ...previews } = await buildPreviews(hot, store, lane, read.map, sim, { records }, capturedVersion, assertTree, async () => {
         const wait = await runs.mayRunNow(lane, true);
         return wait && (wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
       }));
@@ -410,8 +422,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let built: { seconds: number; app: string; root: string } | undefined;
     let flows: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
     if (read.map.flows.length || (was && 'app' in was)) {
-      built = await sim.queue.run(async () => { await gateSoon(lane); await assertCaptureTree(lane.repoRoot, capturedTree); return buildAndInstall(store.dir, lane, read.map, sim, undefined, undefined, execIn); });
-      await assertCaptureTree(lane.repoRoot, capturedTree);
+      built = await sim.queue.run(async () => { await gateSoon(lane); await assertTree(); return buildAndInstall(store.dir, lane, read.map, sim, undefined, undefined, hot.buildExec); });
+      await assertTree();
       flows = await captureFlows(store, built ? { ...lane, repoRoot: built.root } : lane, read.map, sim, built && { records, app: built.app }, capturedVersion);
       // The app was in front for the flows: the host behind it is suspended and is brought forward when next asked.
       hot.behind(lane.id);
@@ -428,7 +440,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     }
     // The iPhone Duo, in its own simulator, when someone has it on screen (capture/duo.ts).
     if (hotApp && capturedTree) duo.built(lane.id, hotApp, capturedTree);
-    if (capturedTree && capturedVersion && hasDuo(read.map)) void duo.capture(store, lane, read.map, capturedTree, capturedVersion).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: iPhone Duo: ${error instanceof Error ? error.message : error}`));
+    if (capturedTree && capturedVersion && hasDuo(read.map)) void duo.capture(store, lane, read.map, capturedTree, capturedVersion, assertTree).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: iPhone Duo: ${error instanceof Error ? error.message : error}`));
     // The capture borrowed the screen. Put back what someone was looking at, now running the new build.
     if (was) await openLive(lane, sim, was).catch(() => showing.delete(udid));
     // The previews are on the canvas; the exact stills of the project's own size follow behind, then the screen is
@@ -577,6 +589,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     prepare: (lane) => runs.prepare(lane),
     exec: execIn,
     guarded: (lane) => runs.guarded(lane),
+    // A round compiles from its version's copy (round-copy.ts); never while guarded, when the approved copy builds.
+    roundRoot: (lane) => (runs.guarded(lane) ? undefined : rounds.ready(lane.id)),
     reloads: (lane) => {
       const on = settings.hotReload && typeof settings.hotReload === 'object' ? own(settings.hotReload, lane.id) : undefined;
       return typeof on === 'boolean' ? on : undefined;
@@ -756,7 +770,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // its next start: until then hand edits make no versions and the other agent cannot take work.
   // Lanes whose folder is gone (a worktree removed) are retired at the same pace, and once at start.
   lanes.retireGone();
-  const staleTurns = setInterval(guarded('ending stale work', () => { lanes.endStaleTurns(); lanes.retireGone(); }), 5 * 60_000);
+  // A retired project's round copy (round-copy.ts) goes with it.
+  const tidyRounds = () => { const gone = rounds.tidy(localLanes().map((l) => l.id)); if (gone) console.log(`${new Date().toISOString()} cleared ${gone} round cop${gone === 1 ? 'y' : 'ies'} of retired projects`); };
+  const staleTurns = setInterval(guarded('ending stale work', () => { lanes.endStaleTurns(); lanes.retireGone(); tidyRounds(); }), 5 * 60_000);
   staleTurns.unref();
   const refreshTimer = setInterval(guarded('the refresh', () => {
     if (closing) return;

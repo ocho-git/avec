@@ -175,6 +175,11 @@ export interface HotOptions {
    * guarded its approved copy, refused unless that tree was approved.
    */
   exec?: Exec;
+  /**
+   * The round's copy of its version (round-copy.ts), when the project has one and is not guarded: builds start there
+   * instead of the live folder, and reloads compile its files. Edits in the live folder then never reach a round.
+   */
+  roundRoot?: (lane: Lane) => string | undefined;
   /** Whether the project is guarded now (runs.ts): hot reload is off then, since the engine compiles the live files. */
   guarded?: (lane: Lane) => boolean;
   /**
@@ -241,6 +246,16 @@ export class HotHosts {
   get exec(): Exec {
     return this.#options.exec ?? live;
   }
+  /** Where the project's code is built (and reloads compile from): the round's copy when it has one, else as `exec`. */
+  get buildExec(): Exec {
+    const exec = this.exec, round = this.#options.roundRoot;
+    if (!round) return exec;
+    return (lane, start) => exec(lane, (root, keep) => start(root === lane.repoRoot ? round(lane) ?? root : root, keep));
+  }
+
+  /** The folder a reload compiles a project's files in: the round's copy when it has one, else the live folder. */
+  sourceRoot(lane: Lane): string { return this.#options.roundRoot?.(lane) ?? lane.repoRoot; }
+
 
   /**
    * Whether a running host may be asked anything (a state, sizes, a reload): while its project is guarded, only one
@@ -270,7 +285,7 @@ export class HotHosts {
     const derived = join(this.#options.home, 'derived', `${lane.id}-hot`);
     // Without reloads, today's build exactly (its settings and its folder): the host only draws.
     const reloads = this.reloads(lane);
-    const built = await (this.#options.build ?? buildAndInstall)(this.#options.home, lane, map, sim as Simulator, map.app.previewHost, { settings: reloads ? HOT_SETTINGS : [], derived: reloads ? derived : join(this.#options.home, 'derived', lane.id) }, this.exec);
+    const built = await (this.#options.build ?? buildAndInstall)(this.#options.home, lane, map, sim as Simulator, map.app.previewHost, { settings: reloads ? HOT_SETTINGS : [], derived: reloads ? derived : join(this.#options.home, 'derived', lane.id) }, this.buildExec);
     if (built && reloads) this.commands(lane.id).harvest(join(derived, 'Logs', 'Build'));
     return built;
   }
@@ -438,7 +453,7 @@ export class HotHosts {
     const request = join(host.requests, `${id}.request`);
     writeFileSync(`${request}.part`, files.join('\n'));
     renameSync(`${request}.part`, request);
-    const names = checked.files.map((f) => relative(lane, f)).join(', ');
+    const names = checked.files.map((f) => relative(this.sourceRoot(lane), f)).join(', ');
     const seen: ReloadEvent[] = [];
     const events = await this.#until(host, (all) => all.some((e) => e.request === id && e.event === 'finished'), this.#options.reloadMs ?? 60_000, seen, async () => !(await this.alive(key, sim)));
     const mine = (events ?? []).filter((e) => e.request === id);
@@ -471,7 +486,7 @@ export class HotHosts {
     host.loaded = new Set(files);
     host.lastMs = Date.now() - started;
     host.tree = tree;
-    return { kind: 'reloaded', ms: host.lastMs, files: checked.files.map((f) => relative(lane, f)) };
+    return { kind: 'reloaded', ms: host.lastMs, files: checked.files.map((f) => relative(this.sourceRoot(lane), f)) };
   }
 
   /** Another app came to the front of this simulator (the app for flows, the live view): the host is behind it now. */
@@ -505,7 +520,7 @@ export class HotHosts {
       if (status !== 'M') return { reason: `${path} was ${status === 'A' ? 'added' : status === 'D' ? 'removed' : 'changed'}` };
       const shape = shapeChange(show(lane.repoRoot, from, path), show(lane.repoRoot, to, path), path);
       if (shape) return { reason: shape };
-      const local = join(lane.repoRoot, path);
+      const local = join(this.sourceRoot(lane), path);
       const absolute = [local, realpath(local), xcodePath(local), xcodePath(realpath(local))].find((p) => commands.has(p));
       if (!absolute) return { reason: `Avec has no compile command for ${path} yet` };
       files.push(absolute);
@@ -794,6 +809,7 @@ function realpath(path: string): string {
   try { return realpathSync(path); } catch { return path; }
 }
 
-function relative(lane: Lane, file: string): string {
-  return file.startsWith(`${lane.repoRoot}/`) ? file.slice(lane.repoRoot.length + 1) : file;
+function relative(root: string, file: string): string {
+  for (const at of [root, realpath(root), xcodePath(root), xcodePath(realpath(root))]) if (file.startsWith(`${at}/`)) return file.slice(at.length + 1);
+  return file;
 }

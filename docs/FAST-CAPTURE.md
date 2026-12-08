@@ -329,6 +329,20 @@ Estimated or chosen, not measured:
 - **The two slow turns, looked into:** not the 3 s wait as such. Five more warm turns with the wait timed: the HMR line came every time (0 ms waited), 2.4 to 2.8 s from the save to all four stills. The slow first turn had no warm pages: the first capture runs when the preview starts, before the owner's page has said what it has in view, so it was taken cold. The 6.0 s turn did not come back; its cause is not known. The review found the old wait could also end on a late line from the version before, so a still could carry a version it did not show; the wait now counts only lines after the save, settles, and takes the page cold when none comes (above). That bug would make a still wrong, not slow, so it does not explain the slow turns. The first still arrives 1.1 to 1.4 s after the save either way: making the version and the queue, not the page.
 - On this small app the gain is about 2 s a turn for four pages. A heavier app (fonts, data, a long load) should gain more; not measured.
 
+## Rounds from a copy (8 December)
+
+**What was wrong (measured).** A capture round compiled from the live folder and checked it against its version before and after every build and reload. A chat that starts its next turn within seconds saves again before even a 2 s reload is done, so the round ended with "Source changed" and nothing at all. On the testbed, eight quick turns (two saves each, 5 s a turn, 2 s apart): versions 1 to 7 each ended about 4 s in with no stills; only version 8 had any, and its round was still running 6.7 minutes after the last turn. The planner's first reading (skipped versions lose their screens) was not it: each round already compares every still with the tree it was drawn from, so a screen only a skipped version touched is retaken anyway (test in `coverage.test.ts`).
+
+**Built** (`round-copy.ts`). A round compiles from Avec's own copy of its version's tree, in `rounds/<lane id>` in Avec's data folder (private to the user, like the guarded copy). It is made only once that version may run now (the gate), and is checked against the copy, which only Avec writes, so edits in the live folder never end a round. It finishes under its own version; the next round goes to the newest version, with the changed files of any version it skips carried forward (`carried`). At most one round behind.
+
+- **One copy per project, updated in place.** git brings it from one version's tree to the next (`read-tree --reset -u` with an index of its own): only files that differ are written, the rest keep their times, so builds in it stay incremental. Builds go into the project's usual build folders; the first build after this change is a full one (the source paths moved). Hot reload compiles the copy's files with the commands its own build logged.
+- **Files the project ignores** (a local config, secrets) are linked from the live folder, as a build there would read them; build output folders are not.
+- **Disk:** the size of the project's tracked and untracked source, once (3.2 MB for the testbed). No second build folder. Removed when the project retires (checked every 5 minutes).
+- **Guarded projects** are unchanged: they build from the approved copy, with hot reload off.
+- **The agent's own build** (`avec build`) still builds the live folder: it asks whether the chat's edits compile.
+- **Web lanes** are unchanged: a web round reads the dev server, which serves the live folder, so an older version's pages can no longer be shot once the folder moved. Serving a round from the copy would need a second dev server per project; not done. An older web round still stops for a newer version.
+- **Stills in the middle of a turn:** not built. They would need a still filed under something other than a version (a version is made when a turn ends), which is a change to what a version is, not a small one.
+
 ## Open for Jip
 
 1. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.
