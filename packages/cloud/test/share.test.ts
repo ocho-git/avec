@@ -597,7 +597,7 @@ const linkedProject = (host = 'host_mac') => {
     return { share, live, refused };
   };
   const cleanup = () => { mine.close(); rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); };
-  return { git, mine, linked, publish, make, cleanup };
+  return { git, repo, mine, linked, publish, make, cleanup };
 };
 const drop = () => { for (const ws of hosts) ws.terminate(); };
 const soon = async (what: () => boolean, message: string, ms = 12_000) => {
@@ -648,6 +648,11 @@ test('a project whose checkout moves to a branch of another history is held at o
     await soon(() => ownerAsks > asked, 'asked and told unproven');
     await new Promise((r) => setTimeout(r, 100));
     assert.ok(share.status.repoHeld, 'unproven keeps it held');
+    repoAnswer = 'open';
+    asked = ownerAsks;
+    await soon(() => ownerAsks > asked, 'asked and told open');
+    await new Promise((r) => setTimeout(r, 100));
+    assert.ok(share.status.repoHeld, 'open keeps it held too: only same lets go');
     assert.equal(joins, dialed, 'nothing dialed while held');
     // Back on main: HEAD moved, so it asks at once, dials, and streams again.
     repoAnswer = 'same';
@@ -710,6 +715,93 @@ test('the canvas is not this project’s (no branch of it is related): it stops 
     assert.equal(second.share.status.repoOther, true);
     assert.deepEqual(second.live, [true, false]);
   } finally { second.share.stop(); resetRoom(); b.cleanup(); }
+});
+
+test('a checkout of another history whose branches git could not read in time is held, not stopped', async () => {
+  const p = linkedProject('host_unread');
+  acceptLinked = true;
+  repoAnswer = 'same';
+  const { share, live, refused } = p.make();
+  share.start();
+  try {
+    await soon(() => share.status.connected, 'welcomed');
+    // A tag git cannot read: the walk of the branches fails, HEAD's does not. The room cannot say related.
+    p.git('checkout', '-q', '--orphan', 'pages'); p.git('commit', '-qm', 'pages');
+    writeFileSync(join(p.repo, '.git', 'refs', 'tags', 'broken'), '1'.repeat(40) + '\n');
+    repoAnswer = 'other';
+    await soon(() => !!share.status.repoHeld, 'held');
+    assert.equal(repoAllSent, 'unknown');
+    assert.equal(share.stopped, false);
+    assert.deepEqual(refused, []);
+    assert.deepEqual(live, [true, false]);
+  } finally { share.stop(); resetRoom(); p.cleanup(); }
+});
+
+test('welcome flaps leave one HEAD watch, and gates that let it dial leave one socket', async () => {
+  const p = linkedProject('host_flaps');
+  acceptLinked = true;
+  repoAnswer = 'same';
+  const { share, live } = p.make();
+  share.headPollMs = 400;
+  share.start();
+  try {
+    await soon(() => share.status.connected, 'welcomed');
+    // Welcomed again and again on one line, well inside one HEAD poll (a room that says hello again).
+    for (let i = 0; i < 5; i++) for (const ws of hosts) ws.send(JSON.stringify(room.hostHello('host_mac', room.head, jip)[0]));
+    await soon(() => hosts.size === 1, 'one line open');
+    // HEAD moves once: one watch asks once.
+    await new Promise((r) => setTimeout(r, 500));
+    const asked = ownerAsks;
+    p.git('commit', '-q', '--allow-empty', '-m', 'two');
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.equal(ownerAsks - asked, 1, 'one ask for one HEAD move');
+    assert.equal(hosts.size, 1, 'one socket');
+    // Held and let go again: still one socket, and none once stopped.
+    repoAnswer = 'other'; relatedAnswer = true;
+    p.git('checkout', '-q', '--orphan', 'pages'); p.git('commit', '-qm', 'pages');
+    await soon(() => !!share.status.repoHeld, 'held');
+    repoAnswer = 'same'; relatedAnswer = false;
+    p.git('checkout', '-q', 'main');
+    await soon(() => share.status.connected, 'welcomed again');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(hosts.size, 1, 'one socket after the hold');
+    share.stop();
+    await soon(() => hosts.size === 0, 'no socket left once stopped');
+  } finally { share.stop(); resetRoom(); p.cleanup(); }
+});
+
+test('two gates that both let it dial open one socket, and stop leaves none', async () => {
+  const p = linkedProject('host_twice');
+  acceptLinked = true;
+  repoAnswer = 'same';
+  ownerDelay = 100;
+  const { share } = p.make();
+  // Two asks in flight at once, both answered 'same'.
+  const asked = ownerAsks;
+  share.start(); share.start();
+  try {
+    await soon(() => ownerAsks >= asked + 2 && share.status.connected, 'both asked, welcomed');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(hosts.size, 1, 'one socket');
+    share.stop();
+    await soon(() => hosts.size === 0, 'none once stopped');
+  } finally { share.stop(); resetRoom(); p.cleanup(); }
+});
+
+test('a build stopped while it is zipped never goes up', async () => {
+  const p = linkedProject('host_zip');
+  acceptLinked = true;
+  repoAnswer = 'same';
+  const { share } = p.make();
+  share.start();
+  try {
+    await soon(() => share.status.connected, 'welcomed');
+    const before = builds.size;
+    const publishing = p.publish(share);
+    share.stop();
+    assert.equal(await publishing, false);
+    assert.equal(builds.size, before);
+  } finally { share.stop(); resetRoom(); p.cleanup(); }
 });
 
 test('a history git cannot prove does not stop a share at its first start: it dials', async () => {

@@ -196,6 +196,10 @@ export class Share {
   /** What the room said of this project's repository at the last ask, and whether the project is related all the same. */
   #verdict: 'same' | 'open' | 'other' | 'unproven' | undefined;
   #related = false;
+  /** This Mac could not read its branches and tags in time: it cannot tell whether the project is related, so it holds. */
+  #allUnknown = false;
+  /** The one watch or hold loop that runs: each new one makes any older one stop at its next tick. */
+  #loop = 0;
   /** Held on a branch of another history: nothing dials until the room says 'same' again. */
   #held = false;
   /** A gate in flight: the HEAD watch does not start another. */
@@ -234,8 +238,9 @@ export class Share {
     const head = this.#head();
     const since = Date.now(), wait = this.#retry;
     this.#retry = Math.min(this.#retry * 2, 30_000);
+    const loop = ++this.#loop;
     const look = () => {
-      if (this.#stopped || !this.#held) return;
+      if (this.#stopped || !this.#held || loop !== this.#loop) return;
       if (this.#head() !== head || Date.now() - since >= wait) void this.#gated().then((go) => { if (go) this.#connect(); });
       else this.#later(this.headPollMs, look);
     };
@@ -245,8 +250,9 @@ export class Share {
   /** While welcomed: a HEAD that moved is asked about at once (at most once a poll), not at the next dropped line. */
   #watchHead(): void {
     let head = this.#head();
+    const loop = ++this.#loop;
     const look = () => {
-      if (this.#stopped || !this.#welcomed) return;
+      if (this.#stopped || !this.#welcomed || loop !== this.#loop) return;
       const now = this.#head();
       if (now !== head && !this.#gating) {
         head = now;
@@ -283,7 +289,9 @@ export class Share {
     // or tags shares a root with it (a gh-pages checkout): held, and asked again. Otherwise the canvas is not this
     // project's: nothing of it goes there.
     if (this.#verdict === 'other') {
-      if (!this.#related) return this.#refuse(REPO_OTHER);
+      // Not related, as proven by a claim of its branches read whole. One git could not read in time proves nothing:
+      // held, and asked again.
+      if (!this.#related && !this.#allUnknown) return this.#refuse(REPO_OTHER);
       this.#holdForHistory();
       return false;
     }
@@ -306,6 +314,7 @@ export class Share {
     if (this.config.dev || !this.config.token) return undefined;
     this.#verdict = undefined;
     this.#related = false;
+    this.#allUnknown = false;
     try {
       // With the project's repository: the room says whether its canvas holds that one (protocol repo.ts), and, for a
       // checkout of another history, whether any of the project's branches or tags is related to it.
@@ -319,6 +328,7 @@ export class Share {
       if (body.canvas !== this.config.canvasId || typeof body.owner?.id !== 'string' || typeof body.owner.name !== 'string') return undefined;
       this.#verdict = body.repo === 'same' || body.repo === 'open' || body.repo === 'other' || body.repo === 'unproven' ? body.repo : undefined;
       this.#related = body.related === true;
+      this.#allUnknown = !!lane && all?.unknown === true;
       return { id: body.owner.id, name: body.owner.name.slice(0, 80), ...(typeof body.owner.email === 'string' && body.owner.email ? { email: body.owner.email.slice(0, 200) } : {}) };
     } catch { return undefined; }
   }
@@ -394,6 +404,8 @@ export class Share {
   #workStatus = false;
   #connect(): void {
     if (this.#stopped) return;
+    // One line at a time: two gates that both let it dial leave no orphan socket behind.
+    this.#ws?.terminate();
     const { url, canvasId } = this.config;
     const ws = new WebSocket(`${url.replace(/^http/, 'ws')}/c/${canvasId}/host`, { headers: this.#headers() });
     this.#ws = ws;
