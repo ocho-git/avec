@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { WebSocketServer } from 'ws';
 import sharp from 'sharp';
 import { startDaemon } from '../src/server.ts';
-import { ShareLink } from '../src/share-link.ts';
+import { ShareLink, flushUnlinks } from '../src/share-link.ts';
 import type { LogEntry } from '@avec/protocol';
 
 const until = async (check: () => boolean | Promise<boolean>) => {
@@ -164,10 +164,10 @@ test('a project sent to a canvas of its own forgets its old link, so it is never
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('to its own canvas: a waiting ask is asked anew with new=1, and the old link is closed in the room, or kept to close later', async (t) => {
+test('to its own canvas: a waiting ask is asked anew with new=1, and the old link is closed in the background, kept to close later, for a month at most', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'avec-own-canvas-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  let starts = 0, roomCloses = false;
+  let starts = 0, roomCloses = false, release: (() => void) | undefined;
   const unlinked: string[] = [];
   const request = (async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
@@ -175,8 +175,10 @@ test('to its own canvas: a waiting ask is asked anew with new=1, and the old lin
     if (path === '/api/link/start') { starts++; return reply(200, { device: 'd', url: `https://room.test/link?code=c${starts}`, expires: Date.now() + 60_000 }); }
     if (path === '/api/link/collect') return reply(202);
     if (path === '/api/host/unlink') {
-      // A room from before this route answers 401, as for anyone not signed in.
-      if (!roomCloses) return reply(401);
+      // The room is slow to answer: the share does not wait for it.
+      await new Promise<void>((r) => { release = r; });
+      // A room that cannot close it answers non-2xx (502, or 401 from one before this route).
+      if (!roomCloses) return reply(502);
       unlinked.push(new Headers(init?.headers).get('authorization')!);
       return reply(200);
     }
@@ -191,23 +193,44 @@ test('to its own canvas: a waiting ask is asked anew with new=1, and the old lin
   const old = { laneId: 'app', url: 'https://room.test', canvasId: 'c_old', host: 'host_old', token: 'old-secret' };
   link.start('app', 'c_old', undefined, true, old);
   await until(() => starts === 2 && link.state.phase === 'waiting');
-  assert.equal(url()!.searchParams.get('new'), '1');
+  assert.ok(release, 'the old link is being closed');
+  assert.equal(url()!.searchParams.get('new'), '1', 'the new ask did not wait for the room to close the old link');
   assert.equal(url()!.searchParams.get('canvas'), null);
-  // The room could not close the old link: kept, private to this Mac, and said.
+  // The room could not close it: kept, private to this Mac, dated, and said.
+  release!();
+  await link.closingOld;
   assert.equal(link.state.phase === 'waiting' && link.state.oldLinkOpen, true);
   const kept = join(home, 'unlink-pending.json');
   assert.equal(statSync(kept).mode & 0o777, 0o600);
-  assert.deepEqual(JSON.parse(readFileSync(kept, 'utf8')), [{ url: 'https://room.test', token: 'old-secret' }]);
+  const entries = JSON.parse(readFileSync(kept, 'utf8')) as { url: string; token: string; since: number }[];
+  assert.deepEqual(entries.map(({ url, token }) => ({ url, token })), [{ url: 'https://room.test', token: 'old-secret' }]);
+  assert.ok(Math.abs(entries[0]!.since - Date.now()) < 60_000);
   // Asked the same way again: it goes on, no third ask.
   link.start('app', undefined, undefined, true);
   assert.equal(starts, 2);
+  // Each start tries the kept links again, in the background.
+  await until(() => !!release);
+  release!();
+  await link.closingOld;
   // Next time it shares and the room answers: closed with its own secret, and forgotten.
   roomCloses = true;
   link.cancel();
+  release = undefined;
   link.start('app', undefined, undefined, true);
+  await until(() => !!release);
+  release!();
+  await link.closingOld;
   await until(() => starts === 3 && link.state.phase === 'waiting');
   assert.deepEqual(unlinked, ['Bearer old-secret']);
   assert.equal(existsSync(kept), false);
   assert.equal(link.state.phase === 'waiting' && link.state.oldLinkOpen, undefined);
   link.cancel();
+  // A link kept over a month is let go untried; several are tried at once, not one after another.
+  writeFileSync(kept, JSON.stringify([{ url: 'https://room.test', token: 'stale', since: Date.now() - 31 * 86_400_000 }, { url: 'https://room.test', token: 'a', since: Date.now() }, { url: 'https://room.test', token: 'b', since: Date.now() }]));
+  const asked: string[] = [];
+  const together = flushUnlinks(home, (async (_: unknown, init?: RequestInit) => { asked.push(new Headers(init?.headers).get('authorization')!); await new Promise((r) => setTimeout(r, 50)); return new Response('{}', { status: 502 }); }) as typeof fetch);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(asked.sort(), ['Bearer a', 'Bearer b'], 'both asked before either answered; the stale one not at all');
+  assert.equal(await together, 2);
+  assert.deepEqual((JSON.parse(readFileSync(kept, 'utf8')) as { token: string }[]).map((u) => u.token), ['a', 'b']);
 });

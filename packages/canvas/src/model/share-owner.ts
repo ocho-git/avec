@@ -15,6 +15,7 @@ export interface OwnerShareState {
   checking?: true;
   /** Stopped: another repository than the one its canvas holds. */
   repoOther?: true;
+  repoHeld?: true;
 }
 
 export type OwnerStep =
@@ -39,6 +40,7 @@ export function ownerStep(state: OwnerShareState | null): OwnerStep {
 /** The pane's one status line for a project that is shared: never a network problem while it waits for the owner. */
 export function sharedLine(state: OwnerShareState): string {
   if (state.checking) return 'Checking who owns this Mac…';
+  if (state.repoHeld) return 'Held: this branch has another history than the canvas’s project. Sharing carries on when the project is back on a branch of it.';
   if (state.repoOther) return 'Not shared: this project is another repository than the one this canvas holds.';
   if (state.ownerWaiting || state.ownerConflict) return 'Sharing waits until this Mac’s owner is confirmed.';
   if (!state.connected) return 'Connecting… Your project will sync when the connection returns.';

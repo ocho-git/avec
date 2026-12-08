@@ -139,12 +139,15 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
   }
 
   // A Mac gives up its own link (its project goes to a canvas of its own): it can only ever close itself, with the
-  // secret it holds. Already closed, or never known: nothing to do, and nothing said about which.
+  // secret it holds. Never known: nothing to do. Closed before: its connection is closed again, as a retry needs.
   if (route === 'POST /api/host/unlink') {
-    const linked = await deps.dir.hostByToken(/^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '');
+    const linked = await deps.dir.hostBySecret(/^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '');
     if (linked) {
-      await deps.dir.revokeHost(linked.host, linked.owner.id);
-      if (deps.disconnect) await retried(() => deps.disconnect!(linked.canvas, { host: linked.host }));
+      await deps.dir.revokeHost(linked.id, linked.person);
+      // Revoked already or not, its open connection is closed: a Mac asks again until this answers 2xx.
+      if (deps.disconnect && !(await retried(() => deps.disconnect!(linked.canvas, { host: linked.id })))) {
+        return json(502, { error: 'Unlinked, but the Mac is still connected to the canvas. Try again in a moment.' });
+      }
     }
     return json(200, {});
   }

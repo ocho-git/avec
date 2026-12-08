@@ -13,7 +13,7 @@ import type { Sharp } from 'sharp';
 import { WebSocket } from 'ws';
 import { forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, repoHeader, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
-import { repoClaim } from './git.ts';
+import { headCommit, repoClaim } from './git.ts';
 import { OWNER_CONFLICT, OWNER_FIRST, ownerProblem, type Lanes, type MacPerson, type OwnerConflict } from './lanes.ts';
 import type { Chats } from './chat.ts';
 import type { Conversations } from './conversations.ts';
@@ -67,6 +67,8 @@ export interface ShareStatus {
   checking?: true;
   /** Stopped: this project is another repository than the one its canvas holds. It goes to a canvas of its own. */
   repoOther?: true;
+  /** Joined before, now on a branch of another history: held until it is back, never sent to a canvas of its own. */
+  repoHeld?: true;
   /** The last entry of this Mac's log the room turned down, and why. */
   refused?: { seq: number; reason: string; at: number };
 }
@@ -75,6 +77,9 @@ export interface ShareStatus {
 export const LINK_REVOKED = 'This Mac’s link to the canvas was revoked, so it shares nothing there now. Share the project again to link it.';
 /** Said when the room says this project is another repository than the one its canvas holds. */
 export const REPO_OTHER = 'This project is another repository than the one this canvas holds, so it was not shared there. Share it to a canvas of its own.';
+
+/** Said while a share that has joined its canvas sits on a branch of another history (gh-pages, docs): held, not stopped. */
+export const REPO_HELD = 'This branch has another history than the canvas’s project. Sharing carries on when the project is back on a branch of it.';
 
 /** What `Share.fromRoom` may ask the room for. */
 export const FROM_ROOM = /^(images|details)\/[0-9a-f]{32}(\?host=host_[A-Za-z0-9]{3,40})?$/;
@@ -140,10 +145,10 @@ export class Share {
   }
 
   get status(): ShareStatus {
-    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#conflict() ? { ownerConflict: this.#conflict() } : {}), ...(this.#conflict() || this.#ownerHeld() ? { ownerWaiting: true as const } : {}), ...(this.#checking && !this.#stopped ? { checking: true as const } : {}), ...(this.#problem === REPO_OTHER ? { repoOther: true as const } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
+    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#conflict() ? { ownerConflict: this.#conflict() } : {}), ...(this.#conflict() || this.#ownerHeld() ? { ownerWaiting: true as const } : {}), ...(this.#checking && !this.#stopped ? { checking: true as const } : {}), ...(this.#problem === REPO_OTHER ? { repoOther: true as const } : {}), ...(this.#problem === REPO_HELD ? { repoHeld: true as const } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
   }
 
-  /** What the room said of this project's repository at the last ask: 'other' stops the share. */
+  /** What the room said of this project's repository at the last ask: 'other' stops a share new here, else holds it. */
   #repo: 'other' | undefined;
 
   /** Stopped to wait for its owner's choice. */
@@ -184,7 +189,42 @@ export class Share {
     // that person never opens the room's socket, so nothing comes down, nothing goes up, and no member sees it online.
     if (this.config.dev) return this.#connect();
     this.#checking = true;
-    void this.#gate().then((go) => { this.#checking = false; if (go) this.#connect(); });
+    void this.#gate(true).then((go) => { this.#checking = false; if (go) this.#connect(); });
+  }
+
+  /** How often a held share looks whether its project's HEAD moved. */
+  headPollMs = 2000;
+
+  /** Whether this project has ever been welcomed on this canvas from this Mac: then another history only holds it. */
+  get #joinedKey(): string { return `share-joined:${this.config.canvasId}:${this.config.laneId ?? '*'}`; }
+  #joined(): boolean { return this.#store.meta(this.#joinedKey) === '1'; }
+
+  /** The gate says no for good: everything this share keeps running stops, and it says why. */
+  #refuse(why: string): false {
+    this.stop();
+    this.#welcomed = false;
+    this.#problem = why;
+    this.onRefused?.(why);
+    return false;
+  }
+
+  /**
+   * Held on a branch of another history: nothing dials, and the room is asked again once the project's HEAD moves or
+   * the redial wait has passed, whichever comes first.
+   */
+  #holdForHistory(): void {
+    this.#problem = REPO_HELD;
+    const lane = this.config.laneId ? own(this.#store.state.lanes, this.config.laneId) : undefined;
+    const head = lane ? headCommit(lane.repoRoot) : undefined;
+    const since = Date.now(), wait = this.#retry;
+    this.#retry = Math.min(this.#retry * 2, 30_000);
+    const look = () => {
+      if (this.#stopped) return;
+      const now = lane ? headCommit(lane.repoRoot) : undefined;
+      if (now !== head || Date.now() - since >= wait) void this.#gate().then((go) => { if (go) this.#connect(); });
+      else this.#later(this.headPollMs, look);
+    };
+    this.#later(this.headPollMs, look);
   }
 
   /**
@@ -192,24 +232,24 @@ export class Share {
    * canvas still holds this project's repository and its owner is still the person this Mac's owner said yes to.
    * True: dial. A room that cannot be asked (slow, offline, older) is no reason to stop people sharing: then it dials.
    */
-  async #gate(): Promise<boolean> {
+  async #gate(first = false): Promise<boolean> {
     const found = await this.askOwner();
+    // Stopped meanwhile (shared no more, or the owner stopped it): it says nothing and dials nothing.
     if (this.#stopped) return false;
     // The link no longer stands: nothing to dial, and nothing to retry until the project is shared again.
     if (found === 'revoked') {
       this.#lanes.keepOwner(this.config.canvasId);
-      this.#stopped = true;
-      this.#problem = LINK_REVOKED;
-      this.onRefused?.(LINK_REVOKED);
-      return false;
+      return this.#refuse(LINK_REVOKED);
     }
-    // Another repository than the one the canvas holds: nothing of this project goes there.
+    // Another repository than the one the canvas holds. A project never welcomed here, asked as it starts: it does not
+    // belong, and nothing of it goes there. One that has joined before is on a branch of another history for now
+    // (gh-pages, docs): held, and asked again, never stopped for that alone.
     if (this.#repo === 'other') {
-      this.#stopped = true;
-      this.#problem = REPO_OTHER;
-      this.onRefused?.(REPO_OTHER);
+      if (first && !this.#joined()) return this.#refuse(REPO_OTHER);
+      this.#holdForHistory();
       return false;
     }
+    if (this.#problem === REPO_HELD) this.#problem = undefined;
     if (found && found.id !== this.#lanes.macOwner()) {
       this.#lanes.askOwner(this.config.canvasId, found);
       this.holdForOwner();
@@ -355,6 +395,7 @@ export class Share {
         // Where to carry on: the entry of this log the room's count for this Mac stands for.
         this.#sent = this.#store.localFor(canvasId, message.yours ?? 0);
         this.#welcomed = true;
+        if (!this.#joined()) this.#store.setMeta(this.#joinedKey, '1');
         this.#retry = 1000;
         this.#problem = undefined;
         this.#say({ t: 'listening', lanes: this.#lanes.listening().filter(id => this.includes(id)) });

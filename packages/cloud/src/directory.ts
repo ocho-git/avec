@@ -504,6 +504,12 @@ export class Directory {
     return { host: row.id, canvas: row.canvas, owner: { kind: 'person', id: row.person, name: row.name }, ...(ownerEmail ? { ownerEmail } : {}) };
   }
 
+  /** The Mac a secret belongs to, revoked or not: a Mac closing its own link may ask again after a failed close. */
+  async hostBySecret(token: string): Promise<{ id: string; canvas: string; person: string } | undefined> {
+    if (!token) return undefined;
+    return (await this.#sql.first<{ id: string; canvas: string; person: string }>('select id, canvas, person from hosts where token_hash = ?', await hashSecret(token))) ?? undefined;
+  }
+
   hostsOf(personId: string): Promise<{ id: string; name: string; canvas: string }[]> {
     return this.#sql.all('select id, name, canvas from hosts where person = ? and revoked_at is null order by created_at', personId);
   }
