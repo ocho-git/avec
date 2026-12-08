@@ -1,4 +1,4 @@
-import { own } from '@avec/protocol';
+import { own, sameStills } from '@avec/protocol';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -98,14 +98,14 @@ export function readiness(lanes: Lanes, cwd: string, webStatus?: (lane: Lane) =>
   const capture = state.captures?.[lane.id];
   const web = map && !('problems' in map) && map.map.app.web ? webStatus?.(lane) : undefined;
   const webTotal = map && !('problems' in map) ? map.map.screens.reduce((n,s) => n+s.states.filter(t=>t.web).length,0) : 0;
-  const webCurrent = new Set(Object.values(state.frames).filter(f=>f.laneId===lane.id && f.source==='web' && f.versionId===state.laneVersions[lane.id]?.at(-1)).map(f=>JSON.stringify(f.subject))).size;
+  const webCurrent = new Set(Object.values(state.frames).filter(f=>f.laneId===lane.id && f.source==='web' && sameStills(state,state.laneVersions[lane.id]?.at(-1)).includes(f.versionId)).map(f=>JSON.stringify(f.subject))).size;
   const checks: Check[] = [
     { name: 'Project', ok: true, detail: lane.title },
     { name: 'Chat', ok: providers.some((p) => p.linked), detail: providers.filter((p) => p.linked).map((p) => p.agent).join(', ') || 'Send a message in a Claude chat in this project, or run avec connect codex inside your Codex chat.' },
     { name: 'Screen map', ok: !!map && !('problems' in map), detail: !map ? 'Ask your agent to prepare the project’s native previews or web routes in .avec/map.json.' : 'problems' in map ? map.problems.join('; ') : `${map.map.screens.length} screens` },
     ...(web ? [{ name: 'Live web pages', ok: web.running && !web.note, detail: web.note ?? (web.running ? 'Interactive pages connected. History snapshots are captured separately.' : 'Run avec web start.') }] : []),
     ...(web ? [{name:'Application data',ok:!!web.discovery?.checks.length && web.discovery.checks.every(c=>c.ok),detail:web.discovery?.checks.length ? web.discovery.checks.map(c=>`${c.title}: ${c.ok ? 'ready' : c.message ?? 'unavailable'}`).join('; ') : 'Not checked. Ask your agent to configure read-only checks in .avec/pages.json.'}] : []),
-    { name: 'Screens', ok: frameIds.length > 0 && capture?.phase === 'ready' && capture.versionId === state.laneVersions[lane.id]?.at(-1), detail: capture?.phase === 'failed' ? capture.note ?? 'Refresh failed; older screens remain visible.' : webTotal ? `${webCurrent} of ${webTotal} web states captured for this version; others on demand${capture?.phase === 'updating' ? `; ${capture.note ?? 'updating'}` : ''}` : `${frameIds.length} screens captured${capture?.phase === 'updating' ? '; updating' : capture?.phase !== 'ready' ? '; refresh not yet verified' : ''}` },
+    { name: 'Screens', ok: frameIds.length > 0 && capture?.phase === 'ready' && sameStills(state, state.laneVersions[lane.id]?.at(-1)).includes(capture.versionId), detail: capture?.phase === 'failed' ? capture.note ?? 'Refresh failed; older screens remain visible.' : webTotal ? `${webCurrent} of ${webTotal} web states captured for this version; others on demand${capture?.phase === 'updating' ? `; ${capture.note ?? 'updating'}` : ''}` : `${frameIds.length} screens captured${capture?.phase === 'updating' ? '; updating' : capture?.phase !== 'ready' ? '; refresh not yet verified' : ''}` },
     { name: 'Comment round trip', ok: providers.some((p) => p.linked && p.replyVerified), detail: 'Verified only after a linked agent reads a test comment and replies with its receipt.' },
   ];
   const ready = checks.every((c) => c.ok);

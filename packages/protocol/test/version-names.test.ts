@@ -50,3 +50,9 @@ test('a version’s commit is a commit id or nothing: anything else is refused b
   assert.ok(badShape(op(42)));
   assert.equal(badShape({ type: 'version.created', version: v(1) }), undefined, 'and an old daemon’s, without one, is fine');
 });
+
+test('a Mac that sends one n twice gets the same names everywhere, whatever order they arrived in', () => {
+  const twice = [v(1, { head: A }), v(2, { head: A, id: 'v_zzzzzzzz' }), v(2, { head: B, id: 'v_aaaaaaaa' })];
+  const one = replay(log(twice)), other = replay(log([...twice].reverse()));
+  assert.deepEqual(twice.map((x) => versionName(one, x.id)), twice.map((x) => versionName(other, x.id)));
+});

@@ -3,7 +3,7 @@ import { resendId, type Pending } from '../model/resend.ts';
 import { Avatar, useDirectory } from './People.tsx';
 import { actorName } from '../model/people.ts';
 import { authorName, describeAnchor } from '../model/inbox.ts';
-import { commentsOf, versionName, type Actor, type Anchor, type CanvasState, type Comment, type Frame, type Lane, type Op, type ScreenMap, type Thread } from '@avec/protocol';
+import { commentsOf, sameStills, versionName, type Actor, type Anchor, type CanvasState, type Comment, type Frame, type Lane, type Op, type ScreenMap, type Thread } from '@avec/protocol';
 import { askedInstead, askMineAnchor, askMineText } from '../model/together.ts';
 import { stillName } from '../chrome.ts';
 import { agentApp, agentName, agentState, answersReplies, isAgentReply, newId, replyStatusLabel, textParts, threadAgent, type AgentState } from '../model/threads.ts';
@@ -351,7 +351,7 @@ function Proof({ state, thread, reply, now, comparing, onShowCompare }: {
   const { screens, recaptured } = changed;
   const steps = recaptured.length === 1 ? '1 flow step was re-captured' : `${recaptured.length} flow steps were re-captured`;
   if (screens.length === 0) {
-    if (recaptured.length === 0 && framesOfVersion(state, version.id).length === 0 && now - version.createdAt < CAPTURE_WAIT_MS) {
+    if (recaptured.length === 0 && sameStills(state, version.id).length === 1 && framesOfVersion(state, version.id).length === 0 && now - version.createdAt < CAPTURE_WAIT_MS) {
       return <p className="proof-note">{versionName(state, version)} is in. Its stills are being captured.</p>;
     }
     return <p className="proof-note">No screen changed in {versionName(state, version)}.{recaptured.length ? ` ${steps}.` : ''}</p>;

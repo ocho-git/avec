@@ -250,12 +250,15 @@ function resolveRef(at: Located, ref: string, depth = 0): string | undefined {
   return packedRefs(at.common).get(ref);
 }
 
-/** The checkout's HEAD: its branch (none when detached) and commit (none before the first). */
-/** The commit HEAD points at, or undefined (no commits yet, or not a checkout). What a version records as `head`. */
+/** git's null id: what a version records as `head` when its checkout has no commit yet, so the first one steps X up. */
+export const NO_COMMIT = '0'.repeat(40);
+
+/** The commit HEAD points at (`NO_COMMIT` before the first), or undefined when it cannot be read. A version's `head`. */
 export function headCommit(root: string): string | undefined {
-  try { return headOf(root).commit || undefined; } catch { return undefined; }
+  try { return headOf(root).commit || NO_COMMIT; } catch { return undefined; }
 }
 
+/** The checkout's HEAD: its branch (none when detached) and commit (none before the first). */
 export function headOf(root: string): { branch?: string; commit?: string } {
   const at = locate(root);
   if (!at) throw new Error(`${root} is not a git checkout.`);

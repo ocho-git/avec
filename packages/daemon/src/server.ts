@@ -61,6 +61,7 @@ import { AGENT_HEADER, agentKey, cookie, OWNER_COOKIE, OWNER_HEADER, ownerKey, s
 import { guarded } from './guard.ts';
 import { launchLabel } from './launch-label.ts';
 import { ownerBrowser, TrustAsks } from './trust-asks.ts';
+import { webDone } from './web-done.ts';
 
 export { admit } from '@avec/protocol';
 
@@ -746,7 +747,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const webInterest = (lane: Lane) => [...requestedWeb(lane),...Object.values(store.state.threads).filter(t=>t.anchor.laneId===lane.id && t.status==='open' && t.anchor.screenId && t.anchor.stateId).map(t=>webSubjectKey(t.anchor.screenId!,t.anchor.stateId!,t.anchor.appearance)),...(webInterested.get(lane.id) ?? [])];
   function webQueue(lane: Lane) {
     const version = store.state.laneVersions[lane.id]?.at(-1);
-    const completed = new Set(Object.values(store.state.frames).filter(f=>f.laneId===lane.id && f.versionId===version && currentWebCapture(f)).map(f=>webSubjectKey(f.subject.screenId,f.subject.stateId ?? '',f.subject.appearance)));
+    const completed = webDone(store.state,lane.id,version);
     const failed = new Set(Object.keys(webSnapshotFailures(store,lane.id,version)));
     return {version,completed,failed,pending:pendingWebSnapshots(own(store.state.maps, lane.id),webInterest(lane),completed,failed,fullWebCapture.has(lane.id))};
   }
@@ -1080,7 +1081,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (req.method === 'GET' && !webRoute[2]) {
           const map = own(store.state.maps, lane.id);
           const version = store.state.laneVersions[lane.id]?.at(-1);
-          const current = new Set(Object.values(store.state.frames).filter(f => f.laneId === lane.id && f.versionId === version && currentWebCapture(f)).map(f => webSubjectKey(f.subject.screenId,f.subject.stateId ?? '',f.subject.appearance)));
+          const current = webDone(store.state, lane.id, version);
           const subjects = webSnapshotSubjects(map,webInterest(lane),fullWebCapture.has(lane.id));
           return json(res, 200, { ...web.status(lane), ...(map?.app.web ? { routes: routeInventory(lane.repoRoot, map) } : {}), capture: store.state.captures?.[lane.id], snapshots: {queued:webQueue(lane).pending.size > 0, current: subjects.filter(k => current.has(k)).length,total:subjects.length,failures:Object.values(webSnapshotFailures(store,lane.id,version))} });
         }

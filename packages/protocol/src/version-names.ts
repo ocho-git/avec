@@ -31,7 +31,9 @@ export function versionNames(state: CanvasState, laneId: Id): Map<Id, VersionNam
   const kept = lanes.get(laneId);
   if (kept && kept.seq === state.seq) return kept.names;
   const names = new Map<Id, VersionName>();
-  const ordered = (state.laneVersions[laneId] ?? []).map((id) => state.versions[id]).filter((v): v is Version => v !== undefined).sort((a, b) => a.n - b.n);
+  const ordered = (state.laneVersions[laneId] ?? []).map((id) => state.versions[id]).filter((v): v is Version => v !== undefined)
+    // By n, then id: a Mac that sent one n twice gets the same names everywhere, whatever order they arrived in.
+    .sort((a, b) => a.n - b.n || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   let major = 0, minor = 0, at: string | undefined, before: Version | undefined;
   for (const v of ordered) {
     const head = headOf(v);
@@ -46,6 +48,19 @@ export function versionNames(state: CanvasState, laneId: Id): Map<Id, VersionNam
   }
   lanes.set(laneId, { seq: state.seq, names });
   return names;
+}
+
+/**
+ * The versions whose stills a version shows as its own: itself, then back through commits of work already shown
+ * (`sameAs`), which never get stills of their own. "Has this version stills" asks of all of them.
+ */
+export function sameStills(state: CanvasState, versionId: Id | undefined): Id[] {
+  const v = versionId ? state.versions[versionId] : undefined;
+  if (!v) return versionId ? [versionId] : [];
+  const names = versionNames(state, v.laneId);
+  const ids = [v.id];
+  for (let at = names.get(v.id)?.sameAs; at && !ids.includes(at); at = names.get(at)?.sameAs) ids.push(at);
+  return ids;
 }
 
 /** A version's name, `v12.3`; '' for a version the canvas does not know. */

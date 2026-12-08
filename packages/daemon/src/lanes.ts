@@ -733,7 +733,7 @@ export class Lanes {
     const versions = state.laneVersions[lane.id] ?? [];
     const last = own(state.versions, versions.at(-1) ?? '');
     const tree = this.snap(lane);
-    if (last && last.tree === tree) return this.#commitStep(lane);
+    if (last && last.tree === tree) return this.commitStep(lane);
     if (!last) return undefined;
     const files = diffTrees(lane.repoRoot, last.tree, tree).map((f) => ({ ...f, source: 'git' as const }));
     if (!files.length) return undefined;
@@ -1257,17 +1257,13 @@ export class Lanes {
   }
 
   /**
-   * The checkout committed what its newest version already holds (the tree is the same, HEAD moved on): no new version,
-   * but that version now sits at the new commit, so it is measured there. The base's newest measurement is the commit
-   * everyone else measures against, so without this a base that commits its own edits would stay at the old commit.
-   */
-  /**
    * The working copy is what the newest version holds, but HEAD moved: the work it showed was committed (or a pull,
    * a rebase, an amend landed on the same files). That is the next commit's vX.0, with no change and no new pictures:
-   * the canvas shows the newest stills at or below it, which are that version's. Returns its id, if one was made.
-   * A newest version that does not say its commit (made by Avec 0.5.2 or older) is measured at the new commit instead.
+   * it shows that version's (`sameStills`). Returns its id, if one was made. Called by the poll (refresh.ts), by
+   * `syncVersion` and at a turn's end. A newest version that does not say its commit (made by Avec 0.5.2 or older) is
+   * measured at the new commit instead (`headMoved`).
    */
-  #commitStep(lane: Lane): Id | undefined {
+  commitStep(lane: Lane): Id | undefined {
     if (lane.retiredAt || !this.isLocal(lane)) return undefined;
     const state = this.store.state;
     const versions = state.laneVersions[lane.id] ?? [];
@@ -1285,6 +1281,12 @@ export class Lanes {
     return id;
   }
 
+  /**
+   * The checkout committed what its newest version already holds, and that version does not say its commit (made by
+   * Avec 0.5.2 or older): no new version, but that version now sits at the new commit, so it is measured there. The
+   * base's newest measurement is the commit everyone else measures against, so without this a base that commits its
+   * own edits would stay at the old commit.
+   */
   headMoved(lane: Lane): void {
     if (lane.retiredAt || !this.isLocal(lane)) return;
     const state = this.store.state;
@@ -1305,7 +1307,7 @@ export class Lanes {
     const tree = this.snap(lane);
     const before = session.baseTree ?? lastTree;
     // Nothing changed in the turn, but it may have committed what was shown: the next commit's vX.0.
-    if (!before || before === tree) return lastTree === tree ? this.#commitStep(lane) : undefined;
+    if (!before || before === tree) return lastTree === tree ? this.commitStep(lane) : undefined;
     const turn = state.turns[state.running[sessionId] ?? ''];
     const byTool = new Set(turn?.touched ?? []);
     const files = diffTrees(lane.repoRoot, before, tree).map((f) => ({ ...f, source: byTool.has(f.path) ? ('tool' as const) : ('git' as const) }));
