@@ -10157,6 +10157,10 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   gap: 3px;
 }
 
+.ov-glyph {
+  display: inline-flex;
+}
+
 .ov-open svg {
   width: calc(13px * var(--ls));
   height: calc(13px * var(--ls));
@@ -10180,7 +10184,7 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   color: var(--text);
 }
 
-.ov-level button[aria-checked='true'] {
+.ov-level button[aria-pressed='true'] {
   background: var(--text);
   color: var(--panel);
 }
@@ -10267,4 +10271,28 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
     bottom: calc(100% + 8px + 44px + 8px);
     right: 0;
   }
+}
+
+/* The overview's stacks for the keyboard and screen readers: over each still, invisible, taking no pointer. */
+.ov-focus {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+  outline: none;
+}
+
+.ov-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The open stack's name takes the focus on opening, for the keyboard and a screen reader; it is not a control. */
+.ov-crumbs-here:focus {
+  outline: none;
 }

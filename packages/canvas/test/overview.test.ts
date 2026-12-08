@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ScreenMap, Thread } from '@avec/protocol';
-import { familyOf, familyRoot, openedLayout, openThreadsIn, overviewLayout, screenFamilies, screenParents, stackWords } from '../src/model/overview.ts';
+import { emptySpaceHere, familyOf, familyRoot, followInto, matchingFamilies, openedLayout, openThreadCounts, overviewLayout, presenceView, screenFamilies, screenParents, stackWords } from '../src/model/overview.ts';
+import { gridLayout } from '../src/layout/grid.ts';
+import { parsePresence } from '@avec/protocol';
 import { frame, map } from './helpers.ts';
 
 const nested: ScreenMap = {
@@ -64,6 +66,10 @@ test('a family whose top screen has no still yet shows its first sub view', () =
   const [home] = screenFamilies([frame('filter', { screenId: 'Filter', stateId: 'default' })], nested);
   assert.equal(home!.id, 'Home');
   assert.equal(home!.main.id, 'filter');
+  // Filter stands for Home: one state, and Sort is not there, so no sub view is counted for it.
+  assert.equal(stackWords(home!), '');
+  const [both] = screenFamilies([frame('filter', { screenId: 'Filter', stateId: 'default' }), frame('sort', { screenId: 'Sort', stateId: 'default' })], nested);
+  assert.equal(stackWords(both!), '1 state · 1 sub view');
 });
 
 test('a cycle of parents leaves each screen on its own', () => {
@@ -93,8 +99,9 @@ test('open threads are counted on every still of the stack, in the appearance sh
   const thread = (id: string, screenId: string, stateId: string, more: Partial<Thread['anchor']> = {}, status: Thread['status'] = 'open') =>
     ({ id, status, createdAt: 0, anchor: { laneId: 'lane', screenId, stateId, ...more } }) as unknown as Thread;
   const threads = [thread('a', 'Sort', 'default'), thread('b', 'Home', 'empty'), thread('c', 'Home', 'empty', {}, 'resolved'), thread('d', 'Filter', 'default', { appearance: 'dark' })];
-  assert.equal(openThreadsIn(families[0]!, threads), 2);
-  assert.equal(openThreadsIn(families[1]!, threads), 0);
+  const counts = openThreadCounts(families, threads);
+  assert.equal(counts.get('Home'), 2);
+  assert.equal(counts.has('Settings'), false);
   assert.equal(familyOf(families, 'Sort')?.id, 'Home');
 });
 
@@ -139,4 +146,37 @@ test('an open stack shows only its stills: its states first, then each sub view 
   const [settings] = screenFamilies([tall], nested);
   assert.equal(openedLayout(settings!, [tall], nested).frames[0]!.height, 874);
   assert.equal(openedLayout(settings!, [tall], nested, true).frames[0]!.height, 2000);
+});
+
+test('empty space has no place on the overview, collapsed or with a stack open', () => {
+  const families = screenFamilies(stills, nested);
+  assert.equal(emptySpaceHere(overviewLayout(families, nested)), false);
+  assert.equal(emptySpaceHere(openedLayout(families[0]!, stills, nested)), false);
+  assert.equal(emptySpaceHere(openedLayout(families[0]!, stills, nested, true)), false);
+  assert.equal(emptySpaceHere(gridLayout({ frames: stills, map: nested, known: stills })), true);
+});
+
+test('following goes into the space the other person says, and out of the overview for a built view', () => {
+  assert.deepEqual(followInto('map'), { overview: true });
+  assert.deepEqual(followInto('grid'), { overview: false, view: 'grid' });
+  assert.deepEqual(followInto('full'), { overview: false, view: 'full' });
+  // What is sent is what following compares against: on the stacks, the Map view's name, not the built view's.
+  assert.equal(presenceView('grid', 'stacks'), 'map');
+  assert.equal(presenceView('full', 'stacks'), 'map');
+  assert.equal(presenceView('grid', null), 'grid');
+});
+
+test('inside an open stack no place is said, so nobody sees a cursor from another stack at a wrong spot', () => {
+  assert.equal(presenceView('grid', 'open'), null);
+  assert.equal(presenceView('full', 'open'), null);
+  // The stacks' name is one the room and older pages already take; a presence without a place is valid too.
+  assert.deepEqual(parsePresence({ cursor: { view: 'map', x: 1, y: 2 }, viewport: { view: 'map', x: 0, y: 0, zoom: 0.5 } }), { cursor: { view: 'map', x: 1, y: 2 }, viewport: { view: 'map', x: 0, y: 0, zoom: 0.5 } });
+  assert.deepEqual(parsePresence({ selection: 'frame:a' }), { selection: 'frame:a' });
+});
+
+test('with a filter on, a stack shows the still that matched', () => {
+  const families = screenFamilies(stills, nested);
+  const only = matchingFamilies(families, new Set(['sort']));
+  assert.deepEqual(only.map((f) => [f.id, f.main.id]), [['Home', 'sort']]);
+  assert.equal(matchingFamilies(families, new Set([families[0]!.main.id, 'settings']))[0]!.main.id, families[0]!.main.id);
 });

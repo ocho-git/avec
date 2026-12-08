@@ -9,7 +9,7 @@
 //   dark), this checkout's before another's in a repository's rows; a flow step only when the screen has no state.
 // - What a stack holds is counted in states: one state is one state whether it is drawn light and dark, at several
 //   sizes or by several checkouts. Sub views are counted as screens.
-import { screenSections, type Frame, type MapScreen, type ScreenMap, type Thread } from '@avec/protocol';
+import { screenSections, type ViewMode, type Frame, type MapScreen, type ScreenMap, type Thread } from '@avec/protocol';
 import { GRID, groupByScreen } from '../layout/grid.ts';
 import { frameSize, pictureSize, placeKey, type Layout, type PlacedFrame, type PlacedGroup, type PlacedStack } from '../layout/types.ts';
 import { matchFrame } from './threads.ts';
@@ -102,8 +102,10 @@ export function screenFamilies(frames: readonly Frame[], map: ScreenMap | undefi
         screenIds: members.map((g) => g.id),
         frames: members.flatMap((g) => g.frames),
         main,
-        states: members[0]!.id === root ? new Set(own.map(stateKey)).size : 0,
-        views: members.filter((g) => g.id !== root).length,
+        // A top screen with no stills of its own: the first sub view with stills stands for it, as its main still,
+        // so it is not counted again as a sub view.
+        states: new Set(own.map(stateKey)).size,
+        views: members.length - 1,
         pictures: new Set(members.flatMap((g) => g.frames.map(stateKey))).size,
       };
     });
@@ -114,11 +116,43 @@ export function familyOf(families: readonly ScreenFamily[], screenId: string | u
   return screenId === undefined ? undefined : families.find((f) => f.screenIds.includes(screenId));
 }
 
-/** Open threads on any still of the family. */
-export function openThreadsIn(family: ScreenFamily, threads: readonly Thread[]): number {
-  let n = 0;
-  for (const t of threads) if (t.status === 'open' && !t.anchor.place && t.anchor.screenId !== undefined && family.screenIds.includes(t.anchor.screenId) && family.frames.some((f) => matchFrame(t.anchor, f))) n++;
-  return n;
+/** The families by id. */
+export function familiesById(families: readonly ScreenFamily[]): Map<string, ScreenFamily> {
+  return new Map(families.map((f) => [f.id, f]));
+}
+
+/** Open threads inside each family, by family id: the threads looked through once, by screen. */
+export function openThreadCounts(families: readonly ScreenFamily[], threads: readonly Thread[]): Map<string, number> {
+  const byScreen = new Map<string, Thread[]>();
+  for (const t of threads) {
+    if (t.status !== 'open' || t.anchor.place || t.anchor.screenId === undefined) continue;
+    const list = byScreen.get(t.anchor.screenId);
+    if (list) list.push(t);
+    else byScreen.set(t.anchor.screenId, [t]);
+  }
+  const out = new Map<string, number>();
+  for (const f of families) {
+    let n = 0;
+    for (const id of f.screenIds) for (const t of byScreen.get(id) ?? []) if (f.frames.some((x) => matchFrame(t.anchor, x))) n++;
+    if (n) out.set(f.id, n);
+  }
+  return out;
+}
+
+/**
+ * With a filter on (Changed, Open), the stacks with a still that matched; each shows a matching still on top, its
+ * main one if that matched, else the first that did, so what the filter found is what is seen.
+ */
+export function matchingFamilies(families: readonly ScreenFamily[], shown: ReadonlySet<string>): ScreenFamily[] {
+  const out: ScreenFamily[] = [];
+  for (const f of families) {
+    if (shown.has(f.main.id)) out.push(f);
+    else {
+      const hit = f.frames.find((x) => shown.has(x.id) && x.subject.flowId === undefined) ?? f.frames.find((x) => shown.has(x.id));
+      if (hit) out.push({ ...f, main: hit });
+    }
+  }
+  return out;
 }
 
 /** What a stack holds, in quiet words, the same beside its name and in the way back: "6 states · 2 sub views". Nothing for one state alone. */
@@ -282,4 +316,28 @@ export function openedLayout(family: ScreenFamily, shown: readonly Frame[], map:
   const width = Math.max(...layout.groups.map((g) => g.x + g.width));
   layout.bounds = { x: -room, y: -2 * room, width: width + 2 * room, height: y - OV.openRow + 3 * room };
   return layout;
+}
+
+/**
+ * Empty space on the overview: notes, drawings and pictures there belong to a view's own places, which neither the
+ * stacks nor an open stack are in. So, on the overview, they are not shown and cannot be made or moved; comments on
+ * stills work as always.
+ */
+export function emptySpaceHere(layout: Pick<Layout, 'lens'>): boolean {
+  return layout.lens === undefined;
+}
+
+/**
+ * The view named with our cursor and viewport, so the others place them in the same layout. The stacks are a space of
+ * their own, said with the Map view's name, which no built view uses. Each open stack is a space of its own too, and
+ * there is no name to tell one from another that the room and older pages would take: inside one, null, and no
+ * cursor or viewport is sent at all.
+ */
+export function presenceView(view: ViewMode, overview: 'stacks' | 'open' | null): ViewMode | null {
+  return overview === 'stacks' ? 'map' : overview === 'open' ? null : view;
+}
+
+/** Following someone into the view they say: the stacks, or a built view (which leaves the overview). */
+export function followInto(theirs: ViewMode): { overview: true } | { overview: false; view: ViewMode } {
+  return theirs === 'map' ? { overview: true } : { overview: false, view: theirs };
 }

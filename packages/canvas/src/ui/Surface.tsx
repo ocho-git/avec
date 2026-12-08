@@ -62,6 +62,9 @@ interface SurfaceProps {
   /** The overview: open threads inside each collapsed stack, and the stack the keyboard is on, by place key. */
   stackOpen?: ReadonlyMap<string, number>;
   stackFocus?: string | null;
+  /** A stack took the keyboard's focus (a screen reader, or the Tab key), or was activated, by its place key. */
+  onStackFocus?(key: string): void;
+  onStackOpen?(key: string): void;
   /**
    * The overview's move: a stack opening fans its stills out from where it was (a rect in page pixels), and closing
    * settles back into it. A new `seq` cancels the one before; none under reduced motion.
@@ -333,46 +336,40 @@ export function Surface(props: SurfaceProps) {
 
   // Open each view where it was left, or on a first look at it. Later changes to the layout leave the view alone.
   const lookedAt = useRef<string | null>(null);
+  // The keyboard's stack has the focus too, without the page scrolling under it.
+  useEffect(() => {
+    if (!props.stackFocus || !layout.stacks) return;
+    const el = root.current?.querySelector<HTMLButtonElement>(`.ov-focus[data-ov-key="${CSS.escape(props.stackFocus)}"]`);
+    if (el && document.activeElement !== el) el.focus({ preventScroll: true });
+  }, [props.stackFocus, layout]);
   const moving = useRef<Animation[]>([]);
   const moved = useRef(0);
-  const pendingMove = useRef<NonNullable<SurfaceProps['motion']> | null>(null);
-  useLayoutEffect(() => {
-    if (layout.frames.length === 0 && layout.missing.length === 0) return;
-    if (lookedAt.current === viewKey || !sized) return;
-    const was = lookedAt.current;
-    lookedAt.current = viewKey;
-    // The overview, and a stack opened from it, are fitted to the page (no closer than 100%), unless coming back.
-    const v = savedViewport ?? (layout.lens ? fitRect(layout.bounds, controller.viewSize, insets, 1) : firstLook(layout, controller.viewSize, insets, latestChange(layout, lane ? state.laneVersions[lane.id] : undefined)));
-    controller.set(v);
-    const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const motion = props.motion;
-    for (const a of moving.current) a.cancel();
-    moving.current = [];
-    if (!still && motion && motion.seq !== moved.current) {
-      // Hidden for the frame it takes the stills to be drawn; then they move (see the effect below).
-      moved.current = motion.seq;
-      pendingMove.current = motion;
-      if (framesLayer.current) framesLayer.current.style.opacity = '0';
-    } else if (!still && was !== null && (was.includes(':overview') || viewKey.includes(':overview'))) {
-      // Into the overview and out: a short fade in place of a cut.
-      const a = framesLayer.current?.animate([{ opacity: 0.25 }, { opacity: 1 }], { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
-      if (a) moving.current.push(a);
-    }
-    setBand(bandOf(v.k));
-    setRestK(v.k);
-    cull(v, controller.viewSize);
-  }, [layout, viewKey, savedViewport, controller, insets, cull, sized]);
-
-  // A stack opening: its stills come out of where it was, the first state on top; closing, the stack settles back.
-  useEffect(() => {
-    if (!pendingMove.current) return;
-    const motion = pendingMove.current;
-    let raf = requestAnimationFrame(() => {
-      raf = requestAnimationFrame(() => {
-        pendingMove.current = null;
-        const layer = framesLayer.current, host = root.current;
-        if (!layer || !host) return;
+  const moveFrame = useRef(0);
+  const moveSafety = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /**
+   * A stack opening: its stills come out of where it was, the first state on top; closing, the stack settles back.
+   * The stills are hidden from the commit that places them until the frame they start moving in, two frames on
+   * (culling may add stills in between). Only the next move, or leaving, cancels it: a render in between (a cursor,
+   * the zoom band) does not touch it.
+   */
+  const startMove = useCallback((motion: NonNullable<SurfaceProps['motion']>) => {
+    cancelAnimationFrame(moveFrame.current);
+    clearTimeout(moveSafety.current);
+    const layer = framesLayer.current;
+    if (!layer) return;
+    layer.style.opacity = '0';
+    // A page that draws no frames (in the background) still shows its stills, without the move.
+    moveSafety.current = setTimeout(() => {
+      cancelAnimationFrame(moveFrame.current);
+      layer.style.opacity = '';
+    }, 300);
+    moveFrame.current = requestAnimationFrame(() => {
+      moveFrame.current = requestAnimationFrame(() => {
+        moveFrame.current = 0;
+        clearTimeout(moveSafety.current);
+        const host = root.current;
         layer.style.opacity = '';
+        if (!host) return;
         const ease = 'cubic-bezier(0.2, 0, 0, 1)';
         const k = controller.viewport.k;
         const box = host.getBoundingClientRect();
@@ -400,11 +397,38 @@ export function Surface(props: SurfaceProps) {
         }
       });
     });
-    return () => {
-      cancelAnimationFrame(raf);
-      if (framesLayer.current) framesLayer.current.style.opacity = '';
-    };
-  });
+  }, [controller]);
+  useEffect(() => () => {
+    cancelAnimationFrame(moveFrame.current);
+    clearTimeout(moveSafety.current);
+  }, []);
+  useLayoutEffect(() => {
+    if (layout.frames.length === 0 && layout.missing.length === 0) return;
+    if (lookedAt.current === viewKey || !sized) return;
+    const was = lookedAt.current;
+    lookedAt.current = viewKey;
+    // The overview, and a stack opened from it, are fitted to the page (no closer than 100%), unless coming back.
+    const v = savedViewport ?? (layout.lens ? fitRect(layout.bounds, controller.viewSize, insets, 1) : firstLook(layout, controller.viewSize, insets, latestChange(layout, lane ? state.laneVersions[lane.id] : undefined)));
+    controller.set(v);
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const motion = props.motion;
+    for (const a of moving.current) a.cancel();
+    moving.current = [];
+    cancelAnimationFrame(moveFrame.current);
+    clearTimeout(moveSafety.current);
+    if (framesLayer.current) framesLayer.current.style.opacity = '';
+    if (!still && motion && motion.seq !== moved.current) {
+      moved.current = motion.seq;
+      startMove(motion);
+    } else if (!still && was !== null && (was.includes(':overview') || viewKey.includes(':overview'))) {
+      // Into the overview and out: a short fade in place of a cut.
+      const a = framesLayer.current?.animate([{ opacity: 0.25 }, { opacity: 1 }], { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+      if (a) moving.current.push(a);
+    }
+    setBand(bandOf(v.k));
+    setRestK(v.k);
+    cull(v, controller.viewSize);
+  }, [layout, viewKey, savedViewport, controller, insets, cull, sized, startMove]);
 
   // The still a drawing is being made on, if any.
   const draftKey = useRef<string | null>(null);
@@ -1066,6 +1090,28 @@ export function Surface(props: SurfaceProps) {
             />
           );
         })}
+        {/* The overview's stacks as things the keyboard and a screen reader can be on: each one's name, what it holds and
+            its open threads. The ring is drawn on the still itself (see `.frame[data-focus]`); these take no pointer. */}
+        {layout.stacks?.map((stack) => {
+          const placed = byKey.get(stack.key);
+          if (!placed) return null;
+          const open = props.stackOpen?.get(stack.key) ?? 0;
+          const label = [stack.title, stack.words, open ? `${open} open ${open === 1 ? 'thread' : 'threads'}` : ''].filter(Boolean).join(', ');
+          return (
+            <button
+              key={`focus:${stack.key}`}
+              type="button"
+              className="ov-focus"
+              data-ov-key={stack.key}
+              aria-label={label}
+              aria-expanded={false}
+              tabIndex={(props.stackFocus ?? layout.stacks![0]!.key) === stack.key ? 0 : -1}
+              style={{ left: placed.x, top: placed.y, width: placed.width, height: placed.height }}
+              onFocus={() => props.stackFocus !== stack.key && props.onStackFocus?.(stack.key)}
+              onClick={() => props.onStackOpen?.(stack.key)}
+            />
+          );
+        })}
         {media.map((m) => {
           const height = (m.place.width * m.image.height) / m.image.width;
           const width = pickWidth(m.place.width * sizeK * dpr, m.image);
@@ -1164,7 +1210,8 @@ export function Surface(props: SurfaceProps) {
         ))}
         {selection?.kind === 'place' && <div className="pin" data-look="draft" style={{ left: selection.x, top: selection.y, '--stack': 0 } as CSSProperties} />}
         <AgentCursors state={state} laneId={lane?.id} layout={layout} pins={pins} />
-        {props.presence && <SpeakingCursors hub={props.presence} view={layout.lens ? 'map' : layout.view} speaking={props.speaking} faces={props.cursorFaces} />}
+        {/* Inside an open stack nobody's place is said (see presenceView): no cursors there. */}
+        {props.presence && !(layout.lens && !layout.stacks) && <SpeakingCursors hub={props.presence} view={layout.lens ? 'map' : layout.view} speaking={props.speaking} faces={props.cursorFaces} />}
       </div>
     </div>
   );
@@ -1186,9 +1233,10 @@ function StackCount({ words, open }: { words: string; open: number }) {
     <span className="ov-meta">
       {words && <span className="ov-count">{words}</span>}
       {open > 0 && (
-        <span className="ov-open" title={`${open} open ${open === 1 ? 'thread' : 'threads'} inside`} aria-label={`${open} open ${open === 1 ? 'thread' : 'threads'} inside`}>
-          <CommentsIcon />
+        <span className="ov-open" title={`${open} open ${open === 1 ? 'thread' : 'threads'} inside`}>
+          <span className="ov-glyph" aria-hidden="true"><CommentsIcon /></span>
           {open}
+          <span className="ov-hidden"> open {open === 1 ? 'thread' : 'threads'} inside</span>
         </span>
       )}
     </span>

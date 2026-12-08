@@ -66,9 +66,9 @@ export function Tools({ appearance, onAppearance, sizes, ownSize, deviceSize, on
       )}
       {onOverview && (
         // A level, not a mode: each screen once, or every still. Both are always in view; O goes between them.
-        <div className="tool-group ov-level" role="radiogroup" aria-label="Level">
-          <button type="button" role="radio" aria-checked={!!overview} onClick={() => !overview && onOverview()} title="Each screen once, its states stacked behind it  O">Overview</button>
-          <button type="button" role="radio" aria-checked={!overview} onClick={() => overview && onOverview()} title="Every state of every screen  O">All screens</button>
+        <div className="tool-group ov-level" role="group" aria-label="Level">
+          <button type="button" aria-pressed={!!overview} onClick={() => !overview && onOverview()} title="Each screen once, its states stacked behind it  O">Overview</button>
+          <button type="button" aria-pressed={!overview} onClick={() => overview && onOverview()} title="Every state of every screen  O">All screens</button>
         </div>
       )}
       <div className="tool-group display-mode" role="group" aria-label="Frame display">
