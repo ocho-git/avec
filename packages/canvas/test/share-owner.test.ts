@@ -10,6 +10,7 @@ test('a share that waits for its owner never reads as a network problem', () => 
   assert.equal(sharedLine({ phase: 'shared', connected: false, ownerConflict: { named: jip } }), 'Sharing waits until this Mac’s owner is confirmed.');
   assert.match(sharedLine({ phase: 'shared', connected: false }), /^Connecting/);
   assert.match(sharedLine({ phase: 'shared', connected: true }), /active/);
+  assert.equal(sharedLine({ phase: 'shared', connected: false, checking: true }), 'Checking who owns this Mac…');
 });
 
 test('each waiting share offers its step: first owner, conflict, unknown email, or where to confirm', () => {

@@ -62,9 +62,14 @@ export interface ShareStatus {
   ownerConflict?: OwnerConflict;
   /** Stopped to wait for its owner's choice: said on any page, without whom the room names. */
   ownerWaiting?: true;
+  /** Asking the room whom this Mac is linked for, before it joins. */
+  checking?: true;
   /** The last entry of this Mac's log the room turned down, and why. */
   refused?: { seq: number; reason: string; at: number };
 }
+
+/** Said when the room says this Mac's link no longer stands. */
+export const LINK_REVOKED = 'This Mac’s link to the canvas was revoked, so it shares nothing there now. Share the project again to link it.';
 
 /** What `Share.fromRoom` may ask the room for. */
 export const FROM_ROOM = /^(images|details)\/[0-9a-f]{32}(\?host=host_[A-Za-z0-9]{3,40})?$/;
@@ -130,7 +135,7 @@ export class Share {
   }
 
   get status(): ShareStatus {
-    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#conflict() ? { ownerConflict: this.#conflict() } : {}), ...(this.#conflict() || this.#ownerHeld() ? { ownerWaiting: true as const } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
+    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#conflict() ? { ownerConflict: this.#conflict() } : {}), ...(this.#conflict() || this.#ownerHeld() ? { ownerWaiting: true as const } : {}), ...(this.#checking && !this.#stopped ? { checking: true as const } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
   }
 
   /** Stopped to wait for its owner's choice. */
@@ -147,6 +152,9 @@ export class Share {
   }
 
   /** Who says this Mac is theirs, while its owner has not chosen: this share waits for that choice. */
+  /** Asking the room whom this Mac is linked for, before joining: said as that, not as a connection problem. */
+  #checking = false;
+
   #conflict(): OwnerConflict | undefined {
     return this.#lanes.ownerConflictIn(this.config.canvasId);
   }
@@ -167,10 +175,19 @@ export class Share {
     // Who the room links this Mac for, asked over plain HTTP before joining it: a Mac whose owner has not said yes to
     // that person never opens the room's socket, so nothing comes down, nothing goes up, and no member sees it online.
     if (this.config.dev) return this.#connect();
+    this.#checking = true;
     void this.askOwner().then((found) => {
+      this.#checking = false;
       if (this.#stopped) return;
-      if (found === 'revoked') this.#lanes.keepOwner(this.config.canvasId);
-      else if (found && found.id !== this.#lanes.macOwner()) {
+      // The link no longer stands: nothing to dial, and nothing to retry until the project is shared again.
+      if (found === 'revoked') {
+        this.#lanes.keepOwner(this.config.canvasId);
+        this.#stopped = true;
+        this.#problem = LINK_REVOKED;
+        this.onRefused?.(LINK_REVOKED);
+        return;
+      }
+      if (found && found.id !== this.#lanes.macOwner()) {
         this.#lanes.askOwner(this.config.canvasId, found);
         return this.holdForOwner();
       }

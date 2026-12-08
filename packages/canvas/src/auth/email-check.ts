@@ -13,11 +13,28 @@ export interface EmailCheckDeps {
 }
 
 let once: Promise<EmailCheck> | undefined;
+/** Where the answer is kept for this browser session: an email Firebase never checked, or a room before migration 0008, would otherwise refresh a token and post on every page. */
+export const ASKED_KEY = 'avec-email-check';
+const ANSWERS: readonly EmailCheck[] = ['known', 'sent', 'sign-in', 'failed'];
 
-/** Once per page load at most: later calls get the first one's answer. */
-export function checkEmail(me: Pick<Me, 'emailChecked'>, deps: EmailCheckDeps): Promise<EmailCheck> {
-  return (once ??= run(me, deps));
+/** Once per browser session at most: later calls, and later pages, get the first one's answer. */
+export function checkEmail(me: Pick<Me, 'emailChecked'>, deps: EmailCheckDeps, session: Pick<Storage, 'getItem' | 'setItem'> | undefined = sessionOrNone()): Promise<EmailCheck> {
+  return (once ??= (async () => {
+    if (me.emailChecked !== false) return 'known';
+    const kept = session?.getItem(ASKED_KEY) as EmailCheck | null | undefined;
+    if (kept && ANSWERS.includes(kept)) return kept;
+    const answer = await run(me, deps);
+    try { session?.setItem(ASKED_KEY, answer); } catch { /* Asked again next page. */ }
+    return answer;
+  })());
 }
+
+function sessionOrNone(): Storage | undefined {
+  try { return typeof sessionStorage === 'undefined' ? undefined : sessionStorage; } catch { return undefined; }
+}
+
+/** For tests: forget this page's answer. */
+export function forgetEmailCheck(): void { once = undefined; }
 
 /** The check itself, for tests: `checkEmail` keeps it to once per page. */
 export async function run(me: Pick<Me, 'emailChecked'>, deps: EmailCheckDeps): Promise<EmailCheck> {

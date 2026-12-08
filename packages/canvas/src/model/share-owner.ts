@@ -11,6 +11,8 @@ export interface OwnerShareState {
   ownerConflict?: { current?: MacPerson; named: MacPerson };
   /** On any page: this share waits for the owner's choice. */
   ownerWaiting?: true;
+  /** Asking the room whom this Mac is linked for, before it joins. */
+  checking?: true;
 }
 
 export type OwnerStep =
@@ -34,6 +36,7 @@ export function ownerStep(state: OwnerShareState | null): OwnerStep {
 
 /** The pane's one status line for a project that is shared: never a network problem while it waits for the owner. */
 export function sharedLine(state: OwnerShareState): string {
+  if (state.checking) return 'Checking who owns this Mac…';
   if (state.ownerWaiting || state.ownerConflict) return 'Sharing waits until this Mac’s owner is confirmed.';
   if (!state.connected) return 'Connecting… Your project will sync when the connection returns.';
   return state.syncing ? `Sending this project… ${state.pictures ?? 0} screens sent. They appear on avec.dev as they arrive.` : 'Sharing is active. Updates sync in the background.';
