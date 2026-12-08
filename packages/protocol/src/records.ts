@@ -60,7 +60,7 @@ export interface ChangedFile {
 export interface Version {
   id: Id;
   laneId: Id;
-  /** Counts up per lane, starting at 1. */
+  /** Counts up per lane, starting at 1: the order, and what refs and links address. People see `versionName` (vX.y). */
   n: number;
   kind: 'turn' | 'commit';
   /** Git tree of the whole working copy at that moment. */
@@ -68,6 +68,8 @@ export interface Version {
   /** Private ref that keeps the tree alive, e.g. `refs/avec/versions/12`. */
   ref?: string;
   commit?: string;
+  /** The checkout's HEAD commit when this version was made. Never changes after; what `versionName` counts. Absent on versions made by Avec 0.5.2 or older. */
+  head?: string;
   sessionId?: string;
   turnId?: Id;
   files: ChangedFile[];

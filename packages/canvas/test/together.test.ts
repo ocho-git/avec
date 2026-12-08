@@ -243,3 +243,20 @@ test('fold on merge: a branch just made has never worked on anything, whichever 
   log({ type: 'version.created', version: { id: 'v_fresh2', laneId: fresh.id, n: 2, kind: 'commit', tree: 't', files: [], summary: '', createdAt: 2, base: { branch: 'main', commit: 'a'.repeat(40), head: 'b'.repeat(40), ahead: 1, behind: 0, files: 1 } } as never });
   assert.equal(state.workedOn?.[fresh.id], true);
 });
+
+test('fold on merge: a commit of the merged work in the base shows the stills of the version before it, so the branch is in the base', () => {
+  const { state, log, lane } = canvas();
+  const his = lane('lane_his', 'p_jip', 'main');
+  const port = lane('lane_port', 'p_anna', 'anna/port');
+  const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40);
+  const clean = (commit: string) => ({ branch: 'main', commit, head: commit, ahead: 0, behind: 0, files: 0 });
+  const changed = [{ path: 'Home.tsx', status: 'M', source: 'git' }];
+  // Her branch did work of its own, then he squash-merged it by hand: his checkout has the merged files, uncommitted,
+  // at A, and that version is captured. Then an agent commits it: the next commit's v2.0, same tree, no stills.
+  log({ type: 'version.created', version: { id: 'v_port1', laneId: port.id, n: 1, kind: 'turn', tree: 'p', head: B, files: changed, summary: '', createdAt: 1, base: { branch: 'main', commit: A, against: 'room', head: B, ahead: 1, behind: 0, files: 1 } } as never });
+  log({ type: 'version.created', version: { id: 'v_his1', laneId: his.id, n: 1, kind: 'commit', tree: 'merged', head: A, files: changed, summary: '', createdAt: 2, base: { branch: 'main', commit: A, head: A, ahead: 0, behind: 0, files: 1 } } as never });
+  log({ type: 'frame.captured', frame: { id: 'f_his1', laneId: his.id, versionId: 'v_his1', subject: { screenId: 'Home' }, source: 'web', title: 'Home', image: { hash: 'f'.repeat(32), width: 2, height: 2, scale: 1 }, regions: [], capturedAt: 3 } });
+  log({ type: 'version.created', version: { id: 'v_his2', laneId: his.id, n: 2, kind: 'commit', tree: 'merged', head: C, files: [], summary: '', createdAt: 4, base: clean(C) } as never });
+  log({ type: 'version.measured', laneId: port.id, versionId: 'v_port1', base: { branch: 'main', commit: C, against: 'room', head: B, ahead: 1, behind: 1, files: 1, landed: true } as never });
+  assert.equal(foldOf(state, port), 'in-base');
+});

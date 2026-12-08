@@ -1,5 +1,5 @@
 // The words around a frame: its name, its state, where it comes from, which version it shows. Pure.
-import type { Frame, ScreenMap, Version } from '@avec/protocol';
+import type { Frame, ScreenMap } from '@avec/protocol';
 import type { Who } from './model/together.ts';
 
 export interface FrameLines {
@@ -70,7 +70,8 @@ function strip(title: string, prefix: string | undefined): string {
  * under Menu, "Save a place: Menu" in the Save a place row); that part is left off.
  * `inFlow`: the frame sits in its flow's row, which already says which flow and which step.
  */
-export function frameLines(frame: Frame, map: ScreenMap | undefined, version: Version | undefined, screenTitle: string, inFlow = false): FrameLines {
+/** `version`: the name of the frame's version (`versionName`, vX.y), when it is to be said. */
+export function frameLines(frame: Frame, map: ScreenMap | undefined, version: string | undefined, screenTitle: string, inFlow = false): FrameLines {
   const s = frame.subject;
   const flowTitle = s.flowId !== undefined ? map?.flows.find((f) => f.id === s.flowId)?.title : undefined;
   const mapState = s.stateId !== undefined ? map?.screens.find((x) => x.id === s.screenId)?.states.find((x) => x.id === s.stateId)?.title : undefined;
@@ -88,7 +89,7 @@ export function frameLines(frame: Frame, map: ScreenMap | undefined, version: Ve
     state: [state, frame.subject.appearance ? (frame.subject.appearance === 'dark' ? 'Dark' : 'Light') : ''].filter(Boolean).join(' · '),
     source: source.text,
     sourcePath: source.path,
-    version: version ? `v${version.n}` : '',
+    version: version ?? '',
   };
 }
 

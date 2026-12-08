@@ -1,5 +1,5 @@
 // Versions of a lane and what the canvas looked like at each. Pure.
-import { subjectKey, type CanvasState, type ChangedFile, type Frame, type Id, type Rect, type Version } from '@avec/protocol';
+import { subjectKey, versionName, type CanvasState, type ChangedFile, type Frame, type Id, type Rect, type Version } from '@avec/protocol';
 
 /** A lane's versions, newest first. */
 export function versionsOf(state: CanvasState, laneId: Id): Version[] {
@@ -176,8 +176,7 @@ export function mergeBoxes(input: readonly Rect[], size: { width: number; height
 export function compareFor(state: CanvasState, frame: Frame): { before: Frame; label: string } | null {
   const before = frame.change ? state.frames[frame.change.fromFrameId] : undefined;
   if (!before) return null;
-  const n = state.versions[before.versionId]?.n;
-  return { before, label: n === undefined ? 'Before' : `v${n}` };
+  return { before, label: versionName(state, before.versionId) || 'Before' };
 }
 
 /**

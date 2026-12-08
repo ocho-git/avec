@@ -1,6 +1,7 @@
 // A repository with several checkouts on the canvas, by screen (docs/PLAN.md "Two people, one project", slice 3):
 // each screen's base still, from the default branch's checkout, with a variant beside it from each checkout whose still
 // differs. The lane filter picks this, every checkout's stills, or one checkout as it was before.
+import { sameStills } from '@avec/protocol';
 import { askedAnchor, baseFrameOf, baseHeadOf, baseLane, checkoutsOf, onDefaultBranch, commentsOf, differsFromBase, mayAskInstead, subjectKey, withoutInvisible, type Anchor, type CanvasState, type Frame, type Lane, type Thread, type VersionBase } from '@avec/protocol';
 import { framesAsOf, framesOfVersion, mergeBoxes, type ChangeMarks } from './versions.ts';
 
@@ -188,8 +189,11 @@ export function foldOf(state: CanvasState, lane: Lane): Fold | null {
   if (!d || !((d.ahead === 0 && d.files === 0) || d.landed)) return null;
   // The base's versions from the one at that commit on: a still in any of them shows the merged work.
   const ids = state.laneVersions[base.id] ?? [];
-  const at = ids.findIndex((id) => state.versions[id]?.base?.head === d.commit);
+  let at = ids.findIndex((id) => state.versions[id]?.base?.head === d.commit);
   if (at < 0) return 'base-updating';
+  // A commit of work already shown has no stills of its own: the version it shows the stills of counts from there.
+  const shows = sameStills(state, ids[at]);
+  at = Math.min(at, ...shows.map((id) => ids.indexOf(id)).filter((i) => i >= 0));
   return ids.slice(at).some((id) => framesOfVersion(state, id).length > 0) ? 'in-base' : 'base-updating';
 }
 

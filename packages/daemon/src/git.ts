@@ -250,6 +250,44 @@ function resolveRef(at: Located, ref: string, depth = 0): string | undefined {
   return packedRefs(at.common).get(ref);
 }
 
+/** git's null id: what a version records as `head` when its checkout has no commit yet, so the first one steps X up. */
+export const NO_COMMIT = '0'.repeat(40);
+
+/**
+ * The commit HEAD points at, `NO_COMMIT` when HEAD names a branch that does not exist yet (a new repository, or
+ * `git checkout --orphan`), or undefined when it cannot be told: a read that failed is never taken for "no commit".
+ * A version's `head`.
+ */
+export function headCommit(root: string): string | undefined {
+  try {
+    const at = locate(root);
+    if (!at) return undefined;
+    const commit = headOf(root).commit;
+    if (commit) return commit;
+    return unborn(at) ? NO_COMMIT : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * Whether HEAD names a branch that is plainly not there: a valid branch name in HEAD, no loose ref of it at all, and a
+ * packed-refs file that is absent or read whole without it. A reftable repository is only asked of git, whose failures
+ * look like an absent branch: never taken as unborn.
+ */
+function unborn(at: Located): boolean {
+  if (existsSync(join(at.common, 'reftable'))) return false;
+  const text = read(join(at.gitDir, 'HEAD'))?.trim() ?? '';
+  if (!text.startsWith('ref: ')) return false;
+  const ref = text.slice(5).trim();
+  if (!validRef(ref) || !ref.startsWith('refs/heads/')) return false;
+  for (const base of new Set([at.common, at.gitDir])) {
+    try { lstatSync(join(base, ref)); return false; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false; }
+  }
+  const packed = join(at.common, 'packed-refs');
+  try { lstatSync(packed); } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; }
+  const lines = read(packed, PACKED_REFS);
+  return lines !== undefined && !lines.split('\n').some((line) => line.trim().split(' ')[1] === ref);
+}
+
 /** The checkout's HEAD: its branch (none when detached) and commit (none before the first). */
 export function headOf(root: string): { branch?: string; commit?: string } {
   const at = locate(root);
