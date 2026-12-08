@@ -61,7 +61,7 @@ test('a round copy holds its version\'s tree, moves to the next by writing only 
     assert.equal(statSync(join(dir, 'App/C.swift')).mtimeMs, cWas, 'an unchanged file keeps its time: builds in the copy stay incremental');
     assert.ok(!existsSync(join(p.root, '.git', 'avec')) && execFileSync('git', ['status', '--porcelain'], { cwd: p.root, encoding: 'utf8' }).split('\n').every((l) => !l.includes('rounds')), 'nothing written into the project');
     // A retired project's copy goes.
-    assert.equal(rounds.tidy([]), 1);
+    assert.equal(await rounds.tidy([]), 1);
     assert.ok(!existsSync(dir) && rounds.tree(p.lane.id) === undefined);
   } finally { p.close(); }
 });
@@ -142,8 +142,8 @@ test('a lock file left by a git that was killed does not stop the project\'s rou
     await rounds.at(p.lane, v2.tree);
     assert.equal(readFileSync(join(rounds.dir(p.lane.id), 'App/A.swift'), 'utf8'), 'let a = 2\n', 'the copy moved on');
     writeFileSync(lock, '');
-    assert.equal(rounds.tidy([p.lane.id]), 0, 'a kept project\'s lock file is not a project of its own');
-    assert.equal(rounds.tidy([]), 1, 'one project, whatever is left of it');
+    assert.equal(await rounds.tidy([p.lane.id]), 0, 'a kept project\'s lock file is not a project of its own');
+    assert.equal(await rounds.tidy([]), 1, 'one project, whatever is left of it');
     assert.deepEqual(readdirSync(roundsDir(p.home)), []);
   } finally { p.close(); }
 });
@@ -187,7 +187,7 @@ test('nothing is written outside the copy through a folder of it that is a link,
     assert.ok(lstatSync(join(dir, 'Link')).isSymbolicLink(), 'the copy holds the version: Link is a link');
     assert.deepEqual(readdirSync(outside), [], 'the ignored file was not written through it');
     assert.ok(lstatSync(join(dir, 'node_modules')).isDirectory() && lstatSync(join(dir, 'node_modules/dep')).isSymbolicLink(), 'a dependency folder is a folder of links, not a copy');
-    assert.equal(rounds.tidy([]), 1);
+    assert.equal(await rounds.tidy([]), 1);
     assert.ok(existsSync(join(p.root, 'node_modules/dep/index.js')), 'removing the copy left the live dependencies alone');
     assert.ok(existsSync(outside));
   } finally { p.close(); rmSync(outside, { recursive: true, force: true }); }
@@ -264,27 +264,102 @@ test('inside ignored folders: other repositories, other projects, caches, socket
   } finally { p.close(); rmSync(outside, { recursive: true, force: true }); }
 });
 
-test('past the cap the round still runs and says so once; a file that cannot be copied fails the round in plain words', async () => {
+test('past the cap small files go first, so the bulk is left out and named, never a config; the manifest is kept; a file that cannot be read is left out and named', async () => {
   const p = project();
   try {
-    mkdirSync(join(p.root, 'build/x'), { recursive: true });
-    writeFileSync(join(p.root, '.gitignore'), 'Secrets.xcconfig\nLocal/\n');
+    // An old archive sorts before Config/ and alone is over the byte cap.
+    writeFileSync(join(p.root, '.gitignore'), 'Archives/\nConfig/\nLocal/\nSecrets.xcconfig\n');
+    mkdirSync(join(p.root, 'Archives/Old.xcarchive'), { recursive: true });
+    writeFileSync(join(p.root, 'Archives/Old.xcarchive/blob'), Buffer.alloc(4096, 1));
+    mkdirSync(join(p.root, 'Config'), { recursive: true });
+    writeFileSync(join(p.root, 'Config/Secrets.xcconfig'), 'KEY = config\n');
     mkdirSync(join(p.root, 'Local'), { recursive: true });
-    for (let i = 0; i < 20; i++) writeFileSync(join(p.root, `Local/f${i}`), `${i}\n`);
+    for (let i = 0; i < 3; i++) writeFileSync(join(p.root, `Local/f${i}`), `${i}\n`);
     const v1 = p.version();
-    const rounds = new RoundCopies(p.home, { maxEntries: 5 });
-    await rounds.at(p.lane, v1.tree);
-    assert.match(rounds.note(p.lane.id) ?? '', /ignores more files than a round copies/);
+    const rounds = new RoundCopies(p.home, { maxBytes: 1024 });
+    const dir = await rounds.at(p.lane, v1.tree);
+    assert.equal(readFileSync(join(dir, 'Config/Secrets.xcconfig'), 'utf8'), 'KEY = config\n', 'the config is copied');
+    assert.ok(!existsSync(join(dir, 'Archives/Old.xcarchive/blob')), 'the archive is left out');
+    assert.match(rounds.note(p.lane.id) ?? '', /left out of the round's copy, largest first: Archives\/Old\.xcarchive/);
     assert.equal(rounds.note(p.lane.id), undefined, 'said once');
     await rounds.at(p.lane, v1.tree);
-    assert.equal(rounds.note(p.lane.id), undefined, 'and not again while it stays over');
-    const open = new RoundCopies(p.home);
+    assert.equal(rounds.note(p.lane.id), undefined, 'and not again while nothing changed');
+    assert.match(rounds.leftOut(p.lane.id) ?? '', /Archives/, 'but still known, to say again with a build that failed');
+    const manifest = JSON.parse(readFileSync(join(roundsDir(p.home), `${p.lane.id}.ignored.json`), 'utf8')) as string[];
+    assert.ok(manifest.includes('Config/Secrets.xcconfig') && manifest.includes('Local/f0'), 'the manifest names what was put, capped or not');
+    // The next version keeps what was put: nothing is removed and put again.
+    const was = statSync(join(dir, 'Local/f0')).ino;
+    writeFileSync(join(p.root, 'App/A.swift'), 'let a = 2\n');
+    await rounds.at(p.lane, p.version().tree);
+    assert.equal(statSync(join(dir, 'Local/f0')).ino, was);
+    // A file it cannot read: left out and named; the round runs.
     chmodSync(join(p.root, 'Secrets.xcconfig'), 0o000);
-    rmSync(join(open.dir(p.lane.id), 'Secrets.xcconfig'), { force: true });
-    await assert.rejects(open.at(p.lane, v1.tree), /could not copy Secrets\.xcconfig into the round's copy \(EACCES\)/);
+    rmSync(join(dir, 'Secrets.xcconfig'), { force: true });
+    await assert.doesNotReject(rounds.at(p.lane, p.version().tree));
+    assert.match(rounds.note(p.lane.id) ?? '', /could not read an ignored file, left out of the round's copy: Secrets\.xcconfig/);
     chmodSync(join(p.root, 'Secrets.xcconfig'), 0o644);
-    await open.at(p.lane, v1.tree);
-    assert.equal(readFileSync(join(open.dir(p.lane.id), 'Secrets.xcconfig'), 'utf8'), 'KEY = local\n');
+    await rounds.at(p.lane, p.version().tree);
+    assert.equal(readFileSync(join(dir, 'Secrets.xcconfig'), 'utf8'), 'KEY = local\n');
+  } finally { chmodSync(join(p.root, 'Secrets.xcconfig'), 0o644); p.close(); }
+});
+
+test('a read-only folder in the live project is made writable in the copy, and the copy can always be removed', async () => {
+  const p = project();
+  try {
+    writeFileSync(join(p.root, '.gitignore'), 'Secrets.xcconfig\nFrozen/\n');
+    mkdirSync(join(p.root, 'Frozen/inner'), { recursive: true });
+    writeFileSync(join(p.root, 'Frozen/inner/x.txt'), 'x\n');
+    chmodSync(join(p.root, 'Frozen/inner'), 0o555);
+    chmodSync(join(p.root, 'Frozen'), 0o555);
+    const v1 = p.version();
+    const rounds = new RoundCopies(p.home);
+    const dir = await rounds.at(p.lane, v1.tree);
+    assert.equal(readFileSync(join(dir, 'Frozen/inner/x.txt'), 'utf8'), 'x\n');
+    assert.equal(statSync(join(dir, 'Frozen')).mode & 0o777, 0o700);
+    // A build made a folder of the copy read-only: removing the copy still works, and never throws.
+    mkdirSync(join(dir, 'Built/deep'), { recursive: true });
+    writeFileSync(join(dir, 'Built/deep/f'), '');
+    chmodSync(join(dir, 'Built/deep'), 0o555);
+    chmodSync(join(dir, 'Built'), 0o555);
+    assert.equal(await rounds.tidy([]), 1);
+    assert.ok(!existsSync(dir));
+  } finally { chmodSync(join(p.root, 'Frozen'), 0o755); chmodSync(join(p.root, 'Frozen/inner'), 0o755); p.close(); }
+});
+
+test('a nested repository a build made in the copy goes when the copy moves on; a tracked file in a dependency folder is never linked to the live one', async () => {
+  const p = project();
+  try {
+    mkdirSync(join(p.root, 'Libs/vendor'), { recursive: true });
+    writeFileSync(join(p.root, 'Libs/vendor/X.swift'), 'let x = 1\n');
+    const v1 = p.version();
+    // Since then the live folder ignores vendor/ and has more in it.
+    writeFileSync(join(p.root, '.gitignore'), 'Secrets.xcconfig\nvendor/\n');
+    writeFileSync(join(p.root, 'Libs/vendor/Y.swift'), 'let y = 1\n');
+    const rounds = new RoundCopies(p.home);
+    const dir = await rounds.at(p.lane, v1.tree);
+    assert.ok(lstatSync(join(dir, 'Libs/vendor/X.swift')).isFile(), 'the version\'s own file, not a link to the live one');
+    assert.equal(readFileSync(join(dir, 'Libs/vendor/X.swift'), 'utf8'), 'let x = 1\n');
+    await assert.doesNotReject(rounds.assert(p.lane, v1.tree));
+    // A package resolve in the copy made a repository of its own.
+    mkdirSync(join(dir, '.build/checkouts/Pkg/.git'), { recursive: true });
+    writeFileSync(join(dir, '.build/checkouts/Pkg/Package.swift'), '');
+    writeFileSync(join(p.root, 'App/A.swift'), 'let a = 2\n');
+    await rounds.at(p.lane, p.version().tree);
+    assert.ok(!existsSync(join(dir, '.build')), 'removed whole');
+  } finally { p.close(); }
+});
+
+test('a copy removed while it is made waits for it, and no marker is left for a folder that is gone', async () => {
+  const p = project();
+  try {
+    const rounds = new RoundCopies(p.home);
+    const v1 = p.version();
+    const making = rounds.at(p.lane, v1.tree);
+    const removing = rounds.remove(p.lane.id);
+    await making;
+    await removing;
+    assert.ok(!existsSync(rounds.dir(p.lane.id)));
+    assert.equal(rounds.tree(p.lane.id), undefined);
   } finally { p.close(); }
 });
 

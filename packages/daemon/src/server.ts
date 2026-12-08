@@ -20,7 +20,7 @@ import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { HotHosts, hintKeys, theGate } from './capture/hot.ts';
-import { buildPreviews, catchUp, launchHot, reloadPreviews } from './capture/hot-previews.ts';
+import { buildPreviews, catchUp, launchHot, OVERTAKEN, reloadPreviews } from './capture/hot-previews.ts';
 import { DUO_POSTURES, DuoGroup, hasDuo, macDuo } from './capture/duo.ts';
 import { forgetInstalls, serveSim, Simulator, Queue } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
@@ -329,7 +329,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   }
 
   /** Builds the lane's app, walks the map's flows in the simulator, and logs one still per step. */
-  function capture(lane: Lane, udid: string | undefined, files?: ChangedFile[], subjects?: ReadonlySet<string>): Promise<{ frames: number; problems: string[]; buildSeconds?: number; seconds: number }> {
+  function capture(lane: Lane, udid: string | undefined, files?: ChangedFile[], subjects?: ReadonlySet<string>): Promise<{ frames: number; problems: string[]; notes?: string[]; buildSeconds?: number; seconds: number }> {
     return lanes.serial(lane.id, async () => {
       lanes.syncMap(lane);
       // The one gate (runs.ts): every capture builds or snapshots the project's code, whoever asked for it. A web
@@ -355,15 +355,27 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const result = !udid ? await captureWeb(store, lane, preview.origin!, versionId, AbortSignal.any([webCaptureAbort.signal, abort.signal]), (done, total) => {
           store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating', note: `Snapshots ${done} of ${total}` });
         }, subjects, warm).finally(() => { if (webCaptures.get(lane.id)?.abort === abort) webCaptures.delete(lane.id); if (!hot.reloads(lane)) warmPages.dropLane(lane.id); }) : await deviceQueue(udid).run(() => captureCheckout(lane, udid, files));
-        store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: result.problems.length ? 'failed' : 'ready', ...(result.problems.length ? { note: result.problems.join('; ').slice(0, 500) } : {}) });
+        // A note (ignored files the round's copy left out) is said beside the stills; it does not make the round a failure.
+        const notes: string[] = 'notes' in result && Array.isArray(result.notes) ? result.notes : [];
+        const said = [...result.problems, ...notes].join('; ').slice(0, 500);
+        store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: result.problems.length ? 'failed' : 'ready', ...(said ? { note: said } : {}) });
         return result;
       } catch (error) {
-        store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'failed', note: error instanceof Error ? error.message.slice(0, 500) : 'Screen refresh failed.' });
-        throw error;
+        // Overtaken by a newer version that builds: not a failure. Its round follows at once.
+        if (error instanceof Error && error.message === OVERTAKEN) {
+          store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'ready', note: 'Skipped for a newer version.' });
+          console.log(`${new Date().toISOString()} ${lane.title}: skipped for a newer version`);
+          return { frames: 0, problems: [], seconds: 0 };
+        }
+        // A build that failed while the round's copy left ignored files out says which: one of them may be why.
+        const leftOut = udid && error instanceof Error && error.message.startsWith('The app did not build') ? rounds.leftOut(lane.id) : undefined;
+        const said = leftOut ? new Error(`${(error as Error).message}\n${leftOut}`) : error;
+        store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'failed', note: said instanceof Error ? said.message.slice(0, 500) : 'Screen refresh failed.' });
+        throw said;
       }
     });
   }
-  async function captureCheckout(lane: Lane, udid: string, files?: ChangedFile[]): Promise<{ frames: number; problems: string[]; buildSeconds?: number; seconds: number }> {
+  async function captureCheckout(lane: Lane, udid: string, files?: ChangedFile[]): Promise<{ frames: number; problems: string[]; notes?: string[]; buildSeconds?: number; seconds: number }> {
     const capturedVersion = store.state.laneVersions[lane.id]?.at(-1);
     const capturedTree = own(store.state.versions, capturedVersion ?? '')?.tree;
     // The round compiles from Avec's own copy of its version (round-copy.ts), made only once that version may run now:
@@ -403,7 +415,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     }
     const sim = simulators.get(udid) ?? makeSimulator(udid);
     simulators.set(udid, sim);
-    if (!read.map.screens.length && !read.map.flows.length) return { frames: 0, problems: [], seconds: 0 };
+    if (!read.map.screens.length && !read.map.flows.length) return { frames: 0, problems: [], seconds: 0, ...(copyNote ? { notes: [copyNote] } : {}) };
     const started = Date.now();
     await sim.queue.run(() => sim.ready()); // Boot it first: installing into a simulator that is shut down fails.
     await gateSoon(lane);
@@ -457,7 +469,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // given back to whoever looks at it live.
     if (exact) void exact().then(() => { const now = showing.get(udid); if (now) return openLive(lane, sim, now).then(() => undefined); }).catch(() => showing.delete(udid));
     return {
-      frames: previews.frames.length + flows.frames.length, problems: [...(copyNote ? [copyNote] : []), ...previews.problems, ...flows.problems],
+      frames: previews.frames.length + flows.frames.length, problems: [...previews.problems, ...flows.problems], ...(copyNote ? { notes: [copyNote] } : {}),
       ...(built ? { buildSeconds: built.seconds } : {}), seconds: Math.round((Date.now() - started) / 1000),
     };
   }
@@ -790,7 +802,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // Lanes whose folder is gone (a worktree removed) are retired at the same pace, and once at start.
   lanes.retireGone();
   // A retired project's round copy (round-copy.ts) goes with it.
-  const tidyRounds = () => { const gone = rounds.tidy(localLanes().map((l) => l.id)); if (gone) console.log(`${new Date().toISOString()} cleared ${gone} round cop${gone === 1 ? 'y' : 'ies'} of retired projects`); };
+  const tidyRounds = () => { void rounds.tidy(localLanes().map((l) => l.id)).then((gone) => { if (gone) console.log(`${new Date().toISOString()} cleared ${gone} round cop${gone === 1 ? 'y' : 'ies'} of retired projects`); }, () => undefined); };
   const staleTurns = setInterval(guarded('ending stale work', () => { lanes.endStaleTurns(); lanes.retireGone(); tidyRounds(); }), 5 * 60_000);
   staleTurns.unref();
   const refreshTimer = setInterval(guarded('the refresh', () => {

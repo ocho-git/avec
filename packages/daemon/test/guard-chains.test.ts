@@ -1038,3 +1038,20 @@ test('a guard that starts in the middle of a round ends it: nothing more is buil
   await sleep(300);
   assert.equal(fromRounds().length, before, 'and nothing more built from the round\'s copy');
 });
+
+test('what the round\'s copy left out is said on the round, which is not a failure for it', { timeout: 30_000 }, async (t) => {
+  const map = { version: 1, app: { name: 'P', appearances: ['light'], project: 'P.xcodeproj', scheme: 'P', bundleId: 'com.example.P' }, screens: [], transitions: [], flows: [] };
+  const p = repo('note', { 'A.swift': '1\n', '.gitignore': 'Secrets.xcconfig\n', '.avec/map.json': JSON.stringify(map) });
+  writeFileSync(join(p, 'Secrets.xcconfig'), 'KEY = 1\n');
+  chmodSync(join(p, 'Secrets.xcconfig'), 0o000);
+  t.after(() => chmodSync(join(p, 'Secrets.xcconfig'), 0o644));
+  const sims = new Map<string, HostSim>();
+  const d = await boot(temp('home'), (udid) => { const s = sims.get(udid) ?? new RoundSim(udid); sims.set(udid, s); return s; });
+  t.after(async () => { for (const s of sims.values()) s.stop(); await d.close(); });
+  const P = add(d, p);
+  await fetch(`http://127.0.0.1:${d.port}/capture`, { method: 'POST', headers: owner(d), body: JSON.stringify({ cwd: p, device: '00000000-0000-0000-0000-0000000000C3' }) });
+  await until('the round ended', () => { const c = d.store.state.captures?.[P.id]; return !!c && c.phase !== 'updating'; });
+  const c = d.store.state.captures![P.id]!;
+  assert.equal(c.phase, 'ready', c.note ?? '');
+  assert.match(c.note ?? '', /could not read an ignored file, left out of the round's copy: Secrets\.xcconfig/);
+});
