@@ -12,6 +12,7 @@ import { joinStatusBar } from './exact.ts';
 import type { ScreenCapture, Simulator } from './simulator.ts';
 import { drawSizes, otherSizes, ownSize, type TallKind } from './sizes.ts';
 
+export const OVERTAKEN = 'A newer version is waiting, and its round builds the app. The previous screens remain visible.';
 export const RELOAD_WAITS = 'This change waits for its owner’s yes on the canvas before it runs.';
 
 type Shot = { frames: Id[]; problems: string[] };
@@ -44,6 +45,11 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
     }
   }
   if (result.kind === 'rebuild') {
+    // Overtaken: a newer version waits, and its round builds. This one takes no stills the slow way first.
+    if (hot.overtaken(lane)) {
+      console.log(`${new Date().toISOString()} ${lane.title}: a build is needed (${result.reason}); left to the newer version that waits`);
+      throw new Error(OVERTAKEN);
+    }
     console.log(`${new Date().toISOString()} ${lane.title}: building instead of reloading, because ${result.reason}`);
     return undefined;
   }
@@ -248,7 +254,7 @@ export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map
     if (!(await hot.mayRunNow(lane, true))) throw await waits();
     await assertTree();
     // Through the gate's `exec`: while guarded, from the approved copy.
-    return buildAndInstall(store.dir, lane, map, sim, host, undefined, hot.exec);
+    return buildAndInstall(store.dir, lane, map, sim, host, undefined, hot.buildExec);
   });
   await assertTree();
   // Coverage names files as the build saw them: in the folder it built (the private copy, while guarded).

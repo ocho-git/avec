@@ -71,6 +71,11 @@ export const GONE_EVERY_MS = 2000;
  */
 export const RELOAD_MAX_FILES = 6, RELOAD_MAX_MS = 5000;
 /**
+ * How many reloads in a row over RELOAD_MAX_MS make the next change a build. One is noise: four files reloaded in
+ * 4.2 to 4.4 s, and once in 5.07 s, and that single one cost a 7.7 minute round (docs/FAST-CAPTURE.md).
+ */
+export const RELOAD_SLOW_RUNS = 2;
+/**
  * Whether a project reloads its preview host when nobody has set it (`hotReload` in settings.json). On: 0 crashes in
  * 67 reloads over two projects (docs/FAST-CAPTURE.md). A crash still takes only that project off until Avec starts
  * again, a project set to false never reloads, and nothing reloads while a project is guarded.
@@ -122,6 +127,8 @@ interface Host {
   loaded: Set<string>;
   /** How long the last reload took. */
   lastMs?: number;
+  /** How many reloads in a row took longer than the line (RELOAD_MAX_MS). */
+  slow?: number;
   /** Launched with the reload library: off, it only draws sizes and opens states, and never reloads. */
   reloads: boolean;
   /** When it was launched: an end by Avec after this (an install, the input repair) is not a crash. */
@@ -175,6 +182,19 @@ export interface HotOptions {
    * guarded its approved copy, refused unless that tree was approved.
    */
   exec?: Exec;
+  /**
+   * The round's copy of its version (round-copy.ts), when the project has one and is not guarded: builds start there
+   * instead of the live folder, and reloads compile its files. Edits in the live folder then never reach a round. With
+   * `tree`, only when the copy holds that tree: else the live folder, checked as before.
+   */
+  roundRoot?: (lane: Lane, tree?: string) => string | undefined;
+  /** Runs `run` while the round's copy cannot change (round-copy.ts `hold`): around each reload's compile. */
+  hold?: <T>(lane: Lane, run: () => Promise<T>) => Promise<T>;
+  /**
+   * Whether a newer version of the project waits for its round: this round is overtaken. It keeps the host as it is
+   * (no build because reloads got slow) and leaves any build to the newest version's round.
+   */
+  overtaken?: (lane: Lane) => boolean;
   /** Whether the project is guarded now (runs.ts): hot reload is off then, since the engine compiles the live files. */
   guarded?: (lane: Lane) => boolean;
   /**
@@ -222,7 +242,7 @@ export class HotHosts {
   usable(lane: Lane, map: ScreenMap): boolean {
     if (!map.app.project || !map.app.previewHost) return false;
     try {
-      return readFileSync(join(lane.repoRoot, '.avec', 'host', 'PreviewHostApp.swift'), 'utf8').includes(RELOAD_HOOK);
+      return readFileSync(join(this.sourceRoot(lane), '.avec', 'host', 'PreviewHostApp.swift'), 'utf8').includes(RELOAD_HOOK);
     } catch {
       return false;
     }
@@ -241,6 +261,19 @@ export class HotHosts {
   get exec(): Exec {
     return this.#options.exec ?? live;
   }
+  /** Where the project's code is built (and reloads compile from): the round's copy when it has one, else as `exec`. */
+  get buildExec(): Exec {
+    const exec = this.exec, round = this.#options.roundRoot;
+    if (!round) return exec;
+    return (lane, start) => exec(lane, (root, keep) => start(root === lane.repoRoot ? round(lane) ?? root : root, keep));
+  }
+
+  /** Whether a newer version of the project waits: its round is overtaken (`overtaken` option). */
+  overtaken(lane: Lane): boolean { return this.#options.overtaken?.(lane) === true; }
+
+  /** The folder a reload compiles a project's files in: the round's copy when it has one, else the live folder. */
+  sourceRoot(lane: Lane, tree?: string): string { return this.#options.roundRoot?.(lane, tree) ?? lane.repoRoot; }
+
 
   /**
    * Whether a running host may be asked anything (a state, sizes, a reload): while its project is guarded, only one
@@ -270,7 +303,7 @@ export class HotHosts {
     const derived = join(this.#options.home, 'derived', `${lane.id}-hot`);
     // Without reloads, today's build exactly (its settings and its folder): the host only draws.
     const reloads = this.reloads(lane);
-    const built = await (this.#options.build ?? buildAndInstall)(this.#options.home, lane, map, sim as Simulator, map.app.previewHost, { settings: reloads ? HOT_SETTINGS : [], derived: reloads ? derived : join(this.#options.home, 'derived', lane.id) }, this.exec);
+    const built = await (this.#options.build ?? buildAndInstall)(this.#options.home, lane, map, sim as Simulator, map.app.previewHost, { settings: reloads ? HOT_SETTINGS : [], derived: reloads ? derived : join(this.#options.home, 'derived', lane.id) }, this.buildExec);
     if (built && reloads) this.commands(lane.id).harvest(join(derived, 'Logs', 'Build'));
     return built;
   }
@@ -416,6 +449,15 @@ export class HotHosts {
       const crashed = this.lost(key);
       return { kind: 'rebuild', reason: crashed ? 'the preview host had stopped' : 'Avec had ended the preview host (an install or the input repair)', ...(crashed ? { stopped: true } : {}) };
     }
+    // The round's copy (round-copy.ts) does not move while a reload reads it: the files it compiles are `tree`'s.
+    const hold = this.#options.hold ?? ((_lane: Lane, run: () => Promise<ReloadResult>) => run());
+    return hold(lane, () => this.#reloadNow(lane, sim, tree, key, host));
+  }
+
+  async #reloadNow(lane: Lane, sim: Sim, tree: string, key: string, host: Host): Promise<ReloadResult> {
+    // Asked again inside the hold: a guard that started while this waited turns hot reload off (the engine would
+    // compile the live files, and the round's copy is no longer where this project builds from).
+    if (!this.reloads(lane)) return { kind: 'rebuild', reason: 'hot reload is off while the project is guarded' };
     const checked = this.check(lane, host.tree, tree);
     if ('reason' in checked) return { kind: 'rebuild', reason: checked.reason };
     if (!checked.files.length) {
@@ -428,7 +470,7 @@ export class HotHosts {
     if ('reason' in since) return { kind: 'rebuild', reason: since.reason };
     const files = [...new Set([...since.files, ...host.loaded])].sort();
     if (files.length > (this.#options.maxFiles ?? RELOAD_MAX_FILES)) return { kind: 'rebuild', reason: `${files.length} files changed since the build: a build makes this the new start` };
-    if (host.lastMs !== undefined && host.lastMs > (this.#options.maxMs ?? RELOAD_MAX_MS)) return { kind: 'rebuild', reason: `the last reload took ${(host.lastMs! / 1000).toFixed(1)} s: a build makes this the new start` };
+    if ((host.slow ?? 0) >= RELOAD_SLOW_RUNS && !this.overtaken(lane)) return { kind: 'rebuild', reason: `the last ${host.slow} reloads took over ${((this.#options.maxMs ?? RELOAD_MAX_MS) / 1000).toFixed(1)} s (the last ${(host.lastMs! / 1000).toFixed(1)} s): a build makes this the new start` };
     const started = Date.now();
     // A host behind another app is suspended by iOS and reads no request (seen after the flows were walked).
     await this.#toFront(host, key, sim);
@@ -438,7 +480,7 @@ export class HotHosts {
     const request = join(host.requests, `${id}.request`);
     writeFileSync(`${request}.part`, files.join('\n'));
     renameSync(`${request}.part`, request);
-    const names = checked.files.map((f) => relative(lane, f)).join(', ');
+    const names = checked.files.map((f) => relative(this.sourceRoot(lane, tree), f)).join(', ');
     const seen: ReloadEvent[] = [];
     const events = await this.#until(host, (all) => all.some((e) => e.request === id && e.event === 'finished'), this.#options.reloadMs ?? 60_000, seen, async () => !(await this.alive(key, sim)));
     const mine = (events ?? []).filter((e) => e.request === id);
@@ -470,8 +512,9 @@ export class HotHosts {
     }
     host.loaded = new Set(files);
     host.lastMs = Date.now() - started;
+    host.slow = host.lastMs > (this.#options.maxMs ?? RELOAD_MAX_MS) ? (host.slow ?? 0) + 1 : 0;
     host.tree = tree;
-    return { kind: 'reloaded', ms: host.lastMs, files: checked.files.map((f) => relative(lane, f)) };
+    return { kind: 'reloaded', ms: host.lastMs, files: checked.files.map((f) => relative(this.sourceRoot(lane, tree), f)) };
   }
 
   /** Another app came to the front of this simulator (the app for flows, the live view): the host is behind it now. */
@@ -505,7 +548,7 @@ export class HotHosts {
       if (status !== 'M') return { reason: `${path} was ${status === 'A' ? 'added' : status === 'D' ? 'removed' : 'changed'}` };
       const shape = shapeChange(show(lane.repoRoot, from, path), show(lane.repoRoot, to, path), path);
       if (shape) return { reason: shape };
-      const local = join(lane.repoRoot, path);
+      const local = join(this.sourceRoot(lane, to), path);
       const absolute = [local, realpath(local), xcodePath(local), xcodePath(realpath(local))].find((p) => commands.has(p));
       if (!absolute) return { reason: `Avec has no compile command for ${path} yet` };
       files.push(absolute);
@@ -658,7 +701,7 @@ export class HotHosts {
   /** Whether the project's host file can draw previews at other sizes off screen (`AvecSizes` in the host asset). */
   drawsSizes(lane: Lane): boolean {
     try {
-      return readFileSync(join(lane.repoRoot, '.avec', 'host', 'PreviewHostApp.swift'), 'utf8').includes(SIZES_HOOK);
+      return readFileSync(join(this.sourceRoot(lane), '.avec', 'host', 'PreviewHostApp.swift'), 'utf8').includes(SIZES_HOOK);
     } catch {
       return false;
     }
@@ -794,6 +837,7 @@ function realpath(path: string): string {
   try { return realpathSync(path); } catch { return path; }
 }
 
-function relative(lane: Lane, file: string): string {
-  return file.startsWith(`${lane.repoRoot}/`) ? file.slice(lane.repoRoot.length + 1) : file;
+function relative(root: string, file: string): string {
+  for (const at of [root, realpath(root), xcodePath(root), xcodePath(realpath(root))]) if (file.startsWith(`${at}/`)) return file.slice(at.length + 1);
+  return file;
 }

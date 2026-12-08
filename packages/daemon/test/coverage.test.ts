@@ -150,6 +150,36 @@ test('against real git trees: each still is compared with the source it was draw
   }
 });
 
+test('a version a round skipped still has its screens retaken in the next round: each still is compared with its own tree, not with the version before', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'avec-cov-')), home = mkdtempSync(join(tmpdir(), 'avec-cov-home-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const list = 'import SwiftUI\n\nstruct List: View {\n    var body: some View {\n        VStack {\n            Text("a")\n        }\n    }\n}\n';
+  try {
+    git('init', '-q');
+    execFileSync('mkdir', ['-p', join(repo, 'App')]);
+    const commit = (d: string, l: string) => {
+      writeFileSync(join(repo, 'App/Detail.swift'), d);
+      writeFileSync(join(repo, 'App/List.swift'), l);
+      git('add', '-A');
+      git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'x');
+      return git('rev-parse', 'HEAD^{tree}');
+    };
+    const t1 = commit(detail, list);
+    commit(detail.replace('Text(title)', 'Text(title).bold()'), list); // v2: the detail only; its round is skipped
+    const t3 = commit(detail.replace('Text(title)', 'Text(title).bold()'), list.replace('Text("a")', 'Text("b")')); // v3: the list only
+    const records = new Records(home, 'lane_1');
+    records.put('screen:Detail/one', t1, { all, ran: ranDetail });
+    records.put('screen:List/list', t1, { all, ran: ranList });
+    const subjects = subjectsOf(map).filter((s) => s.key !== 'screen:Detail/long' && s.key.startsWith('screen:'));
+    const next = retakes(repo, records, t3, subjects);
+    assert.match(next.get('screen:Detail/one')!, /it ran App\/Detail\.swift/, 'the skipped version\'s change is retaken');
+    assert.match(next.get('screen:List/list')!, /it ran App\/List\.swift/, 'and the newest one\'s');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('an edit shows in the stills that ran code in its file, and only those', () => {
   const home = mkdtempSync(join(tmpdir(), 'avec-cov-home-'));
   try {
