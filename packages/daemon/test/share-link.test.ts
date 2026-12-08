@@ -104,3 +104,51 @@ test('cancelling or expiring a link never persists credentials or activates shar
     assert.equal(activated, false); expired.cancel();
   } finally { link.cancel(); rmSync(home, { recursive: true, force: true }); }
 });
+
+test('a link says which repository its project is, and one to a canvas of its own asks for a new canvas', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { writeFileSync } = await import('node:fs');
+  const repo = mkdtempSync(join(tmpdir(), 'avec-link-repo-'));
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@x' };
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, env });
+  writeFileSync(join(repo, 'a'), 'a');
+  execFileSync('git', ['add', '-A'], { cwd: repo, env });
+  execFileSync('git', ['commit', '-qm', 'one'], { cwd: repo, env });
+  const bodies: Record<string, unknown>[] = [];
+  const request = (async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith('/api/link/start')) {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ device: 'd', url: 'http://127.0.0.1:9/link?code=abcd-1234', expires: Date.now() + 60_000 }), { headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('{}', { status: 202 });
+  }) as typeof fetch;
+  const link = new ShareLink(repo, 'http://127.0.0.1:9', () => undefined, request, 20);
+  try {
+    link.start('lane_a', 'c_named', repo);
+    await until(() => link.state.phase === 'waiting');
+    assert.match(JSON.stringify(bodies[0]?.repo), /^\{"roots":\["[0-9a-f]{64}"\]\}$/);
+    assert.equal(new URL((link.state as { url: string }).url).searchParams.get('canvas'), 'c_named');
+    link.cancel();
+    link.start('lane_a', 'c_named', repo, true);
+    await until(() => link.state.phase === 'waiting');
+    const url = new URL((link.state as { url: string }).url);
+    assert.equal(url.searchParams.get('new'), '1');
+    assert.equal(url.searchParams.get('canvas'), null, 'not the canvas it was on');
+  } finally {
+    link.cancel();
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('a project sent to a canvas of its own forgets its old link, so it is never resumed there; other projects keep theirs', async () => {
+  const { forgetShareConfig, projectShare, saveShareConfig, savedShares } = await import('../src/share-link.ts');
+  const home = mkdtempSync(join(tmpdir(), 'avec-forget-'));
+  try {
+    saveShareConfig(home, { laneId: 'lane_b', url: 'http://x', canvasId: 'c1', host: 'host_b', token: 'tb' });
+    saveShareConfig(home, { laneId: 'lane_a', url: 'http://x', canvasId: 'c1', host: 'host_a', token: 'ta' });
+    forgetShareConfig(home, 'lane_a');
+    assert.equal(projectShare(home, 'lane_a'), undefined);
+    assert.equal(existsSync(join(home, 'share.json')), false, 'nor the old single file, which named it last');
+    assert.deepEqual(savedShares(home).map((c) => c.laneId), ['lane_b']);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

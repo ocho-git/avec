@@ -12,7 +12,7 @@ function EmailUnknown({ named, home, checked }: { named: MacPerson; home: string
   return <p>{checked ? 'Still not known. ' : `Avec does not know ${named.name}’s email yet, so it cannot say who owns this Mac. `}Open <a href={home} target="_blank" rel="noopener noreferrer">{new URL(home).host}</a> in your browser once, signed in as {named.name}, then check again.</p>;
 }
 
-type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; ownerWaiting?: true; project?: string; commit?: string[] };
+type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; ownerWaiting?: true; repoOther?: true; project?: string; commit?: string[] };
 
 export function SharePane({ base, laneId, name }: { base: string; laneId: string; name: string }) {
   const [state, setState] = useState<ShareState | null>(null);
@@ -43,16 +43,16 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     return () => { abort.abort(); clearInterval(timer); popup.current?.close(); popup.current = null; };
   }, [endpoint, name]);
 
-  const command = async (action: 'start' | 'cancel' | 'stop') => {
+  const command = async (action: 'start' | 'cancel' | 'stop', own = false) => {
     setBusy(true); setError('');
     if (action !== 'start') { popup.current?.close(); popup.current = null; }
-    if (action === 'start' && !state?.resume) {
+    if (action === 'start' && (own || !state?.resume)) {
       // Open during the click so browsers allow the sign-in page; the visible link is a fallback.
       popup.current = window.open('about:blank', '_blank');
       if (popup.current) popup.current.opener = null;
     }
     try {
-      const response = await fetch(`${endpoint}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      const response = await fetch(`${endpoint}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: own ? '{"own":true}' : '{}' });
       const result = await response.json();
       if (!response.ok) throw Error(result.error || 'Sharing could not be updated.');
       setState({ phase: action === 'start' ? 'starting' : 'idle' });
@@ -99,6 +99,10 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       {state?.phase === 'other' && <p>{state.project} is already sharing from this local server. Open that project and stop sharing before connecting this one.</p>}
     </div>
     {(error || (state?.problem && !state.ownerWaiting)) && <p role="alert">{error || state?.problem}</p>}
+    {state?.repoOther && <div className="share-actions">
+      <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', true)}>Share this project to its own canvas</button>
+    </div>}
+    {state?.repoOther && <p>What it already sent to that canvas stays there, and nothing is deleted.</p>}
     {ownerStep(state).kind === 'elsewhere' && <p>
       Only this Mac’s owner can confirm who owns it, in their own browser: open <a href={location.origin} target="_blank" rel="noopener noreferrer">{location.origin}</a> there, or run <code>avec open</code> in Terminal.
     </p>}

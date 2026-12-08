@@ -16,6 +16,7 @@ test('one click where it can: a new project with nothing to choose, or the one a
   assert.deepEqual(destination([{ id: 'c1', name: 'zwaailicht', role: 'owner' }], 'Zwaailicht'), { pick: 'c1', name: 'Zwaailicht', choose: false });
   const several = destination([{ id: 'c1', name: 'Other', role: 'owner' }, { id: 'c2', name: 'Third', role: 'member' }], 'Zwaailicht');
   assert.equal(several.choose, true);
+  assert.equal(several.pick, 'new');
   assert.equal(several.name, 'Zwaailicht');
 });
 
@@ -41,5 +42,21 @@ test('a project whose committed file names a canvas: that one, when the person i
   const off = destination([{ id: 'c_mine', name: 'Other', role: 'owner' }], 'Kitchen', 'c_kitchen1');
   assert.equal(off.choose, true);
   assert.equal(off.notOn, true);
-  assert.equal(off.pick, 'c_mine');
+  assert.equal(off.pick, 'new', 'never another project’s canvas by default');
+});
+
+test('an existing canvas is never the default for a project it may not belong to; one of another repository is never picked', () => {
+  const mine = [{ id: 'c_app', name: 'Zwaailicht', role: 'owner' }, { id: 'c_other', name: 'Sudoku', role: 'owner' }];
+  // The project's name matches no canvas: a new canvas, not the first one of yours (how a second repository got linked).
+  assert.equal(destination(mine, 'Kitchen').pick, 'new');
+  // The room says which canvas holds this repository: that one, whatever the name.
+  assert.equal(destination(mine, 'Kitchen', undefined, { c_app: 'other', c_other: 'same' }).pick, 'c_other');
+  // Named like a canvas of another repository: not that one.
+  assert.equal(destination(mine, 'Zwaailicht', undefined, { c_app: 'other', c_other: 'open' }).pick, 'new');
+  // The committed file names a canvas of another repository: not that one either, and not said as "not on it".
+  const wanted = destination(mine, 'Kitchen', 'c_app', { c_app: 'other', c_other: 'open' });
+  assert.equal(wanted.pick, 'new');
+  assert.equal(wanted.notOn, undefined);
+  // To a canvas of its own: new, whatever else fits.
+  assert.equal(destination(mine, 'Zwaailicht', undefined, { c_app: 'same', c_other: 'open' }, true).pick, 'new');
 });

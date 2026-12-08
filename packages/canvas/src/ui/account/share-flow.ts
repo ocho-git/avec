@@ -26,23 +26,36 @@ export function suggestedProject(search: string): string {
 
 interface Canvas { id: string; name: string; role: 'owner' | 'member' | string }
 
+/** How the asking project fits a canvas, as the room says it (protocol repo.ts). */
+export type Fit = 'open' | 'same' | 'other' | 'unproven';
+
+/** Whether a project may go to a canvas: one with no repository yet, or the same one. The room checks it again. */
+export const fits = (fit: Readonly<Record<string, Fit>> | undefined, id: string): boolean => !fit || fit[id] === undefined || fit[id] === 'open' || fit[id] === 'same';
+
 /**
- * Where a linked Mac's project goes. A canvas of yours with the project's name: that one. No canvas of yours: a new
- * one named after the project, with nothing to choose. Otherwise the choice is shown, the new one named already.
+ * Where a linked Mac's project goes. A canvas that holds its repository already: that one. A canvas of yours with the
+ * project's name: that one. No canvas: a new one named after the project, with nothing to choose. Otherwise the choice
+ * is shown with a new canvas picked: an existing canvas is never the default for a project it may not belong to.
+ * Canvases holding another repository are never picked. `own`: the project goes to a canvas of its own.
  */
-export function destination(canvases: readonly Canvas[], suggested: string, wanted?: string): { pick: string; name: string; choose: boolean; notOn?: true } {
+export function destination(canvases: readonly Canvas[], suggested: string, wanted?: string, fit?: Readonly<Record<string, Fit>>, own = false): { pick: string; name: string; choose: boolean; notOn?: true } {
+  const open = canvases.filter((c) => fits(fit, c.id));
+  if (own) return { pick: 'new', name: suggested, choose: true };
+  // Holds this project's repository already: the one to share to.
+  const same = fit ? open.find((c) => fit[c.id] === 'same' && (!wanted || c.id === wanted)) ?? open.find((c) => fit[c.id] === 'same') : undefined;
+  if (same) return { pick: same.id, name: suggested, choose: canvases.length > 1 };
   // The project's committed file names its repository's canvas: that one, preselected when this person is on it. The
   // file is anyone's to commit, so with another canvas to choose from it never decides in one click.
   if (wanted) {
-    const named = canvases.find((c) => c.id === wanted);
+    const named = open.find((c) => c.id === wanted);
     if (named) return { pick: named.id, name: suggested, choose: canvases.length > 1 };
-    return { ...destination(canvases, suggested), choose: true, notOn: true };
+    if (!canvases.some((c) => c.id === wanted)) return { ...destination(canvases, suggested, undefined, fit), choose: true, notOn: true };
   }
-  const mine = canvases.filter((c) => c.role === 'owner');
-  const same = suggested ? mine.find((c) => c.name.trim().toLowerCase() === suggested.toLowerCase()) : undefined;
-  if (same) return { pick: same.id, name: suggested, choose: canvases.length > 1 };
+  const mine = open.filter((c) => c.role === 'owner');
+  const named = suggested ? mine.find((c) => c.name.trim().toLowerCase() === suggested.toLowerCase()) : undefined;
+  if (named) return { pick: named.id, name: suggested, choose: canvases.length > 1 };
   if (!canvases.length) return { pick: 'new', name: suggested, choose: false };
-  return { pick: suggested && !mine.length ? 'new' : (mine[0]?.id ?? canvases[0]!.id), name: suggested, choose: true };
+  return { pick: 'new', name: suggested, choose: true };
 }
 
 /** How long a Mac's code may be old and still get the one-click page. */

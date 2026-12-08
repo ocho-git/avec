@@ -3,6 +3,7 @@
 import { hashSecret, newSecret, type SignedIn } from './identity.ts';
 import type { Person } from './core.ts';
 import type { Cover, Glance } from './glance.ts';
+import { joinRoots, parseRepoClaim, provable, repoVerdict, type RepoClaim, type RepoVerdict } from '@avec/protocol';
 
 export interface Sql {
   run(sql: string, ...params: (string | number | null)[]): Promise<void>;
@@ -363,10 +364,65 @@ export class Directory {
    * A Mac asks to be linked. Anyone can ask, so a code lasts only ten minutes: long enough to approve one you
    * started yourself, short enough that a code sent to you by someone else has mostly run out.
    */
-  async startLink(hostName: string): Promise<{ device: string; user: string; expires: number }> {
+  async startLink(hostName: string, repo?: RepoClaim): Promise<{ device: string; user: string; expires: number }> {
     const device = newSecret(), user = `${random(4)}-${random(4)}`, now = this.#now(), expires = now + linkLifetime;
-    await this.#sql.run('insert into links (device_hash, user_code, host_name, expires_at, created_at) values (?, ?, ?, ?, ?)', await hashSecret(device), user, hostName.trim().slice(0, 80) || 'A Mac', expires, now);
+    const hash = await hashSecret(device);
+    await this.#sql.run('insert into links (device_hash, user_code, host_name, expires_at, created_at) values (?, ?, ?, ?, ?)', hash, user, hostName.trim().slice(0, 80) || 'A Mac', expires, now);
+    // The asking Mac's claim of its project's repository, checked when the link is approved. None from a Mac too old.
+    if (repo) await this.#repoTolerant(() => this.#sql.run('update links set repo = ? where device_hash = ?', JSON.stringify(repo), hash), undefined);
     return { device, user, expires };
+  }
+
+  /**
+   * Whether `canvases.repo` and `links.repo` exist (migration 0009). A Worker may go out before its migration: then
+   * no canvas has a repository yet and every link is checked as today. Learned on first use.
+   */
+  #repoColumns: boolean | undefined;
+  async #repoTolerant<T>(use: () => Promise<T>, without: T): Promise<T> {
+    if (this.#repoColumns === false) return without;
+    try { const result = await use(); this.#repoColumns = true; return result; } catch (error) {
+      if (!/\brepo\b/.test(String(error))) throw error;
+      this.#repoColumns = false;
+      return without;
+    }
+  }
+
+  /** The hashed root commits of the repository a canvas holds; undefined until its owner's first project says. */
+  async canvasRepo(canvasId: string): Promise<string[] | undefined> {
+    const row = await this.#repoTolerant(() => this.#sql.first<{ repo: string | null }>('select repo from canvases where id = ?', canvasId), undefined);
+    try { return parseRepoClaim({ roots: JSON.parse(row?.repo ?? 'null') })?.roots; } catch { return undefined; }
+  }
+
+  /** Returns whether it is kept: not before migration 0009. */
+  async #setCanvasRepo(canvasId: string, roots: string[]): Promise<boolean> {
+    return this.#repoTolerant(async () => { await this.#sql.run('update canvases set repo = ? where id = ?', JSON.stringify(roots), canvasId); return true; }, false);
+  }
+
+  /** What a link's Mac claimed: `claim` undefined when it sent none (a Mac from before 0.5.4). */
+  async #linkClaim(userCode: string): Promise<RepoClaim | undefined> {
+    const row = await this.#repoTolerant(() => this.#sql.first<{ repo: string | null }>('select repo from links where user_code = ?', userCode), undefined);
+    try { return parseRepoClaim(JSON.parse(row?.repo ?? 'null')); } catch { return undefined; }
+  }
+
+  /** For the approve page: how this link's project fits each canvas this person is on. */
+  async linkFit(userCode: string, personId: string): Promise<{ claim: 'roots' | 'none' | 'shallow' | 'old'; fit: Record<string, RepoVerdict> }> {
+    const claim = await this.#linkClaim(userCode.trim().toLowerCase());
+    const fit: Record<string, RepoVerdict> = {};
+    for (const c of await this.canvasesOf(personId)) fit[c.id] = repoVerdict(await this.canvasRepo(c.id), claim);
+    return { claim: !claim ? 'old' : claim.shallow ? 'shallow' : claim.roots.length ? 'roots' : 'none', fit };
+  }
+
+  /**
+   * Whether a project may go to a canvas, as the room decides it (never the page): undefined when it may, else why
+   * not. `replace`: the canvas owner, on purpose, makes the canvas hold this project's repository instead.
+   */
+  async #repoRefusal(canvasId: string, claim: RepoClaim | undefined, role: 'owner' | 'member', replace: boolean): Promise<string | undefined> {
+    const verdict = repoVerdict(await this.canvasRepo(canvasId), claim);
+    if (verdict === 'open' || verdict === 'same') return undefined;
+    if (verdict === 'other') return replace && role === 'owner' && provable(claim) ? undefined : 'This project belongs to another repository than the one this canvas holds. Share it to its own canvas.';
+    if (!claim) return 'The Mac asking runs an older Avec that cannot say which repository this project is. Update Avec on that Mac, then share again.';
+    if (claim.shallow) return 'Avec cannot tell which repository this project is: it is a shallow clone. Run git fetch --unshallow in it, then share again.';
+    return 'This project has no commit yet, so Avec cannot tell which repository it is. Share it to a new canvas, or commit first.';
   }
 
   /** What a link is for, so the page can say which Mac is asking, and since when, before anyone agrees. */
@@ -380,14 +436,42 @@ export class Directory {
    * approves it, so a member can only ever approve a Mac for themselves, never for the owner or anyone else.
    * The canvas's owner and any member may approve; someone not on the canvas may not.
    */
-  async approveLink(userCode: string, personId: string, canvasId: string): Promise<boolean> {
+  async approveLink(userCode: string, personId: string, canvasId: string, replace = false): Promise<true | string | false> {
     const role = await this.role(canvasId, personId);
     if (role !== 'owner' && role !== 'member') return false;
     const code = userCode.trim().toLowerCase();
     const open = await this.#sql.first<{ device_hash: string }>('select device_hash from links where user_code = ? and expires_at > ? and approved_by is null', code, this.#now());
     if (!open) return false;
+    // A canvas holds one repository's projects: checked here, whatever the page offered.
+    const claim = await this.#linkClaim(code);
+    const refused = await this.#repoRefusal(canvasId, claim, role, replace);
+    if (refused) return refused;
     await this.#sql.run('update links set approved_by = ?, canvas = ? where device_hash = ? and approved_by is null', personId, canvasId, open.device_hash);
+    // The canvas takes its repository from its owner's own link only: a member's Mac never says what a canvas holds.
+    if (role === 'owner' && provable(claim)) {
+      const roots = await this.canvasRepo(canvasId);
+      const verdict = repoVerdict(roots, claim);
+      await this.#setCanvasRepo(canvasId, verdict === 'other' ? claim.roots : joinRoots(roots, claim));
+    }
     return true;
+  }
+
+  /**
+   * A linked Mac about to share says which repository its project is. `other`: it must not join. A canvas with no
+   * repository yet takes this one only from its owner's Mac, and only for the project named like the canvas: so a
+   * canvas that two repositories were linked onto before keeps the one it was made for, and the other is refused.
+   */
+  async hostRepo(host: { canvas: string; owner: Person }, claim: RepoClaim | undefined, project: string): Promise<RepoVerdict> {
+    const roots = await this.canvasRepo(host.canvas);
+    const verdict = repoVerdict(roots, claim);
+    if (!provable(claim) || (await this.role(host.canvas, host.owner.id)) !== 'owner') return verdict;
+    if (verdict === 'open') {
+      const canvas = await this.#sql.first<{ name: string }>('select name from canvases where id = ?', host.canvas);
+      if (!canvas || !project || canvas.name.trim().toLowerCase() !== project.trim().toLowerCase()) return 'open';
+      return (await this.#setCanvasRepo(host.canvas, claim.roots)) ? 'same' : 'open';
+    }
+    if (verdict === 'same') await this.#setCanvasRepo(host.canvas, joinRoots(roots, claim));
+    return verdict;
   }
 
   /** The Mac asks whether it has been approved. Once it has, it is handed its secret, one time only. */

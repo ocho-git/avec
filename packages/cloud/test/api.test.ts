@@ -11,7 +11,7 @@ const origin = 'https://avec.dev';
 /** The API over a real directory on SQLite, with a signing key of our own standing in for Google's. */
 async function world() {
   const db = new DatabaseSync(':memory:');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql', '0009_repository.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     first: async <T>(text: string, ...params: (string | number | null)[]) => { const row = db.prepare(text).get(...params); return row && ({ ...row } as T); },
@@ -101,7 +101,7 @@ test('linking a Mac through the API', async () => {
   const link = (await mac('POST', '/api/link/start', { name: "Jip's MacBook" })).body;
   assert.match(link.url, /^https:\/\/avec\.dev\/link\?code=[a-z0-9]{4}-[a-z0-9]{4}$/);
   assert.equal((await mac('POST', '/api/link/collect', { device: link.device })).status, 202);
-  assert.deepEqual((await jip('GET', `/api/link/${link.user}`)).body, { hostName: "Jip's MacBook", createdAt: w.clock.now });
+  assert.deepEqual((await jip('GET', `/api/link/${link.user}`)).body, { hostName: "Jip's MacBook", createdAt: w.clock.now, claim: 'old', fit: { [canvas.id]: 'open' } });
   assert.equal((await mac('POST', '/api/link/approve', { user: link.user, canvas: canvas.id })).status, 401, 'approving needs a signed-in person');
   assert.equal((await jip('POST', '/api/link/approve', { user: link.user, canvas: canvas.id })).status, 200);
 
@@ -119,7 +119,7 @@ test('linking a Mac through the API', async () => {
   assert.equal((await jip('GET', '/api/me')).body.hosts.length, 1);
   // Asked over plain HTTP, before it joins the room: who it is linked for, with their checked email.
   const whose = async () => { const r = await handleApi(new Request(`${origin}/api/host/owner`, { headers: { authorization: `Bearer ${linked.body.token}` } }), w.deps); return { status: r!.status, body: await r!.json() as Record<string, any> }; };
-  assert.deepEqual((await whose()).body, { canvas: canvas.id, owner: { id: linked.body.owner.id, name: 'jip', email: 'jip@example.com' } });
+  assert.deepEqual((await whose()).body, { canvas: canvas.id, owner: { id: linked.body.owner.id, name: 'jip', email: 'jip@example.com' }, repo: 'open' });
   assert.equal((await jip('DELETE', `/api/hosts/${linked.body.host}`)).status, 200);
   assert.equal((await whose()).status, 401, 'a revoked link says so');
   assert.equal(await w.deps.dir.hostByToken(linked.body.token), undefined, 'unlinked');
@@ -308,4 +308,85 @@ test('a signed-in page tells the room its person’s checked email from a fresh 
   const before = (w.db.prepare('select count(*) as n from people').get() as { n: number }).n;
   assert.equal((await jip('POST', '/api/me/email', { idToken: await w.token('uid-new', 'new@example.com') })).status, 403);
   assert.equal((w.db.prepare('select count(*) as n from people').get() as { n: number }).n, before);
+});
+
+const repoOf = (...roots: string[]) => ({ roots: roots.map((r) => r.repeat(64).slice(0, 64)).sort() });
+
+test('a canvas holds one repository: another is refused by the room, whatever the page offered', async () => {
+  const w = await world();
+  const jip = w.browser(), anna = w.browser(), mac = w.browser();
+  await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  await anna('POST', '/api/session', { idToken: await w.token('uid-anna', 'anna@example.com') });
+  const canvas = (await jip('POST', '/api/canvases', { name: 'zwaailicht' })).body;
+  const code = (await jip('POST', `/api/c/${canvas.id}/invites`, { email: 'anna@example.com' })).body.link.split('/').at(-1);
+  await anna('POST', '/api/invites/accept', { code, idToken: await w.token('uid-anna', 'anna@example.com') });
+  const start = async (repo?: unknown) => (await mac('POST', '/api/link/start', { name: 'Mac', ...(repo ? { repo } : {}) })).body.user as string;
+  const app = repoOf('a'), other = repoOf('b'), merged = repoOf('a', 'c');
+
+  // A member's link never says what a canvas holds.
+  assert.equal((await anna('POST', '/api/link/approve', { user: await start(other), canvas: canvas.id })).status, 200);
+  assert.equal(await w.deps.dir.canvasRepo(canvas.id), undefined);
+  // Its owner's first link does.
+  const first = await start(app);
+  assert.deepEqual((await jip('GET', `/api/link/${first}`)).body.fit, { [canvas.id]: 'open' });
+  assert.equal((await jip('POST', '/api/link/approve', { user: first, canvas: canvas.id })).status, 200);
+  assert.deepEqual(await w.deps.dir.canvasRepo(canvas.id), app.roots);
+  // Another repository: shown as such to the page, and refused by the room for the owner and members alike.
+  const wrong = await start(other);
+  assert.deepEqual((await jip('GET', `/api/link/${wrong}`)).body, { hostName: 'Mac', createdAt: w.clock.now, claim: 'roots', fit: { [canvas.id]: 'other' } });
+  const refused = await jip('POST', '/api/link/approve', { user: wrong, canvas: canvas.id });
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.error, /another repository/);
+  assert.equal((await anna('POST', '/api/link/approve', { user: wrong, canvas: canvas.id, replace: true })).status, 409, 'a member cannot replace it');
+  // A merged history with a root in common is the same repository, and the canvas keeps both roots from then on.
+  assert.equal((await jip('POST', '/api/link/approve', { user: await start(merged), canvas: canvas.id })).status, 200);
+  assert.deepEqual(await w.deps.dir.canvasRepo(canvas.id), merged.roots);
+  // Cannot prove: an older Mac, a shallow clone, a project with no commit yet. Each says what to do.
+  assert.match((await jip('POST', '/api/link/approve', { user: await start(), canvas: canvas.id })).body.error, /Update Avec/);
+  assert.match((await jip('POST', '/api/link/approve', { user: await start({ roots: [], shallow: true }), canvas: canvas.id })).body.error, /shallow clone/);
+  assert.match((await jip('POST', '/api/link/approve', { user: await start({ roots: [] }), canvas: canvas.id })).body.error, /no commit yet/);
+  // A claim that is not well formed counts as none.
+  assert.match((await jip('POST', '/api/link/approve', { user: await start({ roots: ['nope'] }), canvas: canvas.id })).body.error, /Update Avec/);
+  // The owner may make it hold another repository, on purpose.
+  assert.equal((await jip('POST', '/api/link/approve', { user: await start(other), canvas: canvas.id, replace: true })).status, 200);
+  assert.deepEqual(await w.deps.dir.canvasRepo(canvas.id), other.roots);
+  // A new canvas takes no repository from a project with no commit; an older Mac may still link to a canvas that has none.
+  const fresh = (await jip('POST', '/api/canvases', { name: 'fresh' })).body;
+  assert.equal((await jip('POST', '/api/link/approve', { user: await start({ roots: [] }), canvas: fresh.id })).status, 200);
+  assert.equal((await jip('POST', '/api/link/approve', { user: await start(), canvas: fresh.id })).status, 200);
+  assert.equal(await w.deps.dir.canvasRepo(fresh.id), undefined);
+});
+
+test('a linked Mac asks before it shares: another repository is told so, and an older canvas takes the project named like it from its owner’s Mac', async () => {
+  const w = await world();
+  const jip = w.browser(), anna = w.browser(), mac = w.browser();
+  await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  await anna('POST', '/api/session', { idToken: await w.token('uid-anna', 'anna@example.com') });
+  const canvas = (await jip('POST', '/api/canvases', { name: 'Zwaailicht' })).body;
+  const code = (await jip('POST', `/api/c/${canvas.id}/invites`, { email: 'anna@example.com' })).body.link.split('/').at(-1);
+  await anna('POST', '/api/invites/accept', { code, idToken: await w.token('uid-anna', 'anna@example.com') });
+  // Two Macs linked before canvases kept a repository: one of Jip's, one of Anna's.
+  const link = async (by: typeof jip) => {
+    const { device, user } = (await mac('POST', '/api/link/start', { name: 'Mac' })).body;
+    await by('POST', '/api/link/approve', { user, canvas: canvas.id });
+    return (await mac('POST', '/api/link/collect', { device })).body.token as string;
+  };
+  const jipsMac = await link(jip), annasMac = await link(anna);
+  const ask = async (token: string, repo?: string, project = '') => (await (await handleApi(new Request(`${origin}/api/host/owner`, { headers: { authorization: `Bearer ${token}`, ...(repo ? { 'x-avec-repo': repo } : {}), ...(project ? { 'x-avec-project': project } : {}) } }), w.deps))!.json() as { repo: string });
+  const a = repoOf('a').roots.join(','), b = repoOf('b').roots.join(',');
+  // Anna's Mac cannot say what the canvas holds; neither can a project of Jip's named otherwise, nor an older Mac.
+  assert.equal((await ask(annasMac, a, 'Zwaailicht')).repo, 'open');
+  assert.equal((await ask(jipsMac, b, 'sudoku')).repo, 'open');
+  assert.equal((await ask(jipsMac)).repo, 'open');
+  assert.equal(await w.deps.dir.canvasRepo(canvas.id), undefined);
+  // Jip's project named like the canvas: the canvas holds its repository from now on.
+  assert.equal((await ask(jipsMac, a, 'zwaailicht')).repo, 'same');
+  assert.deepEqual(await w.deps.dir.canvasRepo(canvas.id), repoOf('a').roots);
+  // The other project, linked onto it before: told it is another repository, from either Mac.
+  assert.equal((await ask(jipsMac, b, 'sudoku')).repo, 'other');
+  assert.equal((await ask(annasMac, b)).repo, 'other');
+  // Cannot prove: told so, never 'other'.
+  assert.equal((await ask(jipsMac, 'shallow')).repo, 'unproven');
+  assert.equal((await ask(jipsMac, 'none')).repo, 'unproven');
+  assert.equal((await ask(jipsMac)).repo, 'unproven', 'an older Mac');
 });

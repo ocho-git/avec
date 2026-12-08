@@ -8,7 +8,7 @@ import { Directory, type Sql } from '../src/directory.ts';
 function directory(clock = { now: 1_800_000_000_000 }, migrations = 8) {
   const db = new DatabaseSync(':memory:');
   db.exec('pragma foreign_keys = on');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql'].slice(0, migrations)) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql', '0009_repository.sql'].slice(0, migrations)) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     // Rows as plain objects, which is how D1 gives them.
@@ -176,4 +176,18 @@ test('a Worker that goes out before migration 0008 keeps signing in and linking 
   assert.ok(typeof linked === 'object' && linked.ownerEmail === undefined);
   assert.deepEqual(await dir.hostByToken(linked.token), { host: linked.host, canvas: canvas.id, owner: jip }, 'every Mac still connects');
   assert.equal(await dir.verifiedEmail(jip.id), undefined);
+});
+
+test('a Worker that goes out before migration 0009 keeps linking Macs with their repository claim: no canvas holds one yet', async () => {
+  const { dir } = directory(undefined, 8);
+  const jip = await dir.signIn(jipIn);
+  const canvas = await dir.createCanvas(jip, 'zwaailicht');
+  const repo = { roots: ['a'.repeat(64)] };
+  const link = await dir.startLink("Jip's MacBook", repo);
+  assert.deepEqual(await dir.linkFit(link.user, jip.id), { claim: 'old', fit: { [canvas.id]: 'open' } });
+  assert.equal(await dir.approveLink(link.user, jip.id, canvas.id), true);
+  assert.equal(await dir.canvasRepo(canvas.id), undefined);
+  const linked = await dir.collectLink(link.device);
+  assert.ok(typeof linked === 'object');
+  assert.equal(await dir.hostRepo({ canvas: canvas.id, owner: jip }, repo, 'zwaailicht'), 'open');
 });
