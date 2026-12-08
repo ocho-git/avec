@@ -517,3 +517,12 @@ test('a fresh Mac has no owner until its owner says yes on its own page: the fir
     store.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a room asked again that names this Mac’s own owner leaves no choice behind, and never one naming the owner as someone else', () => {
+  const t = setup();
+  assert.match(t.lanes.knowRoom('cv_c', { host: 'host_mac_c', owner: { id: 'p_bea', name: 'Bea', email: 'bea@example.com' } }, 'p_local') ?? '', /someone else/);
+  assert.equal(t.lanes.ownerConflictIn('cv_c')?.named.id, 'p_bea');
+  // The link changed back: the room names Jip, who owns this Mac.
+  assert.equal(t.lanes.askOwner('cv_c', { id: 'p_jip', name: 'Jip' }), undefined);
+  assert.equal(t.lanes.ownerConflictIn('cv_c'), undefined);
+});

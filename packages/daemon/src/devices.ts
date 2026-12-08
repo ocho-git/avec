@@ -46,6 +46,8 @@ export interface DeviceView {
   trustedAt?: number;
   /** Whether it is a browser of this Mac's owner. */
   owner: boolean;
+  /** Whose it is, as the room named them when it was offered or trusted. Undefined when this Mac never heard. */
+  person?: string;
   /** Trusted before a browser's id was its person's too: it signs nothing now, and must be trusted again. */
   trustAgain?: true;
 }
@@ -81,6 +83,8 @@ export class Devices {
     for (const v of views) {
       const t = trusted.get(v.id);
       if (t && deviceIdOf(t.publicKey, t.personId) !== t.id) v.trustAgain = true;
+      const person = this.#personName(v.personId);
+      if (person) v.person = person;
     }
     return views.sort((a, b) => Number(b.owner) - Number(a.owner) || a.name.localeCompare(b.name));
   }
@@ -91,8 +95,24 @@ export class Devices {
     if (!offered) throw new Error('No browser with that id was offered on the canvas.');
     if (deviceIdOf(offered.publicKey, offered.personId) !== offered.id) throw new Error('That browser’s key does not match its id. It was not trusted.');
     this.store.trustDevice({ id: offered.id, personId: offered.personId, name: offered.name, publicKey: offered.publicKey });
+    if (offered.personName) this.store.setMeta(`personName:${offered.personId}`, offered.personName);
     this.store.append(system, { type: 'device.trusted', deviceId, trusted: true });
+    // The same browser trusted before under an id from before ids were its person's: the same person and the same key
+    // can only be that browser, so the old entry, which signs nothing now, goes.
+    const key = JSON.stringify(offered.publicKey);
+    for (const old of this.store.trustedDevices()) {
+      if (old.id !== offered.id && old.personId === offered.personId && JSON.stringify(old.publicKey) === key && deviceIdOf(old.publicKey, old.personId) !== old.id) this.remove(old.id);
+    }
     return this.list().find((d) => d.id === deviceId)!;
+  }
+
+  /** Whose a browser is: as the room named them on its offer, as kept when it was trusted, or this Mac's owner. */
+  #personName(personId: Id): string | undefined {
+    const offered = Object.values(this.store.state.devices ?? {}).find((d) => d.personId === personId && d.personName)?.personName;
+    if (offered) return offered;
+    const kept = this.store.meta(`personName:${personId}`);
+    if (kept) return kept;
+    return this.lanes.macOwner() === personId ? this.store.meta('macOwnerName') : undefined;
   }
 
   /** Stops trusting a browser. Returns whether it was trusted. */

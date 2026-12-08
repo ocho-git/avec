@@ -15,7 +15,7 @@ import { NewCanvas, signOut } from './Account.tsx';
 
 const canvasPath = (id: string) => `/c/${encodeURIComponent(id)}`;
 
-export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { projects: ProjectCard[]; sharedHome: string; note?: string; waiting?: ReactNode } }) {
+export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { projects: ProjectCard[]; sharedHome: string; note?: string; waiting?: ReactNode; side?: ReactNode } }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
@@ -80,6 +80,7 @@ export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { pro
          </div>
          <aside className="home-side">
           <GettingStarted />
+          {local?.side}
          </aside>
          </div>
         </div>

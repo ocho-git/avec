@@ -79,6 +79,8 @@ export interface Device {
   name: string;
   publicKey: DeviceKey;
   at: Time;
+  /** Its person's name as the room said it on the offer, so a Mac's owner can tell whose browser it is. */
+  personName?: string;
   /** The Macs that trust it, by `entryHost`: a host id in the room's log, `''` for this Mac in a Mac's own log. */
   trustedBy?: string[];
 }
@@ -514,7 +516,7 @@ export function apply(state: CanvasState, entry: LogEntry): CanvasState {
     case 'device.offered': {
       // A person offers only their own browser, and an id keeps the key it was first offered with.
       if (entry.actor.kind !== 'person' || entry.actor.id !== op.personId || state.devices?.[op.deviceId]) break;
-      (state.devices ??= {})[op.deviceId] = { id: op.deviceId, personId: op.personId, name: op.name, publicKey: op.publicKey, at: entry.at };
+      (state.devices ??= {})[op.deviceId] = { id: op.deviceId, personId: op.personId, name: op.name, publicKey: op.publicKey, at: entry.at, ...(entry.actor.name ? { personName: entry.actor.name.slice(0, 80) } : {}) };
       break;
     }
     case 'device.trusted': {

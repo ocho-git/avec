@@ -237,10 +237,15 @@ export class Lanes {
 
   /**
    * A canvas's room links this Mac for someone who is not its owner (or it has none yet): kept, so the choice is
-   * still there after a restart, and that share does not dial until it is made. Returns why it waits.
+   * still there after a restart, and that share does not dial until it is made. Returns why it waits; undefined
+   * when the room names this Mac's owner after all, and nothing waits.
    */
-  askOwner(canvasId: string, named: { id: Id; name: string; email?: string }): string {
+  askOwner(canvasId: string, named: { id: Id; name: string; email?: string }): string | undefined {
     const owner = this.macOwner();
+    if (owner !== undefined && named.id === owner) {
+      this.store.deleteMeta(`ownerConflict:${canvasId}`);
+      return undefined;
+    }
     const conflict: OwnerConflict = { ...(owner !== undefined ? { current: this.#macOwnerPerson(owner) } : {}), named: personOf(named), at: Date.now() };
     this.store.setMeta(`ownerConflict:${canvasId}`, JSON.stringify(conflict));
     return ownerProblem(conflict);
