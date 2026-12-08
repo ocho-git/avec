@@ -482,6 +482,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // Page pixels the docked panels take: the left one (screens, or the versions) and the right one.
   // The right side holds one tab at a time: comments, what is for me, people, or the simulator.
   const rightTab: 'comments' | 'people' | 'share' | 'chat' | 'simulator' | null = side ?? (panels.comments ? 'comments' : sim?.open === true ? 'simulator' : null);
+  // On a phone a panel covers the canvas: the overview's way back waits under it.
+  const crumbsShown = !(narrow && (rightTab !== null || panels.navigator));
   const dock = useMemo(() => ({
     left: panels.navigator && !narrow ? 344 : 0,
     right: rightTab !== null && !narrow ? railW + 24 : 0,
@@ -490,7 +492,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const insets = useMemo<Insets>(() => {
     const side = narrow ? 16 : 40;
     return {
-      // And the "Showing v4 of 6" line, while an older version is shown.
+      // And the "Showing v1.1" line, while an older version is shown.
       top: 12 + 68 + (picked !== null ? 44 : 0) + (family || (overview && aside) ? 44 : 0),
       right: side + dock.right + (panelOpen && !narrow ? 360 : 0),
       bottom: dock.bottom + (narrow ? (panelOpen ? Math.round(window.innerHeight * 0.55) : 72) : 40),
@@ -1982,6 +1984,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         stackFocus={collapsed ? stackFocus : null}
         onStackFocus={focusStack}
         onStackOpen={openStackAt}
+        dockKey={`${dock.left}:${dock.right}:${dock.bottom}`}
         pins={pins}
         strokes={strokes}
         media={media}
@@ -2026,8 +2029,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           <>
             {lane && (
               <p className="rail-sub">
-                {lane.branch}
-                {laneOffline(lane, viewer) && <span className="bar-offline" title="Its last stills stay. Requests for its agent wait until it is back."> · {ownerName(state, lane, viewer)}’s Mac is offline</span>}
+                <span className="rail-sub-branch">{lane.branch}</span>
+                {laneOffline(lane, viewer) && <span className="bar-offline" title="Its last stills stay. Requests for its agent wait until it is back.">{ownerName(state, lane, viewer)}’s Mac is offline</span>}
               </p>
             )}
             {panels.versions ? (
@@ -2239,7 +2242,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         )}
       </aside>
 
-      {overview && aside && view !== 'flows' && (
+      {crumbsShown && overview && aside && view !== 'flows' && (
         <nav className="ov-crumbs" data-below={picked !== null || undefined} aria-label="Overview">
           <button type="button" onClick={backToOverview} title="Back to the overview  Esc">Overview</button>
           <span className="ov-crumbs-sep" aria-hidden="true">/</span>
@@ -2247,7 +2250,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           <span className="ov-crumbs-count">for this note</span>
         </nav>
       )}
-      {family && (
+      {crumbsShown && family && (
         <nav className="ov-crumbs" data-below={picked !== null || undefined} aria-label="Overview">
           <button type="button" onClick={closeStack} title="Back to every screen  Esc">Overview</button>
           <span className="ov-crumbs-sep" aria-hidden="true">/</span>
@@ -2258,7 +2261,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
 
       {picked !== null && newest !== undefined && (
         <div className="past">
-          Showing v{picked} of {newest}
+          Showing {versionName(state, versions.find((v) => v.n === picked)) || `v${picked}`}
           <button type="button" onClick={() => setAsOf(null)}>Back to latest</button>
         </div>
       )}

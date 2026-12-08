@@ -65,6 +65,8 @@ interface SurfaceProps {
   /** A stack took the keyboard's focus (a screen reader, or the Tab key), or was activated, by its place key. */
   onStackFocus?(key: string): void;
   onStackOpen?(key: string): void;
+  /** Which panels are docked beside the canvas: when it changes, the overview is fitted again (see `fitted`). */
+  dockKey?: string;
   /**
    * The overview's move: a stack opening fans its stills out from where it was (a rect in page pixels), and closing
    * settles back into it. A new `seq` cancels the one before; none under reduced motion.
@@ -342,6 +344,28 @@ export function Surface(props: SurfaceProps) {
     const el = root.current?.querySelector<HTMLButtonElement>(`.ov-focus[data-ov-key="${CSS.escape(props.stackFocus)}"]`);
     if (el && document.activeElement !== el) el.focus({ preventScroll: true });
   }, [props.stackFocus, layout]);
+  /**
+   * The overview fits the page: when a panel opens or closes, it is fitted again if it was as fitted, or wholly in
+   * sight, before. Moved closer in by hand, it is left alone.
+   */
+  const fitted = useRef<Viewport | null>(null);
+  const insetsBefore = useRef(insets);
+  const dockBefore = useRef(props.dockKey);
+  useEffect(() => {
+    const before = insetsBefore.current;
+    insetsBefore.current = insets;
+    const docked = dockBefore.current !== props.dockKey;
+    dockBefore.current = props.dockKey;
+    // Only the docked panels: a thread opening beside a still leaves the view where it is.
+    if (!layout.lens || !docked) return;
+    const v = controller.viewport, size = controller.viewSize, b = layout.bounds;
+    const left = b.x * v.k + v.x, top = b.y * v.k + v.y, right = left + b.width * v.k, bottom = top + b.height * v.k;
+    const inSight = left >= before.left - 1 && top >= before.top - 1 && right <= size.width - before.right + 1 && bottom <= size.height - before.bottom + 1;
+    if (!inSight && !(fitted.current && sameViewport(v, fitted.current))) return;
+    const next = fitRect(b, size, insets, 1);
+    fitted.current = next;
+    controller.animateTo(next);
+  }, [insets, props.dockKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const moving = useRef<Animation[]>([]);
   const moved = useRef(0);
   const moveFrame = useRef(0);
@@ -410,6 +434,7 @@ export function Surface(props: SurfaceProps) {
     // The overview, and a stack opened from it, are fitted to the page (no closer than 100%), unless coming back.
     const v = savedViewport ?? (layout.lens ? fitRect(layout.bounds, controller.viewSize, insets, 1) : firstLook(layout, controller.viewSize, insets, latestChange(layout, lane ? state.laneVersions[lane.id] : undefined)));
     controller.set(v);
+    fitted.current = layout.lens && !savedViewport ? v : null;
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const motion = props.motion;
     for (const a of moving.current) a.cancel();

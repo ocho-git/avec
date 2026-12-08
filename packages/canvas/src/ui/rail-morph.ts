@@ -89,7 +89,10 @@ export function useRailMotion(ref: RefObject<HTMLElement | null>, open: boolean)
       // A page nobody is looking at pauses its animations; the panel is still put away.
       const late = setTimeout(() => setClosing(false), MS * 3);
       anim.finished.then(() => clearTimeout(late), () => clearTimeout(late));
-    } else if (!closing) {
+    } else if (closing) {
+      // No size measured yet (a page that has drawn no frame): nothing to shrink from, so it is put away at once.
+      setClosing(false);
+    } else {
       // Laid out closed now: the animation that held the size can go.
       run.current?.cancel();
       run.current = null;
