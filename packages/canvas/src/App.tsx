@@ -1985,7 +1985,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         stackFocus={collapsed ? stackFocus : null}
         onStackFocus={focusStack}
         onStackOpen={openStackAt}
-        dockKey={`${dock.left}:${dock.right}:${dock.bottom}`}
+        dockKey={`${dock.left}:${dock.right}:${dock.bottom}:${narrow ? 'phone' : 'wide'}`}
         pins={pins}
         strokes={strokes}
         media={media}
