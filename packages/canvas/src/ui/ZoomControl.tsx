@@ -16,6 +16,9 @@ interface ToolsProps {
   onDeviceSize(value: string): void;
   display: 'viewport' | 'full';
   onDisplay(mode: 'viewport' | 'full'): void;
+  /** The overview: each screen once, its other states stacked behind it. */
+  overview?: boolean;
+  onOverview?(): void;
   controller: ViewportController;
   onFit(): void;
   tool: Tool;
@@ -34,7 +37,7 @@ const MODES: { id: Tool; label: string; title: string; key: string; icon: ReactN
 ];
 
 /** Bottom right: the four modes (cursor, diff, comment, annotate; one is always on), the pen's colours while it is on, and zoom. */
-export function Tools({ appearance, onAppearance, sizes, ownSize, deviceSize, onDeviceSize, display, onDisplay, controller, onFit, tool, onTool, ink, onInk, onUndo }: ToolsProps) {
+export function Tools({ appearance, onAppearance, sizes, ownSize, deviceSize, onDeviceSize, display, onDisplay, overview, onOverview, controller, onFit, tool, onTool, ink, onInk, onUndo }: ToolsProps) {
   const [percent, setPercent] = useState(() => zoomPercent(controller.viewport.k));
   useEffect(() => controller.subscribe((v) => setPercent(zoomPercent(v.k))), [controller]);
   const inking = tool === 'pen';
@@ -62,6 +65,12 @@ export function Tools({ appearance, onAppearance, sizes, ownSize, deviceSize, on
         </div>
       )}
       <div className="tool-group display-mode" role="group" aria-label="Frame display">
+        {onOverview && (
+          <>
+            <button type="button" className="ov-toggle" aria-pressed={!!overview} onClick={onOverview} title="Overview: each screen once, its states stacked  O">Overview</button>
+            <span className="ov-rule" aria-hidden="true" />
+          </>
+        )}
         <button aria-pressed={display === 'viewport'} onClick={() => onDisplay('viewport')} title="Organized grid with scrollable viewports">Viewport</button>
         <button aria-pressed={display === 'full'} onClick={() => onDisplay('full')} title="Full captured pages in a horizontal row">Full page</button>
       </div>

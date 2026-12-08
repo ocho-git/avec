@@ -9991,3 +9991,186 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   color: var(--dim);
   white-space: nowrap;
 }
+
+/* ── Overview (model/overview.ts) ────────────────────────────────────────────────────────────────────────────────
+   Each screen once, as its main state. A screen with more stills has one or two sheets behind its card, each a little
+   narrower and lower, so the stack reads as depth at any zoom. Sizes are page pixels (times --inv), as for the card. */
+.ov-stack {
+  position: absolute;
+  pointer-events: none;
+  /* The card's own box (see `.frame-card`), or the picture alone when zoomed out past the cards. */
+  --pad: 0px;
+  --head: 0px;
+  --step: calc(8px * var(--inv));
+  --narrow: calc(10px * var(--inv));
+  --radius: min(calc(10px * var(--inv)), 18px);
+}
+
+.ov-stack[data-card] {
+  --pad: min(calc(16px * var(--inv)), 28px);
+  --head: calc(28px * var(--inv));
+  --radius: min(calc(16px * var(--inv)), 28px);
+}
+
+.ov-stack[data-web][data-card] {
+  --pad: 28px;
+  --head: calc(24px * var(--inv));
+}
+
+.ov-sheet,
+.ov-stack::after {
+  position: absolute;
+  left: calc(var(--pad) * -1);
+  right: calc(var(--pad) * -1);
+  top: calc(var(--pad) * -1 - var(--head));
+  bottom: calc(var(--pad) * -1);
+  border-radius: var(--radius);
+}
+
+.ov-sheet {
+  background: color-mix(in srgb, var(--frame-card) 86%, var(--surface));
+  box-shadow: inset 0 0 0 calc(1px * var(--inv)) var(--hairline);
+  transform: translateY(var(--step));
+  margin: 0 var(--narrow);
+  transition: transform 160ms var(--ease), margin 160ms var(--ease);
+}
+
+.ov-sheet[data-n='2'] {
+  background: color-mix(in srgb, var(--frame-card) 60%, var(--surface));
+  transform: translateY(calc(var(--step) * 2));
+  margin: 0 calc(var(--narrow) * 2);
+}
+
+/* In the dark the card and the page are close in tone: the sheets' edges carry the depth. */
+@media (prefers-color-scheme: dark) {
+  .ov-sheet {
+    box-shadow: inset 0 0 0 calc(1px * var(--inv)) rgba(255, 255, 255, 0.2);
+  }
+
+  .ov-sheet[data-n='2'] {
+    box-shadow: inset 0 0 0 calc(1px * var(--inv)) rgba(255, 255, 255, 0.13);
+  }
+}
+
+/* The stack the keyboard is on: a ring just outside its card, in the accent. */
+.ov-stack[data-focus]::after {
+  content: '';
+  inset: auto;
+  left: calc(var(--pad) * -1 - 4px * var(--inv));
+  right: calc(var(--pad) * -1 - 4px * var(--inv));
+  top: calc(var(--pad) * -1 - var(--head) - 4px * var(--inv));
+  bottom: calc(var(--pad) * -1 - 4px * var(--inv));
+  border-radius: calc(var(--radius) + 4px * var(--inv));
+  box-shadow: 0 0 0 calc(2px * var(--inv)) var(--accent);
+}
+
+.ov-stack[data-focus] .ov-sheet {
+  transform: translateY(calc(var(--step) * 1.5));
+}
+
+.ov-stack[data-focus] .ov-sheet[data-n='2'] {
+  transform: translateY(calc(var(--step) * 3));
+}
+
+/* Beside a stack's name: how many stills it holds, and the open threads inside, both quiet. */
+.ov-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(8px * var(--ls));
+  margin-left: calc(8px * var(--ls));
+  flex: none;
+  font-size: calc(13px * var(--ls));
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--dim);
+  opacity: var(--f);
+}
+
+.ov-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.ov-open svg {
+  width: calc(13px * var(--ls));
+  height: calc(13px * var(--ls));
+}
+
+/* In the tools: the overview, then a rule, then how each still is shown. */
+.display-mode .ov-rule {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--hairline);
+}
+
+/* Inside an open stack: where you are, and the way back. */
+.ov-crumbs {
+  position: absolute;
+  top: calc(var(--bar) + env(safe-area-inset-top) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+  height: 32px;
+  padding: 0 14px 0 4px;
+  border-radius: 16px;
+  background: var(--panel);
+  border: 1px solid var(--panel-line);
+  box-shadow: var(--shadow);
+  white-space: nowrap;
+  animation: arrive-centred 180ms var(--ease);
+}
+
+.ov-crumbs[data-below] {
+  top: calc(var(--bar) + env(safe-area-inset-top) + 56px);
+}
+
+.app[data-narrow] .ov-crumbs {
+  top: calc(env(safe-area-inset-top) + 72px);
+}
+
+.app[data-narrow] .ov-crumbs[data-below] {
+  top: calc(env(safe-area-inset-top) + 116px);
+}
+
+.ov-crumbs button {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ov-crumbs button:hover {
+  background: var(--press);
+  color: var(--text);
+}
+
+.ov-crumbs-sep {
+  color: var(--faint);
+}
+
+.ov-crumbs-here {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.ov-crumbs-count {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 480px) {
+  .ov-crumbs-count {
+    display: none;
+  }
+}

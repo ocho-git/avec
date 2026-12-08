@@ -1,6 +1,6 @@
 import { WebFrame, type WebControls } from './WebFrame.tsx';
 import { WebRowHead } from './WebRow.tsx';
-import { PlayIcon } from './icons.tsx';
+import { CommentsIcon, PlayIcon } from './icons.tsx';
 import { activateWebFrame } from '../model/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties } from 'react';
 import { versionName, type CanvasState, type Frame, type Id, type Lane, type Media } from '@avec/protocol';
@@ -59,6 +59,9 @@ interface SurfaceProps {
   insets: Insets;
   selection: Selection | null;
   onSelect(selection: Selection | null): void;
+  /** The overview: open threads inside each collapsed stack, and the stack the keyboard is on, by place key. */
+  stackOpen?: ReadonlyMap<string, number>;
+  stackFocus?: string | null;
   /** The frames on the page now (and a margin round it), each time that changes. */
   onVisible?(frames: readonly Frame[]): void;
   pins: readonly PinView[];
@@ -325,12 +328,19 @@ export function Surface(props: SurfaceProps) {
 
   // Open each view where it was left, or on a first look at it. Later changes to the layout leave the view alone.
   const lookedAt = useRef<string | null>(null);
+  const fade = useRef<Animation | null>(null);
   useLayoutEffect(() => {
     if (layout.frames.length === 0 && layout.missing.length === 0) return;
     if (lookedAt.current === viewKey || !sized) return;
+    const was = lookedAt.current;
     lookedAt.current = viewKey;
     const v = savedViewport ?? firstLook(layout, controller.viewSize, insets, latestChange(layout, lane ? state.laneVersions[lane.id] : undefined));
     controller.set(v);
+    // Into a stack and back out: a short fade in place of a cut. Cancelled by the next one; none for less motion.
+    if (was !== null && (was.includes(':overview') || viewKey.includes(':overview')) && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      fade.current?.cancel();
+      fade.current = framesLayer.current?.animate([{ opacity: 0.25 }, { opacity: 1 }], { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' }) ?? null;
+    }
     setBand(bandOf(v.k));
     setRestK(v.k);
     cull(v, controller.viewSize);
@@ -723,6 +733,8 @@ export function Surface(props: SurfaceProps) {
     setLiveWebKeys((keys) => activateWebFrame(keys, widest.key));
   };
   const shownGroups = useMemo(() => new Set(visible.map((p) => p.groupId)), [visible]);
+  const stacks = useMemo(() => new Map((layout.stacks ?? []).map((s) => [s.key, s])), [layout]);
+  const stackOfGroup = useMemo(() => new Map((layout.stacks ?? []).map((s) => [s.familyId, s])), [layout]);
   // The state object is changed in place; the layout is rebuilt whenever it changes, so it stands in for it here.
   const lines = useMemo(() => {
     const groupTitles = new Map(layout.groups.map((g) => [g.id, g.title]));
@@ -887,7 +899,8 @@ export function Surface(props: SurfaceProps) {
               {!(first?.frame.web && props.web) && <div className="group-box" aria-hidden="true" />}
               <div className="group-title">
                 <span className="group-pill">{group.title}</span>
-                {props.who && <RowFaces faces={rowFaces(layout.frames.filter((p) => p.groupId === group.id).map((p) => lines.get(p.key)?.who))} />}
+                {stackOfGroup.has(group.id) && <StackCount count={stackOfGroup.get(group.id)!.count} words={stackOfGroup.get(group.id)!.words} open={props.stackOpen?.get(stackOfGroup.get(group.id)!.key) ?? 0} />}
+                {props.who && <RowFaces faces={rowFaces(stackOfGroup.has(group.id) ? stackOfGroup.get(group.id)!.frames.map((f) => props.who!(f)) : layout.frames.filter((p) => p.groupId === group.id).map((p) => lines.get(p.key)?.who))} />}
                 {first && props.foldNotes?.get(first.frame.subject.screenId) && <span className="group-fold">{props.foldNotes.get(first.frame.subject.screenId)}</span>}
                 {webRow && k >= 0.35 && (
                   <>
@@ -949,6 +962,27 @@ export function Surface(props: SurfaceProps) {
             )}
           </div>
         ))}
+        {stacks.size > 0 && visible.map((stale) => {
+          // The overview: the other stills of a screen as sheets behind its main one, and the keyboard's ring.
+          const placed = byKey.get(stale.key);
+          const stack = placed && stacks.get(placed.key);
+          if (!placed || !stack || (stack.depth === 0 && props.stackFocus !== placed.key)) return null;
+          return (
+            <div
+              key={`stack:${placed.key}`}
+              className="ov-stack"
+              aria-hidden="true"
+              data-depth={stack.depth}
+              data-web={(placed.frame.web && props.web) || undefined}
+              data-card={frameDetail(placed.width * k, k) !== 'none' || undefined}
+              data-focus={props.stackFocus === placed.key || undefined}
+              style={{ left: placed.x, top: placed.y, width: placed.width, height: placed.height } as CSSProperties}
+            >
+              {stack.depth > 1 && <span className="ov-sheet" data-n="2" />}
+              {stack.depth > 0 && <span className="ov-sheet" data-n="1" />}
+            </div>
+          );
+        })}
         {props.web && webRows.map((row) => {
           const live = row.cells.find((p) => liveWebKeys.includes(p.key));
           if (!live && !row.cells.some((p) => visibleKeys.has(p.key))) return null;
@@ -1088,7 +1122,7 @@ export function Surface(props: SurfaceProps) {
         ))}
         {selection?.kind === 'place' && <div className="pin" data-look="draft" style={{ left: selection.x, top: selection.y, '--stack': 0 } as CSSProperties} />}
         <AgentCursors state={state} laneId={lane?.id} layout={layout} pins={pins} />
-        {props.presence && <SpeakingCursors hub={props.presence} view={layout.view} speaking={props.speaking} faces={props.cursorFaces} />}
+        {props.presence && <SpeakingCursors hub={props.presence} view={layout.lens ? 'map' : layout.view} speaking={props.speaking} faces={props.cursorFaces} />}
       </div>
     </div>
   );
@@ -1103,6 +1137,22 @@ const noSubscribe = () => () => {};
 const noSpeaking = () => undefined;
 
 /** Who has a variant on a row: their faces in one strip beside its name, so a glance says who is on that screen. */
+/** A collapsed stack's quiet count beside its name, and the open threads inside it. */
+function StackCount({ count, words, open }: { count: number; words: string; open: number }) {
+  if (count < 2 && !open) return null;
+  return (
+    <span className="ov-meta">
+      {count > 1 && <span className="ov-count" title={words} aria-label={words}>{count}</span>}
+      {open > 0 && (
+        <span className="ov-open" title={`${open} open ${open === 1 ? 'thread' : 'threads'} inside`} aria-label={`${open} open ${open === 1 ? 'thread' : 'threads'} inside`}>
+          <CommentsIcon />
+          {open}
+        </span>
+      )}
+    </span>
+  );
+}
+
 function RowFaces({ faces }: { faces: Who[] }) {
   if (!faces.length) return null;
   const names = faces.map((f) => f.name).join(', ');
