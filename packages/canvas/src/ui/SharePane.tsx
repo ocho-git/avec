@@ -61,7 +61,9 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     try {
       const send = (path: string, body: object) => fetch(`${base}/owner/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       const asked = await send('make/ask', { person });
-      const { token, error: no, named } = await asked.json() as { token?: string; error?: string; named?: MacPerson };
+      const { token, error: no, named, resolved } = await asked.json() as { token?: string; error?: string; named?: MacPerson; resolved?: true };
+      // The canvas names this Mac's owner again: nothing to choose, and sharing goes on.
+      if (asked.ok && resolved) return;
       if (!asked.ok || !token) throw Error(no || 'The owner could not be changed. Open this Mac with avec open, then try again.');
       if (named?.email !== shown) throw Error(`Avec knows ${named?.name ?? 'them'} as ${named?.email ?? 'nobody'} now. Check it above, then confirm again.`);
       const done = await send('make', { person, token });

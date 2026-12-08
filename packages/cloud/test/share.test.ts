@@ -411,6 +411,28 @@ test('a picture that stepped aside is still sent after the Mac restarts', async 
   }
 });
 
+test('a picture that stepped aside waits for the room’s welcome: a room naming someone else as owner gets none of it', async () => {
+  const png = await sharp({ create: { width: 30, height: 60, channels: 3, background: '#123456' } }).png().toBuffer();
+  const dir = mkdtempSync(join(tmpdir(), 'avec-share-aside-owner-'));
+  const mine = new Store(dir);
+  const still = await mine.putStill(png);
+  mine.setMeta(`share-aside:${config.canvasId}`, JSON.stringify([still.hash]));
+  // This Mac is Bea's; the room links it for Jip.
+  mine.setMeta('macOwner', 'p_bea');
+  const share = new Share(mine, new Lanes(mine), config);
+  share.pictureRetryMs = 1;
+  share.start();
+  try {
+    await until(() => share.stopped, 'refused: the room names someone else');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(pictures.has(still.hash), false, 'nothing went up before the welcome');
+  } finally {
+    share.stop();
+    mine.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a share welcomed under the owner before stops the moment its owner names someone else, and waits for their choice after a restart', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'avec-share-owner-'));
   const mine = new Store(dir);

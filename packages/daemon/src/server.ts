@@ -1174,16 +1174,23 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
         const person = typeof body.person === 'string' ? body.person : '';
         const naming = () => store.metaPrefixed('ownerConflict:').map(([k]) => [k.slice('ownerConflict:'.length), lanes.ownerConflictIn(k.slice('ownerConflict:'.length))] as const).filter(([, c]) => c?.named.id === person);
+        let resolved = false;
         if (url.pathname === '/owner/make/ask') {
           // Asked afresh: a revoked link names nobody now, and an email checked since is shown before the yes.
           for (const [canvas] of naming()) {
             const share = [...shares.values()].find(({ share }) => share.config.canvasId === canvas)?.share;
             const found = await share?.askOwner();
             if (found === 'revoked') lanes.keepOwner(canvas);
-            else if (found) lanes.askOwner(canvas, found);
+            // The room names this Mac's own owner again: nothing to choose, and the share goes on.
+            else if (found && !lanes.askOwner(canvas, found)) {
+              resolved = true;
+              if (share?.stopped) activateShare(share.config);
+            }
           }
         }
         const named = naming()[0]?.[1];
+        // The room names this Mac's own owner again: nothing to choose, and sharing goes on.
+        if (!named && resolved) return json(res, 200, { resolved: true });
         if (!named) return json(res, 404, { error: 'No canvas names that person as this Mac’s owner now. Its link may have been revoked.' });
         // A name anyone can choose: without the email they signed in with, nobody can tell who this is.
         if (!named.named.email) return json(res, 409, { error: `Avec does not know ${named.named.name}’s email yet. Ask them to sign in again on avec.dev, then try again.`, named: named.named });
