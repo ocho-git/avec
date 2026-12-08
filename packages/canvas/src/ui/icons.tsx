@@ -346,3 +346,25 @@ export const RotateDeviceIcon = () => (
     </g>
   </Icon>
 );
+
+/** A check in a ring: resolve. Drawn at the set's stroke, 2. */
+export const CheckCircleIcon = () => (
+  <Icon>
+    <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" strokeWidth="2" />
+    <path d="M8.5 12.25l2.4 2.4 4.6-5.05" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+  </Icon>
+);
+
+/** The ring filled, the check cut out: resolved. */
+export const CheckCircleFilledIcon = () => (
+  <Icon>
+    <path fillRule="evenodd" clipRule="evenodd" d="M12 2.5a9.5 9.5 0 1 0 0 19 9.5 9.5 0 0 0 0-19Zm3.24 6.43a1 1 0 0 1 .07 1.41l-4.6 5.05a1 1 0 0 1-1.45.04l-2.4-2.4a1 1 0 1 1 1.41-1.41l1.66 1.66 3.9-4.28a1 1 0 0 1 1.41-.07Z" />
+  </Icon>
+);
+
+/** Three dots, a little lighter than the bar's: more of a panel's actions, beside icons drawn at stroke 2. */
+export const MoreDotsLightIcon = () => (
+  <Icon>
+    <path d="M6 13.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2ZM12 13.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2ZM18 13.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2Z" />
+  </Icon>
+);

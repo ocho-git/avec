@@ -10004,7 +10004,14 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 12px 10px 8px 16px;
+  padding: 12px 12px 10px 16px;
+  border-bottom: 1px solid transparent;
+  transition: border-color 120ms var(--ease);
+}
+
+/* A hairline under the head once the conversation has scrolled under it. */
+.thread-panel:has(.thread-body[data-more-above]) .thread-head {
+  border-bottom-color: var(--hairline);
 }
 
 .thread-title {
@@ -10052,8 +10059,8 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 }
 
 .thread-panel .thread-icon svg {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
 }
 
 @media (hover: hover) {
@@ -10068,16 +10075,17 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   color: var(--text);
 }
 
-/* The check is drawn smaller than the link and the cross in its box: a size up, so the three read as one weight. */
-.thread-panel .thread-resolve svg {
-  width: 20px;
-  height: 20px;
+/* Resolved: the ring filled, in green. Pressing it again reopens. */
+.thread-panel .thread-resolve[aria-pressed='true'] {
+  background: none;
+  color: var(--green);
 }
 
-/* Resolved: the same check, in green, pressed. Pressing it again reopens. */
-.thread-panel .thread-resolve[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--green) 14%, transparent);
-  color: var(--green);
+@media (hover: hover) {
+  .thread-panel .thread-resolve[aria-pressed='true']:hover {
+    background: color-mix(in srgb, var(--green) 12%, transparent);
+    color: var(--green);
+  }
 }
 
 .thread-panel .thread-list-back {
@@ -10097,7 +10105,7 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 }
 
 .thread-body[data-more-above] {
-  --fade-top: 20px;
+  --fade-top: 12px;
 }
 
 .thread-body[data-more-below] {
@@ -10105,7 +10113,7 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 }
 
 .thread-body-in {
-  padding: 0 16px 6px;
+  padding: 4px 16px 6px;
 }
 
 .thread-gutter {
@@ -10118,9 +10126,8 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   grid-template-columns: 24px minmax(0, 1fr);
   column-gap: 10px;
   align-items: center;
-  margin: 0 0 6px;
-  padding: 7px 0 9px;
-  border-bottom: 1px solid var(--hairline);
+  margin: 0 0 4px;
+  padding: 2px 0 6px;
   font-size: 12px;
   line-height: 16px;
   color: var(--dim);
@@ -10312,7 +10319,7 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  padding: 8px 12px 4px;
+  padding: 8px 16px 16px;
   border-top: 1px solid transparent;
   transition: border-color 120ms var(--ease);
 }
@@ -10330,16 +10337,28 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   border-radius: 10px;
 }
 
+/* What the composer says under it, lined up with the text in the field. Muted; an error stays red. */
 .thread-foot .composer-hint {
-  margin: 3px 4px 0;
-  min-height: 16px;
+  margin: 6px 12px 0;
+  min-height: 0;
   line-height: 16px;
+}
+
+.thread-foot .composer-hint:not([role='alert']) {
+  color: var(--dim);
+}
+
+.thread-foot .composer-below,
+.thread-foot .ask-mine-note,
+.thread-foot .ask-mine-head {
+  margin-left: 0;
+  margin-right: 0;
 }
 
 .thread-foot .ask-mine-open {
   align-self: flex-start;
   height: 24px;
-  margin: 0 0 6px 4px;
+  margin: -2px 0 6px -6px;
   padding: 0 6px;
   color: var(--accent);
   font-size: 12px;
@@ -10366,9 +10385,9 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .thread-menu {
   position: absolute;
   top: calc(100% + 6px);
-  right: -2px;
+  right: 0;
   z-index: 40;
-  width: 264px;
+  width: 248px;
   padding: 6px;
   border-radius: 12px;
   background: var(--panel);
@@ -10448,7 +10467,7 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   }
 
   .thread-head {
-    padding: 8px 14px 8px 20px;
+    padding: 8px 16px 10px 20px;
   }
 
   .thread-body-in {
@@ -10456,7 +10475,7 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   }
 
   .thread-foot {
-    padding: 8px 16px calc(6px + env(safe-area-inset-bottom));
+    padding: 8px 20px calc(16px + env(safe-area-inset-bottom));
   }
 
   .thread-panel .thread-icon {

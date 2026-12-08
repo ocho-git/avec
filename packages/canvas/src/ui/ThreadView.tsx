@@ -13,7 +13,7 @@ import type { ProposeResult } from '../store/source.ts';
 import { useListening } from './listening.ts';
 import { requestLine } from '../model/asks.ts';
 import { Composer } from './Composer.tsx';
-import { CheckIcon, ChevronLeft, CloseIcon, CompareIcon, LinkIcon, MoreDotsIcon } from './icons.tsx';
+import { CheckCircleFilledIcon, CheckCircleIcon, ChevronLeft, CloseIcon, CompareIcon, LinkIcon, MoonIcon, MoreDotsLightIcon, SunIcon } from './icons.tsx';
 import { Tooltip } from './Tooltip.tsx';
 import { AgentMark } from './AgentFace.tsx';
 
@@ -42,6 +42,11 @@ function shortState(s: AgentState): string {
   }
 }
 
+
+/** "Card · Card" says the same thing twice: once is enough. Parts repeated one after another are kept once. */
+export function sayOnce(where: string): string {
+  return where.split(' · ').filter((part, i, all) => i === 0 || part.toLowerCase() !== all[i - 1]!.toLowerCase()).join(' · ');
+}
 
 export function CommentText({ text }: { text: string }) {
   return (
@@ -163,6 +168,9 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
 
   const agentMenu = owner && mayChange ? owner : undefined;
   const stateKind = resolved ? 'resolved' : agent.kind === 'replied' ? agent.status : agent.kind;
+  // A status is said once: this line only while something is under way or waits (an agent has it, a request waits
+  // for someone or for a Mac). A reply's own badge says how it went; the check in the head says it is resolved.
+  const inProgress = !resolved && (!!held || unheard || (!!owner && (agent.kind === 'waiting' || agent.kind === 'working')) || (!!deliveryLine && agent.kind !== 'replied') || (!!desktop && agent.kind !== 'replied'));
 
   return (
     <aside className="panel thread-panel" aria-label="Thread" data-docked={onList ? true : undefined}>
@@ -173,7 +181,7 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
           </IconAction>
         )}
         <div className="thread-title">
-          <h2>{anchor.where}</h2>
+          <h2>{sayOnce(anchor.where)}</h2>
           <p className="thread-what">{!thread.anchor.web && anchor.what.includes('.') ? <code>{anchor.what}</code> : anchor.what}</p>
           {onBack && (
             <button type="button" className="back-link" onClick={onBack}>
@@ -184,7 +192,7 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
         <div className="thread-actions">
           {mayChange && (
             <IconAction label={resolved ? 'Reopen' : 'Resolve'} shortcut="R" onClick={() => void toggle()} pressed={resolved} className="thread-resolve">
-              <CheckIcon />
+              {resolved ? <CheckCircleFilledIcon /> : <CheckCircleIcon />}
             </IconAction>
           )}
           <IconAction label="Copy a link to this comment" onClick={onCopyLink}>
@@ -218,7 +226,7 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
       </header>
 
       <ThreadBody>
-        {(owner || resolved) && (
+        {inProgress && (
           <div className="thread-state" data-kind={stateKind} data-unheard={unheard || held?.kind === 'offline' || undefined} data-held={held?.kind}>
             <span className="thread-gutter"><span className="dot" data-kind={stateKind} /></span>
             <span className="thread-state-text">{resolved ? 'Resolved' : held ? requestLine(held) : owner && deliveryLine && agent.kind !== 'replied' ? `${agentName(owner)} · ${deliveryLine}` : desktop && agent.kind !== 'replied' ? desktop.phase === 'error' ? 'Codex · Delivery needs attention' : agent.kind === 'waiting' ? 'Codex · Sending to app chat' : 'Codex · Sent to app chat' : unheard ? `${agentName(owner ?? (agent.kind === 'waiting' ? agent.agent : 'claude'))} · Nobody is listening` : owner ? `${agentName(owner)} · ${shortState(agent)}` : shortState(agent)}</span>
@@ -308,6 +316,7 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
               laneId={askMine.id}
               autoFocus
               onSend={askInstead}
+              quietHint
             />
           </div>
         ) : (
@@ -327,6 +336,7 @@ export function ThreadView({ state, thread, now, propose, onClose, onShowCompare
               agentGets={answering}
               laneId={thread.anchor.laneId}
               onSend={send}
+              quietHint
             />
           </>
         )}
@@ -366,7 +376,7 @@ function MoreMenu({ children }: { children: (close: () => void) => ReactNode }) 
     <div className="thread-more-wrap" ref={root} onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); e.preventDefault(); close(); } }}>
       <Tooltip tip="More">
         <button type="button" className="icon-button thread-icon thread-more" aria-label="More" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen((o) => !o)}>
-          <MoreDotsIcon />
+          <MoreDotsLightIcon />
         </button>
       </Tooltip>
       {open && (
@@ -448,6 +458,8 @@ function Proof({ state, thread, reply, now, comparing, onShowCompare }: {
     return <p className="proof-note">No screen changed in {versionName(state, version)}.{recaptured.length ? ` ${steps}.` : ''}</p>;
   }
   const list = all ? screens : screens.slice(0, SHOWN);
+  // Stills of one screen in light and in dark share a name: each says which it is.
+  const both = new Set(screens.map((f) => f.subject.appearance ?? 'light')).size > 1;
   const listKey = `${thread.id}:${version.id}`;
   const open = openLists.has(listKey);
   const toggle = () => {
@@ -467,9 +479,9 @@ function Proof({ state, thread, reply, now, comparing, onShowCompare }: {
       <ul className="proof-list">
         {list.map((frame) => (
           <li key={frame.id}>
-            <Tooltip tip="Show before and after on the still">
-              <button type="button" onClick={() => onShowCompare(frame)} data-on={comparing.has(frame.id) || undefined} aria-pressed={comparing.has(frame.id)}>
-                <CompareIcon />
+            <Tooltip tip={both ? `Show before and after on the ${frame.subject.appearance === 'dark' ? 'dark' : 'light'} still` : 'Show before and after on the still'}>
+              <button type="button" onClick={() => onShowCompare(frame)} data-on={comparing.has(frame.id) || undefined} aria-pressed={comparing.has(frame.id)} aria-label={both ? `${stillName(frame, map)}, ${frame.subject.appearance === 'dark' ? 'dark' : 'light'}` : undefined}>
+                {both ? frame.subject.appearance === 'dark' ? <MoonIcon /> : <SunIcon /> : <CompareIcon />}
                 <span>{stillName(frame, map)}</span>
               </button>
             </Tooltip>
