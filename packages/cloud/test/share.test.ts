@@ -490,6 +490,31 @@ test('a share welcomed under the owner before stops the moment its owner names s
   }
 });
 
+test('while it asks whom the Mac is linked for it says so; a revoked link stops it, with no dialing and no retries', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'avec-share-revoked-'));
+  const mine = new Store(dir);
+  mine.setMeta('macOwner', 'p_jip');
+  const linked: ShareConfig = { url: config.url, canvasId: 'c1', host: 'host_mac', token: secret };
+  const before = joins;
+  linkedFor = 'revoked';
+  const share = new Share(mine, new Lanes(mine), linked);
+  share.start();
+  try {
+    assert.equal(share.status.checking, true, 'asking, not connecting');
+    await until(() => share.stopped, 'stopped');
+    assert.equal(share.status.checking, undefined);
+    assert.match(share.status.problem ?? '', /revoked/);
+    assert.equal(share.ownerStale, false, 'not asked again by itself');
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(joins, before, 'it never dialed the room');
+  } finally {
+    share.stop();
+    linkedFor = { id: 'p_jip', name: 'Jip' };
+    mine.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a project of another repository than its canvas holds never joins: told plainly, nothing goes up', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'avec-share-repo-'));
   const repo = mkdtempSync(join(tmpdir(), 'avec-share-repo-git-'));

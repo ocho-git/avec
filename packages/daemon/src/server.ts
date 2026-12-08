@@ -1252,7 +1252,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!named && resolved) return json(res, 200, { resolved: true });
         if (!named) return json(res, 404, { error: 'No canvas names that person as this Mac’s owner now. Its link may have been revoked.' });
         // A name anyone can choose: without the email they signed in with, nobody can tell who this is.
-        if (!named.named.email) return json(res, 409, { error: `Avec does not know ${named.named.name}’s email yet. Open avec.dev in your browser once, signed in as ${named.named.name}, then check again.`, named: named.named });
+        // Where they open it: the room this canvas's share dials, which is not avec.dev for every Mac.
+        const roomHost = (() => { const share = [...shares.values()].find(({ share }) => share.config.canvasId === naming()[0]?.[0])?.share; try { return share ? new URL(share.config.url).host : new URL(rooms).host; } catch { return 'avec.dev'; } })();
+        if (!named.named.email) return json(res, 409, { error: `Avec does not know ${named.named.name}’s email yet. Open ${roomHost} in your browser once, signed in as ${named.named.name}, then check again.`, named: named.named });
         if (url.pathname === '/owner/make/ask') return json(res, 200, { token: trustAsks.ask(`owner:${person}`), named: named.named });
         if (!trustAsks.take(body.token, `owner:${person}`)) return json(res, 403, { error: 'That confirmation was used or is more than a minute old. Ask again.' });
         const { made, stopped } = lanes.makeOwner(person, me.id);
@@ -1951,8 +1953,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   return { port, store, lanes, runs, iterations, web, me, ownerKey: key, viewKey: viewSecret, agentKey: agentSecret, hot, get share() { return anyShare(); }, shareOf, close };
 }
 
-/** A share's status for the open `/health`: who says this Mac is theirs, with emails, is for the owner's routes only. */
-/** A share's status for a page that is not its owner's: whether it waits for the owner, never whom it names. */
+/**
+ * A share's status for the open `/health` and for a page that is not its owner's: whether it waits for the owner, never
+ * who says this Mac is theirs or their emails, which are for the owner's routes only.
+ */
 function openStatus<T extends { ownerConflict?: unknown }>(status: T): Omit<T, 'ownerConflict'> {
   const { ownerConflict: _, ...rest } = status;
   return rest;
