@@ -77,6 +77,12 @@ scratch folders on a stand-in launchctl, with Claude Code on a scratch config. `
 starting version; `-- --keep` leaves the scratch folder for a look. It needs the network once per version (`npm ci`
 and Node's own download) and takes a few minutes.
 
+After publishing, deploy the site too. The landing page shows the version it was built with, so until then avec.dev still names the old one:
+
+```bash
+npm run build -w packages/canvas && (cd packages/cloud && npx wrangler deploy)
+```
+
 ## 0.4.1 to 0.5.1 (7 December 2026)
 
 Run as above before 0.5.1 was published. Everything held after two fixes on the 0.5.1 side: 0.4.1's installer keeps
