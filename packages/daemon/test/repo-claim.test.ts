@@ -104,3 +104,27 @@ test('a project’s claim of every branch and tag still names its repository fro
   assert.equal(related(main.roots, await repoAllClaim(other)), false);
   assert.deepEqual(await repoAllClaim(top), { roots: [], unknown: true });
 });
+
+test('the branches’ claim is local branches, tags and HEAD only: a remote of the canvas’s repository relates nothing, and a walk that fails says unknown', async (t) => {
+  const top = realpathSync(mkdtempSync(join(tmpdir(), 'avec-repo-refs-')));
+  t.after(() => rmSync(top, { recursive: true, force: true }));
+  const canvas = join(top, 'canvas'), mine = join(top, 'mine');
+  for (const dir of [canvas, mine]) { execFileSync('git', ['init', '-q', '-b', 'main', dir], { env }); git(dir, 'commit', '-q', '--allow-empty', '-m', dir); }
+  const roots = (await repoClaim(canvas)).roots;
+  // Another project that only fetched the canvas's repository as a remote: remote-tracking refs are not its own.
+  git(mine, 'remote', 'add', 'origin', canvas); git(mine, 'fetch', '-q', 'origin');
+  assert.ok(git(mine, 'rev-parse', 'refs/remotes/origin/main'));
+  assert.equal(related(roots, await repoAllClaim(mine)), false);
+  // As a branch of its own, it would be (another checkout: claims are kept a minute per HEAD).
+  const own = join(top, 'own');
+  execFileSync('git', ['clone', '-q', mine, own], { env });
+  git(own, 'fetch', '-q', canvas, 'main:theirs');
+  assert.equal(related(roots, await repoAllClaim(own)), true);
+  // A tag git cannot read: the branches' walk fails while HEAD's does not.
+  const broken = join(top, 'broken');
+  execFileSync('git', ['init', '-q', '-b', 'main', broken], { env });
+  git(broken, 'commit', '-q', '--allow-empty', '-m', 'one');
+  writeFileSync(join(broken, '.git', 'refs', 'tags', 'broken'), '1'.repeat(40) + '\n');
+  assert.equal((await repoClaim(broken)).roots.length, 1);
+  assert.deepEqual(await repoAllClaim(broken), { roots: [], unknown: true });
+});

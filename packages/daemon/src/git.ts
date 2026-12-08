@@ -286,7 +286,7 @@ export async function repoClaim(root: string): Promise<RepoClaim> {
 const claims = new Map<string, RepoClaim>();
 
 /**
- * The project's claim beyond its checkout: the roots of every local branch and tag (the root HEAD's first-parent
+ * The project's claim beyond its checkout: the roots of HEAD and every local branch and tag (the root HEAD's first-parent
  * line starts from first), so a checkout of another history (gh-pages) still tells its project apart. Kept a minute
  * per repository and HEAD: refs move more often than HEAD's history does.
  */
@@ -301,7 +301,10 @@ export async function repoAllClaim(root: string): Promise<RepoClaim> {
   const kept = allClaims.get(key);
   if (kept && Date.now() - kept.at < 60_000) return kept.claim;
   const roots = (args: string[]) => new Promise<string[] | undefined>((done) => execFile(GIT, ['--no-pager', 'rev-list', '--max-parents=0', ...args], { cwd: at.root, env: cleanEnv({ GIT_DIR: at.gitDir }), encoding: 'utf8', maxBuffer: 4_000_000, timeout: 20_000 }, (error, stdout) => done(error ? undefined : stdout.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(l)))));
-  const [first, all] = await Promise.all([head === NO_COMMIT ? Promise.resolve([]) : roots(['--first-parent', head]), roots(['--all'])]);
+  // Local branches and tags, and HEAD: never remotes, notes, stashes or other worktrees' HEADs, which a project that
+  // only has the canvas's repository as a remote would otherwise share roots with. Past the cap, HEAD's first-parent
+  // root first, then in git's walk order.
+  const [first, all] = await Promise.all([head === NO_COMMIT ? Promise.resolve([]) : roots(['--first-parent', head]), roots(['--branches', '--tags', ...(head === NO_COMMIT ? [] : [head])])]);
   if (!first || !all) return unknown;
   const hash = (id: string) => createHash('sha256').update(`avec-repo-root:${id}`).digest('hex');
   const claim = { roots: [...new Set([...first.map(hash), ...all.map(hash)])].slice(0, MAX_ALL_ROOTS).sort() };
