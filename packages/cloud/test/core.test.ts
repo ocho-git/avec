@@ -26,11 +26,8 @@ test('a host forwards its lane, a person comments, and each is sent what the oth
   assert.ok(!JSON.stringify(room.hello(0)).includes('jip@example.com'), 'which a page is not told');
 
   const first = [own({ type: 'lane.registered', lane }), own({ type: 'version.created', version: { id: 'v_first1', laneId: 'lane_zwaailicht', n: 1, kind: 'commit', tree: 't', files: [], summary: 'First', createdAt: 0 } })];
-  assert.equal(room.hasForwarded('host_mac'), false);
   const forwarded = room.forward('host_mac', jip, first);
   assert.deepEqual(forwarded.reply, { t: 'forwarded', upTo: 2 });
-  assert.equal(room.hasForwarded('host_mac'), true, 'the room knows this Mac has sent it something');
-  assert.equal(room.hasForwarded('host_other'), false);
   assert.equal(forwarded.appended.length, 2);
   assert.deepEqual(forwarded.appended[0]!.origin, { host: 'host_mac', seq: 1 });
   // People get them; the host that sent them does not get them back.

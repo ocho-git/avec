@@ -401,15 +401,18 @@ test('a linked Mac asks before it shares: another repository is told so, and an 
   assert.equal((await ask(annasMac, withLib, 'zwaailicht')).repo, 'same');
   assert.deepEqual(await w.deps.dir.canvasRepo(canvas.id), repoOf('a').roots);
   assert.equal((await ask(annasMac, lib)).repo, 'other', 'the library on its own is still another repository');
-  // Told another repository, a Mac also hears whether it has sent this canvas anything (an upgraded Mac is held, not
-  // stopped). The room is asked only then.
-  const asked: string[] = [];
-  w.deps.forwarded = async (canvasId, host) => { asked.push(`${canvasId} ${host}`); return true; };
-  assert.equal(((await ask(annasMac, lib)) as { forwarded?: boolean }).forwarded, true);
-  assert.equal(((await ask(jipsMac, a, 'zwaailicht')) as { forwarded?: boolean }).forwarded, undefined);
-  assert.equal(asked.length, 1);
-  w.deps.forwarded = async () => { throw new Error('room down'); };
-  assert.equal(((await ask(annasMac, lib)) as { forwarded?: boolean }).forwarded, undefined, 'unknown counts as no');
+  // A checkout of another history: told whether the project is related all the same, by its branches' and tags' roots.
+  const askAll = async (token: string, repo: string, all?: string) => (await (await handleApi(new Request(`${origin}/api/host/owner`, { headers: { authorization: `Bearer ${token}`, 'x-avec-repo': repo, ...(all ? { 'x-avec-repo-all': all } : {}) } }), w.deps))!.json() as { repo: string; related?: boolean });
+  const pages = repoOf('e').roots.join(',');
+  assert.equal((await askAll(jipsMac, pages, repoOf('a', 'e').roots.join(','))).related, true, 'gh-pages of this project: related');
+  assert.equal((await askAll(annasMac, pages, repoOf('b', 'e').roots.join(','))).related, undefined, 'another project: not related');
+  assert.equal((await askAll(jipsMac, pages)).related, undefined, 'no claim of the branches: not related');
+  assert.equal((await askAll(jipsMac, pages, 'shallow')).related, undefined);
+  assert.equal((await askAll(jipsMac, a, repoOf('a', 'e').roots.join(','))).related, undefined, 'only ever said with other');
+  // Up to 64 roots in the branches' claim; more is no claim.
+  const many = (n: number) => Array.from({ length: n }, (_, i) => (i + 1).toString(16).padStart(64, '0'));
+  assert.equal((await askAll(jipsMac, pages, [...many(63), repoOf('a').roots[0]!].join(','))).related, true);
+  assert.equal((await askAll(jipsMac, pages, [...many(64), repoOf('a').roots[0]!].join(','))).related, undefined);
 });
 
 test('a Mac closes its own link with its own secret, and nothing else; a failed close is said, and asked again', async () => {

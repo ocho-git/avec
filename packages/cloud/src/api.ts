@@ -1,6 +1,6 @@
 // What the page and the daemon ask the Worker outside a canvas's room: signing in, canvases, invites, and
 // linking a Mac. Web-standard requests and responses only, so it is tested in Node with the real directory.
-import { parseRepoClaim, parseRepoHeader } from '@avec/protocol';
+import { MAX_ALL_ROOTS, parseRepoClaim, parseRepoHeader, related as relatedRoots } from '@avec/protocol';
 import { composeInvite } from './mail.ts';
 import type { Person } from './core.ts';
 import type { Directory } from './directory.ts';
@@ -46,8 +46,6 @@ export interface ApiDeps {
   kick?: (canvasId: string, personId: string, removal?: number) => Promise<unknown>;
   /** Closes what is open on a canvas for a person's browsers (signed out) or for one Mac (unlinked), without taking anyone off. */
   disconnect?: (canvasId: string, target: Disconnect) => Promise<unknown>;
-  /** Whether a Mac has ever sent a canvas anything. */
-  forwarded?: (canvasId: string, host: string) => Promise<boolean>;
   now?: () => number;
 }
 
@@ -137,10 +135,11 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
     // before 0.5.4 sends none and is told nothing it acts on.
     const claim = parseRepoHeader(request.headers.get('x-avec-repo'));
     const repo = await deps.dir.hostRepo(linked, claim, text((() => { try { return decodeURIComponent(request.headers.get('x-avec-project') ?? ''); } catch { return ''; } })(), 80));
-    // Told another repository: whether this Mac has sent the canvas anything, so one that kept no record of joining
-    // (shared since before 0.5.4) is held rather than stopped. Asked of the room only then; unknown counts as no.
-    const forwarded = repo === 'other' && deps.forwarded ? await deps.forwarded(linked.canvas, linked.host).catch(() => false) : false;
-    return json(200, { canvas: linked.canvas, owner: { id: linked.owner.id, name: linked.owner.name, ...(linked.ownerEmail ? { email: linked.ownerEmail } : {}) }, repo, ...(forwarded ? { forwarded: true } : {}) });
+    // Its checkout another history than the canvas holds: whether the project is still this canvas's (any of its
+    // branches or tags shares a root with it: a gh-pages checkout), so the Mac holds rather than stops. From the
+    // claims alone: nothing else is asked.
+    const related = repo === 'other' && relatedRoots(await deps.dir.canvasRepo(linked.canvas), parseRepoHeader(request.headers.get('x-avec-repo-all'), MAX_ALL_ROOTS));
+    return json(200, { canvas: linked.canvas, owner: { id: linked.owner.id, name: linked.owner.name, ...(linked.ownerEmail ? { email: linked.ownerEmail } : {}) }, repo, ...(related ? { related: true } : {}) });
   }
 
   // A Mac gives up its own link (its project goes to a canvas of its own): it can only ever close itself, with the

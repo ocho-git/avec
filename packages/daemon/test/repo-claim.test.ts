@@ -4,9 +4,9 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { MAX_REPO_ROOTS, repoVerdict } from '@avec/protocol';
+import { MAX_REPO_ROOTS, related, repoVerdict } from '@avec/protocol';
 import { createHash } from 'node:crypto';
-import { repoClaim } from '../src/git.ts';
+import { repoAllClaim, repoClaim } from '../src/git.ts';
 
 const env = { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@x', GIT_CONFIG_GLOBAL: '/dev/null' };
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
@@ -80,4 +80,27 @@ test('past the cap of roots, a claim still holds the root its first-parent line 
   // A clone of it says the same.
   execFileSync('git', ['clone', '-q', app, join(top, 'clone')], { env });
   assert.equal(repoVerdict(before, await repoClaim(join(top, 'clone'))), 'same');
+});
+
+test('a project’s claim of every branch and tag still names its repository from a checkout of another history', async (t) => {
+  const top = realpathSync(mkdtempSync(join(tmpdir(), 'avec-repo-all-')));
+  t.after(() => rmSync(top, { recursive: true, force: true }));
+  const app = join(top, 'app');
+  execFileSync('git', ['init', '-q', '-b', 'main', app], { env });
+  git(app, 'commit', '-q', '--allow-empty', '-m', 'one');
+  const main = await repoClaim(app);
+  git(app, 'checkout', '-q', '--orphan', 'pages'); git(app, 'commit', '-q', '--allow-empty', '-m', 'pages');
+  const pages = await repoClaim(app), all = await repoAllClaim(app);
+  assert.equal(repoVerdict(main.roots, pages), 'other', 'the checkout alone is another history');
+  assert.equal(related(main.roots, all), true, 'its branches are this project');
+  assert.equal(all.roots.length, 2);
+  // An orphan branch not committed yet: HEAD proves nothing, the branches still do.
+  git(app, 'checkout', '-q', '--orphan', 'empty');
+  assert.equal(related(main.roots, await repoAllClaim(app)), true);
+  // An unrelated repository is not related.
+  const other = join(top, 'other');
+  execFileSync('git', ['init', '-q', '-b', 'main', other], { env });
+  git(other, 'commit', '-q', '--allow-empty', '-m', 'other');
+  assert.equal(related(main.roots, await repoAllClaim(other)), false);
+  assert.deepEqual(await repoAllClaim(top), { roots: [], unknown: true });
 });

@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { type Stats, chmodSync, closeSync, constants, fstatSync, openSync, readSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { DEFAULT_BRANCHES, MAX_DISTANCE, MAX_REPO_ROOTS, type ChangedFile, type RepoClaim } from '@avec/protocol';
+import { DEFAULT_BRANCHES, MAX_ALL_ROOTS, MAX_DISTANCE, MAX_REPO_ROOTS, type ChangedFile, type RepoClaim } from '@avec/protocol';
 
 /** Git by absolute path: never whichever `git` comes first on the daemon's PATH. */
 export const GIT = ['/opt/homebrew/bin/git', '/usr/local/bin/git', '/usr/bin/git'].find((path) => existsSync(path)) ?? '/usr/bin/git';
@@ -284,6 +284,32 @@ export async function repoClaim(root: string): Promise<RepoClaim> {
   return claim;
 }
 const claims = new Map<string, RepoClaim>();
+
+/**
+ * The project's claim beyond its checkout: the roots of every local branch and tag (the root HEAD's first-parent
+ * line starts from first), so a checkout of another history (gh-pages) still tells its project apart. Kept a minute
+ * per repository and HEAD: refs move more often than HEAD's history does.
+ */
+export async function repoAllClaim(root: string): Promise<RepoClaim> {
+  const unknown: RepoClaim = { roots: [], unknown: true };
+  const at = locate(root);
+  if (!at) return unknown;
+  if (existsSync(join(at.common, 'shallow'))) return { roots: [], shallow: true };
+  const head = headCommit(root);
+  if (head === undefined) return unknown;
+  const key = `${at.common}\0${head}`;
+  const kept = allClaims.get(key);
+  if (kept && Date.now() - kept.at < 60_000) return kept.claim;
+  const roots = (args: string[]) => new Promise<string[] | undefined>((done) => execFile(GIT, ['--no-pager', 'rev-list', '--max-parents=0', ...args], { cwd: at.root, env: cleanEnv({ GIT_DIR: at.gitDir }), encoding: 'utf8', maxBuffer: 4_000_000, timeout: 20_000 }, (error, stdout) => done(error ? undefined : stdout.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(l)))));
+  const [first, all] = await Promise.all([head === NO_COMMIT ? Promise.resolve([]) : roots(['--first-parent', head]), roots(['--all'])]);
+  if (!first || !all) return unknown;
+  const hash = (id: string) => createHash('sha256').update(`avec-repo-root:${id}`).digest('hex');
+  const claim = { roots: [...new Set([...first.map(hash), ...all.map(hash)])].slice(0, MAX_ALL_ROOTS).sort() };
+  if (allClaims.size > 32) allClaims.clear();
+  allClaims.set(key, { claim, at: Date.now() });
+  return claim;
+}
+const allClaims = new Map<string, { claim: RepoClaim; at: number }>();
 
 /**
  * The commit HEAD points at, `NO_COMMIT` when HEAD names a branch that does not exist yet (a new repository, or
