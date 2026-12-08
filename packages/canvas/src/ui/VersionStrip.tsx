@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { CanvasState, Version } from '@avec/protocol';
+import { versionNames, type CanvasState, type Version } from '@avec/protocol';
 import { timeAgo } from '../model/time.ts';
 import { changedInVersion, filesLabel } from '../model/versions.ts';
 
@@ -18,6 +18,7 @@ export function VersionStrip({ state, versions, picked, now, onPick }: VersionSt
   const newest = versions[0]?.n;
   const shown = picked ?? newest;
   const ordered = [...versions].reverse();
+  const names = versions[0] ? versionNames(state, versions[0].laneId) : new Map();
 
   // Open at the newest end.
   useEffect(() => {
@@ -34,7 +35,7 @@ export function VersionStrip({ state, versions, picked, now, onPick }: VersionSt
             <li key={v.id}>
               <button type="button" aria-pressed={v.n === shown} onClick={() => onPick(v.n === newest ? null : v.n)} title={v.summary}>
                 <span className="strip-top">
-                  <span className="strip-n">v{v.n}</span>
+                  <span className="strip-n">{names.get(v.id)?.text}</span>
                   <span className="strip-time">{timeAgo(v.createdAt, now)}</span>
                 </span>
                 <span className="strip-summary">{v.summary || (v.kind === 'commit' ? 'Commit' : 'Turn')}</span>

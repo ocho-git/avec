@@ -68,7 +68,7 @@ const distance: Check = (v) => Number.isInteger(v) && (v as number) >= 0 && (v a
 const oid: Check = (v) => typeof v === 'string' && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(v);
 const versionBase = obj({ branch: (v) => typeof v === 'string' && DEFAULT_BRANCHES.includes(v), commit: oid, 'against?': (v) => v === 'room', 'head?': oid, ahead: distance, behind: distance, files: distance, 'landed?': (v) => v === true });
 const version = obj({
-  id: id, laneId: id, n: num, kind: str, tree: str, 'ref?': str, 'commit?': str, 'sessionId?': str, 'turnId?': id,
+  id: id, laneId: id, n: num, kind: str, tree: str, 'ref?': str, 'commit?': str, 'head?': oid, 'sessionId?': str, 'turnId?': id,
   files: arr(obj({ path: str, status: str, source: str })), summary: str, createdAt: num,
   'base?': versionBase,
 });

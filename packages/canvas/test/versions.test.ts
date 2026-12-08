@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { replay, type Frame, type Op, type Version } from '@avec/protocol';
+import { replay, versionName, type Frame, type Op, type Version } from '@avec/protocol';
 import { changeLabel, filesLabel, framesAsOf, framesOfVersion, percent, sourceLabel, versionForReply, versionsOf } from '../src/model/versions.ts';
 import { changedSinceLook, createSeenStore } from '../src/model/seen.ts';
 import { timeAgo } from '../src/model/time.ts';
@@ -164,7 +164,7 @@ test('a re-captured flow still gets no boxes; a preview does', () => {
 });
 
 test('a changed still is compared with the version before', () => {
-  assert.deepEqual(compareFor(state, state.frames.list2!), { before: state.frames.list1!, label: 'v1' });
+  assert.deepEqual(compareFor(state, state.frames.list2!), { before: state.frames.list1!, label: 'v1.0' });
   assert.equal(compareFor(state, state.frames.list1!), null);
 });
 
@@ -217,4 +217,17 @@ test('corrupt scales and enormous stills cannot lock up change coverage', async 
   `], { timeout: 2000, encoding: 'utf8' });
   assert.equal(result.error, undefined);
   assert.equal(result.status, 0, result.stderr);
+});
+
+test('a commit of what a version showed shows that version’s stills, under its own name', () => {
+  const ver = (id: string, n: number, head: string, tree: string, files: Version['files']): Op => ({ type: 'version.created', version: { id, laneId: 'lane', n, kind: 'turn', tree, head, files, summary: '', createdAt: n } });
+  const changed = [{ path: 'A.swift', status: 'M' as const, source: 'tool' as const }];
+  const state = replay(log([
+    ver('v1', 1, 'a'.repeat(40), 't1', []),
+    ver('v2', 2, 'a'.repeat(40), 't2', changed),
+    { type: 'frame.captured', frame: frame('menu2', { screenId: 'Menu' }, { versionId: 'v2' }) },
+    ver('v3', 3, 'b'.repeat(40), 't2', []),
+  ]));
+  assert.deepEqual(framesAsOf(state, 'lane', 3).map((f) => f.id), ['menu2']);
+  assert.deepEqual(versionsOf(state, 'lane').map((v) => versionName(state, v)), ['v2.0', 'v1.1', 'v1.0']);
 });
