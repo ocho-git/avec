@@ -7,7 +7,7 @@ import { mapPathProblems, type Lane, type ScreenMap } from '@avec/protocol';
 import { readMap } from './flows.ts';
 import { coverageSettings } from './coverage.ts';
 import type { Simulator } from './simulator.ts';
-import { isRoundCopy } from '../round-copy.ts';
+import { isRoundCopy, roundDerived } from '../round-copy.ts';
 
 const run = promisify(execFile);
 
@@ -86,6 +86,9 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
         // A round's copy of its version (round-copy.ts) builds as the live folder would, into the same folders, so hot
         // reload works from its paths; only a guarded project's approved copy builds apart, with today's settings.
         const round = isRoundCopy(home, at);
+        // The app a round builds goes into a folder of its own: `avec build` builds the live folder into the usual one,
+        // and the two would otherwise rebuild everything each time they took turns (the source paths differ).
+        if (round && derived === join(home, 'derived', lane.id)) derived = roundDerived(home, lane.id);
         if (!round) {
           derived = guardedDerived(home, lane.id);
           // Hot reload is off while guarded (it compiles live files): the copy builds with today's settings only.
