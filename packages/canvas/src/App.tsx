@@ -482,6 +482,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // Page pixels the docked panels take: the left one (screens, or the versions) and the right one.
   // The right side holds one tab at a time: comments, what is for me, people, or the simulator.
   const rightTab: 'comments' | 'people' | 'share' | 'chat' | 'simulator' | null = side ?? (panels.comments ? 'comments' : sim?.open === true ? 'simulator' : null);
+  // On a phone a panel covers the canvas: the overview's way back waits under it.
+  const crumbsShown = !(narrow && (rightTab !== null || panels.navigator));
   const dock = useMemo(() => ({
     left: panels.navigator && !narrow ? 344 : 0,
     right: rightTab !== null && !narrow ? railW + 24 : 0,
@@ -1982,6 +1984,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         stackFocus={collapsed ? stackFocus : null}
         onStackFocus={focusStack}
         onStackOpen={openStackAt}
+        dockKey={`${dock.left}:${dock.right}:${dock.bottom}`}
         pins={pins}
         strokes={strokes}
         media={media}
@@ -2239,7 +2242,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         )}
       </aside>
 
-      {overview && aside && view !== 'flows' && (
+      {crumbsShown && overview && aside && view !== 'flows' && (
         <nav className="ov-crumbs" data-below={picked !== null || undefined} aria-label="Overview">
           <button type="button" onClick={backToOverview} title="Back to the overview  Esc">Overview</button>
           <span className="ov-crumbs-sep" aria-hidden="true">/</span>
@@ -2247,7 +2250,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           <span className="ov-crumbs-count">for this note</span>
         </nav>
       )}
-      {family && (
+      {crumbsShown && family && (
         <nav className="ov-crumbs" data-below={picked !== null || undefined} aria-label="Overview">
           <button type="button" onClick={closeStack} title="Back to every screen  Esc">Overview</button>
           <span className="ov-crumbs-sep" aria-hidden="true">/</span>
