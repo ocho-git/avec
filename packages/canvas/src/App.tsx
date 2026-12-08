@@ -41,6 +41,7 @@ import { CommentsPanel } from './ui/CommentsPanel.tsx';
 import { ChevronDown, CloseIcon, CommentsIcon, MoreDotsIcon, PeopleIcon, PhoneIcon, ShareIcon } from './ui/icons.tsx';
 import { barChip, barParts, nextBarLevel } from './model/bar.ts';
 import { BarChip } from './ui/BarChip.tsx';
+import { Tooltip } from './ui/Tooltip.tsx';
 import { BELOW_BARS, threadHome } from './ui/anchor-place.ts';
 import { RoomApi, type Me, type Member, type Profile } from './auth/api.ts';
 import { grantsOn, heldChangeForMe, heldLine, laneOffline, mayPrompt, newlyRaised, othersRunning, ownerName, personName, requestState, type Viewer } from './model/asks.ts';
@@ -1984,7 +1985,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         stackFocus={collapsed ? stackFocus : null}
         onStackFocus={focusStack}
         onStackOpen={openStackAt}
-        dockKey={`${dock.left}:${dock.right}:${dock.bottom}`}
+        dockKey={`${dock.left}:${dock.right}:${dock.bottom}:${narrow ? 'phone' : 'wide'}`}
         pins={pins}
         strokes={strokes}
         media={media}
@@ -2358,8 +2359,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               <div key={d.id} className="mac-notice">
                 <span className="mac-notice-text">
                   {sure
-                    ? <>Trust it only if that browser shows the code {sure.code}.</>
-                    : <>{d.owner ? 'Your browser' : `${personName(state, d.personId, viewer.names)}’s browser`} “{d.name}” wants to approve for this Mac. Its code is {d.code}.</>}
+                    ? <>Trust it only if that browser shows the code <span className="mac-notice-code">{sure.code}</span>.</>
+                    : <>{d.owner ? 'Your browser' : `${personName(state, d.personId, viewer.names)}’s browser`} “{d.name}” wants to approve for this Mac. Its code is <span className="mac-notice-code">{d.code}</span>.</>}
                 </span>
                 {sure ? (
                   <>
@@ -2371,9 +2372,11 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                     <button type="button" className="text-button" data-strong onClick={() => void askTrust(d.id)}>
                       Trust this device
                     </button>
-                    <button type="button" className="icon-button" onClick={() => setNotNow((s) => new Set([...s, d.id]))} aria-label="Not now">
-                      <CloseIcon />
-                    </button>
+                    <Tooltip tip="Not now">
+                      <button type="button" className="icon-button mac-notice-close" onClick={() => setNotNow((s) => new Set([...s, d.id]))} aria-label="Not now">
+                        <CloseIcon />
+                      </button>
+                    </Tooltip>
                   </>
                 )}
               </div>
@@ -2390,7 +2393,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           )}
           {notReporting && (
             <div className="mac-notice" data-quiet={notReporting === 'restart' || undefined}>
-              <span className="dot" data-kind={notReporting === 'restart' ? 'done' : 'waiting'} />
+              <span className="dot" data-kind="waiting" />
               <span className="mac-notice-text">{notReporting === 'restart' ? 'Restart this Claude chat to finish.' : 'Claude is not reporting from this project.'}</span>
               {notReporting === 'silent' && (
                 <button type="button" className="text-button" data-strong disabled={fixingClaude} onClick={() => void fixClaude()}>
@@ -2421,9 +2424,11 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               <button type="button" className="text-button" data-strong onClick={() => { setHuddleNotice(null); void huddle.join(roomApi, canvasId); }}>
                 Join
               </button>
-              <button type="button" className="icon-button" onClick={() => setHuddleNotice(null)} aria-label="Dismiss">
-                <CloseIcon />
-              </button>
+              <Tooltip tip="Dismiss">
+                <button type="button" className="icon-button mac-notice-close" onClick={() => setHuddleNotice(null)} aria-label="Dismiss">
+                  <CloseIcon />
+                </button>
+              </Tooltip>
             </div>
           )}
           {activeTakes && !takesOpen && (
@@ -2463,9 +2468,11 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
                   What’s new
                 </a>
               )}
-              <button type="button" className="icon-button" onClick={dismissUpdate} aria-label="Dismiss">
-                <CloseIcon />
-              </button>
+              <Tooltip tip="Dismiss">
+                <button type="button" className="icon-button mac-notice-close" onClick={dismissUpdate} aria-label="Dismiss">
+                  <CloseIcon />
+                </button>
+              </Tooltip>
             </div>
           )}
           {running.slice(0, 1).map(({ comment }) => (
