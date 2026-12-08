@@ -52,6 +52,7 @@ export function apiDeps(env: Env): ApiDeps {
     ...(email ? { mail: (to: string, m: { subject: string; text: string; html: string }) => email.send({ to, from: { email: 'notifications@avec.dev', name: 'Avec' }, ...m }) } : {}),
     kick: (canvasId: string, personId: string, removal?: number) => (env.ROOMS.get(env.ROOMS.idFromName(canvasId)) as unknown as { kick(personId: string, removal?: number): Promise<number> }).kick(personId, removal),
     disconnect: (canvasId: string, target: Disconnect) => (env.ROOMS.get(env.ROOMS.idFromName(canvasId)) as unknown as { disconnect(target: Disconnect): Promise<number> }).disconnect(target),
+    forwarded: (canvasId: string, host: string) => (env.ROOMS.get(env.ROOMS.idFromName(canvasId)) as unknown as { forwarded(host: string): Promise<boolean> }).forwarded(host),
   };
 }
 

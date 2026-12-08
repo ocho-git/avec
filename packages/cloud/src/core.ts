@@ -130,6 +130,11 @@ export class Room {
   /** Per host: the lanes where an idle agent session is listening. Not in the log: it is only true while the host is connected. */
   #listening = new Map<Id, string[]>();
 
+  /** Whether a host has ever had an entry of its own held here. */
+  hasForwarded(host: Id): boolean {
+    return (this.#marks.get(host) ?? 0) > 0;
+  }
+
   constructor(canvasId: string, storage: RoomStorage) {
     this.canvasId = canvasId;
     this.#storage = storage;

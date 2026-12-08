@@ -135,9 +135,8 @@ type Unlink = { url: string; token: string; since: number };
 function readUnlinks(home: string): Unlink[] {
   try {
     const list = JSON.parse(readFileSync(join(home, UNLINK), 'utf8')) as unknown;
-    const oldest = Date.now() - UNLINK_DAYS * 86_400_000;
     // Entries from before `since` was kept count from now.
-    return Array.isArray(list) ? list.filter((u): u is Unlink => typeof u?.url === 'string' && typeof u?.token === 'string').map((u) => ({ ...u, since: Number.isFinite(u.since) ? u.since : Date.now() })).filter((u) => u.since > oldest) : [];
+    return Array.isArray(list) ? list.filter((u): u is Unlink => typeof u?.url === 'string' && typeof u?.token === 'string').map((u) => ({ ...u, since: Number.isFinite(u.since) ? u.since : Date.now() })) : [];
   } catch { return []; }
 }
 function writeUnlinks(home: string, list: Unlink[]): void {
@@ -153,7 +152,12 @@ export function keepUnlink(home: string, config: ShareConfig): void {
 }
 /** Closes every kept link the room will answer for; returns how many are still open. */
 export async function flushUnlinks(home: string, request: typeof fetch = fetch): Promise<number> {
-  const list = readUnlinks(home);
+  const oldest = Date.now() - UNLINK_DAYS * 86_400_000;
+  const all = readUnlinks(home);
+  const stale = all.filter((u) => u.since <= oldest);
+  for (const u of stale) console.log(`${new Date().toISOString()} a link given up ${UNLINK_DAYS} days ago was never closed by ${new URL(u.url).host}; no longer tried`);
+  if (stale.length) writeUnlinks(home, all.filter((u) => u.since > oldest));
+  const list = all.filter((u) => u.since > oldest);
   if (!list.length) return 0;
   // All at once: a slow room costs one wait, not one per link.
   const closed = await Promise.all(list.map((u) => request(new URL(u.url).origin + '/api/host/unlink', { method: 'POST', headers: { authorization: `Bearer ${u.token}` }, signal: AbortSignal.timeout(10_000), redirect: 'error' }).then((r) => r.ok, () => false)));

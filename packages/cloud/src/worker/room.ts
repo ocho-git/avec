@@ -100,6 +100,12 @@ export class CanvasRoom extends DurableObject<Env> {
     return this.#close(target, 'person' in target ? 'Signed out.' : 'This Mac was unlinked.');
   }
 
+  /** Whether a Mac has ever sent this canvas anything (the Worker asks, for a Mac that kept no record of joining). */
+  async forwarded(host: string): Promise<boolean> {
+    const canvasId = this.ctx.storage.sql.exec<{ value: string }>("select value from meta where key = 'canvasId'").toArray()[0]?.value;
+    return !!canvasId && this.#get(canvasId).hasForwarded(host);
+  }
+
   #close(target: Parameters<typeof closes>[1], reason: string): number {
     let closed = 0;
     for (const ws of this.ctx.getWebSockets()) {

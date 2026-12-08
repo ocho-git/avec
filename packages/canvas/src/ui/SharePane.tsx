@@ -103,6 +103,7 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', true)}>Share this project to its own canvas</button>
     </div>}
     {state?.repoOther && <p>What it already sent to that canvas stays there, and nothing is deleted.</p>}
+    {state?.repoHeld && <p>Not this canvas’s project? <button type="button" className="text-button" disabled={busy} onClick={() => void command('start', true)}>Share it to its own canvas</button></p>}
     {ownerStep(state).kind === 'elsewhere' && <p>
       Only this Mac’s owner can confirm who owns it, in their own browser: open <a href={location.origin} target="_blank" rel="noopener noreferrer">{location.origin}</a> there, or run <code>avec open</code> in Terminal.
     </p>}

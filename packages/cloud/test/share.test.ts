@@ -61,6 +61,10 @@ let ownerAsks = 0;
 let ownerDown = false;
 /** How long the stand-in takes to answer `/api/host/owner`. */
 let ownerDelay = 0;
+/** Whether the stand-in says this Mac has sent the canvas anything (asked when it says another repository). */
+let forwardedAnswer = false;
+/** Whether the stand-in lets a linked Mac (a token, no dev headers) in, as the real room does. Off: it drops them. */
+let acceptLinked = false;
 let repoSent: { repo?: string; project?: string } = {};
 /** Whom the stand-in's welcome names as the Mac's owner. */
 let welcomeAs: Person = jip;
@@ -74,7 +78,7 @@ before(async () => {
       if (ownerDown) return void res.writeHead(503).end();
       if (!allowed(req.headers) || linkedFor === 'revoked') return void res.writeHead(401).end();
       repoSent = { repo: req.headers['x-avec-repo'] as string | undefined, project: req.headers['x-avec-project'] as string | undefined };
-      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ canvas: 'c1', owner: linkedFor, ...(repoAnswer ? { repo: repoAnswer } : {}) }));
+      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ canvas: 'c1', owner: linkedFor, ...(repoAnswer ? { repo: repoAnswer } : {}), ...(forwardedAnswer && repoAnswer === 'other' ? { forwarded: true } : {}) }));
     }
     const build = /^\/c\/c1\/builds\/(v_[A-Za-z0-9]+)(?:\?host=[A-Za-z0-9_]+)?$/.exec(req.url ?? '')?.[1];
     if (build) {
@@ -109,7 +113,7 @@ before(async () => {
   const sockets = new WebSocketServer({ noServer: true });
   http.on('upgrade', (req, socket, head) => {
     joins++;
-    if (req.url !== '/c/c1/host' || !allowed(req.headers) || req.headers['x-avec-host'] !== 'host_mac') return void socket.destroy();
+    if (req.url !== '/c/c1/host' || !allowed(req.headers) || (req.headers['x-avec-host'] !== 'host_mac' && !acceptLinked)) return void socket.destroy();
     sockets.handleUpgrade(req, socket, head, (ws) => {
       hosts.add(ws);
       ws.on('close', () => hosts.delete(ws));
@@ -566,76 +570,160 @@ const counted = (store: Store) => {
   return live;
 };
 
-test('a share welcomed once remembers it joined its canvas', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'avec-share-joined-'));
-  const mine = new Store(dir);
-  mine.setMeta('macOwner', 'p_jip');
-  const share = new Share(mine, new Lanes(mine), config);
-  share.start();
-  try {
-    await until(() => share.status.connected, 'welcomed');
-    assert.equal(mine.meta('share-joined:c1:*'), '1');
-  } finally {
-    share.stop();
-    mine.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('it asks again before every redial: a room that cannot answer does not stop it, and a branch of another history holds it until the project is back', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'avec-share-redial-'));
-  const repo = mkdtempSync(join(tmpdir(), 'avec-share-redial-git-'));
+/** A checkout of a project, a lane of it, and a link to the canvas for it, on a Mac of its own. */
+const linkedProject = (host = 'host_mac') => {
+  const dir = mkdtempSync(join(tmpdir(), 'avec-share-held-'));
+  const repo = mkdtempSync(join(tmpdir(), 'avec-share-held-git-'));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@x' } }).trim();
   git('init', '-q', '-b', 'main'); writeFileSync(join(repo, 'a'), 'a'); git('add', '-A'); git('commit', '-qm', 'one');
   const mine = new Store(dir);
   mine.setMeta('macOwner', 'p_jip');
-  mine.append({ kind: 'system' }, { type: 'lane.registered', lane: { id: 'lane_redial0001', title: 'Kitchen app', platform: 'web', repoRoot: repo, branch: 'main', owner: 'p_local', createdAt: 0 } });
-  // Welcomed on this canvas before (as the welcome keeps it).
-  mine.setMeta('share-joined:c1:lane_redial0001', '1');
-  const linked: ShareConfig = { url: config.url, canvasId: 'c1', host: 'host_mac', token: secret, laneId: 'lane_redial0001' };
-  // The stand-in takes no linked Mac's socket: each dial drops at once, and the Mac redials, as after a lost line.
+  const lanes = new Lanes(mine);
+  mine.append({ kind: 'system' }, { type: 'lane.registered', lane: { id: 'lane_held00001', title: 'Kitchen app', platform: 'ios', repoRoot: repo, branch: 'main', owner: 'p_local', createdAt: 0 } });
+  const linked: ShareConfig = { url: config.url, canvasId: 'c1', host, token: secret, laneId: 'lane_held00001' };
+  const app = join(dir, 'Kitchen.app');
+  mkdirSync(app); writeFileSync(join(app, 'Info.plist'), '<plist>kitchen</plist>');
+  let n = 0;
+  /** A build of the lane, published if the share may: whether one reached the room. */
+  const publish = async (share: Share) => { const before = builds.size; await share.publishBuild('lane_held00001', `v_held${++n}${host.replace(/[^a-z0-9]/gi, '')}`, app, 'com.test.kitchen'); return builds.size > before; };
+  const make = () => {
+    const share = new Share(mine, lanes, linked);
+    share.headPollMs = 50;
+    const live: boolean[] = [], refused: string[] = [];
+    share.onLive = (on) => live.push(on);
+    share.onRefused = (why) => refused.push(why);
+    return { share, live, refused };
+  };
+  const cleanup = () => { mine.close(); rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); };
+  return { git, mine, linked, publish, make, cleanup };
+};
+const drop = () => { for (const ws of hosts) ws.terminate(); };
+const soon = async (what: () => boolean, message: string, ms = 12_000) => {
+  for (const end = Date.now() + ms; Date.now() < end && !what();) await new Promise((r) => setTimeout(r, 25));
+  assert.ok(what(), message);
+};
+const resetRoom = () => { repoAnswer = undefined; ownerDown = false; ownerDelay = 0; forwardedAnswer = false; acceptLinked = false; linkedFor = { id: 'p_jip', name: 'Jip' }; };
+
+test('a project joined on its canvas and moved to a branch of another history is held: nothing streams, nothing uploads, it asks again, and carries on once back', async () => {
+  const p = linkedProject();
+  acceptLinked = true;
   repoAnswer = 'same';
-  const share = new Share(mine, new Lanes(mine), linked);
-  share.headPollMs = 50;
-  const refused: string[] = [];
-  share.onRefused = (why) => refused.push(why);
-  const asks = ownerAsks, joined = joins;
+  let { share, live, refused } = p.make();
   share.start();
   try {
-    await until(() => joins === joined + 1, 'dialed');
-    assert.equal(ownerAsks, asks + 1);
-    // The room cannot be asked before the redial: it dials anyway, so a slow room never stops people sharing.
-    ownerDown = true;
-    await until(() => joins === joined + 2, 'redialed without an answer');
-    assert.equal(ownerAsks, asks + 2, 'asked before redialing');
-    assert.equal(share.stopped, false);
-    // The lane goes to an orphan branch (gh-pages) and the line drops: the canvas says another history. Held, not
-    // stopped, never offered a canvas of its own, and nothing dialed.
-    git('checkout', '-q', '--orphan', 'pages'); git('commit', '-qm', 'pages');
-    ownerDown = false;
+    await soon(() => share.status.connected, 'welcomed');
+    assert.deepEqual(live, [true], 'the stream starts with the welcome');
+    // Kept: the claim the room said belongs.
+    assert.ok(JSON.parse(p.mine.meta('share-joined:c1:lane_held00001:host_mac')!).claim);
+    assert.equal(await p.publish(share), true, 'a build goes up while welcomed');
+    // The lane goes to an orphan branch (gh-pages) and the line drops: the canvas says another history.
+    p.git('checkout', '-q', '--orphan', 'pages'); p.git('commit', '-qm', 'pages');
     repoAnswer = 'other';
-    await until(() => !!share.status.repoHeld, 'held');
+    drop();
+    await soon(() => !!share.status.repoHeld, 'held');
+    assert.deepEqual(live, [true, false], 'the stream stops with the line');
     assert.equal(share.stopped, false);
-    assert.equal(share.status.repoOther, undefined);
-    assert.match(share.status.problem ?? '', /another history/);
+    assert.equal(share.status.repoOther, undefined, 'not offered a canvas of its own');
     assert.deepEqual(refused, []);
-    const heldAt = joins;
-    await new Promise((r) => setTimeout(r, 300));
-    assert.equal(joins, heldAt, 'nothing dialed while held');
-    // Back on main: HEAD moved, so it asks at once and dials again.
+    assert.equal(await p.publish(share), false, 'no build goes up while held');
+    // HEAD unchanged: asked again once the wait has passed, and still held.
+    const asked = ownerAsks, dialed = joins;
+    await soon(() => ownerAsks > asked, 'asked again with HEAD unchanged');
+    assert.ok(share.status.repoHeld);
+    // A room that cannot answer while it is held: still held, not dialed.
+    ownerDown = true;
+    const down = ownerAsks;
+    await soon(() => ownerAsks > down, 'asked while the room is down');
+    await new Promise((r) => setTimeout(r, 100));
+    assert.ok(share.status.repoHeld, 'a failed ask keeps it held');
+    assert.equal(joins, dialed, 'nothing dialed while held');
+    // Back on main: HEAD moved, so it asks at once, dials, and streams again.
+    ownerDown = false;
     repoAnswer = 'same';
-    git('checkout', '-q', 'main');
-    await until(() => joins > heldAt, 'dials again once back');
+    p.git('checkout', '-q', 'main');
+    await soon(() => share.status.connected, 'welcomed again');
     assert.equal(share.status.repoHeld, undefined);
-    assert.equal(share.stopped, false);
+    assert.deepEqual(live, [true, false, true]);
+    share.stop();
+    // The daemon restarts while the lane sits on the orphan branch: held at its first start, not stopped.
+    p.git('checkout', '-q', 'pages');
+    repoAnswer = 'other';
+    ({ share, live, refused } = p.make());
+    share.start();
+    await soon(() => !!share.status.repoHeld, 'held at first start');
+    assert.deepEqual(live, []);
+    assert.deepEqual(refused, []);
+    // Held, then its link is revoked: it stops for good.
+    linkedFor = 'revoked';
+    await soon(() => share.stopped, 'stopped once revoked');
+    assert.match(share.status.problem ?? '', /revoked/);
+    assert.equal(share.status.repoHeld, undefined);
+    assert.equal(await p.publish(share), false, 'no build goes up once stopped');
   } finally {
     share.stop();
-    repoAnswer = undefined;
-    ownerDown = false;
-    mine.close();
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(repo, { recursive: true, force: true });
+    resetRoom();
+    p.cleanup();
   }
+});
+
+test('the canvas is not this project’s: joined with no proof, or with the very claim the room now calls another, it stops and offers a canvas of its own', async () => {
+  // Joined while the room could not be asked: nothing kept proves it belonged.
+  const a = linkedProject('host_failopen');
+  acceptLinked = true;
+  ownerDown = true;
+  const first = a.make();
+  first.share.start();
+  try {
+    await soon(() => first.share.status.connected, 'joined, failing open');
+    assert.deepEqual(JSON.parse(a.mine.meta('share-joined:c1:lane_held00001:host_failopen')!), {});
+    ownerDown = false;
+    repoAnswer = 'other';
+    drop();
+    await soon(() => first.share.stopped, 'stopped');
+    assert.equal(first.share.status.repoOther, true);
+    assert.equal(first.share.status.repoHeld, undefined);
+  } finally { first.share.stop(); resetRoom(); a.cleanup(); }
+  // Joined an open canvas (no repository yet), which took another repository since: same HEAD, so not this one's.
+  const b = linkedProject('host_open');
+  acceptLinked = true;
+  repoAnswer = 'open';
+  const second = b.make();
+  second.share.start();
+  try {
+    await soon(() => second.share.status.connected, 'joined an open canvas');
+    repoAnswer = 'other';
+    drop();
+    await soon(() => second.share.stopped, 'stopped');
+    assert.equal(second.share.status.repoOther, true);
+  } finally { second.share.stop(); resetRoom(); b.cleanup(); }
+});
+
+test('a Mac shared since before it kept a record, told another repository, is held when the room says it has sent things there', async () => {
+  const p = linkedProject('host_upgraded');
+  repoAnswer = 'other';
+  forwardedAnswer = true;
+  const { share, refused } = p.make();
+  share.start();
+  try {
+    await soon(() => !!share.status.repoHeld, 'held');
+    assert.equal(share.stopped, false);
+    assert.deepEqual(refused, []);
+  } finally { share.stop(); resetRoom(); p.cleanup(); }
+});
+
+test('while it first asks the room, nothing streams and no build goes up', async () => {
+  const p = linkedProject('host_asking');
+  acceptLinked = true;
+  ownerDelay = 400;
+  repoAnswer = 'same';
+  const { share, live } = p.make();
+  share.start();
+  try {
+    assert.equal(await p.publish(share), false);
+    assert.deepEqual(live, []);
+    await soon(() => share.status.connected, 'welcomed');
+    assert.deepEqual(live, [true]);
+  } finally { share.stop(); resetRoom(); p.cleanup(); }
 });
 
 test('stopped by its gate, a share lets go of everything it ran; stopped while its gate asks, it says and dials nothing', async () => {

@@ -401,6 +401,15 @@ test('a linked Mac asks before it shares: another repository is told so, and an 
   assert.equal((await ask(annasMac, withLib, 'zwaailicht')).repo, 'same');
   assert.deepEqual(await w.deps.dir.canvasRepo(canvas.id), repoOf('a').roots);
   assert.equal((await ask(annasMac, lib)).repo, 'other', 'the library on its own is still another repository');
+  // Told another repository, a Mac also hears whether it has sent this canvas anything (an upgraded Mac is held, not
+  // stopped). The room is asked only then.
+  const asked: string[] = [];
+  w.deps.forwarded = async (canvasId, host) => { asked.push(`${canvasId} ${host}`); return true; };
+  assert.equal(((await ask(annasMac, lib)) as { forwarded?: boolean }).forwarded, true);
+  assert.equal(((await ask(jipsMac, a, 'zwaailicht')) as { forwarded?: boolean }).forwarded, undefined);
+  assert.equal(asked.length, 1);
+  w.deps.forwarded = async () => { throw new Error('room down'); };
+  assert.equal(((await ask(annasMac, lib)) as { forwarded?: boolean }).forwarded, undefined, 'unknown counts as no');
 });
 
 test('a Mac closes its own link with its own secret, and nothing else; a failed close is said, and asked again', async () => {
