@@ -21,3 +21,4 @@ export * from './status-words.ts';
 export * from './changes.ts';
 export * from './together.ts';
 export * from './version-names.ts';
+export * from './repo.ts';

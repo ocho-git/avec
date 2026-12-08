@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -52,6 +54,9 @@ let stray: object | undefined;
 /** Who `/api/host/owner` says the Mac is linked for; 'revoked' answers 401. And how often a Mac tried to join. */
 let linkedFor: { id: string; name: string; email?: string } | 'revoked' = { id: 'p_jip', name: 'Jip' };
 let joins = 0;
+/** What `/api/host/owner` says of the asking project's repository, and the claim and name it was sent. */
+let repoAnswer: string | undefined;
+let repoSent: { repo?: string; project?: string } = {};
 /** Whom the stand-in's welcome names as the Mac's owner. */
 let welcomeAs: Person = jip;
 
@@ -60,7 +65,8 @@ before(async () => {
   http = createServer(async (req, res) => {
     if (req.url === '/api/host/owner') {
       if (!allowed(req.headers) || linkedFor === 'revoked') return void res.writeHead(401).end();
-      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ canvas: 'c1', owner: linkedFor }));
+      repoSent = { repo: req.headers['x-avec-repo'] as string | undefined, project: req.headers['x-avec-project'] as string | undefined };
+      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ canvas: 'c1', owner: linkedFor, ...(repoAnswer ? { repo: repoAnswer } : {}) }));
     }
     const build = /^\/c\/c1\/builds\/(v_[A-Za-z0-9]+)(?:\?host=[A-Za-z0-9_]+)?$/.exec(req.url ?? '')?.[1];
     if (build) {
@@ -481,6 +487,39 @@ test('a share welcomed under the owner before stops the moment its owner names s
     share.stop();
     mine.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a project of another repository than its canvas holds never joins: told plainly, nothing goes up', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'avec-share-repo-'));
+  const repo = mkdtempSync(join(tmpdir(), 'avec-share-repo-git-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@x' } }).trim();
+  git('init', '-q', '-b', 'main'); writeFileSync(join(repo, 'a'), 'a'); git('add', '-A'); git('commit', '-qm', 'one');
+  const mine = new Store(dir);
+  mine.setMeta('macOwner', 'p_jip');
+  const lanes = new Lanes(mine);
+  mine.append({ kind: 'system' }, { type: 'lane.registered', lane: { id: 'lane_repo00001', title: 'Kitchen app', platform: 'web', repoRoot: repo, branch: 'main', owner: 'p_local', createdAt: 0 } });
+  const linked: ShareConfig = { url: config.url, canvasId: 'c1', host: 'host_mac', token: secret, laneId: 'lane_repo00001' };
+  const before = { joins, head: room.head };
+  repoAnswer = 'other';
+  const share = new Share(mine, lanes, linked);
+  share.start();
+  try {
+    await until(() => share.stopped && !!share.status.repoOther, 'refused');
+    assert.match(share.status.problem ?? '', /another repository/);
+    // It said which repository it is: its root commit, hashed, and the project's name.
+    const root = git('rev-list', '--max-parents=0', 'HEAD');
+    assert.equal(repoSent.repo, createHash('sha256').update(`avec-repo-root:${root}`).digest('hex'));
+    assert.equal(decodeURIComponent(repoSent.project ?? ''), 'Kitchen app');
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(joins, before.joins, 'it never opened the room’s socket');
+    assert.equal(room.head, before.head, 'nothing went up');
+  } finally {
+    share.stop();
+    repoAnswer = undefined;
+    mine.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
   }
 });
 

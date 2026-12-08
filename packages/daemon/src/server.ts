@@ -49,7 +49,7 @@ import { Levels } from './levels.ts';
 /** What the owner of a shared project commits, together. */
 const PROJECT_FILES = ['.avec/project.json', '.avec/.gitignore'];
 import { Comparisons } from './compare.ts';
-import { ShareLink, projectShare, savedShares, saveShareConfig } from './share-link.ts';
+import { ShareLink, forgetShareConfig, projectShare, savedShares, saveShareConfig } from './share-link.ts';
 import { readProjectFile, writeProjectFile } from './project-file.ts';
 import { clearOldStills, convertStills, type Converted } from './keep.ts';
 import { rescaleHelper } from './rescale.ts';
@@ -1087,11 +1087,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (req.method === 'POST' && action) {
           if (other) return json(res, 409, { error: 'Another project is waiting for its approval on avec.dev. Finish or cancel that first.' });
           if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'Expected JSON.' });
-          await readJson(req);
-          if (action === 'start') { if (!share) {
+          const asked = await readJson(req).catch(() => ({} as Record<string, unknown>));
+          // To a canvas of its own: the project's repository is another than its canvas holds (share.ts REPO_OTHER).
+          // Its link there is forgotten here, never resumed; nothing it sent is taken back.
+          if (action === 'start' && asked.own === true) {
+            if (share) deactivateShare(laneId);
+            forgetShareConfig(store.dir, laneId);
+            link.start(laneId, undefined, lane.repoRoot, true);
+          } else if (action === 'start') { if (!share) {
             const saved = projectShare(store.dir, laneId);
             if (saved) { const config = { ...saved, paused: false }; saveShareConfig(store.dir, config); activateShare(config); }
-            else link.start(laneId, readProjectFile(lane.repoRoot, rooms)?.canvas);
+            else link.start(laneId, readProjectFile(lane.repoRoot, rooms)?.canvas, lane.repoRoot);
           } }
           else if (action === 'cancel') link.cancel();
           else { if (link.laneId === laneId) link.cancel(); if (share) { lanes.keepOwner(share.config.canvasId); saveShareConfig(store.dir, { ...share.config, paused: true }); deactivateShare(laneId); } }

@@ -4,7 +4,7 @@ import type { Route } from '../../route.ts';
 import { forgetKeptCanvases } from '../../store/logcache.ts';
 import { Home } from './Home.tsx';
 import { Landing } from './Landing.tsx';
-import { destination, quickApproval, suggestedCanvas, suggestedProject } from './share-flow.ts';
+import { destination, fits, quickApproval, suggestedCanvas, suggestedProject, type Fit } from './share-flow.ts';
 import { SignIn, type SignedIn } from './SignIn.tsx';
 
 /** What a friend reads first, on the sign-in screen. */
@@ -30,6 +30,14 @@ export async function signOutEverywhere(api: RoomApi): Promise<void> {
   // This browser's kept canvases go too; other browsers' are kept for that person only, and unused by anyone else.
   await forgetKeptCanvases();
   location.assign('/');
+}
+
+/** Why a canvas is not offered to this project, in the words the approve page uses. */
+function misfitReason(fit: Fit | undefined, claim: 'roots' | 'none' | 'shallow' | 'old' | undefined): string {
+  if (fit === 'other') return 'Holds another repository';
+  if (claim === 'old') return 'Update Avec on this Mac to share here';
+  if (claim === 'shallow') return 'A shallow clone cannot be checked';
+  return 'Commit first to share here';
 }
 
 /** How long ago, in words: "just now", "4 minutes ago". */
@@ -176,7 +184,13 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
   const [wanted] = useState(() => suggestedCanvas(location.search));
   // Where this page was opened from, read once: the one-click page is only for a link from this Mac's own canvas.
   const [cameFrom] = useState(() => document.referrer);
-  const first = destination(me?.canvases ?? [], suggested, wanted);
+  // Sent by the Mac when this project goes to a canvas of its own (its repository is not the one its canvas holds).
+  const [own] = useState(() => new URLSearchParams(location.search).get('new') === '1');
+  // How the asking project fits each canvas, as the room says it; the room refuses a misfit whatever is picked here.
+  const [fit, setFit] = useState<Record<string, Fit> | undefined>(undefined);
+  const [claim, setClaim] = useState<'roots' | 'none' | 'shallow' | 'old' | undefined>(undefined);
+  const [replacing, setReplacing] = useState<string | null>(null);
+  const first = destination(me?.canvases ?? [], suggested, wanted, undefined, own);
   const [pick, setPick] = useState<string>(first.pick);
   const [choose, setChoose] = useState(first.choose);
   const [name, setName] = useState(first.name);
@@ -196,10 +210,17 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
     }
     void api.linkInfo(code).then((answer) => {
       setHost(answer.ok ? { name: answer.value.hostName, ...(answer.value.createdAt ? { createdAt: answer.value.createdAt } : {}) } : { problem: answer.reason });
+      if (answer.ok && answer.value.fit) {
+        setFit(answer.value.fit);
+        setClaim(answer.value.claim);
+        const fitted = destination(me.canvases, suggested, wanted, answer.value.fit, own);
+        setPick(fitted.pick);
+        setChoose((c) => c || fitted.choose);
+      }
       // A link someone else started, an old one, or one from anywhere but this Mac's canvas: the full page, with the choice.
       if (!answer.ok || !quickApproval({ referrer: cameFrom, search: location.search, ...(answer.value.createdAt ? { createdAt: answer.value.createdAt } : {}) })) setChoose(true);
     });
-  }, [api, code, me, suggested, wanted, cameFrom]);
+  }, [api, code, me, suggested, wanted, cameFrom, own]);
 
   if (!me) {
     return (
@@ -227,7 +248,7 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
       setBusy(false);
       return;
     }
-    const answer = await api.approveLink(code, canvas.id);
+    const answer = await api.approveLink(code, canvas.id, replacing === canvas.id);
     setBusy(false);
     if (answer.ok) setDone(canvas);
     else setProblem(answer.reason);
@@ -278,13 +299,20 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
           ) : (
           <fieldset className="account-choices">
             <legend className="account-label">To which project</legend>
-            {me.canvases.map((c) => (
-              <label key={c.id} className="account-choice">
-                <input type="radio" name="canvas" value={c.id} checked={pick === c.id} onChange={() => setPick(c.id)} />
-                <span>{c.name}</span>
-                {c.role !== 'owner' && <span className="account-quiet">Not yours</span>}
-              </label>
-            ))}
+            {me.canvases.map((c) => {
+              // A canvas that holds another repository is not an ordinary choice: the room would refuse it.
+              const misfit = !fits(fit, c.id) && replacing !== c.id;
+              return (
+                <label key={c.id} className="account-choice" data-misfit={misfit || undefined}>
+                  <input type="radio" name="canvas" value={c.id} checked={pick === c.id} disabled={misfit} onChange={() => setPick(c.id)} />
+                  <span>{c.name}</span>
+                  {misfit ? <span className="account-quiet">{misfitReason(fit?.[c.id], claim)}</span> : c.role !== 'owner' && <span className="account-quiet">Not yours</span>}
+                  {misfit && fit?.[c.id] === 'other' && claim === 'roots' && c.role === 'owner' && (
+                    <button type="button" className="link" onClick={() => { setReplacing(c.id); setPick(c.id); }}>Replace…</button>
+                  )}
+                </label>
+              );
+            })}
             <label className="account-choice">
               <input type="radio" name="canvas" value="new" checked={pick === 'new'} onChange={() => setPick('new')} />
               <span>A new project</span>
@@ -294,9 +322,16 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
             )}
           </fieldset>
           )}
+          {replacing && pick === replacing && (
+            <div className="account-warning" role="alert">
+              <p><strong>{me.canvases.find((c) => c.id === replacing)?.name} holds another repository.</strong> If it holds this one instead, every Mac sharing that other repository to it is refused from its next share, and has to share to a canvas of its own. What they already sent stays, and nothing is deleted.</p>
+              <p>Only do this if this project really replaced that one, for example after its history was rewritten.</p>
+              <button type="button" className="link" onClick={() => { setReplacing(null); setPick('new'); }}>Keep it as it is</button>
+            </div>
+          )}
           <div className="account-row">
             <button type="submit" className="account-button" disabled={busy || (pick === 'new' && !name.trim())}>
-              {busy ? 'Approving' : 'Approve this Mac'}
+              {busy ? 'Approving' : replacing && pick === replacing ? 'Replace its repository and approve' : 'Approve this Mac'}
             </button>
           </div>
           {problem && <p className="account-problem" role="alert">{problem}</p>}

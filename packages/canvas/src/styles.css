@@ -3052,6 +3052,32 @@ button:disabled {
   background: var(--press);
 }
 
+/* The approve page: a canvas that holds another repository is shown, but not as a choice. */
+.account-choice[data-misfit] > span:first-of-type {
+  color: var(--dim);
+}
+
+.account-choice[data-misfit] .link {
+  margin-left: auto;
+}
+
+/* The owner replacing a canvas's repository on purpose: said plainly before the yes. */
+.account-warning {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--red);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.account-warning p {
+  margin: 0;
+}
+
 .account-choices {
   display: flex;
   flex-direction: column;

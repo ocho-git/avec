@@ -1,8 +1,9 @@
 // Local-only linking coordinator. Device and host credentials never go to the canvas page.
-import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { readShareConfig, type ShareConfig } from './share.ts';
+import { repoClaim } from './git.ts';
 
 export type LinkState =
   | { phase: 'idle' }
@@ -16,18 +17,25 @@ export class ShareLink {
   state: LinkState = { phase: 'idle' };
   #abort?: AbortController;
   #canvas: string | undefined;
+  #repoRoot: string | undefined;
+  #own = false;
   private home: string; private rooms: string; private activate: (config: ShareConfig) => void;
   private request: typeof fetch; private interval: number;
   constructor(home: string, rooms: string, activate: (config: ShareConfig) => void, request: typeof fetch = fetch, interval = 2000) {
     this.home = home; this.rooms = rooms; this.activate = activate; this.request = request; this.interval = interval;
   }
 
-  /** `canvas`: the one the project's committed file names, suggested on the approve page. */
-  start(laneId: string, canvas?: string): void {
+  /**
+   * `canvas`: the one the project's committed file names, suggested on the approve page. `repoRoot`: the project's
+   * checkout, whose repository goes with the ask (the room checks it on approval). `own`: to a new canvas of its own.
+   */
+  start(laneId: string, canvas?: string, repoRoot?: string, own = false): void {
     if (this.state.phase === 'starting' || this.state.phase === 'waiting') return;
     this.cancel();
     this.laneId = laneId;
-    this.#canvas = canvas;
+    this.#canvas = own ? undefined : canvas;
+    this.#repoRoot = repoRoot;
+    this.#own = own;
     const abort = this.#abort = new AbortController();
     this.state = { phase: 'starting' };
     void this.#run(abort).catch(error => {
@@ -42,13 +50,15 @@ export class ShareLink {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
       signal: AbortSignal.any([abort.signal, AbortSignal.timeout(15_000)]), redirect: 'error',
     });
-    const started = await ask('/api/link/start', { name: hostname().replace(/\.local$/, '') });
+    const repo = this.#repoRoot ? await repoClaim(this.#repoRoot) : undefined;
+    const started = await ask('/api/link/start', { name: hostname().replace(/\.local$/, ''), ...(repo ? { repo } : {}) });
     if (!started.ok) throw Error(`Sharing could not start (${started.status}). Try again.`);
     const link = await started.json() as { device: string; url: string; expires: number };
     if (typeof link.device !== 'string' || !Number.isFinite(link.expires) || new URL(link.url).origin !== origin) throw Error('The sharing service returned an invalid link.');
     if (abort.signal.aborted) return;
     const url = new URL(link.url);
     if (this.#canvas) url.searchParams.set('canvas', this.#canvas);
+    if (this.#own) url.searchParams.set('new', '1');
     this.state = { phase: 'waiting', url: url.href, expires: link.expires };
     while (Date.now() < link.expires) {
       await new Promise<void>(resolve => {
@@ -81,6 +91,14 @@ export function saveShareConfig(home: string, config: ShareConfig): void {
     chmodSync(temp, 0o600); renameSync(temp, file);
   }
 }
+/** Forgets a project's saved link, so it is not resumed: it goes to a canvas of its own next (`start` with `own`). */
+export function forgetShareConfig(home: string, laneId: string): void {
+  for (const name of [`share-${laneId}.json`, 'share.json']) {
+    const file = join(home, name);
+    try { if ((JSON.parse(readFileSync(file, 'utf8')) as ShareConfig).laneId === laneId) rmSync(file); } catch { /* None kept. */ }
+  }
+}
+
 export function projectShare(home: string, laneId: string): ShareConfig | undefined {
   const file = join(home, `share-${laneId}.json`);
   if (!existsSync(file)) return;

@@ -211,8 +211,11 @@ async function owner(mac: Mac, method: string, path: string, body?: unknown): Pr
 }
 const localPage = (mac: Mac) => new Page(`${mac.name}'s own page`, `ws://127.0.0.1:${mac.port}/sync`, { 'x-avec-owner': mac.ownerKey }, 'local');
 
-/** A web project whose build is a tiny server showing one button: the stand-in for a real build. */
-async function project(mac: Mac, title: string, button: string): Promise<{ root: string; webPort: number }> {
+/**
+ * A web project whose build is a tiny server showing one button: the stand-in for a real build. `from`: a checkout of
+ * the canvas's repository whose history it continues (a canvas holds one repository's projects).
+ */
+async function project(mac: Mac, title: string, button: string, from?: string): Promise<{ root: string; webPort: number }> {
   const root = join(scratch, title);
   mkdirSync(join(root, '.avec'), { recursive: true });
   const webPort = await freePort();
@@ -222,7 +225,9 @@ async function project(mac: Mac, title: string, button: string): Promise<{ root:
   writeFileSync(join(root, '.avec/map.json'), JSON.stringify({ version: 1, app: { name: title, web: { origin: `http://127.0.0.1:${webPort}`, command: [process.execPath, 'server.mjs'], build: ['/usr/bin/true'], discover: false } },
     screens: [{ id: 'Home', title: 'Home', source: 'server.mjs', states: [{ id: 'desktop', title: 'Desktop', web: { path: '/', viewport: { width: 480, height: 320 }, ready: 'main' } }] }], transitions: [], flows: [] }, null, 2));
   const git = (...a: string[]) => execFileSync('git', a, { cwd: root, env: { ...process.env, HOME: mac.home }, stdio: 'ignore' });
-  git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'one');
+  git('init', '-q', '-b', 'main');
+  if (from) { git('fetch', '-q', from, 'main'); git('reset', '-q', '--soft', 'FETCH_HEAD'); }
+  git('add', '-A'); git('commit', '-qm', 'one');
   return { root, webPort };
 }
 
@@ -412,14 +417,25 @@ try {
   const built = await annaRoom.find('the new still', (e) => e.op.type === 'frame.captured' && e.op.frame.laneId === laneId && e.op.frame.versionId !== frame.op.frame.versionId, 60_000);
   check('the friend sees the result: a still of the version the yes let through', built.op.frame.versionId === card.op.versionId, `${built.op.frame.versionId} vs ${card.op.versionId}`);
 
-  // 7. The friend's Mac hosts a project of hers on the same canvas; the owner comments there from the room.
+  // 7. The friend's Mac hosts a project of hers on the same canvas, from the same repository (a canvas holds one
+  // repository's projects); the owner comments there from the room.
   const annaLocal = await localPage(annaMac).open();
-  const garden = await project(annaMac, 'Garden', 'Water');
+  const garden = await project(annaMac, 'Garden', 'Water', kitchen.root);
   const annaLane = await lane(annaMac, annaLocal, garden.root);
   const annaShare = await share(annaMac, annaLane.id, anna, canvas.id);
   check('the friend links her Mac as a member', /^host_/.test(annaShare.host) && annaShare.host !== jipShare.host);
   const gardenAtRoom = await jipRoom.find('her project', (e) => e.op.type === 'lane.registered' && e.op.lane.title === 'Garden');
   check('the owner\'s page at the room gets her project, hosted by her Mac', gardenAtRoom.op.lane.host === annaShare.host);
+  // An unrelated repository of hers is not linked onto that canvas, whoever approves it: the room refuses it.
+  const shed = await project(annaMac, 'Shed', 'Paint');
+  const shedLane = await lane(annaMac, annaLocal, shed.root);
+  await owner(annaMac, 'POST', `/projects/${shedLane.id}/share/start`, {});
+  const shedWaits = await until('the unrelated project\'s link code', async () => { const s = await owner(annaMac, 'GET', `/projects/${shedLane.id}/share`); return s.phase === 'waiting' && s; });
+  const shedCode = new URL(shedWaits.url).searchParams.get('code')!;
+  const shedFit = await api(anna, 'GET', `/api/link/${shedCode}`);
+  const shedRefused = await api(jip, 'POST', '/api/link/approve', { user: shedCode, canvas: canvas.id }).then(() => 'approved', (e: Error) => e.message);
+  check('another repository is refused on the canvas by the room, and the approve page is told so', shedFit.fit?.[canvas.id] === 'other' && /409 .*another repository/.test(shedRefused), JSON.stringify({ fit: shedFit.fit, shedRefused }));
+  await owner(annaMac, 'POST', `/projects/${shedLane.id}/share/cancel`, {});
   const onHers = thread(gardenAtRoom.op.lane.id, 'Lovely. Could the button be green?');
   const ownerComment = await jipRoom.propose(onHers);
   check('the owner comments on her project', ownerComment.t === 'ack', JSON.stringify(ownerComment));
