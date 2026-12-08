@@ -7283,21 +7283,33 @@ button:disabled {
   white-space: nowrap;
 }
 
-.trusted-stop {
+.trusted-actions {
   grid-column: 2;
   grid-row: 1;
+  display: flex;
+  gap: 12px;
 }
 
 .trusted-meta,
-.trusted-again {
+.trusted-note {
   grid-column: 1 / -1;
   font-size: 12px;
   line-height: 17px;
   color: var(--dim);
-  font-variant-numeric: tabular-nums;
 }
 
-.trusted-again {
+.trusted-code {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+/* Nobody named its person: the code is what the owner tells it by. */
+.trusted-code[data-strong] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.trusted-note {
   color: var(--text);
 }
 

@@ -148,7 +148,7 @@ export class Share {
     try {
       for (const hash of JSON.parse(this.#store.meta(`share-aside:${this.config.canvasId}`) ?? '[]') as string[]) if (typeof hash === 'string') this.#stepAside.add(hash);
     } catch { /* None kept. */ }
-    if (this.#stepAside.size) this.#later(this.pictureRetryMs, () => void this.#retryAside());
+    if (this.#stepAside.size) this.#asideLater();
     // Who the room links this Mac for, asked over plain HTTP before joining it: a Mac whose owner has not said yes to
     // that person never opens the room's socket, so nothing comes down, nothing goes up, and no member sees it online.
     if (this.config.dev) return this.#connect();
@@ -481,7 +481,7 @@ export class Share {
       console.error(`${new Date().toISOString()} a picture could not be sent after ${tries} tries; its entry goes up without it and the picture is tried again later: ${message}`);
       this.#stepAside.add(hash);
       this.#saveAside();
-      this.#later(this.pictureRetryMs, () => void this.#retryAside());
+      this.#asideLater();
     }
   }
 
@@ -498,14 +498,20 @@ export class Share {
     this.#store.setMeta(`share-aside:${this.config.canvasId}`, JSON.stringify([...this.#stepAside]));
   }
 
+  #asideTimer = false;
+  /** One wait at a time for the pictures that stepped aside, however many stepped aside meanwhile. */
+  #asideLater(): void {
+    if (this.#asideTimer || this.#stopped) return;
+    this.#asideTimer = true;
+    this.#later(this.pictureRetryMs, () => { this.#asideTimer = false; void this.#retryAside(); });
+  }
+
   async #retryAside(): Promise<void> {
-    // Nothing goes up before the room's welcome has said whose Mac this is there (`knowRoom`): asked again later.
-    if (!this.#welcomed) {
-      if (this.#stepAside.size && !this.#stopped) this.#later(this.pictureRetryMs, () => void this.#retryAside());
-      return;
-    }
     for (const hash of [...this.#stepAside]) {
       if (this.#stopped) return;
+      // Nothing goes up before the room's welcome has said whose Mac this is there (`knowRoom`), nor after its socket
+      // closed: asked again later.
+      if (!this.#welcomed) break;
       try {
         await this.#upload(hash);
         if (hash.startsWith('details:') && !this.#uploaded.has(hash)) continue; // The room keeps none yet: asked again later.
@@ -516,7 +522,7 @@ export class Share {
         // Still not: tried again on the next round.
       }
     }
-    if (this.#stepAside.size && !this.#stopped) this.#later(this.pictureRetryMs, () => void this.#retryAside());
+    if (this.#stepAside.size && !this.#stopped) this.#asideLater();
   }
 
   /**

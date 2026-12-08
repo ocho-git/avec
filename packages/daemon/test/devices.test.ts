@@ -256,3 +256,28 @@ test('a browser trusted before its id was its person’s is labelled to trust ag
   const fresh = offerAndTrust(t, jip);
   assert.equal(t.devices.list().find((d) => d.id === fresh.id)?.trustAgain, undefined);
 });
+
+test('the same browser trusted again under its new id: its old entry goes; another browser of the same person stays', () => {
+  const t = setup();
+  const b = browser('p_anna');
+  const other = browser('p_anna');
+  const oldId = 'dv_000000000000000000000001';
+  const otherOld = 'dv_000000000000000000000002';
+  t.store.trustDevice({ id: oldId, personId: 'p_anna', name: 'Old', publicKey: b.key });
+  t.store.trustDevice({ id: otherOld, personId: 'p_anna', name: 'Other', publicKey: other.key });
+  t.fromRoom(anna, { type: 'device.offered', personId: 'p_anna', deviceId: b.id, publicKey: b.key, name: 'Safari' });
+  t.devices.trust(b.id);
+  const ids = t.devices.list().filter((d) => d.trusted).map((d) => d.id).sort();
+  assert.deepEqual(ids, [b.id, otherOld].sort());
+  assert.equal(t.devices.list().find((d) => d.id === otherOld)?.trustAgain, true);
+});
+
+test('a trusted browser is listed with its person’s name as the room gave it, kept after the room forgets the offer', () => {
+  const t = setup();
+  const b = offerAndTrust(t, anna);
+  assert.equal(t.devices.list().find((d) => d.id === b.id)?.person, 'Anna');
+  // Kept with the trust, for when the room no longer lists the offer (another canvas, a new room).
+  assert.equal(t.store.meta('personName:p_anna'), 'Anna');
+  t.store.trustDevice({ id: 'dv_000000000000000000000003', personId: 'p_nobody', name: 'Edge', publicKey: browser('p_nobody').key });
+  assert.equal(t.devices.list().find((d) => d.id === 'dv_000000000000000000000003')?.person, undefined, 'never named: unknown');
+});
