@@ -9,7 +9,7 @@
       "name": "avec",
       "source": "./packages/plugin",
       "description": "Connects a Claude Code session to the Avec canvas on this Mac: each turn becomes a version, and comments tagged @claude reach the session.",
-      "version": "0.5.3"
+      "version": "0.5.4"
     }
   ]
 }

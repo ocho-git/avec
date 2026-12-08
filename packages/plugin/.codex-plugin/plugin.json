@@ -1,6 +1,6 @@
 {
   "name": "avec",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Connect Codex to the Avec canvas: turn snapshots, addressed comments, screenshots and build checks.",
   "skills": "./skills",
   "mcpServers": "./codex.mcp.json",
