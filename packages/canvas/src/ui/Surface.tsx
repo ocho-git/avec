@@ -1,9 +1,9 @@
 import { WebFrame, type WebControls } from './WebFrame.tsx';
 import { WebRowHead } from './WebRow.tsx';
-import { PlayIcon } from './icons.tsx';
+import { CommentsIcon, PlayIcon } from './icons.tsx';
 import { activateWebFrame } from '../model/web.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties } from 'react';
-import { versionName, type CanvasState, type Frame, type Id, type Lane, type Media } from '@avec/protocol';
+import { versionName, type CanvasState, type Frame, type Id, type Lane, type Media, type Rect } from '@avec/protocol';
 import { CHROME_HEIGHT, detailFor, frameLines, type Detail } from '../chrome.ts';
 import { imageUrl, pickDensity, pickWidth, pictureBudget, withinBudget } from '../images.ts';
 import type { Layout, PlacedFrame } from '../layout/index.ts';
@@ -59,6 +59,17 @@ interface SurfaceProps {
   insets: Insets;
   selection: Selection | null;
   onSelect(selection: Selection | null): void;
+  /** The overview: open threads inside each collapsed stack, and the stack the keyboard is on, by place key. */
+  stackOpen?: ReadonlyMap<string, number>;
+  stackFocus?: string | null;
+  /** A stack took the keyboard's focus (a screen reader, or the Tab key), or was activated, by its place key. */
+  onStackFocus?(key: string): void;
+  onStackOpen?(key: string): void;
+  /**
+   * The overview's move: a stack opening fans its stills out from where it was (a rect in page pixels), and closing
+   * settles back into it. A new `seq` cancels the one before; none under reduced motion.
+   */
+  motion?: { kind: 'open' | 'close'; key: string; rect?: Rect | undefined; seq: number } | null;
   /** The frames on the page now (and a margin round it), each time that changes. */
   onVisible?(frames: readonly Frame[]): void;
   pins: readonly PinView[];
@@ -325,16 +336,99 @@ export function Surface(props: SurfaceProps) {
 
   // Open each view where it was left, or on a first look at it. Later changes to the layout leave the view alone.
   const lookedAt = useRef<string | null>(null);
+  // The keyboard's stack has the focus too, without the page scrolling under it.
+  useEffect(() => {
+    if (!props.stackFocus || !layout.stacks) return;
+    const el = root.current?.querySelector<HTMLButtonElement>(`.ov-focus[data-ov-key="${CSS.escape(props.stackFocus)}"]`);
+    if (el && document.activeElement !== el) el.focus({ preventScroll: true });
+  }, [props.stackFocus, layout]);
+  const moving = useRef<Animation[]>([]);
+  const moved = useRef(0);
+  const moveFrame = useRef(0);
+  const moveSafety = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /**
+   * A stack opening: its stills come out of where it was, the first state on top; closing, the stack settles back.
+   * The stills are hidden from the commit that places them until the frame they start moving in, two frames on
+   * (culling may add stills in between). Only the next move, or leaving, cancels it: a render in between (a cursor,
+   * the zoom band) does not touch it.
+   */
+  const startMove = useCallback((motion: NonNullable<SurfaceProps['motion']>) => {
+    cancelAnimationFrame(moveFrame.current);
+    clearTimeout(moveSafety.current);
+    const layer = framesLayer.current;
+    if (!layer) return;
+    layer.style.opacity = '0';
+    // A page that draws no frames (in the background) still shows its stills, without the move.
+    moveSafety.current = setTimeout(() => {
+      cancelAnimationFrame(moveFrame.current);
+      layer.style.opacity = '';
+    }, 300);
+    moveFrame.current = requestAnimationFrame(() => {
+      moveFrame.current = requestAnimationFrame(() => {
+        moveFrame.current = 0;
+        clearTimeout(moveSafety.current);
+        const host = root.current;
+        layer.style.opacity = '';
+        if (!host) return;
+        const ease = 'cubic-bezier(0.2, 0, 0, 1)';
+        const k = controller.viewport.k;
+        const box = host.getBoundingClientRect();
+        const frames = [...layer.querySelectorAll<HTMLElement>('.frame[data-key]')];
+        if (motion.kind === 'open' && motion.rect) {
+          const from = motion.rect;
+          frames.forEach((el, i) => {
+            const r = el.getBoundingClientRect();
+            if (!r.width) return;
+            const s = from.width / r.width;
+            const dx = (from.x - (r.left - box.left)) / k, dy = (from.y - (r.top - box.top)) / k;
+            moving.current.push(el.animate(
+              [{ transformOrigin: '0 0', transform: `translate(${dx}px, ${dy}px) scale(${s})`, opacity: i === 0 ? 1 : 0 }, { transformOrigin: '0 0', transform: 'none', opacity: 1 }],
+              { duration: 280, delay: Math.min(i, 8) * 12, easing: ease, fill: 'backwards' },
+            ));
+          });
+        } else {
+          for (const el of frames) {
+            const own = el.dataset.key === motion.key;
+            moving.current.push(el.animate(
+              own ? [{ transform: 'scale(1.06)', transformOrigin: '50% 50%' }, { transform: 'none', transformOrigin: '50% 50%' }] : [{ opacity: 0 }, { opacity: 1 }],
+              { duration: own ? 240 : 200, easing: ease },
+            ));
+          }
+        }
+      });
+    });
+  }, [controller]);
+  useEffect(() => () => {
+    cancelAnimationFrame(moveFrame.current);
+    clearTimeout(moveSafety.current);
+  }, []);
   useLayoutEffect(() => {
     if (layout.frames.length === 0 && layout.missing.length === 0) return;
     if (lookedAt.current === viewKey || !sized) return;
+    const was = lookedAt.current;
     lookedAt.current = viewKey;
-    const v = savedViewport ?? firstLook(layout, controller.viewSize, insets, latestChange(layout, lane ? state.laneVersions[lane.id] : undefined));
+    // The overview, and a stack opened from it, are fitted to the page (no closer than 100%), unless coming back.
+    const v = savedViewport ?? (layout.lens ? fitRect(layout.bounds, controller.viewSize, insets, 1) : firstLook(layout, controller.viewSize, insets, latestChange(layout, lane ? state.laneVersions[lane.id] : undefined)));
     controller.set(v);
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const motion = props.motion;
+    for (const a of moving.current) a.cancel();
+    moving.current = [];
+    cancelAnimationFrame(moveFrame.current);
+    clearTimeout(moveSafety.current);
+    if (framesLayer.current) framesLayer.current.style.opacity = '';
+    if (!still && motion && motion.seq !== moved.current) {
+      moved.current = motion.seq;
+      startMove(motion);
+    } else if (!still && was !== null && (was.includes(':overview') || viewKey.includes(':overview'))) {
+      // Into the overview and out: a short fade in place of a cut.
+      const a = framesLayer.current?.animate([{ opacity: 0.25 }, { opacity: 1 }], { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+      if (a) moving.current.push(a);
+    }
     setBand(bandOf(v.k));
     setRestK(v.k);
     cull(v, controller.viewSize);
-  }, [layout, viewKey, savedViewport, controller, insets, cull, sized]);
+  }, [layout, viewKey, savedViewport, controller, insets, cull, sized, startMove]);
 
   // The still a drawing is being made on, if any.
   const draftKey = useRef<string | null>(null);
@@ -723,6 +817,8 @@ export function Surface(props: SurfaceProps) {
     setLiveWebKeys((keys) => activateWebFrame(keys, widest.key));
   };
   const shownGroups = useMemo(() => new Set(visible.map((p) => p.groupId)), [visible]);
+  const stacks = useMemo(() => new Map((layout.stacks ?? []).map((s) => [s.key, s])), [layout]);
+  const stackOfGroup = useMemo(() => new Map((layout.stacks ?? []).map((s) => [s.familyId, s])), [layout]);
   // The state object is changed in place; the layout is rebuilt whenever it changes, so it stands in for it here.
   const lines = useMemo(() => {
     const groupTitles = new Map(layout.groups.map((g) => [g.id, g.title]));
@@ -828,6 +924,7 @@ export function Surface(props: SurfaceProps) {
     <div
       className="surface"
       tabIndex={-1}
+      data-lens={layout.lens ? (layout.stacks ? 'stacks' : 'open') : undefined}
       ref={root}
       data-tool={tool === 'select' ? undefined : tool}
       data-dropping={dropping || undefined}
@@ -887,7 +984,8 @@ export function Surface(props: SurfaceProps) {
               {!(first?.frame.web && props.web) && <div className="group-box" aria-hidden="true" />}
               <div className="group-title">
                 <span className="group-pill">{group.title}</span>
-                {props.who && <RowFaces faces={rowFaces(layout.frames.filter((p) => p.groupId === group.id).map((p) => lines.get(p.key)?.who))} />}
+                {stackOfGroup.has(group.id) && <StackCount words={stackOfGroup.get(group.id)!.words} open={props.stackOpen?.get(stackOfGroup.get(group.id)!.key) ?? 0} />}
+                {props.who && <RowFaces faces={rowFaces(stackOfGroup.has(group.id) ? stackOfGroup.get(group.id)!.frames.map((f) => props.who!(f)) : layout.frames.filter((p) => p.groupId === group.id).map((p) => lines.get(p.key)?.who))} />}
                 {first && props.foldNotes?.get(first.frame.subject.screenId) && <span className="group-fold">{props.foldNotes.get(first.frame.subject.screenId)}</span>}
                 {webRow && k >= 0.35 && (
                   <>
@@ -978,7 +1076,9 @@ export function Surface(props: SurfaceProps) {
               key={placed.key}
               placed={placed}
               lines={lines.get(placed.key)!}
-              detail={frameDetail(placed.width * k, k)}
+              // The overview shows the still itself, its name above it and its stack behind it, and nothing else.
+              detail={stacks.size ? 'none' : frameDetail(placed.width * k, k)}
+              stack={stacks.get(placed.key) ? { depth: stacks.get(placed.key)!.depth, focus: props.stackFocus === placed.key } : undefined}
               devicePixels={pictureWidths.get(placed.key) ?? placed.width * sizeK * dpr}
               imageBase={imageBase}
               rounded={platform === 'ios' && placed.frame.source !== 'web'}
@@ -987,6 +1087,28 @@ export function Surface(props: SurfaceProps) {
               scroll={tallFor(placed) ? scrolls.current.get(placed.key) ?? 0 : 0}
               bust={copy}
               behind={props.behind?.has(placed.frame.id)}
+            />
+          );
+        })}
+        {/* The overview's stacks as things the keyboard and a screen reader can be on: each one's name, what it holds and
+            its open threads. The ring is drawn on the still itself (see `.frame[data-focus]`); these take no pointer. */}
+        {layout.stacks?.map((stack) => {
+          const placed = byKey.get(stack.key);
+          if (!placed) return null;
+          const open = props.stackOpen?.get(stack.key) ?? 0;
+          const label = [stack.title, stack.words, open ? `${open} open ${open === 1 ? 'thread' : 'threads'}` : ''].filter(Boolean).join(', ');
+          return (
+            <button
+              key={`focus:${stack.key}`}
+              type="button"
+              className="ov-focus"
+              data-ov-key={stack.key}
+              aria-label={label}
+              aria-expanded={false}
+              tabIndex={(props.stackFocus ?? layout.stacks![0]!.key) === stack.key ? 0 : -1}
+              style={{ left: placed.x, top: placed.y, width: placed.width, height: placed.height }}
+              onFocus={() => props.stackFocus !== stack.key && props.onStackFocus?.(stack.key)}
+              onClick={() => props.onStackOpen?.(stack.key)}
             />
           );
         })}
@@ -1088,7 +1210,8 @@ export function Surface(props: SurfaceProps) {
         ))}
         {selection?.kind === 'place' && <div className="pin" data-look="draft" style={{ left: selection.x, top: selection.y, '--stack': 0 } as CSSProperties} />}
         <AgentCursors state={state} laneId={lane?.id} layout={layout} pins={pins} />
-        {props.presence && <SpeakingCursors hub={props.presence} view={layout.view} speaking={props.speaking} faces={props.cursorFaces} />}
+        {/* Inside an open stack nobody's place is said (see presenceView): no cursors there. */}
+        {props.presence && !(layout.lens && !layout.stacks) && <SpeakingCursors hub={props.presence} view={layout.lens ? 'map' : layout.view} speaking={props.speaking} faces={props.cursorFaces} />}
       </div>
     </div>
   );
@@ -1103,6 +1226,23 @@ const noSubscribe = () => () => {};
 const noSpeaking = () => undefined;
 
 /** Who has a variant on a row: their faces in one strip beside its name, so a glance says who is on that screen. */
+/** A collapsed stack's quiet count beside its name, and the open threads inside it. */
+function StackCount({ words, open }: { words: string; open: number }) {
+  if (!words && !open) return null;
+  return (
+    <span className="ov-meta">
+      {words && <span className="ov-count">{words}</span>}
+      {open > 0 && (
+        <span className="ov-open" title={`${open} open ${open === 1 ? 'thread' : 'threads'} inside`}>
+          <span className="ov-glyph" aria-hidden="true"><CommentsIcon /></span>
+          {open}
+          <span className="ov-hidden"> open {open === 1 ? 'thread' : 'threads'} inside</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
 function RowFaces({ faces }: { faces: Who[] }) {
   if (!faces.length) return null;
   const names = faces.map((f) => f.name).join(', ');

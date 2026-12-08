@@ -60,8 +60,28 @@ export interface PlacedMissing {
   state?: string;
 }
 
+/** A screen collapsed on the overview: its main still is the placed frame with this key, the rest stacked behind it. */
+export interface PlacedStack {
+  key: string;
+  familyId: string;
+  /** Sheets drawn behind the main still: none for a screen with one still, then one, then two at most. */
+  depth: 0 | 1 | 2;
+  /** The screen's name, shown above the still. */
+  title: string;
+  /** What it holds, in words: "3 states · 2 sub views"; empty for one state alone. */
+  words: string;
+  /** Every still in the stack, for the faces of whose variants it holds. */
+  frames: Frame[];
+}
+
 export interface Layout {
   view: ViewMode;
+  /**
+   * The overview's collapsed stacks are placed in a space of their own, not the view's: notes, pictures and drawings
+   * in empty space, and other people's cursors in the view, are not shown on it.
+   */
+  lens?: 'overview';
+  stacks?: PlacedStack[];
   frames: PlacedFrame[];
   groups: PlacedGroup[];
   sections?: { id:string; title:string; x:number; y:number; width:number; height:number }[];

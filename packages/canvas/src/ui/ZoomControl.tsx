@@ -16,6 +16,9 @@ interface ToolsProps {
   onDeviceSize(value: string): void;
   display: 'viewport' | 'full';
   onDisplay(mode: 'viewport' | 'full'): void;
+  /** The overview: each screen once, its other states stacked behind it. */
+  overview?: boolean;
+  onOverview?(): void;
   controller: ViewportController;
   onFit(): void;
   tool: Tool;
@@ -34,7 +37,7 @@ const MODES: { id: Tool; label: string; title: string; key: string; icon: ReactN
 ];
 
 /** Bottom right: the four modes (cursor, diff, comment, annotate; one is always on), the pen's colours while it is on, and zoom. */
-export function Tools({ appearance, onAppearance, sizes, ownSize, deviceSize, onDeviceSize, display, onDisplay, controller, onFit, tool, onTool, ink, onInk, onUndo }: ToolsProps) {
+export function Tools({ appearance, onAppearance, sizes, ownSize, deviceSize, onDeviceSize, display, onDisplay, overview, onOverview, controller, onFit, tool, onTool, ink, onInk, onUndo }: ToolsProps) {
   const [percent, setPercent] = useState(() => zoomPercent(controller.viewport.k));
   useEffect(() => controller.subscribe((v) => setPercent(zoomPercent(v.k))), [controller]);
   const inking = tool === 'pen';
@@ -59,6 +62,13 @@ export function Tools({ appearance, onAppearance, sizes, ownSize, deviceSize, on
             {sizes.filter((s) => s !== ownSize).map((s) => <option key={s} value={s}>{s}</option>)}
             <option value="all">All sizes</option>
           </select>
+        </div>
+      )}
+      {onOverview && (
+        // A level, not a mode: each screen once, or every still. Both are always in view; O goes between them.
+        <div className="tool-group ov-level" role="group" aria-label="Level">
+          <button type="button" aria-pressed={!!overview} onClick={() => !overview && onOverview()} title="Each screen once, its states stacked behind it  O">Overview</button>
+          <button type="button" aria-pressed={!overview} onClick={() => overview && onOverview()} title="Every state of every screen  O">All screens</button>
         </div>
       )}
       <div className="tool-group display-mode" role="group" aria-label="Frame display">

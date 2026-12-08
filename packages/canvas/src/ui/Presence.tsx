@@ -12,14 +12,15 @@ import type { PeerMark } from './Surface.tsx';
  * Sends where we are on a shared canvas: the cursor, what we look at, what we selected, a chat line. Only when one
  * of them changes, at most every 40 ms, and nothing while the page is hidden.
  */
-export function usePresenceSend({ store, controller, on, view, selection, inHuddle }: { store: CanvasStore; controller: ViewportController; on: boolean; view: ViewMode; selection: Selected | null; inHuddle: boolean }) {
+/** `view` null: somewhere with no shared place (an open stack on the overview), so no cursor or viewport is said. */
+export function usePresenceSend({ store, controller, on, view, selection, inHuddle }: { store: CanvasStore; controller: ViewportController; on: boolean; view: ViewMode | null; selection: Selected | null; inHuddle: boolean }) {
   const sender = useMemo(() => new PresenceSender((p) => store.sendPresence(p)), [store]);
   const page = useRef<Point | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
 
   const cursorNow = useCallback(() => {
-    if (!page.current) return undefined;
+    if (!page.current || !viewRef.current) return undefined;
     const w = toWorld(controller.viewport, page.current);
     return { view: viewRef.current, x: Math.round(w.x * 10) / 10, y: Math.round(w.y * 10) / 10 };
   }, [controller]);
@@ -29,7 +30,7 @@ export function usePresenceSend({ store, controller, on, view, selection, inHudd
     if (!on) return;
     const stop = controller.subscribe((v, size) => {
       if (size.width <= 0) return;
-      sender.set({ viewport: viewportOf(v, size, viewRef.current), cursor: cursorNow() });
+      sender.set({ viewport: viewRef.current ? viewportOf(v, size, viewRef.current) : undefined, cursor: cursorNow() });
     });
     return () => {
       stop();
@@ -52,7 +53,7 @@ export function usePresenceSend({ store, controller, on, view, selection, inHudd
   useEffect(() => {
     if (!on) return;
     const size = controller.viewSize;
-    sender.set({ cursor: cursorNow(), ...(size.width > 0 ? { viewport: viewportOf(controller.viewport, size, view) } : {}) });
+    sender.set({ cursor: cursorNow(), ...(!view ? { viewport: undefined } : size.width > 0 ? { viewport: viewportOf(controller.viewport, size, view) } : {}) });
   }, [on, view, sender, controller, cursorNow]);
 
   useEffect(() => {
@@ -145,7 +146,7 @@ export function usePeerMarks(hub: PresenceHub): PeerMark[] {
 }
 
 /** Following someone: our view goes where theirs goes, until we move it ourselves or press Escape. */
-export function useFollow({ hub, controller, view, onView }: { hub: PresenceHub; controller: ViewportController; view: ViewMode; onView(view: ViewMode): void }) {
+export function useFollow({ hub, controller, view, onView }: { hub: PresenceHub; controller: ViewportController; view: ViewMode | null; onView(view: ViewMode): void }) {
   const [following, setFollowing] = useState<{ personId: string; name: string } | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -159,7 +160,7 @@ export function useFollow({ hub, controller, view, onView }: { hub: PresenceHub;
     let last = 0;
     const step = (now: number) => {
       frame = 0;
-      if (!target) return;
+      if (!target || !viewRef.current) return;
       const dt = last ? Math.min(64, now - last) : 16;
       last = now;
       const size = controller.viewSize;

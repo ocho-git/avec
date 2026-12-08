@@ -10580,3 +10580,308 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
     transition: none;
   }
 }
+
+/* ── Overview (model/overview.ts) ────────────────────────────────────────────────────────────────────────────────
+   Each screen once, as its main state: the still itself, its name above it, and up to two sheets behind it for its
+   other states. No card, no container. Sizes are page pixels (times --inv), so a stack reads as one at any zoom. */
+.surface[data-lens] .group-box,
+.surface[data-lens='stacks'] .section-frame {
+  display: none;
+}
+
+/* The name sits just above the still, and stays at every zoom: on the overview it is the only word there is. */
+.surface[data-lens='stacks'] .group {
+  --above: calc(10px * var(--ls) * var(--inv));
+}
+
+.surface[data-lens='stacks'] .group-title {
+  left: 0;
+  bottom: calc(10px * var(--ls) * var(--inv));
+  width: calc(var(--w) * var(--k) * 1px + 120px);
+  align-items: baseline;
+}
+
+.surface[data-lens] .group-pill,
+.surface[data-lens='stacks'] .ov-meta {
+  opacity: 1;
+}
+
+.surface[data-lens='stacks'] .group-pill {
+  flex: none;
+  max-width: calc(var(--w) * var(--k) * 1px);
+}
+
+/* A section's name: on its first stack's left edge, one small gap above that stack's name. */
+.surface[data-lens='stacks'] .section-label {
+  left: 0;
+  bottom: calc(44px * var(--ls) * var(--inv));
+  max-width: calc(var(--sw) * var(--k) * 1px);
+}
+
+/* An open stack: each screen's name on its stills' left edge. The screen's own states first; its sub views' names
+   smaller and quieter, with a hairline above, so they read as part of it. */
+.surface[data-lens='open'] .group-title {
+  left: 0;
+  width: calc(var(--w) * var(--k) * 1px + 120px);
+}
+
+.surface[data-lens='open'] .group ~ .group .group-pill {
+  font-size: calc(12px * var(--ls));
+  font-weight: 500;
+  color: var(--dim);
+}
+
+.surface[data-lens='open'] .group ~ .group .group-title::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 120px;
+  top: calc(-10px * var(--ls));
+  height: 1px;
+  background: var(--hairline);
+}
+
+.surface[data-lens='stacks']:has(.frame[data-hover]) {
+  cursor: pointer;
+}
+
+.frame[data-stack] {
+  /* Its own stacking context, so the sheets sit behind the still and not behind the page. */
+  isolation: isolate;
+  --step: clamp(8px, calc(var(--w) * var(--k) * 0.04px), 14px);
+  --narrow: clamp(7px, calc(var(--w) * var(--k) * 0.055px), 18px);
+}
+
+.frame[data-stack] .frame-still {
+  box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(0, 0, 0, 0.12), 0 calc(3px * var(--inv)) calc(10px * var(--inv)) rgba(0, 0, 0, 0.14);
+  transition: transform 180ms var(--ease), box-shadow 180ms var(--ease);
+}
+
+/* The sheets: the same shape as the still, each a step lower and a little narrower, lighter, with its own edge and a
+   soft shadow on the one behind it. */
+.ov-sheet {
+  position: absolute;
+  inset: 0 calc(var(--narrow) * var(--inv));
+  z-index: -1;
+  border-radius: var(--corner, calc(12px * var(--inv)));
+  background: color-mix(in srgb, var(--panel) 86%, var(--text));
+  box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(0, 0, 0, 0.2), 0 calc(2px * var(--inv)) calc(6px * var(--inv)) rgba(0, 0, 0, 0.12);
+  transform: translateY(calc(var(--step) * var(--inv)));
+  transition: transform 180ms var(--ease), inset 180ms var(--ease);
+  pointer-events: none;
+}
+
+.ov-sheet[data-n='2'] {
+  z-index: -2;
+  inset: 0 calc(var(--narrow) * 2 * var(--inv));
+  background: color-mix(in srgb, var(--panel) 93%, var(--text));
+  transform: translateY(calc(var(--step) * 2 * var(--inv)));
+}
+
+.frame:not([data-rounded])[data-stack] .ov-sheet {
+  border-radius: calc(6px * var(--inv));
+}
+
+@media (prefers-color-scheme: dark) {
+  .ov-sheet {
+    background: color-mix(in srgb, var(--panel) 80%, white);
+    box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(255, 255, 255, 0.16), 0 calc(1px * var(--inv)) calc(6px * var(--inv)) rgba(0, 0, 0, 0.5);
+  }
+
+  .ov-sheet[data-n='2'] {
+    background: color-mix(in srgb, var(--panel) 90%, white);
+  }
+
+  .frame[data-stack] .frame-still {
+    box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(255, 255, 255, 0.14), 0 calc(1px * var(--inv)) calc(6px * var(--inv)) rgba(0, 0, 0, 0.5);
+  }
+}
+
+/* Under the pointer, or the keyboard: the still lifts and the sheets spread a little. */
+.frame[data-stack][data-hover] .frame-still,
+.frame[data-stack][data-focus] .frame-still {
+  transform: translateY(calc(-2px * var(--inv)));
+}
+
+.frame[data-stack][data-hover] .ov-sheet,
+.frame[data-stack][data-focus] .ov-sheet {
+  transform: translateY(calc(var(--step) * 1.6 * var(--inv)));
+}
+
+.frame[data-stack][data-hover] .ov-sheet[data-n='2'],
+.frame[data-stack][data-focus] .ov-sheet[data-n='2'] {
+  transform: translateY(calc(var(--step) * 3.2 * var(--inv)));
+}
+
+/* The keyboard's ring follows the still's own corners. */
+.frame[data-stack][data-focus] .frame-still {
+  box-shadow: 0 0 0 calc(2px * var(--inv)) var(--panel), 0 0 0 calc(4px * var(--inv)) var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame[data-stack] .frame-still,
+  .ov-sheet {
+    transition: none;
+  }
+}
+
+/* After a stack's name: what it holds, in words, and the open threads inside, both quiet. */
+.ov-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: calc(8px * var(--ls));
+  margin-left: calc(8px * var(--ls));
+  min-width: 0;
+  font-size: calc(12px * var(--ls));
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.ov-open {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 3px;
+}
+
+.ov-glyph {
+  display: inline-flex;
+}
+
+.ov-open svg {
+  width: calc(13px * var(--ls));
+  height: calc(13px * var(--ls));
+}
+
+/* The level: Overview or All screens, both always in view; the one you are on is filled. */
+.ov-level button {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ov-level button:hover {
+  color: var(--text);
+}
+
+.ov-level button[aria-pressed='true'] {
+  background: var(--text);
+  color: var(--panel);
+}
+
+.ov-level button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Inside an open stack: where you are, and the way back. */
+.ov-crumbs {
+  position: absolute;
+  top: calc(var(--bar) + env(safe-area-inset-top) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+  height: 32px;
+  padding: 0 14px 0 4px;
+  border-radius: 16px;
+  background: var(--panel);
+  border: 1px solid var(--panel-line);
+  box-shadow: var(--shadow);
+  white-space: nowrap;
+  animation: arrive-centred 180ms var(--ease);
+}
+
+.ov-crumbs[data-below] {
+  top: calc(var(--bar) + env(safe-area-inset-top) + 56px);
+}
+
+.app[data-narrow] .ov-crumbs {
+  top: calc(env(safe-area-inset-top) + 72px);
+}
+
+.app[data-narrow] .ov-crumbs[data-below] {
+  top: calc(env(safe-area-inset-top) + 116px);
+}
+
+.ov-crumbs button {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ov-crumbs button:hover {
+  background: var(--press);
+  color: var(--text);
+}
+
+.ov-crumbs-sep {
+  color: var(--faint);
+}
+
+.ov-crumbs-here {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.ov-crumbs-count {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 480px) {
+  .ov-crumbs-count {
+    display: none;
+  }
+}
+
+/* On a narrower page the appearance and display sit in a row above the tools: the level goes one row higher. */
+@media (max-width: 1100px) {
+  .tools .ov-level {
+    position: absolute;
+    bottom: calc(100% + 8px + 44px + 8px);
+    right: 0;
+  }
+}
+
+/* The overview's stacks for the keyboard and screen readers: over each still, invisible, taking no pointer. */
+.ov-focus {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+  outline: none;
+}
+
+.ov-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The open stack's name takes the focus on opening, for the keyboard and a screen reader; it is not a control. */
+.ov-crumbs-here:focus {
+  outline: none;
+}
