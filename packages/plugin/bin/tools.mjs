@@ -13,7 +13,7 @@ const headers = () => agentHeaders({ 'content-type': 'application/json', ...(pro
 const externalCodex = process.env.AVEC_AGENT === 'codex' && process.env.AVEC_MANAGED !== '1';
 
 /** This plugin's version, said to the host: the same as its manifest's. */
-const VERSION = '0.5.2';
+const VERSION = '0.5.3';
 const receipts = new Map();
 /** Receipts already answered, with the reply they carried: one reply per read. */
 const replied = new Map();

@@ -132,7 +132,7 @@ test('every place that writes the version says the same one', () => {
   const root = fileURLToPath(new URL('../../..', import.meta.url));
   const read = (path: string) => readFileSync(join(root, path), 'utf8');
   const version = JSON.parse(read('packages/plugin/.claude-plugin/plugin.json')).version;
-  assert.equal(version, '0.5.2');
+  assert.equal(version, '0.5.3');
   assert.equal(JSON.parse(read('packages/plugin/.codex-plugin/plugin.json')).version, version);
   assert.equal(JSON.parse(read('packages/plugin/package.json')).version, version);
   assert.equal(JSON.parse(read('.claude-plugin/marketplace.json')).plugins.find((p: { name: string }) => p.name === 'avec').version, version);
