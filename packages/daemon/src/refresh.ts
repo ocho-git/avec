@@ -30,6 +30,15 @@ export async function assertCaptureTree(root: string, tree: string | undefined):
  * The files of a round still waiting, with those of a newer version that skips it: every file either changed, the newer
  * entry for a path both name. The round that runs next is for the newest version and takes every screen they touched.
  */
+/**
+ * Whether the round running now is overtaken: a newer version waits for its native round and may run now (`held` is
+ * why it may not, from runs.ts `mayRun`). Then the running round walks no flows and builds nothing, and leaves both to
+ * that one. A newer version held for the owner's yes overtakes nothing: it may never run.
+ */
+export function overtakes(waiting: { native: boolean } | undefined, held: unknown): boolean {
+  return waiting?.native === true && held === undefined;
+}
+
 export function carried(waiting: readonly ChangedFile[] | undefined, newer: readonly ChangedFile[]): ChangedFile[] {
   const byPath = new Map<string, ChangedFile>();
   for (const file of [...(waiting ?? []), ...newer]) { byPath.delete(file.path); byPath.set(file.path, file); }

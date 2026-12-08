@@ -455,6 +455,9 @@ export class HotHosts {
   }
 
   async #reloadNow(lane: Lane, sim: Sim, tree: string, key: string, host: Host): Promise<ReloadResult> {
+    // Asked again inside the hold: a guard that started while this waited turns hot reload off (the engine would
+    // compile the live files, and the round's copy is no longer where this project builds from).
+    if (!this.reloads(lane)) return { kind: 'rebuild', reason: 'hot reload is off while the project is guarded' };
     const checked = this.check(lane, host.tree, tree);
     if ('reason' in checked) return { kind: 'rebuild', reason: checked.reason };
     if (!checked.files.length) {

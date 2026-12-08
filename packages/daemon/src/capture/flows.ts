@@ -40,7 +40,10 @@ export interface StepCapture extends ScreenCapture {
 }
 
 /** Walks one flow from a fresh launch. Stops at the first step it cannot reach, and says why. */
-export async function walkFlow(sim: Simulator, map: ScreenMap, flow: MapFlow, coverage?: { app: string; root: string }, stop?: () => boolean): Promise<StepCapture[]> {
+/** A flow's steps as walked; `stopped` when a newer version waited and the walk ended before its last step. */
+export type Walked = StepCapture[] & { stopped?: true };
+
+export async function walkFlow(sim: Simulator, map: ScreenMap, flow: MapFlow, coverage?: { app: string; root: string }, stop?: () => boolean): Promise<Walked> {
   if (!map.app.bundleId) throw new Error('The map needs "app.bundleId" before flows can be walked.');
   // One set of counters for the whole walk: a step is drawn by everything that ran on the way to it.
   const counters = coverage ? profile() : undefined;
@@ -51,15 +54,15 @@ export async function walkFlow(sim: Simulator, map: ScreenMap, flow: MapFlow, co
   }
 }
 
-async function walk(sim: Simulator, map: ScreenMap, flow: MapFlow, coverage: { app: string; root: string } | undefined, counters: ReturnType<typeof profile> | undefined, stop?: () => boolean): Promise<StepCapture[]> {
+async function walk(sim: Simulator, map: ScreenMap, flow: MapFlow, coverage: { app: string; root: string } | undefined, counters: ReturnType<typeof profile> | undefined, stop?: () => boolean): Promise<Walked> {
   await sim.launch(map.app.bundleId!, { ...(map.app.launch ?? {}), ...(counters ? { env: counters.env } : {}) });
   const ranSoFar = async () => (counters && coverage ? await counters.read(coverage.app, coverage.root) : undefined);
   const captures: StepCapture[] = [];
   let current = await sim.capture(1500);
 
   for (const [stepIndex, step] of flow.steps.entries()) {
-    // A newer version waits: the step on screen is kept, the walk goes no further (its flows are walked for that one).
-    if (stepIndex > 0 && stop?.()) break;
+    // A newer version waits: the walk goes no further, and none of it is filed (its flows are walked for that one).
+    if (stepIndex > 0 && stop?.()) return Object.assign(captures, { stopped: true as const });
     const screen = map.screens.find((s) => s.id === step.screen);
     const title = `${flow.title}: ${screen?.title ?? step.screen}`;
     const subject: FrameSubject = { screenId: step.screen, ...(step.state ? { stateId: step.state } : {}), flowId: flow.id, stepIndex };
@@ -90,7 +93,7 @@ async function walk(sim: Simulator, map: ScreenMap, flow: MapFlow, coverage: { a
         // The tap changed nothing because the Device Hub had cut input since the boot: repaired, so serve-sim is attached
         // again (the repair stopped it) and the flow is replayed up to here.
         await sim.ready();
-        return walkFlow(sim, map, flow, coverage);
+        return walkFlow(sim, map, flow, coverage, stop);
       }
       if (fingerprint(next.regions) === before) {
         const ran = await ranSoFar();
@@ -123,7 +126,7 @@ export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim
     for (const appearance of captureAppearances(map)) await withAppearance(sim, appearance, async () => {
     for (const flow of map.flows) {
       if (stop?.()) break;
-      let steps: StepCapture[];
+      let steps: Walked;
       try {
         steps = await walkFlow(sim, map, flow, coverage && { app: coverage.app, root: lane.repoRoot }, stop);
       } catch (error) {
@@ -131,6 +134,9 @@ export async function captureFlows(store: Store, lane: Lane, map: ScreenMap, sim
         problems.push(`Flow "${flow.id}" could not be walked: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
         continue;
       }
+      // Stopped for a newer version: half a flow is not filed as the whole (the canvas shows each step of a flow on its
+      // own, so the row would mix two versions). The newer version's round walks it.
+      if (steps.stopped) break;
       const tree = own(store.state.versions, versionId)?.tree;
       for (const [stepIndex, planned] of flow.steps.entries()) {
         // Keep what ran for each step. A step the walk never got to keeps what had run where the walk stopped:

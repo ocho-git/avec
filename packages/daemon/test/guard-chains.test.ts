@@ -6,7 +6,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import WebSocket from 'ws';
 import { forViewer, type Lane, type Op } from '@avec/protocol';
@@ -994,4 +994,47 @@ test('a refused exec keeps the version the copy was read at', { timeout: 60_000 
   assert.ok(at, 'read at a version');
   await assert.rejects(d.runs.exec(lane, () => 'started'), /changed since its tree was approved/);
   assert.equal(d.runs.readAt(lane.id), at, 'still known after the refusal');
+});
+
+/** A simulator in light appearance, for a round that gets as far as its previews and flows. */
+class RoundSim extends HostSim {
+  protected override async xcrun(args: readonly string[], env: Record<string, string> = {}): Promise<{ stdout: string; stderr: string }> {
+    if (args[0] === 'ui') return { stdout: 'light\n', stderr: '' };
+    return super.xcrun(args, env);
+  }
+}
+
+test('a guard that starts in the middle of a round ends it: nothing more is built from the round\'s copy, and nothing is filed under its version', { timeout: 60_000 }, async (t) => {
+  const builds = fakeXcodebuild(t);
+  // The app's build takes a moment, as a real one does: the guard begins while it runs.
+  const bin = dirname(builds);
+  const gate = join(bin, 'slow');
+  writeFileSync(gate, '');
+  const real = readFileSync(join(bin, 'xcodebuild'), 'utf8');
+  writeFileSync(join(bin, 'xcodebuild'), real.replace("const { mkdirSync,", `const { existsSync: __e } = require('node:fs'); const __t = Date.now(); if (process.argv[2] === 'build') require('node:fs').appendFileSync(${JSON.stringify(join(dirname(builds), 'trace'))}, JSON.stringify({ at: __t, gate: __e(${JSON.stringify(gate)}), sb: typeof SharedArrayBuffer }) + '\\n'); while (process.argv[2] === 'build' && __e(${JSON.stringify(gate)}) && Date.now() - __t < 20000) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); }\nconst { mkdirSync,`));
+  const map = { version: 1, app: { name: 'P', appearances: ['light'], project: 'P.xcodeproj', scheme: 'P', bundleId: 'com.example.P' }, screens: [{ id: 'Home', title: 'Home', states: [{ id: 's', title: 'S' }] }], transitions: [], flows: [{ id: 'f', title: 'F', steps: [{ screen: 'Home' }] }] };
+  const p = repo('mid', { 'A.swift': '1\n', '.avec/map.json': JSON.stringify(map) });
+  const sims = new Map<string, HostSim>();
+  const d = await boot(temp('home'), (udid) => { const s = sims.get(udid) ?? new RoundSim(udid); sims.set(udid, s); return s; });
+  t.after(async () => { rmSync(gate, { force: true }); for (const s of sims.values()) s.stop(); await d.close(); });
+  const P = add(d, p);
+  const udid = '00000000-0000-0000-0000-0000000000B2';
+  // The request answers once its round is done: not awaited, so the guard can come while the round builds.
+  const asked = fetch(`http://127.0.0.1:${d.port}/capture`, { method: 'POST', headers: owner(d), body: JSON.stringify({ cwd: p, device: udid }) }).catch(() => undefined);
+  const versionId = d.store.state.laneVersions[P.id]!.at(-1)!;
+  const fromRounds = () => (existsSync(builds) ? readFileSync(builds, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as { project: string }) : []).filter((b) => b.project.includes('/rounds/'));
+  await until('the round builds its app from its copy', () => existsSync(join(bin, 'trace')), 20_000);
+  // Anna's words reach a chat while the round builds.
+  const guardedAt = Date.now() - 5;
+  ask(d, P, 's_anna');
+  await until('guarded', () => d.runs.guarded(d.store.state.lanes[P.id]!));
+  rmSync(gate, { force: true });
+  await until('the round ended', () => { const c = d.store.state.captures?.[P.id]; return !!c && c.phase !== 'updating' && c.at >= guardedAt; }, 30_000);
+  await asked;
+  assert.match(d.store.state.captures?.[P.id]?.note ?? '', /guarded/, 'it ended for the guard');
+  const before = fromRounds().length;
+  assert.notEqual(d.store.state.captures?.[P.id]?.phase, 'ready');
+  assert.equal(Object.values(d.store.state.frames).filter((f) => f.versionId === versionId).length, 0, 'nothing filed under its version');
+  await sleep(300);
+  assert.equal(fromRounds().length, before, 'and nothing more built from the round\'s copy');
 });

@@ -8,6 +8,7 @@ import type { ScreenMap } from '@avec/protocol';
 import { Lanes } from '../src/lanes.ts';
 import { Store } from '../src/store.ts';
 import { RoundCopies, isRoundCopy, roundsDir } from '../src/round-copy.ts';
+import { execFileSync as run } from 'node:child_process';
 import { buildAndInstall } from '../src/capture/build.ts';
 import { assertCaptureTree } from '../src/refresh.ts';
 import { HotHosts } from '../src/capture/hot.ts';
@@ -185,7 +186,7 @@ test('nothing is written outside the copy through a folder of it that is a link,
     const dir = await rounds.at(p.lane, v1.tree);
     assert.ok(lstatSync(join(dir, 'Link')).isSymbolicLink(), 'the copy holds the version: Link is a link');
     assert.deepEqual(readdirSync(outside), [], 'the ignored file was not written through it');
-    assert.ok(lstatSync(join(dir, 'node_modules')).isSymbolicLink(), 'a dependency folder is linked, not copied');
+    assert.ok(lstatSync(join(dir, 'node_modules')).isDirectory() && lstatSync(join(dir, 'node_modules/dep')).isSymbolicLink(), 'a dependency folder is a folder of links, not a copy');
     assert.equal(rounds.tidy([]), 1);
     assert.ok(existsSync(join(p.root, 'node_modules/dep/index.js')), 'removing the copy left the live dependencies alone');
     assert.ok(existsSync(outside));
@@ -215,5 +216,99 @@ test('a round compiles from the copy only when it holds the tree asked for, and 
     assert.equal(await guardedHot.buildExec(p.lane, async (r) => r), approved, 'a guarded project builds from its approved copy');
     const unguardedRoundOverApproved = new HotHosts({ home: p.home, mayRun: () => true, exec: (_lane, start) => start(approved, () => undefined), roundRoot: () => copy });
     assert.equal(await unguardedRoundOverApproved.buildExec(p.lane, async (r) => r), approved, 'the round copy never stands in for an approved copy');
+  } finally { p.close(); }
+});
+
+test('inside ignored folders: other repositories, other projects, caches, sockets and links that leave the project are left out; dependency folders are folders of links, so a development pod resolves into the copy', async () => {
+  const p = project();
+  const outside = temp('outside');
+  try {
+    writeFileSync(join(p.root, '.gitignore'), 'Secrets.xcconfig\nTools/\nPods/\nLocalPod/Gen/\n');
+    const tools = join(p.root, 'Tools');
+    mkdirSync(join(tools, 'wt'), { recursive: true });
+    writeFileSync(join(tools, 'wt/.git'), `gitdir: ${p.root}/.git/worktrees/wt\n`);
+    writeFileSync(join(tools, 'wt/Code.swift'), 'let wt = 1\n');
+    mkdirSync(join(tools, 'other'), { recursive: true });
+    writeFileSync(join(tools, 'other/Other.swift'), 'let other = 1\n');
+    mkdirSync(join(tools, 'js/node_modules/dep'), { recursive: true });
+    writeFileSync(join(tools, 'js/node_modules/dep/index.js'), '1\n');
+    mkdirSync(join(tools, '.venv/lib'), { recursive: true });
+    writeFileSync(join(tools, '.venv/lib/big'), 'x');
+    mkdirSync(join(tools, 'nested/.git'), { recursive: true });
+    writeFileSync(join(tools, 'config.json'), '{}\n');
+    run('mkfifo', [join(tools, 'pipe')]);
+    symlinkSync('config.json', join(tools, 'near'));
+    symlinkSync(join(p.root, 'App/A.swift'), join(tools, 'absolute'));
+    symlinkSync(join(outside, 'secret'), join(tools, 'away'));
+    symlinkSync('../../..', join(tools, 'up'));
+    mkdirSync(join(p.root, 'Pods/Local'), { recursive: true });
+    writeFileSync(join(p.root, 'Pods/Local/x.h'), '\n');
+    mkdirSync(join(p.root, 'LocalPod'), { recursive: true });
+    writeFileSync(join(p.root, 'LocalPod/Pod.swift'), 'let pod = 1\n');
+    const v1 = p.version();
+    const rounds = new RoundCopies(p.home, { lanes: () => [join(tools, 'other')] });
+    const dir = await rounds.at(p.lane, v1.tree);
+    const has = (rel: string) => { try { lstatSync(join(dir, rel)); return true; } catch { return false; } };
+    assert.ok(has('Tools/config.json'));
+    assert.ok(!has('Tools/wt'), 'a nested worktree (its .git leads to the live repository) is not copied');
+    assert.ok(!has('Tools/nested'), 'nor a nested repository');
+    assert.ok(!has('Tools/other'), 'nor another project');
+    assert.ok(!has('Tools/.venv'), 'nor a cache');
+    assert.ok(!has('Tools/pipe'), 'nor a FIFO');
+    assert.ok(lstatSync(join(dir, 'Tools/js/node_modules')).isDirectory() && lstatSync(join(dir, 'Tools/js/node_modules/dep')).isSymbolicLink(), 'a nested dependency folder is a folder of links');
+    assert.equal(readFileSync(join(dir, 'Tools/near'), 'utf8'), '{}\n', 'a link within the project leads to the copy\'s entry');
+    assert.equal(realpathSync(join(dir, 'Tools/absolute')), realpathSync(join(dir, 'App/A.swift')), 'an absolute link into the project leads to the copy, not the live folder');
+    assert.ok(!has('Tools/away'), 'a link that leaves the project is left out');
+    assert.ok(!has('Tools/up'), 'and one that climbs out of it');
+    assert.equal(realpathSync(join(dir, 'Pods', '..', 'LocalPod')), realpathSync(join(dir, 'LocalPod')), 'Pods/../LocalPod (a development pod) is the copy\'s');
+  } finally { p.close(); rmSync(outside, { recursive: true, force: true }); }
+});
+
+test('past the cap the round still runs and says so once; a file that cannot be copied fails the round in plain words', async () => {
+  const p = project();
+  try {
+    mkdirSync(join(p.root, 'build/x'), { recursive: true });
+    writeFileSync(join(p.root, '.gitignore'), 'Secrets.xcconfig\nLocal/\n');
+    mkdirSync(join(p.root, 'Local'), { recursive: true });
+    for (let i = 0; i < 20; i++) writeFileSync(join(p.root, `Local/f${i}`), `${i}\n`);
+    const v1 = p.version();
+    const rounds = new RoundCopies(p.home, { maxEntries: 5 });
+    await rounds.at(p.lane, v1.tree);
+    assert.match(rounds.note(p.lane.id) ?? '', /ignores more files than a round copies/);
+    assert.equal(rounds.note(p.lane.id), undefined, 'said once');
+    await rounds.at(p.lane, v1.tree);
+    assert.equal(rounds.note(p.lane.id), undefined, 'and not again while it stays over');
+    const open = new RoundCopies(p.home);
+    chmodSync(join(p.root, 'Secrets.xcconfig'), 0o000);
+    rmSync(join(open.dir(p.lane.id), 'Secrets.xcconfig'), { force: true });
+    await assert.rejects(open.at(p.lane, v1.tree), /could not copy Secrets\.xcconfig into the round's copy \(EACCES\)/);
+    chmodSync(join(p.root, 'Secrets.xcconfig'), 0o644);
+    await open.at(p.lane, v1.tree);
+    assert.equal(readFileSync(join(open.dir(p.lane.id), 'Secrets.xcconfig'), 'utf8'), 'KEY = local\n');
+  } finally { p.close(); }
+});
+
+test('a file a build added to the copy goes when the copy moves to the next version; an ignored file never replaces a tracked one that differs only in case', async () => {
+  const p = project();
+  try {
+    writeFileSync(join(p.root, 'App/Gen.swift'), 'let gen = 1\n');
+    const v1 = p.version();
+    const rounds = new RoundCopies(p.home);
+    const dir = await rounds.at(p.lane, v1.tree);
+    writeFileSync(join(dir, 'App/Leftover.swift'), 'let leftover = 1\n');
+    writeFileSync(join(p.root, 'App/A.swift'), 'let a = 2\n');
+    const v2 = p.version();
+    await rounds.at(p.lane, v2.tree);
+    assert.ok(!existsSync(join(dir, 'App/Leftover.swift')), 'a build\'s leftover is not compiled into the next version');
+    assert.equal(readFileSync(join(dir, 'Secrets.xcconfig'), 'utf8'), 'KEY = local\n', 'what came from the live folder stays');
+    if (process.platform === 'darwin') {
+      // The live folder now has an ignored gen.swift where the version tracks Gen.swift: one file on this volume.
+      rmSync(join(p.root, 'App/Gen.swift'));
+      writeFileSync(join(p.root, 'App/gen.swift'), 'let gen = 99\n');
+      writeFileSync(join(p.root, '.gitignore'), 'Secrets.xcconfig\nbuild/\n.env\nnode_modules/\nLink/Local.swift\nApp/gen.swift\n');
+      await rounds.at(p.lane, v2.tree);
+      assert.equal(readFileSync(join(dir, 'App/Gen.swift'), 'utf8'), 'let gen = 1\n');
+      await assert.doesNotReject(rounds.assert(p.lane, v2.tree));
+    }
   } finally { p.close(); }
 });

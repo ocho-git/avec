@@ -33,7 +33,7 @@ import { Iterations, type TakeAgent } from './iterate.ts';
 import { newId } from './ids.ts';
 import { chatWords, connectClaude, nativeMessage, NativeStreams, nativeUnsent, noteMode } from './native.ts';
 import { notePlugin, staleNotice } from './chat-plugin.ts';
-import { SourceRefresh, assertCaptureTree, carried } from './refresh.ts';
+import { SourceRefresh, assertCaptureTree, carried, overtakes } from './refresh.ts';
 import { RoundCopies } from './round-copy.ts';
 import { readiness } from './readiness.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
@@ -319,7 +319,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
 
 
   /** Where a process on the lane's code starts (runs.ts `exec`): the live folder, or its private copy while guarded. */
-  const rounds = new RoundCopies(store.dir);
+  // Other projects' folders are never copied into a round's copy, wherever they sit.
+  const rounds = new RoundCopies(store.dir, { lanes: () => Object.values(store.state.lanes).map((l) => l.repoRoot) });
   const execIn: Exec = (lane, start) => runs.exec(lane, start);
   /** The same, with a marked repository read off the event loop first. */
   async function gateSoon(lane: Lane, serve = false): Promise<void> {
@@ -374,6 +375,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       await gateSoon(lane);
       roundRoot = await rounds.at(lane, capturedTree);
     }
+    // Said once: the copy reached its cap on ignored files.
+    const copyNote = roundRoot ? rounds.note(lane.id) : undefined;
     // A guard that starts mid-round ends it: what runs from then on is the approved copy's, in the next round.
     const assertTree = roundRoot
       ? async () => { if (runs.guarded(lane)) throw new Error('This project is guarded now. The next round builds from its approved copy.'); await rounds.assert(lane, capturedTree); }
@@ -426,7 +429,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     let flows: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
     // A newer version waits for its round: this one's stills are kept, but its flows are walked only for the newest
     // version (they take minutes). A version whose flows were skipped shows the nearest earlier flow stills.
-    const newerWaits = () => captureAgain.get(lane.id)?.native === true;
+    const newerWaits = () => overtaken(lane);
     if ((read.map.flows.length || (was && 'app' in was)) && newerWaits()) console.log(`${new Date().toISOString()} ${lane.title}: flows left to the newer version that waits`);
     else if (read.map.flows.length || (was && 'app' in was)) {
       built = await sim.queue.run(async () => { await gateSoon(lane); await assertTree(); return buildAndInstall(store.dir, lane, read.map, sim, undefined, undefined, hot.buildExec); });
@@ -454,7 +457,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // given back to whoever looks at it live.
     if (exact) void exact().then(() => { const now = showing.get(udid); if (now) return openLive(lane, sim, now).then(() => undefined); }).catch(() => showing.delete(udid));
     return {
-      frames: previews.frames.length + flows.frames.length, problems: [...previews.problems, ...flows.problems],
+      frames: previews.frames.length + flows.frames.length, problems: [...(copyNote ? [copyNote] : []), ...previews.problems, ...flows.problems],
       ...(built ? { buildSeconds: built.seconds } : {}), seconds: Math.round((Date.now() - started) / 1000),
     };
   }
@@ -598,7 +601,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     guarded: (lane) => runs.guarded(lane),
     // A round compiles from its version's copy (round-copy.ts); never while guarded, when the approved copy builds.
     hold: (lane, run) => rounds.hold(lane.id, run),
-    overtaken: (lane) => captureAgain.get(lane.id)?.native === true,
+    overtaken: (lane) => overtaken(lane),
     roundRoot: (lane, tree) => rounds.rootFor(lane.id, runs.guarded(lane), tree),
     reloads: (lane) => {
       const on = settings.hotReload && typeof settings.hotReload === 'object' ? own(settings.hotReload, lane.id) : undefined;
@@ -752,6 +755,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   let closing = false;
   const captureJobs = new Set<Promise<void>>();
   const captureAgain = new Map<string, { native: boolean; files: ChangedFile[]; agents: ('codex' | 'claude')[] }>();
+  /**
+   * Whether a newer version of the project waits for its round and may run now: the round running is overtaken, and
+   * leaves its flows and any build to that one. A newer version held for the owner's yes does not overtake it.
+   */
+  function overtaken(lane: Lane): boolean { const waiting = captureAgain.get(lane.id); return waiting ? overtakes(waiting, runs.mayRun(lane)) : false; }
   const webRequested = new Map<string, Set<string>>();
   const requestedWeb = (lane: Lane) => {
     let keys=webRequested.get(lane.id);

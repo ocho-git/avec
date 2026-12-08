@@ -1183,6 +1183,14 @@ test('past the cap of files changed since the build, or after two slow reloads i
   assert.equal((await u.hot.reload(u.lane, u.sim, edit(u.root, 'title + "?"'))).kind, 'reloaded');
 });
 
+test('a guard that starts while a reload waits for the round\'s copy turns that reload into a build', async () => {
+  let guarded = false;
+  const s = setup(undefined, { guarded: () => guarded, hold: async (_lane, run) => { guarded = true; return run(); } });
+  await running(s);
+  const result = await s.hot.reload(s.lane, s.sim, edit(s.root));
+  assert.ok(result.kind === 'rebuild' && /guarded/.test(result.reason), result.kind === 'rebuild' ? result.reason : result.kind);
+});
+
 test('an overtaken round that would need a build takes no stills the slow way: it ends, and the newer version\'s round builds', async () => {
   const s = setup(undefined, { maxFiles: 1, overtaken: () => true });
   await running(s);
