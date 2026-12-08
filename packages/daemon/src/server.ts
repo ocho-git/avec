@@ -33,7 +33,7 @@ import { Iterations, type TakeAgent } from './iterate.ts';
 import { newId } from './ids.ts';
 import { chatWords, connectClaude, nativeMessage, NativeStreams, nativeUnsent, noteMode } from './native.ts';
 import { notePlugin, staleNotice } from './chat-plugin.ts';
-import { SourceRefresh, assertCaptureTree } from './refresh.ts';
+import { SourceRefresh, assertCaptureTree, carried } from './refresh.ts';
 import { readiness } from './readiness.ts';
 import { Lanes, type HookPayload } from './lanes.ts';
 import { parseInput } from './live.ts';
@@ -776,7 +776,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (!background) webQueueBlocked.delete(lane.id);
     const previous = webCaptures.get(lane.id);
     if (previous && previous.versionId !== store.state.laneVersions[lane.id]?.at(-1)) previous.abort.abort(new Error('A newer version is ready. Capturing that version instead.'));
-    captureAgain.set(lane.id, { native: !background || captureAgain.get(lane.id)?.native === true, files, ...(agent ? { agent } : {}) });
+    // A version that skips one still waiting carries its files forward: the next round is for the newest version and
+    // takes every screen either touched (`carried`). The round running now is never stopped for it.
+    const waiting = captureAgain.get(lane.id);
+    captureAgain.set(lane.id, { native: !background || waiting?.native === true, files: carried(waiting?.files, files), ...(agent ?? waiting?.agent ? { agent: agent ?? waiting!.agent } : {}) });
     if (recapturing.has(lane.id)) return;
     recapturing.add(lane.id);
     const run = async () => {

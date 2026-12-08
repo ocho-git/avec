@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { ChangedFile } from '@avec/protocol';
+import { carried } from '../src/refresh.ts';
+
+const file = (path: string, status: ChangedFile['status'] = 'M'): ChangedFile => ({ path, status, source: 'tool' });
+
+test('a newer version carries forward the files of the round it skips: every file either changed, the newer entry for a path both name', () => {
+  assert.deepEqual(carried(undefined, [file('A.swift')]), [file('A.swift')]);
+  assert.deepEqual(carried([file('A.swift'), file('B.swift', 'A')], [file('B.swift'), file('C.swift')]), [file('A.swift'), file('B.swift'), file('C.swift')]);
+  // Three versions in a row while a round runs: the next round names all of them.
+  const waiting = carried(carried([file('v2.swift')], [file('v3.swift')]), [file('v4.swift', 'D')]);
+  assert.deepEqual(waiting.map((f) => f.path), ['v2.swift', 'v3.swift', 'v4.swift']);
+});
