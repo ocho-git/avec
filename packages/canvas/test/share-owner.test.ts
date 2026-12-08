@@ -7,6 +7,7 @@ const bram = { id: 'p_bram', name: 'Bram' };
 
 test('a share that waits for its owner never reads as a network problem', () => {
   assert.equal(sharedLine({ phase: 'shared', connected: false, ownerWaiting: true }), 'Sharing waits until this Mac’s owner is confirmed.');
+  assert.equal(sharedLine({ phase: 'shared', connected: false, repoHeld: true }), 'Held: this branch has another history than the canvas’s project. Sharing carries on when the project is back on a branch of it.');
   assert.equal(sharedLine({ phase: 'shared', connected: false, ownerConflict: { named: jip } }), 'Sharing waits until this Mac’s owner is confirmed.');
   assert.match(sharedLine({ phase: 'shared', connected: false }), /^Connecting/);
   assert.match(sharedLine({ phase: 'shared', connected: true }), /active/);

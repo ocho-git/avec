@@ -5,6 +5,8 @@
 
 /** At most this many roots are kept or sent: a history that merged more unrelated ones is still told apart by these. */
 export const MAX_REPO_ROOTS = 16;
+/** At most this many roots in a claim of every local branch and tag (`x-avec-repo-all`): a project, not one checkout. */
+export const MAX_ALL_ROOTS = 64;
 
 export interface RepoClaim {
   /**
@@ -32,9 +34,9 @@ export type RepoVerdict =
 const HASH = /^[0-9a-f]{64}$/;
 
 /** A claim from anywhere outside: well formed, or undefined. */
-export function parseRepoClaim(value: unknown): RepoClaim | undefined {
+export function parseRepoClaim(value: unknown, max = MAX_REPO_ROOTS): RepoClaim | undefined {
   const v = value as { roots?: unknown; shallow?: unknown; unknown?: unknown } | null;
-  if (!v || typeof v !== 'object' || !Array.isArray(v.roots) || v.roots.length > MAX_REPO_ROOTS) return undefined;
+  if (!v || typeof v !== 'object' || !Array.isArray(v.roots) || v.roots.length > max) return undefined;
   if (!v.roots.every((r) => typeof r === 'string' && HASH.test(r))) return undefined;
   if (v.shallow !== undefined && v.shallow !== true) return undefined;
   if (v.unknown !== undefined && v.unknown !== true) return undefined;
@@ -46,12 +48,12 @@ export function parseRepoClaim(value: unknown): RepoClaim | undefined {
 export function repoHeader(claim: RepoClaim): string {
   return claim.unknown ? 'unknown' : claim.shallow ? 'shallow' : claim.roots.length ? claim.roots.join(',') : 'none';
 }
-export function parseRepoHeader(value: string | null | undefined): RepoClaim | undefined {
+export function parseRepoHeader(value: string | null | undefined, max = MAX_REPO_ROOTS): RepoClaim | undefined {
   if (!value) return undefined;
   if (value === 'shallow') return { roots: [], shallow: true };
   if (value === 'unknown') return { roots: [], unknown: true };
   if (value === 'none') return { roots: [] };
-  return parseRepoClaim({ roots: value.split(',') });
+  return parseRepoClaim({ roots: value.split(',') }, max);
 }
 
 /** A canvas's kept roots, as stored: valid hashes, in the order kept (its first roots first). */
@@ -70,6 +72,14 @@ export function repoVerdict(canvasRoots: readonly string[] | undefined, claim: R
   if (!canvasRoots?.length) return 'open';
   if (!provable(claim)) return 'unproven';
   return claim.roots.some((r) => canvasRoots.includes(r)) ? 'same' : 'other';
+}
+
+/**
+ * Whether a project whose checkout is another history (a gh-pages branch) is still this canvas's: a root in common
+ * between the canvas and any of the project's local branches and tags. Only ever holds a share, never lets one in.
+ */
+export function related(canvasRoots: readonly string[] | undefined, all: RepoClaim | undefined): boolean {
+  return !!canvasRoots?.length && provable(all) && all.roots.some((r) => canvasRoots.includes(r));
 }
 
 /**

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { WebSocketServer } from 'ws';
 import sharp from 'sharp';
 import { startDaemon } from '../src/server.ts';
-import { ShareLink } from '../src/share-link.ts';
+import { ShareLink, flushUnlinks } from '../src/share-link.ts';
 import type { LogEntry } from '@avec/protocol';
 
 const until = async (check: () => boolean | Promise<boolean>) => {
@@ -20,9 +20,13 @@ test('button linking activates without restart and sends only the chosen project
   const forwarded: LogEntry[] = [], uploads: string[] = [];
   let approved = false, starts = 0, roomBase = '';
   const unlinks: string[] = [];
+  let ownerAnswered = false;
+  const streamDials: boolean[] = [];
   let releaseUpload!: () => void; const uploadGate = new Promise<void>(resolve => { releaseUpload = resolve; });
   const server = createServer(async (req, res) => {
     const reply = (status: number, body: object) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    // An older room, slow to say it does not know this route: the share dials anyway, the stream only once welcomed.
+    if (req.url === '/api/host/owner') { await new Promise((r) => setTimeout(r, 300)); ownerAnswered = true; return void res.writeHead(404).end(); }
     if (req.url === '/api/host/unlink') { unlinks.push(req.headers.authorization ?? ''); return void reply(200, {}); }
     if (req.url === '/api/link/start') { starts++; return void reply(200, { device: 'private-device', url: roomBase + '/link?code=abcd-1234', expires: Date.now() + 60000 }); }
     if (req.url === '/api/link/collect') return void reply(approved ? 200 : 202, approved ? { host: 'host_test', token: 'private-host', canvas: 'c_test' } : {});
@@ -32,7 +36,8 @@ test('button linking activates without restart and sends only the chosen project
   });
   const ws = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
-    if (!req.url?.endsWith('/host') || req.url.includes('/stream/')) return void socket.destroy();
+    if (req.url?.includes('/stream/')) { streamDials.push(ownerAnswered); return void socket.destroy(); }
+    if (!req.url?.endsWith('/host')) return void socket.destroy();
     ws.handleUpgrade(req, socket, head, client => client.on('message', raw => {
       const message = JSON.parse(String(raw));
       if (message.t === 'host') client.send(JSON.stringify({ t: 'welcome', canvasId: 'c_test', head: 0, yours: 0, logId: 'test-room', workStatus: true }));
@@ -63,6 +68,9 @@ test('button linking activates without restart and sends only the chosen project
     assert.equal((await post('/projects/private/share/start')).status, 409);
     approved = true;
     await until(() => forwarded.length === 1);
+    // The simulator's stream dials only once the room has welcomed the share, never while the room is still asked.
+    await until(() => streamDials.length > 0);
+    assert.ok(streamDials.every((answered) => answered), 'no stream before the room answered');
     assert.equal(forwarded[0]!.op.type, 'lane.registered', 'project details arrive while the first picture is still uploading');
     releaseUpload();
     // The project, its picture, and the project again, now naming the repository's canvas.
@@ -164,10 +172,10 @@ test('a project sent to a canvas of its own forgets its old link, so it is never
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('to its own canvas: a waiting ask is asked anew with new=1, and the old link is closed in the room, or kept to close later', async (t) => {
+test('to its own canvas: a waiting ask is asked anew with new=1, and the old link is closed in the background, kept to close later, for a month at most', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'avec-own-canvas-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  let starts = 0, roomCloses = false;
+  let starts = 0, roomCloses = false, release: (() => void) | undefined;
   const unlinked: string[] = [];
   const request = (async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
@@ -175,8 +183,10 @@ test('to its own canvas: a waiting ask is asked anew with new=1, and the old lin
     if (path === '/api/link/start') { starts++; return reply(200, { device: 'd', url: `https://room.test/link?code=c${starts}`, expires: Date.now() + 60_000 }); }
     if (path === '/api/link/collect') return reply(202);
     if (path === '/api/host/unlink') {
-      // A room from before this route answers 401, as for anyone not signed in.
-      if (!roomCloses) return reply(401);
+      // The room is slow to answer: the share does not wait for it.
+      await new Promise<void>((r) => { release = r; });
+      // A room that cannot close it answers non-2xx (502, or 401 from one before this route).
+      if (!roomCloses) return reply(502);
       unlinked.push(new Headers(init?.headers).get('authorization')!);
       return reply(200);
     }
@@ -191,23 +201,61 @@ test('to its own canvas: a waiting ask is asked anew with new=1, and the old lin
   const old = { laneId: 'app', url: 'https://room.test', canvasId: 'c_old', host: 'host_old', token: 'old-secret' };
   link.start('app', 'c_old', undefined, true, old);
   await until(() => starts === 2 && link.state.phase === 'waiting');
-  assert.equal(url()!.searchParams.get('new'), '1');
+  assert.ok(release, 'the old link is being closed');
+  assert.equal(url()!.searchParams.get('new'), '1', 'the new ask did not wait for the room to close the old link');
   assert.equal(url()!.searchParams.get('canvas'), null);
-  // The room could not close the old link: kept, private to this Mac, and said.
+  // The room could not close it: kept, private to this Mac, dated, and said.
+  release!();
+  await link.closingOld;
   assert.equal(link.state.phase === 'waiting' && link.state.oldLinkOpen, true);
   const kept = join(home, 'unlink-pending.json');
   assert.equal(statSync(kept).mode & 0o777, 0o600);
-  assert.deepEqual(JSON.parse(readFileSync(kept, 'utf8')), [{ url: 'https://room.test', token: 'old-secret' }]);
+  const entries = JSON.parse(readFileSync(kept, 'utf8')) as { url: string; token: string; since: number }[];
+  assert.deepEqual(entries.map(({ url, token }) => ({ url, token })), [{ url: 'https://room.test', token: 'old-secret' }]);
+  assert.ok(Math.abs(entries[0]!.since - Date.now()) < 60_000);
   // Asked the same way again: it goes on, no third ask.
   link.start('app', undefined, undefined, true);
   assert.equal(starts, 2);
+  // Each start tries the kept links again, in the background.
+  await until(() => !!release);
+  release!();
+  await link.closingOld;
   // Next time it shares and the room answers: closed with its own secret, and forgotten.
   roomCloses = true;
   link.cancel();
+  release = undefined;
   link.start('app', undefined, undefined, true);
+  await until(() => !!release);
+  release!();
+  await link.closingOld;
   await until(() => starts === 3 && link.state.phase === 'waiting');
   assert.deepEqual(unlinked, ['Bearer old-secret']);
   assert.equal(existsSync(kept), false);
   assert.equal(link.state.phase === 'waiting' && link.state.oldLinkOpen, undefined);
   link.cancel();
+  // A link kept over a month is let go untried; several are tried at once, not one after another.
+  writeFileSync(kept, JSON.stringify([{ url: 'https://room.test', token: 'stale', since: Date.now() - 31 * 86_400_000 }, { url: 'https://room.test', token: 'a', since: Date.now() }, { url: 'https://room.test', token: 'b', since: Date.now() }]));
+  const asked: string[] = [], said: string[] = [];
+  const log = console.log;
+  console.log = (line: string) => said.push(line);
+  const together = flushUnlinks(home, (async (_: unknown, init?: RequestInit) => { asked.push(new Headers(init?.headers).get('authorization')!); await new Promise((r) => setTimeout(r, 50)); return new Response('{}', { status: 502 }); }) as typeof fetch);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(asked.sort(), ['Bearer a', 'Bearer b'], 'both asked before either answered; the stale one not at all');
+  console.log = log;
+  assert.equal(await together, 2);
+  assert.equal(said.filter((l) => /never closed by room\.test; no longer tried/.test(l)).length, 1, 'the dropped one is said, once');
+  assert.deepEqual((JSON.parse(readFileSync(kept, 'utf8')) as { token: string }[]).map((u) => u.token), ['a', 'b']);
+});
+
+test('links given up before a restart are closed as the daemon starts, with no share asked for', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'avec-unlink-boot-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  writeFileSync(join(home, 'unlink-pending.json'), JSON.stringify([{ url: 'https://room.test', token: 'kept', since: Date.now() }]));
+  const asked: string[] = [];
+  const request = (async (input: string | URL | Request, init?: RequestInit) => { asked.push(`${new URL(String(input)).pathname} ${new Headers(init?.headers).get('authorization')}`); return new Response('{}', { status: 200 }); }) as typeof fetch;
+  const link = new ShareLink(home, 'https://room.test', () => undefined, request);
+  await link.closingOld;
+  assert.deepEqual(asked, ['/api/host/unlink Bearer kept']);
+  assert.equal(existsSync(join(home, 'unlink-pending.json')), false);
+  assert.equal(link.state.phase, 'idle');
 });

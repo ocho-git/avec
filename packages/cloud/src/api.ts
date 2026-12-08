@@ -1,6 +1,6 @@
 // What the page and the daemon ask the Worker outside a canvas's room: signing in, canvases, invites, and
 // linking a Mac. Web-standard requests and responses only, so it is tested in Node with the real directory.
-import { parseRepoClaim, parseRepoHeader } from '@avec/protocol';
+import { MAX_ALL_ROOTS, parseRepoClaim, parseRepoHeader, related as relatedRoots } from '@avec/protocol';
 import { composeInvite } from './mail.ts';
 import type { Person } from './core.ts';
 import type { Directory } from './directory.ts';
@@ -135,16 +135,23 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
     // before 0.5.4 sends none and is told nothing it acts on.
     const claim = parseRepoHeader(request.headers.get('x-avec-repo'));
     const repo = await deps.dir.hostRepo(linked, claim, text((() => { try { return decodeURIComponent(request.headers.get('x-avec-project') ?? ''); } catch { return ''; } })(), 80));
-    return json(200, { canvas: linked.canvas, owner: { id: linked.owner.id, name: linked.owner.name, ...(linked.ownerEmail ? { email: linked.ownerEmail } : {}) }, repo });
+    // Its checkout another history than the canvas holds: whether the project is still this canvas's (any of its
+    // branches or tags shares a root with it: a gh-pages checkout), so the Mac holds rather than stops. From the
+    // claims alone: nothing else is asked.
+    const related = repo === 'other' && relatedRoots(await deps.dir.canvasRepo(linked.canvas), parseRepoHeader(request.headers.get('x-avec-repo-all'), MAX_ALL_ROOTS));
+    return json(200, { canvas: linked.canvas, owner: { id: linked.owner.id, name: linked.owner.name, ...(linked.ownerEmail ? { email: linked.ownerEmail } : {}) }, repo, ...(related ? { related: true } : {}) });
   }
 
   // A Mac gives up its own link (its project goes to a canvas of its own): it can only ever close itself, with the
-  // secret it holds. Already closed, or never known: nothing to do, and nothing said about which.
+  // secret it holds. Never known: nothing to do. Closed before: its connection is closed again, as a retry needs.
   if (route === 'POST /api/host/unlink') {
-    const linked = await deps.dir.hostByToken(/^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '');
+    const linked = await deps.dir.hostBySecret(/^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '');
     if (linked) {
-      await deps.dir.revokeHost(linked.host, linked.owner.id);
-      if (deps.disconnect) await retried(() => deps.disconnect!(linked.canvas, { host: linked.host }));
+      await deps.dir.revokeHost(linked.id, linked.person);
+      // Revoked already or not, its open connection is closed: a Mac asks again until this answers 2xx.
+      if (deps.disconnect && !(await retried(() => deps.disconnect!(linked.canvas, { host: linked.id })))) {
+        return json(502, { error: 'Unlinked, but the Mac is still connected to the canvas. Try again in a moment.' });
+      }
     }
     return json(200, {});
   }

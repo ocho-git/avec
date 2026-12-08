@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_REPO_ROOTS, joinRoots, parseRepoClaim, parseRepoHeader, parseRoots, provable, repoHeader, repoVerdict } from '../src/repo.ts';
+import { MAX_ALL_ROOTS, MAX_REPO_ROOTS, joinRoots, related, parseRepoClaim, parseRepoHeader, parseRoots, provable, repoHeader, repoVerdict } from '../src/repo.ts';
 
 const h = (c: string) => c.repeat(64).slice(0, 64);
 
@@ -51,4 +51,17 @@ test('past the cap, a canvas keeps the roots it was made from: new ones join onl
   // Stored roots read back in their own order.
   assert.deepEqual(parseRoots([h('c'), h('a')]), [h('c'), h('a')]);
   assert.equal(parseRoots([h('a'), 'x']), undefined);
+});
+
+test('a project is related to a canvas when any of its branches or tags shares a root with it, proven only', () => {
+  assert.equal(related([h('a')], { roots: [h('a'), h('e')] }), true);
+  assert.equal(related([h('a')], { roots: [h('b')] }), false);
+  assert.equal(related(undefined, { roots: [h('a')] }), false);
+  assert.equal(related([h('a')], { roots: [], shallow: true }), false);
+  assert.equal(related([h('a')], { roots: [], unknown: true }), false);
+  assert.equal(related([h('a')], undefined), false);
+  // The branches' claim takes up to its own cap in a header.
+  const many = Array.from({ length: MAX_ALL_ROOTS }, (_, i) => i.toString(16).padStart(64, '0'));
+  assert.equal(parseRepoHeader(many.join(','), MAX_ALL_ROOTS)?.roots.length, MAX_ALL_ROOTS);
+  assert.equal(parseRepoHeader(many.join(',')), undefined, 'not as a HEAD claim');
 });

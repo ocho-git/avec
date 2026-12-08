@@ -12,7 +12,7 @@ function EmailUnknown({ named, home, checked }: { named: MacPerson; home: string
   return <p>{checked ? 'Still not known. ' : `Avec does not know ${named.name}’s email yet, so it cannot say who owns this Mac. `}Open <a href={home} target="_blank" rel="noopener noreferrer">{new URL(home).host}</a> in your browser once, signed in as {named.name}, then check again.</p>;
 }
 
-type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; ownerWaiting?: true; repoOther?: true; oldLinkOpen?: true; project?: string; commit?: string[] };
+type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; ownerWaiting?: true; repoOther?: true; repoHeld?: true; oldLinkOpen?: true; project?: string; commit?: string[] };
 
 export function SharePane({ base, laneId, name }: { base: string; laneId: string; name: string }) {
   const [state, setState] = useState<ShareState | null>(null);
@@ -98,7 +98,7 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       {state?.phase === 'shared' && <><p>{sharedLine(state)}</p><div className="share-actions"><a className="share-primary" href={state.url} target="_blank" rel="noopener noreferrer">Open shared project ↗</a><button type="button" className="text-button" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy link'}</button></div><p>Stopping sharing leaves already shared screens and comments on avec.dev.</p>{state.commit?.length ? <p>Commit {state.commit.map((f, i) => <span key={f}>{i ? ' and ' : ''}<code>{f}</code></span>)} together, so other checkouts of this repository join this canvas.</p> : null}</>}
       {state?.phase === 'other' && <p>{state.project} is already sharing from this local server. Open that project and stop sharing before connecting this one.</p>}
     </div>
-    {(error || (state?.problem && !state.ownerWaiting)) && <p role="alert">{error || state?.problem}</p>}
+    {(error || (state?.problem && !state.ownerWaiting && !state.repoHeld)) && <p role="alert">{error || state?.problem}</p>}
     {state?.repoOther && <div className="share-actions">
       <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', true)}>Share this project to its own canvas</button>
     </div>}

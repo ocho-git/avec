@@ -58,13 +58,18 @@ export class Broadcast {
     this.#simulator = simulator;
   }
 
+  /** Starts, or starts again after `stop`: the share runs it only while its room has welcomed it. */
   start(): void {
+    if (!this.#stopped && this.#ws) return;
+    this.#stopped = false;
+    this.#retry = 1000;
     this.#connect();
   }
 
   stop(): void {
     this.#stopped = true;
     for (const timer of this.#timers) clearTimeout(timer);
+    this.#timers.clear();
     this.#halt();
     this.#ws?.terminate();
   }
@@ -134,6 +139,8 @@ export class Broadcast {
     ws.on('error', () => undefined);
     ws.on('close', () => {
       clearInterval(beat);
+      // A line stopped and replaced since: the one now running is not this one's to touch.
+      if (this.#ws !== ws) return;
       this.status.connected = false;
       this.status.viewers = 0;
       this.#halt();

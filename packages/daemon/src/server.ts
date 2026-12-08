@@ -1880,9 +1880,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // A room that names another owner, or this Mac as another canvas does: that share stops and says why; it stays
     // listed for its status, its name not this Mac's.
     share.onRefused = () => { broadcast.stop(); lanes.loadHere(me.id); };
+    // The simulator streams only while the room has welcomed the share: not while it asks, is held or has stopped.
+    share.onLive = (live) => { if (live) broadcast.start(); else broadcast.stop(); };
     shares.set(key, { share, broadcast });
     repositoryCanvas(config);
-    share.start(); broadcast.start();
+    share.start();
     comparisons.sweep();
     void rescaleHelper(store.dir);
   };

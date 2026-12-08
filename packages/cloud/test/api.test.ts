@@ -401,9 +401,21 @@ test('a linked Mac asks before it shares: another repository is told so, and an 
   assert.equal((await ask(annasMac, withLib, 'zwaailicht')).repo, 'same');
   assert.deepEqual(await w.deps.dir.canvasRepo(canvas.id), repoOf('a').roots);
   assert.equal((await ask(annasMac, lib)).repo, 'other', 'the library on its own is still another repository');
+  // A checkout of another history: told whether the project is related all the same, by its branches' and tags' roots.
+  const askAll = async (token: string, repo: string, all?: string) => (await (await handleApi(new Request(`${origin}/api/host/owner`, { headers: { authorization: `Bearer ${token}`, 'x-avec-repo': repo, ...(all ? { 'x-avec-repo-all': all } : {}) } }), w.deps))!.json() as { repo: string; related?: boolean });
+  const pages = repoOf('e').roots.join(',');
+  assert.equal((await askAll(jipsMac, pages, repoOf('a', 'e').roots.join(','))).related, true, 'gh-pages of this project: related');
+  assert.equal((await askAll(annasMac, pages, repoOf('b', 'e').roots.join(','))).related, undefined, 'another project: not related');
+  assert.equal((await askAll(jipsMac, pages)).related, undefined, 'no claim of the branches: not related');
+  assert.equal((await askAll(jipsMac, pages, 'shallow')).related, undefined);
+  assert.equal((await askAll(jipsMac, a, repoOf('a', 'e').roots.join(','))).related, undefined, 'only ever said with other');
+  // Up to 64 roots in the branches' claim; more is no claim.
+  const many = (n: number) => Array.from({ length: n }, (_, i) => (i + 1).toString(16).padStart(64, '0'));
+  assert.equal((await askAll(jipsMac, pages, [...many(63), repoOf('a').roots[0]!].join(','))).related, true);
+  assert.equal((await askAll(jipsMac, pages, [...many(64), repoOf('a').roots[0]!].join(','))).related, undefined);
 });
 
-test('a Mac closes its own link with its own secret, and nothing else', async () => {
+test('a Mac closes its own link with its own secret, and nothing else; a failed close is said, and asked again', async () => {
   const w = await world();
   const jip = w.browser(), mac = w.browser();
   await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
@@ -422,8 +434,17 @@ test('a Mac closes its own link with its own secret, and nothing else', async ()
   assert.equal(await owner(first), 401, 'its link no longer stands');
   assert.equal(await owner(second), 200, 'another Mac’s link stands');
   assert.equal(closed.length, 1, 'its open connection is closed');
-  // Asked again, or with a secret the room never gave: the same plain answer.
+  // Asked again: its connection is closed again (a retry after a failed close must close it). A secret the room
+  // never gave: the same plain answer, and nothing closed.
   assert.equal(await unlink(first), 200);
+  assert.equal(closed.length, 2);
   assert.equal(await unlink('nope'), 200);
-  assert.equal(closed.length, 1);
+  assert.equal(closed.length, 2);
+  // The room cannot close the connection: not 2xx, so the Mac keeps the link to ask again.
+  w.deps.disconnect = async () => { throw new Error('room down'); };
+  assert.equal(await unlink(second), 502);
+  assert.equal(await owner(second), 401, 'revoked all the same');
+  w.deps.disconnect = async (canvasId, target) => { closed.push({ canvasId, target }); };
+  assert.equal(await unlink(second), 200, 'asked again, it closes');
+  assert.equal(closed.length, 3);
 });
