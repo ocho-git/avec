@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ScreenMap, Thread } from '@avec/protocol';
-import { gridLayout } from '../src/layout/grid.ts';
-import { familyOf, familyRoot, openThreadsIn, overviewLayout, screenFamilies, screenParents, stackWords, tightBounds } from '../src/model/overview.ts';
+import { familyOf, familyRoot, openedLayout, openThreadsIn, overviewLayout, screenFamilies, screenParents, stackWords } from '../src/model/overview.ts';
 import { frame, map } from './helpers.ts';
 
 const nested: ScreenMap = {
@@ -32,8 +31,10 @@ test('sub views join the stack of the screen at the top of their parents', () =>
   assert.deepEqual(families.map((f) => f.id), ['Home', 'Settings']);
   assert.deepEqual(families[0]!.screenIds, ['Home', 'Filter', 'Sort']);
   assert.equal(families[0]!.frames.length, 5);
-  assert.equal(stackWords(families[0]!), '3 states, 2 sub views');
-  assert.equal(stackWords(families[1]!), '1 state');
+  // Loading, drawn light and dark, is one state.
+  assert.equal(stackWords(families[0]!), '2 states · 2 sub views');
+  assert.equal(families[0]!.pictures, 4);
+  assert.equal(stackWords(families[1]!), '', 'one state alone says nothing');
 });
 
 test('the main state is the map’s first state, light before dark, whatever order the stills came in', () => {
@@ -54,6 +55,9 @@ test('in a repository’s rows, this checkout’s still is the main one', () => 
   const [settings] = screenFamilies([theirs, mine], nested, 'lane');
   assert.equal(settings!.main.id, 'mine');
   assert.equal(settings!.frames.length, 2);
+  // Another checkout's copy of the same state is not another state, and draws no sheet.
+  assert.equal(settings!.states, 1);
+  assert.equal(overviewLayout([settings!], nested).stacks[0]!.depth, 0);
 });
 
 test('a family whose top screen has no still yet shows its first sub view', () => {
@@ -100,7 +104,7 @@ test('the overview places each family once, as its main still, without overlap',
   const layout = overviewLayout(families, nested);
   assert.equal(layout.frames.length, families.length);
   assert.equal(layout.stacks.length, families.length);
-  assert.deepEqual(layout.stacks[0], { ...layout.stacks[0]!, familyId: 'Home', depth: 2, count: 5, words: '3 states, 2 sub views' });
+  assert.deepEqual(layout.stacks[0], { ...layout.stacks[0]!, familyId: 'Home', title: 'Home', depth: 2, words: '2 states · 2 sub views' });
   assert.equal(layout.lens, 'overview');
   assert.equal(layout.stacks.find((s) => s.familyId === 'Settings')!.depth, 0);
   for (let i = 0; i < layout.frames.length; i++)
@@ -114,15 +118,25 @@ test('the overview places each family once, as its main still, without overlap',
   assert.deepEqual(overviewLayout(families, nested).frames.map((p) => [p.x, p.y]), layout.frames.map((p) => [p.x, p.y]));
 });
 
-test('opening a stack shows its stills where the grid has them, framed tight', () => {
-  const families = screenFamilies(stills, nested);
-  const full = gridLayout({ frames: stills, map: nested });
-  const opened = tightBounds(gridLayout({ frames: families[0]!.frames, map: nested, known: stills }));
-  assert.equal(opened.frames.length, 5);
-  for (const p of opened.frames) {
-    const same = full.frames.find((q) => q.key === p.key)!;
-    assert.deepEqual([p.x, p.y], [same.x, same.y]);
-  }
-  assert.equal(opened.bounds.x, Math.min(...opened.frames.map((p) => p.x)) - 88);
-  assert.ok(opened.bounds.y > full.bounds.y, "the band above the first row is not part of it");
+test('an open stack shows only its stills: its states first, then each sub view on a row of its own', () => {
+  const families = screenFamilies([...stills, frame('settings-2', { screenId: 'Settings', stateId: 'default' })], nested);
+  const opened = openedLayout(families[0]!, stills, nested);
+  assert.equal(opened.lens, 'overview');
+  assert.deepEqual(opened.frames.map((p) => p.frame.id), ['home-loading', 'home-empty', 'home-loading-dark', 'filter', 'sort'].sort((a, b) => families[0]!.frames.findIndex((f) => f.id === a) - families[0]!.frames.findIndex((f) => f.id === b)));
+  assert.deepEqual(opened.groups.map((g) => g.title), ['Home', 'Filter', 'Sort']);
+  // The top screen's states first, at the top left; then its sub views below them, in reading order.
+  assert.deepEqual([opened.groups[0]!.x, opened.groups[0]!.y], [0, 0]);
+  const top = opened.groups[0]!;
+  assert.ok(opened.groups.slice(1).every((g) => g.y >= top.y + top.height));
+  const order = opened.groups.map((g) => [g.y, g.x] as const);
+  assert.deepEqual([...order].sort((a, b) => a[0] - b[0] || a[1] - b[1]), order);
+  assert.ok(opened.frames.every((p) => p.x >= 0 && p.x + p.width <= opened.bounds.x + opened.bounds.width));
+  // Filtered stills leave no gap.
+  const some = openedLayout(families[0]!, stills.filter((f) => f.id !== 'filter'), nested);
+  assert.deepEqual(some.groups.map((g) => g.title), ['Home', 'Sort']);
+  // Full page shows a tall picture at its whole height.
+  const tall = frame('tall', { screenId: 'Settings', stateId: 'default' }, { image: { hash: 'c'.repeat(64), width: 1206, height: 6000, scale: 3 }, viewport: { width: 402, height: 874 }, pinned: { top: 0, bottom: 0 } });
+  const [settings] = screenFamilies([tall], nested);
+  assert.equal(openedLayout(settings!, [tall], nested).frames[0]!.height, 874);
+  assert.equal(openedLayout(settings!, [tall], nested, true).frames[0]!.height, 2000);
 });

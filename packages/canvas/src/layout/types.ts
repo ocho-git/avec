@@ -66,8 +66,9 @@ export interface PlacedStack {
   familyId: string;
   /** Sheets drawn behind the main still: none for a screen with one still, then one, then two at most. */
   depth: 0 | 1 | 2;
-  count: number;
-  /** What it holds, in words: "3 states, 2 sub views". */
+  /** The screen's name, shown above the still. */
+  title: string;
+  /** What it holds, in words: "3 states · 2 sub views"; empty for one state alone. */
   words: string;
   /** Every still in the stack, for the faces of whose variants it holds. */
   frames: Frame[];

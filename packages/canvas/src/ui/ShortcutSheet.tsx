@@ -20,7 +20,7 @@ const groups = (room: boolean): Group[] => [
       ['Arrow keys', 'Pan (Shift for more)'],
       ['Tab  ⇧Tab', 'Next, previous still'],
       ['G  F', 'Grid, Flows'],
-      ['O', 'Overview: each screen once; ↩ opens one, Esc goes back'],
+      ['O', 'Overview or all screens; ↩ opens a stack, Esc goes back'],
     ],
   },
   {

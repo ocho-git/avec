@@ -7,9 +7,11 @@
 //   stack); for the examples of one web template, the first example. Parents are followed to the top, cycle-safe.
 // - The main state is the first still of the top screen in the grid's own order (the map's first state, light before
 //   dark), this checkout's before another's in a repository's rows; a flow step only when the screen has no state.
+// - What a stack holds is counted in states: one state is one state whether it is drawn light and dark, at several
+//   sizes or by several checkouts. Sub views are counted as screens.
 import { screenSections, type Frame, type MapScreen, type ScreenMap, type Thread } from '@avec/protocol';
 import { GRID, groupByScreen } from '../layout/grid.ts';
-import { frameSize, placeKey, type Layout, type PlacedFrame, type PlacedGroup, type PlacedStack } from '../layout/types.ts';
+import { frameSize, pictureSize, placeKey, type Layout, type PlacedFrame, type PlacedGroup, type PlacedStack } from '../layout/types.ts';
 import { matchFrame } from './threads.ts';
 
 export interface ScreenFamily {
@@ -22,10 +24,15 @@ export interface ScreenFamily {
   frames: Frame[];
   /** The still the collapsed stack shows. */
   main: Frame;
-  /** Stills of the top screen, and sub views that have any. */
+  /** States of the top screen (not counting appearances, sizes or checkouts), and sub views that have any still. */
   states: number;
   views: number;
+  /** Different pictures in the whole stack, counted as states are: what decides how deep it is drawn. */
+  pictures: number;
 }
+
+/** One state of one screen, whatever its appearance, size or checkout. A flow step that names no state is its own. */
+export const stateKey = (f: Frame) => `${f.subject.screenId}|${f.subject.stateId ?? `flow:${f.subject.flowId}:${f.subject.stepIndex ?? 0}`}`;
 
 const pathOf = (s: MapScreen) => s.states.find((t) => t.web)?.web?.path.split(/[?#]/)[0];
 
@@ -95,8 +102,9 @@ export function screenFamilies(frames: readonly Frame[], map: ScreenMap | undefi
         screenIds: members.map((g) => g.id),
         frames: members.flatMap((g) => g.frames),
         main,
-        states: members[0]!.id === root ? own.length : 0,
+        states: members[0]!.id === root ? new Set(own.map(stateKey)).size : 0,
         views: members.filter((g) => g.id !== root).length,
+        pictures: new Set(members.flatMap((g) => g.frames.map(stateKey))).size,
       };
     });
 }
@@ -113,11 +121,12 @@ export function openThreadsIn(family: ScreenFamily, threads: readonly Thread[]):
   return n;
 }
 
-/** What a collapsed stack says about itself, for its count and for people who cannot see it. */
-export function stackWords(family: ScreenFamily): string {
-  const parts = [`${family.states} ${family.states === 1 ? 'state' : 'states'}`];
+/** What a stack holds, in quiet words, the same beside its name and in the way back: "6 states · 2 sub views". Nothing for one state alone. */
+export function stackWords(family: Pick<ScreenFamily, 'states' | 'views'>): string {
+  if (family.states <= 1 && family.views === 0) return '';
+  const parts = family.states ? [`${family.states} ${family.states === 1 ? 'state' : 'states'}`] : [];
   if (family.views) parts.push(`${family.views} sub ${family.views === 1 ? 'view' : 'views'}`);
-  return parts.join(', ');
+  return parts.join(' · ');
 }
 
 /**
@@ -139,12 +148,25 @@ export function overviewLayout(families: readonly ScreenFamily[], map: ScreenMap
     if (at) at.families.push(f);
     else sections.set(s.id, { ...s, families: [f] });
   }
-  const ordered = [...sections.values()].sort((a, b) => a.order - b.order);
+  let ordered = [...sections.values()].sort((a, b) => a.order - b.order);
+  // A section that is just one screen of the same name says nothing its stack does not: no name for it. If no section
+  // has a name of its own, the stacks are one run, with no section bands at all.
+  const named = (s: (typeof ordered)[number]) => !(s.families.length === 1 && s.families[0]!.title === s.title) && s.title !== '';
+  if (!ordered.some(named)) ordered = [{ id: 'all', title: '', order: 0, families: ordered.flatMap((s) => s.families) }];
   const sized = families.map((f) => frameSize(f.main));
   const area = sized.reduce((sum, s) => sum + (s.width + GRID.groupGap) * (s.height + GRID.rowGap), 0);
   // One width for the rows of stacks in every section, so a large section wraps as the whole does.
-  const rowWidth = Math.max(Math.max(...sized.map((s) => s.width)), Math.sqrt(area * GRID.aspect));
-  const head = map !== undefined ? GRID.sectionHead : 0;
+  // Wide enough that the whole comes out near a wide page's shape (16:10), for the most stacks at a readable size.
+  const widest = Math.max(...sized.map((s) => s.width)), tallest = Math.max(...sized.map((s) => s.height));
+  let rowWidth = Math.max(widest, Math.sqrt(area * GRID.aspect));
+  if (ordered.length === 1) {
+    let score = 0;
+    for (let n = 1; n <= sized.length; n++) {
+      const w = n * (widest + GRID.groupGap) - GRID.groupGap, h = Math.ceil(sized.length / n) * (tallest + GRID.rowGap);
+      if (Math.min(1.6 / w, 1 / h) > score) { score = Math.min(1.6 / w, 1 / h); rowWidth = w; }
+    }
+  }
+  const head = map !== undefined && ordered.some(named) ? GRID.sectionHead : 0;
   // Each section on its own first, from its own top left.
   const measured = ordered.map((section) => {
     const items: { family: ScreenFamily; x: number; y: number; width: number; height: number }[] = [];
@@ -170,28 +192,87 @@ export function overviewLayout(families: readonly ScreenFamily[], map: ScreenMap
       layout.frames.push(placed);
       const group: PlacedGroup = { id: f.id, title: f.title, x, y, width: item.width, height: item.height, frameIds: [f.main.id] };
       layout.groups.push(group);
-      const count = f.frames.length;
-      layout.stacks.push({ key: placed.key, familyId: f.id, depth: count > 2 ? 2 : count > 1 ? 1 : 0, count, words: stackWords(f), frames: f.frames });
+      layout.stacks.push({ key: placed.key, familyId: f.id, title: f.title, depth: f.pictures > 2 ? 2 : f.pictures > 1 ? 1 : 0, words: stackWords(f), frames: f.frames });
     }
-    if (head) layout.sections!.push({ id: m.section.id, title: m.section.title, x: sx, y: sy, width: m.width, height: m.height });
+    if (head && named(m.section)) layout.sections!.push({ id: m.section.id, title: m.section.title, x: sx, y: sy, width: m.width, height: m.height });
     shelf = Math.max(shelf, m.height);
     sx += m.width + GRID.sectionColGap;
   }
   // Fitting shows the sections' outlines and names too, which reach past their stacks (see `.section-frame`).
-  const edge = head ? 2 * GRID.frameGap : 0;
-  layout.bounds = { x: -edge, y: 0, width: Math.max(...layout.frames.map((p) => p.x + p.width)) + 2 * edge, height: Math.max(...layout.frames.map((p) => p.y + p.height)) + edge };
+  // Without sections, there is still each stack's name above it, and its sheets below.
+  const edge = head ? 2 * GRID.frameGap : GRID.frameGap;
+  const top = head ? 0 : -2 * GRID.frameGap;
+  layout.bounds = { x: -edge, y: top, width: Math.max(...layout.frames.map((p) => p.x + p.width)) + 2 * edge, height: Math.max(...layout.frames.map((p) => p.y + p.height)) + edge - top };
   return layout;
 }
 
 /**
- * A layout cut down to what it shows, so fitting and a first look go to the screen that was opened: its stills, with
- * room round them for their cards and, above, the screen's name.
+ * An open stack: only its stills, compactly. The top screen's states on the first rows, then its sub views below,
+ * each under its name, side by side in the grid's order. A screen's rows wrap at about five phones, or two wide pages. With `full`, a
+ * tall picture is shown at its whole height, as in Full page.
  */
-export function tightBounds(layout: Layout): Layout {
-  if (!layout.frames.length) return layout;
-  const items = [...layout.frames, ...layout.missing];
+export function openedLayout(family: ScreenFamily, shown: readonly Frame[], map: ScreenMap | undefined, full = false): Layout {
+  const ids = new Set(shown.map((f) => f.id));
+  const layout: Layout = { view: full ? 'full' : 'grid', lens: 'overview', frames: [], groups: [], connectors: [], missing: [], bounds: { x: 0, y: 0, width: 0, height: 0 }, headroom: GRID.rowGap };
+  const titles = new Map(map?.screens.map((s) => [s.id, s.title]) ?? []);
+  const sizeOf = (f: Frame) => (full && f.image.hash ? pictureSize(f) : frameSize(f));
+  const visible = family.frames.filter((f) => ids.has(f.id));
+  if (!visible.length) return layout;
+  const widest = Math.max(...visible.map((f) => sizeOf(f).width));
+  const rowWidth = Math.max(2400, widest * 2 + GRID.frameGap);
+  // Each screen's stills as a block of its own, wrapping inside it.
+  const blocks = family.screenIds.flatMap((screenId) => {
+    const frames = visible.filter((f) => f.subject.screenId === screenId);
+    if (!frames.length) return [];
+    const cells: { frame: Frame; x: number; y: number; width: number; height: number }[] = [];
+    let x = 0, y = 0, rowHeight = 0, width = 0;
+    for (const frame of frames) {
+      const size = sizeOf(frame);
+      if (x > 0 && x + size.width > rowWidth) { x = 0; y += rowHeight + GRID.stackGap; rowHeight = 0; }
+      cells.push({ frame, x, y, ...size });
+      width = Math.max(width, x + size.width);
+      rowHeight = Math.max(rowHeight, size.height);
+      x += size.width + GRID.frameGap;
+    }
+    return [{ screenId, cells, width, height: y + rowHeight }];
+  });
+  // The top screen's states on their own first row; its sub views below, side by side in reading order, wrapping
+  // where the whole stack comes out closest to a wide page's shape, so it fits the screen at the largest size.
+  const [top, ...rest] = blocks;
+  const pack = (shelfWidth: number) => {
+    const at: { x: number; y: number }[] = [];
+    let y = top ? top.height + GRID.rowGap : 0, sx = 0, shelf = 0, width = top?.width ?? 0;
+    for (const b of rest) {
+      if (sx > 0 && sx + b.width > shelfWidth) { sx = 0; y += shelf + GRID.rowGap; shelf = 0; }
+      at.push({ x: sx, y });
+      width = Math.max(width, sx + b.width);
+      shelf = Math.max(shelf, b.height);
+      sx += b.width + GRID.groupGap;
+    }
+    return { at, width, height: y + shelf };
+  };
+  let best = pack(0);
+  let sum = -GRID.groupGap;
+  for (const b of rest) {
+    sum += b.width + GRID.groupGap;
+    const next = pack(sum);
+    // The scale it fits a 16:10 page at, from its width and height.
+    if (Math.min(1.6 / next.width, 1 / next.height) > Math.min(1.6 / best.width, 1 / best.height)) best = next;
+  }
+  const place = (b: (typeof blocks)[number], bx: number, by: number) => {
+    const group: PlacedGroup = { id: b.screenId, title: titles.get(b.screenId) ?? b.screenId, x: bx, y: by, width: b.width, height: b.height, frameIds: [] };
+    for (const c of b.cells) {
+      layout.frames.push({ key: placeKey(c.frame), frame: c.frame, groupId: b.screenId, ...(full ? { fullPage: true } : {}), x: bx + c.x, y: by + c.y, width: c.width, height: c.height });
+      group.frameIds.push(c.frame.id);
+    }
+    layout.groups.push(group);
+  };
+  if (top) place(top, 0, 0);
+  rest.forEach((b, n) => place(b, best.at[n]!.x, best.at[n]!.y));
+  const y = best.height + GRID.rowGap;
+  // Room round the stills for their cards and, above, the screen's name, so fitting shows them whole.
   const room = GRID.frameGap;
-  const x = Math.min(...items.map((p) => p.x)) - room, y = Math.min(...items.map((p) => p.y)) - 2 * room;
-  const width = Math.max(...items.map((p) => p.x + p.width)) + room - x, height = Math.max(...items.map((p) => p.y + p.height)) + room - y;
-  return { ...layout, bounds: { x, y, width, height } };
+  const width = Math.max(...layout.groups.map((g) => g.x + g.width));
+  layout.bounds = { x: -room, y: -2 * room, width: width + 2 * room, height: y - GRID.rowGap + 3 * room };
+  return layout;
 }

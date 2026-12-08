@@ -64,13 +64,14 @@ export function Tools({ appearance, onAppearance, sizes, ownSize, deviceSize, on
           </select>
         </div>
       )}
+      {onOverview && (
+        // A level, not a mode: each screen once, or every still. Both are always in view; O goes between them.
+        <div className="tool-group ov-level" role="radiogroup" aria-label="Level">
+          <button type="button" role="radio" aria-checked={!!overview} onClick={() => !overview && onOverview()} title="Each screen once, its states stacked behind it  O">Overview</button>
+          <button type="button" role="radio" aria-checked={!overview} onClick={() => overview && onOverview()} title="Every state of every screen  O">All screens</button>
+        </div>
+      )}
       <div className="tool-group display-mode" role="group" aria-label="Frame display">
-        {onOverview && (
-          <>
-            <button type="button" className="ov-toggle" aria-pressed={!!overview} onClick={onOverview} title="Overview: each screen once, its states stacked  O">Overview</button>
-            <span className="ov-rule" aria-hidden="true" />
-          </>
-        )}
         <button aria-pressed={display === 'viewport'} onClick={() => onDisplay('viewport')} title="Organized grid with scrollable viewports">Viewport</button>
         <button aria-pressed={display === 'full'} onClick={() => onDisplay('full')} title="Full captured pages in a horizontal row">Full page</button>
       </div>

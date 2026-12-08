@@ -26,7 +26,7 @@ import { pictureProblem, placePicture } from './model/pictures.ts';
 import { frameMatches, linkHash, parseLink, type CanvasLink } from './model/link.ts';
 import { filterRows, needsYou, threadRows, type InboxFilter } from './model/inbox.ts';
 import { outline as outlineOf, type OutlineRow } from './model/outline.ts';
-import { familyOf, openThreadsIn, overviewLayout, screenFamilies, stackWords, tightBounds } from './model/overview.ts';
+import { familyOf, openedLayout, openThreadsIn, overviewLayout, screenFamilies, stackWords } from './model/overview.ts';
 import { loadPlace, savePlace, type Panels } from './model/place.ts';
 import { changedSinceLook, createSeenStore } from './model/seen.ts';
 import { framesWithOpenThreads, lastAgentReply, matchFrame, newId, placePins, threadsOf } from './model/threads.ts';
@@ -266,7 +266,12 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // this browser, per project, with the screen that was opened. Flows has no overview; the mode waits for Grid.
   const [overview, setOverview] = useState(() => storage.getItem('overview') === '1');
   const [opened, setOpened] = useState<string | null>(() => storage.getItem('overview-open') || null);
-  const lens = overview && view !== 'flows';
+  // Set aside, for now, to show what a link points at that has no place on it (a note in empty space). Back with Esc.
+  const [aside, setAside] = useState(false);
+  const lens = overview && !aside && view !== 'flows';
+  /** Where the overview was left when a stack opened, to come back to; and the stack to fan out from, or settle into. */
+  const backTo = useRef(false);
+  const [motion, setMotion] = useState<{ kind: 'open' | 'close'; key: string; rect?: Rect; seq: number } | null>(null);
   /** The collapsed stack the keyboard is on (Tab, Shift-Tab), by its main still's place key. */
   const [stackFocus, setStackFocus] = useState<string | null>(null);
 
@@ -403,8 +408,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const shown = filter === 'changed' ? frames.filter((f) => kept.current.has(f.id)) : filter === 'open' ? frames.filter((f) => openFrames.has(f.id)) : frames;
     if (lens) {
       const ids = new Set(shown.map((f) => f.id));
-      // An open stack: its stills where the grid (or the full-page row) has them, so notes and cursors stay true.
-      if (family) return tightBounds(layouts[view]!({ frames: family.frames.filter((f) => ids.has(f.id)), map, known: frames }));
+      // An open stack: only its stills, its states first and then each sub view (model/overview.ts).
+      if (family) return openedLayout(family, shown, map, view === 'full');
       return overviewLayout(filter === 'all' ? families : families.filter((f) => f.frames.some((x) => ids.has(x.id))), map);
     }
     return layouts[view]!({ frames: shown, map, known: frames });
@@ -482,12 +487,12 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const side = narrow ? 16 : 40;
     return {
       // And the "Showing v4 of 6" line, while an older version is shown.
-      top: 12 + 68 + (picked !== null ? 44 : 0) + (family ? 44 : 0),
+      top: 12 + 68 + (picked !== null ? 44 : 0) + (family || (overview && aside) ? 44 : 0),
       right: side + dock.right + (panelOpen && !narrow ? 360 : 0),
       bottom: dock.bottom + (narrow ? (panelOpen ? Math.round(window.innerHeight * 0.55) : 72) : 40),
       left: side + dock.left,
     };
-  }, [narrow, panelOpen, picked, dock, family]);
+  }, [narrow, panelOpen, picked, dock, family, overview, aside]);
 
   const selectedFrame = selection?.kind === 'frame'
     ? (selection.key ? layout.frames.find((p) => p.key === selection.key) : undefined) ?? layout.frames.find((p) => p.frame.id === selection.frameId)
@@ -593,7 +598,14 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const say = useCallback((text: string, tone?: 'error') => setToast({ text, ...(tone ? { tone } : {}) }), []);
 
   // The overview: open a stack, back to all of them, and the mode itself.
-  const openStack = useCallback((id: string) => {
+  const openStack = useCallback((id: string, fan = false) => {
+    // From where the stack is on the page, so its stills fan out from it.
+    const placed = fan ? latestLayout.current.frames.find((p) => p.groupId === id) : undefined;
+    if (placed) {
+      const v = controller.viewport;
+      setMotion((m) => ({ kind: 'open', key: placed.key, rect: { x: placed.x * v.k + v.x, y: placed.y * v.k + v.y, width: placed.width * v.k, height: placed.height * v.k }, seq: (m?.seq ?? 0) + 1 }));
+    }
+    backTo.current = false;
     setOpened(id);
     setStackFocus(null);
     setSelection(null);
@@ -602,6 +614,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const closeStack = useCallback(() => {
     // The keyboard stays on the stack that was open, so Tab goes on from there.
     setStackFocus(family ? placeKey(family.main) : null);
+    if (family) setMotion((m) => ({ kind: 'close', key: placeKey(family.main), seq: (m?.seq ?? 0) + 1 }));
+    backTo.current = true;
     setOpened(null);
     setSelection(null);
     storage.setItem('overview-open', '');
@@ -610,18 +624,26 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const on = !lens;
     if (on && view === 'flows') switchView('grid');
     setOverview(on);
+    setAside(false);
+    backTo.current = false;
     setOpened(null);
     setStackFocus(null);
     setSelection(null);
     storage.setItem('overview', on ? '1' : '0');
     storage.setItem('overview-open', '');
   }, [lens, view, switchView, storage]);
+  /** Back to the overview after a link set it aside. */
+  const backToOverview = useCallback(() => {
+    setAside(false);
+    backTo.current = false;
+    setSelection(null);
+  }, []);
   /** On the collapsed overview a still opens its stack; a note in empty space has no place there. */
   const surfaceSelect = useCallback((next: Selection | null) => {
     if (collapsed && next?.kind === 'frame') {
       const still = layout.frames.find((p) => p.key === next.key)?.frame ?? state.frames[next.frameId];
       const f = familyOf(families, still?.subject.screenId);
-      if (f) return openStack(f.id);
+      if (f) return openStack(f.id, true);
     }
     if (collapsed && next?.kind === 'place') {
       say('Open a screen to leave a note beside it');
@@ -875,6 +897,8 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     if (hiddenExample?.webTemplate) { chooseExample(hiddenExample.webTemplate,hiddenExample.id); return; }
     // On the overview, the stack the link is about opens first; the link is followed once it is laid out.
     if (lens) {
+      // A note in empty space has no place on the overview: it is set aside, and the link is followed without it.
+      if (link.kind === 'thread' && state.threads[link.threadId]?.anchor.place) { setAside(true); return; }
       const target = familyOf(families, linkedScreen);
       if (target && target.id !== family?.id) { openStack(target.id); return; }
     }
@@ -1261,7 +1285,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // and the controls themselves (LiveHuddle), never by a redraw of the whole canvas.
   const hs = useSelected(huddle.subscribe, huddle.getSnapshot, huddleView, sameHuddleView);
   const speakingSource = useMemo(() => ({ subscribe: huddle.subscribe, get: () => huddle.getSnapshot().speaking }), [huddle]);
-  const { onCursor, setChat, cursorPage } = usePresenceSend({ store, controller, on: room && ready, view: collapsed ? OVERVIEW_PRESENCE : view, selection: mySelected, inHuddle: hs.status === 'joined' });
+  const { onCursor, setChat, cursorPage } = usePresenceSend({ store, controller, on: room && ready, view: lens ? OVERVIEW_PRESENCE : view, selection: mySelected, inHuddle: hs.status === 'joined' });
   const huddlePeople = useHuddlePeople(hub);
   const inHuddleIds = useMemo(() => new Set(huddlePeople.map((p) => p.id)), [huddlePeople]);
   // Someone started a huddle while I am not in it: say so once, quietly, with a way in. No sound, no modal.
@@ -1624,7 +1648,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           // On the overview, open the stack the keyboard is on.
           if (collapsed && stackFocus && !command && onPage) {
             const f = familyOf(families, layout.frames.find((p) => p.key === stackFocus)?.frame.subject.screenId);
-            if (f) openStack(f.id);
+            if (f) openStack(f.id, true);
             break;
           }
           // Write on the selected still.
@@ -1682,6 +1706,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           else if (comparing.size) setComparing(new Set());
           // Then out of an open stack, back to the overview.
           else if (family) closeStack();
+          else if (aside) backToOverview();
           else if (stackFocus) setStackFocus(null);
           break;
         default:
@@ -1691,7 +1716,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, againstBase, sideBySide, switchView, collapsed, family, families, stackFocus, toggleOverview, openStack, closeStack, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim, helpOpen, hs, huddle, roomApi, canvasId, layout, select, rows, inboxFilter, showResolved, openThreadFromList, selectedThread, propose, panels, side, rightTab, mayChange, mayRemove]);
+  }, [controller, fitAll, insets, selectedFrame, selectedMedia, selection, tool, draft, comparing, againstBase, sideBySide, switchView, collapsed, family, families, stackFocus, toggleOverview, openStack, closeStack, aside, backToOverview, undo, undoId, deleteMedia, toggleCompare, simBase, sim, showSim, room, cursorPage, canSim, helpOpen, hs, huddle, roomApi, canvasId, layout, select, rows, inboxFilter, showResolved, openThreadFromList, selectedThread, propose, panels, side, rightTab, mayChange, mayRemove]);
 
 
   // What the open panel belongs to: it floats 20 px right of that (a still, a picture, a drawing, a spot), never
@@ -1901,7 +1926,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         foldNotes={foldNoteMap}
         onVisible={sendInView}
         localImages={source === 'daemon'}
-        web={(liveWeb || display === 'full' && source === 'daemon' && picked === null && tool !== 'diff') && map?.app.web ? { ...webRuntime, savedOnly: webSnapshots || picked !== null || tool === 'inspect', enableLive: () => { setWebSnapshots(false); if (tool === 'inspect') { setTool('select'); setWebMode('browse'); } }, examples:exampleGroups, chooseExample, mode: tool === 'inspect' ? 'inspect' : tool === 'note' ? 'comment' : webMode, browse: () => setWebMode('browse'), resize: (id, width, height) => { setWebSizes(s => { const next = { ...s, [id]: { width, height } }; storage.setItem('web-sizes', JSON.stringify(next)); return next; }); }, pick: (placed, region) => { select({ kind: 'frame', frameId: placed.frame.id, key: placed.key, region }); } } : undefined}
+        web={!collapsed && (liveWeb || display === 'full' && source === 'daemon' && picked === null && tool !== 'diff') && map?.app.web ? { ...webRuntime, savedOnly: webSnapshots || picked !== null || tool === 'inspect', enableLive: () => { setWebSnapshots(false); if (tool === 'inspect') { setTool('select'); setWebMode('browse'); } }, examples:exampleGroups, chooseExample, mode: tool === 'inspect' ? 'inspect' : tool === 'note' ? 'comment' : webMode, browse: () => setWebMode('browse'), resize: (id, width, height) => { setWebSizes(s => { const next = { ...s, [id]: { width, height } }; storage.setItem('web-sizes', JSON.stringify(next)); return next; }); }, pick: (placed, region) => { select({ kind: 'frame', frameId: placed.frame.id, key: placed.key, region }); } } : undefined}
         presence={hub}
         speaking={hs.status === 'joined' ? speakingSource : undefined}
         cursorFaces={cursorFaces}
@@ -1909,7 +1934,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         peerMarks={room ? peerMarks : undefined}
         layout={layout}
         viewKey={viewKey}
-        savedViewport={place.current.viewports[viewKey]}
+        // The overview is fitted on the way in, and when a stack opens; back from one, it is where it was left.
+        savedViewport={!lens || (collapsed && backTo.current) ? place.current.viewports[viewKey] : undefined}
+        motion={motion}
         onRest={onRest}
         state={state}
         lane={lane}
@@ -2177,6 +2204,14 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         )}
       </aside>
 
+      {overview && aside && view !== 'flows' && (
+        <nav className="ov-crumbs" data-below={picked !== null || undefined} aria-label="Overview">
+          <button type="button" onClick={backToOverview} title="Back to the overview  Esc">Overview</button>
+          <span className="ov-crumbs-sep" aria-hidden="true">/</span>
+          <span className="ov-crumbs-here" aria-current="page">All screens</span>
+          <span className="ov-crumbs-count">for this note</span>
+        </nav>
+      )}
       {family && (
         <nav className="ov-crumbs" data-below={picked !== null || undefined} aria-label="Overview">
           <button type="button" onClick={closeStack} title="Back to every screen  Esc">Overview</button>

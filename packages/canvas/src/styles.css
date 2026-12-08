@@ -9993,102 +9993,137 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 }
 
 /* ── Overview (model/overview.ts) ────────────────────────────────────────────────────────────────────────────────
-   Each screen once, as its main state. A screen with more stills has one or two sheets behind its card, each a little
-   narrower and lower, so the stack reads as depth at any zoom. Sizes are page pixels (times --inv), as for the card. */
-.ov-stack {
-  position: absolute;
-  pointer-events: none;
-  /* The card's own box (see `.frame-card`), or the picture alone when zoomed out past the cards. */
-  --pad: 0px;
-  --head: 0px;
-  --step: calc(8px * var(--inv));
-  --narrow: calc(10px * var(--inv));
-  --radius: min(calc(10px * var(--inv)), 18px);
+   Each screen once, as its main state: the still itself, its name above it, and up to two sheets behind it for its
+   other states. No card, no container. Sizes are page pixels (times --inv), so a stack reads as one at any zoom. */
+.surface[data-lens] .group-box,
+.surface[data-lens='stacks'] .section-frame {
+  display: none;
 }
 
-.ov-stack[data-card] {
-  --pad: min(calc(16px * var(--inv)), 28px);
-  --head: calc(28px * var(--inv));
-  --radius: min(calc(16px * var(--inv)), 28px);
+/* The name sits just above the still, and stays at every zoom: on the overview it is the only word there is. */
+.surface[data-lens='stacks'] .group {
+  --above: calc(10px * var(--ls) * var(--inv));
 }
 
-.ov-stack[data-web][data-card] {
-  --pad: 28px;
-  --head: calc(24px * var(--inv));
+.surface[data-lens='stacks'] .group-title {
+  left: 0;
+  bottom: calc(10px * var(--ls) * var(--inv));
+  width: calc(var(--w) * var(--k) * 1px + 120px);
+  align-items: baseline;
 }
 
-.ov-sheet,
-.ov-stack::after {
-  position: absolute;
-  left: calc(var(--pad) * -1);
-  right: calc(var(--pad) * -1);
-  top: calc(var(--pad) * -1 - var(--head));
-  bottom: calc(var(--pad) * -1);
-  border-radius: var(--radius);
+.surface[data-lens] .group-pill,
+.surface[data-lens='stacks'] .ov-meta {
+  opacity: 1;
 }
 
+.surface[data-lens='stacks'] .group-pill {
+  flex: none;
+  max-width: calc(var(--w) * var(--k) * 1px);
+}
+
+.surface[data-lens='stacks']:has(.frame[data-hover]) {
+  cursor: pointer;
+}
+
+.frame[data-stack] {
+  /* Its own stacking context, so the sheets sit behind the still and not behind the page. */
+  isolation: isolate;
+  --step: clamp(6px, calc(var(--w) * var(--k) * 0.035px), 12px);
+  --narrow: clamp(6px, calc(var(--w) * var(--k) * 0.05px), 16px);
+}
+
+.frame[data-stack] .frame-still {
+  box-shadow: 0 0 0 calc(1px * var(--inv)) var(--hairline), 0 calc(1px * var(--inv)) calc(3px * var(--inv)) rgba(0, 0, 0, 0.06);
+  transition: transform 180ms var(--ease), box-shadow 180ms var(--ease);
+}
+
+/* The sheets: the same shape as the still, each a step lower and a little narrower, lighter, with its own edge and a
+   soft shadow on the one behind it. */
 .ov-sheet {
-  background: color-mix(in srgb, var(--frame-card) 86%, var(--surface));
-  box-shadow: inset 0 0 0 calc(1px * var(--inv)) var(--hairline);
-  transform: translateY(var(--step));
-  margin: 0 var(--narrow);
-  transition: transform 160ms var(--ease), margin 160ms var(--ease);
+  position: absolute;
+  inset: 0 calc(var(--narrow) * var(--inv));
+  z-index: -1;
+  border-radius: var(--corner, calc(12px * var(--inv)));
+  background: color-mix(in srgb, var(--panel) 90%, var(--text));
+  box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(0, 0, 0, 0.14), 0 calc(1px * var(--inv)) calc(4px * var(--inv)) rgba(0, 0, 0, 0.1);
+  transform: translateY(calc(var(--step) * var(--inv)));
+  transition: transform 180ms var(--ease), inset 180ms var(--ease);
+  pointer-events: none;
 }
 
 .ov-sheet[data-n='2'] {
-  background: color-mix(in srgb, var(--frame-card) 60%, var(--surface));
-  transform: translateY(calc(var(--step) * 2));
-  margin: 0 calc(var(--narrow) * 2);
+  z-index: -2;
+  inset: 0 calc(var(--narrow) * 2 * var(--inv));
+  background: color-mix(in srgb, var(--panel) 95%, var(--text));
+  transform: translateY(calc(var(--step) * 2 * var(--inv)));
 }
 
-/* In the dark the card and the page are close in tone: the sheets' edges carry the depth. */
+.frame:not([data-rounded])[data-stack] .ov-sheet {
+  border-radius: calc(6px * var(--inv));
+}
+
 @media (prefers-color-scheme: dark) {
   .ov-sheet {
-    box-shadow: inset 0 0 0 calc(1px * var(--inv)) rgba(255, 255, 255, 0.2);
+    background: color-mix(in srgb, var(--panel) 80%, white);
+    box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(255, 255, 255, 0.16), 0 calc(1px * var(--inv)) calc(6px * var(--inv)) rgba(0, 0, 0, 0.5);
   }
 
   .ov-sheet[data-n='2'] {
-    box-shadow: inset 0 0 0 calc(1px * var(--inv)) rgba(255, 255, 255, 0.13);
+    background: color-mix(in srgb, var(--panel) 90%, white);
+  }
+
+  .frame[data-stack] .frame-still {
+    box-shadow: 0 0 0 calc(1px * var(--inv)) rgba(255, 255, 255, 0.14), 0 calc(1px * var(--inv)) calc(6px * var(--inv)) rgba(0, 0, 0, 0.5);
   }
 }
 
-/* The stack the keyboard is on: a ring just outside its card, in the accent. */
-.ov-stack[data-focus]::after {
-  content: '';
-  inset: auto;
-  left: calc(var(--pad) * -1 - 4px * var(--inv));
-  right: calc(var(--pad) * -1 - 4px * var(--inv));
-  top: calc(var(--pad) * -1 - var(--head) - 4px * var(--inv));
-  bottom: calc(var(--pad) * -1 - 4px * var(--inv));
-  border-radius: calc(var(--radius) + 4px * var(--inv));
-  box-shadow: 0 0 0 calc(2px * var(--inv)) var(--accent);
+/* Under the pointer, or the keyboard: the still lifts and the sheets spread a little. */
+.frame[data-stack][data-hover] .frame-still,
+.frame[data-stack][data-focus] .frame-still {
+  transform: translateY(calc(-2px * var(--inv)));
 }
 
-.ov-stack[data-focus] .ov-sheet {
-  transform: translateY(calc(var(--step) * 1.5));
+.frame[data-stack][data-hover] .ov-sheet,
+.frame[data-stack][data-focus] .ov-sheet {
+  transform: translateY(calc(var(--step) * 1.6 * var(--inv)));
 }
 
-.ov-stack[data-focus] .ov-sheet[data-n='2'] {
-  transform: translateY(calc(var(--step) * 3));
+.frame[data-stack][data-hover] .ov-sheet[data-n='2'],
+.frame[data-stack][data-focus] .ov-sheet[data-n='2'] {
+  transform: translateY(calc(var(--step) * 3.2 * var(--inv)));
 }
 
-/* Beside a stack's name: how many stills it holds, and the open threads inside, both quiet. */
+/* The keyboard's ring follows the still's own corners. */
+.frame[data-stack][data-focus] .frame-still {
+  box-shadow: 0 0 0 calc(2px * var(--inv)) var(--panel), 0 0 0 calc(4px * var(--inv)) var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame[data-stack] .frame-still,
+  .ov-sheet {
+    transition: none;
+  }
+}
+
+/* After a stack's name: what it holds, in words, and the open threads inside, both quiet. */
 .ov-meta {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: calc(8px * var(--ls));
   margin-left: calc(8px * var(--ls));
-  flex: none;
-  font-size: calc(13px * var(--ls));
+  min-width: 0;
+  font-size: calc(12px * var(--ls));
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
   color: var(--dim);
-  opacity: var(--f);
+  white-space: nowrap;
 }
 
 .ov-open {
   display: inline-flex;
   align-items: center;
+  align-self: center;
   gap: 3px;
 }
 
@@ -10097,12 +10132,32 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   height: calc(13px * var(--ls));
 }
 
-/* In the tools: the overview, then a rule, then how each still is shown. */
-.display-mode .ov-rule {
-  width: 1px;
-  height: 16px;
-  margin: 0 3px;
-  background: var(--hairline);
+/* The level: Overview or All screens, both always in view; the one you are on is filled. */
+.ov-level button {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ov-level button:hover {
+  color: var(--text);
+}
+
+.ov-level button[aria-checked='true'] {
+  background: var(--text);
+  color: var(--panel);
+}
+
+.ov-level button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* Inside an open stack: where you are, and the way back. */
@@ -10172,5 +10227,14 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 @media (max-width: 480px) {
   .ov-crumbs-count {
     display: none;
+  }
+}
+
+/* On a narrower page the appearance and display sit in a row above the tools: the level goes one row higher. */
+@media (max-width: 1100px) {
+  .tools .ov-level {
+    position: absolute;
+    bottom: calc(100% + 8px + 44px + 8px);
+    right: 0;
   }
 }
