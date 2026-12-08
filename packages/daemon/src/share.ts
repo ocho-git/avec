@@ -11,8 +11,9 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Sharp } from 'sharp';
 import { WebSocket } from 'ws';
-import { forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
+import { forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, repoHeader, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { projectOp } from './share-scope.ts';
+import { repoClaim } from './git.ts';
 import { OWNER_CONFLICT, OWNER_FIRST, ownerProblem, type Lanes, type MacPerson, type OwnerConflict } from './lanes.ts';
 import type { Chats } from './chat.ts';
 import type { Conversations } from './conversations.ts';
@@ -62,9 +63,14 @@ export interface ShareStatus {
   ownerConflict?: OwnerConflict;
   /** Stopped to wait for its owner's choice: said on any page, without whom the room names. */
   ownerWaiting?: true;
+  /** Stopped: this project is another repository than the one its canvas holds. It goes to a canvas of its own. */
+  repoOther?: true;
   /** The last entry of this Mac's log the room turned down, and why. */
   refused?: { seq: number; reason: string; at: number };
 }
+
+/** Said when the room says this project is another repository than the one its canvas holds. */
+export const REPO_OTHER = 'This project is another repository than the one this canvas holds, so it was not shared there. Share it to a canvas of its own.';
 
 /** What `Share.fromRoom` may ask the room for. */
 export const FROM_ROOM = /^(images|details)\/[0-9a-f]{32}(\?host=host_[A-Za-z0-9]{3,40})?$/;
@@ -130,8 +136,11 @@ export class Share {
   }
 
   get status(): ShareStatus {
-    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#conflict() ? { ownerConflict: this.#conflict() } : {}), ...(this.#conflict() || this.#ownerHeld() ? { ownerWaiting: true as const } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
+    return { syncing: this.#pumping || this.#sent < this.#store.state.seq, connected: this.#welcomed, sent: this.#sent, have: this.#store.roomHeadOf(this.config.canvasId), pictures: this.#pictures, ...(this.#problem ? { problem: this.#problem } : {}), ...(this.#conflict() ? { ownerConflict: this.#conflict() } : {}), ...(this.#conflict() || this.#ownerHeld() ? { ownerWaiting: true as const } : {}), ...(this.#problem === REPO_OTHER ? { repoOther: true as const } : {}), ...(this.#refused ? { refused: this.#refused } : {}) };
   }
+
+  /** What the room said of this project's repository at the last ask: 'other' stops the share. */
+  #repo: 'other' | undefined;
 
   /** Stopped to wait for its owner's choice. */
   #ownerHeld(): boolean {
@@ -169,6 +178,13 @@ export class Share {
     if (this.config.dev) return this.#connect();
     void this.askOwner().then((found) => {
       if (this.#stopped) return;
+      // Another repository than the one the canvas holds: nothing of this project goes there.
+      if (this.#repo === 'other') {
+        this.#stopped = true;
+        this.#problem = REPO_OTHER;
+        this.onRefused?.(REPO_OTHER);
+        return;
+      }
       if (found === 'revoked') this.#lanes.keepOwner(this.config.canvasId);
       else if (found && found.id !== this.#lanes.macOwner()) {
         this.#lanes.askOwner(this.config.canvasId, found);
@@ -185,11 +201,16 @@ export class Share {
   async askOwner(): Promise<MacPerson | 'revoked' | undefined> {
     if (this.config.dev || !this.config.token) return undefined;
     try {
-      const res = await fetch(`${new URL(this.config.url).origin}/api/host/owner`, { headers: { authorization: `Bearer ${this.config.token}` }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+      // With the project's repository: the room says whether its canvas holds that one (protocol repo.ts).
+      const lane = this.config.laneId ? own(this.#store.state.lanes, this.config.laneId) : undefined;
+      const claim = lane ? await repoClaim(lane.repoRoot) : undefined;
+      const headers: Record<string, string> = { authorization: `Bearer ${this.config.token}`, ...(claim ? { 'x-avec-repo': repoHeader(claim) } : {}), ...(lane ? { 'x-avec-project': encodeURIComponent(lane.title).slice(0, 240) } : {}) };
+      const res = await fetch(`${new URL(this.config.url).origin}/api/host/owner`, { headers, redirect: 'error', signal: AbortSignal.timeout(10_000) });
       if (res.status === 401) return 'revoked';
       if (!res.ok) return undefined;
-      const body = await res.json() as { canvas?: unknown; owner?: { id?: unknown; name?: unknown; email?: unknown } };
+      const body = await res.json() as { canvas?: unknown; owner?: { id?: unknown; name?: unknown; email?: unknown }; repo?: unknown };
       if (body.canvas !== this.config.canvasId || typeof body.owner?.id !== 'string' || typeof body.owner.name !== 'string') return undefined;
+      this.#repo = body.repo === 'other' ? 'other' : undefined;
       return { id: body.owner.id, name: body.owner.name.slice(0, 80), ...(typeof body.owner.email === 'string' && body.owner.email ? { email: body.owner.email.slice(0, 200) } : {}) };
     } catch { return undefined; }
   }

@@ -136,11 +136,13 @@ export class RoomApi {
     return this.#ask('POST', '/api/invites/accept', { code, idToken });
   }
   /** Which Mac asks, in its own words, and when it started asking (absent on a code from before that was kept). */
-  linkInfo(code: string): Promise<Answer<{ hostName: string; createdAt?: number }>> {
+  /** Which Mac asks, and how its project fits each canvas of mine (`fit`, from a room since 0.5.4). */
+  linkInfo(code: string): Promise<Answer<{ hostName: string; createdAt?: number; claim?: 'roots' | 'none' | 'shallow' | 'old'; fit?: Record<string, 'open' | 'same' | 'other' | 'unproven'> }>> {
     return this.#ask('GET', `/api/link/${encodeURIComponent(code)}`);
   }
-  approveLink(code: string, canvas: string): Promise<Answer<object>> {
-    return this.#ask('POST', '/api/link/approve', { user: code, canvas });
+  /** `replace`: the canvas's owner makes it hold this project's repository instead of the one it holds. */
+  approveLink(code: string, canvas: string, replace = false): Promise<Answer<object>> {
+    return this.#ask('POST', '/api/link/approve', replace ? { user: code, canvas, replace: true } : { user: code, canvas });
   }
   members(canvasId: string): Promise<Answer<Roster>> {
     return this.#ask('GET', `/api/c/${encodeURIComponent(canvasId)}/members`);

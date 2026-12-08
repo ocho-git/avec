@@ -1,5 +1,6 @@
 // What the page and the daemon ask the Worker outside a canvas's room: signing in, canvases, invites, and
 // linking a Mac. Web-standard requests and responses only, so it is tested in Node with the real directory.
+import { parseRepoClaim, parseRepoHeader } from '@avec/protocol';
 import { composeInvite } from './mail.ts';
 import type { Person } from './core.ts';
 import type { Directory } from './directory.ts';
@@ -115,7 +116,9 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
 
   // Linking a Mac starts on the Mac, which has no sign-in yet.
   if (route === 'POST /api/link/start') {
-    const link = await deps.dir.startLink(text((await body(request)).name, 80));
+    const sent = await body(request);
+    // Which repository the asking Mac's project is: a claim, checked at approval; none from a Mac before 0.5.4.
+    const link = await deps.dir.startLink(text(sent.name, 80), parseRepoClaim(sent.repo));
     return json(200, { device: link.device, user: link.user, url: `${url.origin}/link?code=${link.user}`, expires: link.expires });
   }
   if (route === 'POST /api/link/collect') {
@@ -128,7 +131,11 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
   if (route === 'GET /api/host/owner') {
     const linked = await deps.dir.hostByToken(/^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '');
     if (!linked) return refuse(401, 'This Mac’s link was revoked.');
-    return json(200, { canvas: linked.canvas, owner: { id: linked.owner.id, name: linked.owner.name, ...(linked.ownerEmail ? { email: linked.ownerEmail } : {}) } });
+    // With the project's repository (a claim in `x-avec-repo`): whether it is the one the canvas holds. A Mac from
+    // before 0.5.4 sends none and is told nothing it acts on.
+    const claim = parseRepoHeader(request.headers.get('x-avec-repo'));
+    const repo = await deps.dir.hostRepo(linked, claim, text((() => { try { return decodeURIComponent(request.headers.get('x-avec-project') ?? ''); } catch { return ''; } })(), 80));
+    return json(200, { canvas: linked.canvas, owner: { id: linked.owner.id, name: linked.owner.name, ...(linked.ownerEmail ? { email: linked.ownerEmail } : {}) }, repo });
   }
 
   const me = await signedIn(request, deps);
@@ -179,12 +186,16 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
   }
   if (route === 'POST /api/link/approve') {
     const sent = await body(request);
-    return (await deps.dir.approveLink(text(sent.user, 20), me.id, text(sent.canvas, 64))) ? json(200, {}) : refuse(403, 'That code is not waiting, or the canvas is not yours to share.');
+    // `replace`: the canvas owner, on purpose, makes it hold this project's repository instead of the one it holds.
+    const approved = await deps.dir.approveLink(text(sent.user, 20), me.id, text(sent.canvas, 64), sent.replace === true);
+    if (typeof approved === 'string') return refuse(409, approved);
+    return approved ? json(200, {}) : refuse(403, 'That code is not waiting, or the canvas is not yours to share.');
   }
   const link = /^GET \/api\/link\/([a-z0-9-]{9})$/i.exec(route);
   if (link) {
     const found = await deps.dir.link(link[1]!);
-    return found ? json(200, found) : refuse(404, 'That code is not waiting. Run the command on the Mac again.');
+    // How the asking project fits each of this person's canvases: the page offers only the ones it may go to.
+    return found ? json(200, { ...found, ...(await deps.dir.linkFit(link[1]!, me.id)) }) : refuse(404, 'That code is not waiting. Run the command on the Mac again.');
   }
   const host = /^DELETE \/api\/hosts\/(host_[a-z0-9]{6,40})$/.exec(route);
   if (host) {
