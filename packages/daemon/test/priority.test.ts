@@ -89,3 +89,9 @@ test('only on an Intel Mac is a background build held to half the cores', () => 
   assert.equal(jobsFor('background', 'x64')[0], '-jobs');
   assert.ok(Number(jobsFor('background', 'x64')[1]) >= 2);
 });
+
+test('a process ps does not list is not re-prioritised: nothing is asked of a pid not confirmed', { skip: !mac }, async () => {
+  const { liftTree, lowerTree } = await import('../src/priority.ts');
+  assert.equal(await liftTree(999_999), 0);
+  assert.equal(await lowerTree(999_999), 0);
+});
