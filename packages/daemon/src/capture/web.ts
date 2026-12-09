@@ -34,7 +34,7 @@ export function captureWeb(store: Store, lane: Lane, origin: string, versionId: 
 export function newWarmPages(): WarmPages {
   return new WarmPagesClass(async () => { await prepareBrowser(); return launchChromium(); });
 }
-/** Chromium for stills, in the background (priority.ts): it and every page it opens run on the efficiency cores. */
+/** Chromium for stills, in the background (priority.ts: lowered after Playwright starts it): it and every page it opens run on the efficiency cores. */
 async function launchChromium() {
   const priority = currentPriority();
   const browser = await launchTracked(() => chromium.launch({ headless: true }));

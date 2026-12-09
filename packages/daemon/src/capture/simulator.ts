@@ -14,7 +14,7 @@ import type { ElementRegion, Rect } from '@avec/protocol';
 import { promptAnswers, systemAlert, systemInFront, type PromptShape } from './alerts.ts';
 import { fingerprint, namedElements, regionsWithin, type AxNode } from './regions.ts';
 import { addStep } from '../timings.ts';
-import { currentPriority, liftTree, lowered, lowerTree } from '../priority.ts';
+import { currentPriority, followThePerson, lowered, stopFollowing } from '../priority.ts';
 
 const run = promisify(execFile);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -179,7 +179,7 @@ export class Simulator {
   /** Brings an app Avec launched in the background up to normal priority: someone is looking at it now. */
   async lift(bundleId: string): Promise<void> {
     const pid = this.pids.get(bundleId);
-    if (pid) await liftTree(pid);
+    if (pid) await stopFollowing(pid);
   }
 
   /** How long a `simctl` call may take (`simctlTimeout`). */
@@ -210,12 +210,13 @@ export class Simulator {
     const expected = await ask();
     if (typeof expected === 'string' && launch.bundleId) await this.#verify(launch.udid, launch.bundleId, expected);
     const out = await this.xcrun(args, env);
-    // An app started for work nobody waits on (Avec's preview host drawing stills) runs in the background too; what
-    // it compiles for a hot reload inherits that. `launch` says `<bundle>: <pid>`.
+    // An app started for work nobody waits on (Avec's preview host drawing stills) runs at normal priority, lowered
+    // only while the person builds (priority.ts `followThePerson`): the background level made drawing previews 27 times
+    // slower, and the utility level can only be set by whoever starts a process. `launch` says `<bundle>: <pid>`.
     const pid = launch.bundleId ? Number(/:\s*(\d+)\s*$/.exec(out.stdout.trim())?.[1]) : NaN;
     if (launch.bundleId && pid > 0) {
       this.pids.set(launch.bundleId, pid);
-      if (currentPriority() === 'background') await lowerTree(pid);
+      if (currentPriority() === 'background') followThePerson(pid);
     }
     // A guard that began while this launch was on its way: asked again, and the app ended if the answer changed.
     if (launch.bundleId) {

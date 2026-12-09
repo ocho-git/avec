@@ -29,8 +29,9 @@ export function stopBuilds(laneId: string): void {
 }
 
 /**
- * Lifts every build of the lane running in the background to normal priority (priority.ts): someone waits on the
- * lane now, and a build already under way is the quickest way to an answer. Returns the leaders lifted.
+ * Marks every build of the lane running in the background as waited on: someone waits on the lane now, and a build
+ * already under way is the quickest way to an answer. Its processes stay at the utility level they started at (it can
+ * only be set at the start, priority.ts); one lowered further after the fact is lifted back to it. Returns the leaders.
  */
 export async function liftBuilds(laneId: string): Promise<number[]> {
   const lifted: number[] = [];
@@ -154,8 +155,8 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
         build = { project: read.map.app.project, scheme: inner.scheme };
         wanted = inner.bundleId;
       }
-      // In the background at background priority (priority.ts), which keeps it on the efficiency cores; with no cap on
-      // jobs, so a build someone comes to wait on runs at full speed once lifted (on Apple silicon: `jobsFor`).
+      // In the background at the utility level (priority.ts), which gives the cores to the person's work when it wants
+      // them; with no cap on jobs on Apple silicon (`jobsFor`).
       return step('build', () => inGroup('xcodebuild', [...jobsFor(entry.priority), 'build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, (child) => { if (child.pid) entry.leader = child.pid; keep(child); }));
     });
   } catch (error) {

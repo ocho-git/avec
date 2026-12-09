@@ -1,14 +1,21 @@
-// How hard Avec's work may lean on the Mac. Work nobody waits on (a round after a turn, the stills, the flows) runs in
-// the background: on Apple silicon that is the efficiency cores, with disk and network throttled, so the person's own
-// build and their apps keep the machine. Work someone waits on (an agent's `build_app`, opening a screen live, play)
-// runs at normal priority, and lifts background work of the same project that is already running.
+// How hard Avec's work may lean on the Mac. Work nobody waits on (a round after a turn, the stills, the flows) runs at
+// the utility level: one thread at full speed on a performance core, a few cores in all, and the scheduler hands the
+// cores to the person's own work (their build, their apps) the moment it wants them. Work someone waits on (an agent's
+// `build_app`, opening a screen live, play) runs at normal priority.
 //
-// The mechanism, measured on this Mac (macOS 27, M4 Max): a process started normally and then lowered with
-// `taskpolicy -b -p <pid>` runs at priority 4 (PRIO_DARWIN_BG), every child it starts afterwards inherits that, and
-// `taskpolicy -B -p <pid>` lifts it back to 31. A process started under `taskpolicy -b <program>` is lowered too, but
-// `-B` does not lift it again, so Avec never starts work that way. A background process gets throttled disk I/O with
-// it (setpriority(2): PRIO_DARWIN_BG). So a command is started through `/bin/sh`, which lowers itself and then
-// `exec`s the command in the same process: lowered before it starts anything, and liftable later.
+// Measured on this Mac (macOS 27, M4 Max: 12 performance and 4 efficiency cores), 8 busy threads:
+// - normal: 2.4 s alone; beside 12 busy threads of the person's, theirs took ×1.6 to ×1.75 as long;
+// - utility (`taskpolicy -c utility`): 4.4 s alone (one thread 2.1 s, as normal; 12 threads 7.2 s); the person's ×1.08
+//   to ×1.2;
+// - background (PRIO_DARWIN_BG, `taskpolicy -b`): 60 to 68 s alone, 27 times normal (efficiency cores only, slowly
+//   clocked), and disk throttled (2,000 small files: 2.6 s against 0.5); the person's ×1.13. That was 0.6.0's level, and
+//   why its previews came 112 s after the last edit instead of 6 to 39.
+// Throughput and latency tiers (`-t`, `-l`) and `nice` changed nothing measurable.
+//
+// The utility clamp can only be set when a program starts, and stays: `taskpolicy -c utility <program>` `exec`s the
+// program in the same process (its pid is the program's), and everything it starts inherits it. So a background build
+// that someone comes to wait on stays at utility (one thread at full speed still). Processes Avec does not start itself
+// (Chromium, which Playwright starts) are lowered after the fact with `taskpolicy -b -p`, which `-B` lifts again.
 //
 // Which kind a piece of work is follows the async context: `foreground(() => ...)` marks everything it starts.
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -37,15 +44,13 @@ export function currentPriority(): Priority {
   return enabled() ? context.getStore() ?? 'background' : 'foreground';
 }
 
-const LOWER = '/usr/sbin/taskpolicy -b -p $$ >/dev/null 2>&1; exec "$@"';
-
 /**
- * The command line to start `command` with at the current priority: unchanged in the foreground, through `/bin/sh` that
- * lowers itself and `exec`s it in the background. The process id is the command's own either way.
+ * The command line to start `command` with at the current priority: unchanged in the foreground, under
+ * `taskpolicy -c utility` in the background. The process id is the command's own either way.
  */
 export function lowered(command: string, args: readonly string[], priority: Priority = currentPriority()): [string, string[]] {
   if (priority === 'foreground') return [command, [...args]];
-  return ['/bin/sh', ['-c', LOWER, 'avec-background', command, ...args]];
+  return ['/usr/sbin/taskpolicy', ['-c', 'utility', command, ...args]];
 }
 
 /**
@@ -138,7 +143,56 @@ export async function liftTree(pid: number): Promise<number> {
   return pids.length;
 }
 
-/** The priority of a process, as `ps` says it (4: background, 31: normal). For tests and checks. */
+/** The priority of a process, as `ps` says it (4: background, 20: utility, 31: normal). For tests and checks. */
 export function priorityOf(pid: number): Promise<number | undefined> {
   return new Promise((resolve) => execFile('/bin/ps', ['-o', 'pri=', '-p', String(pid)], { timeout: 5000 }, (error, stdout) => resolve(error ? undefined : Number.parseInt(stdout.trim(), 10))));
+}
+
+// Processes Avec did not start itself and wants out of the way only while the person builds (the preview host drawing
+// stills: the utility level cannot be set on it after the fact, and the background level made it 27 times slower).
+// They run at normal priority and are lowered with `taskpolicy -b` while `person()` says the person is building,
+// lifted again (-B) when they stop: checked every `FOLLOW_MS`.
+export const FOLLOW_MS = 1000;
+const following = new Map<number, 'low' | 'normal'>();
+let person: (() => Promise<boolean>) | undefined;
+let followTimer: NodeJS.Timeout | undefined;
+let ticking = false;
+
+/** How Avec tells the person is building (yielding.ts); set once by the daemon. */
+export function watchPerson(building: (() => Promise<boolean>) | undefined): void {
+  person = building;
+}
+
+/** Lowers `pid` and what runs below it while the person builds, from now until it ends or `stopFollowing`. */
+export function followThePerson(pid: number, every = FOLLOW_MS): void {
+  if (!enabled() || !(pid > 0)) return;
+  following.set(pid, 'normal');
+  void followTick();
+  followTimer ??= setInterval(() => void followTick(), every);
+  followTimer.unref();
+}
+
+/** Stops following `pid` and lifts it (someone looks at it now). */
+export async function stopFollowing(pid: number): Promise<void> {
+  following.delete(pid);
+  if (!following.size && followTimer) { clearInterval(followTimer); followTimer = undefined; }
+  await liftTree(pid);
+}
+
+async function followTick(): Promise<void> {
+  if (ticking) return;
+  ticking = true;
+  try {
+    if (!following.size) { if (followTimer) clearInterval(followTimer); followTimer = undefined; return; }
+    const want = (await person?.().catch(() => false)) ? 'low' : 'normal';
+    for (const [pid, now] of [...following]) {
+      if (now === want) continue;
+      // A process that ended (ps lists no tree for it) is forgotten.
+      const changed = want === 'low' ? await lowerTree(pid) : await liftTree(pid);
+      if (!changed) following.delete(pid);
+      else if (following.has(pid)) following.set(pid, want);
+    }
+  } finally {
+    ticking = false;
+  }
 }

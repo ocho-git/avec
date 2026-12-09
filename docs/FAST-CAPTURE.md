@@ -358,6 +358,101 @@ Estimated or chosen, not measured:
 - **Web lanes** are unchanged: a web round reads the dev server, which serves the live folder, so an older version's pages can no longer be shot once the folder moved. Serving a round from the copy would need a second dev server per project; not done. An older web round still stops for a newer version.
 - **Stills in the middle of a turn:** not built. They would need a still filed under something other than a version (a version is made when a turn ends), which is a change to what a version is, not a small one.
 
+## Background and invisible (0.6.0, 9 December)
+
+Avec's own work no longer competes with the person or with each other's chats: rounds build and shoot in a simulator of
+Avec's own, at background priority, giving way only to an explicit build of the person's.
+
+**Benchmark, measured** (`packages/daemon/e2e/bench-writers.ts`, one pair, back to back on one quiet Mac: no other test
+run seen, 1-minute load 3.4 and 4.1 at the start of each run). The testbed copy, 2 writers × 3 edits each, the person's
+own build in a loop beside them. Baseline: 0.5.4 plus only the timing code the benchmark reads (dd4c049). After: v0.6.0.
+
+| | 0.5.4 | 0.6.0 |
+|---|---|---|
+| Agent build calls (build_app) | 9, three of them "changed while it waited, build again" | 6, none retried |
+| build_app median / longest | 39.8 s / 328 s | 9.9 s / 84.5 s |
+| Time agents spent in build_app | 1,140 s | 198 s |
+| Writers done (all turns) | 1,059 s | 113 s |
+| The person's build, idle → beside Avec (median) | 3.2 s → 4.2 s (×1.30) | 3.4 s → 3.7 s (×1.09) |
+| Avec's CPU, total / per version | 312 s / 52 s | 140 s / 23 s |
+| Avec done after the last edit | 341 s | 136 s |
+| Last edit to the newest version's previews | 6.3 s | 112 s |
+
+- The agents' waits are what changed most: in 0.5.4 a build_app waited for the simulator a round held (38 s median
+  `device-wait`) and was told to build again when the project moved meanwhile; in 0.6.0 rounds have their own simulator
+  (4 s median wait).
+- The person's build is slowed 9% instead of 30%.
+- **Worse:** the newest previews came later (112 s against 6.3 s). Rounds run lowered, so one takes longer (previews
+  step 294 s in all against 17 s), and waited 9.9 s for the person's builds in all. 0.5.4's 6.3 s is partly luck of the
+  timing: its writers' last build_app calls took over 300 s each, so the last round had run by the time the last edit
+  landed. Not yet measured: the same pair with the person's build loop off.
+- One pair, small numbers: an estimate of the direction, not of exact sizes. The earlier 3 × 4 attempt was dropped:
+  another session's full test runs ran beside it (load 28 to 37).
+
+**Giving way** (`yielding.ts`, measured constants). A round waits only for an explicit build of the person's
+(`xcodebuild`, `swift-build`), or for Xcode's build service compiling for 5 s on end (`SERVICE_MS`; indexing does not
+count), at most 15 s a round (`maxYieldMs`), with a hard cap of 120 s across waits. On battery it waits 8 s of quiet
+(`QUIET_ON_BATTERY_MS`). Xcode at a path with spaces is found.
+
+**Tool calls name the chat's tree with the snapshot hint** (`snapshotAsync(root, true)`): on a 20,000-file tree 0.27 s a
+call against 1.7 s (8 s cold), measured. What decides whether something may build still hashes every file.
+
+**git runs at normal priority**, also for background work: lowered, a call took 41 ms against 7 ms (measured), and a
+round makes many.
+
+**Web stills** (0.6.0 and after). Chromium runs lowered for a round. A page that misses its own deadline that way is
+taken once more with its browser lifted (lifted the moment the deadline passes, so its close and the second try are not
+starved). Every page attempt has a watchdog: its deadline and 60 s (`BROWSER_STUCK_MS`), then the browser's process
+group is killed; a close waits at most 10 s (`BROWSER_CLOSE_MS`). Before, a browser that died left helpers holding
+Playwright's pipe open and a capture waited forever. Measured: 21 runs of the web retry tests, three at a time with
+every core busy (load average 60 to 318), all passed and exited in 104 to 117 s.
+
+### Previews soon again: the utility level (9 December, after 0.6.0)
+
+**Cause, measured** (synthetic load on this Mac, M4 Max, 12 performance and 4 efficiency cores; 8 busy threads):
+normal 2.4 s; the background level 0.6.0 used (`taskpolicy -b`) 60 to 68 s, 27 times slower (efficiency cores only,
+slowly clocked; 2,000 small files written 2.6 s against 0.5); the utility level (`taskpolicy -c utility`) 4.4 s, and one
+thread as fast as normal (12 threads 7.2 s). Beside 12 busy threads of the person's, theirs took ×1.6 to ×1.75 as long
+with Avec at normal, ×1.13 at background, ×1.08 to ×1.2 at utility. Throughput and latency tiers and `nice` changed
+nothing.
+
+**Built.** What Avec starts itself in the background (builds, simulator calls, copies) runs at the utility level. It
+can only be set when a program starts, so a background build someone comes to wait on stays at utility. The preview
+host, which the simulator starts, runs at normal and is lowered to background only while the person builds (checked
+every second, `followThePerson`); lifted when someone opens it. Rounds still wait while someone waits on Avec. Chromium
+for web stills is unchanged (lowered after the fact, lifted on a missed deadline).
+
+**Measured** (2 writers × 3 edits, one run each, quiet start: load 3.7 to 4.1, no other runs seen).
+
+The person's build loops nonstop beside the writers (the worst case):
+
+| | 0.5.4 | 0.6.0 | utility |
+|---|---|---|---|
+| Agent build calls: median / longest | 42.1 s / 342 s | 9.9 s / 84.5 s | 11.1 s / 49.2 s |
+| Told to build again | 3 | 0 | 0 |
+| The person's build beside Avec | ×1.31 | ×1.09 | ×1.16 |
+| Last edit to the newest previews | 6.1 s | 112 s | 10.6 s |
+| Avec done after the last edit | 348 s | 136 s | 36 s |
+| Writers done | 1,118 s | 113 s | 77 s |
+| Avec's CPU per version | 56.6 s | 23.4 s | 20.5 s |
+
+The person does not build (someone prompting agents, the common case):
+
+| | 0.5.4 | utility |
+|---|---|---|
+| Agent build calls: median / longest | 32.2 s / 232 s | 22.9 s / 36.1 s |
+| Told to build again | 3 | 0 |
+| Last edit to the newest previews | 4.2 s | 27.5 s |
+| A round's reload and previews | 2.6 s + 19.7 s | 2.6 s + 19.6 s |
+| Avec done after the last edit | 240 s | 53 s |
+| Writers done | 784 s | 76 s |
+
+- A round now draws as fast as 0.5.4's. The newest previews still come later when the person is idle: 5.5 s of the
+  27.5 is the round waiting for the agents' own builds, and 0.5.4's 4.2 s is its slow agents (their last build calls
+  took minutes, so the round ran before the last edit landed), not a faster round.
+- The person's build: ×1.16 in the worst case, against ×1.09 at the background level. One run each: read the
+  difference as an estimate.
+
 ## Open for Jip
 
 1. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.

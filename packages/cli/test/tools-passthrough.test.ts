@@ -78,7 +78,8 @@ test('the tool server answers once per read receipt', async (t) => {
   // Both replies at once: the second must not slip through while the first is on its way.
   call(3, 'reply_to_comment', { thread: 'th_1', text: 'Done.', status: 'done' });
   call(4, 'reply_to_comment', { thread: 'th_1', text: 'More.', status: 'done' });
-  for (let i = 0; i < 100 && !out.includes('"id":4'); i++) await new Promise((r) => setTimeout(r, 20));
+  // The second is refused at once, while the first may still be on its way: wait for both answers.
+  for (let i = 0; i < 100 && !(out.includes('"id":4') && out.includes('"id":3')); i++) await new Promise((r) => setTimeout(r, 20));
   const fourth = JSON.parse(out.split('\n').find((l) => l.includes('"id":4'))!) as { result: { isError?: boolean; content: { text: string }[] } };
   assert.equal(fourth.result.isError, true);
   assert.equal(fourth.result.content[0]!.text, 'This read was answered already. Read the thread again to reply again.');

@@ -68,7 +68,7 @@ import { launchLabel } from './launch-label.ts';
 import { ownerBrowser, TrustAsks } from './trust-asks.ts';
 import { webDone } from './web-done.ts';
 import { addStep, currentJob, step, Timings, type JobKind } from './timings.ts';
-import { background as inBackground, efficiencyCores, foreground } from './priority.ts';
+import { background as inBackground, efficiencyCores, foreground, watchPerson } from './priority.ts';
 
 export { admit } from '@avec/protocol';
 
@@ -250,6 +250,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   lanes.timings = timings;
   // Rounds give way to the person's own builds, to what someone waits on, and to a hot Mac (yielding.ts).
   const yielding = new Yielding({ self: process.pid });
+  watchPerson(() => yielding.userBuilding());
   /** Something someone waits on: rounds wait, and this lane's running builds speed up (priority.ts). */
   const waitedOn = <T>(laneId: string, work: () => Promise<T>): Promise<T> => yielding.foreground(async () => {
     await liftBuilds(laneId);

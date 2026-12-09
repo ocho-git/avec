@@ -1,12 +1,11 @@
 // Avec gives way. A round starts only once its project has been quiet for a moment (a burst of saves from several
 // chats becomes one round), and not while the person builds their own app, while someone waits on Avec for something
 // (`build_app`, a screen opened live, play), or while the Mac is hot. A build already running is never stopped or
-// paused: it runs at background priority (priority.ts), which already keeps it off the person's way.
+// paused: it runs at the utility level (priority.ts), which gives the cores to the person's work when it wants them.
 //
-// Giving way is a courtesy, kept short now that rounds run at background priority anyway: a round waits for an
-// explicit build of the person's, not for whatever Xcode compiles by itself after an edit. After `maxYieldMs` of
-// giving way to builds and waiters, a round goes ahead for at least `minRunMs`; and no round waits more than
-// `maxWaitMs` in all, whatever the reason.
+// Giving way is a courtesy, kept short: a round waits for an explicit build of the person's, not for whatever Xcode
+// compiles by itself after an edit. After `maxYieldMs` of giving way to builds and waiters, a round goes ahead for at
+// least `minRunMs`; and no round waits more than `maxWaitMs` in all, whatever the reason.
 import { execFile } from 'node:child_process';
 
 /** A process: `comm` is its program's full path (spaces and all), `args` its command line. */

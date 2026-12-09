@@ -38,6 +38,8 @@ const SOURCE = arg('source', join(process.env.HOME!, 'Developer', 'zwaailicht-av
 const TURNS = Number(arg('turns', '8'));
 const WRITERS = Number(arg('writers', '3'));
 const LABEL = arg('label', 'run');
+/** `--person idle`: the person does not build during the busy phase (the common case: someone prompting agents). */
+const PERSON_BUILDS = arg('person', 'builds') !== 'idle';
 const KEEP = process.argv.includes('--keep');
 const DEVICE_TYPE = arg('device-type', 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro');
 const REPO = new URL('../../../', import.meta.url).pathname;
@@ -201,7 +203,7 @@ try {
   let measuring = true;
   const sampler = (async () => { while (measuring) { await sample(daemonPid, hostName).catch(() => undefined); await sleep(250); } })();
   const busy: number[] = [];
-  let userLoop = true;
+  let userLoop = PERSON_BUILDS;
   // A build of the person's that fails (killed under load, say) is counted, not fatal: an unhandled one used to end
   // the run before its clean-up.
   let userFailed = 0;
@@ -283,7 +285,7 @@ try {
 
   const byTool = (name: string) => { const s = calls.filter((c) => c.tool === name).map((c) => c.seconds); return { calls: s.length, medianS: +median(s).toFixed(1), maxS: s.length ? +Math.max(...s).toFixed(1) : null, totalS: +s.reduce((a, b) => a + b, 0).toFixed(0) }; };
   const result = {
-    label: LABEL, at: new Date().toISOString(), writers: WRITERS, turns: TURNS,
+    label: LABEL, at: new Date().toISOString(), writers: WRITERS, turns: TURNS, personBuilds: PERSON_BUILDS,
     versions: versions.length,
     rounds: ops('capture.updated').filter((e) => e.seen >= phase && e.op.phase !== 'updating').length,
     tools: { build_app: byTool('build_app'), capture_screens: byTool('capture_screens') },
