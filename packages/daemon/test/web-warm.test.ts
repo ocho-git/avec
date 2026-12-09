@@ -45,7 +45,14 @@ test('a web lane with hot reload keeps what is in view open, shoots it after the
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  const push = async (data: string) => { for (const s of streams) s.write(`data: ${data}\n\n`); await new Promise((r) => setTimeout(r, 300)); };
+  // At least 300 ms, and until the open page logged the update (up to 3 s): a busy Mac runs the page slowly.
+  const push = async (data: string) => {
+    const open = pages.get(lane.id, KEY), before = open?.lines.length ?? 0;
+    for (const s of streams) s.write(`data: ${data}\n\n`);
+    const until = Date.now() + 3000;
+    await new Promise((r) => setTimeout(r, 300));
+    while (open && open.lines.length === before && Date.now() < until && !/hang|error/.test(data)) await new Promise((r) => setTimeout(r, 50));
+  };
   const map: ScreenMap = { version: 1, app: { appearances: ['light'], name: 'Web', web: { origin } }, screens: [{ id: 'Home', title: 'Home', source: 'index.html', states: [{ id: 'desktop', title: 'Desktop', web: { path: '/', viewport: { width: 800, height: 600 }, ready: '#title', timeoutMs: 4_000 } }] }], transitions: [], flows: [] };
   const store = new Store(home), lanes = new Lanes(store), pages = new WarmPages(() => chromium.launch({ headless: true }));
   const warm = { pages, keep: new Set([KEY]) };

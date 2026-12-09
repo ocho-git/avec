@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { ScreenMap } from '@avec/protocol';
 import { avecGit, locate, snapshot } from './git.ts';
+import { buildTimeSources, sameBuildGraph } from './pbxproj.ts';
+export { sameBuildGraph };
 
 /**
  * The files compared, as git globs. The same list a turn acting on someone else's words may not edit (wake.ts:
@@ -19,9 +21,9 @@ export const BUILD_INPUTS = [
   '**/.claude/**', '**/.gitignore', '**/.gitattributes', '**/.gitmodules',
 ];
 /** Worktrees inside a checkout are lanes of their own, compared on their own. */
-const NOT_COMPARED = [':(exclude,glob)**/.claude/worktrees/**'];
+const NOT_COMPARED = [':(exclude,icase,glob)**/.claude/worktrees/**'];
 /** Installed packages git does not track: a fresh worktree has none, or its own. Not compared (docs/USING-AVEC.md). */
-const INSTALLED = ['node_modules', 'Pods', '.build', 'DerivedData', 'vendor/bundle'].map((d) => `:(exclude,glob)**/${d}/**`);
+const INSTALLED = ['node_modules', 'Pods', '.build', 'DerivedData', 'vendor/bundle'].map((d) => `:(exclude,icase,glob)**/${d}/**`);
 
 /** Files of the project a command names: `scripts/dev.sh` in a map command, `"$SRCROOT/build.sh"` in a build phase. */
 function named(root: string, at: string, words: string[]): string[] {
@@ -45,7 +47,8 @@ function globRegex(glob: string): RegExp {
     else if (c === '?') out += '[^/]';
     else out += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
-  return new RegExp(`^${out}$`);
+  // Case-insensitively: on a Mac's disk `Scripts/gen.py` is the file `**/scripts/**` means.
+  return new RegExp(`^${out}$`, 'i');
 }
 const COMPARED = BUILD_INPUTS.map(globRegex);
 const INSTALLED_DIRS = /(?:^|\/)(?:node_modules|Pods|\.build|DerivedData|vendor\/bundle)\//;
@@ -101,18 +104,32 @@ export function sameBuildInputs(root: string, base: string, map: ScreenMap | und
     const tree = snapshot(root);
     const files = filesIn(root, tree);
     const paths = files.map((f) => f.path);
+    const show = (at: string, path: string) => { try { return avecGit(root, ['cat-file', 'blob', `${at}:${path}`]); } catch { return undefined; } };
     const web = map?.app.web;
     const extra = new Set([...named(root, join(root, web?.cwd ?? '.'), [...(web?.command ?? []), ...(web?.build ?? [])]), ...buildPhaseFiles(root, paths), ...runnerFiles(root, paths)]);
-    const compared = (path: string) => !WORKTREES.test(path) && (path === '.avec' || path.startsWith('.avec/') || extra.has(path) || COMPARED.some((re) => re.test(path)));
+    // What the build itself runs: the sources of the project's tools and of its local packages' plugins and macros,
+    // as the approved commit and the checkout name them. Not told: every changed file counts (the owner is asked).
+    const toolSources = paths.filter((p) => PBXPROJ.test(p)).flatMap((p) => [base, tree].map((at) => { const text = show(at, p); return text === undefined ? { files: [], dirs: [], patterns: [] } : buildTimeSources(text, dirname(dirname(p)).replace(/^\.$/, '')); }));
+    const anything = toolSources.some((t) => t === undefined);
+    const lower = (p: string) => p.toLowerCase();
+    const extraLower = new Set([...extra, ...toolSources.flatMap((t) => t?.files ?? [])].map(lower));
+    const dirs = toolSources.flatMap((t) => t?.dirs ?? []).map(lower);
+    const patterns = toolSources.flatMap((t) => t?.patterns ?? []);
+    const compared = (path: string) => !WORKTREES.test(path) && (anything || lower(path) === '.avec' || lower(path).startsWith('.avec/') || extraLower.has(lower(path)) || dirs.some((d) => lower(path).startsWith(d)) || patterns.some((re) => re.test(path)) || COMPARED.some((re) => re.test(path)));
     // Changed, added or gone since the commit, committed or not.
     const changed = avecGit(root, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', base, tree]).split('\0').filter(Boolean);
-    if (changed.some(compared)) return false;
+    // An Xcode project that only gained or lost source files is the same build: a file added to a target is compiled
+    // as code, which the turn could have written into any file already there (`sameBuildGraph`).
+    if (changed.some((path) => compared(path) && !(PBXPROJ.test(path) && !extra.has(path) && sameBuildGraph(show(base, path), show(tree, path))))) return false;
+    // A file that came with a project change and is a link is not plain source: the build would read what it points at.
+    const mode = new Map(files.map((f) => [f.path, f.mode]));
+    if (changed.some((path) => PBXPROJ.test(path)) && changed.some((path) => mode.get(path) === '120000')) return false;
     // A compared file git ignores is in no commit: it must be the same as in the project's own checkout, or this
     // worktree brought it.
     const dir = mkdtempSync(join(tmpdir(), 'avec-index-'));
     let ignored: string[];
     try {
-      const specs = ['.avec', ...BUILD_INPUTS.map((glob) => `:(glob)${glob}`), ...[...extra].map((p) => `:(literal)${p}`), ...INSTALLED, ...NOT_COMPARED];
+      const specs = [':(icase,literal).avec', ...BUILD_INPUTS.map((glob) => `:(icase,glob)${glob}`), ...[...extra].map((p) => `:(icase,literal)${p}`), ...INSTALLED, ...NOT_COMPARED];
       ignored = avecGit(root, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...specs], { work: true, env: { GIT_INDEX_FILE: join(dir, 'index') } }).split('\0').filter(Boolean);
     } finally { rmSync(dir, { recursive: true, force: true }); }
     for (const path of ignored) {
@@ -166,3 +183,5 @@ function linkedOnTheWay(root: string, path: string, recordedLink: boolean): bool
   }
   return false;
 }
+
+const PBXPROJ = /(?:^|\/)[^/]+\.xcodeproj\/project\.pbxproj$/;

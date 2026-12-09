@@ -179,3 +179,14 @@ test('an install says Avec ended only the app it installed over, by the bundle i
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the status bar is put back only when it is exactly what an older Avec set', async () => {
+  const { isAvecStatusBar } = await import('../src/capture/simulator.ts');
+  const head = 'Current Status Bar Overrides:\n=============================\n';
+  const avec = `${head}Time: 09:41\nDataNetworkType: 11\nWiFi Mode: 3, WiFi Bars: 3\nCell Mode: 3, Cell Bars: 4\nOperator Name: Carrier\nBattery State: 2, Battery Level: 100, Not Charging: 0\n`;
+  assert.equal(isAvecStatusBar(avec), true, 'as measured on iOS 27.1');
+  assert.equal(isAvecStatusBar(head), false, 'no override: nothing to put back');
+  assert.equal(isAvecStatusBar(avec.replace('09:41', '10:10')), false, 'another time: the person’s');
+  assert.equal(isAvecStatusBar(avec.replace('Operator Name: Carrier', 'Operator Name: Avec')), false, 'another operator');
+  assert.equal(isAvecStatusBar(`${avec}Bluetooth: 1\n`), false, 'one more override');
+});

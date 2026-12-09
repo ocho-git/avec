@@ -14,6 +14,7 @@ import { CODEX_VERSION } from '../../daemon/src/codex/rpc.ts';
 import { claudePluginInstalled, claudePluginVersion, codexPluginInstalled, installedPluginCopies, pinPluginNode, stableNode } from './plugin-node.ts';
 import { hold, held, lockDaemon, release as releaseHold } from './hold.ts';
 import { setAutoUpdate } from '../../daemon/src/update.ts';
+import { timingLines } from '../../daemon/src/timings.ts';
 import { RELEASE_PUBLIC_KEY } from '../../daemon/src/release-key.ts';
 import { adoptPrevious, swapReleases } from './release-links.ts';
 import { agentSpecFor, clearRestarts, installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, pauseBeforeRestart, removeLaunchAgent, removeOldLaunchAgent, runByLaunchd, unloadLaunchAgent, type AgentSpec } from './launch-agent.ts';
@@ -28,7 +29,7 @@ const pidFile = join(home, 'daemon.pid');
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginDir = join(here, '..', '..', 'plugin');
 
-type Health = { seq: number; lanes: number; listening?: number; pid?: number; keptAlive?: boolean; update?: { available?: boolean; latest?: string; notHere?: boolean; arch?: string } };
+type Health = { seq: number; lanes: number; listening?: number; timings?: Parameters<typeof timingLines>[0]; pid?: number; keptAlive?: boolean; update?: { available?: boolean; latest?: string; notHere?: boolean; arch?: string } };
 const health = async (): Promise<Health | undefined> => {
   try {
     const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(1500) });
@@ -458,11 +459,13 @@ try {
     }
     case 'capture': {
       // avec capture <simulator UDID>: build this lane's app, walk the map's flows, add the stills to the canvas.
+      // --refresh: Avec's own simulator for the project is copied again from that one (shut it down first), with the
+      // logins and permissions set up there since.
       await ensureDaemon();
       const given = process.argv.slice(3).find((a) => !a.startsWith('--')) ?? process.env.AVEC_SIMULATOR;
       const device = process.argv.includes('--web') ? '' : given ?? await chosenSimulator();
       // A capture of a whole app takes minutes, and `fetch` gives up on an answer after five. So: a plain request.
-      const sent = JSON.stringify({ cwd: process.cwd(), device, ...(process.argv.includes('--web') ? { runtime: 'web' } : {}) });
+      const sent = JSON.stringify({ cwd: process.cwd(), device, ...(process.argv.includes('--web') ? { runtime: 'web' } : {}), ...(process.argv.includes('--refresh') ? { refresh: true } : {}) });
       const { status, text } = await new Promise<{ status: number; text: string }>((resolve, reject) => {
         const req = request(`${base}/capture`, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(sent), ...ownerHeaders() } }, (res) => {
           let text = '';
@@ -569,6 +572,7 @@ try {
         : 'Not kept running. avec start runs it and has launchd keep it running.');
       const update = await newerAvec(state);
       if (update) console.log(update);
+      for (const line of timingLines(state?.timings)) console.log(line);
       const stills = state ? ((await fetch(`${base}/stills`, { headers: ownerHeaders(), signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok ? r.json() : undefined), () => undefined)) as { stills: number; tiles: number; bytes: number; files: number; keepDays: number | null; old: { stills: number; bytes: number }; git?: { bytes: number; repos: number } } | undefined) : undefined;
       if (stills) {
         const mb = (n: number) => `${(n / 1e6).toFixed(1)} MB`;

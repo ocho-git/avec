@@ -14,3 +14,6 @@ if (process.env.AVEC_HOME && isRealAvecHome(process.env.AVEC_HOME)) {
 }
 process.env.AVEC_HOME ||= mkdtempSync(join(tmpdir(), 'avec-test-home-'));
 process.env.AVEC_TEST_GUARD = '1';
+// Rounds start at once in tests: a build the developer runs meanwhile must not hold them (yielding.ts). Tests of
+// giving way, and the benchmark's own daemon, turn it back on.
+process.env.AVEC_YIELD ??= 'off';

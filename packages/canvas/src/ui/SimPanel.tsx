@@ -6,6 +6,7 @@ import { DOCK_PAD_X, DOCK_PAD_Y, FOOT_H, useDockFit, useSimInput } from './sim-h
 export { roomNow } from './sim-hooks.ts';
 import { simInfo, streamUrl, TouchLine, type SimInfo } from '../store/sim.ts';
 import { AppIcon, HomeIcon, KeepIcon } from './icons.tsx';
+import { OwnSimNote } from './OwnSimNote.tsx';
 
 interface SimPanelProps {
   /** The daemon's address ('' for this page's own), or null when the canvas is not talking to a daemon. */
@@ -31,6 +32,7 @@ const POLL_MS = 4000;
 export function SimPanel({ base, opening, poke, laneName, onBackToApp, onKeep }: SimPanelProps) {
   const [info, setInfo] = useState<SimInfo | null>(null);
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
+  const [asked, setAsked] = useState(0);
   const screen = info?.kind === 'live' ? info.screen : FALLBACK;
   const busy = info?.kind === 'live' && info.busy;
 
@@ -50,7 +52,7 @@ export function SimPanel({ base, opening, poke, laneName, onBackToApp, onKeep }:
       abort.abort();
       clearTimeout(timer);
     };
-  }, [base, visible, poke]);
+  }, [base, visible, poke, asked]);
 
   useEffect(() => {
     const onVisibility = () => setVisible(document.visibilityState === 'visible');
@@ -117,6 +119,7 @@ export function SimPanel({ base, opening, poke, laneName, onBackToApp, onKeep }:
 
   return (
     <div className="dock-pane sim-pane" ref={fit.ref} aria-label="Simulator" data-busy={busy || undefined} data-quiet={quiet || undefined}>
+      {base !== null && info?.kind === 'live' && info.own && <OwnSimNote base={base} lane={info.lane} own={info.own} onChanged={() => setAsked((n) => n + 1)} />}
       <div className="sim-stage" style={{ padding: `${DOCK_PAD_Y}px ${DOCK_PAD_X}px` }}>
         {quiet ? (
           <p className="sim-none">

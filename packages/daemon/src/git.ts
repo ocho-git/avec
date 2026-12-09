@@ -271,7 +271,7 @@ export async function repoClaim(root: string): Promise<RepoClaim> {
   const key = `${at.common}\0${head}`;
   const kept = claims.get(key);
   if (kept) return kept;
-  const roots = (args: string[]) => new Promise<string[] | undefined>((done) => execFile(GIT, ['--no-pager', 'rev-list', ...args, '--max-parents=0', head], { cwd: at.root, env: cleanEnv({ GIT_DIR: at.gitDir }), encoding: 'utf8', maxBuffer: 1_000_000, timeout: 20_000 }, (error, stdout) => done(error ? undefined : stdout.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(l)))));
+  const roots = (args: string[]) => new Promise<string[] | undefined>((done) => execFile(GIT, (['--no-pager', 'rev-list', ...args, '--max-parents=0', head]), { cwd: at.root, env: cleanEnv({ GIT_DIR: at.gitDir }), encoding: 'utf8', maxBuffer: 1_000_000, timeout: 20_000 }, (error, stdout) => done(error ? undefined : stdout.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(l)))));
   // The root HEAD's first-parent line starts from is the repository's own: it always goes in, whatever else the
   // history merged, so a history with more roots than the cap still matches the canvas it was made for.
   const [first, all] = await Promise.all([roots(['--first-parent']), roots([])]);
@@ -300,7 +300,7 @@ export async function repoAllClaim(root: string): Promise<RepoClaim> {
   const key = `${at.common}\0${head}`;
   const kept = allClaims.get(key);
   if (kept && Date.now() - kept.at < 60_000) return kept.claim;
-  const roots = (args: string[]) => new Promise<string[] | undefined>((done) => execFile(GIT, ['--no-pager', 'rev-list', '--max-parents=0', ...args], { cwd: at.root, env: cleanEnv({ GIT_DIR: at.gitDir }), encoding: 'utf8', maxBuffer: 4_000_000, timeout: 20_000 }, (error, stdout) => done(error ? undefined : stdout.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(l)))));
+  const roots = (args: string[]) => new Promise<string[] | undefined>((done) => execFile(GIT, (['--no-pager', 'rev-list', '--max-parents=0', ...args]), { cwd: at.root, env: cleanEnv({ GIT_DIR: at.gitDir }), encoding: 'utf8', maxBuffer: 4_000_000, timeout: 20_000 }, (error, stdout) => done(error ? undefined : stdout.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(l)))));
   // Local branches and tags, and HEAD: never remotes, notes, stashes or other worktrees' HEADs, which a project that
   // only has the canvas's repository as a remote would otherwise share roots with. Past the cap, HEAD's first-parent
   // root first, then in git's walk order.
@@ -560,6 +560,8 @@ function execSync(step: Step, maxBuffer = 500_000_000): string {
 function execAsync(step: Step, maxBuffer = 500_000_000, timeout = 0): Promise<string> {
   repair(step);
   return new Promise((done, fail) => {
+    // Git runs at normal priority, also for background work: its calls are short, and a throttled one would hold up
+    // what someone waits on behind it (measured: 7 ms a call normally, 41 ms lowered).
     const child = execFile(GIT, ['--no-pager', ...step.args], { cwd: step.cwd, env: step.env, encoding: 'utf8', maxBuffer, timeout }, (error, stdout, stderr) => {
       if (error) return fail(Object.assign(error, { stderr, stdout }));
       done(stdout);
@@ -615,10 +617,16 @@ export function snapshot(root: string, keep?: string | true): string {
   return drive(snapshotSteps(root, !!keep));
 }
 
-/** The same, off the event loop. Every file hashed: it is what decisions use. Never while the repository is tidied. */
-export function snapshotAsync(root: string): Promise<string> {
+/**
+ * The same, off the event loop. Every file hashed by default: it is what decisions use. With `keep`, the hint above
+ * (a file whose size, times, inode and mode are unchanged, and that did not change in the two seconds before it was
+ * last hashed, is not hashed again): for what only names a tree, such as which build an agent's call may reuse, where a
+ * big project would otherwise pay seconds a call (20,000 files: 1.7 s hashed, 0.27 s with the hint, measured). Never
+ * while the repository is tidied.
+ */
+export function snapshotAsync(root: string, keep = false): Promise<string> {
   const { repo } = avecEnv(root, false);
-  return reading(repo, () => driveAsync(snapshotSteps(root, false)));
+  return reading(repo, () => driveAsync(snapshotSteps(root, keep)));
 }
 
 /** Per Avec repository: reads in flight, and a tidy that waits for them and holds new ones back. */

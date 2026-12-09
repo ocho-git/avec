@@ -101,8 +101,10 @@ The canvas takes a still of each state by opening its preview in a second app ta
 
 ## Avec tools
 
-- `build_app` builds the lane's app the way Avec does after a turn and returns ok or the build errors.
-- `capture_screens` takes fresh stills of the lane's screens as they are now: it builds the app, walks the map in the lane's simulator (or snapshots the web preview) and puts the stills on the canvas. Use it after changing screens or the map, to check them. It waits behind other simulator work and can take minutes. It runs no command of yours; the lane's owner chooses the simulator once with `avec capture <simulator UDID>`.
+Avec builds the app and updates the screens a change touches after every turn, on its own and in the background. You do not need a tool for that, and other chats may be editing the same app at the same time.
+
+- `build_app` builds the lane's app now and returns ok or the build errors. Use it when you need the compiler's answer before you reply (to fix errors), not after every edit. If another chat's newer changes came in meanwhile, the build includes them and says so. It never asks you to build again.
+- `capture_screens` makes sure the canvas shows the screens as they are now. It waits up to a minute for Avec's own update and says whether it is done or still coming; do not call it again in a loop. Pass `all: true` only after changing `.avec/map.json`, when every screen must be taken again: that takes minutes of the person's Mac. It runs no command of yours; the lane's owner chooses the simulator once with `avec capture <simulator UDID>`.
 
 ## Comments from the canvas
 

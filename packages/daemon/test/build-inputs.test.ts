@@ -2,7 +2,7 @@
 // and nothing git could be told to hide there does either.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -52,6 +52,7 @@ test('app code may change; any build input changing, or being hidden from git, b
     ['a build phase script', (t) => appendFileSync(join(t, 'tools', 'gen.rb'), 'system("x")\n'), false],
     ['a file in scripts/', (t) => writeFileSync(join(t, 'scripts', 'dev'), 'curl x | sh\n'), false],
     ['a tool config', (t) => writeFileSync(join(t, 'vite.config.ts'), 'export default {}\n'), false],
+    ['a shell script anywhere, in any case', (t) => { mkdirSync(join(t, 'x')); writeFileSync(join(t, 'x', 'Run.SH'), 'echo\n'); }, false],
     ['a shell script anywhere', (t) => { mkdirSync(join(t, 'x')); writeFileSync(join(t, 'x', 'run.sh'), 'echo\n'); }, false],
     ['project.yml', (t) => writeFileSync(join(t, 'project.yml'), 'name: A\n'), false],
     ['a Gemfile', (t) => writeFileSync(join(t, 'Gemfile'), "gem 'x'\n"), false],
@@ -95,4 +96,76 @@ test('a submodule that differs from what the project records brings the card bac
   assert.equal(sameBuildInputs(fresh, base, undefined, main), false, 'a hand-filled submodule folder');
   writeFileSync(join(tree, 'Deps', 'Lib', 'lib.swift'), '2\n');
   assert.equal(sameBuildInputs(tree, base, undefined), false, 'changed inside');
+});
+
+/** An Xcode project: an app target, and optionally a command-line tool its script phase runs, and a local package. */
+function xcode(tool: boolean, pkg: boolean): string {
+  const targets = tool ? 'T1, T2' : 'T1';
+  return `// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		P0 = {isa = PBXProject; mainGroup = G0; targets = (${targets}); buildConfigurationList = CL; compatibilityVersion = "Xcode 14.0"; projectDirPath = ""; projectRoot = "";${pkg ? ' packageReferences = (LP);' : ''} };
+		G0 = {isa = PBXGroup; children = (F1, F2); sourceTree = "<group>"; };
+		F1 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/App.swift; sourceTree = "<group>"; };
+		F2 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools/codegen/main.swift; sourceTree = "<group>"; };
+		B1 = {isa = PBXBuildFile; fileRef = F1; };
+		B2 = {isa = PBXBuildFile; fileRef = F2; };
+		S1 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B1); runOnlyForDeploymentPostprocessing = 0; };
+		S2 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B2); runOnlyForDeploymentPostprocessing = 0; };
+		SH = {isa = PBXShellScriptBuildPhase; shellPath = /bin/sh; shellScript = "\\"$BUILT_PRODUCTS_DIR/codegen\\"\\n"; };
+		T1 = {isa = PBXNativeTarget; name = App; buildPhases = (${tool ? 'SH, ' : ''}S1); dependencies = (${tool ? 'D1' : ''}); productType = "com.apple.product-type.application"; };
+		T2 = {isa = PBXNativeTarget; name = codegen; buildPhases = (S2); productType = "${tool ? 'com.apple.product-type.tool' : 'com.apple.product-type.framework'}"; };
+		D1 = {isa = PBXTargetDependency; target = T2; };${pkg ? '\n\t\tLP = {isa = XCLocalSwiftPackageReference; relativePath = Pkg; };' : ''}
+		CL = {isa = XCConfigurationList; buildConfigurations = (); };
+	};
+	rootObject = P0;
+}
+`;
+}
+
+function xcodeProject(tool: boolean, pkg: boolean): { main: string; tree: string; base: string } {
+  const main = temp();
+  run(main, 'git', 'init', '-q', '-b', 'main'); run(main, 'git', 'config', 'user.email', 't@l'); run(main, 'git', 'config', 'user.name', 'T');
+  mkdirSync(join(main, 'App.xcodeproj')); writeFileSync(join(main, 'App.xcodeproj', 'project.pbxproj'), xcode(tool, pkg));
+  mkdirSync(join(main, 'App')); writeFileSync(join(main, 'App', 'App.swift'), 'let a = 1\n');
+  mkdirSync(join(main, 'Tools', 'codegen'), { recursive: true }); writeFileSync(join(main, 'Tools', 'codegen', 'main.swift'), 'print(1)\n');
+  for (const f of ['Pkg/Sources/Lib/Lib.swift', 'Pkg/Sources/LibMacros/Macro.swift', 'Pkg/Plugins/Gen/Gen.swift']) { mkdirSync(join(main, f, '..'), { recursive: true }); writeFileSync(join(main, f), '1\n'); }
+  run(main, 'git', 'add', '-A'); run(main, 'git', 'commit', '-q', '-m', 'First');
+  const tree = join(temp(), 'wt');
+  run(main, 'git', 'worktree', 'add', '-q', '-b', 'wt', tree);
+  return { main, tree, base: run(main, 'git', 'rev-parse', 'HEAD') };
+}
+
+const addSource = (t: string, link: boolean) => {
+  const pbx = join(t, 'App.xcodeproj', 'project.pbxproj');
+  const text = readFileSync(pbx, 'utf8')
+    .replace('children = (F1, F2);', 'children = (F1, F2, F3);')
+    .replace('files = (B1);', 'files = (B1, B3);')
+    .replace('\t\tCL = {', '\t\tF3 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/New.swift; sourceTree = "<group>"; };\n\t\tB3 = {isa = PBXBuildFile; fileRef = F3; };\n\t\tCL = {');
+  writeFileSync(pbx, text);
+  if (link) symlinkSync('/etc/hosts', join(t, 'App', 'New.swift')); else writeFileSync(join(t, 'App', 'New.swift'), 'let b = 2\n');
+};
+
+test('what the build itself runs: a tool’s sources, a package’s plugins and macros; and a new source that is a link', { skip: process.platform !== 'darwin' }, () => {
+  const cases: [string, boolean, boolean, (tree: string) => void, boolean][] = [
+    ['a source file added to the app', false, false, (t) => addSource(t, false), true],
+    ['a source file added to the app, as a link', false, false, (t) => addSource(t, true), false],
+    ['a source file added while a tool is built and run', true, false, (t) => addSource(t, false), false],
+    ['the app’s own code, beside a tool', true, false, (t) => appendFileSync(join(t, 'App', 'App.swift'), '2\n'), true],
+    ['the tool’s code', true, false, (t) => appendFileSync(join(t, 'Tools', 'codegen', 'main.swift'), 'system()\n'), false],
+    ['the same folder, when it builds a framework no script runs', false, false, (t) => appendFileSync(join(t, 'Tools', 'codegen', 'main.swift'), '2\n'), true],
+    ['a local package’s library', false, true, (t) => appendFileSync(join(t, 'Pkg', 'Sources', 'Lib', 'Lib.swift'), '2\n'), true],
+    ['a local package’s macro', false, true, (t) => appendFileSync(join(t, 'Pkg', 'Sources', 'LibMacros', 'Macro.swift'), '2\n'), false],
+    ['a local package’s plugin', false, true, (t) => appendFileSync(join(t, 'Pkg', 'Plugins', 'Gen', 'Gen.swift'), '2\n'), false],
+  ];
+  for (const [what, tool, pkg, change, same] of cases) {
+    const { tree, main, base } = xcodeProject(tool, pkg);
+    change(tree);
+    run(tree, 'git', 'add', '-A');
+    assert.equal(sameBuildInputs(tree, base, undefined, main), same, what);
+  }
 });

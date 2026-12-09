@@ -46,14 +46,14 @@ const tools = [
   {
     name: 'build_app',
     description:
-      'Build this project with its configured native iOS scheme or web build command. Returns ok or build errors. In a mixed project choose runtime ios or web; commands come from the project map, not tool arguments.',
+      'Build this project with its configured native iOS scheme or web build command. Returns ok or build errors. Avec already builds after every turn on its own, so call this only when you need the compiler\u2019s answer now (to fix errors before you reply), not after every edit. In a mixed project choose runtime ios or web; commands come from the project map, not tool arguments.',
     inputSchema: { type: 'object', properties: { runtime: { type: 'string', enum: ['ios', 'web'], description: 'Optional runtime for a mixed project.' }, cwd: { type: 'string', description: 'Absolute working directory of the app checkout to build (the project folder, not the Avec plugin folder). Optional when Avec knows this chat\'s checkout.' } } },
   },
   {
     name: 'capture_screens',
     description:
-      'Capture this lane\'s screens as they are now: Avec builds the app, walks the screen map in the lane\'s simulator (or snapshots the web preview) and puts fresh stills on the canvas. It waits its turn behind other simulator work and can take minutes. Returns how many stills were taken and any problems.',
-    inputSchema: { type: 'object', properties: { runtime: { type: 'string', enum: ['ios', 'web'], description: 'Optional runtime for a mixed project.' }, cwd: { type: 'string', description: 'Absolute working directory of the app checkout. Optional when Avec knows this chat\'s checkout.' } } },
+      'Make sure the canvas shows this lane\'s screens as they are now. Avec already updates the screens a change touches after every turn on its own, so you rarely need this; never call it after each edit. It waits up to a minute for that update and says whether it is done or still coming; it never needs calling again. Pass all: true only when the screen map itself changed and every screen must be taken again (minutes of the person\u2019s Mac).',
+    inputSchema: { type: 'object', properties: { all: { type: 'boolean', description: 'Take every screen again (only after changing .avec/map.json).' }, runtime: { type: 'string', enum: ['ios', 'web'], description: 'Optional runtime for a mixed project.' }, cwd: { type: 'string', description: 'Absolute working directory of the app checkout. Optional when Avec knows this chat\'s checkout.' } } },
   },
   {
     name: 'show_on_canvas',
@@ -148,14 +148,19 @@ async function call(name, args) {
     const { ok, status, body } = await longPost('/tools/build', { cwd, ...asker(), ...(args?.runtime ? { runtime: args.runtime } : {}) });
     if (!ok) throw new Error(body.error ?? `Avec answered ${status}.`);
     if (body.ok === false && body.waits) return String(body.errors);
-    return body.ok ? `Built in ${body.seconds ?? '?'} s.` : `The build failed:\n${body.errors}`;
+    if (!body.ok) return `The build failed:\n${body.errors}`;
+    return body.reused ? 'Built (these exact files were just built, and passed).' : body.newer ? `Built in ${body.seconds ?? '?'} s, including changes made while it waited (another chat\u2019s, perhaps).` : `Built in ${body.seconds ?? '?'} s.`;
   }
   if (name === 'capture_screens') {
     const cwd = await checkout(args?.cwd);
-    const { ok, status, body } = await longPost('/tools/capture', { cwd, ...asker(), ...(args?.runtime ? { runtime: args.runtime } : {}) });
+    const { ok, status, body } = await longPost('/tools/capture', { cwd, ...asker(), ...(args?.runtime ? { runtime: args.runtime } : {}), ...(args?.all === true ? { all: true } : {}) });
     if (!ok) throw new Error(body.error ?? `Avec answered ${status}.`);
+    const problems = body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : '';
+    if (body.pending) return 'Avec is updating the screens this change touches; they appear on the canvas when ready. No need to call this again.';
+    if (body.behind) return `The canvas shows the screens up to your last finished turn${body.ok ? '' : ', which did not update'}; the screens for your edits since come when this turn ends. No need to call this again.${problems}`;
+    if (body.current) return `${body.ok ? 'The canvas shows this version.' : 'The screens for this version could not be updated.'}${problems}`;
     if (body.ok === false) return String(body.errors ?? 'The capture did not finish.');
-    return `${body.frames} screens taken in ${body.seconds} s.${body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : ''}`;
+    return `${body.frames} screens taken in ${body.seconds} s.${problems}`;
   }
   if (name === 'show_on_canvas') {
     const response = await fetch(`${base}/tools/show`, { method: 'POST', headers: headers(), body: JSON.stringify({ cwd: process.env.PWD ?? process.cwd(), ...asker(), screen: args?.screen, state: args?.state, thread: args?.thread }) });

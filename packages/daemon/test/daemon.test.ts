@@ -501,6 +501,26 @@ test('the screen map is logged when it changes, and a broken one is sent back to
   assert.ok(daemon.store.state.seq > seq);
 });
 
+test('a broken map holds only the chat that broke it, never another chat working in the same app', async () => {
+  const good = { version: 1, app: { name: 'Test' }, screens: [{ id: 'Home', title: 'Home', states: [{ id: 'default', title: 'Default' }] }], transitions: [], flows: [] };
+  writeFileSync(join(repo, '.avec', 'map.json'), JSON.stringify(good));
+  await hook('UserPromptSubmit', 's2');
+  assert.equal(await hook('Stop', 's2', {}), undefined);
+  // s3 and s4 work at once; s3's edit tool breaks the map.
+  await hook('UserPromptSubmit', 's3');
+  await hook('UserPromptSubmit', 's4');
+  writeFileSync(join(repo, '.avec', 'map.json'), JSON.stringify({ ...good, transitions: [{ from: 'Home', element: 'Home.go', to: 'Elsewhere' }] }));
+  await hook('PostToolUse', 's3', { tool_name: 'Edit', tool_input: { file_path: join(repo, '.avec', 'map.json') } });
+  assert.equal(await hook('Stop', 's4', { last_assistant_message: 'Changed a colour.' }), undefined, 'not held for another chat’s map');
+  const held = (await hook('Stop', 's3', { last_assistant_message: 'Added a transition.' })) as { decision?: string; reason?: string } | undefined;
+  assert.equal(held?.decision, 'block');
+  assert.match(held?.reason ?? '', /"Elsewhere"/);
+  // A chat that starts after the break and does not touch the map is never held for it.
+  await hook('UserPromptSubmit', 's4');
+  assert.equal(await hook('Stop', 's4', {}), undefined);
+  writeFileSync(join(repo, '.avec', 'map.json'), JSON.stringify(good));
+});
+
 test('the daemon serves the built canvas, and only files inside it', async () => {
   const { mkdirSync } = await import('node:fs');
   const dist = temp('dist');

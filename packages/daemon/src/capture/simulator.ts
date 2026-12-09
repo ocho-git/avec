@@ -13,6 +13,8 @@ import { WebSocket } from 'ws';
 import type { ElementRegion, Rect } from '@avec/protocol';
 import { promptAnswers, systemAlert, systemInFront, type PromptShape } from './alerts.ts';
 import { fingerprint, namedElements, regionsWithin, type AxNode } from './regions.ts';
+import { addStep } from '../timings.ts';
+import { currentPriority, liftTree, lowered, lowerTree } from '../priority.ts';
 
 const run = promisify(execFile);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -44,17 +46,23 @@ function freePort(): Promise<number> {
   });
 }
 
-/** Runs jobs one after another. */
+/** Runs jobs one after another. The time a job waits its turn is a step of the job it runs for (timings.ts). */
 export class Queue {
   #tail: Promise<unknown> = Promise.resolve();
   #waiting = 0;
+  readonly name: string;
+  constructor(name = 'queue') {
+    this.name = name;
+  }
   /** True while a job is running or queued. */
   get busy(): boolean {
     return this.#waiting > 0;
   }
   run<T>(job: () => Promise<T>): Promise<T> {
     this.#waiting++;
-    const next = this.#tail.then(job, job).finally(() => void this.#waiting--);
+    const asked = performance.now();
+    const start = () => { addStep(`${this.name}-wait`, performance.now() - asked); return job(); };
+    const next = this.#tail.then(start, start).finally(() => void this.#waiting--);
     this.#tail = next.catch(() => undefined);
     return next;
   }
@@ -155,7 +163,7 @@ export class Simulator {
    * only a wish: when a server already runs for the device, serve-sim reuses it and reports that one's port.
    */
   port: number;
-  readonly queue = new Queue();
+  readonly queue = new Queue('simulator');
   #input: WebSocket | undefined;
   #touches: Promise<void> = Promise.resolve();
   /** The screen's size in points, once it has been read. It does not change for a simulator. */
@@ -164,6 +172,15 @@ export class Simulator {
   pixelScale: number | undefined;
   /** Which display a screenshot is of, on a device with two (the iPhone Duo: 1 outer, 3 inner). */
   display: number | undefined;
+
+  /** The process each bundle was last launched as here, by Avec. */
+  readonly pids = new Map<string, number>();
+
+  /** Brings an app Avec launched in the background up to normal priority: someone is looking at it now. */
+  async lift(bundleId: string): Promise<void> {
+    const pid = this.pids.get(bundleId);
+    if (pid) await liftTree(pid);
+  }
 
   /** How long a `simctl` call may take (`simctlTimeout`). */
   timeouts = { short: 60_000, long: 5 * 60_000 };
@@ -193,6 +210,13 @@ export class Simulator {
     const expected = await ask();
     if (typeof expected === 'string' && launch.bundleId) await this.#verify(launch.udid, launch.bundleId, expected);
     const out = await this.xcrun(args, env);
+    // An app started for work nobody waits on (Avec's preview host drawing stills) runs in the background too; what
+    // it compiles for a hot reload inherits that. `launch` says `<bundle>: <pid>`.
+    const pid = launch.bundleId ? Number(/:\s*(\d+)\s*$/.exec(out.stdout.trim())?.[1]) : NaN;
+    if (launch.bundleId && pid > 0) {
+      this.pids.set(launch.bundleId, pid);
+      if (currentPriority() === 'background') await lowerTree(pid);
+    }
     // A guard that began while this launch was on its way: asked again, and the app ended if the answer changed.
     if (launch.bundleId) {
       try { await ask(); } catch (error) {
@@ -216,25 +240,38 @@ export class Simulator {
 
   /** The one place `xcrun simctl` runs. */
   protected xcrun(args: readonly string[], env: Record<string, string> = {}): Promise<{ stdout: string; stderr: string }> {
-    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000, ...(Object.keys(env).length ? { env: { ...process.env, ...env } } : {}), timeout: simctlTimeout(args, this.timeouts), killSignal: 'SIGKILL' });
+    return run(...lowered('xcrun', ['simctl', ...args]), { maxBuffer: 20_000_000, ...(Object.keys(env).length ? { env: { ...process.env, ...env } } : {}), timeout: simctlTimeout(args, this.timeouts), killSignal: 'SIGKILL' });
   }
 
   /** Boots the simulator if needed and makes sure serve-sim is attached to it. */
+  /** Asked before the simulator is booted or used for a round (server.ts: Avec's own simulators, own-simulators.ts). */
+  beforeReady?: () => Promise<void>;
+  /** Called once an app is installed on one of Avec's own simulators (the daemon copies the person's app data in). */
+  afterInstall?: (bundleId: string) => Promise<void>;
+  /**
+   * Whether this simulator is Avec's to set up: its input repaired (which closes its apps), its status bar fixed and its
+   * text size set. False for a simulator the person uses (server.ts: own-simulators.ts); then it is only booted.
+   */
+  mine: () => boolean = () => true;
+
   async ready(): Promise<void> {
+    await this.beforeReady?.();
     await this.simctl('bootstatus', this.udid, '-b');
-    // Before anything runs on it: the repair restarts the simulator's input services and closes its apps.
-    await this.repairInput();
-    // A fixed clock and full bars, so the status bar is the same in every still and never shows up as a change.
-    await this.simctl('status_bar', this.udid, 'override', '--time', '9:41', '--batteryState', 'charged', '--batteryLevel', '100', '--wifiBars', '3', '--cellularBars', '4').catch(() => undefined);
-    // The same text size and appearance for every still, whatever someone last set on this simulator.
-    // Other sizes and dark mode are states of their own to capture, not an accident of the device.
-    await this.simctl('ui', this.udid, 'content_size', 'large').catch(() => undefined);
+    if (this.mine()) {
+      // Before anything runs on it: the repair restarts the simulator's input services and closes its apps.
+      await this.repairInput();
+      // A fixed clock and full bars, so the status bar is the same in every still and never shows up as a change.
+      await this.simctl('status_bar', this.udid, 'override', '--time', '9:41', '--batteryState', 'charged', '--batteryLevel', '100', '--wifiBars', '3', '--cellularBars', '4').catch(() => undefined);
+      // The same text size and appearance for every still, whatever someone last set on this simulator.
+      // Other sizes and dark mode are states of their own to capture, not an accident of the device.
+      await this.simctl('ui', this.udid, 'content_size', 'large').catch(() => undefined);
+    }
     // Capture jobs select and restore appearance inside the simulator queue.
     if (await this.#alive()) return;
     // No --allow-exec, ever: this server only needs the tree and touch input.
     // A port nothing else has: asking for one that another simulator's server holds makes serve-sim answer with
     // that server, which does not serve this simulator.
-    const { stdout } = await run(process.execPath, [serveSim, '--detach', '--quiet', '-p', String(await freePort()), this.udid], { timeout: 60_000 });
+    const { stdout } = await run(...lowered(process.execPath, [serveSim, '--detach', '--quiet', '-p', String(await freePort()), this.udid]), { timeout: 60_000 });
     try {
       const started = JSON.parse(stdout.trim().split('\n').at(-1) ?? '{}') as { port?: number; device?: string };
       if (started.device && started.device !== this.udid) throw new Error(`serve-sim answered for another simulator (${started.device}).`);
@@ -439,6 +476,7 @@ export class Simulator {
     if (bundleId) installed.delete(`${this.udid}|${bundleId}`);
     await this.simctl('install', this.udid, appPath);
     if (bundleId) { markEnded(this.udid, bundleId); installed.set(`${this.udid}|${bundleId}`, appPath); }
+    if (bundleId && this.mine()) await this.afterInstall?.(bundleId).catch(() => undefined);
   }
 
   /**
@@ -489,4 +527,17 @@ export function sizeFor(png: Buffer, last: { width: number; height: number }, sc
   if (near(w / h, last.height / last.width)) return { width: last.height, height: last.width };
   if (!scale) return { width: 0, height: 0 };
   return { width: Math.round(w / scale), height: Math.round(h / scale) };
+}
+
+/**
+ * Whether a simulator's status bar overrides (`simctl status_bar <udid> list`) are exactly those an Avec before 0.6 set
+ * on the person's own simulator: 9:41, full battery, three Wi-Fi bars, four cell bars (as iOS 27.1 lists them). Any
+ * other override, or one more, is the person's own and is left alone.
+ */
+export function isAvecStatusBar(listed: string): boolean {
+  const lines = listed.split('\n').map((l) => l.trim()).filter((l) => l && !/^Current Status Bar Overrides:$|^=+$/.test(l));
+  const expected = [/^Time: 0?9:41$/, /^WiFi Mode: \d+, WiFi Bars: 3$/, /^Cell Mode: \d+, Cell Bars: 4$/, /^Battery State: 2, Battery Level: 100, Not Charging: 0$/];
+  // What iOS fills in beside them by itself.
+  const filled = [/^DataNetworkType: \d+$/, /^Operator Name: Carrier$/];
+  return expected.every((re) => lines.some((l) => re.test(l))) && lines.every((l) => expected.some((re) => re.test(l)) || filled.some((re) => re.test(l)));
 }
