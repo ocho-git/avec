@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BuildNotes, joinAuthors, whoBroke, type Author } from '../src/build-notes.ts';
+import { BuildNotes, errorSignature, joinAuthors, whoBroke, type Author } from '../src/build-notes.ts';
 
 const a: Author = { agent: 'claude', sessionId: 'a', files: ['App/Views/IncidentDetail.swift'] };
 const b: Author = { agent: 'claude', sessionId: 'b', files: ['App/Views/PlacesViews.swift'] };
@@ -32,4 +32,14 @@ test('the authors of carried versions are joined, one per chat', () => {
   const joined = joinAuthors([a, { ...b, files: ['One.swift'] }], [{ ...b, files: ['Two.swift'] }, c]);
   assert.deepEqual(joined.map((x) => [x.sessionId, x.files]), [['a', a.files], ['b', ['One.swift', 'Two.swift']], ['codex:c', c.files]]);
   assert.deepEqual(joinAuthors(undefined, undefined), []);
+});
+
+test('the same error again is not news, even moved by an edit above it; a different error from the same chat is', () => {
+  const notes = new BuildNotes();
+  assert.deepEqual(notes.tell('lane', errors, [b], false).map((x) => x.sessionId), ['b']);
+  const moved = errors.replace(':42:7:', ':45:7:');
+  assert.equal(errorSignature(moved), errorSignature(errors));
+  assert.deepEqual(notes.tell('lane', moved, [b], false), [], 'moved, same mistake');
+  const other = 'The app did not build:\n/tmp/round/App/Views/PlacesViews.swift:50:3: error: missing return in closure';
+  assert.deepEqual(notes.tell('lane', other, [b], false).map((x) => x.sessionId), ['b'], 'a new mistake');
 });

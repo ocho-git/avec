@@ -2,7 +2,8 @@
 //
 // Only a chat whose own version is in the round that failed, and of those the ones whose changed files the errors name
 // (else the chat of the newest version in it: the last change is the likeliest cause). Never while a newer version
-// from someone is still to come: that round is the one that says whether it still fails. Once per chat per break.
+// from someone is still to come: that round is the one that says whether it still fails. Once per chat per error: the
+// same errors again are not news, a different error is.
 
 export interface Author { agent: 'claude' | 'codex'; sessionId: string; files: string[] }
 
@@ -29,7 +30,16 @@ function mentions(errors: string, file: string): boolean {
   return name.length > 0 && new RegExp(`(^|[/\\s])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\d`, 'm').test(errors);
 }
 
-/** Who was told already, per lane: a break is said once to each chat, until a round builds again. */
+/**
+ * What the errors say, without where: the error lines, with line and column numbers taken out and sorted, so the same
+ * mistake moved by an edit above it is the same, and a new mistake is not.
+ */
+export function errorSignature(errors: string): string {
+  const lines = errors.split('\n').filter((l) => /\berror\b/i.test(l)).map((l) => l.replace(/:\d+(:\d+)?/g, '').replace(/\s+/g, ' ').trim());
+  return [...new Set(lines.length ? lines : [errors.trim()])].sort().join('\n');
+}
+
+/** Who was told already, per lane: each error is said once to each chat, until a round builds again. */
 export class BuildNotes {
   #told = new Map<string, Set<string>>();
 
@@ -38,8 +48,9 @@ export class BuildNotes {
     if (newerComing) return [];
     const told = this.#told.get(laneId) ?? new Set();
     this.#told.set(laneId, told);
-    const now = whoBroke(errors, authors).filter((a) => !told.has(a.sessionId));
-    for (const a of now) told.add(a.sessionId);
+    const signature = errorSignature(errors);
+    const now = whoBroke(errors, authors).filter((a) => !told.has(`${a.sessionId}\n${signature}`));
+    for (const a of now) told.add(`${a.sessionId}\n${signature}`);
     return now;
   }
 
