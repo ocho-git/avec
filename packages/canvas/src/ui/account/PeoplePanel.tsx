@@ -3,10 +3,12 @@ import { trustedHere, untrustedLine } from '../../store/device-key.ts';
 import type { CanvasState, Op } from '@avec/protocol';
 import type { EmailMode, Me, Member, Profile, RoomApi, Roster } from '../../auth/api.ts';
 import type { ProposeResult } from '../../store/source.ts';
-import { signOut } from './Account.tsx';
+import { AccountMenu } from './AccountMenu.tsx';
+import { Clipped } from '../Clipped.tsx';
+import { personLine } from '../../model/person-line.ts';
 import { ProfileSheet } from './ProfileSheet.tsx';
 import { Avatar } from '../People.tsx';
-import { AtIcon, BellIcon, ChainLinkIcon, CheckIcon, CopyIcon, PaperPlaneIcon, PenIcon, RenewIcon, SignOutIcon, TrashIcon } from '../icons.tsx';
+import { AtIcon, BellIcon, ChainLinkIcon, CheckIcon, CopyIcon, PaperPlaneIcon, PenIcon, RenewIcon, TrashIcon } from '../icons.tsx';
 import { Select } from '../Select.tsx';
 import { Tooltip } from '../Tooltip.tsx';
 
@@ -34,6 +36,18 @@ function left(t: number | string, now: number): string {
 
 /** A Mac's name without the network's part: "jips-macbook-pro-2-4.home" is "jips-macbook-pro-2-4". */
 const macName = (name: string): string => name.replace(/\.(home|local|lan)$/i, '');
+
+/** A person's quiet second line: their @username and their checked email, where known; nothing when neither is. */
+function PersonSub({ username, email }: { username?: string | undefined; email?: string | undefined }) {
+  const line = personLine({ username: username ?? null, email: email ?? null });
+  if (!line.username && !line.email) return null;
+  return (
+    <span className="share-sub">
+      {line.username && <span className="share-sub-name">{line.username}</span>}
+      {line.email && <Clipped text={line.email} className="share-sub-email" />}
+    </span>
+  );
+}
 
 /** The link as it reads, without the scheme. */
 const shown = (link: string): string => link.replace(/^https?:\/\//, '');
@@ -197,19 +211,15 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
         {profile && (
           <section className="share-me" aria-label="You">
             <div className="share-me-card">
-              <Avatar id={profile.id} name={profile.name} size={40} />
-              <span className="share-who">
-                <strong>{profile.name}</strong>
-                <span>{profile.username ? `@${profile.username}` : 'No username'}</span>
-              </span>
+              <AccountMenu api={api} person={{ id: profile.id, name: profile.name }} email={me?.email} face={40} align="start" className="share-me-account">
+                <span className="share-who">
+                  <strong>{profile.name}</strong>
+                  <span>{profile.username ? `@${profile.username}` : 'No username'}</span>
+                </span>
+              </AccountMenu>
               <Tooltip tip="Edit profile">
                 <button type="button" className="share-icon" onClick={() => setEditing(true)} aria-label="Edit profile">
                   <PenIcon />
-                </button>
-              </Tooltip>
-              <Tooltip tip="Sign out">
-                <button type="button" className="share-icon share-signout" onClick={() => void signOut(api)} aria-label="Sign out">
-                  <SignOutIcon />
                 </button>
               </Tooltip>
             </div>
@@ -257,7 +267,7 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
                         {m.name}
                         {mine && <span className="share-you"> · you</span>}
                       </strong>
-                      {m.username && <span>@{m.username}</span>}
+                      <PersonSub username={m.username} email={m.email} />
                     </span>
                     {owner && !mine && m.role !== 'owner' && !asking && (
                       <Tooltip tip="Remove">
@@ -309,7 +319,7 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
                       <PaperPlaneIcon />
                     </span>
                     <span className="share-who">
-                      <strong>{i.email}</strong>
+                      <strong><Clipped text={i.email} /></strong>
                       <span>Invited · {left(i.expires, now)}</span>
                     </span>
                   </div>
@@ -388,7 +398,7 @@ export function PeoplePanel({ api, canvasId, state, propose, here, onProfile }: 
                     </span>
                     <span className="share-who">
                       <strong>{r.name ?? r.email}</strong>
-                      {r.email && <span>{r.email}</span>}
+                      {r.name && r.email && <PersonSub email={r.email} />}
                     </span>
                     {r.email && (
                       <button type="button" className="share-quiet-button" onClick={() => void send(r.email!)} disabled={inviteBusy}>

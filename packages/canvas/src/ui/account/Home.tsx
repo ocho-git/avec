@@ -5,14 +5,15 @@ import type { CanvasCover, Me, RoomApi } from '../../auth/api.ts';
 import type { ProjectCard } from '../../model/project-cards.ts';
 import { deviceFor, hereLine, screenRatio, shortAgo, tabletRatio } from '../../model/cards.ts';
 import { directoryOf } from '../../model/people.ts';
-import { CloudIcon, CopyIcon, CheckIcon, LaptopIcon, OpenOutIcon, SignOutIcon } from '../icons.tsx';
-import { Tooltip } from '../Tooltip.tsx';
+import { CloudIcon, CopyIcon, CheckIcon, LaptopIcon, OpenOutIcon } from '../icons.tsx';
 import { SimDevice } from '../SimDevice.tsx';
 import { BEZEL_K, RIM_K } from '../sim-hooks.ts';
 import { Logo } from '../Logo.tsx';
 import { checkEmail } from '../../auth/email-check.ts';
 import { Avatar, PeopleDirectory } from '../People.tsx';
-import { NewCanvas, signOut } from './Account.tsx';
+import { NewCanvas } from './Account.tsx';
+import { AccountMenu } from './AccountMenu.tsx';
+import { StartGuide } from './StartGuide.tsx';
 
 const canvasPath = (id: string) => `/c/${encodeURIComponent(id)}`;
 
@@ -51,15 +52,7 @@ export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { pro
             <Logo />
           </a>
           {me && api ? <span className="home-me">
-            <span className="home-who">
-              <Avatar id={me.person.id} name={me.person.name} size={24} />
-              <span className="home-me-name">{me.profile?.name ?? me.person.name}</span>
-            </span>
-            <Tooltip tip="Sign out">
-              <button type="button" className="share-icon share-signout" onClick={() => void signOut(api)} aria-label="Sign out">
-                <SignOutIcon />
-              </button>
-            </Tooltip>
+            <AccountMenu api={api} person={{ id: me.person.id, name: me.profile?.name ?? me.person.name }} email={me.email} />
           </span> : <span className="home-me">
             <span className="home-scope">
               <LaptopIcon />
@@ -103,7 +96,7 @@ export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { pro
 
          </div>
          <aside className="home-side">
-          <GettingStarted />
+          {me && !local ? <StartGuide me={me} /> : <GettingStarted />}
           {local?.side}
          </aside>
          </div>
@@ -298,7 +291,7 @@ function GettingStarted() {
   );
 }
 
-function Command({ text }: { text: string }) {
+export function Command({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {

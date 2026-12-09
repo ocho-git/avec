@@ -191,3 +191,10 @@ test('a Worker that goes out before migration 0009 keeps linking Macs with their
   assert.ok(typeof linked === 'object');
   assert.equal(await dir.hostRepo({ canvas: canvas.id, owner: jip }, repo, 'zwaailicht'), 'open');
 });
+
+test('before the checked-email column exists, the members list simply has no emails', async () => {
+  const dir = directory(undefined, 7).dir;
+  const me = await dir.signIn({ uid: 'u1', email: 'a@example.com', emailVerified: true, name: 'Anna' });
+  const canvas = await dir.createCanvas(me, 'c');
+  assert.deepEqual((await dir.membersFor(canvas.id, me.id)).map((m) => m.email), [undefined]);
+});
