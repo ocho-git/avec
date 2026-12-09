@@ -407,6 +407,52 @@ group is killed; a close waits at most 10 s (`BROWSER_CLOSE_MS`). Before, a brow
 Playwright's pipe open and a capture waited forever. Measured: 21 runs of the web retry tests, three at a time with
 every core busy (load average 60 to 318), all passed and exited in 104 to 117 s.
 
+### Previews soon again: the utility level (9 December, after 0.6.0)
+
+**Cause, measured** (synthetic load on this Mac, M4 Max, 12 performance and 4 efficiency cores; 8 busy threads):
+normal 2.4 s; the background level 0.6.0 used (`taskpolicy -b`) 60 to 68 s, 27 times slower (efficiency cores only,
+slowly clocked; 2,000 small files written 2.6 s against 0.5); the utility level (`taskpolicy -c utility`) 4.4 s, and one
+thread as fast as normal (12 threads 7.2 s). Beside 12 busy threads of the person's, theirs took ×1.6 to ×1.75 as long
+with Avec at normal, ×1.13 at background, ×1.08 to ×1.2 at utility. Throughput and latency tiers and `nice` changed
+nothing.
+
+**Built.** What Avec starts itself in the background (builds, simulator calls, copies) runs at the utility level. It
+can only be set when a program starts, so a background build someone comes to wait on stays at utility. The preview
+host, which the simulator starts, runs at normal and is lowered to background only while the person builds (checked
+every second, `followThePerson`); lifted when someone opens it. Rounds still wait while someone waits on Avec. Chromium
+for web stills is unchanged (lowered after the fact, lifted on a missed deadline).
+
+**Measured** (2 writers × 3 edits, one run each, quiet start: load 3.7 to 4.1, no other runs seen).
+
+The person's build loops nonstop beside the writers (the worst case):
+
+| | 0.5.4 | 0.6.0 | utility |
+|---|---|---|---|
+| Agent build calls: median / longest | 42.1 s / 342 s | 9.9 s / 84.5 s | 11.1 s / 49.2 s |
+| Told to build again | 3 | 0 | 0 |
+| The person's build beside Avec | ×1.31 | ×1.09 | ×1.16 |
+| Last edit to the newest previews | 6.1 s | 112 s | 10.6 s |
+| Avec done after the last edit | 348 s | 136 s | 36 s |
+| Writers done | 1,118 s | 113 s | 77 s |
+| Avec's CPU per version | 56.6 s | 23.4 s | 20.5 s |
+
+The person does not build (someone prompting agents, the common case):
+
+| | 0.5.4 | utility |
+|---|---|---|
+| Agent build calls: median / longest | 32.2 s / 232 s | 22.9 s / 36.1 s |
+| Told to build again | 3 | 0 |
+| Last edit to the newest previews | 4.2 s | 27.5 s |
+| A round's reload and previews | 2.6 s + 19.7 s | 2.6 s + 19.6 s |
+| Avec done after the last edit | 240 s | 53 s |
+| Writers done | 784 s | 76 s |
+
+- A round now draws as fast as 0.5.4's. The newest previews still come later when the person is idle: 5.5 s of the
+  27.5 is the round waiting for the agents' own builds, and 0.5.4's 4.2 s is its slow agents (their last build calls
+  took minutes, so the round ran before the last edit landed), not a faster round.
+- The person's build: ×1.16 in the worst case, against ×1.09 at the background level. One run each: read the
+  difference as an estimate.
+
 ## Open for Jip
 
 1. **Status bar on size previews:** draw a fixed one on them, or crop it from every picture? On the Duo the status bar is a column on the right.

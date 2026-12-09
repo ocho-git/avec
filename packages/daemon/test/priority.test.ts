@@ -1,4 +1,4 @@
-// Background priority: work nobody waits on runs at PRIO_DARWIN_BG with what it starts, and can be lifted again.
+// Priority: work nobody waits on runs at the utility level with what it starts; Chromium is lowered after the fact and lifted again.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { test } from 'node:test';
@@ -15,9 +15,8 @@ test('work is in the background unless it runs inside foreground, and the comman
   assert.equal(foreground(() => currentPriority()), 'foreground');
   assert.equal(foreground(() => background(() => currentPriority())), 'background');
   const [file, args] = lowered('xcodebuild', ['build', '-quiet']);
-  assert.equal(file, '/bin/sh');
-  assert.deepEqual(args.slice(2), ['avec-background', 'xcodebuild', 'build', '-quiet']);
-  assert.match(args[1]!, /^\/usr\/sbin\/taskpolicy -b -p \$\$ .*; exec "\$@"$/);
+  assert.equal(file, '/usr/sbin/taskpolicy');
+  assert.deepEqual(args, ['-c', 'utility', 'xcodebuild', 'build', '-quiet']);
   assert.deepEqual(foreground(() => lowered('xcodebuild', ['build'])), ['xcodebuild', ['build']]);
 });
 
@@ -32,7 +31,7 @@ test('AVEC_PRIORITY=normal starts everything as before', () => {
   }
 });
 
-test('a build started in the background runs at priority 4 with what it starts, and lifting its group brings both to 31', { skip: !mac }, async () => {
+test('a build started in the background runs at the utility level with what it starts, under its own pid', { skip: !mac }, async () => {
   let leader = 0;
   const abort = new AbortController();
   // The shape of xcodebuild: a leader that starts workers of its own.
@@ -41,14 +40,14 @@ test('a build started in the background runs at priority 4 with what it starts, 
   try {
     for (let i = 0; i < 200 && (!leader || childrenOf(leader).length < 2); i++) await sleep(50);
     const kids = childrenOf(leader);
-    assert.equal(kids.length, 2, 'two workers started');
+    assert.equal(kids.length, 2, 'two workers started, below the pid the build was given (taskpolicy execs)');
     await sleep(200);
-    assert.equal(await priorityOf(leader), 4);
-    for (const kid of kids) assert.equal(await priorityOf(kid), 4, 'a worker inherits the background');
-    assert.ok((await liftGroup(leader)) >= 3);
-    await sleep(300);
-    // Out of the background (4). The priority ps shows is live: a busy Mac decays a spinning process below 31.
-    for (const kid of kids) assert.ok((await priorityOf(kid) ?? 0) > 4, 'lifted');
+    // Utility shows as 20; a busy Mac may decay it lower, never to the background's 4 nor up to normal's 31.
+    for (const pid of [leader, ...kids]) { const p = await priorityOf(pid) ?? 0; assert.ok(p > 4 && p <= 20, `utility, not ${p}`); }
+    // Lowered on top and lifted again (Chromium's way), it is back at utility.
+    await liftGroup(leader);
+    await sleep(200);
+    for (const kid of kids) { const p = await priorityOf(kid) ?? 0; assert.ok(p > 4 && p <= 20, `still utility, not ${p}`); }
   } finally {
     abort.abort();
     await running.catch(() => undefined);
@@ -94,4 +93,30 @@ test('a process ps does not list is not re-prioritised: nothing is asked of a pi
   const { liftTree, lowerTree } = await import('../src/priority.ts');
   assert.equal(await liftTree(999_999), 0);
   assert.equal(await lowerTree(999_999), 0);
+});
+
+test('an app Avec did not start runs at normal priority, lowered only while the person builds, and lifted when they stop', { skip: !mac }, async () => {
+  const { followThePerson, stopFollowing, watchPerson } = await import('../src/priority.ts');
+  let building = false;
+  watchPerson(async () => building);
+  const child = spawn('/bin/sh', ['-c', 'yes >/dev/null & wait'], { stdio: 'ignore' });
+  const until = async (ok: (p: number) => boolean) => { for (let i = 0; i < 60; i++) { const p = await priorityOf(childrenOf(child.pid!)[0]!) ?? 0; if (ok(p)) return p; await sleep(100); } return priorityOf(childrenOf(child.pid!)[0]!); };
+  try {
+    for (let i = 0; i < 200 && !childrenOf(child.pid!).length; i++) await sleep(50);
+    followThePerson(child.pid!, 100);
+    assert.ok((await until((p) => p > 4))! > 4, 'not lowered while nobody builds');
+    building = true;
+    assert.equal(await until((p) => p === 4), 4, 'lowered while the person builds');
+    building = false;
+    assert.ok((await until((p) => p > 4))! > 4, 'lifted when they stop');
+    building = true;
+    await until((p) => p === 4);
+    await stopFollowing(child.pid!);
+    await sleep(300);
+    assert.ok((await priorityOf(childrenOf(child.pid!)[0]!) ?? 0) > 4, 'lifted when someone looks at it, whoever builds');
+  } finally {
+    watchPerson(undefined);
+    for (const kid of childrenOf(child.pid!)) try { process.kill(kid, 'SIGKILL'); } catch { /* gone */ }
+    child.kill('SIGKILL');
+  }
 });
