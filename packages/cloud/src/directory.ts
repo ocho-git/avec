@@ -3,7 +3,7 @@
 import { hashSecret, newSecret, type SignedIn } from './identity.ts';
 import type { Person } from './core.ts';
 import type { Cover, Glance } from './glance.ts';
-import { joinRoots, parseRepoClaim, parseRoots, provable, repoVerdict, type RepoClaim, type RepoVerdict } from '@avec/protocol';
+import { avecVersion, joinRoots, parseRepoClaim, parseRoots, provable, repoVerdict, type RepoClaim, type RepoVerdict } from '@avec/protocol';
 
 export interface Sql {
   run(sql: string, ...params: (string | number | null)[]): Promise<void>;
@@ -231,6 +231,20 @@ export class Directory {
 
   members(canvasId: string): Promise<{ id: string; name: string; username: string | null; avatar: string | null; role: 'owner' | 'member' }[]> {
     return this.#sql.all("select p.id, p.name, p.username, p.avatar, m.role from members m join people p on p.id = m.person where m.canvas = ? order by (m.role = 'owner') desc, m.created_at, p.name", canvasId);
+  }
+
+  /**
+   * Everyone on a canvas as `viewer` may see them: with the email Firebase checked, by `emailSeen`. Unknown, or not
+   * theirs to see: no `email` at all.
+   */
+  async membersFor(canvasId: string, viewer: string): Promise<{ id: string; name: string; username: string | null; avatar: string | null; role: 'owner' | 'member'; email?: string }[]> {
+    const all = await this.#tolerant(
+      () => this.#sql.all<{ id: string; name: string; username: string | null; avatar: string | null; role: 'owner' | 'member'; verified_email: string | null }>("select p.id, p.name, p.username, p.avatar, m.role, p.verified_email from members m join people p on p.id = m.person where m.canvas = ? order by (m.role = 'owner') desc, m.created_at, p.name", canvasId),
+      undefined,
+    );
+    if (!all) return this.members(canvasId);
+    const role = all.find((m) => m.id === viewer)?.role;
+    return all.map(({ verified_email, ...m }) => (verified_email && emailSeen(role, viewer, m) ? { ...m, email: verified_email } : m));
   }
 
   /** Everyone on a canvas with where to write to them and how they want to be told. For the room's emails only. */
@@ -510,8 +524,34 @@ export class Directory {
     return (await this.#sql.first<{ id: string; canvas: string; person: string }>('select id, canvas, person from hosts where token_hash = ?', await hashSecret(token))) ?? undefined;
   }
 
-  hostsOf(personId: string): Promise<{ id: string; name: string; canvas: string }[]> {
-    return this.#sql.all('select id, name, canvas from hosts where person = ? and revoked_at is null order by created_at', personId);
+  /** A person's own linked Macs, with the Avec each last said it runs (migration 0010) where known. */
+  async hostsOf(personId: string): Promise<{ id: string; name: string; canvas: string; version?: string }[]> {
+    const rows = await this.#versionTolerant(
+      () => this.#sql.all<{ id: string; name: string; canvas: string; version: string | null }>('select id, name, canvas, version from hosts where person = ? and revoked_at is null order by created_at', personId),
+      undefined,
+    );
+    if (!rows) return this.#sql.all('select id, name, canvas from hosts where person = ? and revoked_at is null order by created_at', personId);
+    return rows.map(({ version, ...h }) => (version ? { ...h, version } : h));
+  }
+
+  /** What a Mac says it runs as it connects; anything the protocol would not read is not kept. */
+  async setHostVersion(hostId: string, version: string): Promise<void> {
+    if (!avecVersion(version)) return;
+    await this.#versionTolerant(() => this.#sql.run('update hosts set version = ? where id = ? and revoked_at is null', version, hostId), undefined);
+  }
+
+  /**
+   * Whether `hosts.version` exists (migration 0010). A Worker may go out before its migration: then no Mac's
+   * version is known and the page only names the newest. Learned on first use.
+   */
+  #versionColumn: boolean | undefined;
+  async #versionTolerant<T>(use: () => Promise<T>, without: T): Promise<T> {
+    if (this.#versionColumn === false) return without;
+    try { const result = await use(); this.#versionColumn = true; return result; } catch (error) {
+      if (!/\bversion\b/.test(String(error))) throw error;
+      this.#versionColumn = false;
+      return without;
+    }
   }
 
   /** Unlinks a Mac. Only its owner can. */
@@ -523,4 +563,14 @@ export class Directory {
   async revokeHost(hostId: string, personId: string): Promise<void> {
     await this.#sql.run('update hosts set revoked_at = ? where id = ? and person = ? and revoked_at is null', this.#now(), hostId, personId);
   }
+}
+
+/**
+ * Whose checked email a person on a canvas may see. Its owner sees everyone's: that is how two people with the same
+ * name are told apart, and how they were invited. Anyone else sees their own and the owner's, nobody else's. Someone
+ * not on the canvas sees none.
+ */
+export function emailSeen(viewerRole: 'owner' | 'member' | undefined, viewer: string, member: { id: string; role: 'owner' | 'member' }): boolean {
+  if (!viewerRole) return false;
+  return viewerRole === 'owner' || member.id === viewer || member.role === 'owner';
 }

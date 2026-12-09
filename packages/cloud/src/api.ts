@@ -176,9 +176,13 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
     return json(200, {}, { 'set-cookie': setCookie('', 0) });
   }
 
-  // `emailChecked`: whether Avec knows this person's email as Firebase checked it (never the address itself). A page
+  // `emailChecked`: whether Avec knows this person's email as Firebase checked it. A page
   // that sees false sends a fresh token to `/api/me/email`, so a Mac can tell who its owner is.
-  if (route === 'GET /api/me') return json(200, { person: me, profile: await deps.dir.profile(me.id), canvases: await deps.dir.cardsOf(me.id), hosts: await deps.dir.hostsOf(me.id), emailChecked: !!(await deps.dir.verifiedEmail(me.id)) });
+  // `email`: their own, as Firebase checked it, for the account popover; only ever to themselves.
+  if (route === 'GET /api/me') {
+    const email = await deps.dir.verifiedEmail(me.id);
+    return json(200, { person: me, profile: await deps.dir.profile(me.id), canvases: await deps.dir.cardsOf(me.id), hosts: await deps.dir.hostsOf(me.id), emailChecked: !!email, ...(email ? { email } : {}) });
+  }
   // The checked email from a fresh Firebase token of this same person, as at sign-in. The email is the token's, never
   // the page's; a token of another account is refused and changes nothing.
   if (route === 'POST /api/me/email') {
@@ -249,7 +253,8 @@ export async function handleApi(request: Request, deps: ApiDeps): Promise<Respon
     if (!role) return refuse(404, 'No such canvas.'); // Not "forbidden": whether it exists is not theirs to know.
     if (method === 'GET' && what === 'members') {
       // Everyone sees who is on it. The owner also sees who is on the way, who was taken off, and the join link.
-      const members = await deps.dir.members(canvasId!);
+      // With emails as `emailSeen` allows: the owner sees everyone's, anyone else their own and the owner's.
+      const members = await deps.dir.membersFor(canvasId!, me.id);
       if (role !== 'owner') return json(200, { members });
       const code = await deps.dir.joinCode(canvasId!, me.id);
       return json(200, { members, invited: await deps.dir.pendingInvites(canvasId!), removed: await deps.dir.removedFrom(canvasId!), ...(code ? { joinLink: `${url.origin}/join/${code}` } : {}) });

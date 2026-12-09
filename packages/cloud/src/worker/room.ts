@@ -666,6 +666,8 @@ export class CanvasRoom extends DurableObject<Env> {
       ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attached), ready: true } satisfies Attached);
       for (const answer of room.hostHello(who.host, message.have, who.owner, canvasOwner, who.ownerEmail)) this.#send(ws, answer);
       this.#tellOnline();
+      // Which Avec it runs, kept on its own row for its person's page; after the catch-up, and never in its way.
+      if (message.version) this.ctx.waitUntil(directory(this.env).setHostVersion(who.host, message.version).catch(() => undefined));
       // Back after a drop: what is being watched, and the history for each who is watching.
       this.#tellChatWatch(room);
       for (const other of this.ctx.getWebSockets('person')) {

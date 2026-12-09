@@ -180,3 +180,13 @@ test('with a filter on, a stack shows the still that matched', () => {
   assert.deepEqual(only.map((f) => [f.id, f.main.id]), [['Home', 'sort']]);
   assert.equal(matchingFamilies(families, new Set([families[0]!.main.id, 'settings']))[0]!.main.id, families[0]!.main.id);
 });
+
+test('a collapsed stack’s sheets: one per extra picture up to two, whole pixels, even insets, corners that follow the card', async () => {
+  const { stackDepth, sheetSteps, sheetCorner } = await import('../src/model/overview.ts');
+  assert.deepEqual([1, 2, 3, 19].map(stackDepth), [0, 1, 2, 2]);
+  // A 393 pt phone at the zooms people use: 25%, 50%, 64%, 100%.
+  assert.deepEqual([0.25, 0.5, 0.64, 1].map((k) => sheetSteps(393 * k)), [{ dx: 4, dy: 4 }, { dx: 7, dy: 7 }, { dx: 9, dy: 9 }, { dx: 12, dy: 12 }]);
+  for (const k of [0.25, 0.5, 0.64, 1]) { const s = sheetSteps(1280 * k); assert.ok(Number.isInteger(s.dx) && Number.isInteger(s.dy) && s.dx <= 12 && s.dy === s.dx); }
+  assert.equal(sheetCorner(55, 393, 10), 55 * 373 / 393);
+  assert.equal(sheetCorner(55, 0, 10), 0);
+});

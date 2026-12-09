@@ -11,7 +11,7 @@ const origin = 'https://avec.dev';
 /** The API over a real directory on SQLite, with a signing key of our own standing in for Google's. */
 async function world() {
   const db = new DatabaseSync(':memory:');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql', '0009_repository.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql', '0009_repository.sql', '0010_host_version.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     first: async <T>(text: string, ...params: (string | number | null)[]) => { const row = db.prepare(text).get(...params); return row && ({ ...row } as T); },
@@ -117,6 +117,12 @@ test('linking a Mac through the API', async () => {
   assert.equal((await w.deps.dir.hostByToken(linked.body.token))?.ownerEmail, undefined, 'an email nobody checked is never shown');
   await w.deps.dir.signIn({ uid: 'uid-jip', email: 'jip@example.com', emailVerified: true });
   assert.equal((await jip('GET', '/api/me')).body.hosts.length, 1);
+  // Which Avec it runs, as it says on connecting: on its own person's page only.
+  await w.deps.dir.setHostVersion(linked.body.host, '0.5.3');
+  assert.equal((await jip('GET', '/api/me')).body.hosts[0].version, '0.5.3');
+  const anna = w.browser();
+  await anna('POST', '/api/session', { idToken: await w.token('uid-anna', 'anna@example.com') });
+  assert.ok(!JSON.stringify((await anna('GET', '/api/me')).body).includes('0.5.3'), 'nobody else sees it');
   // Asked over plain HTTP, before it joins the room: who it is linked for, with their checked email.
   const whose = async () => { const r = await handleApi(new Request(`${origin}/api/host/owner`, { headers: { authorization: `Bearer ${linked.body.token}` } }), w.deps); return { status: r!.status, body: await r!.json() as Record<string, any> }; };
   assert.deepEqual((await whose()).body, { canvas: canvas.id, owner: { id: linked.body.owner.id, name: 'jip', email: 'jip@example.com' }, repo: 'open' });
@@ -447,4 +453,30 @@ test('a Mac closes its own link with its own secret, and nothing else; a failed 
   w.deps.disconnect = async (canvasId, target) => { closed.push({ canvasId, target }); };
   assert.equal(await unlink(second), 200, 'asked again, it closes');
   assert.equal(closed.length, 3);
+});
+
+test('emails on a canvas: the owner sees everyone’s, a member only their own and the owner’s, nobody else none', async () => {
+  const w = await world();
+  const jip = w.browser(), anna = w.browser(), bo = w.browser(), stranger = w.browser(), out = w.browser();
+  await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  const canvas = (await jip('POST', '/api/canvases', { name: 'zwaailicht' })).body;
+  const code = (await jip('GET', `/api/c/${canvas.id}/members`)).body.joinLink.split('/').at(-1);
+  for (const [who, uid, email] of [[anna, 'uid-anna', 'anna@example.com'], [bo, 'uid-bo', 'bo@example.com']] as const) {
+    await who('POST', '/api/session', { idToken: await w.token(uid, email) });
+    assert.equal((await who('POST', '/api/invites/accept', { code, idToken: await w.token(uid, email) })).body.joined, canvas.id);
+  }
+  await stranger('POST', '/api/session', { idToken: await w.token('uid-x', 'x@example.com') });
+  const emails = async (who: typeof jip) => Object.fromEntries((await who('GET', `/api/c/${canvas.id}/members`)).body.members.map((m: { name: string; email?: string }) => [m.name, m.email ?? null]));
+
+  assert.deepEqual(await emails(jip), { jip: 'jip@example.com', anna: 'anna@example.com', bo: 'bo@example.com' });
+  assert.deepEqual(await emails(anna), { jip: 'jip@example.com', anna: 'anna@example.com', bo: null }, 'another member’s email never reaches a member');
+  assert.deepEqual(await emails(bo), { jip: 'jip@example.com', anna: null, bo: 'bo@example.com' });
+  const raw = JSON.stringify((await anna('GET', `/api/c/${canvas.id}/members`)).body);
+  assert.ok(!raw.includes('bo@example.com'), 'not in the answer at all');
+  assert.equal((await stranger('GET', `/api/c/${canvas.id}/members`)).status, 404);
+  assert.equal((await out('GET', `/api/c/${canvas.id}/members`)).status, 401);
+
+  // Each person's own checked email comes with /api/me, to them alone.
+  assert.equal((await anna('GET', '/api/me')).body.email, 'anna@example.com');
+  assert.ok(!JSON.stringify((await anna('GET', '/api/me')).body).includes('jip@example.com'));
 });

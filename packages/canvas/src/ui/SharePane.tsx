@@ -12,6 +12,17 @@ function EmailUnknown({ named, home, checked }: { named: MacPerson; home: string
   return <p>{checked ? 'Still not known. ' : `Avec does not know ${named.name}’s email yet, so it cannot say who owns this Mac. `}Open <a href={home} target="_blank" rel="noopener noreferrer">{new URL(home).host}</a> in your browser once, signed in as {named.name}, then check again.</p>;
 }
 
+/** A person as the Mac knows them: the name anyone can choose, and under it the email they cannot. */
+function Who({ label, p }: { label: string; p: MacPerson }) {
+  return (
+    <div className="share-whom">
+      <span className="share-whom-label">{label}</span>
+      <strong>{p.name}</strong>
+      <span className="share-whom-email">{p.email ?? 'Email not known yet'}</span>
+    </div>
+  );
+}
+
 type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; ownerWaiting?: true; repoOther?: true; repoHeld?: true; oldLinkOpen?: true; project?: string; commit?: string[] };
 
 export function SharePane({ base, laneId, name }: { base: string; laneId: string; name: string }) {
@@ -107,6 +118,10 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       Only this Mac’s owner can confirm who owns it, in their own browser: open <a href={location.origin} target="_blank" rel="noopener noreferrer">{location.origin}</a> there, or run <code>avec open</code> in Terminal.
     </p>}
     {state?.ownerConflict && (({ current, named }) => current ? <>
+      <div className="share-whos">
+        <Who label="This Mac" p={current} />
+        <Who label="This canvas" p={named} />
+      </div>
       {sameName(current, named)
         ? <p role="alert">Two different accounts are both called {current.name}. This Mac belongs to {person(current)}. This project’s canvas says it is {person(named)}’s.</p>
         : <p role="alert">This Mac belongs to {person(current)}. This project’s canvas says it is {person(named)}’s.</p>}
@@ -119,6 +134,7 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       </div>
       {!named.email && <EmailUnknown named={named} home={home} checked={checked} />}
     </> : <>
+      {named.email && <Who label="Owner" p={named} />}
       {named.email
         ? <p>Avec will treat {person(named)} as the owner of this Mac. {OWNING}</p>
         : <EmailUnknown named={named} home={home} checked={checked} />}

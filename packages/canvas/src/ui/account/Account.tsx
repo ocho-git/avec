@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { CanvasSummary, Me, RoomApi } from '../../auth/api.ts';
 import type { Route } from '../../route.ts';
 import { forgetKeptCanvases } from '../../store/logcache.ts';
+import { AccountMenu } from './AccountMenu.tsx';
 import { Home } from './Home.tsx';
 import { Landing } from './Landing.tsx';
 import { destination, fits, quickApproval, suggestedCanvas, suggestedProject, type Fit } from './share-flow.ts';
@@ -61,17 +62,22 @@ export function AccountPage({ title, children, foot }: { title: string; children
   );
 }
 
+/**
+ * Whose account this page acts as: on the pages where approving or joining as the wrong account is the costly
+ * mistake, so the email Firebase checked shows beside the name, not only in the menu.
+ */
 function SignedInAs({ api, me }: { api: RoomApi; me: Me }) {
+  const name = me.profile?.name ?? me.person.name;
   return (
-    <>
-      <span>Signed in as {me.person.name}</span>
-      <button type="button" className="link" onClick={() => void signOut(api)}>
-        Sign out
-      </button>
-      <button type="button" className="link" onClick={() => void signOutEverywhere(api)}>
-        Sign out everywhere
-      </button>
-    </>
+    <span className="signed-in-as">
+      <span>Signed in as</span>
+      <AccountMenu api={api} person={{ id: me.person.id, name }} email={me.email} face={20} align="start">
+        <span className="signed-in-who">
+          <span className="account-menu-name">{name}</span>
+          {me.email && <span className="account-menu-inline-email">{me.email}</span>}
+        </span>
+      </AccountMenu>
+    </span>
   );
 }
 

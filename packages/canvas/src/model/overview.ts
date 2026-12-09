@@ -155,6 +155,28 @@ export function matchingFamilies(families: readonly ScreenFamily[], shown: Reado
   return out;
 }
 
+/** How deep a collapsed stack is drawn, by the different pictures it holds: no sheet for one, one for two, two for more. */
+export function stackDepth(pictures: number): 0 | 1 | 2 {
+  return pictures > 2 ? 2 : pictures > 1 ? 1 : 0;
+}
+
+/**
+ * The sheets behind a collapsed stack, in whole page pixels for the card's width on the page: each sheet is inset by
+ * `dx` on both sides and drops `dy` below the one in front, so the insets are even and every edge lands on a pixel.
+ * Its corner is the card's, scaled with its width, so the curves follow the card's. The CSS on `.frame[data-stack]`
+ * works out the same steps (it rounds the same clamps); this is what they are, and what is tested.
+ */
+export function sheetSteps(cardWidth: number): { dx: number; dy: number } {
+  // One step for both, so each sheet sits back along the same diagonal.
+  const step = Math.round(Math.min(12, Math.max(4, cardWidth * 0.035)));
+  return { dx: step, dy: step };
+}
+
+/** A sheet's corner: the card's, scaled with the sheet's width. */
+export function sheetCorner(corner: number, cardWidth: number, inset: number): number {
+  return cardWidth > 0 ? Math.max(0, corner * (cardWidth - 2 * inset) / cardWidth) : 0;
+}
+
 /** What a stack holds, in quiet words, the same beside its name and in the way back: "6 states · 2 sub views". Nothing for one state alone. */
 export function stackWords(family: Pick<ScreenFamily, 'states' | 'views'>): string {
   if (family.states <= 1 && family.views === 0) return '';
@@ -233,7 +255,7 @@ export function overviewLayout(families: readonly ScreenFamily[], map: ScreenMap
       layout.frames.push(placed);
       const group: PlacedGroup = { id: f.id, title: f.title, x, y, width: item.width, height: item.height, frameIds: [f.main.id] };
       layout.groups.push(group);
-      layout.stacks.push({ key: placed.key, familyId: f.id, title: f.title, depth: f.pictures > 2 ? 2 : f.pictures > 1 ? 1 : 0, words: stackWords(f), frames: f.frames });
+      layout.stacks.push({ key: placed.key, familyId: f.id, title: f.title, depth: stackDepth(f.pictures), words: stackWords(f), frames: f.frames });
     }
     if (head && named(m.section)) layout.sections!.push({ id: m.section.id, title: m.section.title, x: sx, y: sy, width: m.width, height: m.height });
     shelf = Math.max(shelf, m.height);

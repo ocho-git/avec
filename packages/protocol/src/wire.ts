@@ -43,7 +43,7 @@ export type ClientMessage =
    * First message from a host's daemon to the room, in place of `hello`. `have` is the room's number of the
    * last entry this host has copied down (0 for none). The room answers `welcome` with `yours`.
    */
-  | { t: 'host'; canvasId: string; have: number }
+  | { t: 'host'; canvasId: string; have: number; /** This Mac's Avec, as `avecVersion` reads it. Absent from older Macs. */ version?: string }
   /** A host's own entries, in its log's order, each with its number there. Sending one twice is harmless. */
   | { t: 'forward'; entries: LogEntry[] }
   /** From a host: the lanes where an idle agent session is listening. The room passes it on to people. */
@@ -176,7 +176,11 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   if (o.t === 'propose' && typeof o.id === 'string' && typeof o.op === 'object' && o.op !== null && typeof (o.op as { type?: unknown }).type === 'string') {
     return { t: 'propose', id: o.id, op: o.op as Op };
   }
-  if (o.t === 'host' && typeof o.canvasId === 'string' && Number.isInteger(o.have) && (o.have as number) >= 0) return { t: 'host', canvasId: o.canvasId, have: o.have as number };
+  if (o.t === 'host' && typeof o.canvasId === 'string' && Number.isInteger(o.have) && (o.have as number) >= 0) {
+    // A version the room cannot read is left out, never a reason to turn the Mac away.
+    const version = avecVersion(o.version);
+    return { t: 'host', canvasId: o.canvasId, have: o.have as number, ...(version ? { version } : {}) };
+  }
   if (o.t === 'forward' && Array.isArray(o.entries) && o.entries.length <= 500 && o.entries.every(isEntry)) return { t: 'forward', entries: o.entries as LogEntry[] };
   if (o.t === 'listening' && Array.isArray(o.lanes) && o.lanes.length <= 1000 && o.lanes.every((l) => typeof l === 'string')) return { t: 'listening', lanes: o.lanes as string[] };
   if (o.t === 'progress') { const progress = parseProgress(o.progress); return progress && { t: 'progress', progress }; }
@@ -278,4 +282,9 @@ function person(v: unknown): v is { id: string; name: string } {
 function parseResult(v: unknown): ConversationResult | null {
   const r = v as { id?: unknown; ok?: unknown; reason?: unknown } | null;
   return r && typeof r.id === 'string' && typeof r.ok === 'boolean' ? { id: r.id, ok: r.ok, ...(typeof r.reason === 'string' ? { reason: r.reason.slice(0, 2000) } : {}) } : null;
+}
+
+/** An Avec version as a Mac reports it: digits and dots, an optional short tag after "-", 40 characters at most. */
+export function avecVersion(v: unknown): string | undefined {
+  return typeof v === 'string' && v.length <= 40 && /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.]{1,20})?$/.test(v) ? v : undefined;
 }

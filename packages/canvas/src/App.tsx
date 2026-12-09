@@ -78,6 +78,7 @@ import { ListeningContext, type Listening } from './ui/listening.ts';
 import { laneFolder, nobodyListening } from './model/threads.ts';
 import { ThreadView } from './ui/ThreadView.tsx';
 import { Versions } from './ui/Versions.tsx';
+import { shortName } from './model/version-list.ts';
 import { Tools } from './ui/ZoomControl.tsx';
 import { ViewportController } from './viewport/controller.ts';
 import { fitRect, toWorld, type Insets, type Point, type Viewport } from './viewport/math.ts';
@@ -267,7 +268,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const lens = overview && !aside && view !== 'flows';
   /** Where the overview was left when a stack opened, to come back to; and the stack to fan out from, or settle into. */
   const backTo = useRef(false);
-  const [motion, setMotion] = useState<{ kind: 'open' | 'close'; key: string; rect?: Rect; seq: number } | null>(null);
+  const [motion, setMotion] = useState<{ kind: 'open' | 'close'; key: string; rect?: Rect; sheets?: Rect[]; seq: number } | null>(null);
   /** The collapsed stack the keyboard is on (Tab, Shift-Tab), by its main still's place key. */
   const [stackFocus, setStackFocus] = useState<string | null>(null);
 
@@ -622,7 +623,13 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const placed = fan ? latestLayout.current.frames.find((p) => p.groupId === id) : undefined;
     if (placed) {
       const v = controller.viewport;
-      setMotion((m) => ({ kind: 'open', key: placed.key, rect: { x: placed.x * v.k + v.x, y: placed.y * v.k + v.y, width: placed.width * v.k, height: placed.height * v.k }, seq: (m?.seq ?? 0) + 1 }));
+      const rect = { x: placed.x * v.k + v.x, y: placed.y * v.k + v.y, width: placed.width * v.k, height: placed.height * v.k };
+      // Its sheets where they are drawn now (spread, if under the pointer): the next stills come out of them.
+      const card = document.querySelector<HTMLElement>(`.frame[data-key="${CSS.escape(placed.key)}"]`);
+      const surface = card?.closest<HTMLElement>('.surface')?.getBoundingClientRect();
+      const sheets = card && surface ? [...card.querySelectorAll<HTMLElement>('.ov-sheet')].sort((a, b) => Number(a.dataset.n) - Number(b.dataset.n))
+        .map((el) => { const r = el.getBoundingClientRect(); return { x: r.left - surface.left, y: r.top - surface.top, width: r.width, height: r.height }; }) : [];
+      setMotion((m) => ({ kind: 'open', key: placed.key, rect, sheets, seq: (m?.seq ?? 0) + 1 }));
     }
     backTo.current = false;
     setOpened(id);
@@ -2026,8 +2033,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           {checkouts.length > 1 && <Select label="Checkouts" className="bar-checkouts" value={checkoutFilter} options={CHECKOUT_FILTERS} onChange={(v) => { setCheckoutFilter(v); storage.setItem('checkouts', v); select(null); }} />}
           {lane && <span className="project-branch" title={lane.repoRoot}>{lane.branch}</span>}
           {shownVersion !== undefined && (
-            <button type="button" className="bar-version" aria-expanded={leftOpen && panels.versions} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title="Versions  V">
-              {versionName(state, versions.find((v) => v.n === shownVersion)) || `v${shownVersion}`}
+            <button type="button" className="bar-version" aria-expanded={leftOpen && panels.versions} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title={picked !== null ? 'Versions  V · newer versions exist' : 'Versions  V'}>
+              {shortName(versionName(state, versions.find((v) => v.n === shownVersion)) || `v${shownVersion}`)}
+              {picked !== null && <span className="bar-version-newer" aria-label="Newer versions exist" />}
               <ChevronDown />
             </button>
           )}
@@ -2041,7 +2049,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               </p>
             )}
             {panels.versions ? (
-              <Versions versions={versions} picked={picked} now={now} onPick={(n) => setAsOf(n)} state={state} />
+              <Versions versions={versions} picked={picked} now={now} onPick={(n) => setAsOf(n)} state={state} capture={laneCapture} onClose={() => togglePanel('versions')} />
             ) : (
               <>
                 <div className="rail-controls">
