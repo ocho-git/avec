@@ -78,6 +78,7 @@ import { ListeningContext, type Listening } from './ui/listening.ts';
 import { laneFolder, nobodyListening } from './model/threads.ts';
 import { ThreadView } from './ui/ThreadView.tsx';
 import { Versions } from './ui/Versions.tsx';
+import { shortName } from './model/version-list.ts';
 import { Tools } from './ui/ZoomControl.tsx';
 import { ViewportController } from './viewport/controller.ts';
 import { fitRect, toWorld, type Insets, type Point, type Viewport } from './viewport/math.ts';
@@ -2026,8 +2027,9 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
           {checkouts.length > 1 && <Select label="Checkouts" className="bar-checkouts" value={checkoutFilter} options={CHECKOUT_FILTERS} onChange={(v) => { setCheckoutFilter(v); storage.setItem('checkouts', v); select(null); }} />}
           {lane && <span className="project-branch" title={lane.repoRoot}>{lane.branch}</span>}
           {shownVersion !== undefined && (
-            <button type="button" className="bar-version" aria-expanded={leftOpen && panels.versions} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title="Versions  V">
-              {versionName(state, versions.find((v) => v.n === shownVersion)) || `v${shownVersion}`}
+            <button type="button" className="bar-version" aria-expanded={leftOpen && panels.versions} onClick={() => togglePanel('versions')} data-past={picked !== null || undefined} title={picked !== null ? 'Versions  V · newer versions exist' : 'Versions  V'}>
+              {shortName(versionName(state, versions.find((v) => v.n === shownVersion)) || `v${shownVersion}`)}
+              {picked !== null && <span className="bar-version-newer" aria-label="Newer versions exist" />}
               <ChevronDown />
             </button>
           )}
@@ -2041,7 +2043,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
               </p>
             )}
             {panels.versions ? (
-              <Versions versions={versions} picked={picked} now={now} onPick={(n) => setAsOf(n)} state={state} />
+              <Versions versions={versions} picked={picked} now={now} onPick={(n) => setAsOf(n)} state={state} capture={laneCapture} onClose={() => togglePanel('versions')} />
             ) : (
               <>
                 <div className="rail-controls">
