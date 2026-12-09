@@ -15,7 +15,8 @@ import {
   admit, own, parseClientMessage, subjectKey,
   type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type ServerMessage, type Take,
 } from '@avec/protocol';
-import { buildAndInstall, builtFromCopy, guardedDerived, guardedLaunch, liftBuilds, stopBuilds, type Exec } from './capture/build.ts';
+import { backgroundBuilds, buildAndInstall, builtFromCopy, guardedDerived, guardedLaunch, liftBuilds, overtakeBuilds, stopBuilds, type Exec } from './capture/build.ts';
+import { Yielding } from './yielding.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
@@ -221,6 +222,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const lanes = new Lanes(store);
   const timings = new Timings();
   lanes.timings = timings;
+  // Rounds give way to the person's own builds, to what someone waits on, and to a hot Mac (yielding.ts).
+  const yielding = new Yielding({ self: process.pid, backgroundBuilds });
+  yielding.start();
+  /** Something someone waits on: rounds wait, other background builds pause, this lane's running builds speed up. */
+  const waitedOn = <T>(laneId: string, work: () => Promise<T>): Promise<T> => yielding.foreground(async () => {
+    for (const leader of await liftBuilds(laneId)) yielding.resume(leader);
+    return work();
+  });
   const webCaptureAbort = new AbortController();
   /** Web lanes with hot reload: the pages in view, kept open between versions (capture/web-warm.ts). */
   const warmPages = newWarmPages();
@@ -340,9 +349,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   }
 
   /** Builds the lane's app, walks the map's flows in the simulator, and logs one still per step. */
-  function capture(lane: Lane, udid: string | undefined, files?: ChangedFile[], subjects?: ReadonlySet<string>, kind: JobKind = udid ? 'round' : 'web'): Promise<{ frames: number; problems: string[]; notes?: string[]; buildSeconds?: number; seconds: number }> {
+  function capture(lane: Lane, udid: string | undefined, files?: ChangedFile[], subjects?: ReadonlySet<string>, kind: JobKind = udid ? 'round' : 'web', gaveWay = 0): Promise<{ frames: number; problems: string[]; notes?: string[]; buildSeconds?: number; seconds: number; overtaken?: boolean }> {
     const asked = performance.now();
     return timings.job(kind, lane.id, store.state.laneVersions[lane.id]?.at(-1), () => lanes.serial(lane.id, async () => {
+      addStep('yield-wait', gaveWay);
       addStep('lane-wait', performance.now() - asked);
       lanes.syncMap(lane);
       // The one gate (runs.ts): every capture builds or snapshots the project's code, whoever asked for it. A web
@@ -380,7 +390,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           if (job) job.outcome = 'overtaken';
           store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'ready', note: 'Skipped for a newer version.' });
           console.log(`${new Date().toISOString()} ${lane.title}: skipped for a newer version`);
-          return { frames: 0, problems: [], seconds: 0 };
+          return { frames: 0, problems: [], seconds: 0, overtaken: true };
         }
         // A build that failed while the round's copy left ignored files out says which: one of them may be why.
         const leftOut = udid && error instanceof Error && error.message.startsWith('The app did not build') ? rounds.leftOut(lane.id) : undefined;
@@ -848,14 +858,30 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // takes every screen either touched (`carried`). The round running now is never stopped for it.
     const waiting = captureAgain.get(lane.id);
     captureAgain.set(lane.id, { native: !background || waiting?.native === true, files: carried(waiting?.files, files), agents: [...new Set([...(waiting?.agents ?? []), ...(agent ? [agent] : [])])] });
+    // A round building for an older version stops, unless it is nearly done (capture/build.ts `overtakeBuilds`): the
+    // newer round builds anyway, and takes every screen either version touched. Nothing of the stopped one is filed.
+    if (recapturing.has(lane.id) && files.length && overtaken(lane)) {
+      const stopped = overtakeBuilds(lane.id);
+      if (stopped) console.log(`${new Date().toISOString()} ${lane.title}: a round’s build stopped for a newer version`);
+    }
     if (recapturing.has(lane.id)) return;
     recapturing.add(lane.id);
     const run = async () => {
       while (!closing && captureAgain.has(lane.id)) {
+        // The project quiet for a moment, nobody waiting on Avec, the person not building (yielding.ts): versions that
+        // land meanwhile join this round.
+        const turn = captureAgain.get(lane.id)!.native ? await yielding.turn(lane.id) : { waitedMs: 0 };
+        if (turn.why && turn.waitedMs > 1000) console.log(`${new Date().toISOString()} ${lane.title}: the round waited ${Math.round(turn.waitedMs / 1000)} s (${turn.why})`);
+        if (closing || !captureAgain.has(lane.id)) break;
         const pending = captureAgain.get(lane.id)!; captureAgain.delete(lane.id);
         try {
           const udid = settings.devices[lane.id];
-          if (udid && pending.native) await capture(lane, udid, pending.files);
+          const done = udid && pending.native ? await capture(lane, udid, pending.files, undefined, 'round', turn.waitedMs) : undefined;
+          // Stopped for a newer version: its files go with that one, so the union of what changed is still taken.
+          if (done?.overtaken) {
+            const newer = captureAgain.get(lane.id);
+            captureAgain.set(lane.id, { native: true, files: carried(pending.files, newer?.files ?? []), agents: [...new Set([...pending.agents, ...(newer?.agents ?? [])])] });
+          }
           if (web.status(lane).running) {
             applyWebRetries(lane);
             const subjects = webQueue(lane).pending;
@@ -884,6 +910,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // A commit of what the version before already showed (`#commitStep`): its pictures are that version's.
     if (!version.files.length && version.n > 1) return;
     // A moment later: whose words reached the session that made it may be logged just after it.
+    if (version.files.length) yielding.versionMade(lane.id);
     setImmediate(() => {
       if (closing) return;
       // A change made for someone below level 3 here waits for a yes instead of being built, and the owner always
@@ -1420,9 +1447,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         // Any build request from a chat counts as it being seen there, before anything else is checked.
         runs.carry(askerSession(req, body), lane);
         if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A build acts only on the project of the chat that asks.' });
-        // Someone waits now: a build of this project already running in the background goes at full speed.
-        void liftBuilds(lane.id);
-        const answer = await timings.job('build_app', lane.id, store.state.laneVersions[lane.id]?.at(-1), () => buildForAgent(lane, body.runtime === 'web' ? 'web' : body.runtime === 'ios' ? 'ios' : undefined), (built) => {
+        const answer = await timings.job('build_app', lane.id, store.state.laneVersions[lane.id]?.at(-1), () => waitedOn(lane.id, () => buildForAgent(lane, body.runtime === 'web' ? 'web' : body.runtime === 'ios' ? 'ios' : undefined)), (built) => {
           if (built.ok) return 'ok';
           if (built.waits) { timings.tell('wait'); return 'wait'; }
           if (built.retry) { timings.tell('retry'); return 'retry'; }
@@ -1638,8 +1663,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           const body = await readJson(req);
           if (body.appearance !== undefined && body.appearance !== 'light' && body.appearance !== 'dark') return json(res, 400, { error: 'Choose light or dark appearance.' });
           const what = body.app === true ? { app: true as const } : { screenId: String(body.screenId ?? ''), appearance: body.appearance as 'light' | 'dark' | undefined, ...(typeof body.stateId === 'string' ? { stateId: body.stateId } : {}) };
-          void liftBuilds(lane.id);
-          return json(res, 200, { showing: await deviceQueue(sim.udid).run(() => openLive(lane, sim, what)) });
+          return json(res, 200, { showing: await waitedOn(lane.id, () => deviceQueue(sim.udid).run(() => openLive(lane, sim, what))) });
         }
         return void res.writeHead(404).end();
       }
@@ -1957,6 +1981,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     nativeStreams.close();
     clearInterval(refreshTimer);
     clearInterval(duoIdle);
+    yielding.stop();
     for (const timer of catchUps.values()) clearTimeout(timer);
     catchUps.clear();
     clearInterval(staleTurns);

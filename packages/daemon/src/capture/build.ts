@@ -13,10 +13,15 @@ import { currentPriority, jobsFor, liftTree, lowered, type Priority } from '../p
 
 const run = promisify(execFile);
 
+/** Said when a round's build was stopped for a newer version: nothing of it is filed, and the newer round follows. */
+export const OVERTAKEN = 'A newer version is waiting, and its round builds the app. The previous screens remain visible.';
+
 /** Builds running now, by lane: a hold (runs.ts) stops them, and someone waiting on the lane lifts them. */
 const running = new Map<string, Set<AbortController>>();
-/** Each running build: its leader once started (xcodebuild; its build service is its child) and its priority. */
-const builds = new WeakMap<AbortController, { leader?: number; priority: Priority }>();
+/** Each running build: its leader once started (xcodebuild; its build service is its child), priority, start. */
+const builds = new WeakMap<AbortController, { leader?: number; priority: Priority; startedAt: number }>();
+/** How long the last builds of each lane took, newest last: what "nearly done" is measured against. */
+const took = new Map<string, number[]>();
 
 /** Stops every build of the lane that is running now. */
 export function stopBuilds(laneId: string): void {
@@ -38,6 +43,36 @@ export async function liftBuilds(laneId: string): Promise<number[]> {
     if (build.leader) { await liftTree(build.leader); lifted.push(build.leader); }
   }
   return lifted;
+}
+
+/** Whether a build `elapsed` ms in is past `nearly` of the median time of the lane's last builds (`last`, in ms). */
+export function nearlyDone(elapsed: number, last: readonly number[], nearly = 0.7): boolean {
+  if (!last.length) return false;
+  const typical = [...last].sort((a, b) => a - b)[Math.floor(last.length / 2)]!;
+  return elapsed >= nearly * typical;
+}
+
+/** The leaders of every build running in the background now, on any lane: what gives way to the person (yielding.ts). */
+export function backgroundBuilds(): number[] {
+  const out: number[] = [];
+  for (const set of running.values()) for (const abort of set) { const b = builds.get(abort); if (b?.leader && b.priority === 'background') out.push(b.leader); }
+  return out;
+}
+
+/**
+ * Stops the lane's background builds for a newer version, except one nearly done: past `nearly` of the time its last
+ * builds took, finishing is cheaper than starting again. Returns how many were stopped.
+ */
+export function overtakeBuilds(laneId: string, nearly = 0.7, now = Date.now()): number {
+  let stopped = 0;
+  for (const abort of running.get(laneId) ?? []) {
+    const build = builds.get(abort);
+    if (!build || build.priority !== 'background') continue;
+    if (nearlyDone(now - build.startedAt, took.get(laneId) ?? [], nearly)) continue;
+    abort.abort(OVERTAKEN);
+    stopped++;
+  }
+  return stopped;
 }
 
 /**
@@ -94,7 +129,7 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
   const abort = new AbortController();
   const mine = running.get(lane.id) ?? new Set();
   running.set(lane.id, mine.add(abort));
-  const entry = { priority: currentPriority() } as { leader?: number; priority: Priority };
+  const entry = { priority: currentPriority(), startedAt: Date.now() } as { leader?: number; priority: Priority; startedAt: number };
   builds.set(abort, entry);
   let root = lane.repoRoot;
   try {
@@ -130,6 +165,7 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
       return step('build', () => inGroup('xcodebuild', [...jobsFor(entry.priority), 'build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, (child) => { if (child.pid) entry.leader = child.pid; keep(child); }));
     });
   } catch (error) {
+    if (abort.signal.reason === OVERTAKEN) throw new Error(OVERTAKEN);
     if (abort.signal.aborted) throw new Error('The build was stopped: the project is guarded.');
     if (!(error as { stdout?: unknown }).stdout && !(error as { stderr?: unknown }).stderr && error instanceof Error && !/xcodebuild/.test(error.message)) throw error;
     const output = String((error as { stdout?: string }).stdout ?? '') + String((error as { stderr?: string }).stderr ?? '');
@@ -138,7 +174,9 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
   } finally {
     mine.delete(abort);
   }
+  if (abort.signal.reason === OVERTAKEN) throw new Error(OVERTAKEN);
   if (abort.signal.aborted) throw new Error('The build was stopped: the project is guarded.');
+  took.set(lane.id, [...(took.get(lane.id) ?? []), Date.now() - entry.startedAt].slice(-5));
   const products = join(derived, 'Build', 'Products', 'Debug-iphonesimulator');
   const apps = existsSync(products) ? readdirSync(products).filter((name) => name.endsWith('.app')) : [];
   let app: string | undefined;

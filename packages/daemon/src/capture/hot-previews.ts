@@ -13,7 +13,8 @@ import type { ScreenCapture, Simulator } from './simulator.ts';
 import { drawSizes, otherSizes, ownSize, type TallKind } from './sizes.ts';
 import { step } from '../timings.ts';
 
-export const OVERTAKEN = 'A newer version is waiting, and its round builds the app. The previous screens remain visible.';
+export { OVERTAKEN } from './build.ts';
+import { OVERTAKEN } from './build.ts';
 export const RELOAD_WAITS = 'This change waits for its owner’s yes on the canvas before it runs.';
 
 type Shot = { frames: Id[]; problems: string[] };

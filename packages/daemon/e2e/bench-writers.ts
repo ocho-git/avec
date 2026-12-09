@@ -60,7 +60,9 @@ const project = join(scratch, 'project');
 const userCopy = join(scratch, 'user');
 const out = join(scratch, 'out');
 for (const dir of [fakeHome, avecHome, out]) mkdirSync(dir, { recursive: true });
-const env = { ...process.env, HOME: fakeHome, AVEC_HOME: avecHome, AVEC_NO_UPDATE_CHECK: '1' };
+const env: Record<string, string | undefined> = { ...process.env, HOME: fakeHome, AVEC_HOME: avecHome, AVEC_NO_UPDATE_CHECK: '1' };
+// The daemon here behaves as it ships: it gives way (the test guard turns that off for unit tests).
+delete env.AVEC_YIELD;
 const children: ChildProcess[] = [];
 let udid: string | undefined;
 
