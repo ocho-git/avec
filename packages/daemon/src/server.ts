@@ -2367,7 +2367,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const retryMove = (laneId: string, canvasId: string): void => {
     const share = [...shares.values()].find((s) => s.share.config.canvasId === canvasId && s.share.handoverOf(laneId))?.share;
     if (share) share.retryHandover(laneId);
-    else { const was = handoverOf(laneId, canvasId); store.setMeta(`handed-over:${canvasId}:${laneId}`, JSON.stringify({ s: 'due', since: Date.now(), ...(was?.local !== undefined ? { local: was.local } : {}) } satisfies Handover)); }
+    else { const was = handoverOf(laneId, canvasId); store.setMeta(`handed-over:${canvasId}:${laneId}`, JSON.stringify({ s: 'due', since: Date.now(), ...(was?.local !== undefined ? { local: was.local } : {}), ...(was?.from !== undefined ? { from: was.from } : {}) } satisfies Handover)); }
   };
   /** A lane's move to its project's link: due, sent, parked, done (share.ts `Handover`); none, it never moved. */
   const handoverOf = (laneId: string, canvasId: string): Handover | undefined => {

@@ -479,7 +479,7 @@ test('a handover record waiting for its answer when the line drops goes again on
 });
 
 test('what a moved lane did while held (a thread with a reply, another version) goes up once the room takes it, in order, nothing refused', async () => {
-  const { home, room, links, lane } = await movingWorktree('Held');
+  const { home, room, links, lane, project } = await movingWorktree('Held');
   room.state.revokeOnUnlink = false;
   const d = await startDaemon({ port: 0, home, tidyStills: false, handover: fast });
   try {
@@ -488,13 +488,25 @@ test('what a moved lane did while held (a thread with a reply, another version) 
     d.store.append(jip, { type: 'thread.opened', thread: { id: 'th_held001', anchor: { laneId: lane.id }, status: 'open', createdAt: at }, comment: { id: 'c_held0001', threadId: 'th_held001', author: jip, text: 'Is this the final colour?', mentions: [], createdAt: at } } as never);
     d.store.append(jip, { type: 'comment.added', comment: { id: 'c_held0002', threadId: 'th_held001', author: jip, text: 'Asking for Anna too.', mentions: [], createdAt: at + 1 } } as never);
     const later = version(d, lane.id);
+    // One capture with stills of both the lane and its project.
+    const projectVersion = Object.values(d.store.state.versions).find((x) => x.laneId === project.id)!.id;
+    d.store.append({ kind: 'system' }, { type: 'frames.captured', common: {}, frames: [shot('f_both0001', lane.id, later), shot('f_both0002', project.id, projectVersion)] } as never);
     await pause(300);
     assert.equal(room.room.state.threads.th_held001, undefined, 'held');
     const before = room.refused.length;
+    // Its record made only now, after all that (as after a crash before it was written): the pump is past them then.
+    const key = `handed-over:c_kitchen:${lane.id}`;
+    const { local: _local, ...due } = JSON.parse(d.store.meta(key)!) as { local?: number };
+    d.store.setMeta(key, JSON.stringify({ ...due, s: 'due', next: 0 }));
+    // The room takes the handover, then loses the whole replay and the line dies: it goes again after the reconnect.
+    room.state.drop = { take: 1, lose: 1_000, after: (e) => e.op.type === 'lane.registered' && e.op.lane.id === lane.id };
     links.t_wt!.revoked = true;
-    await wait('the thread, its reply and the version on the canvas', () => !!room.room.state.threads.th_held001 && !!room.room.state.comments.c_held0002 && !!room.room.state.versions[later]);
-    const order = room.kept.map((e) => (e.op.type === 'thread.opened' ? 'thread' : e.op.type === 'comment.added' ? 'reply' : e.op.type === 'version.created' && e.op.version.id === later ? 'version' : '')).filter(Boolean);
-    assert.deepEqual(order, ['thread', 'reply', 'version']);
+    await wait('the handover taken', () => room.room.state.lanes[lane.id]?.host === 'host_pppp');
+    await pause(500);
+    room.dropNow();
+    await wait('the thread, its reply, the version and both stills on the canvas', () => !!room.room.state.threads.th_held001 && !!room.room.state.comments.c_held0002 && !!room.room.state.versions[later] && !!room.room.state.frames.f_both0001 && !!room.room.state.frames.f_both0002, 15_000);
+    const order = room.kept.map((e) => (e.op.type === 'thread.opened' ? 'thread' : e.op.type === 'comment.added' ? 'reply' : e.op.type === 'version.created' && e.op.version.id === later ? 'version' : e.op.type === 'frames.captured' && e.op.frames.some((f) => f.id === 'f_both0001') ? 'stills' : '')).filter(Boolean);
+    assert.deepEqual(order, ['thread', 'reply', 'version', 'stills']);
     await pause(300);
     assert.deepEqual(room.refused.slice(before), []);
   } finally { await d.close(); room.close(); }

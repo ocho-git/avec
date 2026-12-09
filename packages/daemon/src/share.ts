@@ -108,7 +108,7 @@ export function roomCopy(picture: Sharp, width: number): Promise<Buffer> {
  * (entry `local`, waiting for the room), `parked` (turned down for a day: `reason`, until its owner tries again),
  * `done` (on this link). `tries` and `next`: the room turned it down so often, and when to try again.
  */
-export type Handover = { s: 'due' | 'sent' | 'parked' | 'done'; since: number; local?: number; tries?: number; next?: number; reason?: string; from?: number };
+export type Handover = { s: 'due' | 'sent' | 'parked' | 'done'; since: number; local?: number; tries?: number; next?: number; reason?: string; from?: number; replayed?: number };
 
 export function sharesWorktrees(config: ShareConfig): boolean {
   return !!config.laneId && config.shareWorktrees !== false;
@@ -537,8 +537,11 @@ export class Share {
         this.#sent = this.#store.localFor(canvasId, message.yours ?? 0, this.config.host);
         // A handover record sent before the line dropped, its answer never seen: made again, to be sure.
         this.#handovers(message.yours ?? 0, new Map(), true);
-        // What was on its way when the line dropped: whatever of it the room lacks goes again, and counts then.
+        // What was on its way when the line dropped: what the room counted, it took; the rest goes again, and counts then.
+        this.#taken(message.yours ?? 0, new Map());
         this.#inFlight.clear(); this.#onTheWay.clear();
+        this.#outSent = 0; this.#acked = message.yours ?? 0;
+        this.#replays(this.#acked, true);
         this.#setWelcomed(true);
         this.#watchHead();
         this.#retry = 1000;
@@ -549,7 +552,10 @@ export class Share {
       } else if (message.t === 'forwarded') {
         const refusedHere = new Map((message.refused ?? []).map((r) => [r.seq, r.reason]));
         this.#taken(message.upTo, refusedHere);
+        this.#acked = Math.max(this.#acked, message.upTo);
         this.#handovers(message.upTo, refusedHere);
+        this.#replays(this.#acked);
+        if (this.#recordWaits && this.#outSent <= this.#acked) { this.#recordWaits = false; void this.#pump(); }
         // The room turned something of ours down: said in the log here, with why, and kept for the status.
         for (const no of message.refused ?? []) {
           // By the room's count for this Mac: said here by this log's own number.
@@ -702,6 +708,8 @@ export class Share {
 
   /** Whether an entry is about one lane (as `#carries` reads what an entry is about). */
   #about(entry: LogEntry, laneId: string): boolean {
+    // Naming it among other lanes (one capture with the project's stills too): about it as well; `#carries` decides.
+    if (JSON.stringify(entry.op).includes(JSON.stringify(laneId))) return true;
     return projectOp(entry.op, (id) => id === laneId, this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId));
   }
   /** Whether an entry goes up through this share: about its project or the worktree lanes it carries, and only those. */
@@ -727,11 +735,16 @@ export class Share {
     // A slow image must never hold the project header or earlier completed frames hostage.
     // Under this room's own count (`outFor`): its gaps say nothing of the rest of this Mac.
     const out = this.#store.outFor(this.config.canvasId, entry.seq, this.config.host);
+    this.#outSent = Math.max(this.#outSent, out);
     // Its stills count as there once the room has taken them (`#taken`); meanwhile, as on their way.
     if (stills.length) { this.#inFlight.set(out, stills); for (const id of stills) this.#onTheWay.add(id); }
     ws.send(JSON.stringify({ t: 'forward', entries: [{ ...shared, seq: out }] } satisfies ClientMessage));
     return true;
   }
+  /** The highest number sent on this line, and the room's count for this Mac as it last said. */
+  #outSent = 0;
+  #acked = 0;
+  #recordWaits = false;
   #inFlight = new Map<number, string[]>();
   #onTheWay = new Set<string>();
   /** What the room took of the stills on their way: kept as there (`Store.stillsUp`); what it turned down, not. */
@@ -769,17 +782,26 @@ export class Share {
       // link stopped goes up in order (what it did while held, and what that link never sent). One new to the canvas:
       // what it is now only.
       const moved = this.handoverOf(laneId);
+      // Replayed, waiting for the room to count it all (`#replays`).
+      if (moved?.replayed !== undefined) continue;
       if (moved?.s === 'done' && moved.from !== undefined) {
-        // Everything about it, a reply in its thread too (which names the thread, not the lane), a batch at a time.
+        // Everything about it, a reply in its thread too (which names the thread, not the lane), and entries about it
+        // and other lanes carried here too, a batch at a time, letting the rest of the daemon run in between.
+        let last = 0;
         for (let after = moved.from; after < this.#sent;) {
           const batch = this.#store.since(after, this.batch).filter((e) => e.seq <= this.#sent);
           if (!batch.length) break;
           for (const entry of batch) {
             if (entry.room !== undefined || !this.#about(entry, laneId) || !this.#carries(entry) || this.#store.sentElsewhere(this.config.canvasId, entry.seq, this.config.host)) continue;
             if (!await this.#send(entry, ws)) return false;
+            last = Math.max(last, this.#store.outHad(this.config.canvasId, entry.seq, this.config.host) ?? 0);
           }
           after = batch.at(-1)!.seq;
+          await new Promise((resolve) => setImmediate(resolve));
+          if (this.#stopped || this.#ws !== ws) return false;
         }
+        // Done only once the room has counted the last of it: a drop before that replays it again.
+        if (last > this.#acked) { this.#setHandover(laneId, { ...moved, replayed: last }); continue; }
       } else for (const entry of this.#store.currentOf(laneId, this.#sent)) {
         if (!this.#carries(entry) || this.#store.sentElsewhere(this.config.canvasId, entry.seq, this.config.host)) continue;
         if (!await this.#send(entry, ws)) return false;
@@ -791,6 +813,25 @@ export class Share {
     return true;
   }
 
+  /**
+   * Replays the room has now counted in full: the lane is caught up, and its move is forgotten. After a drop
+   * (`again`), one the room has not counted in full goes again.
+   */
+  #replays(upTo: number, again = false): void {
+    if (!this.config.laneId) return;
+    const prefix = `handed-over:${this.config.canvasId}:`;
+    const key = `share-worktrees:${this.config.canvasId}:${this.config.laneId}`;
+    for (const [metaKey] of this.#store.metaPrefixed(prefix)) {
+      const laneId = metaKey.slice(prefix.length), moved = this.handoverOf(laneId)!;
+      if (moved.replayed === undefined) continue;
+      if (moved.replayed <= upTo) {
+        let known: string[] = [];
+        try { known = JSON.parse(this.#store.meta(key) ?? '[]') as string[]; } catch { known = []; }
+        if (!known.includes(laneId)) this.#store.setMeta(key, JSON.stringify([...known, laneId]));
+        this.#setHandover(laneId, undefined);
+      } else if (again) { const { replayed: _replayed, ...rest } = moved; this.#setHandover(laneId, rest); }
+    }
+  }
   /** How a lane moving over to this link from one of its own to this canvas stands (server.ts `settleMoves`). */
   handoverOf(laneId: string): Handover | undefined {
     const raw = this.#store.meta(`handed-over:${this.config.canvasId}:${laneId}`);
@@ -836,9 +877,10 @@ export class Share {
       if (laneId !== project && !this.#member(laneId)) continue;
       const lane = own(this.#store.state.lanes, laneId);
       if (!lane) { this.#setHandover(laneId, undefined); continue; }
-      // Never ahead of what this pass sends again: a record numbered past entries still to go would move the room's
-      // count past them, and it would skip them without a word. It goes once the pass has caught up.
-      if ((this.#store.lastOut(this.config.canvasId, this.config.host) ?? 0) > this.#sent) continue;
+      // Never ahead of what is still to go or unanswered: a record numbered past entries the room has not counted
+      // (sent again after a drop, or a replay's) would move its count past them, and it would skip them without a word.
+      // It goes once the pass has caught up and the room has answered for all it was sent.
+      if ((this.#store.lastOut(this.config.canvasId, this.config.host) ?? 0) > this.#sent || this.#outSent > this.#acked) { this.#recordWaits = true; continue; }
       const local = handover.local !== undefined ? this.#store.since(handover.local - 1, 1)[0] : undefined;
       const sent = handover.s === 'sent' && !!local && local.seq === handover.local && this.#store.outHad(this.config.canvasId, local.seq, this.config.host) !== undefined;
       if (sent) continue;
