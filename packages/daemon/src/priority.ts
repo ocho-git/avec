@@ -37,7 +37,7 @@ export function currentPriority(): Priority {
   return enabled() ? context.getStore() ?? 'background' : 'foreground';
 }
 
-const LOWER = 'taskpolicy -b -p $$ >/dev/null 2>&1; exec "$@"';
+const LOWER = '/usr/sbin/taskpolicy -b -p $$ >/dev/null 2>&1; exec "$@"';
 
 /**
  * The command line to start `command` with at the current priority: unchanged in the foreground, through `/bin/sh` that
@@ -60,11 +60,6 @@ export function efficiencyCores(): number {
   if (!Number.isFinite(efficiency) || efficiency! < 1) efficiency = Math.max(1, Math.floor(availableParallelism() / 4));
   efficiency = Math.max(2, efficiency!);
   return efficiency;
-}
-
-/** xcodebuild's `-jobs` for work at this priority: as many as there are efficiency cores in the background, else none. */
-export function jobsFor(priority: Priority = currentPriority()): string[] {
-  return priority === 'background' ? ['-jobs', String(efficiencyCores())] : [];
 }
 
 /** Every process in a process group, by `ps`. */

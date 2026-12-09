@@ -15,7 +15,7 @@ import {
   admit, own, parseClientMessage, subjectKey,
   type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type Op, type ServerMessage, type Take,
 } from '@avec/protocol';
-import { backgroundBuilds, buildAndInstall, builtFromCopy, guardedDerived, guardedLaunch, liftBuilds, overtakeBuilds, stopBuilds, type Exec } from './capture/build.ts';
+import { buildAndInstall, builtFromCopy, guardedDerived, guardedLaunch, liftBuilds, overtakeBuilds, stopBuilds, type Exec } from './capture/build.ts';
 import { Yielding } from './yielding.ts';
 import { OncePerTree, RoundWaits } from './agent-answers.ts';
 import { type Author, BuildNotes, joinAuthors } from './build-notes.ts';
@@ -236,11 +236,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const timings = new Timings();
   lanes.timings = timings;
   // Rounds give way to the person's own builds, to what someone waits on, and to a hot Mac (yielding.ts).
-  const yielding = new Yielding({ self: process.pid, backgroundBuilds });
-  yielding.start();
-  /** Something someone waits on: rounds wait, other background builds pause, this lane's running builds speed up. */
+  const yielding = new Yielding({ self: process.pid });
+  /** Something someone waits on: rounds wait, and this lane's running builds speed up (priority.ts). */
   const waitedOn = <T>(laneId: string, work: () => Promise<T>): Promise<T> => yielding.foreground(async () => {
-    for (const leader of await liftBuilds(laneId)) yielding.resume(leader);
+    await liftBuilds(laneId);
     return work();
   });
   const webCaptureAbort = new AbortController();
@@ -947,7 +946,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       while (!closing && captureAgain.has(lane.id)) {
         // The project quiet for a moment, nobody waiting on Avec, the person not building (yielding.ts): versions that
         // land meanwhile join this round.
-        const turn = captureAgain.get(lane.id)!.native ? await yielding.turn(lane.id) : { waitedMs: 0 };
+        // What it waits for is said on the canvas, quietly, beside the newest version.
+        const say = (why: string) => { const versionId = store.state.laneVersions[lane.id]?.at(-1); if (versionId) captureUpdated({ type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating', note: `${why[0]!.toUpperCase()}${why.slice(1)}.` }); };
+        const turn = captureAgain.get(lane.id)!.native ? await yielding.turn(lane.id, say) : { waitedMs: 0 };
         if (turn.why && turn.waitedMs > 1000) console.log(`${new Date().toISOString()} ${lane.title}: the round waited ${Math.round(turn.waitedMs / 1000)} s (${turn.why})`);
         if (closing || !captureAgain.has(lane.id)) break;
         const pending = captureAgain.get(lane.id)!; captureAgain.delete(lane.id);
@@ -2092,7 +2093,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     clearInterval(duoIdle);
     clearInterval(ownIdle);
     clearTimeout(ownFirst);
-    yielding.stop();
     for (const timer of catchUps.values()) clearTimeout(timer);
     catchUps.clear();
     clearInterval(staleTurns);

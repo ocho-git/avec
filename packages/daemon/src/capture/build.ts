@@ -1,5 +1,5 @@
 // Builds the lane's app for the simulator and installs it, so flows are walked on what the code is now.
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -9,7 +9,7 @@ import { coverageSettings } from './coverage.ts';
 import type { Simulator } from './simulator.ts';
 import { isRoundCopy, roundDerived } from '../round-copy.ts';
 import { step } from '../timings.ts';
-import { currentPriority, jobsFor, liftTree, lowered, type Priority } from '../priority.ts';
+import { currentPriority, liftTree, lowered, type Priority } from '../priority.ts';
 
 const run = promisify(execFile);
 
@@ -50,13 +50,6 @@ export function nearlyDone(elapsed: number, last: readonly number[], nearly = 0.
   if (!last.length) return false;
   const typical = [...last].sort((a, b) => a - b)[Math.floor(last.length / 2)]!;
   return elapsed >= nearly * typical;
-}
-
-/** The leaders of every build running in the background now, on any lane: what gives way to the person (yielding.ts). */
-export function backgroundBuilds(): number[] {
-  const out: number[] = [];
-  for (const set of running.values()) for (const abort of set) { const b = builds.get(abort); if (b?.leader && b.priority === 'background') out.push(b.leader); }
-  return out;
 }
 
 /**
@@ -161,8 +154,9 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
         build = { project: read.map.app.project, scheme: inner.scheme };
         wanted = inner.bundleId;
       }
-      // In the background on as many jobs as the Mac has efficiency cores (priority.ts); at full speed when waited on.
-      return step('build', () => inGroup('xcodebuild', [...jobsFor(entry.priority), 'build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, (child) => { if (child.pid) entry.leader = child.pid; keep(child); }));
+      // In the background at background priority (priority.ts), which keeps it on the efficiency cores; with no cap on
+      // jobs, so a build someone comes to wait on runs at full speed once lifted.
+      return step('build', () => inGroup('xcodebuild', ['build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, (child) => { if (child.pid) entry.leader = child.pid; keep(child); }));
     });
   } catch (error) {
     if (abort.signal.reason === OVERTAKEN) throw new Error(OVERTAKEN);
@@ -201,7 +195,8 @@ export function inGroup(command: string, args: string[], options: { maxBuffer: n
     const child = spawn(file, argv, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     keep(child);
     let stdout = '', stderr = '', size = 0, why: string | undefined;
-    const killGroup = (reason: string) => { why ??= reason; try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
+    // Everything below it first (xcodebuild's build service leads a group of its own), then its group.
+    const killGroup = (reason: string) => { why ??= reason; if (child.pid) killTree(child.pid); try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
     const add = (into: 'out' | 'err') => (chunk: Buffer) => {
       size += chunk.length;
       if (size > options.maxBuffer) return killGroup('maxBuffer exceeded');
@@ -223,4 +218,19 @@ export function inGroup(command: string, args: string[], options: { maxBuffer: n
       else reject(Object.assign(new Error(`${command} ${why ?? (signal ? `was killed (${signal})` : `failed (${code})`)}`), { stdout, stderr }));
     });
   });
+}
+
+/** Kills a process and everything below it, from one `ps` listing (the tree, not the group: see `inGroup`). */
+export function killTree(root: number): void {
+  let rows: { pid: number; ppid: number }[] = [];
+  try {
+    rows = execFileSync('/bin/ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', maxBuffer: 20_000_000, timeout: 5000 }).trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number)).map(([pid, ppid]) => ({ pid: pid!, ppid: ppid! }));
+  } catch { return; }
+  const kids = new Map<number, number[]>();
+  for (const r of rows) kids.set(r.ppid, [...(kids.get(r.ppid) ?? []), r.pid]);
+  const all: number[] = [];
+  const walk = (pid: number) => { all.push(pid); for (const k of kids.get(pid) ?? []) if (all.length < 2000) walk(k); };
+  walk(root);
+  // Deepest first, so nothing is reparented and missed.
+  for (const pid of all.reverse()) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
 }

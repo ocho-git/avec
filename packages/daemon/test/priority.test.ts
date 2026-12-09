@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { test } from 'node:test';
 import { inGroup } from '../src/capture/build.ts';
-import { background, currentPriority, foreground, jobsFor, liftGroup, lowered, lowerTree, priorityOf } from '../src/priority.ts';
+import { background, currentPriority, foreground, liftGroup, lowered, lowerTree, priorityOf } from '../src/priority.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const mac = process.platform === 'darwin';
@@ -17,11 +17,8 @@ test('work is in the background unless it runs inside foreground, and the comman
   const [file, args] = lowered('xcodebuild', ['build', '-quiet']);
   assert.equal(file, '/bin/sh');
   assert.deepEqual(args.slice(2), ['avec-background', 'xcodebuild', 'build', '-quiet']);
-  assert.match(args[1]!, /^taskpolicy -b -p \$\$ .*; exec "\$@"$/);
+  assert.match(args[1]!, /^\/usr\/sbin\/taskpolicy -b -p \$\$ .*; exec "\$@"$/);
   assert.deepEqual(foreground(() => lowered('xcodebuild', ['build'])), ['xcodebuild', ['build']]);
-  assert.equal(jobsFor('background')[0], '-jobs');
-  assert.ok(Number(jobsFor('background')[1]) >= 2);
-  assert.deepEqual(jobsFor('foreground'), []);
 });
 
 test('AVEC_PRIORITY=normal starts everything as before', () => {
@@ -30,7 +27,6 @@ test('AVEC_PRIORITY=normal starts everything as before', () => {
   try {
     assert.equal(currentPriority(), 'foreground');
     assert.deepEqual(lowered('git', ['status']), ['git', ['status']]);
-    assert.deepEqual(jobsFor(), []);
   } finally {
     if (was === undefined) delete process.env.AVEC_PRIORITY; else process.env.AVEC_PRIORITY = was;
   }
