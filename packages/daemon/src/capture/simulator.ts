@@ -244,15 +244,26 @@ export class Simulator {
   }
 
   /** Boots the simulator if needed and makes sure serve-sim is attached to it. */
+  /** Asked before the simulator is booted or used for a round (server.ts: Avec's own simulators, own-simulators.ts). */
+  beforeReady?: () => Promise<void>;
+  /**
+   * Whether this simulator is Avec's to set up: its input repaired (which closes its apps), its status bar fixed and its
+   * text size set. False for a simulator the person uses (server.ts: own-simulators.ts); then it is only booted.
+   */
+  mine: () => boolean = () => true;
+
   async ready(): Promise<void> {
+    await this.beforeReady?.();
     await this.simctl('bootstatus', this.udid, '-b');
-    // Before anything runs on it: the repair restarts the simulator's input services and closes its apps.
-    await this.repairInput();
-    // A fixed clock and full bars, so the status bar is the same in every still and never shows up as a change.
-    await this.simctl('status_bar', this.udid, 'override', '--time', '9:41', '--batteryState', 'charged', '--batteryLevel', '100', '--wifiBars', '3', '--cellularBars', '4').catch(() => undefined);
-    // The same text size and appearance for every still, whatever someone last set on this simulator.
-    // Other sizes and dark mode are states of their own to capture, not an accident of the device.
-    await this.simctl('ui', this.udid, 'content_size', 'large').catch(() => undefined);
+    if (this.mine()) {
+      // Before anything runs on it: the repair restarts the simulator's input services and closes its apps.
+      await this.repairInput();
+      // A fixed clock and full bars, so the status bar is the same in every still and never shows up as a change.
+      await this.simctl('status_bar', this.udid, 'override', '--time', '9:41', '--batteryState', 'charged', '--batteryLevel', '100', '--wifiBars', '3', '--cellularBars', '4').catch(() => undefined);
+      // The same text size and appearance for every still, whatever someone last set on this simulator.
+      // Other sizes and dark mode are states of their own to capture, not an accident of the device.
+      await this.simctl('ui', this.udid, 'content_size', 'large').catch(() => undefined);
+    }
     // Capture jobs select and restore appearance inside the simulator queue.
     if (await this.#alive()) return;
     // No --allow-exec, ever: this server only needs the tree and touch input.

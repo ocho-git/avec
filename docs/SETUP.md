@@ -71,7 +71,7 @@ Both end in an `.avec/map.json` and stable element identifiers.
 
 - `avec open` opens the canvas in your browser with a link that signs this browser in as the owner. The link works once, for a minute, and never carries the owner key. Run it again for a new tab or another browser.
 - The canvas `/avec` opens beside a Claude chat is a viewer: it shows the canvas and takes comments, but answers nothing for you (tool approvals, run requests, the first-build card, trusting a browser, sharing). Those say "Answer this in your own browser."
-- Take the first screens: `avec capture` for iOS (the simulator the project used last, else the booted one; `avec capture <simulator-id>` picks another); web pages appear on their own once the first build is allowed.
+- Take the first screens: `avec capture` for iOS (the simulator the project used last, else the booted one; `avec capture <simulator-id>` picks another; Avec makes its own simulator of that kind and leaves yours alone); web pages appear on their own once the first build is allowed.
 - `avec doctor` checks the project, the map and the screens, then this Mac: Claude Code and its version, the plugin in Claude and in Codex, the Codex versions, and Xcode with a simulator. Each line is ok, or says what to do. Last, Avec pings the linked Claude chat and waits up to 10 s for its answer; when that comes back and the checks pass, doctor says Working.
 - Leave one comment on a screen tagged `@claude` or `@codex` and let the agent answer it, so a round trip is seen for real.
 

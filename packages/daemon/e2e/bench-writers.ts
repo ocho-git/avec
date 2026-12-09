@@ -128,10 +128,16 @@ async function userBuild(): Promise<number> {
 const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2]! : (s[s.length / 2 - 1]! + s[s.length / 2]!) / 2) : NaN; };
 
 let daemon: ChildProcess | undefined;
+/** The simulators to delete at the end: the one made here, and those the throwaway daemon made as its own. */
+const made = (): string[] => {
+  let own: string[] = [];
+  try { own = Object.values((JSON.parse(readFileSync(join(avecHome, 'settings.json'), 'utf8')) as { ownDevices?: Record<string, string> }).ownDevices ?? {}); } catch { /* none */ }
+  return [...(udid ? [udid] : []), ...own.filter((u) => /^[0-9A-F-]{36}$/i.test(u))];
+};
 // Stopped by hand: the simulator and the daemon go all the same.
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => {
   for (const child of children) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
-  if (udid) { try { execFileSync('xcrun', ['simctl', 'shutdown', udid], { stdio: 'ignore' }); } catch { /* */ } try { execFileSync('xcrun', ['simctl', 'delete', udid], { stdio: 'ignore' }); } catch { /* */ } }
+  for (const u of made()) { try { execFileSync('xcrun', ['simctl', 'shutdown', u], { stdio: 'ignore' }); } catch { /* */ } try { execFileSync('xcrun', ['simctl', 'delete', u], { stdio: 'ignore' }); } catch { /* */ } }
   if (!KEEP) rmSync(scratch, { recursive: true, force: true });
   process.exit(130);
 });
@@ -140,8 +146,8 @@ try {
   log(`scratch ${scratch}`);
   copyProject(project);
   copyProject(userCopy);
-  const { stdout: made } = await exec('xcrun', ['simctl', 'create', `avec-bench-${scratch.slice(-6)}`, DEVICE_TYPE]);
-  udid = made.trim();
+  const { stdout: created } = await exec('xcrun', ['simctl', 'create', `avec-bench-${scratch.slice(-6)}`, DEVICE_TYPE]);
+  udid = created.trim();
   log(`simulator ${udid}`);
   await exec('xcrun', ['simctl', 'boot', udid]).catch(() => undefined);
   await exec('xcrun', ['simctl', 'bootstatus', udid, '-b'], { timeout: 300_000 });
@@ -295,9 +301,9 @@ try {
   for (const child of children) { try { child.kill('SIGTERM'); } catch { /* gone */ } }
   await sleep(2000);
   for (const child of children) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
-  if (udid) {
-    await exec('xcrun', ['simctl', 'shutdown', udid]).catch(() => undefined);
-    await exec('xcrun', ['simctl', 'delete', udid]).catch(() => undefined);
+  for (const u of made()) {
+    await exec('xcrun', ['simctl', 'shutdown', u]).catch(() => undefined);
+    await exec('xcrun', ['simctl', 'delete', u]).catch(() => undefined);
   }
   if (!KEEP) {
     // The results are kept: copied out of the scratch folder before it goes.
