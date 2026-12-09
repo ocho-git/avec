@@ -519,7 +519,6 @@ export class Lanes {
 
   // Lanes
 
-  /** Registers the checkout that holds `cwd` as a lane. Asking again for the same checkout returns the same lane. */
   /**
    * Reads a checkout that is not a lane yet off the event loop, for the registration that follows (`register`): its
    * first version hashes every file, which for a large project would block the daemon for many seconds.
@@ -527,6 +526,8 @@ export class Lanes {
   async readFirst(cwd: string, worktreesOnly = false): Promise<void> {
     const root = repoRoot(cwd);
     if (!root || this.#laneAtRoot(root)) return;
+    // A detached worktree gets no lane (`register` says why): nothing is read or written for it, here or in its main checkout.
+    if (this.#isWorktree(root)) { let branch = ''; try { branch = headOf(root).branch ?? ''; } catch { /* As detached. */ } if (!branch) return; }
     // A worktree whose main checkout is no project yet: that checkout is registered first (`register`), read here too,
     // and both are kept until the registration that follows.
     let main: string | undefined;
@@ -549,6 +550,7 @@ export class Lanes {
   }
   #firstTrees = new Map<string, string>();
 
+  /** Registers the checkout that holds `cwd` as a lane. Asking again for the same checkout returns the same lane. */
   register(cwd: string, owner: Id, agent: AgentKind = 'claude', title?: string, beforeLogged?: (laneId: Id) => void, project?: Id): Lane {
     const root = repoRoot(cwd);
     if (!root) throw new Error(`${cwd} is not inside a git repository.`);
@@ -598,11 +600,18 @@ export class Lanes {
       version: { id: firstVersion, laneId: lane.id, n: 1, kind: 'commit', tree, ref: keepTree(root, tree, `${lane.id}/1`, 'avec version 1'), ...(firstHead ? { head: firstHead } : {}), files: [], summary: headSubject(root), createdAt: Date.now() },
     });
     this.measure(lane, firstVersion, tree);
+    // A main checkout registered after a worktree of it was taken for the project (a bare layout's, an older Avec's):
+    // that one becomes a lane of this, by the same rules as at start.
+    if (!project && !this.#isWorktree(root)) this.foldDuplicates();
     this.syncMap(lane);
     // The card on the canvas, at once: nothing has to ask to build first for the owner to be asked. Not for a worktree
     // whose build is what its allowed project already runs (`newCheckout`): there is nothing to ask.
+    // Judged against the tree just read (off the event loop, `readFirst`), not read again: for this check only.
     const newest = this.store.state.laneVersions[lane.id]?.at(-1);
-    if (newest && (!project || this.newCheckout(lane.id, true))) this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: newest, by: { id: 'new-checkout', name: lane.title } });
+    this.#registered = { laneId: lane.id, tree };
+    let ask: boolean;
+    try { ask = !!newest && (!project || this.newCheckout(lane.id, true) !== undefined); } finally { this.#registered = undefined; }
+    if (newest && ask) this.store.append(system, { type: 'run.waiting', laneId: lane.id, versionId: newest, by: { id: 'new-checkout', name: lane.title } });
     return lane;
   }
 
@@ -967,6 +976,8 @@ export class Lanes {
    * line; a build asks with `fresh`.
    */
   #inputs = new Map<string, { at: number; same: boolean }>();
+  /** The lane being registered and the tree its first version was made from (`register`). */
+  #registered: { laneId: Id; tree: string } | undefined;
   #sameBuildInputs(lane: Lane, project: Lane, fresh: boolean): boolean {
     const cached = this.#inputs.get(lane.id);
     if (!fresh && cached && Date.now() - cached.at < 5_000) return cached.same;
@@ -976,7 +987,8 @@ export class Lanes {
       if (!mine || !theirs) throw new Error('No commits to compare.');
       const base = mergeBase(lane.repoRoot, mine, theirs);
       const read = readMap(lane.repoRoot);
-      same = sameBuildInputs(lane.repoRoot, base, read && !('problems' in read) ? read.map : undefined, project.repoRoot);
+      const tree = this.#registered?.laneId === lane.id ? this.#registered.tree : this.#ready.get(lane.id);
+      same = sameBuildInputs(lane.repoRoot, base, read && !('problems' in read) ? read.map : undefined, project.repoRoot, tree);
     } catch { same = false; }
     this.#inputs.set(lane.id, { at: Date.now(), same });
     return same;
@@ -1015,9 +1027,13 @@ export class Lanes {
       if (!this.isLocal(lane) || lane.retiredAt || existsSync(lane.repoRoot)) continue;
       // Its refs are in the repository its git folder was: dropped through a checkout of it that is still here, its
       // project's first. A checkout of another repository would drop nothing of its.
+      // A folder gone before its git folder was ever read here leaves no repository to match: its project's, then.
       const repo = this.repoOf(lane);
-      const home = [own(this.store.state.lanes, lane.project ?? ''), ...Object.values(this.store.state.lanes)]
-        .find((l) => !!l && l.id !== lane.id && this.isLocal(l) && !l.retiredAt && existsSync(l.repoRoot) && this.repoOf(l) === repo);
+      const project = own(this.store.state.lanes, lane.project ?? '');
+      const live = (l: Lane | undefined): l is Lane => !!l && l.id !== lane.id && this.isLocal(l) && !l.retiredAt && existsSync(l.repoRoot);
+      const home = repo === lane.repoRoot
+        ? (live(project) ? project : undefined)
+        : [project, ...Object.values(this.store.state.lanes)].find((l) => live(l) && this.repoOf(l) === repo);
       if (home) {
         try {
           dropRefs(home.repoRoot, `refs/avec/${lane.id}/`);
@@ -1027,22 +1043,40 @@ export class Lanes {
       }
       this.store.append(system, { type: 'lane.registered', lane: { ...lane, retiredAt: Date.now() } });
       retired++;
+      if (!lane.project) this.#promoteAfter(lane);
     }
     return retired;
   }
 
   /**
-   * Projects an older Avec made for a checkout of a repository this Mac already had as a project (a worktree registered
-   * with `avec` in it, a second clone) become lanes under the older project: the same lane, its versions, stills,
-   * threads and turns as they were, its first-build gate untouched (an allowed one stays allowed for itself only; one
-   * that waits still waits, and nothing becomes allowed that was not). Lanes under a folded one move up with it. Its
-   * own canvas, if it has one, stays shared: its owner decides (server.ts `/duplicate-shares`). Run at start; a second
-   * run finds nothing. Returns the lanes folded.
+   * A project retired with live lanes under it (in a bare repository's layout every checkout is a worktree, and the
+   * eldest was the project): the eldest of them becomes the project, and the rest its lanes. Gates are untouched.
    */
+  #promoteAfter(gone: Lane): void {
+    const children = Object.values(this.store.state.lanes)
+      .filter((l) => l.project === gone.id && !l.retiredAt && this.isLocal(l) && existsSync(l.repoRoot))
+      .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+    const [next, ...rest] = children;
+    if (!next) return;
+    const { project: _project, ...top } = next;
+    this.store.append(system, { type: 'lane.registered', lane: top });
+    for (const child of rest) this.store.append(system, { type: 'lane.registered', lane: { ...child, project: next.id } });
+    console.log(`${new Date().toISOString()} ${gone.title} is gone: ${next.title} is its project now`);
+  }
+
   /** Whether a lane was a project of its own until `foldDuplicates` made it a lane of its project. */
   wasFolded(laneId: Id): boolean {
     return !!this.store.meta(`folded:${laneId}`);
   }
+  /**
+   * Projects an older Avec made for a worktree of a project this Mac has (or for the same folder by another path)
+   * become lanes under that project: the same lane, its versions, stills, threads and turns as they were, its
+   * first-build gate untouched (an allowed one stays allowed for itself only; one that waits still waits, and nothing
+   * becomes allowed that was not). Lanes under a folded one move up with it. A canvas of its own, if it has one, stays
+   * shared until its owner decides (server.ts `/duplicate-shares`); one to its project's canvas is closed (server.ts
+   * `oneHostPerCanvas`). Run at start and when a main checkout is registered; a second run finds nothing. Returns the
+   * lanes folded.
+   */
   foldDuplicates(): Lane[] {
     const folded: Lane[] = [];
     const rank = (l: Lane) => [Number(this.#isWorktree(l.repoRoot)), l.createdAt, l.id] as const;

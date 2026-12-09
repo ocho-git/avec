@@ -183,8 +183,9 @@ export class Store {
    */
   localFor(canvas: string, out: number): number {
     if (out <= 0) return 0;
-    const row = this.#db.prepare('select local from outgoing where canvas = ? and out <= ? order by out desc limit 1').get(canvas, out) as { local: number } | undefined;
-    if (row) return row.local;
+    // The furthest this log got: entries sent again later (a worktree lane catching up, share.ts) carry older numbers.
+    const row = this.#db.prepare('select max(local) as local from outgoing where canvas = ? and out <= ?').get(canvas, out) as { local: number | null } | undefined;
+    if (row && row.local !== null) return row.local;
     const base = Number(this.meta(`out-base:${canvas}`) ?? 0);
     if (!base && !(this.#db.prepare('select 1 from outgoing where canvas = ? limit 1').get(canvas))) this.setMeta(`out-base:${canvas}`, String(out));
     return Math.min(out, base || out);

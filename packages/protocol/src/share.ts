@@ -118,8 +118,12 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
       // The folder's name only, whatever the Mac sent: a full path could pass for a checkout on someone else's Mac.
       // Its repository only as this canvas: projects are grouped by `repo`, and a Mac must not name its project a
       // checkout of a repository that shares elsewhere (or of nothing) to sit beside another person's checkouts.
-      const { repo, ...rest } = op.lane;
-      return accept({ ...op, lane: { ...rest, ...(repo !== undefined && repo === canvasId ? { repo } : {}), repoRoot: folderName(op.lane.repoRoot), owner: owner.id, host } });
+      // Its project only as one of this Mac's own lanes here: a worktree shows under its project, never under someone
+      // else's. Any other project it names is left out, and it shows as a project of its own.
+      const { repo, project, ...rest } = op.lane;
+      const parent = project !== undefined && project !== op.lane.id ? state.lanes[project] : undefined;
+      const under = parent && parent.host === host && !parent.project ? { project: parent.id } : {};
+      return accept({ ...op, lane: { ...rest, ...under, ...(repo !== undefined && repo === canvasId ? { repo } : {}), repoRoot: folderName(op.lane.repoRoot), owner: owner.id, host } });
     }
     case 'turn.started':
       if (idHeld(state, op.turnId) || op.turnId === op.sessionId) return 'Bad or reused id.';

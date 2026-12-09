@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { after, test } from 'node:test';
+import { WebSocketServer } from 'ws';
 import type { Lane } from '@avec/protocol';
 import { newId } from '../src/ids.ts';
 import { startDaemon } from '../src/server.ts';
@@ -258,22 +259,34 @@ test('avec share asks the daemon’s link and never resumes, doubles or overwrit
   assert.ok('wait' in shareStep({ phase: 'waiting', url: 'https://avec.dev/link?code=a' }, false), 'its own link waits: no second one');
   assert.ok('wait' in shareStep({ phase: 'starting' }, true));
   assert.ok('stop' in shareStep({ phase: 'idle' }, true), 'cancelled meanwhile: not started again');
+  assert.deepEqual(shareStep({ phase: 'error', problem: 'The sharing link expired. Try again.' }, false), { start: true }, 'a link that failed before this run: a new one');
+  assert.ok('stop' in shareStep({ phase: 'error', problem: 'x' }, true), 'failed in this run: said, and stopped');
 });
 
-test('a worktree shares into its project’s canvas only, with its own link and its own Stop', async () => {
+test('one name for this Mac on a canvas: a worktree has no link of its own, and an older one there is closed', async () => {
   const main = repo(), home = temp('home');
-  let approveTo: string | undefined, starts = 0;
-  const unlinks: string[] = [];
+  let starts = 0;
+  const unlinks: string[] = [], dialled: string[] = [];
+  const owner = { id: 'p_jip', name: 'Jip' };
+  const hostOf: Record<string, string> = { 'Bearer tok-project': 'h_p', 'Bearer tok-wt': 'h_wt' };
   const room = createServer((req, res) => {
     const reply = (status: number, body: object) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
     if (req.url === '/api/link/start') { starts++; return void reply(200, { device: `d${starts}`, url: `${roomBase}/link?code=abcd-1234`, expires: Date.now() + 60_000 }); }
-    if (req.url === '/api/link/collect') return void reply(approveTo ? 200 : 202, approveTo ? { host: 'h_wt', token: `tok-${starts}`, canvas: approveTo } : {});
     if (req.url === '/api/host/unlink') { unlinks.push(req.headers.authorization ?? ''); return void reply(200, {}); }
     res.writeHead(404).end();
   });
+  // The room's socket welcomes each link under its own name, as the real room does.
+  const sockets = new WebSocketServer({ noServer: true });
+  room.on('upgrade', (req, socket, head) => {
+    const auth = String(req.headers.authorization ?? '');
+    dialled.push(auth);
+    sockets.handleUpgrade(req, socket, head, (client) => client.on('message', (raw) => {
+      if (JSON.parse(String(raw)).t === 'host') client.send(JSON.stringify({ t: 'welcome', canvasId: 'c_project', head: 0, yours: 0, logId: 'room', workStatus: true, you: { host: hostOf[auth] ?? 'h_unknown', owner } }));
+    }));
+  });
   await new Promise<void>((r) => room.listen(0, '127.0.0.1', r));
   const roomBase = `http://127.0.0.1:${(room.address() as { port: number }).port}`;
-  const wait = async (check: () => Promise<boolean>) => { for (let i = 0; i < 200; i++) { if (await check()) return; await new Promise((r) => setTimeout(r, 25)); } assert.fail('never got there'); };
+  const wait = async (what: string, check: () => boolean | Promise<boolean>) => { for (let i = 0; i < 300; i++) { if (await check()) return; await new Promise((r) => setTimeout(r, 25)); } assert.fail(`never: ${what}`); };
   let d = await startDaemon({ port: 0, home, rooms: roomBase, tidyStills: false });
   let project: Lane, lane: Lane;
   try {
@@ -282,44 +295,88 @@ test('a worktree shares into its project’s canvas only, with its own link and 
     sh(main, 'git', 'worktree', 'add', '-q', '-b', 'pay', wt);
     lane = await lanesAt(d, wt);
     const at = `http://127.0.0.1:${d.port}`, headers = { 'content-type': 'application/json', 'x-avec-owner': d.ownerKey };
-    const state = async (id: string) => (await (await fetch(`${at}/projects/${id}/share`, { headers })).json()) as { phase: string; url?: string; of?: { id: string; title: string; url?: string } };
+    const state = async (id: string) => (await (await fetch(`${at}/projects/${id}/share`, { headers })).json()) as { phase: string; of?: { id: string; title: string } };
     assert.deepEqual((await state(lane.id)).of, { id: project.id, title: 'AutoIQ' }, 'the pane names its project, not shared yet');
     const refused = await fetch(`${at}/projects/${lane.id}/share/start`, { method: 'POST', headers, body: '{}' });
     assert.equal(refused.status, 409);
     assert.match(((await refused.json()) as { error: string }).error, /Share AutoIQ first/);
+    assert.equal((await fetch(`${at}/projects/${lane.id}/share/start`, { method: 'POST', headers, body: '{"own":true}' })).status, 409, 'never a canvas of its own');
     assert.equal(starts, 0, 'no link, no new canvas');
-    // The project is shared (its link as `avec share` or its pane saved it).
+    // An older Avec linked both to the project's canvas, each under its own name, and the worktree's welcome came last:
+    // this Mac's name there, and the one its levels are kept under, were the worktree's.
     writeFileSync(join(home, `share-${project.id}.json`), JSON.stringify({ laneId: project.id, url: roomBase, canvasId: 'c_project', host: 'h_p', token: 'tok-project' }), { mode: 0o600 });
+    writeFileSync(join(home, `share-${lane.id}.json`), JSON.stringify({ laneId: lane.id, url: roomBase, canvasId: 'c_project', host: 'h_wt', token: 'tok-wt' }), { mode: 0o600 });
+    const store = d.lanes.store;
+    store.setMeta('macOwner', owner.id); store.setMeta('macOwnerName', owner.name);
+    for (const key of ['identity', 'identity:c_project']) store.setMeta(key, JSON.stringify({ host: 'h_wt', owner }));
+    store.setMeta('canvasId', 'c_project');
   } finally { await d.close(); }
   d = await startDaemon({ port: 0, home, rooms: roomBase, tidyStills: false });
   try {
     const at = `http://127.0.0.1:${d.port}`, headers = { 'content-type': 'application/json', 'x-avec-owner': d.ownerKey };
-    const state = async (id: string) => (await (await fetch(`${at}/projects/${id}/share`, { headers })).json()) as { phase: string; url?: string; problem?: string; of?: { url?: string } };
-    assert.equal((await state(lane.id)).of?.url, `${roomBase}/c/c_project`);
-    assert.equal((await fetch(`${at}/projects/${lane.id}/share/start`, { method: 'POST', headers, body: '{"own":true}' })).status, 409, 'never a canvas of its own');
-    // Its own link, to the project's canvas only.
-    await fetch(`${at}/projects/${lane.id}/share/start`, { method: 'POST', headers, body: '{}' });
-    await wait(async () => (await state(lane.id)).phase === 'waiting');
-    const page = new URL((await state(lane.id)).url!);
-    assert.equal(page.searchParams.get('canvas'), 'c_project');
-    assert.equal(page.searchParams.get('lane'), '1');
-    // Approved to another canvas anyway: not kept, closed in the room.
-    approveTo = 'c_other';
-    await wait(async () => (await state(lane.id)).phase === 'error');
-    assert.match(String((await state(lane.id)).problem), /another project than its own/);
-    assert.equal(existsSync(join(home, `share-${lane.id}.json`)), false);
-    await wait(async () => unlinks.includes('Bearer tok-1'));
-    // Approved to the project's canvas: shared there, with a link of its own.
-    approveTo = 'c_project';
-    await fetch(`${at}/projects/${lane.id}/share/start`, { method: 'POST', headers, body: '{}' });
-    await wait(async () => (await state(lane.id)).phase === 'shared');
-    const own = JSON.parse(readFileSync(join(home, `share-${lane.id}.json`), 'utf8')) as { canvasId: string; token: string };
-    assert.equal(own.canvasId, 'c_project');
-    assert.notEqual(own.token, 'tok-project');
-    // Its Stop is its own: the project stays shared.
-    await fetch(`${at}/projects/${lane.id}/share/stop`, { method: 'POST', headers, body: '{}' });
-    assert.equal((await state(lane.id)).phase, 'idle');
+    const state = async (id: string) => (await (await fetch(`${at}/projects/${id}/share`, { headers })).json()) as { phase: string; connected?: boolean; of?: { carried?: true } };
+    assert.equal(existsSync(join(home, `share-${lane.id}.json`)), false, 'the worktree’s own link is forgotten');
+    assert.equal(d.lanes.here.host, 'h_p', 'this Mac’s name is the project’s again');
+    await wait('the older link closed in the room', () => unlinks.includes('Bearer tok-wt'));
+    await wait('the project shares, welcomed', async () => (await state(project.id)).connected === true);
+    // Welcomed under the project's name, and only that: levels are still kept under it, however often it reconnects.
+    assert.equal(d.lanes.here.host, 'h_p');
+    assert.deepEqual(JSON.parse(d.lanes.store.meta('identity:c_project')!).host, 'h_p');
+    assert.ok(!dialled.includes('Bearer tok-wt'), 'the worktree’s old link never dials');
+    assert.ok(!unlinks.includes('Bearer tok-project'), 'the project’s link is never touched');
+    // Its pane: on the project's canvas with it, nothing of its own to start or stop, and stopping it touches nothing.
+    assert.equal((await state(lane.id)).of?.carried, true);
+    assert.equal((await fetch(`${at}/projects/${lane.id}/share/stop`, { method: 'POST', headers, body: '{}' })).status, 409);
     assert.equal((await state(project.id)).phase, 'shared');
     assert.equal((JSON.parse(readFileSync(join(home, `share-${project.id}.json`), 'utf8')) as { paused?: boolean }).paused, undefined);
-  } finally { await d.close(); room.close(); }
+    assert.equal(starts, 0);
+  } finally { await d.close(); sockets.close(); room.close(); }
+});
+
+test('a detached worktree writes nothing; a main checkout registered later folds its worktree project; a gone project hands over to its eldest lane', async () => {
+  const home = temp('home');
+  const d = await startDaemon({ port: 0, home, tidyStills: false });
+  try {
+    // Detached, with its main checkout no project yet: refused before anything is read or written there.
+    const fresh = repo('Fresh');
+    const detached = join(temp('wts'), 'scratch');
+    sh(fresh, 'git', 'worktree', 'add', '-q', '--detach', detached);
+    assert.match(String((await lanesAt(d, detached)).error), /detached worktree/);
+    assert.equal(existsSync(join(fresh, '.avec')), false, 'nothing written into the main checkout');
+    assert.equal(Object.values(d.store.state.lanes).some((l) => l.repoRoot === fresh), false);
+
+    // A worktree an older Avec took for the project; its main checkout registered now takes it under itself.
+    const main = repo('Coin');
+    const early = join(temp('wts'), 'early');
+    sh(main, 'git', 'worktree', 'add', '-q', '-b', 'early', early);
+    const old = oldDuplicate(d, early, 'allowed', 1);
+    const project = await lanesAt(d, main);
+    assert.equal(d.store.state.lanes[old.id]!.project, project.id);
+    assert.equal(d.store.meta(`new-checkout:${old.id}`), 'allowed', 'its gate as it was');
+
+    // A bare layout's: every checkout a worktree, the eldest the project. Gone, the next eldest takes its place.
+    const bare = join(temp('bare'), 'Shop.git');
+    sh(temp('x'), 'git', 'clone', '-q', '--bare', repo('Shop'), bare);
+    const wts = temp('shop');
+    const add = (name: string) => { const dir = join(wts, name); sh(bare, 'git', 'worktree', 'add', '-q', '-b', name, dir); return dir; };
+    const eldest = oldDuplicate(d, add('one'), 'allowed', 1);
+    const two = oldDuplicate(d, add('two'), d.lanes.newCheckout(eldest.id) ?? eldest.id, 2);
+    const three = oldDuplicate(d, add('three'), eldest.id, 3);
+    for (const l of [two, three]) d.store.append({ kind: 'system' }, { type: 'lane.registered', lane: { ...l, project: eldest.id } });
+    // A lane whose folder went before its git folder was ever read here: its refs go through its project.
+    const quick = add('quick');
+    const ghost = { ...oldDuplicate(d, quick, eldest.id, 4), project: eldest.id };
+    d.store.append({ kind: 'system' }, { type: 'lane.registered', lane: ghost });
+    sh(bare, 'git', 'update-ref', `refs/avec/${ghost.id}/1`, 'HEAD');
+    sh(bare, 'git', 'worktree', 'remove', '--force', quick);
+    d.lanes.retireGone();
+    assert.equal(sh(bare, 'git', 'for-each-ref', `refs/avec/${ghost.id}/`), '', 'its refs dropped through its project');
+    sh(bare, 'git', 'worktree', 'remove', '--force', eldest.repoRoot);
+    d.lanes.retireGone();
+    const lanes = d.store.state.lanes;
+    assert.ok(lanes[eldest.id]!.retiredAt);
+    assert.equal(lanes[two.id]!.project, undefined, 'the eldest lane is the project now');
+    assert.equal(lanes[three.id]!.project, two.id);
+    assert.equal(d.store.meta(`new-checkout:${three.id}`), eldest.id, 'gates untouched');
+  } finally { await d.close(); }
 });

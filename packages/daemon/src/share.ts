@@ -28,6 +28,13 @@ export interface ShareConfig {
   /** Only this local project is shared. Absent only in legacy configurations. */
   laneId?: string;
   paused?: boolean;
+  /**
+   * Whether the project's worktree lanes go to its canvas with it, as lanes of it (`sharesWorktrees`). Absent: they
+   * do. `false`: only through a link of their own, from each worktree's Share pane (as before 0.5.5).
+   */
+  shareWorktrees?: boolean;
+  /** With `shareWorktrees` off: the worktree lanes its owner added one by one, through this same link and host. */
+  worktrees?: string[];
   /** This Mac's own name in the room. */
   host: string;
   /** This Mac's secret, handed over once when its owner linked it (`avec share`). It never leaves this Mac. */
@@ -90,6 +97,18 @@ export function roomCopy(picture: Sharp, width: number): Promise<Buffer> {
   return picture.resize({ width: Math.min(width || 16383, 16383), height: 16383, fit: 'inside', withoutEnlargement: true }).webp({ quality: 90, effort: 4 }).toBuffer();
 }
 
+/** Whether a project's share carries all its worktree lanes: the one place the setting is read. On unless set off. */
+export function sharesWorktrees(config: ShareConfig): boolean {
+  return !!config.laneId && config.shareWorktrees !== false;
+}
+/**
+ * Whether a project's share carries this worktree lane of it: all of them by default, or with the setting off the ones
+ * its owner added. Always through the project's one link: one host for this Mac on a canvas, never a second.
+ */
+export function carriesWorktree(config: ShareConfig, laneId: string): boolean {
+  return sharesWorktrees(config) || (!!config.laneId && !!config.worktrees?.includes(laneId));
+}
+
 export class Share {
   readonly config: ShareConfig;
   #store: Store;
@@ -117,8 +136,24 @@ export class Share {
    * worktree lanes: a Claude session's worktree is never shared by itself, only when the owner shares it.
    */
   includes(laneId: string): boolean {
-    if (this.config.laneId) return this.config.laneId === laneId;
+    if (this.config.laneId) return this.config.laneId === laneId || this.#member(laneId);
     return !own(this.#store.state.lanes, laneId)?.project;
+  }
+  /**
+   * A worktree lane this share carries with its project (`carriesWorktree`): one of this Mac's own, under the shared
+   * project, with no link of its own to another canvas (an older Avec's, kept there). Retired ones too, so their
+   * leaving goes up. Never another project's lane, another Mac's, or a second clone (its own project).
+   */
+  #member(laneId: string): boolean {
+    if (!carriesWorktree(this.config, laneId)) return false;
+    const lane = own(this.#store.state.lanes, laneId);
+    return !!lane && lane.project === this.config.laneId && this.#lanes.isLocal(lane) && !this.hasOwnLink(laneId);
+  }
+  /** Set by the daemon: whether a lane has a link of its own, to a canvas of its own (an older Avec's worktree share). */
+  hasOwnLink: (laneId: string) => boolean = () => false;
+  /** The worktree lanes this share carries now. */
+  members(): string[] {
+    return Object.values(this.#store.state.lanes).filter((l) => this.#member(l.id)).map((l) => l.id);
   }
   #remember(entry: LogEntry): void {
     if (entry.op.type === 'stroke.added') this.#removed.set(entry.op.stroke.id, entry.op.stroke.anchor.laneId);
@@ -590,22 +625,14 @@ export class Share {
         for (;;) {
           const ws = this.#ws;
           if (!this.#welcomed || !ws || ws.readyState !== WebSocket.OPEN) return;
+          if (!await this.#catchUpWorktrees(ws)) return;
           const next = this.#store.since(this.#sent, this.batch);
           if (!next.length) break;
           for (const entry of next) {
             // Progress from before it left the log: it goes up as live state now (`#sayProgress`), never as an entry.
             if (entry.op.type === 'work.updated' || entry.op.type === 'capture.updated') continue;
-            if (this.config.laneId && !projectOp(entry.op, this.config.laneId, this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId))) continue;
-            // An older share that names no lane: everything but worktree lanes, which the owner shares one by one.
-            if (!this.config.laneId && this.#worktreeOp(entry.op)) continue;
-            const shared = onItsCanvas(forShare(entry), this.config.laneId);
-            if (!shared) continue;
-            await this.#pictures_of(shared);
-            if (this.#stopped || this.#ws !== ws || ws.readyState !== WebSocket.OPEN) return;
-            // Publish metadata immediately, and each frame as soon as its image is available.
-            // A slow image must never hold the project header or earlier completed frames hostage.
-            // Under this room's own count (`outFor`): its gaps say nothing of the rest of this Mac.
-            ws.send(JSON.stringify({ t: 'forward', entries: [{ ...shared, seq: this.#store.outFor(this.config.canvasId, entry.seq) }] } satisfies ClientMessage));
+            if (!this.#carries(entry)) continue;
+            if (!await this.#send(entry, ws)) return;
             this.#sent = entry.seq;
           }
           this.#sent = next.at(-1)!.seq;
@@ -617,6 +644,57 @@ export class Share {
     } finally {
       this.#pumping = false;
     }
+  }
+
+  /** Whether an entry goes up through this share: about its project or the worktree lanes it carries, and only those. */
+  #carries(entry: LogEntry): boolean {
+    if (this.config.laneId) {
+      const project = this.config.laneId;
+      return projectOp(entry.op, (id) => id === project || this.#member(id), this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId));
+    }
+    // An older share that names no lane: everything but worktree lanes, which the owner shares one by one.
+    return !this.#worktreeOp(entry.op);
+  }
+
+  /** Sends one entry up as this share sends it; false when the line went away meanwhile. */
+  async #send(entry: LogEntry, ws: WebSocket): Promise<boolean> {
+    const shared = onItsCanvas(forShare(entry), this.config.laneId);
+    if (!shared) return true;
+    await this.#pictures_of(shared);
+    if (this.#stopped || this.#ws !== ws || ws.readyState !== WebSocket.OPEN) return false;
+    // Publish metadata immediately, and each frame as soon as its image is available.
+    // A slow image must never hold the project header or earlier completed frames hostage.
+    // Under this room's own count (`outFor`): its gaps say nothing of the rest of this Mac.
+    ws.send(JSON.stringify({ t: 'forward', entries: [{ ...shared, seq: this.#store.outFor(this.config.canvasId, entry.seq) }] } satisfies ClientMessage));
+    return true;
+  }
+
+  /**
+   * A worktree lane this share carries now whose past has not gone up (it was there before the project was shared
+   * with its worktrees, or had a link of its own until now): what it has up to where this share is goes up first, once.
+   * Each entry under a new number of this room's (`outFor`); one sent before keeps its number, which the room skips.
+   * Kept per canvas; a lane that stops being carried is forgotten, so it catches up again if it comes back.
+   */
+  async #catchUpWorktrees(ws: WebSocket): Promise<boolean> {
+    const key = `share-worktrees:${this.config.canvasId}`;
+    let known: string[] = [];
+    try { known = (JSON.parse(this.#store.meta(key) ?? '[]') as unknown[]).filter((id): id is string => typeof id === 'string'); } catch { known = []; }
+    const members = this.config.laneId ? this.members() : [];
+    const fresh = members.filter((id) => !known.includes(id) && !own(this.#store.state.lanes, id)?.retiredAt);
+    const kept = known.filter((id) => members.includes(id));
+    if (!fresh.length) { if (kept.length !== known.length) this.#store.setMeta(key, JSON.stringify(kept)); return true; }
+    for (const laneId of fresh) {
+      const upTo = this.#sent;
+      for (const entry of this.#store.since(0)) {
+        if (entry.seq > upTo) break;
+        if (entry.op.type === 'work.updated' || entry.op.type === 'capture.updated') continue;
+        if (!projectOp(entry.op, laneId, this.#store.state, this.#removed, this.config.host)) continue;
+        if (!await this.#send(entry, ws)) return false;
+      }
+      kept.push(laneId);
+      this.#store.setMeta(key, JSON.stringify(kept));
+    }
+    return true;
   }
 
   /**

@@ -14,7 +14,8 @@ export function shareStep(state: ShareState | undefined, started: boolean): Shar
   if (phase === 'other') return { say: `${state?.project ?? 'Another project'} is waiting for its approval. Finish or cancel that first, then run avec share again.`, stop: true };
   if (phase === 'waiting' && state?.url) return { say: `Open this in a browser where you are signed in, and choose the canvas to share:\n  ${state.url}\nWaiting for you to agree…`, wait: true };
   if (phase === 'starting' || phase === 'linked') return { wait: true };
-  if (phase === 'error') return { say: state?.problem ?? 'Sharing could not start. Run avec share again.', stop: true };
+  // A link that failed or expired before this run: a new one. One that failed in this run: said, and stopped.
+  if (phase === 'error') return started ? { say: state?.problem ?? 'Sharing could not start. Run avec share again.', stop: true } : state?.resume ? { say: 'Sharing this project is paused. Resume it with Share on the project in the canvas (avec open).', stop: true } : { start: true };
   // Idle. Paused by its owner: only they resume it, where they paused it.
   if (state?.resume) return { say: 'Sharing this project is paused. Resume it with Share on the project in the canvas (avec open).', stop: true };
   if (started) return { say: 'Sharing was cancelled.', stop: true };

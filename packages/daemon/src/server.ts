@@ -48,12 +48,12 @@ import { WARM_IDLE_MS, warmLaneStays } from './capture/web-warm.ts';
 import { routeInventory } from './routes.ts';
 import { currentWebCapture, pendingWebSnapshots, webSnapshotSubjects, webSubjectKey } from './capture/web-budget.ts';
 import { WebProjects } from './web.ts';
-import { Share, type ShareConfig } from './share.ts';
+import { carriesWorktree, Share, sharesWorktrees, type ShareConfig } from './share.ts';
 import { Levels } from './levels.ts';
 /** What the owner of a shared project commits, together. */
 const PROJECT_FILES = ['.avec/project.json', '.avec/.gitignore'];
 import { Comparisons } from './compare.ts';
-import { ShareLink, forgetShareConfig, projectShare, savedShares, saveShareConfig } from './share-link.ts';
+import { ShareLink, forgetShareConfig, keepUnlink, projectShare, savedShares, saveShareConfig } from './share-link.ts';
 import { readProjectFile, writeProjectFile } from './project-file.ts';
 import { clearOldStills, convertStills, type Converted } from './keep.ts';
 import { rescaleHelper } from './rescale.ts';
@@ -966,7 +966,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // its next start: until then hand edits make no versions and the other agent cannot take work.
   // Lanes whose folder is gone (a worktree removed) are retired at the same pace, and once at start.
   lanes.retireGone();
-  // Projects an older Avec made for a worktree or second clone of a project this Mac has become lanes under it, once.
+  // Projects an older Avec made for a worktree of a project this Mac has become lanes under it, once.
   lanes.foldDuplicates();
   // A retired project's round copy (round-copy.ts) goes with it.
   const tidyRounds = () => { void rounds.tidy(localLanes().map((l) => l.id)).then((gone) => { if (gone) console.log(`${new Date().toISOString()} cleared ${gone} round cop${gone === 1 ? 'y' : 'ies'} of retired projects`); }, () => undefined); };
@@ -1309,13 +1309,32 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (share?.ownerStale) { activateShare(share.config); share = shares.get(laneId)?.share; }
         // One link is made at a time: another project waiting on its approval holds this one back until it is done.
         const other = !share && ['starting', 'waiting'].includes(link.state.phase) && link.laneId !== laneId;
-        // A worktree lane is shared into its project's canvas, as a lane of it, with a link of its own (its Stop never
-        // touches the project's): never to a canvas of its own. Not a duplicate an older Avec shared by itself.
-        const parent = lane.project && !lanes.wasFolded(laneId) ? own(store.state.lanes, lane.project) : undefined;
-        const parentShare = parent ? shares.get(parent.id)?.share.config : undefined;
-        const parentCanvas = parentShare && !parentShare.paused ? parentShare : undefined;
-        const of = parent ? { of: { id: parent.id, title: parent.title, ...(parentCanvas ? { url: `${parentCanvas.url}/c/${encodeURIComponent(parentCanvas.canvasId)}` } : {}) } } : {};
-        if (req.method === 'GET' && !action) return json(res, 200, { ...of, ...(other
+        // A worktree lane goes to its project's canvas through the project's own link, as a lane of it: all of them,
+        // or with `shareWorktrees` off the ones its owner adds here. Never a link or a host of its own (one host for
+        // this Mac on a canvas), and nothing here touches the project's share but its list. A duplicate an older Avec
+        // shared by itself, or a worktree an older Avec linked to a canvas of its own, keeps that link (below).
+        const parent = lane.project && !share && !projectShare(store.dir, laneId) ? own(store.state.lanes, lane.project) : undefined;
+        if (parent) {
+          const parentConfig = shares.get(parent.id)?.share.config ?? projectShare(store.dir, parent.id);
+          const live = !!parentConfig && !parentConfig.paused && shares.has(parent.id);
+          const carried = !!parentConfig && carriesWorktree(parentConfig, laneId);
+          const of = { id: parent.id, title: parent.title, ...(parentConfig ? { url: `${parentConfig.url}/c/${encodeURIComponent(parentConfig.canvasId)}` } : {}), ...(parentConfig?.paused ? { paused: true as const } : {}), ...(live ? { live: true as const } : {}), ...(carried ? { carried: true as const } : {}), ...(parentConfig && sharesWorktrees(parentConfig) ? { auto: true as const } : {}) };
+          if (req.method === 'GET' && !action) return json(res, 200, { phase: 'idle', of });
+          if (req.method === 'POST' && action) {
+            if (!isOwner(req)) return json(res, 403, { error: OWNER_ONLY });
+            if (action === 'cancel') return json(res, 200, { ok: true });
+            if (!parentConfig) return json(res, 409, { error: `Share ${parent.title} first: its worktrees go to its canvas with it.` });
+            if (sharesWorktrees(parentConfig)) return json(res, 409, { error: action === 'start' ? `It is on ${parent.title}’s canvas already, with its project.` : `It goes with ${parent.title}: stop sharing ${parent.title} to take it off.` });
+            if (action === 'start' && parentConfig.paused) return json(res, 409, { error: `Resume sharing ${parent.title} first.` });
+            const list = (parentConfig.worktrees ?? []).filter((id) => id !== laneId);
+            const next: ShareConfig = { ...parentConfig, worktrees: action === 'start' ? [...list, laneId] : list };
+            if (!next.worktrees!.length) delete next.worktrees;
+            saveShareConfig(store.dir, next);
+            if (live) activateShare(next);
+            return json(res, 200, { ok: true });
+          }
+        }
+        if (req.method === 'GET' && !action) return json(res, 200, other
           ? { phase: 'other', project: own(store.state.lanes, link.laneId ?? '')?.title ?? 'another project' }
           : share ? { phase: 'shared', url: `${share.config.url}/c/${encodeURIComponent(share.config.canvasId)}`, ...(isOwner(req) ? share.status : openStatus(share.status)), ...(() => {
             // The files that make other checkouts of the repository join this canvas, and keep Avec's ignore file out
@@ -1323,26 +1342,36 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
             const commit = lane ? notCommitted(lane.repoRoot, PROJECT_FILES) : [];
             return commit.length ? { commit } : {};
           })() }
-          : { ...(link.laneId === laneId ? link.state : { phase: 'idle' }), resume: !!projectShare(store.dir, laneId) }) });
+          : { ...(link.laneId === laneId ? link.state : { phase: 'idle' }), resume: !!projectShare(store.dir, laneId) });
         if (req.method === 'POST' && action) {
           if (other) return json(res, 409, { error: 'Another project is waiting for its approval on avec.dev. Finish or cancel that first.' });
           if (!req.headers['content-type']?.startsWith('application/json')) return json(res, 415, { error: 'Expected JSON.' });
           const asked = await readJson(req).catch(() => ({} as Record<string, unknown>));
+          // A worktree lane never gets a link of its own; one kept from an older Avec resumes or stops, nothing more.
+          if (action === 'start' && lane.project && !share && !projectShare(store.dir, laneId)) return json(res, 409, { error: 'A worktree goes to its project’s canvas with its project.' });
           // To a canvas of its own: the project's repository is another than its canvas holds (share.ts REPO_OTHER).
           // Its link there is closed in the room (later, if the room cannot be reached) and forgotten here, never resumed.
-          if (action === 'start' && parent && (asked.own === true || (!share && !projectShare(store.dir, laneId) && !parentCanvas))) {
-            return json(res, 409, { error: asked.own === true ? 'A worktree is shared only to its project’s canvas.' : `Share ${parent.title} first: this worktree joins its canvas.` });
-          }
-          if (action === 'start' && asked.own === true) {
+          if (action === 'start' && asked.own === true && !lane.project) {
             const old = share?.config ?? projectShare(store.dir, laneId);
             if (share) deactivateShare(laneId);
             link.start(laneId, undefined, lane.repoRoot, true, old);
             forgetShareConfig(store.dir, laneId);
           } else if (action === 'start') { if (!share) {
             const saved = projectShare(store.dir, laneId);
+            const wanted = readProjectFile(lane.repoRoot, rooms)?.canvas;
+            // A worktree of it already linked to that canvas (an older Avec's): the project takes that link over, so
+            // this Mac keeps one name there and the worktree stays on the canvas, now as a lane of the project.
+            const adopt = !saved && wanted ? savedShares(store.dir).find((c) => c.canvasId === wanted && c.laneId && own(store.state.lanes, c.laneId)?.project === laneId) : undefined;
             if (saved) { const config = { ...saved, paused: false }; saveShareConfig(store.dir, config); activateShare(config); }
-            else if (parentCanvas) link.start(laneId, parentCanvas.canvasId, lane.repoRoot, false, undefined, parentCanvas.canvasId);
-            else link.start(laneId, readProjectFile(lane.repoRoot, rooms)?.canvas, lane.repoRoot);
+            else if (adopt) {
+              if (shares.has(adopt.laneId!)) deactivateShare(adopt.laneId!);
+              forgetShareConfig(store.dir, adopt.laneId!);
+              store.setMeta(`duplicate-share-kept:${adopt.laneId}`, 'stop');
+              const { worktrees: _w, ...rest } = adopt;
+              const config = { ...rest, laneId, paused: false };
+              saveShareConfig(store.dir, config); activateShare(config);
+            }
+            else link.start(laneId, wanted, lane.repoRoot);
           } }
           else if (action === 'cancel') link.cancel();
           else { if (link.laneId === laneId) link.cancel(); if (share) { lanes.keepOwner(share.config.canvasId); saveShareConfig(store.dir, { ...share.config, paused: true }); deactivateShare(laneId); } }
@@ -2146,7 +2175,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // from such a room), or for an older all-projects link given to this daemon (tests).
   devices.sharedOn = (canvasId) => {
     const to = [...shares.entries()].filter(([, s]) => s.share.config.canvasId === canvasId);
-    return to.length && !to.some(([key]) => key === '*') ? to.map(([key]) => key) : undefined;
+    // A project's worktree lanes it carries there too (share.ts `includes`): what comes down about them is that canvas's.
+    return to.length && !to.some(([key]) => key === '*') ? to.flatMap(([key, s]) => [key, ...s.share.members()]) : undefined;
   };
   // This Mac's stills against its repository's base, through the room of that repository's canvas (compare.ts).
   const comparisons = new Comparisons(store, lanes, (canvasId) => shareOn(canvasId));
@@ -2165,6 +2195,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const key = config.laneId ?? '*';
     deactivateShare(key);
     const share = new Share(store, lanes, config, me.id, chats, conversations);
+    // A worktree its owner shared with a link of its own (before worktrees went with their project) keeps that link.
+    // Or the room holds it under a name of this Mac's it no longer uses there (`oneHostPerCanvas`).
+    share.hasOwnLink = (laneId) => laneId !== config.laneId && (shares.has(laneId) || !!projectShare(store.dir, laneId) || oldHostLanes(config.canvasId).includes(laneId));
     // Someone on the shared canvas: what they have in view, and the sizes they chose. Only an order and a wish for this
     // Mac's own drawing; the Duo is never booted for it.
     share.onInView = (laneId, from, keys) => { hot.inView(laneId, hintKeys(own(store.state.maps, laneId), keys.filter((k) => k.length <= 300)), `room:${from}`); wanted(laneId); };
@@ -2194,8 +2227,37 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     try { writeProjectFile(lane.repoRoot, { canvas: config.canvasId, room: config.url }); } catch (error) { console.error(`${new Date().toISOString()} ${lane.title}: could not write .avec/project.json: ${error instanceof Error ? error.message : error}`); }
     if (lane.repo !== config.canvasId) store.append({ kind: 'system' }, { type: 'lane.registered', lane: { ...lane, repo: config.canvasId } });
   };
+  /**
+   * One host for this Mac on a canvas. A worktree lane's own link to the canvas its project's link goes to (an older
+   * Avec's, from when a worktree was taken for a project) gives this Mac a second name there, and whichever welcome
+   * came last would decide whose levels count. That link is forgotten here and closed in the room with its own token;
+   * the project's is never touched. The room holds the lane under that other name, so the project's link leaves it
+   * be (share.ts `#member`): it stays on the canvas as it was. Who this Mac is there is the project's name again.
+   */
+  const oneHostPerCanvas = (): void => {
+    const saved = savedShares(store.dir);
+    for (const config of saved) {
+      const lane = own(store.state.lanes, config.laneId ?? '');
+      const project = lane?.project ? saved.find((c) => c.laneId === lane.project && c.canvasId === config.canvasId) : undefined;
+      if (!lane || !project) continue;
+      if (shares.has(lane.id)) deactivateShare(lane.id);
+      if (made?.laneId === lane.id) made.cancel();
+      keepUnlink(store.dir, config);
+      forgetShareConfig(store.dir, lane.id);
+      store.setMeta(`duplicate-share-kept:${lane.id}`, 'stop');
+      store.setMeta(`old-host-lanes:${config.canvasId}`, JSON.stringify([...new Set([...oldHostLanes(config.canvasId), lane.id])]));
+      for (const key of [`identity:${config.canvasId}`, ...(store.meta('canvasId') === config.canvasId ? ['identity'] : [])]) {
+        try { const you = JSON.parse(store.meta(key) ?? 'null') as { host?: string } | null; if (you?.host === config.host) store.setMeta(key, JSON.stringify({ ...you, host: project.host })); } catch { /* Not readable: the next welcome writes it. */ }
+      }
+      console.log(`${new Date().toISOString()} ${lane.title}: its own link to the canvas its project shares to was closed; the project's link is this Mac's one name there`);
+    }
+    lanes.loadHere(me.id);
+  };
+  const oldHostLanes = (canvasId: string): string[] => { try { const list = JSON.parse(store.meta(`old-host-lanes:${canvasId}`) ?? '[]') as unknown; return Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []; } catch { return []; } };
   const rooms = options.rooms ?? process.env.AVEC_ROOMS ?? 'https://avec.dev';
-  const link = new ShareLink(store.dir, rooms, activateShare);
+  let made: ShareLink | undefined;
+  oneHostPerCanvas();
+  const link = made = new ShareLink(store.dir, rooms, (config) => { activateShare(config); oneHostPerCanvas(); });
   // Every project's saved link that is not paused, and a link given to this daemon. Legacy all-project links must be
   // scoped explicitly before they can resume.
   const saved = options.share ? [options.share] : savedShares(store.dir);
