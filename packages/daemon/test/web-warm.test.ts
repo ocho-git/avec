@@ -1,4 +1,7 @@
 import test from 'node:test';
+// These tests are about what is kept warm and what is taken cold, not priority (priority.test.ts): Chromium lowered
+// to the efficiency cores misses a page's own deadline on a busy Mac.
+process.env.AVEC_PRIORITY = 'normal';
 import assert from 'node:assert/strict';
 import { createServer, type ServerResponse } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, utimesSync } from 'node:fs';
@@ -9,6 +12,7 @@ import { once } from 'node:events';
 import { chromium } from 'playwright';
 import type { Lane, ScreenMap } from '@avec/protocol';
 import { captureWeb } from '../src/capture/web.ts';
+import { closeBrowser, launchTracked } from '../src/capture/web-warm.ts';
 import { webSubjectKey } from '../src/capture/web-budget.ts';
 import { WarmPages, landed, relevant, bounded, warmLaneStays, MAX_WARM_PAGES, MAX_WARM_TOTAL, WARM_IDLE_MS, type Warm } from '../src/capture/web-warm.ts';
 import { WebProjects } from '../src/web.ts';
@@ -151,8 +155,9 @@ test('a web lane with hot reload keeps what is in view open, shoots it after the
       assert.equal(other.count(lane.id), 0);
     } finally { await other.close(); }
   } finally {
+    server.closeAllConnections(); server.close();
     await pages.close();
-    store.close(); server.closeAllConnections(); await new Promise<void>((r) => server.close(() => r()));
+    store.close();
     rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true });
   }
 });
@@ -308,4 +313,24 @@ test('a preview whose own server exits by itself says so, and its warm pages clo
     assert.equal(pages.count(lane.id), 0);
     assert.ok(f.closed.value);
   } finally { await runtime.close(); rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a browser whose close never ends is killed, so neither a round nor a test waits on it forever', { skip: !existsSync(chromium.executablePath()) }, async () => {
+  const browser = await launchTracked(() => chromium.launch({ headless: true }));
+  const disconnected = new Promise<void>((resolve) => browser.on('disconnected', () => resolve()));
+  // A close that hangs: the real one is never called.
+  browser.close = () => new Promise<void>(() => {});
+  const started = Date.now();
+  await closeBrowser(browser, 300);
+  assert.ok(Date.now() - started < 3000);
+  await disconnected;
+  assert.equal(browser.isConnected(), false);
+});
+
+test('warm pages, once closed, start no browser again', async () => {
+  let launched = 0;
+  const pages = new WarmPages(async () => { launched++; throw new Error('no browser in this test'); });
+  await pages.close();
+  await assert.rejects(pages.browser());
+  assert.equal(launched, 0);
 });

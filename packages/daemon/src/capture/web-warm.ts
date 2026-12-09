@@ -3,6 +3,7 @@
 // version's still of such a page is then shot as soon as the update has landed: no load, no steps, no fonts.
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
+import { execFile } from 'node:child_process';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { avecGitAsync } from '../git.ts';
 import { trackRequests } from './web-quiet.ts';
@@ -128,8 +129,41 @@ export function warmLaneStays(lane: { retiredAt?: number } | undefined, running:
   return !!lane && !lane.retiredAt && running && lastInView !== undefined && now - lastInView < WARM_IDLE_MS;
 }
 
+/** How long closing a browser may take before its processes are killed: a close that never ends held rounds and tests. */
+export const BROWSER_CLOSE_MS = 10_000;
+const browserPids = new WeakMap<Browser, number[]>();
+
+/** The Chromium processes this process started directly. */
+function chromiumChildren(): Promise<number[]> {
+  return new Promise((resolve) => execFile('/bin/ps', ['-A', '-o', 'pid=,ppid=,comm='], { maxBuffer: 10_000_000, timeout: 5000 }, (error, stdout) => resolve(error ? [] : stdout.trim().split('\n').flatMap((line) => {
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/);
+    return m && Number(m[2]) === process.pid && /chrom|headless_shell/i.test(m[3]!) ? [Number(m[1])] : [];
+  }))));
+}
+
+/** Launches a browser and records which processes are its own, so a close that hangs can end them. */
+export async function launchTracked(launch: () => Promise<Browser>): Promise<Browser> {
+  const before = new Set(await chromiumChildren());
+  const browser = await launch();
+  browserPids.set(browser, (await chromiumChildren()).filter((pid) => !before.has(pid)));
+  return browser;
+}
+
+/** Closes a browser, at most `ms`; then its own processes (as recorded at launch) are killed. */
+export async function closeBrowser(browser: Browser, ms = BROWSER_CLOSE_MS): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const closed = await Promise.race([
+    browser.close().then(() => true, () => true),
+    new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), ms); }),
+  ]);
+  clearTimeout(timer);
+  if (closed) return;
+  for (const pid of browserPids.get(browser) ?? []) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+}
+
 export class WarmPages {
   #browser?: Promise<Browser>;
+  #closed = false;
   #pages = new Map<string, Map<string, Warm>>();
   #hung = new Map<string, number>();
   readonly #launch: () => Promise<Browser>;
@@ -137,7 +171,8 @@ export class WarmPages {
 
   /** The one browser warm pages live in, started when first needed. */
   browser(): Promise<Browser> {
-    this.#browser ??= this.#launch().then((browser) => { browser.on('disconnected', () => { this.#browser = undefined; this.#stopAll(); }); return browser; }, (error) => { this.#browser = undefined; throw error; });
+    if (this.#closed) return Promise.reject(new Error('Warm pages are closed.'));
+    this.#browser ??= launchTracked(this.#launch).then((browser) => { browser.on('disconnected', () => { this.#browser = undefined; this.#stopAll(); }); return browser; }, (error) => { this.#browser = undefined; throw error; });
     return this.#browser;
   }
 
@@ -199,7 +234,8 @@ export class WarmPages {
   async close(): Promise<void> {
     const browser = this.#browser;
     this.#browser = undefined;
+    this.#closed = true;
     this.#stopAll();
-    if (browser) await browser.then((b) => b.close()).catch(() => {});
+    if (browser) await browser.then((b) => closeBrowser(b)).catch(() => {});
   }
 }
