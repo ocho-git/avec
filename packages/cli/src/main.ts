@@ -19,6 +19,7 @@ import { RELEASE_PUBLIC_KEY } from '../../daemon/src/release-key.ts';
 import { adoptPrevious, swapReleases } from './release-links.ts';
 import { agentSpecFor, clearRestarts, installLaunchAgent, launchAgentCurrent, launchAgentFile, launchAgentServes, loadLaunchAgent, pauseBeforeRestart, removeLaunchAgent, removeOldLaunchAgent, runByLaunchd, unloadLaunchAgent, type AgentSpec } from './launch-agent.ts';
 import { codexReady } from '../../daemon/src/codex/fetch.ts';
+import { shareStep, type ShareState } from './share-cli.ts';
 
 /** The same line the daemon says wherever a new project's gate is met. */
 const FIRST_BUILD_WAITS = 'Its first build waits for your yes on the canvas, in your own browser.';
@@ -308,7 +309,7 @@ try {
       const started = await ensureDaemon();
       const agent = process.argv.includes('--codex') ? 'codex' : 'claude';
       const body = (await api('/lanes', { cwd: process.cwd(), agent })) as Lane;
-      console.log(`${started ? 'Started Avec. ' : ''}Project "${body.title}" on branch ${body.branch}.`);
+      console.log(`${started ? 'Started Avec. ' : ''}${body.project ? `Lane "${body.title}" of its project` : `Project "${body.title}"`} on branch ${body.branch}.`);
       // --no-start: register only. A project's map holds its own commands, so a checkout Avec has not seen before
       // runs none of them until its owner says yes (the Claude plugin's /avec asks).
       const waits = (body as Lane & { firstBuildWaits?: boolean }).firstBuildWaits === true;
@@ -481,31 +482,28 @@ try {
     }
     case 'share': {
       await ensureDaemon();
-      const sharingLane = await api('/lanes', { cwd: process.cwd() }) as Lane;
-      // avec share [address]: link this Mac to a shared canvas. Its owner agrees in a signed-in browser;
-      // this Mac is then handed a secret of its own, kept in the daemon's folder and readable only by them.
-      const rooms = (process.argv[3] ?? process.env.AVEC_ROOMS ?? 'https://avec.dev').replace(/\/+$/, '');
-      const ask = async (path: string, sent: unknown) => fetch(`${rooms}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(sent), signal: AbortSignal.timeout(15_000) });
-      const started = await ask('/api/link/start', { name: hostname().replace(/\.local$/, '') });
-      if (!started.ok) throw new Error(`${rooms} did not answer (${started.status}).`);
-      const link = (await started.json()) as { device: string; user: string; url: string; expires: number };
-      console.log(`Open this in a browser where you are signed in, and choose the canvas to share:\n  ${link.url}\nWaiting for you to agree…`);
-      if (!process.env.AVEC_NO_OPEN) spawn('open', [link.url], { stdio: 'ignore', detached: true }).unref();
-      let linked: { host: string; token: string; canvas: string; owner: { name: string } } | undefined;
-      while (!linked && Date.now() < link.expires) {
+      const here = await api('/lanes', { cwd: process.cwd() }) as Lane;
+      // One canvas per repository: a worktree shares as its project, never with a canvas of its own.
+      const projectId = here.project ?? here.id;
+      if (here.project) console.log(`${here.title} is a worktree of a project on this Mac: it shares as that project.`);
+      if (process.argv[3]) console.log(`avec share takes no address now: Avec shares to ${process.env.AVEC_ROOMS ?? 'https://avec.dev'}. Start it with AVEC_ROOMS set to use another.`);
+      const route = `/projects/${encodeURIComponent(projectId)}/share`;
+      const stateOf = () => api(route) as Promise<ShareState>;
+      let started = false, said = '';
+      const until = Date.now() + 20 * 60_000;
+      for (;;) {
+        const step = shareStep(await stateOf(), started);
+        if ('start' in step) { await api(`${route}/start`, {}); started = true; continue; }
+        if (step.say && step.say !== said) {
+          console.log(step.say);
+          said = step.say;
+          const url = /https?:\/\/\S+/.exec(step.say)?.[0];
+          if ('wait' in step && url && !process.env.AVEC_NO_OPEN) spawn('open', [url], { stdio: 'ignore', detached: true }).unref();
+        }
+        if ('stop' in step) break;
+        if (Date.now() > until) throw new Error('Nobody agreed in time. Run `avec share` again.');
         await new Promise((r) => setTimeout(r, 2000));
-        const answer = await ask('/api/link/collect', { device: link.device });
-        if (answer.status === 200) linked = (await answer.json()) as typeof linked;
-        else if (answer.status !== 202) throw new Error('The link ran out or was used. Run `avec share` again.');
       }
-      if (!linked) throw new Error('Nobody agreed in time. Run `avec share` again.');
-      mkdirSync(home, { recursive: true });
-      writeFileSync(join(home, 'share.json'), JSON.stringify({ laneId: sharingLane.id, url: rooms, canvasId: linked.canvas, host: linked.host, token: linked.token }, null, 2), { mode: 0o600 });
-      chmodSync(join(home, 'share.json'), 0o600);
-      // The daemon reads this when it starts.
-      await stopDaemon();
-      await ensureDaemon();
-      console.log(`This Mac now shares its projects as ${linked.owner.name}:\n  ${rooms}/c/${linked.canvas}`);
       break;
     }
     case 'pull': {

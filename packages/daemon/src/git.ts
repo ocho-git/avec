@@ -215,6 +215,13 @@ export function commonDir(root: string): string | undefined {
   return locate(root)?.common;
 }
 
+/** The main checkout of a linked worktree: the folder whose own `.git` is the shared git folder. None for a bare one. */
+export function mainCheckoutOf(root: string): string | undefined {
+  const at = locate(root);
+  if (!at || at.gitDir === at.common || basename(at.common) !== '.git') return undefined;
+  const main = dirname(at.common);
+  return locate(main)?.gitDir === at.common ? main : undefined;
+}
 /** Whether a checkout is a linked worktree: its own git folder is not the repository's shared one. */
 export function isLinkedWorktree(root: string): boolean {
   const at = locate(root);

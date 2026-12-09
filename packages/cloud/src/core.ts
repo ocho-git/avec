@@ -3,7 +3,7 @@
 // Kept apart so it runs, and is tested, in plain Node.
 import {
   LogGapError, STATE_RULES, admit, apply, emptyState, forViewer, fromHost, onDefaultBranch, replay,
-  type Actor, type CanvasState, type Id, type LogEntry, type Op, type ServerMessage,
+  type Actor, type CanvasState, type Id, type Lane, type LogEntry, type Op, type ServerMessage,
 } from '@avec/protocol';
 
 export type Person = Actor & { kind: 'person' };
@@ -108,7 +108,21 @@ export const APPROVAL_SIGN_IN_MS = 24 * 3600_000;
 /** A lane may come onto a default branch, and be dated, at most this often: a flapping base is held back. */
 const MAX_DATINGS = 3, DATING_WINDOW_MS = 10 * 60_000;
 
+/** What the directory holds of a Mac's link: whose it is, to which canvas, and whether it was revoked. */
+export type HostRecord = { person: Id; canvas: string; revoked: boolean };
+
+/**
+ * Whether a lane another Mac registered here may move to `host`, which registers it by the same id now: both Macs are
+ * the same person's by the directory (not by anything a Mac sent), the old one was linked to this canvas and its link
+ * is revoked (so nothing more comes from it), and the room holds the lane for that person. Never anyone else's lane.
+ */
+export function mayHandOver(lane: Lane | undefined, from: HostRecord | undefined, owner: Person, canvasId: string): boolean {
+  return !!lane && !!from && from.revoked && from.person === owner.id && from.canvas === canvasId && lane.owner === owner.id;
+}
+
 export class Room {
+  /** How far a host's entries were looked at here: claims are read only after it (protocol `laneClaims`). */
+  markOf(host: Id): number { return this.#marks.get(host) ?? 0; }
   /** When each lane was dated lately (`#dateLanes`), in memory: a room that wakes starts again. */
   #datings = new Map<Id, number[]>();
   /** When each lane that kept its date (held back) was first seen off a default branch, in memory as `#datings` is. */
@@ -375,13 +389,13 @@ export class Room {
    * One it may not send is refused and skipped; the rest still go in, since a host's later entries do not
    * depend on our view of an earlier one.
    */
-  forward(host: Id, owner: Person, entries: LogEntry[], now: number = Date.now(), canvasOwner = false): { reply: ServerMessage; appended: LogEntry[]; refused: { seq: number; reason: string }[]; retry?: true } {
+  forward(host: Id, owner: Person, entries: LogEntry[], now: number = Date.now(), canvasOwner = false, handOver?: ReadonlyMap<Id, Id>): { reply: ServerMessage; appended: LogEntry[]; refused: { seq: number; reason: string }[]; retry?: true } {
     const appended: LogEntry[] = [], refused: { seq: number; reason: string }[] = [];
     let upTo = this.#marks.get(host) ?? 0;
     for (const entry of [...entries].sort((a, b) => a.seq - b.seq)) {
       if (entry.seq <= upTo) continue;
       upTo = entry.seq;
-      const taken = fromHost(entry, this.state, host, owner, now, canvasOwner, this.canvasId);
+      const taken = fromHost(entry, this.state, host, owner, now, canvasOwner, this.canvasId, handOver);
       if (typeof taken === 'string') {
         refused.push({ seq: entry.seq, reason: taken });
         this.#marks.set(host, upTo); // Looked at and turned down: not asked for again, after a sleep too.

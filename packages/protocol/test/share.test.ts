@@ -586,3 +586,15 @@ test('Ask mine instead: at most twenty threads are asked instead of any one', ()
   for (let i = 0; i < 20; i++) assert.equal(typeof take({ at: 3, actor: anna, op: open(`th_ask${String(i).padStart(5, '0')}`, 'lane_annaapp1', anna, 'th_jip00001') }, 'host_anna', anna), 'object');
   assert.equal(typeof take({ at: 3, actor: anna, op: open('th_ask99999', 'lane_annaapp1', anna, 'th_jip00001') }, 'host_anna', anna), 'string');
 });
+
+test('a Mac names as a lane’s project only a lane of its own on that canvas; anything else shows as a project', () => {
+  const state = emptyState();
+  const lane = (id: string, extra: Partial<Lane> = {}): Lane => ({ id, title: id, platform: 'web', platforms: ['web'], repoRoot: `/x/${id}`, branch: 'main', owner: 'p', agent: 'claude', createdAt: 0, ...extra });
+  const take = (host: string, l: Lane) => { const got = fromHost({ seq: 1, at: 1, actor: { kind: 'system' }, op: { type: 'lane.registered', lane: l } }, state, host, jip); assert.notEqual(typeof got, 'string', String(got)); apply(state, { ...(got as Omit<LogEntry, 'seq'>), seq: Object.keys(state.lanes).length + 1 }); return state.lanes[l.id]!; };
+  take('host_jip', lane('lane_autoiq'));
+  take('host_anna', lane('lane_annas1'));
+  assert.equal(take('host_jip', lane('lane_worktree', { project: 'lane_autoiq' })).project, 'lane_autoiq', 'its own project: a lane of it');
+  assert.equal(take('host_jip', lane('lane_sneaky', { project: 'lane_annas1' })).project, undefined, 'another Mac’s project: not under it');
+  assert.equal(take('host_jip', lane('lane_nested', { project: 'lane_worktree' })).project, undefined, 'a lane is no project');
+  assert.equal(take('host_jip', lane('lane_nowhere', { project: 'lane_missing' })).project, undefined);
+});

@@ -87,10 +87,21 @@ export class Store {
     this.#db.exec('pragma journal_mode = wal');
     this.#db.exec('create table if not exists log (seq integer primary key, at integer not null, actor text not null, op text not null)');
     this.#db.exec('create table if not exists meta (key text primary key, value text not null)');
+    // The stills a canvas's room has taken from this Mac: what a still may be compared with there (share.ts).
+    this.#db.exec('create table if not exists stills_up (canvas text not null, frame text not null, primary key (canvas, frame))');
     // The numbers this log's entries go up to each canvas's room under: one count per room, so a room learns nothing of
     // what else happened on this Mac (other projects, other rooms) from gaps between them.
     this.#db.exec('create table if not exists outgoing (canvas text not null, out integer not null, local integer not null, primary key (canvas, out))');
-    this.#db.exec('create unique index if not exists outgoing_local on outgoing (canvas, local)');
+    // `host`: which of this Mac's names in that room sent it. Two shares to one room (a second clone joined its canvas)
+    // each resume from their own; rows from before it was kept ('') count for each.
+    // In one step, and every start: an older Avec run in between makes its one-name index again.
+    this.#db.exec('begin immediate');
+    try {
+      if (!(this.#db.prepare('pragma table_info(outgoing)').all() as { name: string }[]).some((column) => column.name === 'host')) this.#db.exec("alter table outgoing add column host text not null default ''");
+      this.#db.exec('drop index if exists outgoing_local');
+      this.#db.exec('create unique index if not exists outgoing_host_local on outgoing (canvas, host, local)');
+      this.#db.exec('commit');
+    } catch (error) { this.#db.exec('rollback'); throw error; }
     // Browsers the owner trusts, decided on this Mac. Never filled from the room.
     this.#db.exec('create table if not exists devices (id text primary key, person text not null, name text not null, key text not null, trusted_at integer not null)');
     // `room`: set on entries that were born in a shared room and copied down, to the room's number for them.
@@ -167,13 +178,66 @@ export class Store {
    * The number an entry of this log goes up to a canvas's room under: the one it had, or the next. The first after a
    * room that counted by this log's own numbers (before rooms were counted apart) comes after the last it holds.
    */
-  outFor(canvas: string, local: number): number {
-    const had = this.#db.prepare('select out from outgoing where canvas = ? and local = ?').get(canvas, local) as { out: number } | undefined;
+  outFor(canvas: string, local: number, host = ''): number {
+    // Only a number this very name sent it under. A row from before names were kept may be another name's, and an
+    // entry sent again under a number the room already counted for this name would be skipped without a word.
+    const had = this.#db.prepare('select out from outgoing where canvas = ? and local = ? and host = ?').get(canvas, local, host) as { out: number } | undefined;
     if (had) return had.out;
+    // One count per room, whichever name sends: each name's own numbers still only grow, which is all the room needs.
+    // Past the floor too: a room that counted more for this Mac than these rows show (`localFor`) skips anything under it.
     const top = this.#db.prepare('select max(out) as out from outgoing where canvas = ?').get(canvas) as { out: number | null };
-    const out = (top.out ?? Number(this.meta(`out-base:${canvas}`) ?? 0)) + 1;
-    this.#db.prepare('insert into outgoing (canvas, out, local) values (?, ?, ?)').run(canvas, out, local);
+    const out = Math.max(top.out ?? 0, Number(this.meta(`out-base:${canvas}`) ?? 0)) + 1;
+    this.#db.prepare('insert into outgoing (canvas, out, local, host) values (?, ?, ?, ?)').run(canvas, out, local, host);
     return out;
+  }
+
+  /**
+   * A new number for an entry sent again through this name (share.ts handover): past every number this room was given,
+   * never its old one, which the room counted and would skip without a word.
+   */
+  renumberOut(canvas: string, local: number, host: string): number {
+    const top = this.#db.prepare('select max(out) as out from outgoing where canvas = ?').get(canvas) as { out: number | null };
+    const out = Math.max(top.out ?? 0, Number(this.meta(`out-base:${canvas}`) ?? 0)) + 1;
+    this.#db.prepare('delete from outgoing where canvas = ? and local = ? and host = ?').run(canvas, local, host);
+    this.#db.prepare('insert into outgoing (canvas, out, local, host) values (?, ?, ?, ?)').run(canvas, out, local, host);
+    return out;
+  }
+  /** Whether an entry went up to a canvas's room under another name of this Mac (or before names were kept). */
+  sentElsewhere(canvas: string, local: number, host: string): boolean {
+    return !!this.#db.prepare('select 1 from outgoing where canvas = ? and local = ? and host != ? limit 1').get(canvas, local, host);
+  }
+  /**
+   * Whether a canvas's room has taken a still from this Mac, under any of its names. Read by key; the stills that went
+   * up before this was kept are found once per canvas, from what went up (a still alone or a group of them).
+   */
+  stillUp(canvas: string, frame: string): boolean {
+    if (this.meta(`stills-up:${canvas}`) === undefined) {
+      // By the start of the entry (`{"type":"frame…`), not by reading each one: a long log is read in well under a second.
+      const rows = this.#db.prepare(`select log.op as op from outgoing join log on log.seq = outgoing.local where outgoing.canvas = ? and substr(log.op, 1, 14) = '{"type":"frame'`).all(canvas) as { op: string }[];
+      this.stillsUp(canvas, rows.flatMap((row) => { const op = JSON.parse(row.op) as Op; return op.type === 'frame.captured' || op.type === 'frames.captured' ? framesOf(op).map((f) => f.id ?? '').filter(Boolean) : []; }));
+      this.setMeta(`stills-up:${canvas}`, 'kept');
+    }
+    return !!this.#db.prepare('select 1 from stills_up where canvas = ? and frame = ?').get(canvas, frame);
+  }
+  /** Stills a canvas's room has taken. */
+  stillsUp(canvas: string, frames: readonly string[]): void {
+    const insert = this.#db.prepare('insert or ignore into stills_up (canvas, frame) values (?, ?)');
+    this.#db.exec('begin');
+    try { for (const frame of frames) insert.run(canvas, frame); this.#db.exec('commit'); } catch (error) { this.#db.exec('rollback'); throw error; }
+  }
+  /** Another room under this canvas's name: it has none of the stills the last one had. */
+  forgetStillsUp(canvas: string): void {
+    this.#db.prepare('delete from stills_up where canvas = ?').run(canvas);
+    this.setMeta(`stills-up:${canvas}`, 'kept');
+  }
+  /** The furthest entry of this log that went up to a canvas's room under a name (`''`: before names were kept). */
+  lastOut(canvas: string, host: string): number | undefined {
+    return (this.#db.prepare('select max(local) as local from outgoing where canvas = ? and host = ?').get(canvas, host) as { local: number | null }).local ?? undefined;
+  }
+
+  /** The number an entry went up to a canvas's room under through this name, if it went up. */
+  outHad(canvas: string, local: number, host = ''): number | undefined {
+    return (this.#db.prepare('select out from outgoing where canvas = ? and local = ? and host = ?').get(canvas, local, host) as { out: number } | undefined)?.out;
   }
 
   /**
@@ -181,10 +245,23 @@ export class Store {
    * that holds entries this log never numbered for it counted by this log's own numbers: they are the same, and the
    * next one goes up after them.
    */
-  localFor(canvas: string, out: number): number {
+  localFor(canvas: string, out: number, host = ''): number {
     if (out <= 0) return 0;
-    const row = this.#db.prepare('select local from outgoing where canvas = ? and out <= ? order by out desc limit 1').get(canvas, out) as { local: number } | undefined;
-    if (row) return row.local;
+    // A room that counted more for this Mac than any row here (rows lost, or numbered by this log's own numbers): the
+    // next number goes past its count, or the room would skip it without a word.
+    const top = (this.#db.prepare('select max(out) as out from outgoing where canvas = ?').get(canvas) as { out: number | null }).out;
+    if (top !== null && out > top && out > Number(this.meta(`out-base:${canvas}`) ?? 0)) this.setMeta(`out-base:${canvas}`, String(out));
+    // The furthest this name's own entries got (entries sent again later, a worktree lane catching up in share.ts,
+    // carry older numbers), never another name's: what another share sent says nothing of what this one did.
+    const own = (this.#db.prepare('select max(local) as local from outgoing where canvas = ? and host = ? and out <= ?').get(canvas, host, out) as { local: number | null }).local;
+    // Rows from before names were kept (''): two shares on one canvas wrote them alike. The room's number for this name
+    // is one this name sent, so the row with exactly that number is provably its own; nothing else there is.
+    const exact = (this.#db.prepare("select local from outgoing where canvas = ? and host = '' and out = ?").get(canvas, out) as { local: number } | undefined)?.local;
+    if (own !== null || exact !== undefined) return Math.max(own ?? 0, exact ?? 0);
+    // Older rows, none provably its own: as far as they got up to the room's count. Never from the start: the room drops
+    // only what it counted, so entries without an id of their own (messages, grants, maps) would show twice.
+    const legacy = (this.#db.prepare("select max(local) as local from outgoing where canvas = ? and host = '' and out <= ?").get(canvas, out) as { local: number | null }).local;
+    if (legacy !== null) return legacy;
     const base = Number(this.meta(`out-base:${canvas}`) ?? 0);
     if (!base && !(this.#db.prepare('select 1 from outgoing where canvas = ? limit 1').get(canvas))) this.setMeta(`out-base:${canvas}`, String(out));
     return Math.min(out, base || out);
@@ -347,6 +424,30 @@ export class Store {
       }
     }
     return entry;
+  }
+
+  /**
+   * What a lane is now, as entries of this log up to `upTo`: its latest record, and unless `recordOnly` its latest map,
+   * its current version and the stills of that version, in order. Looked up by SQLite, not read whole into memory: a
+   * worktree joining a shared canvas costs the same on a log of years as on a new one.
+   */
+  currentOf(laneId: string, upTo: number, recordOnly = false): LogEntry[] {
+    type Row = { seq: number; at: number; actor: string; op: string; room: number | null };
+    const one = (type: string, path: string) => this.#db.prepare(`select seq, at, actor, op, room from log where seq <= ? and room is null and instr(op, ?) > 0 and json_extract(op, '$.type') = ? and json_extract(op, ?) = ? order by seq desc limit 1`).get(upTo, laneId, type, path, laneId) as Row | undefined;
+    const rows: Row[] = [];
+    const record = one('lane.registered', '$.lane.id');
+    if (record) rows.push(record);
+    if (!recordOnly) {
+      const map = one('map.updated', '$.laneId');
+      if (map) rows.push(map);
+      const version = one('version.created', '$.version.laneId');
+      if (version) {
+        rows.push(version);
+        const versionId = (JSON.parse(version.op) as { version: { id: string } }).version.id;
+        rows.push(...this.#db.prepare(`select seq, at, actor, op, room from log where seq <= ? and seq > ? and room is null and instr(op, ?) > 0 and json_extract(op, '$.type') = 'frames.captured' order by seq`).all(upTo, version.seq, JSON.stringify(versionId)) as Row[]);
+      }
+    }
+    return rows.sort((a, b) => a.seq - b.seq).map((r) => ({ seq: r.seq, at: r.at, actor: JSON.parse(r.actor) as Actor, op: JSON.parse(r.op) as Op }));
   }
 
   /** Entries after `seq`, in order. */

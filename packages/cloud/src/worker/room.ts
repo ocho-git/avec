@@ -4,8 +4,8 @@
 // The room sleeps whenever nobody is sending anything, sockets still open, and costs nothing while it does.
 // So: no timers, nothing kept only in memory that matters, and pings answered without waking up.
 import { DurableObject } from 'cloudflare:workers';
-import { DEFAULT_RUNG, RUNGS, own, emptyProgress, isRung, levelOn, maySeeChat, parseClientMessage, progressOf, rungOfByte, type Progress, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
-import { Room, closes, splitParts, type RoomStorage, type Who } from '../core.ts';
+import { DEFAULT_RUNG, RUNGS, own, emptyProgress, isRung, laneClaims, levelOn, maySeeChat, parseClientMessage, progressOf, rungOfByte, type Progress, type LogEntry, type Rung, type ServerMessage } from '@avec/protocol';
+import { Room, closes, mayHandOver, splitParts, type RoomStorage, type Who } from '../core.ts';
 import { coverOf, sameGlance, type Glance } from '../glance.ts';
 import { compose, due } from '../mail.ts';
 import { directory, type Env } from './auth.ts';
@@ -56,6 +56,8 @@ interface Row extends Record<string, SqlStorageValue> {
 const SNAPSHOT_PART = 500_000;
 
 export class CanvasRoom extends DurableObject<Env> {
+  /** Per Mac, the forward that waits on the directory for a lane handover: the next one from that Mac waits for it. */
+  #forwarding = new Map<string, Promise<void>>();
   #room: Room | undefined;
   /** What the directory was last told about this canvas, and when (glance.ts). */
   #told: { glance: Glance; at: number } | undefined;
@@ -676,7 +678,34 @@ export class CanvasRoom extends DurableObject<Env> {
         if (a?.ready && a.who.kind === 'person' && lane?.host === who.host && maySeeChat(room.state, lane, a.who.person.id)) this.#send(ws, { t: 'chatWant', laneId: lane.id, person: a.who.person.id, to: a.conn });
       }
     } else if (message.t === 'forward') {
-      const { reply, appended, refused, retry } = room.forward(who.host, who.owner, message.entries, Date.now(), who.role === 'owner');
+      // A lane another Mac of this person registered here, whose link was revoked, moves to this one (core.ts
+      // `mayHandOver`), as the directory has both links. Looked up only when a batch claims one: then this Mac's
+      // forwards wait for each other, so a later batch never overtakes this one while it waits.
+      const claims = laneClaims(message.entries, room.state, who.host, who.owner.id, room.markOf(who.host));
+      let handOver: Map<string, string> | undefined, chain: Promise<void> | undefined;
+      if (claims.length) {
+        const before = this.#forwarding.get(who.host) ?? Promise.resolve();
+        let done!: () => void;
+        const mine = new Promise<void>((resolve) => { done = resolve; });
+        this.#forwarding.set(who.host, chain = before.then(() => mine));
+        await before;
+        try {
+          const dir = directory(this.env);
+          handOver = new Map<string, string>();
+          // One lookup per Mac moved from, however many lanes it held.
+          const records = new Map<string, Awaited<ReturnType<typeof dir.hostRecord>>>();
+          for (const claim of claims) {
+            if (!records.has(claim.from)) records.set(claim.from, await dir.hostRecord(claim.from).catch(() => undefined));
+            // Checked again as it applies (protocol `fromHost`): the lane must still be under that Mac then.
+            if (mayHandOver(room.state.lanes[claim.laneId], records.get(claim.from), who.owner, attached.canvasId)) handOver.set(claim.laneId, claim.from);
+          }
+        } finally { done(); }
+      } else {
+        const pending = this.#forwarding.get(who.host);
+        if (pending) await pending;
+      }
+      const { reply, appended, refused, retry } = room.forward(who.host, who.owner, message.entries, Date.now(), who.role === 'owner', handOver);
+      if (chain && this.#forwarding.get(who.host) === chain) this.#forwarding.delete(who.host);
       for (const no of refused) console.warn(`canvas ${attached.canvasId}: refused entry ${no.seq} from ${who.host}: ${no.reason}`);
       this.#send(ws, reply);
       this.#broadcast(room, appended);

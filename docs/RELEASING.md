@@ -124,6 +124,13 @@ label of its own (`dev.avec.daemon.<hash>`, so a test can never touch the owner'
   welcome). Not covered: a real room's welcome, signed actions from a room page, permissions given to others, and hot
   reload actually running (that needs a simulator or a web preview).
 
+## Rolling back below 0.6 (not yet released)
+
+From 0.6, what a Mac sent to a canvas is kept per name it has there. A Mac that shares two projects to one canvas can
+send the same entry under both names. 0.5.x then fails at start once, making its one-name index again (`outgoing_local`).
+So once two projects of one Mac share a canvas, do not roll back below 0.6. A worktree moving to its project's link
+never causes this: it goes up under a record of its own, and nothing it sent under its old name is sent again.
+
 ## Dry run (7 December 2026, with a throwaway key)
 
 Everything above up to publishing was run end to end with a key made only for the test and deleted after, never the

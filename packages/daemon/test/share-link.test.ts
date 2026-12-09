@@ -234,17 +234,17 @@ test('to its own canvas: a waiting ask is asked anew with new=1, and the old lin
   assert.equal(link.state.phase === 'waiting' && link.state.oldLinkOpen, undefined);
   link.cancel();
   // A link kept over a month is let go untried; several are tried at once, not one after another.
-  writeFileSync(kept, JSON.stringify([{ url: 'https://room.test', token: 'stale', since: Date.now() - 31 * 86_400_000 }, { url: 'https://room.test', token: 'a', since: Date.now() }, { url: 'https://room.test', token: 'b', since: Date.now() }]));
+  writeFileSync(kept, JSON.stringify([{ url: 'https://room.test', token: 'stale', since: Date.now() - 31 * 86_400_000 }, { url: 'https://room.test', token: 'a', since: Date.now() }, { url: 'https://room.test', token: 'b', since: Date.now() }, { url: 'https://room.test', token: 'move', host: 'host_m', move: true, since: Date.now() - 90 * 86_400_000 }]));
   const asked: string[] = [], said: string[] = [];
   const log = console.log;
   console.log = (line: string) => said.push(line);
   const together = flushUnlinks(home, (async (_: unknown, init?: RequestInit) => { asked.push(new Headers(init?.headers).get('authorization')!); await new Promise((r) => setTimeout(r, 50)); return new Response('{}', { status: 502 }); }) as typeof fetch);
   await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(asked.sort(), ['Bearer a', 'Bearer b'], 'both asked before either answered; the stale one not at all');
+  assert.deepEqual(asked.sort(), ['Bearer a', 'Bearer b', 'Bearer move'], 'all asked before any answered; the stale one not at all, a lane’s move however old');
   console.log = log;
-  assert.equal(await together, 2);
+  assert.equal(await together, 3);
   assert.equal(said.filter((l) => /never closed by room\.test; no longer tried/.test(l)).length, 1, 'the dropped one is said, once');
-  assert.deepEqual((JSON.parse(readFileSync(kept, 'utf8')) as { token: string }[]).map((u) => u.token), ['a', 'b']);
+  assert.deepEqual((JSON.parse(readFileSync(kept, 'utf8')) as { token: string }[]).map((u) => u.token), ['a', 'b', 'move']);
 });
 
 test('links given up before a restart are closed as the daemon starts, with no share asked for', async (t) => {

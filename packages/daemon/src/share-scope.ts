@@ -37,9 +37,11 @@ export function lanesOfOp(op: Op, state: CanvasState, removed: Map<string, strin
  * Fail closed: only operations belonging to this project may leave its Mac. `offeredHere`: whether a browser was
  * offered on this project's canvas, so what this Mac says about a browser goes only to the room that showed it.
  */
-export function projectOp(op: Op, laneId: string, state: CanvasState, removed: Map<string, string>, host?: string, offeredHere?: (deviceId: string) => boolean): boolean {
+export function projectOp(op: Op, laneId: string | ((id: string) => boolean), state: CanvasState, removed: Map<string, string>, host?: string, offeredHere?: (deviceId: string) => boolean): boolean {
   const lanes = lanesOfOp(op, state, removed);
-  if (lanes !== 'none') return lanes.length > 0 && lanes.every((id) => id === laneId);
+  // One lane, or the lanes a share carries (its project and that project's worktree lanes, share.ts `includes`).
+  const ours = (id: string | undefined) => id !== undefined && (typeof laneId === 'string' ? id === laneId : laneId(id));
+  if (lanes !== 'none') return lanes.length > 0 && lanes.every(ours);
   switch (op.type) {
     case 'grant.changed': return op.host === host;
     case 'member.removed': return false; // The room's alone: a Mac never sends it up.

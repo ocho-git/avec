@@ -45,6 +45,8 @@ export class ShareLink {
     });
     return closing;
   }
+  /** Tries the kept links again now (a lane waits on one to move over, server.ts `settleMoves`). */
+  retryClose(): Promise<void> { return this.#closeOld(); }
   /** For tests: the background close in flight, if any. */
   get closingOld(): Promise<void> { return this.#closing ?? Promise.resolve(); }
 
@@ -131,7 +133,8 @@ export function forgetShareConfig(home: string, laneId: string): void {
 const UNLINK = 'unlink-pending.json';
 /** Kept this long at most: a link the room has not closed in a month is left to its owner, who can stop sharing. */
 const UNLINK_DAYS = 30;
-type Unlink = { url: string; token: string; since: number };
+/** `host`: the name the link had in its room. `move`: a lane waits on it to move to its project's link (server.ts). */
+type Unlink = { url: string; token: string; since: number; host?: string; move?: true };
 function readUnlinks(home: string): Unlink[] {
   try {
     const list = JSON.parse(readFileSync(join(home, UNLINK), 'utf8')) as unknown;
@@ -145,19 +148,29 @@ function writeUnlinks(home: string, list: Unlink[]): void {
   writeFileSync(file + '.tmp', JSON.stringify(list), { mode: 0o600 });
   chmodSync(file + '.tmp', 0o600); renameSync(file + '.tmp', file);
 }
-export function keepUnlink(home: string, config: ShareConfig): void {
+/** Whether the link a room knew as `host` is still waiting to be closed there. */
+export function unlinkPending(home: string, host: string): boolean {
+  return readUnlinks(home).some((u) => u.host === host);
+}
+/**
+ * Keeps a link to close in its room with its own token. `move`: a lane waits on it to move to its project's link, so it
+ * is tried for as long as it takes, never given up after a month.
+ */
+export function keepUnlink(home: string, config: ShareConfig, move = false): void {
   if (!config.token) return;
   const list = readUnlinks(home);
-  if (!list.some((u) => u.token === config.token)) writeUnlinks(home, [...list, { url: config.url, token: config.token, since: Date.now() }]);
+  const had = list.find((u) => u.token === config.token);
+  if (had) { if (move && !had.move) writeUnlinks(home, list.map((u) => (u === had ? { ...u, move: true as const, host: config.host } : u))); return; }
+  writeUnlinks(home, [...list, { url: config.url, token: config.token, since: Date.now(), host: config.host, ...(move ? { move: true as const } : {}) }]);
 }
 /** Closes every kept link the room will answer for; returns how many are still open. */
 export async function flushUnlinks(home: string, request: typeof fetch = fetch): Promise<number> {
   const oldest = Date.now() - UNLINK_DAYS * 86_400_000;
   const all = readUnlinks(home);
-  const stale = all.filter((u) => u.since <= oldest);
+  const stale = all.filter((u) => u.since <= oldest && !u.move);
   for (const u of stale) console.log(`${new Date().toISOString()} a link given up ${UNLINK_DAYS} days ago was never closed by ${new URL(u.url).host}; no longer tried`);
-  if (stale.length) writeUnlinks(home, all.filter((u) => u.since > oldest));
-  const list = all.filter((u) => u.since > oldest);
+  if (stale.length) writeUnlinks(home, all.filter((u) => !stale.includes(u)));
+  const list = all.filter((u) => !stale.includes(u));
   if (!list.length) return 0;
   // All at once: a slow room costs one wait, not one per link.
   const closed = await Promise.all(list.map((u) => request(new URL(u.url).origin + '/api/host/unlink', { method: 'POST', headers: { authorization: `Bearer ${u.token}` }, signal: AbortSignal.timeout(10_000), redirect: 'error' }).then((r) => r.ok, () => false)));

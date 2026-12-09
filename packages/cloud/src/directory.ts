@@ -524,6 +524,12 @@ export class Directory {
     return (await this.#sql.first<{ id: string; canvas: string; person: string }>('select id, canvas, person from hosts where token_hash = ?', await hashSecret(token))) ?? undefined;
   }
 
+  /** A Mac's link as the directory holds it, revoked or not (core.ts `mayHandOver`). */
+  async hostRecord(hostId: string): Promise<{ person: string; canvas: string; revoked: boolean } | undefined> {
+    const row = await this.#sql.first<{ person: string; canvas: string; revoked_at: number | null }>('select person, canvas, revoked_at from hosts where id = ?', hostId);
+    return row ? { person: row.person, canvas: row.canvas, revoked: row.revoked_at !== null } : undefined;
+  }
+
   /** A person's own linked Macs, with the Avec each last said it runs (migration 0010) where known. */
   async hostsOf(personId: string): Promise<{ id: string; name: string; canvas: string; version?: string }[]> {
     const rows = await this.#versionTolerant(

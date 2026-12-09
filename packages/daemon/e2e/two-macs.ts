@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { apply, emptyState } from '@avec/protocol';
 import { heldChange, heldLine, requestLine, requestState } from '../../canvas/src/model/asks.ts';
-import { firstProject, projectLabel } from '../../canvas/src/model/projects.ts';
+import { firstProject, projectLabel, roomProjects, switcherProjects } from '../../canvas/src/model/projects.ts';
 import { checkoutFrames, compareWithBase, distanceOf, foldOf, whoOf } from '../../canvas/src/model/together.ts';
 
 const REPO = new URL('../../../', import.meta.url).pathname;
@@ -337,6 +337,14 @@ try {
   const picture = await fetch(`${ROOM}/c/${canvas.id}/images/${frame.op.frame.image.hash}?host=${jipShare.host}`, { headers: { cookie: anna.cookie } });
   check('the friend\'s page gets the project and its still, and can load the picture', picture.ok && (picture.headers.get('content-type') ?? '').startsWith('image/'), `${picture.status}`);
   check('the friend\'s page is not told the owner\'s chat', !annaRoom.got.some((m) => m.t === 'chat' || m.t === 'chatStatus'));
+  // A worktree of the shared project (a Claude chat's) reaches the canvas with it, as a lane of it, not as a project.
+  const kitchenWt = join(scratch, 'kitchen-wt');
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'claude/order-now', kitchenWt], { cwd: kitchen.root, stdio: 'ignore' });
+  const wtLane = await owner(jipMac, 'POST', '/lanes', { cwd: kitchenWt, agent: 'claude' });
+  const wtAtRoom = await annaRoom.find('the project\'s worktree lane', (e) => e.op.type === 'lane.registered' && e.op.lane.id === wtLane.id, 20_000);
+  const wtState = emptyState();
+  for (const e of annaRoom.entries()) apply(wtState, e);
+  check('a worktree of the shared project reaches the friend as a lane of it, never as a project or with its path', wtAtRoom.op.lane.project === laneId && !wtAtRoom.op.lane.repoRoot.includes('/') && !roomProjects(wtState.lanes).some((l: any) => l.id === wtLane.id) && switcherProjects(wtState.lanes, () => 'Jip').some((o) => o.value === wtLane.id && o.label.startsWith('Kitchen · ')), JSON.stringify(wtAtRoom.op.lane));
 
   // The owner's chat in the project, idle and listening for comments (the Stop hook's long poll).
   const claude = new StubClaude(jipMac, kitchen.root);
