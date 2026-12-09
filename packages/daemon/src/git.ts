@@ -15,7 +15,6 @@ import { type Stats, chmodSync, closeSync, constants, fstatSync, openSync, readS
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DEFAULT_BRANCHES, MAX_ALL_ROOTS, MAX_DISTANCE, MAX_REPO_ROOTS, type ChangedFile, type RepoClaim } from '@avec/protocol';
-import { lowered } from './priority.ts';
 
 /** Git by absolute path: never whichever `git` comes first on the daemon's PATH. */
 export const GIT = ['/opt/homebrew/bin/git', '/usr/local/bin/git', '/usr/bin/git'].find((path) => existsSync(path)) ?? '/usr/bin/git';
@@ -272,7 +271,7 @@ export async function repoClaim(root: string): Promise<RepoClaim> {
   const key = `${at.common}\0${head}`;
   const kept = claims.get(key);
   if (kept) return kept;
-  const roots = (args: string[]) => new Promise<string[] | undefined>((done) => execFile(...lowered(GIT, ['--no-pager', 'rev-list', ...args, '--max-parents=0', head]), { cwd: at.root, env: cleanEnv({ GIT_DIR: at.gitDir }), encoding: 'utf8', maxBuffer: 1_000_000, timeout: 20_000 }, (error, stdout) => done(error ? undefined : stdout.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(l)))));
+  const roots = (args: string[]) => new Promise<string[] | undefined>((done) => execFile(GIT, (['--no-pager', 'rev-list', ...args, '--max-parents=0', head]), { cwd: at.root, env: cleanEnv({ GIT_DIR: at.gitDir }), encoding: 'utf8', maxBuffer: 1_000_000, timeout: 20_000 }, (error, stdout) => done(error ? undefined : stdout.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(l)))));
   // The root HEAD's first-parent line starts from is the repository's own: it always goes in, whatever else the
   // history merged, so a history with more roots than the cap still matches the canvas it was made for.
   const [first, all] = await Promise.all([roots(['--first-parent']), roots([])]);
@@ -301,7 +300,7 @@ export async function repoAllClaim(root: string): Promise<RepoClaim> {
   const key = `${at.common}\0${head}`;
   const kept = allClaims.get(key);
   if (kept && Date.now() - kept.at < 60_000) return kept.claim;
-  const roots = (args: string[]) => new Promise<string[] | undefined>((done) => execFile(...lowered(GIT, ['--no-pager', 'rev-list', '--max-parents=0', ...args]), { cwd: at.root, env: cleanEnv({ GIT_DIR: at.gitDir }), encoding: 'utf8', maxBuffer: 4_000_000, timeout: 20_000 }, (error, stdout) => done(error ? undefined : stdout.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(l)))));
+  const roots = (args: string[]) => new Promise<string[] | undefined>((done) => execFile(GIT, (['--no-pager', 'rev-list', '--max-parents=0', ...args]), { cwd: at.root, env: cleanEnv({ GIT_DIR: at.gitDir }), encoding: 'utf8', maxBuffer: 4_000_000, timeout: 20_000 }, (error, stdout) => done(error ? undefined : stdout.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(l)))));
   // Local branches and tags, and HEAD: never remotes, notes, stashes or other worktrees' HEADs, which a project that
   // only has the canvas's repository as a remote would otherwise share roots with. Past the cap, HEAD's first-parent
   // root first, then in git's walk order.
@@ -561,8 +560,9 @@ function execSync(step: Step, maxBuffer = 500_000_000): string {
 function execAsync(step: Step, maxBuffer = 500_000_000, timeout = 0): Promise<string> {
   repair(step);
   return new Promise((done, fail) => {
-    const [file, argv] = lowered(GIT, ['--no-pager', ...step.args]);
-    const child = execFile(file, argv, { cwd: step.cwd, env: step.env, encoding: 'utf8', maxBuffer, timeout }, (error, stdout, stderr) => {
+    // Git runs at normal priority, also for background work: its calls are short, and a throttled one would hold up
+    // what someone waits on behind it (measured: 7 ms a call normally, 41 ms lowered).
+    const child = execFile(GIT, ['--no-pager', ...step.args], { cwd: step.cwd, env: step.env, encoding: 'utf8', maxBuffer, timeout }, (error, stdout, stderr) => {
       if (error) return fail(Object.assign(error, { stderr, stdout }));
       done(stdout);
     });
@@ -838,8 +838,7 @@ function blob(root: string, oid: string): Promise<Buffer> {
   const { env } = avecEnv(root, false);
   const step: Step = { args: ['cat-file', 'blob', oid], env, cwd: gitHome() };
   repair(step);
-  const [file, argv] = lowered(GIT, ['--no-pager', ...step.args]);
-  return new Promise((done, fail) => execFile(file, argv, { cwd: step.cwd, env, encoding: 'buffer', maxBuffer: 500_000_000 }, (error, out) => (error ? fail(error) : done(out))));
+  return new Promise((done, fail) => execFile(GIT, ['--no-pager', ...step.args], { cwd: step.cwd, env, encoding: 'buffer', maxBuffer: 500_000_000 }, (error, out) => (error ? fail(error) : done(out))));
 }
 
 /**
