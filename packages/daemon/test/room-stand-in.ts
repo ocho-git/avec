@@ -13,7 +13,9 @@ export async function standInRoom(canvasId: string, links: Record<string, Link>)
   const sockets = new Map<string, Set<WebSocket>>();
   const refused: { host: string; seq: number; reason: string }[] = [];
   const dialled: string[] = [];
-  const state = { unlinkFails: false, revokeOnUnlink: true };
+  // `silent`: takes what comes, answers nothing. `drop`: takes so many more forwards, loses the next so many (as a line
+  // that died with them on it), then drops the line.
+  const state: { unlinkFails: boolean; revokeOnUnlink: boolean; silent: boolean; drop?: { take: number; lose: number } } = { unlinkFails: false, revokeOnUnlink: true, silent: false };
   const record = (hostId: string) => { const link = Object.values(links).find((l) => l.host === hostId); return link && { person: link.person.id, canvas: canvasId, revoked: !!link.revoked }; };
   const server = createServer((req, res) => {
     if (req.method === 'POST' && req.url === '/api/host/unlink') {
@@ -38,10 +40,15 @@ export async function standInRoom(canvasId: string, links: Record<string, Link>)
         const message = JSON.parse(String(raw)) as { t: string; have?: number; entries?: LogEntry[]; lanes?: string[] };
         if (message.t === 'host') for (const answer of room.hostHello(link.host, message.have ?? 0, link.person)) ws.send(JSON.stringify(answer));
         else if (message.t === 'forward') {
+          if (state.drop && state.drop.take <= 0) {
+            if (--state.drop.lose <= 0) { state.drop = undefined; for (const open of sockets.get(link.host) ?? []) open.terminate(); }
+            return;
+          }
+          if (state.drop) state.drop.take--;
           const handOver = new Map(laneClaims(message.entries!, room.state, link.host, link.person.id, room.markOf(link.host)).filter((c) => mayHandOver(room.state.lanes[c.laneId], record(c.from), link.person, canvasId)).map((c) => [c.laneId, c.from] as const));
           const result = room.forward(link.host, link.person, message.entries!, Date.now(), false, handOver);
           for (const no of result.refused) refused.push({ host: link.host, ...no });
-          ws.send(JSON.stringify(result.reply));
+          if (!state.silent) ws.send(JSON.stringify(result.reply));
         } else if (message.t === 'listening') room.setListening(link.host, message.lanes ?? []);
       });
     });

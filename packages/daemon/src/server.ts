@@ -1296,7 +1296,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (req.method === 'POST' && dupRoute[1]) {
           const laneId = dupRoute[1], listed = duplicateShares().find((d) => d.laneId === laneId);
           if (!listed) return json(res, 404, { error: 'That canvas is not waiting for a choice.' });
-          if ('kind' in listed && listed.kind === 'parked') { retryMove(laneId, listed.canvas); return json(res, 200, { ok: true }); }
+          const parked = 'kind' in listed && listed.kind === 'parked';
+          if (parked !== (dupRoute[2] === 'retry')) return json(res, 409, { error: parked ? 'That lane waits to be tried again.' : 'That canvas is not waiting to be tried again.' });
+          if (parked) { retryMove(laneId, listed.canvas); return json(res, 200, { ok: true }); }
           if ('kind' in listed && listed.kind === 'promoted') {
             const ownLink = projectShare(store.dir, laneId)!;
             const projectLink = savedShares(store.dir).find((c) => promotedOf(c)?.id === laneId);
@@ -1365,6 +1367,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (req.method === 'GET' && !action) return json(res, 200, other
           ? { phase: 'other', project: own(store.state.lanes, link.laneId ?? '')?.title ?? 'another project' }
           : share ? { phase: 'shared', url: `${share.config.url}/c/${encodeURIComponent(share.config.canvasId)}`, ...(isOwner(req) ? share.status : openStatus(share.status)), ...(() => {
+            // A project promoted from a lane with a link of its own to this canvas: held until the room hands it over.
+            const handover = handoverOf(laneId, share.config.canvasId);
+            if (handover?.s === 'parked') return { parked: handover.reason ?? 'The room turned it down.' };
+            return store.meta(`moving:${laneId}`) !== undefined || (handover && handover.s !== 'done') ? { moving: true as const } : {};
+          })(), ...(() => {
             // The files that make other checkouts of the repository join this canvas, and keep Avec's ignore file out
             // of every checkout's uncommitted count: one commit, by the owner, when they choose.
             const commit = lane ? notCommitted(lane.repoRoot, PROJECT_FILES) : [];
@@ -2347,8 +2354,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (!move.host || !move.canvas) { console.error(`${new Date().toISOString()} ${key}: unreadable, the lane stays held`); continue; }
       if (unlinkPending(store.dir, move.host)) continue;
       const laneId = key.slice('moving:'.length);
-      // Due before the move is forgotten: a crash in between leaves both, and the next start settles it again.
-      if (store.meta(`handed-over:${move.canvas}:${laneId}`) === undefined) store.setMeta(`handed-over:${move.canvas}:${laneId}`, JSON.stringify({ s: 'due', since: Date.now() } satisfies Handover));
+      // Due before the move is forgotten: a crash in between leaves both, and the next start settles it again. Once the
+      // room has taken it, the lane's entries go up from where its old link stopped (`from`; from the start, skipping
+      // what went up under any name, when that link's rows are from before names were kept).
+      if (store.meta(`handed-over:${move.canvas}:${laneId}`) === undefined) store.setMeta(`handed-over:${move.canvas}:${laneId}`, JSON.stringify({ s: 'due', since: Date.now(), from: store.lastOut(move.canvas, move.host) ?? 0 } satisfies Handover));
       store.deleteMeta(key);
       settled = true;
     }

@@ -87,6 +87,8 @@ export class Store {
     this.#db.exec('pragma journal_mode = wal');
     this.#db.exec('create table if not exists log (seq integer primary key, at integer not null, actor text not null, op text not null)');
     this.#db.exec('create table if not exists meta (key text primary key, value text not null)');
+    // The stills a canvas's room has taken from this Mac: what a still may be compared with there (share.ts).
+    this.#db.exec('create table if not exists stills_up (canvas text not null, frame text not null, primary key (canvas, frame))');
     // The numbers this log's entries go up to each canvas's room under: one count per room, so a room learns nothing of
     // what else happened on this Mac (other projects, other rooms) from gaps between them.
     this.#db.exec('create table if not exists outgoing (canvas text not null, out integer not null, local integer not null, primary key (canvas, out))');
@@ -204,12 +206,33 @@ export class Store {
   sentElsewhere(canvas: string, local: number, host: string): boolean {
     return !!this.#db.prepare('select 1 from outgoing where canvas = ? and local = ? and host != ? limit 1').get(canvas, local, host);
   }
-  /** The stills that went up to a canvas's room, under any name of this Mac: what a still may be compared with there. */
-  stillsSent(canvas: string): Set<string> {
-    const rows = this.#db.prepare("select log.op as op from outgoing join log on log.seq = outgoing.local where outgoing.canvas = ? and json_extract(log.op, '$.type') = 'frames.captured'").all(canvas) as { op: string }[];
-    const ids = new Set<string>();
-    for (const row of rows) for (const frame of framesOf(JSON.parse(row.op) as Op)) if (frame.id) ids.add(frame.id);
-    return ids;
+  /**
+   * Whether a canvas's room has taken a still from this Mac, under any of its names. Read by key; the stills that went
+   * up before this was kept are found once per canvas, from what went up (a still alone or a group of them).
+   */
+  stillUp(canvas: string, frame: string): boolean {
+    if (this.meta(`stills-up:${canvas}`) === undefined) {
+      // By the start of the entry (`{"type":"frame…`), not by reading each one: a long log is read in well under a second.
+      const rows = this.#db.prepare(`select log.op as op from outgoing join log on log.seq = outgoing.local where outgoing.canvas = ? and substr(log.op, 1, 14) = '{"type":"frame'`).all(canvas) as { op: string }[];
+      this.stillsUp(canvas, rows.flatMap((row) => { const op = JSON.parse(row.op) as Op; return op.type === 'frame.captured' || op.type === 'frames.captured' ? framesOf(op).map((f) => f.id ?? '').filter(Boolean) : []; }));
+      this.setMeta(`stills-up:${canvas}`, 'kept');
+    }
+    return !!this.#db.prepare('select 1 from stills_up where canvas = ? and frame = ?').get(canvas, frame);
+  }
+  /** Stills a canvas's room has taken. */
+  stillsUp(canvas: string, frames: readonly string[]): void {
+    const insert = this.#db.prepare('insert or ignore into stills_up (canvas, frame) values (?, ?)');
+    this.#db.exec('begin');
+    try { for (const frame of frames) insert.run(canvas, frame); this.#db.exec('commit'); } catch (error) { this.#db.exec('rollback'); throw error; }
+  }
+  /** Another room under this canvas's name: it has none of the stills the last one had. */
+  forgetStillsUp(canvas: string): void {
+    this.#db.prepare('delete from stills_up where canvas = ?').run(canvas);
+    this.setMeta(`stills-up:${canvas}`, 'kept');
+  }
+  /** The furthest entry of this log that went up to a canvas's room under a name (`''`: before names were kept). */
+  lastOut(canvas: string, host: string): number | undefined {
+    return (this.#db.prepare('select max(local) as local from outgoing where canvas = ? and host = ?').get(canvas, host) as { local: number | null }).local ?? undefined;
   }
 
   /** The number an entry went up to a canvas's room under through this name, if it went up. */

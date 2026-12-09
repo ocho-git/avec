@@ -379,6 +379,7 @@ test('a move the room keeps turning down is parked with its reason, shown on the
     const count = room.refused.length;
     await pause(500);
     assert.equal(room.refused.length, count, 'parked: not tried again by itself');
+    assert.equal((await fetch(`http://127.0.0.1:${d.port}/duplicate-shares/${lane.id}/keep`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': d.ownerKey }, body: '{}' })).status, 409, 'a parked move is only tried again');
     links.t_wt!.revoked = true;
     assert.equal((await fetch(`http://127.0.0.1:${d.port}/duplicate-shares/${lane.id}/retry`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': d.ownerKey }, body: '{}' })).status, 200);
     await wait('taken over after trying again', () => room.room.state.lanes[lane.id]?.host === 'host_pppp');
@@ -426,5 +427,75 @@ test('a moving worktree off its project’s history stays due, and moves once ba
     sh(wtDir, 'git', 'checkout', '-q', '-b', 'back', 'main');
     await lanesAt(d, wtDir);
     await wait('handed over once back on the project’s history', () => room.room.state.lanes[lane.id]?.host === 'host_pppp' && room.room.state.lanes[lane.id]?.branch === 'back');
+  } finally { await d.close(); room.close(); }
+});
+
+const shot = (id: string, laneId: string, versionId: string, from?: string) => ({ id, laneId, versionId, subject: { screenId: 'home' }, source: 'web', title: 'Home', image: { hash: createHash('sha256').update(id).digest('hex').slice(0, 32), width: 10, height: 10, scale: 1 }, regions: [], capturedAt: 1, ...(from ? { change: { fromFrameId: from, boxes: [], ratio: 0.1 } } : {}) });
+
+test('stills alone (a hot preview’s) and in groups keep their before/after with each other, across a restart; only one against a still never sent loses it', async () => {
+  const main = repo('Stills'), home = temp('home');
+  const room = await standInRoom('c_kitchen', { t_p: { host: 'host_pppp', person: jip } });
+  let d = await startDaemon({ port: 0, home, tidyStills: false });
+  let project: Lane;
+  try { owned(d); project = await lanesAt(d, main); link(home, project.id, room.url, 't_p', 'host_pppp'); } finally { await d.close(); }
+  d = await startDaemon({ port: 0, home, tidyStills: false });
+  const v = (): string => Object.values(d.store.state.versions).find((x) => x.laneId === project.id)!.id;
+  try {
+    await wait('the project', () => !!room.room.state.lanes[project.id]);
+    d.store.append({ kind: 'system' }, { type: 'frame.captured', frame: shot('f_alone001', project.id, v()) } as never);
+    d.store.append({ kind: 'system' }, { type: 'frames.captured', common: {}, frames: [shot('f_group001', project.id, v(), 'f_alone001')] } as never);
+    d.store.append({ kind: 'system' }, { type: 'frame.captured', frame: shot('f_alone002', project.id, v(), 'f_group001') } as never);
+    await wait('all three', () => !!room.room.state.frames.f_alone002);
+  } finally { await d.close(); }
+  d = await startDaemon({ port: 0, home, tidyStills: false });
+  try {
+    d.store.append({ kind: 'system' }, { type: 'frame.captured', frame: shot('f_alone003', project.id, v(), 'f_alone002') } as never);
+    d.store.append({ kind: 'system' }, { type: 'frame.captured', frame: shot('f_alone004', project.id, v(), 'f_nowhere01') } as never);
+    await wait('after the restart', () => !!room.room.state.frames.f_alone004);
+    const frames = room.room.state.frames;
+    assert.equal(frames.f_group001?.change?.fromFrameId, 'f_alone001', 'a group against a still that went alone');
+    assert.equal(frames.f_alone002?.change?.fromFrameId, 'f_group001', 'a still alone against a group’s');
+    assert.equal(frames.f_alone003?.change?.fromFrameId, 'f_alone002', 'and after a restart');
+    assert.equal(frames.f_alone004?.change, undefined, 'against a still that never went up: shown plainly');
+    assert.deepEqual(room.refused, []);
+  } finally { await d.close(); room.close(); }
+});
+
+test('a handover record waiting for its answer when the line drops goes again only after what this Mac sends again: the room skips nothing', async () => {
+  const { home, room, project, lane } = await movingWorktree('Drop');
+  const d = await startDaemon({ port: 0, home, tidyStills: false, handover: fast });
+  try {
+    // The room takes the handover record but its answer never comes; then ten entries, and the line drops after two.
+    room.state.silent = true;
+    await wait('the record taken', () => room.room.state.lanes[lane.id]?.host === 'host_pppp');
+    room.state.drop = { take: 2, lose: 8 };
+    const ids = Array.from({ length: 10 }, () => version(d, project.id));
+    await pause(200);
+    room.state.silent = false;
+    await wait('all ten after the reconnect', () => ids.every((id) => !!room.room.state.versions[id]), 15_000);
+    assert.deepEqual(room.refused.filter((r) => r.host === 'host_pppp'), []);
+    await wait('the move done', async () => (await pane(d, lane.id)).carried === true);
+  } finally { await d.close(); room.close(); }
+});
+
+test('what a moved lane did while held (a thread with a reply, another version) goes up once the room takes it, in order, nothing refused', async () => {
+  const { home, room, links, lane } = await movingWorktree('Held');
+  room.state.revokeOnUnlink = false;
+  const d = await startDaemon({ port: 0, home, tidyStills: false, handover: fast });
+  try {
+    await wait('turned down', () => room.refused.some((r) => r.host === 'host_pppp'));
+    const at = Date.now();
+    d.store.append(jip, { type: 'thread.opened', thread: { id: 'th_held001', anchor: { laneId: lane.id }, status: 'open', createdAt: at }, comment: { id: 'c_held0001', threadId: 'th_held001', author: jip, text: 'Is this the final colour?', mentions: [], createdAt: at } } as never);
+    d.store.append(jip, { type: 'comment.added', comment: { id: 'c_held0002', threadId: 'th_held001', author: jip, text: 'Asking for Anna too.', mentions: [], createdAt: at + 1 } } as never);
+    const later = version(d, lane.id);
+    await pause(300);
+    assert.equal(room.room.state.threads.th_held001, undefined, 'held');
+    const before = room.refused.length;
+    links.t_wt!.revoked = true;
+    await wait('the thread, its reply and the version on the canvas', () => !!room.room.state.threads.th_held001 && !!room.room.state.comments.c_held0002 && !!room.room.state.versions[later]);
+    const order = room.kept.map((e) => (e.op.type === 'thread.opened' ? 'thread' : e.op.type === 'comment.added' ? 'reply' : e.op.type === 'version.created' && e.op.version.id === later ? 'version' : '')).filter(Boolean);
+    assert.deepEqual(order, ['thread', 'reply', 'version']);
+    await pause(300);
+    assert.deepEqual(room.refused.slice(before), []);
   } finally { await d.close(); room.close(); }
 });
