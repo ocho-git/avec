@@ -27,8 +27,10 @@ type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared'
   /**
    * A worktree lane: the project it is a lane of, that project's canvas once linked, whether that link is paused or
    * running, whether the project's link carries this worktree, and whether it carries all of them (the default).
+   * `moving`: its own older link to that canvas is being closed before the project's takes it on. `elsewhere`: it was
+   * shared to a canvas of its own, so it joins only when added.
    */
-  of?: { id: string; title: string; url?: string; paused?: true; live?: true; carried?: true; auto?: true } };
+  of?: { id: string; title: string; url?: string; paused?: true; live?: true; carried?: true; auto?: true; moving?: true; elsewhere?: true } };
 
 export function SharePane({ base, laneId, name }: { base: string; laneId: string; name: string }) {
   const [state, setState] = useState<ShareState | null>(null);
@@ -110,6 +112,10 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     const project = `${base}/projects/${encodeURIComponent(of.id)}/share`;
     const [line, action] = !of.url
       ? [`Share ${of.title} first: its worktrees go to its canvas with it.`, <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', false, project, true)}>{busy ? 'Starting…' : `Share ${of.title}`}</button>]
+      : of.moving
+        ? [`Moving to ${of.title}’s canvas: its own older link there is being closed, then it goes on as a lane of the project.`, null]
+      : of.elsewhere && !of.paused
+        ? [`It was shared to a canvas of its own before. Added to ${of.title}’s canvas, it goes on there from now; that canvas keeps what it has, and its link is closed.`, <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', false, endpoint, false)}>{busy ? 'Adding…' : `Add to ${of.title}’s canvas`}</button>]
       : of.paused
         ? [`${of.carried ? 'It goes to' : 'Worktrees go to'} ${of.title}’s canvas with the project. Sharing ${of.title} is paused.`, <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', false, project, false)}>{busy ? 'Resuming…' : `Resume sharing ${of.title}`}</button>]
         : of.carried
@@ -119,7 +125,7 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       <h3>Share {name}</h3>
       <p>This worktree is a lane of {of.title}.</p>
       <div aria-live="polite" role="status"><p>{line}</p></div>
-      <div className="share-actions">{action}</div>
+      {action && <div className="share-actions">{action}</div>}
       {error && <p role="alert">{error}</p>}
     </div></div>;
   }

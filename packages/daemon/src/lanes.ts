@@ -1059,6 +1059,7 @@ export class Lanes {
     const [next, ...rest] = children;
     if (!next) return;
     const { project: _project, ...top } = next;
+    this.store.setMeta(`promoted:${gone.id}`, next.id);
     this.store.append(system, { type: 'lane.registered', lane: top });
     for (const child of rest) this.store.append(system, { type: 'lane.registered', lane: { ...child, project: next.id } });
     console.log(`${new Date().toISOString()} ${gone.title} is gone: ${next.title} is its project now`);

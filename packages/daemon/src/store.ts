@@ -90,7 +90,13 @@ export class Store {
     // The numbers this log's entries go up to each canvas's room under: one count per room, so a room learns nothing of
     // what else happened on this Mac (other projects, other rooms) from gaps between them.
     this.#db.exec('create table if not exists outgoing (canvas text not null, out integer not null, local integer not null, primary key (canvas, out))');
-    this.#db.exec('create unique index if not exists outgoing_local on outgoing (canvas, local)');
+    // `host`: which of this Mac's names in that room sent it. Two shares to one room (a second clone joined its canvas)
+    // each resume from their own; rows from before it was kept ('') count for each.
+    if (!(this.#db.prepare('pragma table_info(outgoing)').all() as { name: string }[]).some((column) => column.name === 'host')) {
+      this.#db.exec("alter table outgoing add column host text not null default ''");
+      this.#db.exec('drop index if exists outgoing_local');
+    }
+    this.#db.exec('create unique index if not exists outgoing_host_local on outgoing (canvas, host, local)');
     // Browsers the owner trusts, decided on this Mac. Never filled from the room.
     this.#db.exec('create table if not exists devices (id text primary key, person text not null, name text not null, key text not null, trusted_at integer not null)');
     // `room`: set on entries that were born in a shared room and copied down, to the room's number for them.
@@ -167,12 +173,13 @@ export class Store {
    * The number an entry of this log goes up to a canvas's room under: the one it had, or the next. The first after a
    * room that counted by this log's own numbers (before rooms were counted apart) comes after the last it holds.
    */
-  outFor(canvas: string, local: number): number {
-    const had = this.#db.prepare('select out from outgoing where canvas = ? and local = ?').get(canvas, local) as { out: number } | undefined;
+  outFor(canvas: string, local: number, host = ''): number {
+    const had = this.#db.prepare("select out from outgoing where canvas = ? and local = ? and host in (?, '') order by host desc limit 1").get(canvas, local, host) as { out: number } | undefined;
     if (had) return had.out;
+    // One count per room, whichever name sends: each name's own numbers still only grow, which is all the room needs.
     const top = this.#db.prepare('select max(out) as out from outgoing where canvas = ?').get(canvas) as { out: number | null };
     const out = (top.out ?? Number(this.meta(`out-base:${canvas}`) ?? 0)) + 1;
-    this.#db.prepare('insert into outgoing (canvas, out, local) values (?, ?, ?)').run(canvas, out, local);
+    this.#db.prepare('insert into outgoing (canvas, out, local, host) values (?, ?, ?, ?)').run(canvas, out, local, host);
     return out;
   }
 
@@ -181,10 +188,11 @@ export class Store {
    * that holds entries this log never numbered for it counted by this log's own numbers: they are the same, and the
    * next one goes up after them.
    */
-  localFor(canvas: string, out: number): number {
+  localFor(canvas: string, out: number, host = ''): number {
     if (out <= 0) return 0;
-    // The furthest this log got: entries sent again later (a worktree lane catching up, share.ts) carry older numbers.
-    const row = this.#db.prepare('select max(local) as local from outgoing where canvas = ? and out <= ?').get(canvas, out) as { local: number | null } | undefined;
+    // The furthest this name's entries got (entries sent again later, a worktree lane catching up in share.ts, carry
+    // older numbers), never another name's: what another share sent says nothing of what this one did.
+    const row = this.#db.prepare("select max(local) as local from outgoing where canvas = ? and host in (?, '') and out <= ?").get(canvas, host, out) as { local: number | null } | undefined;
     if (row && row.local !== null) return row.local;
     const base = Number(this.meta(`out-base:${canvas}`) ?? 0);
     if (!base && !(this.#db.prepare('select 1 from outgoing where canvas = ? limit 1').get(canvas))) this.setMeta(`out-base:${canvas}`, String(out));
@@ -348,6 +356,30 @@ export class Store {
       }
     }
     return entry;
+  }
+
+  /**
+   * What a lane is now, as entries of this log up to `upTo`: its latest record, and unless `recordOnly` its latest map,
+   * its current version and the stills of that version, in order. Looked up by SQLite, not read whole into memory: a
+   * worktree joining a shared canvas costs the same on a log of years as on a new one.
+   */
+  currentOf(laneId: string, upTo: number, recordOnly = false): LogEntry[] {
+    type Row = { seq: number; at: number; actor: string; op: string; room: number | null };
+    const one = (type: string, path: string) => this.#db.prepare(`select seq, at, actor, op, room from log where seq <= ? and room is null and instr(op, ?) > 0 and json_extract(op, '$.type') = ? and json_extract(op, ?) = ? order by seq desc limit 1`).get(upTo, laneId, type, path, laneId) as Row | undefined;
+    const rows: Row[] = [];
+    const record = one('lane.registered', '$.lane.id');
+    if (record) rows.push(record);
+    if (!recordOnly) {
+      const map = one('map.updated', '$.laneId');
+      if (map) rows.push(map);
+      const version = one('version.created', '$.version.laneId');
+      if (version) {
+        rows.push(version);
+        const versionId = (JSON.parse(version.op) as { version: { id: string } }).version.id;
+        rows.push(...this.#db.prepare(`select seq, at, actor, op, room from log where seq <= ? and seq > ? and room is null and instr(op, ?) > 0 and json_extract(op, '$.type') = 'frames.captured' order by seq`).all(upTo, version.seq, JSON.stringify(versionId)) as Row[]);
+      }
+    }
+    return rows.sort((a, b) => a.seq - b.seq).map((r) => ({ seq: r.seq, at: r.at, actor: JSON.parse(r.actor) as Actor, op: JSON.parse(r.op) as Op }));
   }
 
   /** Entries after `seq`, in order. */

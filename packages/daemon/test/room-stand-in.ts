@@ -1,0 +1,52 @@
+// A room that judges what Macs send as the real one does: the cloud's own core (fromHost, marks, welcome) and its
+// handover rule (`mayHandOver`), behind Node's server, with the directory reduced to a token list. For tests only.
+import { createServer } from 'node:http';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { laneClaims, type LogEntry } from '@avec/protocol';
+import { Room, mayHandOver, type Person } from '../../cloud/src/core.ts';
+
+export type Link = { host: string; person: Person; revoked?: boolean };
+
+export async function standInRoom(canvasId: string, links: Record<string, Link>) {
+  const kept: LogEntry[] = [];
+  const room = new Room(canvasId, { load: () => kept, append: (entry) => void kept.push(entry), logId: () => 'log-1' });
+  const sockets = new Map<string, Set<WebSocket>>();
+  const refused: { host: string; seq: number; reason: string }[] = [];
+  const dialled: string[] = [];
+  const state = { unlinkFails: false };
+  const record = (hostId: string) => { const link = Object.values(links).find((l) => l.host === hostId); return link && { person: link.person.id, canvas: canvasId, revoked: !!link.revoked }; };
+  const server = createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/api/host/unlink') {
+      if (state.unlinkFails) return void res.writeHead(503).end();
+      const link = links[String(req.headers.authorization ?? '').replace(/^Bearer /, '')];
+      if (link) { link.revoked = true; for (const ws of sockets.get(link.host) ?? []) ws.close(); }
+      return void res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+    }
+    res.writeHead(404).end();
+  });
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req, socket, head) => {
+    const token = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
+    const link = links[token];
+    if (req.url !== `/c/${canvasId}/host` || !link || link.revoked) return void socket.destroy();
+    dialled.push(token);
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const set = sockets.get(link.host) ?? new Set(); set.add(ws); sockets.set(link.host, set);
+      ws.on('close', () => set.delete(ws));
+      ws.on('message', (raw) => {
+        if (String(raw) === 'ping') return void ws.send('pong');
+        const message = JSON.parse(String(raw)) as { t: string; have?: number; entries?: LogEntry[]; lanes?: string[] };
+        if (message.t === 'host') for (const answer of room.hostHello(link.host, message.have ?? 0, link.person)) ws.send(JSON.stringify(answer));
+        else if (message.t === 'forward') {
+          const handOver = new Set(laneClaims(message.entries!, room.state, link.host).filter((c) => mayHandOver(room.state.lanes[c.laneId], record(c.from), link.person, canvasId)).map((c) => c.laneId));
+          const result = room.forward(link.host, link.person, message.entries!, Date.now(), false, handOver);
+          for (const no of result.refused) refused.push({ host: link.host, ...no });
+          ws.send(JSON.stringify(result.reply));
+        } else if (message.t === 'listening') room.setListening(link.host, message.lanes ?? []);
+      });
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  return { room, kept, refused, dialled, state, url, close: () => { wss.close(); server.close(); } };
+}

@@ -45,6 +45,8 @@ export class ShareLink {
     });
     return closing;
   }
+  /** Tries the kept links again now (a lane waits on one to move over, server.ts `settleMoves`). */
+  retryClose(): Promise<void> { return this.#closeOld(); }
   /** For tests: the background close in flight, if any. */
   get closingOld(): Promise<void> { return this.#closing ?? Promise.resolve(); }
 
@@ -144,6 +146,10 @@ function writeUnlinks(home: string, list: Unlink[]): void {
   if (!list.length) { rmSync(file, { force: true }); return; }
   writeFileSync(file + '.tmp', JSON.stringify(list), { mode: 0o600 });
   chmodSync(file + '.tmp', 0o600); renameSync(file + '.tmp', file);
+}
+/** Whether a link given up is still waiting to be closed in the room. */
+export function unlinkPending(home: string, token: string): boolean {
+  return readUnlinks(home).some((u) => u.token === token);
 }
 export function keepUnlink(home: string, config: ShareConfig): void {
   if (!config.token) return;
