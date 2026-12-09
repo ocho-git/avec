@@ -72,8 +72,10 @@ function SignedInAs({ api, me }: { api: RoomApi; me: Me }) {
     <span className="signed-in-as">
       <span>Signed in as</span>
       <AccountMenu api={api} person={{ id: me.person.id, name }} email={me.email} face={20} align="start">
-        <span className="account-menu-name">{name}</span>
-        {me.email && <span className="account-menu-inline-email">{me.email}</span>}
+        <span className="signed-in-who">
+          <span className="account-menu-name">{name}</span>
+          {me.email && <span className="account-menu-inline-email">{me.email}</span>}
+        </span>
       </AccountMenu>
     </span>
   );

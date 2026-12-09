@@ -11,7 +11,7 @@ const origin = 'https://avec.dev';
 /** The API over a real directory on SQLite, with a signing key of our own standing in for Google's. */
 async function world() {
   const db = new DatabaseSync(':memory:');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql', '0009_repository.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql', '0009_repository.sql', '0010_host_version.sql']) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     first: async <T>(text: string, ...params: (string | number | null)[]) => { const row = db.prepare(text).get(...params); return row && ({ ...row } as T); },
@@ -117,6 +117,12 @@ test('linking a Mac through the API', async () => {
   assert.equal((await w.deps.dir.hostByToken(linked.body.token))?.ownerEmail, undefined, 'an email nobody checked is never shown');
   await w.deps.dir.signIn({ uid: 'uid-jip', email: 'jip@example.com', emailVerified: true });
   assert.equal((await jip('GET', '/api/me')).body.hosts.length, 1);
+  // Which Avec it runs, as it says on connecting: on its own person's page only.
+  await w.deps.dir.setHostVersion(linked.body.host, '0.5.3');
+  assert.equal((await jip('GET', '/api/me')).body.hosts[0].version, '0.5.3');
+  const anna = w.browser();
+  await anna('POST', '/api/session', { idToken: await w.token('uid-anna', 'anna@example.com') });
+  assert.ok(!JSON.stringify((await anna('GET', '/api/me')).body).includes('0.5.3'), 'nobody else sees it');
   // Asked over plain HTTP, before it joins the room: who it is linked for, with their checked email.
   const whose = async () => { const r = await handleApi(new Request(`${origin}/api/host/owner`, { headers: { authorization: `Bearer ${linked.body.token}` } }), w.deps); return { status: r!.status, body: await r!.json() as Record<string, any> }; };
   assert.deepEqual((await whose()).body, { canvas: canvas.id, owner: { id: linked.body.owner.id, name: 'jip', email: 'jip@example.com' }, repo: 'open' });

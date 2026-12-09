@@ -3,7 +3,7 @@
 import { hashSecret, newSecret, type SignedIn } from './identity.ts';
 import type { Person } from './core.ts';
 import type { Cover, Glance } from './glance.ts';
-import { joinRoots, parseRepoClaim, parseRoots, provable, repoVerdict, type RepoClaim, type RepoVerdict } from '@avec/protocol';
+import { avecVersion, joinRoots, parseRepoClaim, parseRoots, provable, repoVerdict, type RepoClaim, type RepoVerdict } from '@avec/protocol';
 
 export interface Sql {
   run(sql: string, ...params: (string | number | null)[]): Promise<void>;
@@ -524,8 +524,34 @@ export class Directory {
     return (await this.#sql.first<{ id: string; canvas: string; person: string }>('select id, canvas, person from hosts where token_hash = ?', await hashSecret(token))) ?? undefined;
   }
 
-  hostsOf(personId: string): Promise<{ id: string; name: string; canvas: string }[]> {
-    return this.#sql.all('select id, name, canvas from hosts where person = ? and revoked_at is null order by created_at', personId);
+  /** A person's own linked Macs, with the Avec each last said it runs (migration 0010) where known. */
+  async hostsOf(personId: string): Promise<{ id: string; name: string; canvas: string; version?: string }[]> {
+    const rows = await this.#versionTolerant(
+      () => this.#sql.all<{ id: string; name: string; canvas: string; version: string | null }>('select id, name, canvas, version from hosts where person = ? and revoked_at is null order by created_at', personId),
+      undefined,
+    );
+    if (!rows) return this.#sql.all('select id, name, canvas from hosts where person = ? and revoked_at is null order by created_at', personId);
+    return rows.map(({ version, ...h }) => (version ? { ...h, version } : h));
+  }
+
+  /** What a Mac says it runs as it connects; anything the protocol would not read is not kept. */
+  async setHostVersion(hostId: string, version: string): Promise<void> {
+    if (!avecVersion(version)) return;
+    await this.#versionTolerant(() => this.#sql.run('update hosts set version = ? where id = ? and revoked_at is null', version, hostId), undefined);
+  }
+
+  /**
+   * Whether `hosts.version` exists (migration 0010). A Worker may go out before its migration: then no Mac's
+   * version is known and the page only names the newest. Learned on first use.
+   */
+  #versionColumn: boolean | undefined;
+  async #versionTolerant<T>(use: () => Promise<T>, without: T): Promise<T> {
+    if (this.#versionColumn === false) return without;
+    try { const result = await use(); this.#versionColumn = true; return result; } catch (error) {
+      if (!/\bversion\b/.test(String(error))) throw error;
+      this.#versionColumn = false;
+      return without;
+    }
   }
 
   /** Unlinks a Mac. Only its owner can. */

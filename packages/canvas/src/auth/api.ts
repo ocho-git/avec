@@ -66,7 +66,8 @@ export interface Me {
   /** Absent from a room older than profiles. */
   profile?: Profile;
   canvases: CanvasCard[];
-  hosts: { id: string; name: string; canvas: string }[];
+  /** Your own linked Macs; `version` is the Avec each last said it runs, where known. */
+  hosts: { id: string; name: string; canvas: string; version?: string }[];
   /** Whether the room knows this person's email as Firebase checked it. Absent from an older room. */
   emailChecked?: boolean;
   /** Their own email as Firebase checked it, when known. Absent from an older room. */
