@@ -13,6 +13,7 @@ import { checkEmail } from '../../auth/email-check.ts';
 import { Avatar, PeopleDirectory } from '../People.tsx';
 import { NewCanvas } from './Account.tsx';
 import { AccountMenu } from './AccountMenu.tsx';
+import { StartGuide } from './StartGuide.tsx';
 
 const canvasPath = (id: string) => `/c/${encodeURIComponent(id)}`;
 
@@ -95,7 +96,7 @@ export function Home({ api, me, local }: { api?: RoomApi; me?: Me; local?: { pro
 
          </div>
          <aside className="home-side">
-          <GettingStarted />
+          {me && !local ? <StartGuide me={me} /> : <GettingStarted />}
           {local?.side}
          </aside>
          </div>
@@ -290,7 +291,7 @@ function GettingStarted() {
   );
 }
 
-function Command({ text }: { text: string }) {
+export function Command({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
