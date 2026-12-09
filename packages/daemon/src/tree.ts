@@ -18,6 +18,7 @@ import { createReadStream, type BigIntStats } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, posix, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { lowered } from './priority.ts';
 
 export type Kind = 'dir' | 'file' | 'link';
 export interface Entry { kind: Kind; perm: number; key: string }
@@ -445,7 +446,7 @@ const parentOf = (rel: string) => (rel.includes('/') ? rel.slice(0, rel.lastInde
 async function clone(args: string[]): Promise<void> {
   const [src, dst] = [args.slice(0, -1), args.at(-1)!];
   const flags = src[0] === '-R' ? ['-c', '-R', '-p', '-P'] : ['-c', '-p', '-P'];
-  await run('/bin/cp', [...flags, '--', ...src.filter((a) => a !== '-R'), dst], { maxBuffer: 10_000_000 });
+  await run(...lowered('/bin/cp', [...flags, '--', ...src.filter((a) => a !== '-R'), dst]), { maxBuffer: 10_000_000 });
 }
 const run = promisify(execFile);
 async function poolRun(tasks: (() => Promise<void>)[], n = 8): Promise<void> {

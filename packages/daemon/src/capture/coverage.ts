@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { captureAppearances, subjectKey, type ScreenMap } from '@avec/protocol';
+import { lowered } from '../priority.ts';
 
 const run = promisify(execFile);
 
@@ -52,12 +53,12 @@ export function profile(): Profile {
         const raws = readdirSync(dir).filter((name) => name.endsWith('.profraw')).map((name) => join(dir, name));
         if (!raws.length) return undefined;
         const data = join(dir, `read-${Date.now()}.profdata`);
-        await run('xcrun', ['llvm-profdata', 'merge', '-sparse', ...raws, '-o', data]);
+        await run(...lowered('xcrun', ['llvm-profdata', 'merge', '-sparse', ...raws, '-o', data]));
         // A debug build keeps the app's code in a library beside a small launcher.
         const name = basename(app, '.app');
         const objects = [join(app, `${name}.debug.dylib`), join(app, name)].filter(existsSync);
         if (!objects.length) return undefined;
-        const { stdout } = await run('xcrun', ['llvm-cov', 'export', '-format=text', `-instr-profile=${data}`, objects[0]!, ...objects.slice(1).flatMap((o) => ['-object', o])], { maxBuffer: 500_000_000 });
+        const { stdout } = await run(...lowered('xcrun', ['llvm-cov', 'export', '-format=text', `-instr-profile=${data}`, objects[0]!, ...objects.slice(1).flatMap((o) => ['-object', o])]), { maxBuffer: 500_000_000 });
         return functionsOf(JSON.parse(stdout), root);
       } catch {
         return undefined; // No counters is not a failed still: it is then retaken on every change.

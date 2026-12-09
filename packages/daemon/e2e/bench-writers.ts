@@ -25,6 +25,7 @@
 // The result is printed and written as JSON beside the scratch folder's `out/`.
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -71,6 +72,20 @@ function copyProject(to: string): void {
   git('init', '-q', '-b', 'main');
   git('add', '-A');
   git('commit', '-qm', 'start');
+}
+/** A POST that may take many minutes: `fetch` gives up waiting for an answer after five. */
+function longPost(url: string, headers: Record<string, string>, body: unknown): Promise<{ ok: boolean; status: number; body: any }> {
+  const sent = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = request(url, { method: 'POST', headers: { ...headers, 'content-length': String(Buffer.byteLength(sent)) } }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { text += chunk; });
+      res.on('end', () => { try { resolve({ ok: (res.statusCode ?? 500) < 400, status: res.statusCode ?? 500, body: JSON.parse(text) }); } catch (error) { reject(error); } });
+    });
+    req.on('error', reject);
+    req.end(sent);
+  });
 }
 const freePort = () => new Promise<number>((resolve) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address() as { port: number }; s.close(() => resolve(port)); }); });
 
@@ -156,9 +171,8 @@ try {
   const waiting = ops('run.waiting').filter((e) => e.op.laneId === lane.id).at(-1);
   if (waiting) { ws.send(JSON.stringify({ t: 'propose', id: 'yes', op: { type: 'run.allowed', laneId: lane.id, versionId: waiting.op.versionId } })); await sleep(800); }
   log('first capture (cold, not timed)');
-  const first = await fetch(`${at}/capture`, { signal: AbortSignal.timeout(3_600_000), method: 'POST', headers: owner, body: JSON.stringify({ cwd: project, device: udid }) });
-  const firstBody = await first.json() as { frames?: number };
-  log(`first capture: ${first.status} ${JSON.stringify(firstBody).slice(0, 300)}`);
+  const first = await longPost(`${at}/capture`, owner, { cwd: project, device: udid });
+  log(`first capture: ${first.status} ${JSON.stringify(first.body).slice(0, 300)}`);
   if (!first.ok) throw new Error('The first capture failed.');
   // Wait for the background exact stills of the first capture to settle.
   const quiet = async (ms: number, limit = 600_000) => { const end = now() + limit; let last = entries.length; let since = now(); while (now() < end) { await sleep(500); if (entries.length !== last) { last = entries.length; since = now(); } else if (now() - since > ms) return; } };
@@ -196,8 +210,8 @@ try {
   };
   const tool = async (writer: number, turn: number, session: string, name: 'build_app' | 'capture_screens'): Promise<string> => {
     const started = now();
-    const res = await fetch(`${at}/tools/${name === 'build_app' ? 'build' : 'capture'}`, { signal: AbortSignal.timeout(3_600_000), method: 'POST', headers: agent, body: JSON.stringify({ cwd: project, session }) });
-    const body = await res.json() as { ok?: boolean; errors?: string; waits?: boolean; error?: string; frames?: number };
+    const res = await longPost(`${at}/tools/${name === 'build_app' ? 'build' : 'capture'}`, agent, { cwd: project, session });
+    const body = res.body as { ok?: boolean; errors?: string; waits?: boolean; error?: string; frames?: number };
     const answer = body.ok === false ? String(body.errors ?? body.error ?? 'failed') : res.ok ? 'ok' : String(body.error);
     calls.push({ writer, turn, tool: name, seconds: (now() - started) / 1000, answer: answer.split('\n')[0]!.slice(0, 120) });
     return answer;

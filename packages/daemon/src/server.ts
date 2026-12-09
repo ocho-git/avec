@@ -15,7 +15,7 @@ import {
   admit, own, parseClientMessage, subjectKey,
   type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type ServerMessage, type Take,
 } from '@avec/protocol';
-import { buildAndInstall, builtFromCopy, guardedDerived, guardedLaunch, stopBuilds, type Exec } from './capture/build.ts';
+import { buildAndInstall, builtFromCopy, guardedDerived, guardedLaunch, liftBuilds, stopBuilds, type Exec } from './capture/build.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
 import { capturePreviews, defaultClock } from './capture/previews.ts';
@@ -64,6 +64,7 @@ import { launchLabel } from './launch-label.ts';
 import { ownerBrowser, TrustAsks } from './trust-asks.ts';
 import { webDone } from './web-done.ts';
 import { addStep, currentJob, step, Timings, type JobKind } from './timings.ts';
+import { background as inBackground, efficiencyCores, foreground } from './priority.ts';
 
 export { admit } from '@avec/protocol';
 
@@ -207,6 +208,9 @@ function guardStrayRejections(): void {
 }
 
 export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> {
+  // libvips works inside this process, so it cannot be put in the background (priority.ts): its threads are capped to
+  // the efficiency cores' count instead of one per core.
+  sharp.concurrency(efficiencyCores());
   // launchd names the job it started in XPC_SERVICE_NAME: a daemon the LaunchAgent runs says so on /health.
   guardStrayRejections();
   const store = new Store(options.home ?? avecHome());
@@ -446,7 +450,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }));
       // Nobody watching live: the exact stills of what is in view come next, straight from the host, before the app
       // is built for the flows (they wait behind it in the simulator's queue). With a live view they follow it.
-      if (exact && !was) { const pass = exact; void timings.job('exact', lane.id, capturedVersion, () => pass()).catch(() => undefined); exact = undefined; }
+      if (exact && !was) { const pass = exact; void inBackground(() => timings.job('exact', lane.id, capturedVersion, () => pass())).catch(() => undefined); exact = undefined; }
     }
     let built: { seconds: number; app: string; root: string } | undefined;
     let flows: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
@@ -478,7 +482,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (was) await openLive(lane, sim, was).catch(() => showing.delete(udid));
     // The previews are on the canvas; the exact stills of the project's own size follow behind, then the screen is
     // given back to whoever looks at it live.
-    if (exact) { const pass = exact; void timings.job('exact', lane.id, capturedVersion, () => pass()).then(() => { const now = showing.get(udid); if (now) return openLive(lane, sim, now).then(() => undefined); }).catch(() => showing.delete(udid)); }
+    if (exact) { const pass = exact; void inBackground(() => timings.job('exact', lane.id, capturedVersion, () => pass())).then(() => { const now = showing.get(udid); if (now) return openLive(lane, sim, now).then(() => undefined); }).catch(() => showing.delete(udid)); }
     return {
       frames: previews.frames.length + flows.frames.length, problems: [...previews.problems, ...flows.problems], ...(copyNote ? { notes: [copyNote] } : {}),
       ...(built ? { buildSeconds: built.seconds } : {}), seconds: Math.round((Date.now() - started) / 1000),
@@ -489,7 +493,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const showing = new Map<string, { app: true } | { screenId: string; stateId: string; appearance?: 'light' | 'dark' }>();
 
   /** Puts a state's preview, or the app itself, on the simulator's screen. Waits its turn behind a capture. */
-  async function openLive(lane: Lane, sim: Simulator, what: { app: true } | { screenId: string; stateId?: string; appearance?: 'light' | 'dark' }): Promise<string> {
+  /** Someone looks at it: whatever it starts runs at normal priority, even when a round puts it back (priority.ts). */
+  function openLive(lane: Lane, sim: Simulator, what: { app: true } | { screenId: string; stateId?: string; appearance?: 'light' | 'dark' }): Promise<string> {
+    return foreground(() => openLiveNow(lane, sim, what));
+  }
+  async function openLiveNow(lane: Lane, sim: Simulator, what: { app: true } | { screenId: string; stateId?: string; appearance?: 'light' | 'dark' }): Promise<string> {
     // It launches with arguments and a preview from the working copy's map: the one gate (runs.ts) asks first.
     await gateSoon(lane);
     const read = readMap(lane.repoRoot);
@@ -511,8 +519,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       await sim.ready();
       await gateSoon(lane);
       await sim.simctl('ui', sim.udid, 'appearance', what.appearance ?? 'light');
-      // A host with hot reload is brought forward on the state rather than relaunched, so it keeps its new code.
-      if (await hot.alive(lane.id, sim)) await hot.open(lane, sim, preview);
+      // A host with hot reload is brought forward on the state rather than relaunched, so it keeps its new code, and
+      // at normal priority now that someone looks at it.
+      if (await hot.alive(lane.id, sim)) { await sim.lift(host.bundleId); await hot.open(lane, sim, preview); }
       else await execIn(lane, () => sim.simctl('launch', '--terminate-running-process', sim.udid, host.bundleId, '-previewFile', preview.file, '-previewName', preview.name, '-avecNow', map.app.clock ?? defaultClock));
     });
     showing.set(sim.udid, { screenId: what.screenId, stateId: state.id, appearance: what.appearance });
@@ -864,7 +873,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         }
       }
     };
-    const job = run().finally(() => { recapturing.delete(lane.id); captureJobs.delete(job); });
+    // Nobody waits on a round: it and everything it starts run in the background, wherever it was asked for.
+    const job = inBackground(run).finally(() => { recapturing.delete(lane.id); captureJobs.delete(job); });
     captureJobs.add(job);
   }
   store.subscribe((entry) => {
@@ -1018,7 +1028,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     return parsed as Record<string, unknown>;
   };
 
-  const http: Server = createServer(async (req, res) => {
+  // A request is someone waiting (a hook, an agent's tool, the owner's page): what it starts runs at normal priority,
+  // while rounds and their stills run in the background (priority.ts).
+  const http: Server = createServer((req, res) => foreground(async () => {
     const url = parseAddress(req.url, port);
     if (!url) return void res.writeHead(400).end('Not an address.');
     // No page of the daemon's may be framed: a page elsewhere could line up a click with Allow.
@@ -1408,6 +1420,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         // Any build request from a chat counts as it being seen there, before anything else is checked.
         runs.carry(askerSession(req, body), lane);
         if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A build acts only on the project of the chat that asks.' });
+        // Someone waits now: a build of this project already running in the background goes at full speed.
+        void liftBuilds(lane.id);
         const answer = await timings.job('build_app', lane.id, store.state.laneVersions[lane.id]?.at(-1), () => buildForAgent(lane, body.runtime === 'web' ? 'web' : body.runtime === 'ios' ? 'ios' : undefined), (built) => {
           if (built.ok) return 'ok';
           if (built.waits) { timings.tell('wait'); return 'wait'; }
@@ -1624,6 +1638,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           const body = await readJson(req);
           if (body.appearance !== undefined && body.appearance !== 'light' && body.appearance !== 'dark') return json(res, 400, { error: 'Choose light or dark appearance.' });
           const what = body.app === true ? { app: true as const } : { screenId: String(body.screenId ?? ''), appearance: body.appearance as 'light' | 'dark' | undefined, ...(typeof body.stateId === 'string' ? { stateId: body.stateId } : {}) };
+          void liftBuilds(lane.id);
           return json(res, 200, { showing: await deviceQueue(sim.udid).run(() => openLive(lane, sim, what)) });
         }
         return void res.writeHead(404).end();
@@ -1686,7 +1701,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     } catch (error) {
       json(res, 400, { error: error instanceof Error ? error.message : String(error) });
     }
-  });
+  }));
 
   // The log, live. A canvas says how far it has got and receives everything after that.
   const sockets = new WebSocketServer({ noServer: true });

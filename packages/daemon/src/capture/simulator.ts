@@ -14,6 +14,7 @@ import type { ElementRegion, Rect } from '@avec/protocol';
 import { promptAnswers, systemAlert, systemInFront, type PromptShape } from './alerts.ts';
 import { fingerprint, namedElements, regionsWithin, type AxNode } from './regions.ts';
 import { addStep } from '../timings.ts';
+import { currentPriority, liftTree, lowered, lowerTree } from '../priority.ts';
 
 const run = promisify(execFile);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -172,6 +173,15 @@ export class Simulator {
   /** Which display a screenshot is of, on a device with two (the iPhone Duo: 1 outer, 3 inner). */
   display: number | undefined;
 
+  /** The process each bundle was last launched as here, by Avec. */
+  readonly pids = new Map<string, number>();
+
+  /** Brings an app Avec launched in the background up to normal priority: someone is looking at it now. */
+  async lift(bundleId: string): Promise<void> {
+    const pid = this.pids.get(bundleId);
+    if (pid) await liftTree(pid);
+  }
+
   /** How long a `simctl` call may take (`simctlTimeout`). */
   timeouts = { short: 60_000, long: 5 * 60_000 };
 
@@ -200,6 +210,13 @@ export class Simulator {
     const expected = await ask();
     if (typeof expected === 'string' && launch.bundleId) await this.#verify(launch.udid, launch.bundleId, expected);
     const out = await this.xcrun(args, env);
+    // An app started for work nobody waits on (Avec's preview host drawing stills) runs in the background too; what
+    // it compiles for a hot reload inherits that. `launch` says `<bundle>: <pid>`.
+    const pid = launch.bundleId ? Number(/:\s*(\d+)\s*$/.exec(out.stdout.trim())?.[1]) : NaN;
+    if (launch.bundleId && pid > 0) {
+      this.pids.set(launch.bundleId, pid);
+      if (currentPriority() === 'background') await lowerTree(pid);
+    }
     // A guard that began while this launch was on its way: asked again, and the app ended if the answer changed.
     if (launch.bundleId) {
       try { await ask(); } catch (error) {
@@ -223,7 +240,7 @@ export class Simulator {
 
   /** The one place `xcrun simctl` runs. */
   protected xcrun(args: readonly string[], env: Record<string, string> = {}): Promise<{ stdout: string; stderr: string }> {
-    return run('xcrun', ['simctl', ...args], { maxBuffer: 20_000_000, ...(Object.keys(env).length ? { env: { ...process.env, ...env } } : {}), timeout: simctlTimeout(args, this.timeouts), killSignal: 'SIGKILL' });
+    return run(...lowered('xcrun', ['simctl', ...args]), { maxBuffer: 20_000_000, ...(Object.keys(env).length ? { env: { ...process.env, ...env } } : {}), timeout: simctlTimeout(args, this.timeouts), killSignal: 'SIGKILL' });
   }
 
   /** Boots the simulator if needed and makes sure serve-sim is attached to it. */
@@ -241,7 +258,7 @@ export class Simulator {
     // No --allow-exec, ever: this server only needs the tree and touch input.
     // A port nothing else has: asking for one that another simulator's server holds makes serve-sim answer with
     // that server, which does not serve this simulator.
-    const { stdout } = await run(process.execPath, [serveSim, '--detach', '--quiet', '-p', String(await freePort()), this.udid], { timeout: 60_000 });
+    const { stdout } = await run(...lowered(process.execPath, [serveSim, '--detach', '--quiet', '-p', String(await freePort()), this.udid]), { timeout: 60_000 });
     try {
       const started = JSON.parse(stdout.trim().split('\n').at(-1) ?? '{}') as { port?: number; device?: string };
       if (started.device && started.device !== this.udid) throw new Error(`serve-sim answered for another simulator (${started.device}).`);

@@ -9,15 +9,35 @@ import { coverageSettings } from './coverage.ts';
 import type { Simulator } from './simulator.ts';
 import { isRoundCopy, roundDerived } from '../round-copy.ts';
 import { step } from '../timings.ts';
+import { currentPriority, jobsFor, liftTree, lowered, type Priority } from '../priority.ts';
 
 const run = promisify(execFile);
 
-/** Builds running now, by lane: a hold (runs.ts) stops them. */
+/** Builds running now, by lane: a hold (runs.ts) stops them, and someone waiting on the lane lifts them. */
 const running = new Map<string, Set<AbortController>>();
+/** Each running build: its leader once started (xcodebuild; its build service is its child) and its priority. */
+const builds = new WeakMap<AbortController, { leader?: number; priority: Priority }>();
 
 /** Stops every build of the lane that is running now. */
 export function stopBuilds(laneId: string): void {
   for (const abort of running.get(laneId) ?? []) abort.abort();
+}
+
+/**
+ * Lifts every build of the lane running in the background to normal priority (priority.ts): someone waits on the
+ * lane now, and a build already under way is the quickest way to an answer. Returns the leaders lifted.
+ */
+export async function liftBuilds(laneId: string): Promise<number[]> {
+  const lifted: number[] = [];
+  for (const abort of running.get(laneId) ?? []) {
+    const build = builds.get(abort);
+    if (!build || build.priority === 'foreground') continue;
+    build.priority = 'foreground';
+    // By the tree, not the process group: SWBBuildService is xcodebuild's child but leads a group of its own
+    // (measured with Xcode 27.1), and the compilers are its children.
+    if (build.leader) { await liftTree(build.leader); lifted.push(build.leader); }
+  }
+  return lifted;
 }
 
 /**
@@ -74,6 +94,8 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
   const abort = new AbortController();
   const mine = running.get(lane.id) ?? new Set();
   running.set(lane.id, mine.add(abort));
+  const entry = { priority: currentPriority() } as { leader?: number; priority: Priority };
+  builds.set(abort, entry);
   let root = lane.repoRoot;
   try {
     // The stop is registered above, before the gate hashes the copy: a stop meanwhile is seen here.
@@ -104,7 +126,8 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
         build = { project: read.map.app.project, scheme: inner.scheme };
         wanted = inner.bundleId;
       }
-      return step('build', () => inGroup('xcodebuild', ['build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, keep));
+      // In the background on as many jobs as the Mac has efficiency cores (priority.ts); at full speed when waited on.
+      return step('build', () => inGroup('xcodebuild', [...jobsFor(entry.priority), 'build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, (child) => { if (child.pid) entry.leader = child.pid; keep(child); }));
     });
   } catch (error) {
     if (abort.signal.aborted) throw new Error('The build was stopped: the project is guarded.');
@@ -135,7 +158,9 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
  */
 export function inGroup(command: string, args: string[], options: { maxBuffer: number; timeout: number; signal: AbortSignal }, keep: (child: ChildProcess) => void): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // At the priority of the work it is for (priority.ts): the group leader keeps its process id either way.
+    const [file, argv] = lowered(command, args);
+    const child = spawn(file, argv, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     keep(child);
     let stdout = '', stderr = '', size = 0, why: string | undefined;
     const killGroup = (reason: string) => { why ??= reason; try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
