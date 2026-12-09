@@ -44,6 +44,8 @@ export function Tooltip({ tip, children, wide = false, off = false }: { tip: Rea
     setAt(null);
   }, []);
   useEffect(() => () => clearTimeout(timer.current), []);
+  // Turned off while shown (a smaller tooltip inside it took over): it goes.
+  useEffect(() => { if (off) hide(); }, [off, hide]);
 
   // Kept inside the window once its width is known.
   const [shift, setShift] = useState(0);
