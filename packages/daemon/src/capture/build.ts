@@ -1,5 +1,5 @@
 // Builds the lane's app for the simulator and installs it, so flows are walked on what the code is now.
-import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -194,9 +194,26 @@ export function inGroup(command: string, args: string[], options: { maxBuffer: n
     const [file, argv] = lowered(command, args);
     const child = spawn(file, argv, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     keep(child);
-    let stdout = '', stderr = '', size = 0, why: string | undefined;
-    // Everything below it first (xcodebuild's build service leads a group of its own), then its group.
-    const killGroup = (reason: string) => { why ??= reason; if (child.pid) killTree(child.pid); try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
+    let stdout = '', stderr = '', size = 0, why: string | undefined, running = true;
+    // What it started, recorded while it runs with each process's start time: xcodebuild's build service leads a group
+    // of its own and can be handed to launchd when xcodebuild goes, out of reach of both the group and the tree.
+    const started = new Map<number, string>();
+    const watch = async () => {
+      while (running && child.pid) {
+        for (const [pid, at] of descendants(await listing(), child.pid)) if (!started.has(pid)) started.set(pid, at);
+        await new Promise((r) => setTimeout(r, WATCH_MS));
+      }
+    };
+    void watch().catch(() => undefined);
+    // Everything below it and everything it started that still runs, then its group.
+    // Listed before anything is killed: a process whose parent dies first is handed to launchd, out of the tree.
+    const killGroup = (reason: string) => {
+      why ??= reason;
+      const pid = child.pid;
+      const group = () => { try { if (pid) process.kill(-pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
+      if (!pid) return group();
+      void killStarted(pid, started).finally(group);
+    };
     const add = (into: 'out' | 'err') => (chunk: Buffer) => {
       size += chunk.length;
       if (size > options.maxBuffer) return killGroup('maxBuffer exceeded');
@@ -212,25 +229,51 @@ export function inGroup(command: string, args: string[], options: { maxBuffer: n
     child.once('close', (code, signal) => {
       clearTimeout(timer);
       options.signal.removeEventListener('abort', onAbort);
-      // Whatever it left running in its group goes with it.
+      running = false;
+      // Whatever it left running, in its group or started by it elsewhere, goes with it.
       try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* the group is gone */ }
+      if (child.pid) void killStarted(child.pid, started);
       if (code === 0 && !why) resolve({ stdout, stderr });
       else reject(Object.assign(new Error(`${command} ${why ?? (signal ? `was killed (${signal})` : `failed (${code})`)}`), { stdout, stderr }));
     });
   });
 }
 
-/** Kills a process and everything below it, from one `ps` listing (the tree, not the group: see `inGroup`). */
-export function killTree(root: number): void {
-  let rows: { pid: number; ppid: number }[] = [];
-  try {
-    rows = execFileSync('/bin/ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', maxBuffer: 20_000_000, timeout: 5000 }).trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number)).map(([pid, ppid]) => ({ pid: pid!, ppid: ppid! }));
-  } catch { return; }
-  const kids = new Map<number, number[]>();
-  for (const r of rows) kids.set(r.ppid, [...(kids.get(r.ppid) ?? []), r.pid]);
-  const all: number[] = [];
-  const walk = (pid: number) => { all.push(pid); for (const k of kids.get(pid) ?? []) if (all.length < 2000) walk(k); };
+/** How often a running build's processes are recorded. */
+const WATCH_MS = 1000;
+
+type Row = { pid: number; ppid: number; at: string };
+
+/** Every process, with its parent and its start time (which tells a process from a later one given the same id). */
+function listing(): Promise<Row[]> {
+  return new Promise((resolve) => execFile('/bin/ps', ['-A', '-o', 'pid=,ppid=,lstart='], { encoding: 'utf8', maxBuffer: 20_000_000, timeout: 5000 }, (error, stdout) => {
+    if (error) return resolve([]);
+    resolve(stdout.trim().split('\n').flatMap((l) => { const m = l.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/); return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), at: m[3]!.trim() }] : []; }));
+  }));
+}
+
+/** A process and everything below it now, with start times, deepest last. */
+function descendants(rows: readonly Row[], root: number): [number, string][] {
+  const kids = new Map<number, Row[]>();
+  for (const r of rows) kids.set(r.ppid, [...(kids.get(r.ppid) ?? []), r]);
+  const out: [number, string][] = [];
+  const walk = (pid: number) => { for (const k of kids.get(pid) ?? []) if (out.length < 2000) { out.push([k.pid, k.at]); walk(k.pid); } };
+  const self = rows.find((r) => r.pid === root);
+  if (self) out.push([root, self.at]);
   walk(root);
-  // Deepest first, so nothing is reparented and missed.
-  for (const pid of all.reverse()) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+  return out;
+}
+
+/**
+ * Kills a build's processes: everything below its leader now, and every process recorded below it while it ran that
+ * still runs with the same start time (so a process id reused since is never touched). Deepest first.
+ */
+export async function killStarted(root: number, started: ReadonlyMap<number, string> = new Map()): Promise<void> {
+  const rows = await listing();
+  if (!rows.length) return;
+  const now = new Map(rows.map((r) => [r.pid, r.at]));
+  const doomed = new Map(descendants(rows, root));
+  for (const [pid, at] of started) if (now.get(pid) === at) doomed.set(pid, at);
+  for (const [pid, at] of started) for (const [kid, kidAt] of descendants(rows, pid)) if (now.get(pid) === at) doomed.set(kid, kidAt);
+  for (const pid of [...doomed.keys()].reverse()) { if (pid === process.pid) continue; try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
 }
