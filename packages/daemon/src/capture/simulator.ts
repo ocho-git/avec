@@ -525,3 +525,16 @@ export function sizeFor(png: Buffer, last: { width: number; height: number }, sc
   if (!scale) return { width: 0, height: 0 };
   return { width: Math.round(w / scale), height: Math.round(h / scale) };
 }
+
+/**
+ * Whether a simulator's status bar overrides (`simctl status_bar <udid> list`) are exactly those an Avec before 0.6 set
+ * on the person's own simulator: 9:41, full battery, three Wi-Fi bars, four cell bars (as iOS 27.1 lists them). Any
+ * other override, or one more, is the person's own and is left alone.
+ */
+export function isAvecStatusBar(listed: string): boolean {
+  const lines = listed.split('\n').map((l) => l.trim()).filter((l) => l && !/^Current Status Bar Overrides:$|^=+$/.test(l));
+  const expected = [/^Time: 0?9:41$/, /^WiFi Mode: \d+, WiFi Bars: 3$/, /^Cell Mode: \d+, Cell Bars: 4$/, /^Battery State: 2, Battery Level: 100, Not Charging: 0$/];
+  // What iOS fills in beside them by itself.
+  const filled = [/^DataNetworkType: \d+$/, /^Operator Name: Carrier$/];
+  return expected.every((re) => lines.some((l) => re.test(l))) && lines.every((l) => expected.some((re) => re.test(l)) || filled.some((re) => re.test(l)));
+}

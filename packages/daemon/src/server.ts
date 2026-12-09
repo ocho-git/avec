@@ -26,7 +26,7 @@ import { capturePreviews, defaultClock } from './capture/previews.ts';
 import { HotHosts, hintKeys, theGate } from './capture/hot.ts';
 import { buildPreviews, catchUp, launchHot, OVERTAKEN, reloadPreviews } from './capture/hot-previews.ts';
 import { DUO_POSTURES, DuoGroup, hasDuo, macDuo } from './capture/duo.ts';
-import { forgetInstalls, serveSim, Simulator, Queue } from './capture/simulator.ts';
+import { forgetInstalls, isAvecStatusBar, serveSim, Simulator, Queue } from './capture/simulator.ts';
 import { Wakes, type WakeRun } from './wake.ts';
 import { agentWaitLine, Runs, waitLine } from './runs.ts';
 import { Devices } from './devices.ts';
@@ -782,10 +782,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (!model || !own || !ownSims.isFresh(lane.id) || booted.includes(model) || simulatorBusy(own)) continue;
       await ownSims.refresh(lane, model, simulatorBusy).then(() => hot.forget(lane.id), () => undefined);
     }
-    // An Avec before 0.6 fixed the clock and bars on the person's own simulator: put back once, while it runs.
+    // An Avec before 0.6 fixed the clock and bars on the person's own simulator: put back once, while it runs, and only
+    // when what is there is exactly what that Avec set (an override of the person's own is theirs).
     for (const model of new Set(Object.values(settings.devices))) {
       if ((settings.statusBarCleared ?? []).includes(model) || !booted.includes(model)) continue;
-      await (options.simulator?.('') ?? new Simulator('')).simctl('status_bar', model, 'clear').catch(() => undefined);
+      const sim = options.simulator?.('') ?? new Simulator('');
+      const listed = await sim.simctl('status_bar', model, 'list').then((r) => r.stdout, () => undefined);
+      if (listed === undefined) continue;
+      if (isAvecStatusBar(listed)) await sim.simctl('status_bar', model, 'clear').catch(() => undefined);
       settings.statusBarCleared = [...(settings.statusBarCleared ?? []), model];
       writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
     }
