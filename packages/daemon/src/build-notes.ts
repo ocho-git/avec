@@ -1,0 +1,48 @@
+// Who hears that the build after a turn failed, when several chats edit one app at once.
+//
+// Only a chat whose own version is in the round that failed, and of those the ones whose changed files the errors name
+// (else the chat of the newest version in it: the last change is the likeliest cause). Never while a newer version
+// from someone is still to come: that round is the one that says whether it still fails. Once per chat per break.
+
+export interface Author { agent: 'claude' | 'codex'; sessionId: string; files: string[] }
+
+/** Joins the authors of two rounds' versions: one entry per session, with every file it changed. */
+export function joinAuthors(a: readonly Author[] = [], b: readonly Author[] = []): Author[] {
+  const by = new Map<string, Author>();
+  for (const x of [...a, ...b]) {
+    const had = by.get(x.sessionId);
+    by.set(x.sessionId, had ? { ...had, files: [...new Set([...had.files, ...x.files])] } : { ...x, files: [...x.files] });
+  }
+  return [...by.values()];
+}
+
+/** The chats a failed build is said to: those whose changed files the errors name, else the newest one's. */
+export function whoBroke(errors: string, authors: readonly Author[]): Author[] {
+  const named = authors.filter((a) => a.files.some((file) => mentions(errors, file)));
+  return named.length ? named : authors.slice(-1);
+}
+
+/** Whether a compiler's errors name this file: its path, or its file name followed by a line (`View.swift:12`). */
+function mentions(errors: string, file: string): boolean {
+  if (errors.includes(file)) return true;
+  const name = file.slice(file.lastIndexOf('/') + 1);
+  return name.length > 0 && new RegExp(`(^|[/\\s])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\d`, 'm').test(errors);
+}
+
+/** Who was told already, per lane: a break is said once to each chat, until a round builds again. */
+export class BuildNotes {
+  #told = new Map<string, Set<string>>();
+
+  /** The chats to tell now, marked as told. Nobody while a newer version waits for its own round (`newerComing`). */
+  tell(laneId: string, errors: string, authors: readonly Author[], newerComing: boolean): Author[] {
+    if (newerComing) return [];
+    const told = this.#told.get(laneId) ?? new Set();
+    this.#told.set(laneId, told);
+    const now = whoBroke(errors, authors).filter((a) => !told.has(a.sessionId));
+    for (const a of now) told.add(a.sessionId);
+    return now;
+  }
+
+  /** A round built: the next break is news again. */
+  built(laneId: string): void { this.#told.delete(laneId); }
+}

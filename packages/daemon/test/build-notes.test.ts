@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { BuildNotes, joinAuthors, whoBroke, type Author } from '../src/build-notes.ts';
+
+const a: Author = { agent: 'claude', sessionId: 'a', files: ['App/Views/IncidentDetail.swift'] };
+const b: Author = { agent: 'claude', sessionId: 'b', files: ['App/Views/PlacesViews.swift'] };
+const c: Author = { agent: 'codex', sessionId: 'codex:c', files: ['App/Views/ExtraViews.swift'] };
+const errors = 'The app did not build:\n/tmp/round/App/Views/PlacesViews.swift:42:7: error: cannot find \'x\' in scope';
+
+test('a failed build is said only to the chat whose files the errors name', () => {
+  assert.deepEqual(whoBroke(errors, [a, b, c]).map((x) => x.sessionId), ['b']);
+  // A file name alone counts when followed by a line number (the round builds from its own copy's path).
+  assert.deepEqual(whoBroke('PlacesViews.swift:3: error', [a, b]).map((x) => x.sessionId), ['b']);
+  // A name that only contains another is not it.
+  assert.deepEqual(whoBroke('MorePlacesViews.swift:3: error', [a, b]).map((x) => x.sessionId), ['b'], 'no file named: the newest chat');
+  // Errors naming nobody's files (a linker error, say): the chat of the newest version.
+  assert.deepEqual(whoBroke('ld: symbol not found', [a, b, c]).map((x) => x.sessionId), ['codex:c']);
+  assert.deepEqual(whoBroke('anything', []), []);
+});
+
+test('nobody is told while a newer version is coming, and each chat once per break', () => {
+  const notes = new BuildNotes();
+  assert.deepEqual(notes.tell('lane', errors, [a, b], true), [], 'the newer round says whether it still fails');
+  assert.deepEqual(notes.tell('lane', errors, [a, b], false).map((x) => x.sessionId), ['b']);
+  assert.deepEqual(notes.tell('lane', errors, [a, b], false), [], 'once');
+  assert.deepEqual(notes.tell('other', errors, [b], false).map((x) => x.sessionId), ['b'], 'per lane');
+  notes.built('lane');
+  assert.deepEqual(notes.tell('lane', errors, [a, b], false).map((x) => x.sessionId), ['b'], 'a new break is news again');
+});
+
+test('the authors of carried versions are joined, one per chat', () => {
+  const joined = joinAuthors([a, { ...b, files: ['One.swift'] }], [{ ...b, files: ['Two.swift'] }, c]);
+  assert.deepEqual(joined.map((x) => [x.sessionId, x.files]), [['a', a.files], ['b', ['One.swift', 'Two.swift']], ['codex:c', c.files]]);
+  assert.deepEqual(joinAuthors(undefined, undefined), []);
+});

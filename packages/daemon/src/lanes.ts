@@ -98,6 +98,9 @@ interface Session {
   /** The working copy as it was when the running turn began. */
   baseTree?: string;
   lastSeen: number;
+  /** The screen map's text when the running turn began, and whether this chat's own edits touched it since. */
+  mapAtStart?: string;
+  editedMap?: boolean;
 }
 
 export type WaitResult =
@@ -757,13 +760,15 @@ export class Lanes {
 
   /**
    * Reads `.avec/map.json` and logs it when it changed. Returns the problems of a map that changed and is broken,
-   * once per change, so the agent that wrote it can be told.
+   * once per change, so the agent that wrote it can be told (`report`: asked for that chat).
    */
-  syncMap(lane: Lane): string[] {
+  syncMap(lane: Lane, report = false): string[] {
     syncWebRoutes(lane.repoRoot);
     const read = readMap(lane.repoRoot);
     if (!read) return [];
     if ('problems' in read) {
+      // Only the Stop hook of the chat that broke it hears it (and marks it said); a round or another chat never does.
+      if (!report) return [];
       const key = `broken:${read.problems.join('|')}`;
       if (this.#mapText.get(lane.id) === key) return [];
       this.#mapText.set(lane.id, key);
@@ -1143,6 +1148,8 @@ export class Lanes {
         if (this.#runningHere(e.session_id)) return r(undefined);
         // The "before" picture. Without it, a person's own edits between turns would be credited to the agent.
         session.baseTree = this.snap(lane);
+        session.mapAtStart = mapText(lane.repoRoot);
+        session.editedMap = false;
         this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
         if (session.agent === 'claude' && !e.managed && !this.#woken.has(e.session_id)) this.#claimChat(lane.id, e.session_id, e);
         const waiting = offer ? this.#offerHook(lane.id, actor, e.session_id) : this.#takeText(lane.id, actor, e.session_id);
@@ -1161,6 +1168,7 @@ export class Lanes {
             if (other && other.id !== lane.id) { where.push(other); this.onSeen?.(e.session_id, other); }
             continue;
           }
+          if (rel === MAP_PATH) session.editedMap = true;
           const stills = this.#stillsFor(lane, rel);
           this.store.append(actor, { type: 'file.changed', laneId: lane.id, sessionId: e.session_id, path: rel, tool: e.tool_name ?? 'Edit', ...(stills.length ? { stills } : {}) });
         }
@@ -1186,13 +1194,15 @@ export class Lanes {
           return r(undefined);
         }
         this.#endTurn(lane, actor, e.session_id, session, firstLine(e.last_assistant_message));
-        // The agent maintains the screen map. If it just left the map broken, say so before it goes idle.
-        const problems = this.syncMap(lane);
+        // The agent maintains the screen map. If it just left the map broken, say so before it goes idle: only to the
+        // chat that changed it in this turn, never for a map another chat broke (several may edit one app at once).
+        const problems = this.syncMap(lane, this.#mapIsMine(lane, e.session_id, session));
         if (session.agent === 'codex' && !e.managed) {
           const waiting = offer ? this.#offerHook(lane.id, actor, e.session_id) : this.#takeText(lane.id, actor, e.session_id);
           if (waiting || problems.length) {
             // A blocked Stop continues the same native turn without another UserPromptSubmit hook.
             session.baseTree = this.snap(lane);
+            session.mapAtStart = mapText(lane.repoRoot); session.editedMap = false;
             this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
             if (problems.length) this.timings?.tell('stop-blocked');
             return r({ decision: 'block', reason: [waiting, ...problems].filter(Boolean).join('\n') }, offer && !!waiting);
@@ -1205,6 +1215,16 @@ export class Lanes {
       default:
         return r(undefined);
     }
+  }
+
+  /**
+   * Whether the screen map's state is this chat's doing: its own edit tools wrote it in this turn, or the map changed
+   * during the turn and no other chat of the lane wrote it meanwhile (a shell command of its own, say).
+   */
+  #mapIsMine(lane: Lane, sessionId: string, session: Session): boolean {
+    if (session.editedMap) return true;
+    if (session.mapAtStart === undefined || mapText(lane.repoRoot) === session.mapAtStart) return false;
+    return ![...this.#sessions].some(([id, other]) => id !== sessionId && other.laneId === lane.id && other.editedMap);
   }
 
   /** The stills an edit to this file shows in, from what each still ran when it was last drawn. Empty when unknown. */
@@ -1458,11 +1478,19 @@ export class Lanes {
    * Tells the lane's agent something from this Mac, not from a person: handed over with the next comments, or on
    * its own to an idle session or a woken agent.
    */
-  tell(laneId: Id, text: string, agent: AgentKind = 'claude'): void {
+  tell(laneId: Id, text: string, agent: AgentKind = 'claude', sessionId?: string): void {
+    // For one chat only (a build its own version broke): handed to that session when it next asks, to no other.
+    if (sessionId) {
+      const key = `${laneId}:${agent}:${sessionId}`;
+      this.#sessionNotes.set(key, [...(this.#sessionNotes.get(key) ?? []), text]);
+      return;
+    }
     const key = `${laneId}:${agent}`;
     this.#notes.set(key, [...(this.#notes.get(key) ?? []), text]);
     this.#flush(laneId);
   }
+  /** Notes for one session of a lane (`tell` with a session). */
+  #sessionNotes = new Map<string, string[]>();
   /** Whether something waits that could be handed over now: nothing does while delivery to that agent is paused. */
   hasWaiting(laneId: Id, agent: AgentKind): boolean {
     if (this.work.get(laneId, agent)?.phase === 'paused') return false;
@@ -1490,8 +1518,9 @@ export class Lanes {
     if (agent === 'codex' && this.store.meta(`codex-desktop:${laneId}`)) return undefined;
     const mode = this.#modeOf(sessionId);
     const key = `${laneId}:${agent}`;
-    const notes = this.#notes.get(key) ?? [];
+    const notes = [...(this.#notes.get(key) ?? []), ...(this.#sessionNotes.get(`${key}:${sessionId}`) ?? [])];
     this.#notes.delete(key);
+    this.#sessionNotes.delete(`${key}:${sessionId}`);
     // Handed to a linked chat and not confirmed or let go yet: that chat's batch has them, and no other session may.
     const batch = this.work.get(laneId, agent);
     const pending = new Set(batch && batch.sessionId !== sessionId && (batch.phase === 'sending' || batch.phase === 'review') ? batch.commentIds : []);
@@ -1626,6 +1655,7 @@ export class Lanes {
     const session = this.#sessions.get(sessionId);
     if (!lane || !session || this.#runningHere(sessionId)) return;
     session.baseTree = this.snap(lane);
+    session.mapAtStart = mapText(lane.repoRoot); session.editedMap = false;
     this.store.append({ kind: 'agent', agent: session.agent, laneId, sessionId }, { type: 'turn.started', turnId: newId('turn'), laneId, sessionId });
   }
 
@@ -2059,4 +2089,10 @@ export function lastModel(path: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+const MAP_PATH = join('.avec', 'map.json');
+/** The screen map's text as it is now, or '' when there is none. */
+function mapText(root: string): string {
+  try { return readFileSync(join(root, MAP_PATH), 'utf8'); } catch { return ''; }
 }

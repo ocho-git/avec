@@ -18,6 +18,7 @@ import {
 import { backgroundBuilds, buildAndInstall, builtFromCopy, guardedDerived, guardedLaunch, liftBuilds, overtakeBuilds, stopBuilds, type Exec } from './capture/build.ts';
 import { Yielding } from './yielding.ts';
 import { OncePerVersion, RoundWaits } from './agent-answers.ts';
+import { type Author, BuildNotes, joinAuthors } from './build-notes.ts';
 import { OwnSimulators } from './own-simulators.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
@@ -862,7 +863,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   warmSweep.unref();
   let closing = false;
   const captureJobs = new Set<Promise<void>>();
-  const captureAgain = new Map<string, { native: boolean; files: ChangedFile[]; agents: ('codex' | 'claude')[] }>();
+  const captureAgain = new Map<string, { native: boolean; files: ChangedFile[]; agents: ('codex' | 'claude')[]; authors?: Author[] }>();
   /**
    * Whether a newer version of the project waits for its round and may run now: the round running is overtaken, and
    * leaves its flows and any build to that one. A newer version held for the owner's yes does not overtake it.
@@ -914,7 +915,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     }
   }), 5000);
   refreshTimer.unref();
-  function requestCapture(lane: Lane, files: ChangedFile[] = [], agent?: 'codex' | 'claude', allWeb = false, background = false) {
+  function requestCapture(lane: Lane, files: ChangedFile[] = [], agent?: 'codex' | 'claude', allWeb = false, background = false, author?: Author) {
     if (closing) return;
     if (allWeb) fullWebCapture.add(lane.id);
     if (!background) webQueueBlocked.delete(lane.id);
@@ -923,7 +924,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // A version that skips one still waiting carries its files forward: the next round is for the newest version and
     // takes every screen either touched (`carried`). The round running now is never stopped for it.
     const waiting = captureAgain.get(lane.id);
-    captureAgain.set(lane.id, { native: !background || waiting?.native === true, files: carried(waiting?.files, files), agents: [...new Set([...(waiting?.agents ?? []), ...(agent ? [agent] : [])])] });
+    captureAgain.set(lane.id, { native: !background || waiting?.native === true, files: carried(waiting?.files, files), agents: [...new Set([...(waiting?.agents ?? []), ...(agent ? [agent] : [])])], authors: joinAuthors(waiting?.authors, author ? [author] : []) });
     // A round building for an older version stops, unless it is nearly done (capture/build.ts `overtakeBuilds`): the
     // newer round builds anyway, and takes every screen either version touched. Nothing of the stopped one is filed.
     if (recapturing.has(lane.id) && files.length && overtaken(lane)) {
@@ -946,7 +947,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           // Stopped for a newer version: its files go with that one, so the union of what changed is still taken.
           if (done?.overtaken) {
             const newer = captureAgain.get(lane.id);
-            captureAgain.set(lane.id, { native: true, files: carried(pending.files, newer?.files ?? []), agents: [...new Set([...pending.agents, ...(newer?.agents ?? [])])] });
+            captureAgain.set(lane.id, { native: true, files: carried(pending.files, newer?.files ?? []), agents: [...new Set([...pending.agents, ...(newer?.agents ?? [])])], authors: joinAuthors(pending.authors, newer?.authors) });
           }
           if (web.status(lane).running) {
             applyWebRetries(lane);
@@ -956,12 +957,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
             if (web.status(lane).running && webQueue(lane).pending.size) requestCapture(lane,[],undefined,false,true);
             else fullWebCapture.delete(lane.id);
           }
-          failedBuilds.delete(lane.id);
+          if (done && !done.overtaken) buildNotes.built(lane.id);
         } catch (error) {
           console.error(`${new Date().toISOString()} capture failed: ${error instanceof Error ? error.message : error}`);
           webQueueBlocked.set(lane.id,store.state.laneVersions[lane.id]?.at(-1));
-          // Every agent whose version this round stands for hears that it did not build.
-          for (const agent of pending.agents) afterTurnBuild(lane, error, agent);
+          // The chats whose versions this round stands for, and whose files the errors name, hear it did not build;
+          // not yet while a newer version is coming, whose round says whether it still fails (build-notes.ts).
+          const newer = captureAgain.get(lane.id);
+          if (newer) newer.authors = joinAuthors(pending.authors, newer.authors);
+          afterTurnBuild(lane, error, pending.authors ?? [], !!newer);
         }
       }
     };
@@ -1003,7 +1007,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       void runs.mayRunNow(lane).then((wait) => {
         if (wait || closing) return;
         if (!settings.devices[lane.id] && !web.status(lane).running) return;
-        requestCapture(lane, version.files, version.sessionId ? version.sessionId.startsWith('codex:') ? 'codex' : 'claude' : undefined);
+        const agent = version.sessionId ? version.sessionId.startsWith('codex:') ? 'codex' : 'claude' : undefined;
+        requestCapture(lane, version.files, agent, false, false, agent && version.sessionId ? { agent, sessionId: version.sessionId, files: version.files.map((f) => f.path) } : undefined);
       }, () => undefined);
     });
   });
@@ -1084,17 +1089,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const agentBuilds = new OncePerVersion<AgentBuild>();
   const buildOnce = (lane: Lane, runtime?: 'ios' | 'web') => agentBuilds.run(`${lane.id}:${runtime ?? ''}`, store.state.laneVersions[lane.id]?.at(-1), () => buildForAgent(lane, runtime));
 
-  // A build after a turn that fails is told to the agent, so it can fix it. At most twice in a row per lane, so a
-  // break it cannot fix does not loop.
-  const failedBuilds = new Map<string, number>();
-  function afterTurnBuild(lane: Lane, error: unknown, agent: 'claude' | 'codex' = 'claude'): void {
+  // A build after a turn that fails is told to the chat whose change broke it, so it can fix it: once per break, and
+  // only to that chat (build-notes.ts). Another chat's break is never its business. Codex runs one app-server thread
+  // per lane, which takes the lane's notes.
+  const buildNotes = new BuildNotes();
+  function afterTurnBuild(lane: Lane, error: unknown, authors: readonly Author[], newerComing: boolean): void {
     const message = error instanceof Error ? error.message : String(error);
     if (!message.startsWith('The app did not build')) return;
-    const times = (failedBuilds.get(lane.id) ?? 0) + 1;
-    failedBuilds.set(lane.id, times);
-    if (times > 2) return;
-    timings.tell('build-failed-note');
-    lanes.tell(lane.id, `The build after your last turn failed. Fix it, then check with the avec tool build_app.\n${message}`, agent);
+    for (const author of buildNotes.tell(lane.id, message, authors, newerComing)) {
+      timings.tell('build-failed-note');
+      lanes.tell(lane.id, `The build after your last turn failed. Fix it, then check with the avec tool build_app.\n${message}`, author.agent, author.agent === 'codex' ? undefined : author.sessionId);
+    }
   }
 
   let port = options.port ?? defaultPort;
