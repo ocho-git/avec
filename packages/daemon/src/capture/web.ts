@@ -13,7 +13,7 @@ import type { Store } from '../store.ts';
 import { assertCaptureTree } from '../refresh.ts';
 import { webSubjectKey, currentWebCapture, WEB_CAPTURE_SCALE, WEB_CAPTURE_CHROME_VERSION } from './web-budget.ts';
 import { imageFile } from '../image-files.ts';
-import { bounded, changedFiles, CHECK_MS, landed, relevant, untrusted, watchModules, WarmPages as WarmPagesClass, type Warm, type WarmPages } from './web-warm.ts';
+import { bounded, changedFiles, closeBrowser, launchTracked, CHECK_MS, landed, relevant, untrusted, watchModules, WarmPages as WarmPagesClass, type Warm, type WarmPages } from './web-warm.ts';
 import { currentPriority, lowerChildren } from '../priority.ts';
 const appearanceScript = readFileSync(new URL('../web-appearance.js', import.meta.url), 'utf8');
 let installing: Promise<void> | undefined;
@@ -37,7 +37,7 @@ export function newWarmPages(): WarmPages {
 /** Chromium for stills, in the background (priority.ts): it and every page it opens run on the efficiency cores. */
 async function launchChromium() {
   const priority = currentPriority();
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchTracked(() => chromium.launch({ headless: true }));
   if (priority === 'background') await lowerChildren(process.pid, /chrom|headless_shell/i);
   return browser;
 }
@@ -60,6 +60,8 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
   const browser = await launchChromium();
   const abort = () => { void browser.close(); };
   signal?.addEventListener('abort', abort, { once: true });
+  // From here on, the browser is closed whatever happens.
+  try {
   const problems: string[] = [], stills = new Stills(store, lane, versionId);
   const failures = webSnapshotFailures(store,lane.id,versionId);
   const saveFailures = () => store.setMeta(`web-capture-errors:${lane.id}`,JSON.stringify({versionId,errors:failures}));
@@ -87,7 +89,6 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
     }
     await Promise.all(waits);
   }
-  try {
     for (const screen of read.map.screens) for (const state of screen.states) for (const appearance of captureAppearances(read.map)) {
       signal?.throwIfAborted();
       if (!state.web || !wanted(screen.id,state.id,appearance)) continue;
@@ -172,7 +173,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
     await stills.done();
     problems.push(...Object.values(failures).map(f => `${f.title}: ${f.message}`));
     return { frames: stills.frames.length, problems, seconds: (Date.now() - started) / 1000 };
-  } finally { signal?.removeEventListener('abort', abort); await browser.close(); }
+  } finally { signal?.removeEventListener('abort', abort); await closeBrowser(browser); }
 }
 
 /** Bound infinite feeds and lazy-load waits independently from the page's overall deadline. */
