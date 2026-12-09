@@ -133,12 +133,18 @@ export function warmLaneStays(lane: { retiredAt?: number } | undefined, running:
 export const BROWSER_CLOSE_MS = 10_000;
 const browserPids = new WeakMap<Browser, number[]>();
 
-/** The Chromium processes this process started directly. */
-function chromiumChildren(): Promise<number[]> {
-  return new Promise((resolve) => execFile('/bin/ps', ['-A', '-o', 'pid=,ppid=,comm='], { maxBuffer: 10_000_000, timeout: 5000 }, (error, stdout) => resolve(error ? [] : stdout.trim().split('\n').flatMap((line) => {
-    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/);
-    return m && Number(m[2]) === process.pid && /chrom|headless_shell/i.test(m[3]!) ? [Number(m[1])] : [];
+/** Every process: id, parent, process group and command. */
+function processes(): Promise<{ pid: number; ppid: number; pgid: number; comm: string }[]> {
+  return new Promise((resolve) => execFile('/bin/ps', ['-A', '-o', 'pid=,ppid=,pgid=,comm='], { maxBuffer: 10_000_000, timeout: 10_000 }, (error, stdout) => resolve(error ? [] : stdout.trim().split('\n').flatMap((line) => {
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
+    return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), comm: m[4]! }] : [];
   }))));
+}
+const isChromium = (comm: string) => /chrom|headless_shell/i.test(comm);
+
+/** The Chromium processes this process started directly. */
+async function chromiumChildren(): Promise<number[]> {
+  return (await processes()).filter((p) => p.ppid === process.pid && isChromium(p.comm)).map((p) => p.pid);
 }
 
 /** Launches a browser and records which processes are its own, so a close that hangs can end them. */
@@ -161,8 +167,30 @@ export async function closeBrowser(browser: Browser, ms = BROWSER_CLOSE_MS): Pro
   ]);
   clearTimeout(timer);
   if (closed) return;
-  for (const pid of browserPids.get(browser) ?? []) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+  await killBrowser(browser);
 }
+
+/**
+ * Ends a browser's own processes at once: every call still waiting on it then fails instead of waiting forever.
+ * Playwright starts Chromium in a process group of its own, led by the browser: the whole group is killed, so helpers
+ * (GPU, renderers) that hold Playwright's pipe open go too, also when the browser itself already died. Only a group
+ * whose every member is Chromium, and whose leader, if still there, is this process's child: while any member lives,
+ * its id is never given to another process, and an id reused once the group is gone leads no Chromium group of ours.
+ */
+export async function killBrowser(browser: Browser): Promise<void> {
+  const recorded = browserPids.get(browser) ?? [];
+  if (!recorded.length) return;
+  const all = await processes();
+  for (const leader of recorded) {
+    const members = all.filter((p) => p.pgid === leader);
+    const head = all.find((p) => p.pid === leader);
+    if (!members.length || !members.every((p) => isChromium(p.comm)) || (head && head.ppid !== process.pid)) continue;
+    try { process.kill(-leader, 'SIGKILL'); } catch { /* gone */ }
+  }
+}
+
+/** How long past a page's own deadline its browser may go on not answering before it is killed. */
+export const BROWSER_STUCK_MS = 60_000;
 
 export class WarmPages {
   #browser?: Promise<Browser>;

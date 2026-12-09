@@ -12,7 +12,7 @@ import { once } from 'node:events';
 import { chromium } from 'playwright';
 import type { Lane, ScreenMap } from '@avec/protocol';
 import { captureWeb } from '../src/capture/web.ts';
-import { closeBrowser, launchTracked } from '../src/capture/web-warm.ts';
+import { browserProcesses, closeBrowser, launchTracked } from '../src/capture/web-warm.ts';
 import { webSubjectKey } from '../src/capture/web-budget.ts';
 import { WarmPages, landed, relevant, bounded, warmLaneStays, MAX_WARM_PAGES, MAX_WARM_TOTAL, WARM_IDLE_MS, type Warm } from '../src/capture/web-warm.ts';
 import { WebProjects } from '../src/web.ts';
@@ -325,6 +325,9 @@ test('a browser whose close never ends is killed, so neither a round nor a test 
   assert.ok(Date.now() - started < 3000);
   await disconnected;
   assert.equal(browser.isConnected(), false);
+  // What ran below it went too (they held its pipe open, so a call on it waited forever): calls fail at once.
+  const answer = await Promise.race([browser.newContext().then(() => 'opened', () => 'failed'), new Promise((r) => setTimeout(() => r('waited'), 5000))]);
+  assert.equal(answer, 'failed');
 });
 
 test('warm pages, once closed, start no browser again', async () => {
@@ -333,4 +336,35 @@ test('warm pages, once closed, start no browser again', async () => {
   await pages.close();
   await assert.rejects(pages.browser());
   assert.equal(launched, 0);
+});
+
+test('killing a browser never touches a process that is not still its own', { skip: !existsSync(chromium.executablePath()) }, async () => {
+  const browser = await launchTracked(() => chromium.launch({ headless: true }));
+  const pids = browserProcesses(browser);
+  assert.ok(pids.length >= 1);
+  await browser.close();
+  // Gone: its ids may be reused by anything. A sleeping process stands in for one that got such an id.
+  const { spawn } = await import('node:child_process');
+  const stranger = spawn('/bin/sleep', ['30'], { detached: true, stdio: 'ignore' });
+  const { killBrowser: kill } = await import('../src/capture/web-warm.ts');
+  (pids as number[]).splice(0, pids.length, stranger.pid!);
+  await kill(browser);
+  assert.doesNotThrow(() => process.kill(stranger.pid!, 0), 'not Chromium: left alone');
+  stranger.kill('SIGKILL');
+});
+
+test('a browser that died by itself, its helpers still holding the pipe, is ended with them: calls on it fail', { skip: !existsSync(chromium.executablePath()) }, async () => {
+  const browser = await launchTracked(() => chromium.launch({ headless: true }));
+  await (await browser.newContext()).newPage();
+  const [leader] = browserProcesses(browser);
+  const helpers = () => execFileSync('/bin/ps', ['-A', '-o', 'pid=,pgid=']).toString().split('\n').map((l) => l.trim().split(/\s+/).map(Number)).filter(([pid, pgid]) => pgid === leader && pid !== leader).length;
+  assert.ok(helpers() > 0, 'helpers run in the browser’s group');
+  process.kill(leader!, 'SIGKILL');
+  await new Promise((r) => setTimeout(r, 300));
+  const { killBrowser: kill } = await import('../src/capture/web-warm.ts');
+  await kill(browser);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(helpers(), 0, 'no helper left');
+  const answer = await Promise.race([browser.newContext().then(() => 'opened', () => 'failed'), new Promise((r) => setTimeout(() => r('waited'), 5000))]);
+  assert.equal(answer, 'failed');
 });
