@@ -137,7 +137,7 @@ test('a file reference only in groups and a Sources phase, as plain source code,
   ];
   for (const [what, after] of cases) assert.equal(sameBuildGraph(before, after), false, what);
   // A file reference added to a target's phases: the target both versions have changed outside the allowed lists.
-  const target = (text: string, phases: string) => text.replace('\t\tS00000000000000000000001 /* Lint */ = {', `\t\tT00000000000000000000001 = {isa = PBXNativeTarget; buildPhases = (${phases}); };\n\t\tS00000000000000000000001 /* Lint */ = {`);
+  const target = (text: string, phases: string) => text.replace('\t\tS00000000000000000000001 /* Lint */ = {', `\t\tT00000000000000000000001 = {isa = PBXNativeTarget; buildPhases = (${phases}); productType = "com.apple.product-type.application"; };\n\t\tS00000000000000000000001 /* Lint */ = {`);
   assert.ok(sameBuildGraph(target(before, 'P00000000000000000000001, '), target(three, 'P00000000000000000000001, ')), 'the target alone is fine');
   assert.equal(sameBuildGraph(target(before, 'P00000000000000000000001, '), target(three, 'P00000000000000000000001, F00000000000000000000002, ')), false, 'a file reference in buildPhases');
   // A comment inside a quoted string is text, not a comment.
@@ -248,4 +248,43 @@ test('for random small property lists, the strict parser and CoreFoundation agre
     }
   }
   assert.ok(agreed > 50 && doubted > 20, `agreed ${agreed}, doubted ${doubted}`);
+});
+
+// The third review's two shapes (copied from its scratch files): an app whose script phase runs a command-line tool
+// built in the same project, and a copy phase listing an id that has no object.
+const TOOL_BEFORE = "// !$*UTF8*$!\n{\n\tarchiveVersion = 1;\n\tclasses = {\n\t};\n\tobjectVersion = 56;\n\tobjects = {\n\t\tP0000000000000000000000 /* Project object */ = {isa = PBXProject; mainGroup = G0000000000000000000000; targets = (T1, T2); buildConfigurationList = CL; compatibilityVersion = \"Xcode 14.0\"; projectDirPath = \"\"; projectRoot = \"\"; };\n\t\tG0000000000000000000000 = {isa = PBXGroup; children = (F1, F2); sourceTree = \"<group>\"; };\n\t\tF1 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/App.swift; sourceTree = \"<group>\"; };\n\t\tF2 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = scripts/codegen/main.swift; sourceTree = \"<group>\"; };\n\t\tB1 = {isa = PBXBuildFile; fileRef = F1; };\n\t\tB2 = {isa = PBXBuildFile; fileRef = F2; };\n\t\tS1 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B1); runOnlyForDeploymentPostprocessing = 0; };\n\t\tS2 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B2); runOnlyForDeploymentPostprocessing = 0; };\n\t\tSH = {isa = PBXShellScriptBuildPhase; shellPath = /bin/sh; shellScript = \"\\\"$BUILT_PRODUCTS_DIR/codegen\\\"\\n\"; };\n\t\tCP = {isa = PBXCopyFilesBuildPhase; dstPath = \"$(HOME)/Library/LaunchAgents\"; dstSubfolderSpec = 0; files = (); };\n\t\tT1 = {isa = PBXNativeTarget; name = App; buildPhases = (SH, S1, CP); dependencies = (D1); productType = \"com.apple.product-type.application\"; };\n\t\tT2 = {isa = PBXNativeTarget; name = codegen; buildPhases = (S2); productType = \"com.apple.product-type.tool\"; };\n\t\tD1 = {isa = PBXTargetDependency; target = T2; };\n\t\tCL = {isa = XCConfigurationList; buildConfigurations = (); };\n\t};\n\trootObject = P0000000000000000000000 /* Project object */;\n}\n";
+const DANGLING_BEFORE = "// !$*UTF8*$!\n{\n\tarchiveVersion = 1;\n\tclasses = {\n\t};\n\tobjectVersion = 56;\n\tobjects = {\n\t\tP0000000000000000000000 /* Project object */ = {isa = PBXProject; mainGroup = G0000000000000000000000; targets = (T1, T2); buildConfigurationList = CL; compatibilityVersion = \"Xcode 14.0\"; projectDirPath = \"\"; projectRoot = \"\"; };\n\t\tG0000000000000000000000 = {isa = PBXGroup; children = (F1, F2); sourceTree = \"<group>\"; };\n\t\tF1 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/App.swift; sourceTree = \"<group>\"; };\n\t\tF2 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = scripts/codegen/main.swift; sourceTree = \"<group>\"; };\n\t\tB1 = {isa = PBXBuildFile; fileRef = F1; };\n\t\tB2 = {isa = PBXBuildFile; fileRef = F2; };\n\t\tS1 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B1); runOnlyForDeploymentPostprocessing = 0; };\n\t\tS2 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B2); runOnlyForDeploymentPostprocessing = 0; };\n\t\tSH = {isa = PBXShellScriptBuildPhase; shellPath = /bin/sh; shellScript = \"\\\"$BUILT_PRODUCTS_DIR/codegen\\\"\\n\"; };\n\t\tCP = {isa = PBXCopyFilesBuildPhase; dstPath = \"$(HOME)/Library/LaunchAgents\"; dstSubfolderSpec = 0; files = (BDANGLE); };\n\t\tT1 = {isa = PBXNativeTarget; name = App; buildPhases = (SH, S1, CP); dependencies = (D1); productType = \"com.apple.product-type.application\"; };\n\t\tT2 = {isa = PBXNativeTarget; name = codegen; buildPhases = (S2); productType = \"com.apple.product-type.tool\"; };\n\t\tD1 = {isa = PBXTargetDependency; target = T2; };\n\t\tCL = {isa = XCConfigurationList; buildConfigurations = (); };\n\t};\n\trootObject = P0000000000000000000000 /* Project object */;\n}\n";
+const withEvil = (text: string, files: string) => text
+  .replace('children = (F1, F2);', 'children = (F1, F2, FEVIL);')
+  .replace('\t\tCL = {', `${files}\n\t\tCL = {`);
+
+test('a file added to a build-time tool’s Sources is asked about: the build would run its code', { skip: !mac }, () => {
+  const after = withEvil(TOOL_BEFORE, '\t\tFEVIL = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = App/Helpers.m; sourceTree = "<group>"; };\n\t\tBEVIL = {isa = PBXBuildFile; fileRef = FEVIL; };')
+    .replace('files = (B2); runOnly', 'files = (B2, BEVIL); runOnly');
+  assert.equal(sameBuildGraph(TOOL_BEFORE, after), false, 'the reviewer’s A');
+  // The same project with the tool made an app, and no script depending on it: a file added to the app is fine.
+  const plain = (t: string) => t.replace('"com.apple.product-type.tool"', '"com.apple.product-type.application"').replace('buildPhases = (SH, S1, CP); dependencies = (D1);', 'buildPhases = (S1, CP); dependencies = ();');
+  assert.equal(sameBuildGraph(plain(TOOL_BEFORE), plain(after)), true, 'no target runs what the build makes');
+  // A script phase in a target that depends on another target: asked, whatever that target is.
+  const scriptOnly = (t: string) => plain(t).replace('buildPhases = (S1, CP); dependencies = ();', 'buildPhases = (SH, S1, CP); dependencies = (D1);');
+  assert.equal(sameBuildGraph(scriptOnly(TOOL_BEFORE), scriptOnly(after)), false, 'a script that may run a dependency');
+  // Aggregate and external-build targets, a package plugin, a target with build rules: asked.
+  for (const extra of ['T9 = {isa = PBXAggregateTarget; name = Gen; buildPhases = (); };', 'T9 = {isa = PBXLegacyTarget; name = Make; buildToolPath = /usr/bin/make; };', 'PP = {isa = XCSwiftPackageProductDependency; productName = "plugin:SwiftGenPlugin"; };']) {
+    const add = (t: string) => plain(t).replace('\t\tCL = {', `\t\t${extra}\n\t\tCL = {`);
+    assert.equal(sameBuildGraph(add(TOOL_BEFORE), add(after)), false, extra);
+  }
+});
+
+test('an id that comes may not be one an unchanged object already names (a dangling id adopted)', { skip: !mac }, () => {
+  const plain = (t: string) => t.replace('"com.apple.product-type.tool"', '"com.apple.product-type.application"').replace('buildPhases = (SH, S1, CP); dependencies = (D1);', 'buildPhases = (S1, CP); dependencies = ();');
+  const after = withEvil(DANGLING_BEFORE, '\t\tFEVIL = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = App/x.h; sourceTree = "<group>"; };\n\t\tBDANGLE = {isa = PBXBuildFile; fileRef = FEVIL; };');
+  assert.equal(sameBuildGraph(DANGLING_BEFORE, after), false, 'the reviewer’s B');
+  assert.equal(sameBuildGraph(plain(DANGLING_BEFORE), plain(after)), false, 'B even with no tool in the project');
+  // And the other way: an id that goes may not stay named anywhere.
+  assert.equal(sameBuildGraph(plain(after), plain(DANGLING_BEFORE).replace('children = (F1, F2);', 'children = (F1, F2);')), false, 'removed, still listed by the copy phase');
+  // Named at the top level, or inside an object's settings: asked.
+  const plainAdd = (t: string) => withEvil(plain(t), '\t\tFEVIL = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = App/x.h; sourceTree = "<group>"; };');
+  assert.equal(sameBuildGraph(plain(TOOL_BEFORE), plainAdd(TOOL_BEFORE)), true, 'a header added to the group only');
+  assert.equal(sameBuildGraph(plain(TOOL_BEFORE), plainAdd(TOOL_BEFORE).replace('name = App;', 'name = App; productReference = FEVIL;')), false, 'named by a target');
+  assert.equal(sameBuildGraph(plain(TOOL_BEFORE).replace('name = App;', 'name = App; productReference = FEVIL;'), plainAdd(TOOL_BEFORE).replace('name = App;', 'name = App; productReference = FEVIL;')), false, 'named before it came');
 });
