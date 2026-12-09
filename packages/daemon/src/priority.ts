@@ -48,6 +48,17 @@ export function lowered(command: string, args: readonly string[], priority: Prio
   return ['/bin/sh', ['-c', LOWER, 'avec-background', command, ...args]];
 }
 
+/**
+ * On an Intel Mac there are no efficiency cores: background priority still runs work at the lowest priority with its
+ * disk and network throttled, but on the same cores as everything else, so a background build there would take every
+ * core it can when the Mac is otherwise idle and compete harder when it is not. There, and only there, a background
+ * xcodebuild is held to half the cores (`-jobs`); a build someone comes to wait on keeps that cap (Intel Macs are not
+ * a case Avec tunes for further).
+ */
+export function jobsFor(priority: Priority, arch: string = process.arch): string[] {
+  return arch === 'x64' && priority === 'background' ? ['-jobs', String(Math.max(2, Math.floor(availableParallelism() / 2)))] : [];
+}
+
 let efficiency: number | undefined;
 /** The Mac's efficiency cores (where background work runs), at least 2. */
 export function efficiencyCores(): number {

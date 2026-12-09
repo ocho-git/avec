@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { test } from 'node:test';
 import { inGroup } from '../src/capture/build.ts';
-import { background, currentPriority, foreground, liftGroup, lowered, lowerTree, priorityOf } from '../src/priority.ts';
+import { background, currentPriority, foreground, jobsFor, liftGroup, lowered, lowerTree, priorityOf } from '../src/priority.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const mac = process.platform === 'darwin';
@@ -80,4 +80,11 @@ test('a process started some other way (Chromium, an app in the simulator) is lo
     for (const kid of childrenOf(child.pid!)) try { process.kill(kid, 'SIGKILL'); } catch { /* gone */ }
     child.kill('SIGKILL');
   }
+});
+
+test('only on an Intel Mac is a background build held to half the cores', () => {
+  assert.deepEqual(jobsFor('background', 'arm64'), []);
+  assert.deepEqual(jobsFor('foreground', 'x64'), []);
+  assert.equal(jobsFor('background', 'x64')[0], '-jobs');
+  assert.ok(Number(jobsFor('background', 'x64')[1]) >= 2);
 });

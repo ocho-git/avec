@@ -9,7 +9,7 @@ import { coverageSettings } from './coverage.ts';
 import type { Simulator } from './simulator.ts';
 import { isRoundCopy, roundDerived } from '../round-copy.ts';
 import { step } from '../timings.ts';
-import { currentPriority, liftTree, lowered, type Priority } from '../priority.ts';
+import { currentPriority, jobsFor, liftTree, lowered, type Priority } from '../priority.ts';
 
 const run = promisify(execFile);
 
@@ -155,8 +155,8 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
         wanted = inner.bundleId;
       }
       // In the background at background priority (priority.ts), which keeps it on the efficiency cores; with no cap on
-      // jobs, so a build someone comes to wait on runs at full speed once lifted.
-      return step('build', () => inGroup('xcodebuild', ['build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, (child) => { if (child.pid) entry.leader = child.pid; keep(child); }));
+      // jobs, so a build someone comes to wait on runs at full speed once lifted (on Apple silicon: `jobsFor`).
+      return step('build', () => inGroup('xcodebuild', [...jobsFor(entry.priority), 'build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, (child) => { if (child.pid) entry.leader = child.pid; keep(child); }));
     });
   } catch (error) {
     if (abort.signal.reason === OVERTAKEN) throw new Error(OVERTAKEN);
