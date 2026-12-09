@@ -546,6 +546,11 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [comparing, tool, layout, state, rev, againstBase]);
+  // Choosing the cursor is leaving before and after: every still goes back to itself, also the ones turned on one by one.
+  const chooseTool = useCallback((next: Tool) => {
+    setTool(next);
+    if (next === 'select') { comparedByThread.current = new Set(); setComparing((now) => (now.size ? new Set() : now)); }
+  }, []);
   const toggleCompare = useCallback((frameId: Id, on?: boolean) => {
     setComparing((now) => {
       const next = new Set(now);
@@ -559,6 +564,15 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   // as before and after, when that still changed in the reply's version. Once per still per thread, so turning
   // it off sticks; stills that arrive while the thread is open are turned on as they come.
   const autoCompared = useRef(new Set<string>());
+  // The stills a thread turned on by itself: turned off again when that thread closes, so before and after never
+  // stays on behind the cursor tool. One a person turned on themselves stays.
+  const comparedByThread = useRef(new Set<Id>());
+  useEffect(() => () => {
+    const mine = comparedByThread.current;
+    if (!mine.size) return;
+    comparedByThread.current = new Set();
+    setComparing((now) => { const next = new Set(now); for (const id of mine) next.delete(id); return next.size === now.size ? now : next; });
+  }, [selectedThread?.id]);
   useEffect(() => {
     if (!selectedThread) return;
     const reply = lastAgentReply(state, selectedThread.id)?.reply;
@@ -567,6 +581,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
       const key = `${selectedThread.id}:${id}`;
       if (autoCompared.current.has(key)) continue;
       autoCompared.current.add(key);
+      if (!comparing.has(id)) comparedByThread.current.add(id);
       toggleCompare(id, true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -835,6 +850,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   latestLayout.current = layout;
   // Arriving at a still: compare on, the canvas moved to it, and an open thread's panel beside it.
   const arrive = useCallback((placed: (typeof layout.frames)[number]) => {
+    comparedByThread.current.add(placed.frame.id);
     toggleCompare(placed.frame.id, true);
     controller.animateTo(fitRect(placed, controller.viewSize, insets));
     setSelection((s) => (s?.kind === 'thread' ? { ...s, beside: placed.key } : s));
@@ -2301,7 +2317,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
         </div>
       )}
 
-      {lane && !(narrow && (panels.navigator || rightTab !== null)) && <Tools appearance={appearance} onAppearance={a => { setAppearance(a); storage.setItem('appearance', a); select(null); }} sizes={sizes} ownSize={ownSize} deviceSize={deviceSize} onDeviceSize={v => { setDeviceSize(v); storage.setItem('device-size', v); select(null); }} display={display} onDisplay={next => switchView(next === 'full' ? 'full' : 'grid')} overview={lens} onOverview={toggleOverview} controller={controller} onFit={fitAll} tool={tool} onTool={setTool} ink={ink} onInk={chooseInk} onUndo={undoId ? undo : undefined} />}
+      {lane && !(narrow && (panels.navigator || rightTab !== null)) && <Tools appearance={appearance} onAppearance={a => { setAppearance(a); storage.setItem('appearance', a); select(null); }} sizes={sizes} ownSize={ownSize} deviceSize={deviceSize} onDeviceSize={v => { setDeviceSize(v); storage.setItem('device-size', v); select(null); }} display={display} onDisplay={next => switchView(next === 'full' ? 'full' : 'grid')} overview={lens} onOverview={toggleOverview} controller={controller} onFit={fitAll} tool={tool} onTool={chooseTool} ink={ink} onInk={chooseInk} onUndo={undoId ? undo : undefined} />}
       {toast ? (
         <div className="hint" data-tone={toast.tone} role={toast.tone === 'error' ? 'alert' : 'status'}>{toast.text}</div>
       ) : hint ? (
