@@ -84,9 +84,12 @@ function groupMembers(pgid: number): Promise<number[]> {
 /** Every process below `pid` (and `pid`), by `ps`. */
 function treeOf(pid: number): Promise<number[]> {
   return new Promise((resolve) => execFile('/bin/ps', ['-A', '-o', 'pid=,ppid='], { maxBuffer: 10_000_000, timeout: 5000 }, (error, stdout) => {
-    if (error) return resolve([pid]);
+    // A process ps does not list (or no listing) is not confirmed: nothing is changed.
+    if (error) return resolve([]);
     const kids = new Map<number, number[]>();
-    for (const [p, pp] of stdout.trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number))) kids.set(pp!, [...(kids.get(pp!) ?? []), p!]);
+    const listed = new Set<number>();
+    for (const [p, pp] of stdout.trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number))) { listed.add(p!); kids.set(pp!, [...(kids.get(pp!) ?? []), p!]); }
+    if (!listed.has(pid)) return resolve([]);
     const out: number[] = [];
     const walk = (p: number) => { out.push(p); for (const k of kids.get(p) ?? []) if (out.length < 2000) walk(k); };
     walk(pid);

@@ -368,3 +368,36 @@ test('a browser that died by itself, its helpers still holding the pipe, is ende
   const answer = await Promise.race([browser.newContext().then(() => 'opened', () => 'failed'), new Promise((r) => setTimeout(() => r('waited'), 5000))]);
   assert.equal(answer, 'failed');
 });
+
+test('only Playwright’s own Chromium is taken for the browser: not a project process whose path says "chrom"', { skip: !existsSync(chromium.executablePath()) }, async () => {
+  const { mkdtempSync: temp, symlinkSync } = await import('node:fs');
+  const dir = join(temp(join(tmpdir(), 'avec-chromebar-')), 'chromebar');
+  mkdirSync(dir);
+  symlinkSync('/bin/sleep', join(dir, 'chrome-headless-shell'));
+  const { spawn } = await import('node:child_process');
+  // A project's own process, started by the daemon, leading its own group, with "chrom" all over its path.
+  const project = spawn(join(dir, 'chrome-headless-shell'), ['30'], { detached: true, stdio: 'ignore' });
+  try {
+    const browser = await launchTracked(() => chromium.launch({ headless: true }));
+    try {
+      assert.equal(browserProcesses(browser).length, 1, 'the browser alone');
+      assert.notEqual(browserProcesses(browser)[0], project.pid);
+    } finally { await closeBrowser(browser); }
+    assert.doesNotThrow(() => process.kill(project.pid!, 0), 'left alone');
+  } finally { project.kill('SIGKILL'); }
+});
+
+test('a lift and a lower asked one after the other apply in that order: the browser ends lowered', { skip: !existsSync(chromium.executablePath()) || process.platform !== 'darwin' }, async () => {
+  const prior = process.env.AVEC_PRIORITY;
+  delete process.env.AVEC_PRIORITY;
+  const { setBrowserPriority } = await import('../src/capture/web-warm.ts');
+  const { priorityOf } = await import('../src/priority.ts');
+  const browser = await launchTracked(() => chromium.launch({ headless: true }));
+  try {
+    const [leader] = browserProcesses(browser);
+    const lift = setBrowserPriority(browser, 'normal');
+    const lower = setBrowserPriority(browser, 'background');
+    await Promise.all([lift, lower]);
+    assert.equal(await priorityOf(leader!), 4);
+  } finally { await closeBrowser(browser); process.env.AVEC_PRIORITY = prior ?? 'normal'; }
+});

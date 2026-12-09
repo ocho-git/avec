@@ -2,9 +2,10 @@
 // between versions, already past their steps, and take the dev server's HMR update as the live page does. A new
 // version's still of such a page is then shot as soon as the update has landed: no load, no steps, no fonts.
 import { statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { execFile } from 'node:child_process';
-import type { Browser, BrowserContext, Page } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { liftTree, lowerTree } from '../priority.ts';
 import { avecGitAsync } from '../git.ts';
 import { trackRequests } from './web-quiet.ts';
 
@@ -133,40 +134,87 @@ export function warmLaneStays(lane: { retiredAt?: number } | undefined, running:
 export const BROWSER_CLOSE_MS = 10_000;
 const browserPids = new WeakMap<Browser, number[]>();
 
-/** Every process: id, parent, process group and command. */
-function processes(): Promise<{ pid: number; ppid: number; pgid: number; comm: string }[]> {
-  return new Promise((resolve) => execFile('/bin/ps', ['-A', '-o', 'pid=,ppid=,pgid=,comm='], { maxBuffer: 10_000_000, timeout: 10_000 }, (error, stdout) => resolve(error ? [] : stdout.trim().split('\n').flatMap((line) => {
-    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
-    return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), comm: m[4]! }] : [];
-  }))));
-}
-const isChromium = (comm: string) => /chrom|headless_shell/i.test(comm);
+type Row = { pid: number; ppid: number; pgid: number; comm: string };
 
-/** The Chromium processes this process started directly. */
-async function chromiumChildren(): Promise<number[]> {
-  return (await processes()).filter((p) => p.ppid === process.pid && isChromium(p.comm)).map((p) => p.pid);
-}
-
-/** Launches a browser and records which processes are its own, so a close that hangs can end them. */
-export async function launchTracked(launch: () => Promise<Browser>): Promise<Browser> {
-  const before = new Set(await chromiumChildren());
-  const browser = await launch();
-  browserPids.set(browser, (await chromiumChildren()).filter((pid) => !before.has(pid)));
-  return browser;
+/** Every process: id, parent, process group and executable. Tried up to `tries` times; undefined when ps failed. */
+async function processes(tries = 3): Promise<Row[] | undefined> {
+  for (let i = 0; i < tries; i++) {
+    const rows = await new Promise<Row[] | undefined>((resolve) => execFile('/bin/ps', ['-A', '-o', 'pid=,ppid=,pgid=,comm='], { maxBuffer: 10_000_000, timeout: 10_000 }, (error, stdout) => resolve(error ? undefined : stdout.trim().split('\n').flatMap((line) => {
+      const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
+      return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), comm: m[4]! }] : [];
+    }))));
+    if (rows?.length) return rows;
+  }
+  return undefined;
 }
 
-/** A browser's own processes, as recorded at launch (empty when it was not launched through `launchTracked`). */
+/**
+ * Whether a process is Playwright's Chromium: its executable, or one in the same bundle folder (its helpers). Exactly,
+ * not by name: a project's own process under a folder called "chromebar" is not.
+ */
+function isChromium(comm: string): boolean {
+  return chromiumBundles().some((dir) => comm.startsWith(dir));
+}
+/**
+ * Where this Playwright's Chromium lives: headless launches run its headless shell, a bundle beside the full browser
+ * of the same revision (ms-playwright/chromium-1255/… and ms-playwright/chromium_headless_shell-1255/…).
+ */
+function chromiumBundles(): string[] {
+  const exe = chromium.executablePath();
+  const m = /^(.*)\/chromium-(\d+)\//.exec(exe);
+  return m ? [`${m[1]}/chromium-${m[2]}/`, `${m[1]}/chromium_headless_shell-${m[2]}/`] : [`${dirname(exe)}/`];
+}
+
+/** The leader of every browser recorded so far and still in use: a new one is never mistaken for one of these. */
+const leaders = new Set<number>();
+let launching: Promise<unknown> = Promise.resolve();
+
+/**
+ * Launches a browser and records its process group, so a close that hangs can end it. Launches run one at a time, so
+ * the one new Chromium child of this process that leads its own group is this browser. Nothing is recorded when that
+ * cannot be told (ps failed, or more than one candidate): the browser works, it just cannot be ended by force.
+ */
+export function launchTracked(launch: () => Promise<Browser>): Promise<Browser> {
+  const run = launching.catch(() => {}).then(async () => {
+    const browser = await launch();
+    const rows = await processes();
+    const found = (rows ?? []).filter((p) => p.ppid === process.pid && p.pgid === p.pid && isChromium(p.comm) && !leaders.has(p.pid)).map((p) => p.pid);
+    if (found.length === 1) {
+      const [leader] = found as [number];
+      browserPids.set(browser, [leader]);
+      leaders.add(leader);
+      browser.on('disconnected', () => { void killBrowser(browser).finally(() => leaders.delete(leader)); });
+    } else console.log(`${new Date().toISOString()} Chromium's processes could not be told (${rows ? `${found.length} candidates` : 'ps failed'}): a hung close cannot be ended by force.`);
+    return browser;
+  });
+  launching = run;
+  return run;
+}
+
+/** A browser's own process group, by its leader, as recorded at launch (empty when it could not be told). */
 export function browserProcesses(browser: Browser): number[] { return browserPids.get(browser) ?? []; }
 
-/** Closes a browser, at most `ms`; then its own processes (as recorded at launch) are killed. */
+const priorityChain = new WeakMap<Browser, Promise<unknown>>();
+/**
+ * Lowers or lifts a browser and what runs below it. Changes to one browser apply in the order asked, so a lift still
+ * running when the page is done cannot land after the lowering that follows it.
+ */
+export function setBrowserPriority(browser: Browser, to: 'background' | 'normal'): Promise<void> {
+  const next = (priorityChain.get(browser) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    for (const leader of browserProcesses(browser)) await (to === 'background' ? lowerTree(leader) : liftTree(leader));
+  });
+  priorityChain.set(browser, next);
+  return next.then(() => undefined, () => undefined);
+}
+
+/** Closes a browser, at most `ms`; then whatever is left of its process group is killed (helpers too, always). */
 export async function closeBrowser(browser: Browser, ms = BROWSER_CLOSE_MS): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
-  const closed = await Promise.race([
-    browser.close().then(() => true, () => true),
-    new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), ms); }),
+  await Promise.race([
+    browser.close().catch(() => {}),
+    new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); }),
   ]);
   clearTimeout(timer);
-  if (closed) return;
   await killBrowser(browser);
 }
 
@@ -174,13 +222,15 @@ export async function closeBrowser(browser: Browser, ms = BROWSER_CLOSE_MS): Pro
  * Ends a browser's own processes at once: every call still waiting on it then fails instead of waiting forever.
  * Playwright starts Chromium in a process group of its own, led by the browser: the whole group is killed, so helpers
  * (GPU, renderers) that hold Playwright's pipe open go too, also when the browser itself already died. Only a group
- * whose every member is Chromium, and whose leader, if still there, is this process's child: while any member lives,
- * its id is never given to another process, and an id reused once the group is gone leads no Chromium group of ours.
+ * whose every member is Playwright's Chromium, and whose leader, if still there, is this process's child: while any
+ * member lives, its id is never given to another process, and an id reused once the group is gone leads no Chromium
+ * group of ours.
  */
 export async function killBrowser(browser: Browser): Promise<void> {
   const recorded = browserPids.get(browser) ?? [];
   if (!recorded.length) return;
-  const all = await processes();
+  const all = await processes(2);
+  if (!all) return;
   for (const leader of recorded) {
     const members = all.filter((p) => p.pgid === leader);
     const head = all.find((p) => p.pid === leader);

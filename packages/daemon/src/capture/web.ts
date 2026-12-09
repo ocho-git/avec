@@ -13,8 +13,8 @@ import type { Store } from '../store.ts';
 import { assertCaptureTree } from '../refresh.ts';
 import { webSubjectKey, currentWebCapture, WEB_CAPTURE_SCALE, WEB_CAPTURE_CHROME_VERSION } from './web-budget.ts';
 import { imageFile } from '../image-files.ts';
-import { BROWSER_STUCK_MS, bounded, browserProcesses, changedFiles, closeBrowser, killBrowser, launchTracked, CHECK_MS, landed, relevant, untrusted, watchModules, WarmPages as WarmPagesClass, type Warm, type WarmPages } from './web-warm.ts';
-import { currentPriority, liftTree, lowerChildren, lowerTree } from '../priority.ts';
+import { BROWSER_STUCK_MS, bounded, changedFiles, closeBrowser, killBrowser, launchTracked, setBrowserPriority, CHECK_MS, landed, relevant, untrusted, watchModules, WarmPages as WarmPagesClass, type Warm, type WarmPages } from './web-warm.ts';
+import { currentPriority } from '../priority.ts';
 const appearanceScript = readFileSync(new URL('../web-appearance.js', import.meta.url), 'utf8');
 let installing: Promise<void> | undefined;
 // One snapshot browser across projects. Live frames use the viewer's browser independently.
@@ -38,7 +38,7 @@ export function newWarmPages(): WarmPages {
 async function launchChromium() {
   const priority = currentPriority();
   const browser = await launchTracked(() => chromium.launch({ headless: true }));
-  if (priority === 'background') await lowerChildren(process.pid, /chrom|headless_shell/i);
+  if (priority === 'background') await setBrowserPriority(browser, 'background');
   return browser;
 }
 export async function prepareBrowser(): Promise<void> {
@@ -145,8 +145,9 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
       const deadline = setTimeout(() => {
         late = true;
         void (async () => {
-          if (attempt === 0 && currentPriority() === 'background') { lifted = true; for (const pid of browserProcesses(now)) await liftTree(pid); }
-          await open?.close();
+          if (attempt === 0 && currentPriority() === 'background') { lifted = true; await setBrowserPriority(now, 'normal'); }
+          // Kept warm meanwhile: that context is the warm pages' now.
+          if (!kept) await open?.close();
         })().catch(() => {});
       }, timeout);
       // Lowered, a page that missed its deadline (or whose browser was killed as stuck) is tried once more, lifted.
@@ -157,7 +158,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
           if (keep) used = await warm!.pages.browser();
           else { const dead = browser; browser = used = await launchChromium(); void closeBrowser(dead, 0); }
         }
-        for (const pid of browserProcesses(used)) await liftTree(pid);
+        await setBrowserPriority(used, 'normal');
         return true;
       };
       const failed = (error: unknown) => {
@@ -209,7 +210,7 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
       } finally { clearTimeout(stuck); clearTimeout(deadline); }
       break;
       }
-      } finally { if (lifted) for (const pid of browserProcesses(used)) await lowerTree(pid).catch(() => 0); }
+      } finally { if (lifted) await setBrowserPriority(used, 'background'); }
       signal?.throwIfAborted();
       await assertCaptureTree(lane.repoRoot, tree);
       progress?.(++done, total);
