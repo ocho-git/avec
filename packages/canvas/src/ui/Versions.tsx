@@ -33,6 +33,8 @@ export function Versions({ versions, picked, now, onPick, state, capture, onClos
   const [limit, setLimit] = useState(PAGE);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [active, setActive] = useState<string | undefined>(undefined);
+  // The row whose stills mark is under the pointer: its own tooltip, not the row's, is shown.
+  const [onMark, setOnMark] = useState<string | undefined>(undefined);
   const scroller = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const more = useRef<HTMLDivElement>(null);
@@ -118,16 +120,22 @@ export function Versions({ versions, picked, now, onPick, state, capture, onClos
     const same = sameAs.get(v.id);
     const cap = capture?.versionId === v.id ? (capture.phase === 'failed' ? 'failed' : capture.phase === 'updating' ? 'updating' : capture.note && SKIPPED.test(capture.note) ? 'skipped' : undefined) : undefined;
     const stills = own.has(v.id) ? 'own' : 'reused';
+    // What the mark at the right says: the capture, when this version's failed or was skipped; else whose stills.
+    const mark = cap === 'failed' ? 'failed' : cap === 'skipped' ? 'skipped' : stills;
+    const markText = mark === 'failed' ? 'Capture failed' : mark === 'skipped' ? 'Capture skipped for a newer version'
+      : mark === 'own' ? 'Has its own stills' : same ? `Shows the stills of ${same}` : 'Shows earlier stills';
     const steps = head && g.steps.length && !isOpen(g) ? g.steps.length : 0;
     const allFiles = head ? [...new Map([v, ...g.steps.map((s) => s.version)].flatMap((x) => x.files).map((f) => [f.path, f])).values()] : v.files;
-    const tip = allFiles.length ? (
+    const tip = (
       <span className="vrow-tip">
+        <span className="vrow-tip-mark">{markText}</span>
+        {allFiles.length === 0 && <span>No files changed</span>}
         {allFiles.slice(0, 8).map((f) => <span key={f.path}>{f.path}</span>)}
         {allFiles.length > 8 && <span className="vrow-tip-more">and {allFiles.length - 8} more</span>}
       </span>
-    ) : 'No files changed';
+    );
     return (
-      <Tooltip key={v.id} tip={tip} wide>
+      <Tooltip key={v.id} tip={tip} wide off={onMark === v.id}>
         <div
           role="treeitem"
           aria-level={head || !g.head ? 1 : 2}
@@ -167,7 +175,11 @@ export function Versions({ versions, picked, now, onPick, state, capture, onClos
           </span>
           <span className="vrow-side">
             <span className="vrow-files">{files ? filesLabel(files) : '—'}</span>
-            <span className="vrow-stills" data-stills={stills} aria-label={stills === 'own' ? 'Its own stills' : 'Shows earlier stills'} />
+            <Tooltip tip={markText}>
+              <span className="vrow-stills" data-stills={mark} role="img" aria-label={markText} onPointerEnter={() => setOnMark(v.id)} onPointerLeave={() => setOnMark(undefined)}>
+                {mark === 'failed' && <svg viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" /></svg>}
+              </span>
+            </Tooltip>
           </span>
         </div>
       </Tooltip>
