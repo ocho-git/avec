@@ -18,7 +18,7 @@ import {
 import { buildAndInstall, builtFromCopy, guardedDerived, guardedLaunch, liftBuilds, overtakeBuilds, stopBuilds, type Exec } from './capture/build.ts';
 import { Yielding } from './yielding.ts';
 import { OncePerTree, RoundWaits } from './agent-answers.ts';
-import { type Author, BuildNotes, joinAuthors } from './build-notes.ts';
+import { type Author, BuildNotes, forAgent, joinAuthors } from './build-notes.ts';
 import { OwnSimulators } from './own-simulators.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
 import { captureFlows, readMap } from './capture/flows.ts';
@@ -1098,7 +1098,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const wait = await runs.mayRunNow(lane);
     if (wait?.kind === 'first') return { ok: false, waits: true, errors: NEW_CHECKOUT };
     if (wait) return { ok: false, errors: agentWaitLine(wait) };
-    if ((runtime ?? lane.platform) === 'web') { const tree = await snapshotAsync(lane.repoRoot); started(tree); return { ...(await web.build(lane)), tree }; }
+    if ((runtime ?? lane.platform) === 'web') { const tree = await snapshotAsync(lane.repoRoot); started(tree); const built = await web.build(lane); return { ...built, ...(built.errors ? { errors: forAgent(`The web build failed.\n${built.errors}`) } : {}), tree }; }
     const udid = await ensureDevice(lane);
     const read = readMap(lane.repoRoot);
     if (!udid) return { ok: false, errors: 'This lane has no simulator yet. Its owner sets one with avec capture.' };
@@ -1121,7 +1121,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       });
       return built.built ? { ok: true, seconds: built.built.seconds, tree: built.tree } : { ok: false, errors: 'The screen map names no project and scheme to build.' };
     } catch (error) {
-      return { ok: false, errors: error instanceof Error ? error.message : String(error) };
+      return { ok: false, errors: forAgent(error instanceof Error ? error.message : String(error)) };
     }
   }
   /**
@@ -1143,7 +1143,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (!message.startsWith('The app did not build')) return;
     for (const author of buildNotes.tell(lane.id, message, authors, newerComing)) {
       timings.tell('build-failed-note');
-      lanes.tell(lane.id, `The build after your last turn failed. Fix it, then check with the avec tool build_app.\n${message}`, author.agent, author.agent === 'codex' ? undefined : author.sessionId);
+      lanes.tell(lane.id, `The build after your last turn failed. Fix it, then check with the avec tool build_app.\n${forAgent(message)}`, author.agent, author.agent === 'codex' ? undefined : author.sessionId);
     }
   }
 
