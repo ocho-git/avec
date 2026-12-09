@@ -267,7 +267,7 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
   const lens = overview && !aside && view !== 'flows';
   /** Where the overview was left when a stack opened, to come back to; and the stack to fan out from, or settle into. */
   const backTo = useRef(false);
-  const [motion, setMotion] = useState<{ kind: 'open' | 'close'; key: string; rect?: Rect; seq: number } | null>(null);
+  const [motion, setMotion] = useState<{ kind: 'open' | 'close'; key: string; rect?: Rect; sheets?: Rect[]; seq: number } | null>(null);
   /** The collapsed stack the keyboard is on (Tab, Shift-Tab), by its main still's place key. */
   const [stackFocus, setStackFocus] = useState<string | null>(null);
 
@@ -622,7 +622,13 @@ function ProjectCanvas({ store, controller, project }: { store: CanvasStore; con
     const placed = fan ? latestLayout.current.frames.find((p) => p.groupId === id) : undefined;
     if (placed) {
       const v = controller.viewport;
-      setMotion((m) => ({ kind: 'open', key: placed.key, rect: { x: placed.x * v.k + v.x, y: placed.y * v.k + v.y, width: placed.width * v.k, height: placed.height * v.k }, seq: (m?.seq ?? 0) + 1 }));
+      const rect = { x: placed.x * v.k + v.x, y: placed.y * v.k + v.y, width: placed.width * v.k, height: placed.height * v.k };
+      // Its sheets where they are drawn now (spread, if under the pointer): the next stills come out of them.
+      const card = document.querySelector<HTMLElement>(`.frame[data-key="${CSS.escape(placed.key)}"]`);
+      const surface = card?.closest<HTMLElement>('.surface')?.getBoundingClientRect();
+      const sheets = card && surface ? [...card.querySelectorAll<HTMLElement>('.ov-sheet')].sort((a, b) => Number(a.dataset.n) - Number(b.dataset.n))
+        .map((el) => { const r = el.getBoundingClientRect(); return { x: r.left - surface.left, y: r.top - surface.top, width: r.width, height: r.height }; }) : [];
+      setMotion((m) => ({ kind: 'open', key: placed.key, rect, sheets, seq: (m?.seq ?? 0) + 1 }));
     }
     backTo.current = false;
     setOpened(id);

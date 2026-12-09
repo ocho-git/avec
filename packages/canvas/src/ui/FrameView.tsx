@@ -96,7 +96,7 @@ export const FrameView = memo(function FrameView({ tileController, placed, lines
       data-tall={tall ? true : undefined}
       data-stack={stack?.depth}
       data-focus={stack?.focus || undefined}
-      style={{ left: placed.x, top: placed.y, width: placed.width, height: placed.height, '--w': placed.width, '--corner': `${corner}px`, ...(tall ? { '--scroll': scroll, '--max': tall.max || 1, '--h': placed.height, '--th': Math.max(24, (placed.height * tall.window) / tall.content) } : {}) } as CSSProperties}
+      style={{ left: placed.x, top: placed.y, width: placed.width, height: placed.height, '--w': placed.width, '--corner': `${corner}px`, '--cr': placed.width > 0 ? corner / placed.width : 0, ...(tall ? { '--scroll': scroll, '--max': tall.max || 1, '--h': placed.height, '--th': Math.max(24, (placed.height * tall.window) / tall.content) } : {}) } as CSSProperties}
     >
       {/* The card the screen sits in: the panel's colour behind its lines and itself (see `.frame-card`). */}
       {detail !== 'none' && <div className="frame-card" aria-hidden="true" />}
