@@ -202,7 +202,10 @@ try {
   const sampler = (async () => { while (measuring) { await sample(daemonPid, hostName).catch(() => undefined); await sleep(250); } })();
   const busy: number[] = [];
   let userLoop = true;
-  const userRuns = (async () => { while (userLoop) busy.push(await userBuild()); })();
+  // A build of the person's that fails (killed under load, say) is counted, not fatal: an unhandled one used to end
+  // the run before its clean-up.
+  let userFailed = 0;
+  const userRuns = (async () => { while (userLoop) { try { busy.push(await userBuild()); } catch (error) { userFailed++; log(`the person’s build failed (${userFailed}): ${String(error).slice(0, 200)}`); await sleep(1000); } } })();
 
   type Call = { writer: number; turn: number; tool: string; seconds: number; answer: string };
   const calls: Call[] = [];
@@ -249,6 +252,7 @@ try {
         const answer = await tool(w, turn, session, 'capture_screens');
         if (/waits|wait for/i.test(answer) && answer !== 'ok') told.wait++;
       }
+      log(`writer ${w} turn ${turn} done`);
       await sleep(2000 + Math.random() * 3000);
     }
   };
@@ -284,7 +288,7 @@ try {
     rounds: ops('capture.updated').filter((e) => e.seen >= phase && e.op.phase !== 'updating').length,
     tools: { build_app: byTool('build_app'), capture_screens: byTool('capture_screens') },
     told,
-    userBuild: { idleS: idle.map((s) => +s.toFixed(1)), idleMedianS: +median(idle).toFixed(1), busyS: busy.map((s) => +s.toFixed(1)), busyMedianS: +median(busy).toFixed(1), slowdown: +(median(busy) / median(idle)).toFixed(2) },
+    userBuild: { failed: userFailed, idleS: idle.map((s) => +s.toFixed(1)), idleMedianS: +median(idle).toFixed(1), busyS: busy.map((s) => +s.toFixed(1)), busyMedianS: +median(busy).toFixed(1), slowdown: +(median(busy) / median(idle)).toFixed(2) },
     avecCpu: { seconds: +cpuSeconds().toFixed(0), perVersionS: +(cpuSeconds() / Math.max(1, versions.length)).toFixed(1), by: cpuBy() },
     lastEditToNewestPreviewsS: newestPreviews === undefined ? null : +newestPreviews.toFixed(1),
     writersS: +((writersDone - phase) / 1000).toFixed(0), avecDoneAfterLastEditS: +((avecDone - lastEdit) / 1000).toFixed(0),
