@@ -149,7 +149,7 @@ async function call(name, args) {
     if (!ok) throw new Error(body.error ?? `Avec answered ${status}.`);
     if (body.ok === false && body.waits) return String(body.errors);
     if (!body.ok) return `The build failed:\n${body.errors}`;
-    return body.reused ? 'Built (the same version was just built).' : body.newer ? `Built in ${body.seconds ?? '?'} s, with newer changes from another chat included.` : `Built in ${body.seconds ?? '?'} s.`;
+    return body.reused ? 'Built (these exact files were just built, and passed).' : body.newer ? `Built in ${body.seconds ?? '?'} s, including changes made while it waited (another chat\u2019s, perhaps).` : `Built in ${body.seconds ?? '?'} s.`;
   }
   if (name === 'capture_screens') {
     const cwd = await checkout(args?.cwd);
@@ -157,6 +157,7 @@ async function call(name, args) {
     if (!ok) throw new Error(body.error ?? `Avec answered ${status}.`);
     const problems = body.problems?.length ? `\nProblems:\n- ${body.problems.join('\n- ')}` : '';
     if (body.pending) return 'Avec is updating the screens this change touches; they appear on the canvas when ready. No need to call this again.';
+    if (body.behind) return `The canvas shows the screens up to your last finished turn${body.ok ? '' : ', which did not update'}; the screens for your edits since come when this turn ends. No need to call this again.${problems}`;
     if (body.current) return `${body.ok ? 'The canvas shows this version.' : 'The screens for this version could not be updated.'}${problems}`;
     if (body.ok === false) return String(body.errors ?? 'The capture did not finish.');
     return `${body.frames} screens taken in ${body.seconds} s.${problems}`;

@@ -7,17 +7,17 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from 'node:stream';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
-import { GIT, PickRefused, avecGitBytes, listPicks, notCommitted, pickUndoable, restorePick, useGitHome } from './git.ts';
+import { GIT, PickRefused, avecGitBytes, listPicks, notCommitted, pickUndoable, restorePick, snapshotAsync, useGitHome } from './git.ts';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   admit, own, parseClientMessage, subjectKey,
-  type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type ServerMessage, type Take,
+  type Actor, type ChangedFile, type Iteration, type Lane, type LogEntry, type Op, type ServerMessage, type Take,
 } from '@avec/protocol';
 import { backgroundBuilds, buildAndInstall, builtFromCopy, guardedDerived, guardedLaunch, liftBuilds, overtakeBuilds, stopBuilds, type Exec } from './capture/build.ts';
 import { Yielding } from './yielding.ts';
-import { OncePerVersion, RoundWaits } from './agent-answers.ts';
+import { OncePerTree, RoundWaits } from './agent-answers.ts';
 import { type Author, BuildNotes, joinAuthors } from './build-notes.ts';
 import { OwnSimulators } from './own-simulators.ts';
 import { narrowTo, Records, retakes, subjectsOf } from './capture/coverage.ts';
@@ -388,6 +388,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (wait) throw new Error(wait.kind === 'first' ? WAITING_FOR_OWNER : waitLine(wait));
   }
 
+  /** The last round each lane finished, for capture_screens (agent-answers.ts). */
+  const roundWaits = new RoundWaits((laneId) => store.state.laneVersions[laneId] ?? []);
+  /**
+   * Where a capture stands, said on the canvas. Progress is not in the log and reaches no store subscriber, so a round
+   * that ends is told to capture_screens here.
+   */
+  const captureUpdated = (op: Extract<Op, { type: 'capture.updated' }>) => {
+    store.append({ kind: 'system' }, op);
+    if (op.phase !== 'updating' && op.note !== 'Skipped for a newer version.') roundWaits.settled(op.laneId, { versionId: op.versionId, phase: op.phase, ...(op.note ? { note: op.note } : {}) });
+  };
   /** Builds the lane's app, walks the map's flows in the simulator, and logs one still per step. */
   function capture(lane: Lane, udid: string | undefined, files?: ChangedFile[], subjects?: ReadonlySet<string>, kind: JobKind = udid ? 'round' : 'web', gaveWay = 0): Promise<{ frames: number; problems: string[]; notes?: string[]; buildSeconds?: number; seconds: number; overtaken?: boolean }> {
     const asked = performance.now();
@@ -406,7 +416,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // A guarded preview serves the tree it started with: its stills carry that version, never a newer one.
       const versionId = (!udid ? runs.servedVersion(lane) : undefined) ?? store.state.laneVersions[lane.id]?.at(-1);
       if (!versionId) throw new Error('No version to capture.');
-      store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating' });
+      captureUpdated({ type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating' });
       try {
         lanes.syncMap(lane);
         // What the preview shows is still the server Avec started (web.ts `verify`); else it is stopped, not captured.
@@ -420,26 +430,26 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         const warm = !udid && hot.reloads(lane) ? { pages: warmPages, keep: new Set(inView(lane.id)), allowed: () => hot.reloads(lane) } : undefined;
         if (!udid && !warm) warmPages.dropLane(lane.id);
         const result = !udid ? await captureWeb(store, lane, preview.origin!, versionId, AbortSignal.any([webCaptureAbort.signal, abort.signal]), (done, total) => {
-          store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating', note: `Snapshots ${done} of ${total}` });
+          captureUpdated({ type: 'capture.updated', laneId: lane.id, versionId, phase: 'updating', note: `Snapshots ${done} of ${total}` });
         }, subjects, warm).finally(() => { if (webCaptures.get(lane.id)?.abort === abort) webCaptures.delete(lane.id); if (!hot.reloads(lane)) warmPages.dropLane(lane.id); }) : await deviceQueue(udid).run(() => captureCheckout(lane, udid, files));
         // A note (ignored files the round's copy left out) is said beside the stills; it does not make the round a failure.
         const notes: string[] = 'notes' in result && Array.isArray(result.notes) ? result.notes : [];
         const said = [...result.problems, ...notes].join('; ').slice(0, 500);
-        store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: result.problems.length ? 'failed' : 'ready', ...(said ? { note: said } : {}) });
+        captureUpdated({ type: 'capture.updated', laneId: lane.id, versionId, phase: result.problems.length ? 'failed' : 'ready', ...(said ? { note: said } : {}) });
         return result;
       } catch (error) {
         // Overtaken by a newer version that builds: not a failure. Its round follows at once.
         if (error instanceof Error && error.message === OVERTAKEN) {
           const job = currentJob();
           if (job) job.outcome = 'overtaken';
-          store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'ready', note: 'Skipped for a newer version.' });
+          captureUpdated({ type: 'capture.updated', laneId: lane.id, versionId, phase: 'ready', note: 'Skipped for a newer version.' });
           console.log(`${new Date().toISOString()} ${lane.title}: skipped for a newer version`);
           return { frames: 0, problems: [], seconds: 0, overtaken: true };
         }
         // A build that failed while the round's copy left ignored files out says which: one of them may be why.
         const leftOut = udid && error instanceof Error && error.message.startsWith('The app did not build') ? rounds.leftOut(lane.id) : undefined;
         const said = leftOut ? new Error(`${(error as Error).message}\n${leftOut}`) : error;
-        store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'failed', note: said instanceof Error ? said.message.slice(0, 500) : 'Screen refresh failed.' });
+        captureUpdated({ type: 'capture.updated', laneId: lane.id, versionId, phase: 'failed', note: said instanceof Error ? said.message.slice(0, 500) : 'Screen refresh failed.' });
         throw said;
       }
     }), (result) => (result.problems.length ? 'problems' : 'ok'));
@@ -973,24 +983,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const job = inBackground(run).finally(() => { recapturing.delete(lane.id); captureJobs.delete(job); });
     captureJobs.add(job);
   }
-  /** The last round each lane finished, for capture_screens (agent-answers.ts). */
-  const roundWaits = new RoundWaits((laneId) => store.state.laneVersions[laneId] ?? []);
-  store.subscribe((entry) => {
-    const op = entry.op;
-    if (op.type !== 'capture.updated' || op.phase === 'updating' || op.note === 'Skipped for a newer version.') return;
-    roundWaits.settled(op.laneId, { versionId: op.versionId, phase: op.phase, ...(op.note ? { note: op.note } : {}) });
-  });
   /**
    * capture_screens: the round for the version as it is now, which takes only the screens its changes touch. Asked for
    * if nothing is coming already; waited on for `roundWaitMs` at most, then answered as still coming, never "again".
    */
-  async function roundFor(lane: Lane): Promise<{ ok: boolean; current?: boolean; pending?: boolean; problems: string[]; versionId?: string }> {
+  async function roundFor(lane: Lane, tree: string): Promise<{ ok: boolean; current?: boolean; pending?: boolean; behind?: boolean; problems: string[]; versionId?: string }> {
     const versionId = store.state.laneVersions[lane.id]?.at(-1);
     if (!versionId) return { ok: false, problems: ['There is no version to capture yet.'] };
     if (!roundWaits.of(lane.id, versionId) && !recapturing.has(lane.id) && !captureAgain.has(lane.id)) requestCapture(lane, own(store.state.versions, versionId)?.files ?? []);
     const done = await roundWaits.wait(lane.id, versionId, options.roundWaitMs ?? 60_000);
     if (!done) return { ok: true, pending: true, versionId, problems: [] };
-    return { ok: done.phase === 'ready', current: true, versionId, problems: done.phase === 'failed' ? [done.note ?? 'The screens could not be updated.'] : [] };
+    // The newest version is not the caller's tree (edits since, mid-turn): its pictures come with the version its turn
+    // makes. Said plainly, never as current.
+    const behind = own(store.state.versions, done.versionId)?.tree !== tree;
+    return { ok: done.phase === 'ready', ...(behind ? { behind: true } : { current: true }), versionId, problems: done.phase === 'failed' ? [done.note ?? 'The screens could not be updated.'] : [] };
   }
   store.subscribe((entry) => {
     if (closing || entry.op.type !== 'version.created') return;
@@ -1050,14 +1056,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   }
 
   /** The lane's app, built as after a turn. Says what failed, briefly, so the agent can fix it. */
-  type AgentBuild = { ok: boolean; seconds?: number; errors?: string; waits?: boolean; versionId?: string; newer?: boolean };
-  async function buildForAgent(lane: Lane, runtime?: 'ios' | 'web'): Promise<AgentBuild> {
+  type AgentBuild = { ok: boolean; seconds?: number; errors?: string; waits?: boolean; tree?: string };
+  async function buildForAgent(lane: Lane, runtime: 'ios' | 'web' | undefined, started: (tree: string) => void): Promise<AgentBuild> {
     const wait = await runs.mayRunNow(lane);
     if (wait?.kind === 'first') return { ok: false, waits: true, errors: NEW_CHECKOUT };
     if (wait) return { ok: false, errors: agentWaitLine(wait) };
-    if ((runtime ?? lane.platform) === 'web') return web.build(lane);
-    // The version the gate let through: the build is of that, or of nothing.
-    const pinned = store.state.laneVersions[lane.id]?.at(-1);
+    if ((runtime ?? lane.platform) === 'web') { const tree = await snapshotAsync(lane.repoRoot); started(tree); return { ...(await web.build(lane)), tree }; }
     const udid = await ensureDevice(lane);
     const read = readMap(lane.repoRoot);
     if (!udid) return { ok: false, errors: 'This lane has no simulator yet. Its owner sets one with avec capture.' };
@@ -1071,23 +1075,27 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           // Asked again as it starts, behind whatever held the simulator: it may be held by now, or changed.
           const again = await runs.mayRunNow(lane, false, true);
           if (again) throw new Error(again.kind === 'first' ? NEW_CHECKOUT : agentWaitLine(again));
-          // A newer version came while this waited (another chat's edit, say): the build is of that one, which holds
-          // this chat's changes too, and says so. Never "build again": the gate above was asked of it just now.
-          return { built: await buildAndInstall(store.dir, lane, read.map, sim, undefined, undefined, execIn), versionId: store.state.laneVersions[lane.id]?.at(-1) };
+          // The tree as it is now: if it changed while this waited (another chat's edit, say), the build is of that one
+          // and says so. Never "build again": the gate above was asked of it just now.
+          const tree = await snapshotAsync(lane.repoRoot);
+          started(tree);
+          return { built: await buildAndInstall(store.dir, lane, read.map, sim, undefined, undefined, execIn), tree };
         });
       });
-      const newer = built.versionId !== pinned ? { newer: true } : {};
-      return built.built ? { ok: true, seconds: built.built.seconds, versionId: built.versionId, ...newer } : { ok: false, errors: 'The screen map names no project and scheme to build.' };
+      return built.built ? { ok: true, seconds: built.built.seconds, tree: built.tree } : { ok: false, errors: 'The screen map names no project and scheme to build.' };
     } catch (error) {
       return { ok: false, errors: error instanceof Error ? error.message : String(error) };
     }
   }
   /**
-   * build_app, once per version: a chat asking for the version a build of is running or has just answered joins that
-   * build or gets its answer, instead of building the same tree again behind it.
+   * build_app, once per tree: a chat whose live tree is the one a build is running for, or has just built, joins it or
+   * gets its answer, instead of building the same tree again behind it (agent-answers.ts).
    */
-  const agentBuilds = new OncePerVersion<AgentBuild>();
-  const buildOnce = (lane: Lane, runtime?: 'ios' | 'web') => agentBuilds.run(`${lane.id}:${runtime ?? ''}`, store.state.laneVersions[lane.id]?.at(-1), () => buildForAgent(lane, runtime));
+  const agentBuilds = new OncePerTree<AgentBuild>();
+  const buildOnce = async (lane: Lane, runtime?: 'ios' | 'web') => {
+    const { tree: _tree, ...said } = await agentBuilds.run(`${lane.id}:${runtime ?? ''}`, await snapshotAsync(lane.repoRoot), (started) => buildForAgent(lane, runtime, started));
+    return said;
+  };
 
   // A build after a turn that fails is told to the chat whose change broke it, so it can fix it: once per break, and
   // only to that chat (build-notes.ts). Another chat's break is never its business. Codex runs one app-server thread
@@ -1649,10 +1657,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (serve) { await web.start(lane); return json(res, 200, await capture(lane, undefined, undefined, undefined, 'capture_screens')); }
         const udid = await ensureDevice(lane);
         if (!udid) return json(res, 409, { error: 'This lane has no simulator yet. Its owner sets one with avec capture.' });
+        const tree = await snapshotAsync(lane.repoRoot);
         lanes.syncVersion(lane);
         // Every screen again only when asked for in so many words: a whole map is minutes of the person's Mac.
         if (body.all === true) return json(res, 200, await capture(lane, udid, undefined, undefined, 'capture_screens'));
-        return json(res, 200, await timings.job('capture_screens', lane.id, store.state.laneVersions[lane.id]?.at(-1), () => roundFor(lane), (said) => (said.pending ? 'pending' : said.problems.length ? 'problems' : 'ok')));
+        return json(res, 200, await timings.job('capture_screens', lane.id, store.state.laneVersions[lane.id]?.at(-1), () => roundFor(lane, tree), (said) => (said.pending ? 'pending' : said.problems.length ? 'problems' : 'ok')));
       }
 
       // The owner's side: registering a checkout as a lane.

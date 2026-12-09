@@ -1,21 +1,26 @@
 // What build_app and capture_screens answer when several chats edit one app at once: never "do it again".
 //
-// build_app is answered once per version: a chat that asks for the version a build is running for, or has just
-// built, joins that build or gets its answer. capture_screens waits, for a while, on Avec's own round for the version
+// build_app is answered once per tree of the live folder (a snapshot at the call, about 60 ms): a chat whose tree is the
+// one a build is running for, or has just built, joins that build or gets its answer; any other tree builds. capture_screens waits, for a while, on Avec's own round for the version
 // as it is now (the one that takes only the screens the change touches), and says it is still coming after that.
 
-/** One build_app answer per version and lane. A failed one is built again on the next ask; an ok one is reused. */
-export class OncePerVersion<T extends { ok: boolean; versionId?: string }> {
-  #last = new Map<string, { versionId?: string; answer: Promise<T>; done?: T }>();
+/**
+ * One build_app answer per tree of the live folder: a chat asking while a build of exactly its tree runs joins it, and
+ * one asking again with nothing changed since a build that passed gets that answer. A tree that changed in any way (an
+ * edit of its own mid-turn, another chat's) is built again. `started` is told the tree the build reads as it starts.
+ */
+export class OncePerTree<T extends { ok: boolean; tree?: string }> {
+  #last = new Map<string, { tree: string; answer: Promise<T>; done?: T }>();
 
-  run(key: string, versionId: string | undefined, build: () => Promise<T>): Promise<T & { reused?: boolean }> {
+  run(key: string, tree: string, build: (started: (tree: string) => void) => Promise<T>): Promise<T & { reused?: boolean; newer?: boolean }> {
+    const say = (answer: T, reused: boolean) => ({ ...answer, ...(reused ? { reused: true } : {}), ...(answer.tree && answer.tree !== tree ? { newer: true } : {}) });
     const last = this.#last.get(key);
-    if (last && last.versionId === versionId && (!last.done || last.done.ok)) return last.answer.then((answer) => ({ ...answer, reused: true }));
-    const entry: { versionId?: string; answer: Promise<T>; done?: T } = { versionId, answer: build() };
+    if (last && last.tree === tree && (!last.done || last.done.ok)) return last.answer.then((answer) => say(answer, true));
+    const entry: { tree: string; answer: Promise<T>; done?: T } = { tree, answer: undefined as unknown as Promise<T> };
     this.#last.set(key, entry);
-    // A build that took a newer version than was asked for answers for that one from then on.
-    entry.answer.then((done) => { entry.done = done; if (done.versionId) entry.versionId = done.versionId; }, () => { if (this.#last.get(key) === entry) this.#last.delete(key); });
-    return entry.answer;
+    entry.answer = build((read) => { entry.tree = read; });
+    entry.answer.then((done) => { entry.done = done; if (done.tree) entry.tree = done.tree; }, () => { if (this.#last.get(key) === entry) this.#last.delete(key); });
+    return entry.answer.then((answer) => say(answer, false));
   }
 }
 
