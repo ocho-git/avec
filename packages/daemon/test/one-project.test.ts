@@ -324,8 +324,9 @@ test('one name for this Mac on a canvas: a worktree has no link of its own, and 
     assert.deepEqual(JSON.parse(d.lanes.store.meta('identity:c_project')!).host, 'h_p');
     assert.ok(!dialled.includes('Bearer tok-wt'), 'the worktree’s old link never dials');
     assert.ok(!unlinks.includes('Bearer tok-project'), 'the project’s link is never touched');
-    // Its pane: on the project's canvas with it, nothing of its own to start or stop, and stopping it touches nothing.
-    assert.equal((await state(lane.id)).of?.carried, true);
+    // Its pane: moving to the project's canvas (this room answers nothing, so never takes the handover; the validating
+    // room in worktree-room.test.ts does), nothing of its own to start or stop, and stopping it touches nothing.
+    assert.equal((await state(lane.id) as { of?: { moving?: true } }).of?.moving, true);
     assert.equal((await fetch(`${at}/projects/${lane.id}/share/stop`, { method: 'POST', headers, body: '{}' })).status, 409);
     assert.equal((await state(project.id)).phase, 'shared');
     assert.equal((JSON.parse(readFileSync(join(home, `share-${project.id}.json`), 'utf8')) as { paused?: boolean }).paused, undefined);

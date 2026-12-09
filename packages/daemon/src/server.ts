@@ -48,7 +48,7 @@ import { WARM_IDLE_MS, warmLaneStays } from './capture/web-warm.ts';
 import { routeInventory } from './routes.ts';
 import { currentWebCapture, pendingWebSnapshots, webSnapshotSubjects, webSubjectKey } from './capture/web-budget.ts';
 import { WebProjects } from './web.ts';
-import { carriesWorktree, Share, sharesWorktrees, type ShareConfig } from './share.ts';
+import { carriesWorktree, Share, sharesWorktrees, type Handover, type ShareConfig } from './share.ts';
 import { Levels } from './levels.ts';
 /** What the owner of a shared project commits, together. */
 const PROJECT_FILES = ['.avec/project.json', '.avec/.gitignore'];
@@ -116,6 +116,8 @@ export interface DaemonOptions {
   canvasDir?: string;
   /** False in tests: do not move old stills into the tile store or clear old ones in the background. */
   tidyStills?: boolean;
+  /** Tests: how long a share waits between tries of a move the room turned down, at most, and before parking it. */
+  handover?: { retryMs?: number; maxMs?: number; parkMs?: number };
   /** Where Claude Code keeps its transcripts (`~/.claude` by default): read to see a chat that never reports. */
   claudeHome?: string;
   /** "Claude is not reporting" → Fix: installs or updates the plugin as `avec setup claude` does. Resolves to an error in words, or undefined. */
@@ -1287,13 +1289,24 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }
       // Canvases made from a checkout that is now a lane of another project (`foldDuplicates`): kept shared until its
       // owner says. Keep says it is meant; stop pauses it as Stop sharing does. Nothing is unlinked or deleted here.
-      const dupRoute = /^\/duplicate-shares(?:\/([A-Za-z0-9_-]+)\/(keep|stop))?$/.exec(url.pathname);
+      const dupRoute = /^\/duplicate-shares(?:\/([A-Za-z0-9_-]+)\/(keep|stop|retry))?$/.exec(url.pathname);
       if (dupRoute) {
         if (!isOwner(req)) return json(res, 403, { error: OWNER_ONLY });
         if (req.method === 'GET' && !dupRoute[1]) return json(res, 200, { shares: duplicateShares() });
         if (req.method === 'POST' && dupRoute[1]) {
           const laneId = dupRoute[1], listed = duplicateShares().find((d) => d.laneId === laneId);
           if (!listed) return json(res, 404, { error: 'That canvas is not waiting for a choice.' });
+          if ('kind' in listed && listed.kind === 'parked') { retryMove(laneId, listed.canvas); return json(res, 200, { ok: true }); }
+          if ('kind' in listed && listed.kind === 'promoted') {
+            const ownLink = projectShare(store.dir, laneId)!;
+            const projectLink = savedShares(store.dir).find((c) => promotedOf(c)?.id === laneId);
+            // Keep: the lane's own canvas stays; the gone project's link is closed. Stop sharing: the lane's own link is
+            // closed, and the project's canvas goes on with it.
+            const closing = dupRoute[2] === 'keep' ? projectLink : ownLink;
+            if (closing) { if (shares.has(closing.laneId ?? '')) deactivateShare(closing.laneId!); keepUnlink(store.dir, closing); forgetShareConfig(store.dir, closing.laneId!); }
+            followPromotions();
+            return json(res, 200, { ok: true });
+          }
           store.setMeta(`duplicate-share-kept:${laneId}`, dupRoute[2]!);
           if (dupRoute[2] === 'stop') { const share = shares.get(laneId)?.share; const config = share?.config ?? projectShare(store.dir, laneId); if (link.laneId === laneId) link.cancel(); if (config) { lanes.keepOwner(config.canvasId); saveShareConfig(store.dir, { ...config, paused: true }); } if (share) deactivateShare(laneId); }
           return json(res, 200, { ok: true });
@@ -1323,12 +1336,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           const added = !!parentConfig?.worktrees?.includes(laneId);
           // What the project's link carries now, as it says; paused, what it would.
           const carried = parentShare && live ? parentShare.members().includes(laneId) : !!parentConfig && carriesWorktree(parentConfig, laneId) && !held;
-          const of = { id: parent.id, title: parent.title, ...(parentConfig ? { url: `${parentConfig.url}/c/${encodeURIComponent(parentConfig.canvasId)}` } : {}), ...(parentConfig?.paused ? { paused: true as const } : {}), ...(live ? { live: true as const } : {}), ...(carried ? { carried: true as const } : {}), ...(parentConfig && sharesWorktrees(parentConfig) ? { auto: true as const } : {}), ...(held === 'moving' ? { moving: true as const } : {}), ...(held === 'elsewhere' && !added ? { elsewhere: true as const } : {}) };
+          const of = { id: parent.id, title: parent.title, ...(parentConfig ? { url: `${parentConfig.url}/c/${encodeURIComponent(parentConfig.canvasId)}` } : {}), ...(parentConfig?.paused ? { paused: true as const } : {}), ...(live ? { live: true as const } : {}), ...(carried ? { carried: true as const } : {}), ...(parentConfig && sharesWorktrees(parentConfig) ? { auto: true as const } : {}), ...(held === 'moving' ? { moving: true as const } : {}), ...(held === 'parked' ? { parked: handoverOf(laneId, parentConfig!.canvasId)?.reason ?? 'The room turned it down.' } : {}), ...(held === 'elsewhere' && !added ? { elsewhere: true as const } : {}) };
           if (req.method === 'GET' && !action) return json(res, 200, { phase: 'idle', of });
           if (req.method === 'POST' && action) {
             if (!isOwner(req)) return json(res, 403, { error: OWNER_ONLY });
             if (action === 'cancel') return json(res, 200, { ok: true });
             if (!parentConfig) return json(res, 409, { error: `Share ${parent.title} first: its worktrees go to its canvas with it.` });
+            // A move the room kept turning down: tried again from now.
+            if (action === 'start' && held === 'parked') { retryMove(laneId, parentConfig.canvasId); return json(res, 200, { ok: true }); }
             const elsewhere = held === 'elsewhere';
             if (sharesWorktrees(parentConfig) && !elsewhere) return json(res, 409, { error: action === 'start' ? `It is on ${parent.title}’s canvas already, with its project.` : `It goes with ${parent.title}: stop sharing ${parent.title} to take it off.` });
             if (action === 'start' && held === 'moving') return json(res, 409, { error: `It is moving to ${parent.title}’s canvas: the room has not handed it over yet.` });
@@ -2162,11 +2177,33 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
    * own, now a lane of that project), paused ones too, until their owner keeps or stops them. A worktree lane shared
    * any other way is not listed.
    */
-  const duplicateShares = () => localLanes().flatMap((lane) => {
+  const duplicateShares = () => [...localLanes().flatMap((lane) => {
     const home = lane.project && lanes.wasFolded(lane.id) ? own(store.state.lanes, lane.project) : undefined;
     const config = home && !store.meta(`duplicate-share-kept:${lane.id}`) ? shares.get(lane.id)?.share.config ?? projectShare(store.dir, lane.id) : undefined;
     return home && config ? [{ laneId: lane.id, title: lane.title, project: home.title, projectId: home.id, canvas: config.canvasId, url: `${config.url}/c/${encodeURIComponent(config.canvasId)}`, paused: !!config.paused }] : [];
+  }), ...promotedElsewhere(), ...parkedMoves()];
+  /** Lanes whose move to their project's link the room kept turning down (share.ts `Handover`): the owner tries again. */
+  const parkedMoves = () => savedShares(store.dir).flatMap((config) => store.metaPrefixed(`handed-over:${config.canvasId}:`).flatMap(([key]) => {
+    const laneId = key.slice(`handed-over:${config.canvasId}:`.length), handover = handoverOf(laneId, config.canvasId);
+    const lane = own(store.state.lanes, laneId), project = own(store.state.lanes, config.laneId ?? '');
+    return handover?.s === 'parked' && lane && project && (lane.project === project.id || lane.id === project.id) ? [{ laneId, title: lane.title, project: project.title, projectId: project.id, canvas: config.canvasId, url: `${config.url}/c/${encodeURIComponent(config.canvasId)}`, paused: !!config.paused, kind: 'parked' as const, reason: handover.reason ?? 'The room turned it down.' }] : [];
+  }));
+  /**
+   * A shared project gone, its eldest lane the project now, that lane with a link of its own to another canvas: the
+   * project's link does not follow it until its owner chooses (`followPromotions`). Keep: that canvas stays the lane's
+   * and the project's old link is closed. Stop sharing: that link is closed, and the project's canvas goes on with it.
+   */
+  const promotedElsewhere = () => savedShares(store.dir).flatMap((config) => {
+    const next = promotedOf(config);
+    const ownLink = next && projectShare(store.dir, next.id);
+    return next && ownLink && ownLink.token !== config.token && ownLink.canvasId !== config.canvasId ? [{ laneId: next.id, title: next.title, project: own(store.state.lanes, config.laneId ?? '')?.title ?? next.title, projectId: next.id, canvas: ownLink.canvasId, url: `${ownLink.url}/c/${encodeURIComponent(ownLink.canvasId)}`, paused: !!ownLink.paused, kind: 'promoted' as const }] : [];
   });
+  /** The lane a shared project's link would go on with, the project gone (lanes.ts `#promoteAfter`). */
+  const promotedOf = (config: ShareConfig) => {
+    const old = own(store.state.lanes, config.laneId ?? '');
+    const next = old?.retiredAt ? own(store.state.lanes, store.meta(`promoted:${old.id}`) ?? '') : undefined;
+    return next && !next.retiredAt && !next.project ? next : undefined;
+  };
   const shareOf = (laneId: string | undefined): Share | undefined => (laneId ? shares.get(laneId)?.share : undefined) ?? shares.get('*')?.share;
   /** A share to this canvas: whose room reads another Mac's pictures and builds there. */
   const shareOn = (canvasId: string | undefined): Share | undefined => (canvasId ? [...shares.values()].find((s) => s.share.config.canvasId === canvasId)?.share : undefined) ?? shares.get('*')?.share;
@@ -2196,9 +2233,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const key = config.laneId ?? '*';
     deactivateShare(key);
     const share = new Share(store, lanes, config, me.id, chats, conversations);
-    share.heldBack = (laneId) => heldBackOf(laneId, config.canvasId);
-    share.handover = (laneId) => store.meta(`handed-over:${config.canvasId}:${laneId}`);
-    share.onHandover = (laneId, done) => { if (done) store.setMeta(`handed-over:${config.canvasId}:${laneId}`, 'done'); else setTimeout(() => handOverRecord(laneId), share.handoverRetryMs).unref(); };
+    share.heldBack = (laneId) => heldBackOf(laneId, config.canvasId, false) as 'moving' | 'elsewhere' | undefined;
+    if (options.handover?.retryMs) share.handoverRetryMs = options.handover.retryMs;
+    if (options.handover?.maxMs) share.handoverMaxMs = options.handover.maxMs;
+    if (options.handover?.parkMs) share.handoverParkMs = options.handover.parkMs;
     // Someone on the shared canvas: what they have in view, and the sizes they chose. Only an order and a wish for this
     // Mac's own drawing; the Duo is never booted for it.
     share.onInView = (laneId, from, keys) => { hot.inView(laneId, hintKeys(own(store.state.maps, laneId), keys.filter((k) => k.length <= 300)), `room:${from}`); wanted(laneId); };
@@ -2233,8 +2271,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
    * is being closed, and the room hands the lane to the project's link once it is (cloud core.ts `mayHandOver`).
    * `elsewhere`: it has, or had, a link to another canvas: it comes only when its owner adds it, and from then on.
    */
-  const heldBackOf = (laneId: string, canvasId: string): 'moving' | 'elsewhere' | undefined => {
+  const heldBackOf = (laneId: string, canvasId: string, handing = true): 'moving' | 'parked' | 'elsewhere' | undefined => {
     if (store.meta(`moving:${laneId}`) !== undefined) return 'moving';
+    // The share itself holds a lane whose old link is closed until the room has taken it (share.ts `#handOver`).
+    const handover = handing ? handoverOf(laneId, canvasId) : undefined;
+    if (handover && handover.s !== 'done') return handover.s === 'parked' ? 'parked' : 'moving';
     const mine = shares.get(laneId)?.share.config ?? projectShare(store.dir, laneId);
     if (mine) return mine.canvasId === canvasId ? 'moving' : 'elsewhere';
     const had = store.meta(`own-canvas:${laneId}`);
@@ -2270,7 +2311,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (shares.has(lane.id)) deactivateShare(lane.id);
       if (made?.laneId === lane.id) made.cancel();
       forgetShareConfig(store.dir, lane.id);
-      if (config.token === project.token) store.setMeta(`handed-over:${config.canvasId}:${lane.id}`, 'done');
+      if (config.token === project.token) store.setMeta(`handed-over:${config.canvasId}:${lane.id}`, JSON.stringify({ s: 'done', since: Date.now() } satisfies Handover));
       console.log(`${new Date().toISOString()} ${lane.title}: its own link to the canvas its project shares to is being closed; the project's link is this Mac's one name there`);
     }
     lanes.loadHere(me.id);
@@ -2294,32 +2335,36 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     }
   };
   /**
-   * Moves whose old link the room has closed: the lane is handed to the project's link by a record of it made now (a
-   * new entry, with a number the room has never seen from either name, share.ts `handover`), which the project's link
-   * sends. Asked again until the room has closed each one; a move's link is never given up (share-link.ts `move`).
+   * Moves whose old link the room has closed: the lane is due to be handed to the project's link, which sends its
+   * record and holds everything else of it until the room has taken it (share.ts `#handOver`). Asked again until the
+   * room has closed each old link; a move's link is never given up (share-link.ts `move`).
    */
   const settleMoves = (): void => {
-    const settled: string[] = [];
+    let settled = false;
     for (const [key, value] of store.metaPrefixed('moving:')) {
       let move: { canvas?: string; host?: string } = {};
       try { move = JSON.parse(value) as typeof move; } catch { /* Unreadable: held, and said in the log. */ }
       if (!move.host || !move.canvas) { console.error(`${new Date().toISOString()} ${key}: unreadable, the lane stays held`); continue; }
       if (unlinkPending(store.dir, move.host)) continue;
       const laneId = key.slice('moving:'.length);
+      // Due before the move is forgotten: a crash in between leaves both, and the next start settles it again.
+      if (store.meta(`handed-over:${move.canvas}:${laneId}`) === undefined) store.setMeta(`handed-over:${move.canvas}:${laneId}`, JSON.stringify({ s: 'due', since: Date.now() } satisfies Handover));
       store.deleteMeta(key);
-      store.setMeta(`handed-over:${move.canvas}:${laneId}`, 'due');
-      settled.push(laneId);
+      settled = true;
     }
-    if (!settled.length) return;
-    for (const { share } of shares.values()) share.refresh();
-    for (const laneId of settled) handOverRecord(laneId);
+    if (settled) for (const { share } of shares.values()) share.refresh();
   };
-  /** The record that hands a lane over: the lane as it is, as a new entry of this log. Made again when refused. */
-  const handOverRecord = (laneId: string): void => {
-    const lane = own(store.state.lanes, laneId);
-    if (!lane || lane.retiredAt) return;
-    const entry = store.append({ kind: 'system' }, { type: 'lane.registered', lane });
-    for (const [key, value] of store.metaPrefixed('handed-over:')) if (key.endsWith(`:${laneId}`) && value !== 'done') store.setMeta(key, `sent:${entry.seq}`);
+  /** Tries a parked move again, from now, through the share that carries it. */
+  const retryMove = (laneId: string, canvasId: string): void => {
+    const share = [...shares.values()].find((s) => s.share.config.canvasId === canvasId && s.share.handoverOf(laneId))?.share;
+    if (share) share.retryHandover(laneId);
+    else { const was = handoverOf(laneId, canvasId); store.setMeta(`handed-over:${canvasId}:${laneId}`, JSON.stringify({ s: 'due', since: Date.now(), ...(was?.local !== undefined ? { local: was.local } : {}) } satisfies Handover)); }
+  };
+  /** A lane's move to its project's link: due, sent, parked, done (share.ts `Handover`); none, it never moved. */
+  const handoverOf = (laneId: string, canvasId: string): Handover | undefined => {
+    const raw = store.meta(`handed-over:${canvasId}:${laneId}`);
+    if (raw === undefined) return undefined;
+    try { return JSON.parse(raw) as Handover; } catch { return { s: 'due', since: Date.now() }; }
   };
   /**
    * A shared project retired with lanes under it (a bare layout's), its eldest lane the project now (lanes.ts
@@ -2329,14 +2374,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const followPromotions = (): void => {
     for (const config of savedShares(store.dir)) {
       const old = own(store.state.lanes, config.laneId ?? '');
-      const next = old?.retiredAt ? own(store.state.lanes, store.meta(`promoted:${old.id}`) ?? '') : undefined;
-      if (!old || !next || next.retiredAt || next.project) continue;
-      // The new project had a link of its own: closed in its room, never written over. To this canvas, the room
-      // hands its lane to this link once that one is closed (`settleMoves`).
+      const next = promotedOf(config);
+      if (!old || !next) continue;
+      // The new project had a link of its own. To another canvas: left as it is, for its owner to choose
+      // (`promotedElsewhere`). To this canvas: closed in its room, never written over, and the lane is held until the
+      // room has handed it to this link (`settleMoves`, share.ts `#handOver`).
       const ownLink = projectShare(store.dir, next.id);
       if (ownLink && ownLink.token !== config.token) {
-        if (ownLink.canvasId === config.canvasId) store.setMeta(`moving:${next.id}`, JSON.stringify({ canvas: ownLink.canvasId, host: ownLink.host }));
-        keepUnlink(store.dir, ownLink, ownLink.canvasId === config.canvasId);
+        if (ownLink.canvasId !== config.canvasId) continue;
+        store.setMeta(`moving:${next.id}`, JSON.stringify({ canvas: ownLink.canvasId, host: ownLink.host }));
+        keepUnlink(store.dir, ownLink, true);
         if (shares.has(next.id)) deactivateShare(next.id);
       }
       const moved: ShareConfig = { ...config, laneId: next.id, formerly: [...new Set([...(config.formerly ?? []), old.id])], ...(config.worktrees ? { worktrees: config.worktrees.filter((id) => id !== next.id) } : {}) };

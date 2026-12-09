@@ -182,10 +182,34 @@ export class Store {
     const had = this.#db.prepare('select out from outgoing where canvas = ? and local = ? and host = ?').get(canvas, local, host) as { out: number } | undefined;
     if (had) return had.out;
     // One count per room, whichever name sends: each name's own numbers still only grow, which is all the room needs.
+    // Past the floor too: a room that counted more for this Mac than these rows show (`localFor`) skips anything under it.
     const top = this.#db.prepare('select max(out) as out from outgoing where canvas = ?').get(canvas) as { out: number | null };
-    const out = (top.out ?? Number(this.meta(`out-base:${canvas}`) ?? 0)) + 1;
+    const out = Math.max(top.out ?? 0, Number(this.meta(`out-base:${canvas}`) ?? 0)) + 1;
     this.#db.prepare('insert into outgoing (canvas, out, local, host) values (?, ?, ?, ?)').run(canvas, out, local, host);
     return out;
+  }
+
+  /**
+   * A new number for an entry sent again through this name (share.ts handover): past every number this room was given,
+   * never its old one, which the room counted and would skip without a word.
+   */
+  renumberOut(canvas: string, local: number, host: string): number {
+    const top = this.#db.prepare('select max(out) as out from outgoing where canvas = ?').get(canvas) as { out: number | null };
+    const out = Math.max(top.out ?? 0, Number(this.meta(`out-base:${canvas}`) ?? 0)) + 1;
+    this.#db.prepare('delete from outgoing where canvas = ? and local = ? and host = ?').run(canvas, local, host);
+    this.#db.prepare('insert into outgoing (canvas, out, local, host) values (?, ?, ?, ?)').run(canvas, out, local, host);
+    return out;
+  }
+  /** Whether an entry went up to a canvas's room under another name of this Mac (or before names were kept). */
+  sentElsewhere(canvas: string, local: number, host: string): boolean {
+    return !!this.#db.prepare('select 1 from outgoing where canvas = ? and local = ? and host != ? limit 1').get(canvas, local, host);
+  }
+  /** The stills that went up to a canvas's room, under any name of this Mac: what a still may be compared with there. */
+  stillsSent(canvas: string): Set<string> {
+    const rows = this.#db.prepare("select log.op as op from outgoing join log on log.seq = outgoing.local where outgoing.canvas = ? and json_extract(log.op, '$.type') = 'frames.captured'").all(canvas) as { op: string }[];
+    const ids = new Set<string>();
+    for (const row of rows) for (const frame of framesOf(JSON.parse(row.op) as Op)) if (frame.id) ids.add(frame.id);
+    return ids;
   }
 
   /** The number an entry went up to a canvas's room under through this name, if it went up. */
@@ -200,6 +224,10 @@ export class Store {
    */
   localFor(canvas: string, out: number, host = ''): number {
     if (out <= 0) return 0;
+    // A room that counted more for this Mac than any row here (rows lost, or numbered by this log's own numbers): the
+    // next number goes past its count, or the room would skip it without a word.
+    const top = (this.#db.prepare('select max(out) as out from outgoing where canvas = ?').get(canvas) as { out: number | null }).out;
+    if (top !== null && out > top && out > Number(this.meta(`out-base:${canvas}`) ?? 0)) this.setMeta(`out-base:${canvas}`, String(out));
     // The furthest this name's own entries got (entries sent again later, a worktree lane catching up in share.ts,
     // carry older numbers), never another name's: what another share sent says nothing of what this one did.
     const own = (this.#db.prepare('select max(local) as local from outgoing where canvas = ? and host = ? and out <= ?').get(canvas, host, out) as { local: number | null }).local;
@@ -207,8 +235,10 @@ export class Store {
     // is one this name sent, so the row with exactly that number is provably its own; nothing else there is.
     const exact = (this.#db.prepare("select local from outgoing where canvas = ? and host = '' and out = ?").get(canvas, out) as { local: number } | undefined)?.local;
     if (own !== null || exact !== undefined) return Math.max(own ?? 0, exact ?? 0);
-    // Older rows, none provably its own: offered again from the start; the room drops what it holds.
-    if (this.#db.prepare("select 1 from outgoing where canvas = ? and host = '' and out <= ? limit 1").get(canvas, out)) return 0;
+    // Older rows, none provably its own: as far as they got up to the room's count. Never from the start: the room drops
+    // only what it counted, so entries without an id of their own (messages, grants, maps) would show twice.
+    const legacy = (this.#db.prepare("select max(local) as local from outgoing where canvas = ? and host = '' and out <= ?").get(canvas, out) as { local: number | null }).local;
+    if (legacy !== null) return legacy;
     const base = Number(this.meta(`out-base:${canvas}`) ?? 0);
     if (!base && !(this.#db.prepare('select 1 from outgoing where canvas = ? limit 1').get(canvas))) this.setMeta(`out-base:${canvas}`, String(out));
     return Math.min(out, base || out);

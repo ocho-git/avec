@@ -73,6 +73,20 @@ test('rows from before names were kept: resumed only from one provably its own, 
   assert.equal(store.localFor('c', 2, 'h_b'), 50);
 });
 
+test('a room that counted more for this Mac than any row here: resumed after every row, and the next number goes past its count', () => {
+  const dir = temp('store');
+  let store = new Store(dir);
+  store.outFor('c', 40, 'h_a'); store.outFor('c', 41, 'h_a'); store.outFor('c', 42, 'h_a');
+  store.close();
+  const db = new DatabaseSync(join(dir, 'canvas.sqlite'));
+  db.exec("update outgoing set host = ''");
+  db.close();
+  store = new Store(dir);
+  assert.equal(store.localFor('c', 10, 'h_a'), 42, 'after every row, nothing offered twice');
+  assert.equal(store.outFor('c', 43, 'h_a'), 11, 'past the room’s count, or the room would skip it');
+  assert.equal(store.localFor('c', 2, 'h_a'), 41, 'an older row in range: as far as it got');
+});
+
 test('two shares on one canvas carry their own worktrees, keep their own places, and send nothing twice', async () => {
   const main = repo('AutoIQ'), home = temp('home');
   const clone = join(temp('clone'), 'AutoIQ');
@@ -296,5 +310,121 @@ test('promoted to project, a lane with a link of its own to the same canvas: tha
     assert.equal(kept.token, 't_p', 'the project’s link goes on with it');
     assert.equal(existsSync(join(home, `share-${one.id}.json`)), false);
     assert.deepEqual(room.refused.filter((r) => r.host === 'host_pppp'), []);
+  } finally { await d.close(); room.close(); }
+});
+
+// A worktree an older Avec linked to its project's canvas under a name of its own, then the project linked too.
+async function movingWorktree(name: string, extra: (d: Daemon, wtDir: string) => Promise<void> | void = () => undefined) {
+  const main = repo(name), home = temp('home');
+  const links: Record<string, Link> = { t_wt: { host: 'host_wwww', person: jip }, t_p: { host: 'host_pppp', person: jip } };
+  const room = await standInRoom('c_kitchen', links);
+  const wtDir = worktree(main, 'send');
+  let d = await startDaemon({ port: 0, home, tidyStills: false });
+  let project: Lane, lane: Lane;
+  try {
+    owned(d);
+    project = await lanesAt(d, main);
+    lane = await lanesAt(d, wtDir);
+    link(home, lane.id, room.url, 't_wt', 'host_wwww');
+  } finally { await d.close(); }
+  d = await startDaemon({ port: 0, home, tidyStills: false });
+  try { await wait('the worktree under its own name', () => room.room.state.lanes[lane.id]?.host === 'host_wwww'); await extra(d, wtDir); } finally { await d.close(); }
+  link(home, project.id, room.url, 't_p', 'host_pppp');
+  return { home, room, links, project: project!, lane: lane!, wtDir, main };
+}
+const fast = { retryMs: 100, maxMs: 400 };
+const version = (d: Daemon, laneId: string) => {
+  const v1 = d.store.since(0).find((e) => e.op.type === 'version.created' && e.op.version.laneId === laneId)!;
+  const id = newId('v');
+  d.store.append({ kind: 'system' }, { ...(v1.op as object), version: { ...(v1.op as { version: object }).version, id, n: 9 } } as LogEntry['op']);
+  return id;
+};
+
+test('a move the room turns down is held, tried again, and once taken catches up with what happened meanwhile: nothing lost, nothing refused after', async () => {
+  const { home, room, links, project, lane } = await movingWorktree('Turned');
+  // The room has not closed the old name when the project's link first hands the lane over: it turns that down.
+  room.state.revokeOnUnlink = false;
+  const d = await startDaemon({ port: 0, home, tidyStills: false, handover: fast });
+  try {
+    await wait('turned down at least twice', () => room.refused.filter((r) => r.host === 'host_pppp' && /another Mac/.test(r.reason)).length >= 2);
+    const moving = await pane(d, lane.id);
+    assert.equal(moving.moving, true); assert.equal(moving.carried, undefined);
+    // Work goes on in it meanwhile: a version and its still, held here.
+    const meanwhile = version(d, lane.id);
+    const hash = createHash('sha256').update('meanwhile').digest('hex').slice(0, 32);
+    d.store.append({ kind: 'system' }, { type: 'frames.captured', common: {}, frames: [{ id: 'f_meanwhile1', laneId: lane.id, versionId: meanwhile, subject: { screenId: 'home' }, source: 'web', title: 'Home', image: { hash, width: 10, height: 10, scale: 1 }, regions: [], capturedAt: 1 }] } as never);
+    await pause(300);
+    assert.equal(room.room.state.versions[meanwhile], undefined, 'held while moving');
+    const before = room.refused.length;
+    links.t_wt!.revoked = true;
+    await wait('taken over, then caught up with its current version and still', () => room.room.state.lanes[lane.id]?.host === 'host_pppp' && !!room.room.state.versions[meanwhile] && !!room.room.state.frames.f_meanwhile1);
+    assert.equal(room.room.state.lanes[lane.id]!.project, project.id);
+    await pause(300);
+    assert.deepEqual(room.refused.slice(before), [], 'nothing turned down once taken');
+    assert.equal((await pane(d, lane.id)).carried, true);
+    const records = d.store.since(0).filter((e) => e.op.type === 'lane.registered' && e.op.lane.id === lane.id && e.seq > 0);
+    assert.ok(records.length <= 4, 'one handover record, sent again: not one per try');
+  } finally { await d.close(); room.close(); }
+});
+
+test('a move the room keeps turning down is parked with its reason, shown on the pane and the Mac’s page, and tried again from there', async () => {
+  const { home, room, links, lane } = await movingWorktree('Parked');
+  room.state.revokeOnUnlink = false;
+  const d = await startDaemon({ port: 0, home, tidyStills: false, handover: { ...fast, parkMs: 300 } });
+  try {
+    await wait('parked', async () => !!(await pane(d, lane.id)).parked);
+    assert.match(String((await pane(d, lane.id)).parked), /another Mac/);
+    const listed = (await (await fetch(`http://127.0.0.1:${d.port}/duplicate-shares`, { headers: { 'x-avec-owner': d.ownerKey } })).json()) as { shares: { laneId: string; kind?: string; reason?: string }[] };
+    assert.deepEqual(listed.shares.map((s) => [s.laneId, s.kind]), [[lane.id, 'parked']]);
+    const count = room.refused.length;
+    await pause(500);
+    assert.equal(room.refused.length, count, 'parked: not tried again by itself');
+    links.t_wt!.revoked = true;
+    assert.equal((await fetch(`http://127.0.0.1:${d.port}/duplicate-shares/${lane.id}/retry`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': d.ownerKey }, body: '{}' })).status, 200);
+    await wait('taken over after trying again', () => room.room.state.lanes[lane.id]?.host === 'host_pppp');
+  } finally { await d.close(); room.close(); }
+});
+
+test('a restart mid-move, before its record was made or while it waited for an answer, carries on with the same move', async () => {
+  const { home, room, links, lane } = await movingWorktree('Restart');
+  room.state.revokeOnUnlink = false;
+  let d = await startDaemon({ port: 0, home, tidyStills: false, handover: fast });
+  try { await wait('sent and turned down', () => room.refused.some((r) => r.host === 'host_pppp')); } finally { await d.close(); }
+  // As a crash between settling the move and making its record would leave it: due, with no record.
+  const db = new DatabaseSync(join(home, 'canvas.sqlite'));
+  db.prepare('update meta set value = ? where key = ?').run(JSON.stringify({ s: 'due', since: Date.now() }), `handed-over:c_kitchen:${lane.id}`);
+  db.close();
+  links.t_wt!.revoked = true;
+  d = await startDaemon({ port: 0, home, tidyStills: false, handover: fast });
+  try {
+    await wait('taken over after the restart', () => room.room.state.lanes[lane.id]?.host === 'host_pppp');
+    assert.equal((await pane(d, lane.id)).carried, true);
+  } finally { await d.close(); room.close(); }
+});
+
+test('a worktree gone while it moved leaves the canvas through the move; one off its project’s history waits for it', async () => {
+  const { home, room, links, lane, wtDir, main } = await movingWorktree('Gone');
+  room.state.revokeOnUnlink = false;
+  let d = await startDaemon({ port: 0, home, tidyStills: false, handover: fast });
+  try { await wait('turned down', () => room.refused.some((r) => r.host === 'host_pppp')); } finally { await d.close(); }
+  sh(main, 'git', 'worktree', 'remove', '--force', wtDir);
+  links.t_wt!.revoked = true;
+  d = await startDaemon({ port: 0, home, tidyStills: false, handover: fast });
+  try {
+    await wait('retired on the canvas, under the project’s name', () => room.room.state.lanes[lane.id]?.host === 'host_pppp' && !!room.room.state.lanes[lane.id]?.retiredAt);
+  } finally { await d.close(); room.close(); }
+});
+
+test('a moving worktree off its project’s history stays due, and moves once back on it', async () => {
+  const { home, room, lane, wtDir } = await movingWorktree('Orphan', (_d, dir) => { sh(dir, 'git', 'checkout', '-q', '--orphan', 'pages'); sh(dir, 'git', 'commit', '-q', '-m', 'Pages'); });
+  const d = await startDaemon({ port: 0, home, tidyStills: false, handover: fast });
+  try {
+    await wait('the project on the canvas', () => Object.values(room.room.state.lanes).some((l) => l.host === 'host_pppp'));
+    await pause(500);
+    assert.equal(room.room.state.lanes[lane.id]!.host, 'host_wwww', 'not handed over while off history');
+    assert.equal(room.refused.filter((r) => r.host === 'host_pppp').length, 0);
+    sh(wtDir, 'git', 'checkout', '-q', '-b', 'back', 'main');
+    await lanesAt(d, wtDir);
+    await wait('handed over once back on the project’s history', () => room.room.state.lanes[lane.id]?.host === 'host_pppp' && room.room.state.lanes[lane.id]?.branch === 'back');
   } finally { await d.close(); room.close(); }
 });

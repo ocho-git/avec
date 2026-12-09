@@ -27,10 +27,11 @@ type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared'
   /**
    * A worktree lane: the project it is a lane of, that project's canvas once linked, whether that link is paused or
    * running, whether the project's link carries this worktree, and whether it carries all of them (the default).
-   * `moving`: its own older link to that canvas is being closed before the project's takes it on. `elsewhere`: it was
-   * shared to a canvas of its own, so it joins only when added.
+   * `moving`: its own older link to that canvas is being closed before the project's takes it on. `parked`: the room
+   * kept turning that move down, with its reason. `elsewhere`: it was shared to a canvas of its own, so it joins only
+   * when added.
    */
-  of?: { id: string; title: string; url?: string; paused?: true; live?: true; carried?: true; auto?: true; moving?: true; elsewhere?: true } };
+  of?: { id: string; title: string; url?: string; paused?: true; live?: true; carried?: true; auto?: true; moving?: true; parked?: string; elsewhere?: true } };
 
 export function SharePane({ base, laneId, name }: { base: string; laneId: string; name: string }) {
   const [state, setState] = useState<ShareState | null>(null);
@@ -113,7 +114,9 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     const [line, action] = !of.url
       ? [`Share ${of.title} first: its worktrees go to its canvas with it.`, <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', false, project, true)}>{busy ? 'Starting…' : `Share ${of.title}`}</button>]
       : of.moving
-        ? [`Moving to ${of.title}’s canvas: its own older link there is being closed, then it goes on as a lane of the project.`, null]
+        ? [`Moving to ${of.title}’s canvas: its own older link there is being closed. Then its current version and screens go on there as a lane of the project, and everything new after.`, null]
+      : of.parked
+        ? [`Could not move to ${of.title}’s canvas: ${of.parked}`, <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', false, endpoint, false)}>{busy ? 'Trying…' : 'Try again'}</button>]
       : of.elsewhere && !of.paused
         ? [`It was shared to a canvas of its own before. Added to ${of.title}’s canvas, it goes on there from now; that canvas keeps what it has, and its link is closed.`, <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', false, endpoint, false)}>{busy ? 'Adding…' : `Add to ${of.title}’s canvas`}</button>]
       : of.paused

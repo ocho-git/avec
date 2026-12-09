@@ -13,13 +13,13 @@ export async function standInRoom(canvasId: string, links: Record<string, Link>)
   const sockets = new Map<string, Set<WebSocket>>();
   const refused: { host: string; seq: number; reason: string }[] = [];
   const dialled: string[] = [];
-  const state = { unlinkFails: false };
+  const state = { unlinkFails: false, revokeOnUnlink: true };
   const record = (hostId: string) => { const link = Object.values(links).find((l) => l.host === hostId); return link && { person: link.person.id, canvas: canvasId, revoked: !!link.revoked }; };
   const server = createServer((req, res) => {
     if (req.method === 'POST' && req.url === '/api/host/unlink') {
       if (state.unlinkFails) return void res.writeHead(503).end();
       const link = links[String(req.headers.authorization ?? '').replace(/^Bearer /, '')];
-      if (link) { link.revoked = true; for (const ws of sockets.get(link.host) ?? []) ws.close(); }
+      if (link && state.revokeOnUnlink) { link.revoked = true; for (const ws of sockets.get(link.host) ?? []) ws.close(); }
       return void res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
     }
     res.writeHead(404).end();
