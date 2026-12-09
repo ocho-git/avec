@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { ScreenMap } from '@avec/protocol';
 import { avecGit, locate, snapshot } from './git.ts';
+import { sameBuildGraph } from './pbxproj.ts';
+export { sameBuildGraph };
 
 /**
  * The files compared, as git globs. The same list a turn acting on someone else's words may not edit (wake.ts:
@@ -171,45 +173,3 @@ function linkedOnTheWay(root: string, path: string, recordedLink: boolean): bool
 }
 
 const PBXPROJ = /(?:^|\/)[^/]+\.xcodeproj\/project\.pbxproj$/;
-const ID = '[0-9A-Fa-f]{24}';
-/** A one-line build file with no settings: a file in a build phase, compiled or copied as its phase does. */
-const BUILD_FILE = new RegExp(`^\\s*(${ID})(?: /\\*[^*]*\\*/)? = \\{isa = PBXBuildFile; fileRef = ${ID}(?: /\\*[^*]*\\*/)?; \\};$`);
-/** A one-line file reference. */
-const FILE_REF = new RegExp(`^\\s*(${ID})(?: /\\*[^*]*\\*/)? = \\{isa = PBXFileReference; (.*)\\};$`);
-/** One member of a list (`children = (`, `files = (`): an id, its comment, a comma. */
-const LIST_ENTRY = new RegExp(`^\\s*(${ID})(?: /\\*[^*]*\\*/)?,$`);
-
-/**
- * Whether two versions of a `project.pbxproj` build the same way: nothing differs but source files added or removed
- * (their file references, their build files with no settings, and their places in groups and build phases). Anything
- * else (a setting, a build phase, a script, a build file's own flags, a package, a reference outside the project or
- * one on more than one line) counts. Only what is added or removed is let through: an object both versions have must
- * be the same. Undefined (a version missing) counts.
- */
-export function sameBuildGraph(before: string | undefined, after: string | undefined): boolean {
-  if (before === undefined || after === undefined) return false;
-  const a = before.split('\n'), b = after.split('\n');
-  // Every one-line build file and file reference, and whether it may come or go (a file reference only if plain).
-  const ids = (lines: string[]) => new Map(lines.flatMap((line) => {
-    if (BUILD_FILE.test(line)) return [[BUILD_FILE.exec(line)![1]!, true] as const];
-    const ref = FILE_REF.exec(line);
-    return ref ? [[ref[1]!, plainReference(ref[2]!)] as const] : [];
-  }));
-  const was = ids(a), now = ids(b);
-  // Only those one version has; one both have is left in, so a change to it differs.
-  const only = new Set([...[...was.keys()].filter((id) => !now.has(id)), ...[...now.keys()].filter((id) => !was.has(id))]);
-  if ([...only].some((id) => !(was.get(id) ?? now.get(id)))) return false;
-  const rest = (lines: string[]) => lines.filter((line) => {
-    const id = BUILD_FILE.exec(line)?.[1] ?? FILE_REF.exec(line)?.[1] ?? LIST_ENTRY.exec(line)?.[1];
-    return !(id && only.has(id));
-  }).join('\n');
-  return rest(a) === rest(b);
-}
-
-/** A file reference inside the project: a relative path that never climbs out, in the project or a group. */
-function plainReference(fields: string): boolean {
-  const path = /(?:^|; )path = ("(?:[^"\\]|\\.)*"|[^;]+);/.exec(fields)?.[1]?.replace(/^"|"$/g, '');
-  const tree = /(?:^|; )sourceTree = ("(?:[^"\\]|\\.)*"|[^;]+);/.exec(fields)?.[1]?.replace(/^"|"$/g, '');
-  if (!path || path.startsWith('/') || path.split('/').includes('..') || path.includes('$')) return false;
-  return tree === '<group>' || tree === 'SOURCE_ROOT';
-}
