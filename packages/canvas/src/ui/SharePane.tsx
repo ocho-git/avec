@@ -23,7 +23,17 @@ function Who({ label, p }: { label: string; p: MacPerson }) {
   );
 }
 
-type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; ownerWaiting?: true; repoOther?: true; repoHeld?: true; oldLinkOpen?: true; project?: string; commit?: string[] };
+type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; ownerWaiting?: true; repoOther?: true; repoHeld?: true; oldLinkOpen?: true; project?: string; commit?: string[];
+  /** A project that was a lane with a link of its own to this canvas: held until the room hands it to this link. */
+  moving?: true; parked?: string;
+  /**
+   * A worktree lane: the project it is a lane of, that project's canvas once linked, whether that link is paused or
+   * running, whether the project's link carries this worktree, and whether it carries all of them (the default).
+   * `moving`: its own older link to that canvas is being closed before the project's takes it on. `parked`: the room
+   * kept turning that move down, with its reason. `elsewhere`: it was shared to a canvas of its own, so it joins only
+   * when added.
+   */
+  of?: { id: string; title: string; url?: string; paused?: true; live?: true; carried?: true; auto?: true; moving?: true; parked?: string; elsewhere?: true } };
 
 export function SharePane({ base, laneId, name }: { base: string; laneId: string; name: string }) {
   const [state, setState] = useState<ShareState | null>(null);
@@ -54,16 +64,16 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     return () => { abort.abort(); clearInterval(timer); popup.current?.close(); popup.current = null; };
   }, [endpoint, name]);
 
-  const command = async (action: 'start' | 'cancel' | 'stop', own = false) => {
+  const command = async (action: 'start' | 'cancel' | 'stop', own = false, target = endpoint, signIn = !state?.resume) => {
     setBusy(true); setError('');
     if (action !== 'start') { popup.current?.close(); popup.current = null; }
-    if (action === 'start' && (own || !state?.resume)) {
+    if (action === 'start' && (own || signIn)) {
       // Open during the click so browsers allow the sign-in page; the visible link is a fallback.
       popup.current = window.open('about:blank', '_blank');
       if (popup.current) popup.current.opener = null;
     }
     try {
-      const response = await fetch(`${endpoint}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: own ? '{"own":true}' : '{}' });
+      const response = await fetch(`${target}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: own ? '{"own":true}' : '{}' });
       const result = await response.json();
       if (!response.ok) throw Error(result.error || 'Sharing could not be updated.');
       setState({ phase: action === 'start' ? 'starting' : 'idle' });
@@ -92,12 +102,47 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     } catch (e) { setError(e instanceof Error ? e.message : 'Cannot reach this Mac.'); }
     finally { setBusy(false); }
   };
+  const retry = async () => {
+    setBusy(true);
+    try {
+      const r = await fetch(`${base}/duplicate-shares/${encodeURIComponent(laneId)}/retry`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      if (!r.ok) setError('That did not go through. Try again.');
+      else setState((now) => (now ? { ...now, parked: undefined, moving: true } : now));
+    } catch { setError('That did not go through. Try again.'); }
+    finally { setBusy(false); }
+  };
   const copy = async () => {
     try { await navigator.clipboard.writeText(state!.url!); setCopied(true); }
     catch { setError('Could not copy. Open the shared project to copy its address.'); }
   };
   const waiting = state?.phase === 'waiting' || state?.phase === 'starting';
+  const of = state?.of;
   const home = (() => { try { return state?.url ? new URL(state.url).origin : 'https://avec.dev'; } catch { return 'https://avec.dev'; } })();
+  // A worktree goes to its project's canvas through the project's own link, never one of its own: all of them by
+  // default, or the ones added here. Its pane says where it is, with at most one action.
+  if (of) {
+    const project = `${base}/projects/${encodeURIComponent(of.id)}/share`;
+    const [line, action] = !of.url
+      ? [`Share ${of.title} first: its worktrees go to its canvas with it.`, <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', false, project, true)}>{busy ? 'Starting…' : `Share ${of.title}`}</button>]
+      : of.moving
+        ? [`Moving to ${of.title}’s canvas: its own older link there is being closed. Then what it did meanwhile goes on there as a lane of the project, and everything new after.`, null]
+      : of.parked
+        ? [`Could not move to ${of.title}’s canvas: ${of.parked}`, <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', false, endpoint, false)}>{busy ? 'Trying…' : 'Try again'}</button>]
+      : of.elsewhere && !of.paused
+        ? [`It was shared to a canvas of its own before. Added to ${of.title}’s canvas, it goes on there from now; that canvas keeps what it has, and its link is closed.`, <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', false, endpoint, false)}>{busy ? 'Adding…' : `Add to ${of.title}’s canvas`}</button>]
+      : of.paused
+        ? [`${of.carried ? 'It goes to' : 'Worktrees go to'} ${of.title}’s canvas with the project. Sharing ${of.title} is paused.`, <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', false, project, false)}>{busy ? 'Resuming…' : `Resume sharing ${of.title}`}</button>]
+        : of.carried
+          ? [`On ${of.title}’s canvas, as a lane of the project. ${of.auto ? `Stopping sharing ${of.title} takes it off too.` : 'Taken off, it stays there as it is now.'}`, <><a className="share-primary" href={of.url} target="_blank" rel="noopener noreferrer">Open {of.title}’s canvas ↗</a>{!of.auto && <button type="button" className="text-button" disabled={busy} onClick={() => void command('stop')}>Take off</button>}</>]
+          : [`Not on ${of.title}’s canvas. This project’s worktrees are added one by one.`, <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', false, endpoint, false)}>{busy ? 'Adding…' : `Add to ${of.title}’s canvas`}</button>];
+    return <div className="dock-pane share-pane" aria-label="Share"><div className="dock-body share-body">
+      <h3>Share {name}</h3>
+      <p>This worktree is a lane of {of.title}.</p>
+      <div aria-live="polite" role="status"><p>{line}</p></div>
+      {action && <div className="share-actions">{action}</div>}
+      {error && <p role="alert">{error}</p>}
+    </div></div>;
+  }
   return <div className="dock-pane share-pane" aria-label="Share"><div className="dock-body share-body">
     <h3>Share {name}</h3>
     <p>Only this project’s screens, comments and updates are shared. Your other local projects stay private.</p>
@@ -106,6 +151,8 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       {!state && <p>Checking sharing…</p>}
       {state?.phase === 'starting' && <p>Preparing your sharing link…</p>}
       {state?.phase === 'waiting' && <><p>Approve this Mac on avec.dev. Screens start appearing there once you do.</p>{state.oldLinkOpen && <p>This project’s old link could not be closed yet. Avec closes it the next time it reaches the room.</p>}<a className="share-primary" href={state.url && withProject(state.url, name)} target="_blank" rel="noopener" referrerPolicy="origin">Continue on avec.dev ↗</a></>}
+      {state?.phase === 'shared' && state.moving && <p>Moving onto this link: its own older link to this canvas is being closed. Then what it did meanwhile goes on there, and everything new after.</p>}
+      {state?.phase === 'shared' && state.parked && <><p>Could not move onto this link: {state.parked}</p><div className="share-actions"><button type="button" className="share-primary" disabled={busy} onClick={() => void retry()}>{busy ? 'Trying…' : 'Try again'}</button></div></>}
       {state?.phase === 'shared' && <><p>{sharedLine(state)}</p><div className="share-actions"><a className="share-primary" href={state.url} target="_blank" rel="noopener noreferrer">Open shared project ↗</a><button type="button" className="text-button" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy link'}</button></div><p>Stopping sharing leaves already shared screens and comments on avec.dev.</p>{state.commit?.length ? <p>Commit {state.commit.map((f, i) => <span key={f}>{i ? ' and ' : ''}<code>{f}</code></span>)} together, so other checkouts of this repository join this canvas.</p> : null}</>}
       {state?.phase === 'other' && <p>{state.project} is already sharing from this local server. Open that project and stop sharing before connecting this one.</p>}
     </div>

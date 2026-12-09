@@ -26,9 +26,12 @@ export function worktreeLanes(lanes: Record<string, Lane>, projectId: string): L
   return Object.values(lanes).filter((lane) => lane.project === projectId && !lane.retiredAt).sort((a, b) => b.createdAt - a.createdAt);
 }
 
-/** The projects on a shared canvas: every Mac's, without retired ones and without worktree lanes. */
+/**
+ * The projects on a shared canvas: every Mac's, without retired ones and without worktree lanes. A lane whose project
+ * this canvas does not hold is a project here: it was shared by itself, and nothing else would show it.
+ */
 export function roomProjects(lanes: Record<string, Lane>): Lane[] {
-  return Object.values(lanes).filter((lane) => !lane.project && !lane.retiredAt).sort((a, b) => a.title.localeCompare(b.title) || a.createdAt - b.createdAt);
+  return Object.values(lanes).filter((lane) => (!lane.project || !lanes[lane.project]) && !lane.retiredAt).sort((a, b) => a.title.localeCompare(b.title) || a.createdAt - b.createdAt);
 }
 
 

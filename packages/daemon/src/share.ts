@@ -14,7 +14,7 @@ import { WebSocket } from 'ws';
 import { avecVersion, forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, repoHeader, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
 import { thisInstall } from './update.ts';
 import { projectOp } from './share-scope.ts';
-import { headCommit, repoAllClaim, repoClaim } from './git.ts';
+import { headCommit, mergeBase, repoAllClaim, repoClaim } from './git.ts';
 import { OWNER_CONFLICT, OWNER_FIRST, ownerProblem, type Lanes, type MacPerson, type OwnerConflict } from './lanes.ts';
 import type { Chats } from './chat.ts';
 import type { Conversations } from './conversations.ts';
@@ -28,6 +28,18 @@ export interface ShareConfig {
   /** Only this local project is shared. Absent only in legacy configurations. */
   laneId?: string;
   paused?: boolean;
+  /**
+   * Whether the project's worktree lanes go to its canvas with it, as lanes of it (`sharesWorktrees`). Absent: they
+   * do. `false`: only through a link of their own, from each worktree's Share pane (as before 0.5.5).
+   */
+  shareWorktrees?: boolean;
+  /**
+   * The worktree lanes its owner added one by one, through this same link and host: with `shareWorktrees` off, or ones
+   * shared to another canvas before (share.ts `heldBack`).
+   */
+  worktrees?: string[];
+  /** Projects this link carried before (a bare layout's project retired, its eldest lane the project now): their records still go up. */
+  formerly?: string[];
   /** This Mac's own name in the room. */
   host: string;
   /** This Mac's secret, handed over once when its owner linked it (`avec share`). It never leaves this Mac. */
@@ -90,6 +102,25 @@ export function roomCopy(picture: Sharp, width: number): Promise<Buffer> {
   return picture.resize({ width: Math.min(width || 16383, 16383), height: 16383, fit: 'inside', withoutEnlargement: true }).webp({ quality: 90, effort: 4 }).toBuffer();
 }
 
+/** Whether a project's share carries all its worktree lanes: the one place the setting is read. On unless set off. */
+/**
+ * A lane moving over to a project's link from one of its own to the same canvas: `due` (its record to go up), `sent`
+ * (entry `local`, waiting for the room), `parked` (turned down for a day: `reason`, until its owner tries again),
+ * `done` (on this link). `tries` and `next`: the room turned it down so often, and when to try again.
+ */
+export type Handover = { s: 'due' | 'sent' | 'parked' | 'done'; since: number; local?: number; tries?: number; next?: number; reason?: string; from?: number; replayed?: number };
+
+export function sharesWorktrees(config: ShareConfig): boolean {
+  return !!config.laneId && config.shareWorktrees !== false;
+}
+/**
+ * Whether a project's share carries this worktree lane of it: all of them by default, or with the setting off the ones
+ * its owner added. Always through the project's one link: one host for this Mac on a canvas, never a second.
+ */
+export function carriesWorktree(config: ShareConfig, laneId: string): boolean {
+  return sharesWorktrees(config) || (!!config.laneId && !!config.worktrees?.includes(laneId));
+}
+
 export class Share {
   readonly config: ShareConfig;
   #store: Store;
@@ -113,12 +144,57 @@ export class Share {
   #localOwner: string;
   #removed = new Map<string, string>();
   /**
-   * Whether a lane is shared. The one the owner shared, or with an older share that names none, every lane except
-   * worktree lanes: a Claude session's worktree is never shared by itself, only when the owner shares it.
+   * Whether a lane is shared: the project the owner shared and the worktree lanes it carries (`#member`; all of them
+   * by default, as Jip decided, or with `shareWorktrees` off the ones its owner added). With an older share that names
+   * no project, every lane except worktree lanes. Levels are the same for all of them: this Mac's, under its one name
+   * on the canvas (permissions.ts `hostOf`), so a worktree's chat is reached exactly as the project's is.
    */
   includes(laneId: string): boolean {
-    if (this.config.laneId) return this.config.laneId === laneId;
+    if (this.config.laneId) return (this.config.laneId === laneId || this.#member(laneId)) && !this.#moving(laneId) || !!this.config.formerly?.includes(laneId);
     return !own(this.#store.state.lanes, laneId)?.project;
+  }
+  /**
+   * A worktree lane this share carries with its project: one of this Mac's own, under the shared project, carried by
+   * the setting or added by its owner (`carriesWorktree`), on the project's history (`#onHistory`), and not held back
+   * (`heldBack`: moving over from a link of its own until the room has handed it over, or shared to another canvas
+   * before until its owner adds it). Retired ones too, so their leaving goes up. Never another project's lane,
+   * another Mac's, or a second clone (its own project). Kept a few seconds, and afresh after any lane or version
+   * changes: asked for every entry, it reads nothing from disk then.
+   */
+  #member(laneId: string): boolean {
+    const cached = this.#members.get(laneId);
+    if (cached && Date.now() - cached.at < 5_000) return cached.is;
+    const lane = own(this.#store.state.lanes, laneId);
+    const added = !!this.config.worktrees?.includes(laneId);
+    const held = lane ? this.heldBack(laneId) : undefined;
+    const is = !!lane && !!this.config.laneId && lane.project === this.config.laneId && this.#lanes.isLocal(lane) && carriesWorktree(this.config, laneId)
+      && held !== 'moving' && (held !== 'elsewhere' || added) && this.#onHistory(lane);
+    this.#members.set(laneId, { is, at: Date.now() });
+    return is;
+  }
+  #members = new Map<string, { is: boolean; at: number }>();
+  /** Asks again who is carried: after the daemon changed what holds a lane back. */
+  refresh(): void { this.#members.clear(); this.#movingNow.clear(); void this.#pump(); }
+  /**
+   * Set by the daemon: why a worktree lane is held back from its project's canvas. `moving`: it had a link of its own
+   * to this canvas, closed now, and the room has not handed the lane to the project's link yet. `elsewhere`: it was
+   * shared to another canvas, so it comes here only once its owner adds it, and from then on.
+   */
+  heldBack: (laneId: string) => 'moving' | 'elsewhere' | undefined = () => undefined;
+  /**
+   * Whether a carried worktree is on its project's history: one on an unrelated branch (gh-pages, an orphan) is held,
+   * that lane alone, as the project itself would be (`REPO_HELD`). Its folder gone (retired), it is: its leaving goes up.
+   */
+  #onHistory(lane: { repoRoot: string; retiredAt?: number }): boolean {
+    if (lane.retiredAt || !existsSync(lane.repoRoot)) return true;
+    const project = own(this.#store.state.lanes, this.config.laneId ?? '');
+    const mine = headCommit(lane.repoRoot), theirs = project ? headCommit(project.repoRoot) : undefined;
+    if (!mine || !theirs || mine === theirs) return !!mine || !theirs;
+    try { return !!mergeBase(lane.repoRoot, mine, theirs); } catch { return false; }
+  }
+  /** The worktree lanes this share carries now: not one still moving over to it (`handover`). */
+  members(): string[] {
+    return Object.values(this.#store.state.lanes).filter((l) => this.#member(l.id) && !this.#moving(l.id)).map((l) => l.id);
   }
   #remember(entry: LogEntry): void {
     if (entry.op.type === 'stroke.added') this.#removed.set(entry.op.stroke.id, entry.op.stroke.anchor.laneId);
@@ -176,7 +252,12 @@ export class Share {
     const conflict = this.#conflict();
     if (conflict) { this.#stopped = true; this.#problem = ownerProblem(conflict); return; }
     for (const entry of this.#store.since(0)) this.#remember(entry);
-    this.#unsubscribe.push(this.#store.subscribe(entry => { this.#remember(entry); void this.#pump(); }));
+    this.#unsubscribe.push(this.#store.subscribe(entry => {
+      this.#remember(entry);
+      // A lane came, went, moved or has a new version (its HEAD may be on another history now): who is carried, afresh.
+      if (entry.op.type === 'lane.registered' || entry.op.type === 'version.created') this.#members.clear();
+      void this.#pump();
+    }));
     this.#unsubscribe.push(this.#lanes.onListening((lanes) => this.#say({ t: 'listening', lanes: lanes.filter(id => this.includes(id)) })));
     this.#unsubscribe.push(this.#store.onProgress(() => this.#sayProgress()));
     // Pictures that stepped aside before a restart are tried again.
@@ -436,7 +517,7 @@ export class Share {
       if (!message) return;
       if (message.t === 'welcome') {
         // A different room than last time: say hello again, having nothing of it yet.
-        if (message.logId && this.#store.enterRoom(message.logId, canvasId)) return void sayHello(0);
+        if (message.logId && this.#store.enterRoom(message.logId, canvasId)) { this.#store.forgetStillsUp(canvasId); return void sayHello(0); }
         hello = false;
         // Which Mac the room takes this for, and who its owner is there. Remembered, so the owner's own
         // comments on the shared canvas are known as theirs even after a restart with no network.
@@ -453,7 +534,14 @@ export class Share {
         }
         this.#workStatus = message.workStatus === true;
         // Where to carry on: the entry of this log the room's count for this Mac stands for.
-        this.#sent = this.#store.localFor(canvasId, message.yours ?? 0);
+        this.#sent = this.#store.localFor(canvasId, message.yours ?? 0, this.config.host);
+        // A handover record sent before the line dropped, its answer never seen: made again, to be sure.
+        this.#handovers(message.yours ?? 0, new Map(), true);
+        // What was on its way when the line dropped: what the room counted, it took; the rest goes again, and counts then.
+        this.#taken(message.yours ?? 0, new Map());
+        this.#inFlight.clear(); this.#onTheWay.clear();
+        this.#outSent = 0; this.#acked = message.yours ?? 0;
+        this.#replays(this.#acked, true);
         this.#setWelcomed(true);
         this.#watchHead();
         this.#retry = 1000;
@@ -462,10 +550,16 @@ export class Share {
         this.#sayProgress();
         void this.#pump();
       } else if (message.t === 'forwarded') {
+        const refusedHere = new Map((message.refused ?? []).map((r) => [r.seq, r.reason]));
+        this.#taken(message.upTo, refusedHere);
+        this.#acked = Math.max(this.#acked, message.upTo);
+        this.#handovers(message.upTo, refusedHere);
+        this.#replays(this.#acked);
+        if (this.#recordWaits && this.#outSent <= this.#acked) { this.#recordWaits = false; void this.#pump(); }
         // The room turned something of ours down: said in the log here, with why, and kept for the status.
         for (const no of message.refused ?? []) {
           // By the room's count for this Mac: said here by this log's own number.
-          const seq = this.#store.localFor(canvasId, no.seq);
+          const seq = this.#store.localFor(canvasId, no.seq, this.config.host);
           console.error(`${new Date().toISOString()} the room refused entry ${seq} of this Mac's log: ${no.reason}`);
           this.#refused = { seq, reason: no.reason, at: Date.now() };
         }
@@ -590,22 +684,15 @@ export class Share {
         for (;;) {
           const ws = this.#ws;
           if (!this.#welcomed || !ws || ws.readyState !== WebSocket.OPEN) return;
+          if (!await this.#handOver(ws)) return;
+          if (!await this.#catchUpWorktrees(ws)) return;
           const next = this.#store.since(this.#sent, this.batch);
           if (!next.length) break;
           for (const entry of next) {
             // Progress from before it left the log: it goes up as live state now (`#sayProgress`), never as an entry.
             if (entry.op.type === 'work.updated' || entry.op.type === 'capture.updated') continue;
-            if (this.config.laneId && !projectOp(entry.op, this.config.laneId, this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId))) continue;
-            // An older share that names no lane: everything but worktree lanes, which the owner shares one by one.
-            if (!this.config.laneId && this.#worktreeOp(entry.op)) continue;
-            const shared = forShare(entry);
-            if (!shared) continue;
-            await this.#pictures_of(shared);
-            if (this.#stopped || this.#ws !== ws || ws.readyState !== WebSocket.OPEN) return;
-            // Publish metadata immediately, and each frame as soon as its image is available.
-            // A slow image must never hold the project header or earlier completed frames hostage.
-            // Under this room's own count (`outFor`): its gaps say nothing of the rest of this Mac.
-            ws.send(JSON.stringify({ t: 'forward', entries: [{ ...shared, seq: this.#store.outFor(this.config.canvasId, entry.seq) }] } satisfies ClientMessage));
+            if (!this.#carries(entry)) continue;
+            if (!await this.#send(entry, ws)) return;
             this.#sent = entry.seq;
           }
           this.#sent = next.at(-1)!.seq;
@@ -617,6 +704,251 @@ export class Share {
     } finally {
       this.#pumping = false;
     }
+  }
+
+  /** Whether an entry is about one lane (as `#carries` reads what an entry is about). */
+  #about(entry: LogEntry, laneId: string): boolean {
+    // Naming it among other lanes (one capture with the project's stills too): about it as well; `#carries` decides.
+    if (JSON.stringify(entry.op).includes(JSON.stringify(laneId))) return true;
+    return projectOp(entry.op, (id) => id === laneId, this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId));
+  }
+  /** Whether an entry goes up through this share: about its project or the worktree lanes it carries, and only those. */
+  #carries(entry: LogEntry): boolean {
+    if (this.config.laneId) {
+      const project = this.config.laneId;
+      // A lane moving over to this link (a worktree, or a lane promoted to the project) sends nothing until the room
+      // has taken its handover record; then it catches up as a newly carried lane does (`#catchUpWorktrees`).
+      return projectOp(entry.op, (id) => (id === project || this.#member(id)) && !this.#moving(id) || !!this.config.formerly?.includes(id), this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId));
+    }
+    // An older share that names no lane: everything but worktree lanes, which the owner shares one by one.
+    return !this.#worktreeOp(entry.op);
+  }
+
+  /** Sends one entry up as this share sends it; false when the line went away meanwhile. */
+  async #send(entry: LogEntry, ws: WebSocket): Promise<boolean> {
+    const shared = this.#comparedThere(onItsCanvas(forShare(entry), this.config.laneId));
+    if (!shared) return true;
+    const stills = framesOf(shared.op).map((f) => f.id ?? '').filter(Boolean);
+    await this.#pictures_of(shared);
+    if (this.#stopped || this.#ws !== ws || ws.readyState !== WebSocket.OPEN) return false;
+    // Publish metadata immediately, and each frame as soon as its image is available.
+    // A slow image must never hold the project header or earlier completed frames hostage.
+    // Under this room's own count (`outFor`): its gaps say nothing of the rest of this Mac.
+    const out = this.#store.outFor(this.config.canvasId, entry.seq, this.config.host);
+    this.#outSent = Math.max(this.#outSent, out);
+    // Its stills count as there once the room has taken them (`#taken`); meanwhile, as on their way.
+    if (stills.length) { this.#inFlight.set(out, stills); for (const id of stills) this.#onTheWay.add(id); }
+    ws.send(JSON.stringify({ t: 'forward', entries: [{ ...shared, seq: out }] } satisfies ClientMessage));
+    return true;
+  }
+  /** The highest number sent on this line, and the room's count for this Mac as it last said. */
+  #outSent = 0;
+  #acked = 0;
+  #recordWaits = false;
+  #inFlight = new Map<number, string[]>();
+  #onTheWay = new Set<string>();
+  /** What the room took of the stills on their way: kept as there (`Store.stillsUp`); what it turned down, not. */
+  #taken(upTo: number, refused: Map<number, string>): void {
+    for (const [out, ids] of this.#inFlight) {
+      if (out > upTo) continue;
+      this.#inFlight.delete(out);
+      for (const id of ids) this.#onTheWay.delete(id);
+      if (!refused.has(out)) this.#store.stillsUp(this.config.canvasId, ids);
+    }
+  }
+
+  /**
+   * A lane this share carries now that has not gone up through it yet: what it is now goes up first, once, under new
+   * numbers of this room's (`outFor`): its record, its map, its current version and that version's stills (with the
+   * project's, in one entry, when they were captured together), as far as this share has got. Nothing of its past:
+   * what it did while shared elsewhere never goes to another canvas. Then it goes on from now, with the rest. A worktree
+   * lane, or a lane moved over to this link (`#handOver`) once the room has taken it; what went up under another name
+   * of this Mac is there already and is not sent again. Kept per share; a lane no longer carried is forgotten here, so
+   * it starts again the same way if it comes back.
+   */
+  async #catchUpWorktrees(ws: WebSocket): Promise<boolean> {
+    if (!this.config.laneId) return true;
+    const project = this.config.laneId;
+    const key = `share-worktrees:${this.config.canvasId}:${project}`;
+    let known: string[] = [];
+    try { known = (JSON.parse(this.#store.meta(key) ?? '[]') as unknown[]).filter((id): id is string => typeof id === 'string'); } catch { known = []; }
+    // The project too once it moved over to this link (promoted from a lane with a link of its own).
+    const carried = [...this.members(), ...(this.handoverOf(project)?.s === 'done' ? [project] : [])];
+    const fresh = carried.filter((id) => !known.includes(id) && !own(this.#store.state.lanes, id)?.retiredAt);
+    const kept = known.filter((id) => carried.includes(id));
+    if (!fresh.length) { if (kept.length !== known.length) this.#store.setMeta(key, JSON.stringify(kept)); return true; }
+    for (const laneId of fresh) {
+      // A lane moved over from its own link to this canvas: the room has its past, so everything of it from where that
+      // link stopped goes up in order (what it did while held, and what that link never sent). One new to the canvas:
+      // what it is now only.
+      const moved = this.handoverOf(laneId);
+      // Replayed, waiting for the room to count it all (`#replays`).
+      if (moved?.replayed !== undefined) continue;
+      if (moved?.s === 'done' && moved.from !== undefined) {
+        // Everything about it, a reply in its thread too (which names the thread, not the lane), and entries about it
+        // and other lanes carried here too, a batch at a time, letting the rest of the daemon run in between.
+        let last = 0;
+        for (let after = moved.from; after < this.#sent;) {
+          const batch = this.#store.since(after, this.batch).filter((e) => e.seq <= this.#sent);
+          if (!batch.length) break;
+          for (const entry of batch) {
+            if (entry.room !== undefined || !this.#about(entry, laneId) || !this.#carries(entry) || this.#store.sentElsewhere(this.config.canvasId, entry.seq, this.config.host)) continue;
+            if (!await this.#send(entry, ws)) return false;
+            last = Math.max(last, this.#store.outHad(this.config.canvasId, entry.seq, this.config.host) ?? 0);
+          }
+          after = batch.at(-1)!.seq;
+          await new Promise((resolve) => setImmediate(resolve));
+          if (this.#stopped || this.#ws !== ws) return false;
+        }
+        // Done only once the room has counted the last of it: a drop before that replays it again.
+        if (last > this.#acked) { this.#setHandover(laneId, { ...moved, replayed: last }); continue; }
+      } else for (const entry of this.#store.currentOf(laneId, this.#sent)) {
+        if (!this.#carries(entry) || this.#store.sentElsewhere(this.config.canvasId, entry.seq, this.config.host)) continue;
+        if (!await this.#send(entry, ws)) return false;
+      }
+      kept.push(laneId);
+      this.#store.setMeta(key, JSON.stringify(kept));
+      if (moved?.s === 'done') this.#setHandover(laneId, undefined);
+    }
+    return true;
+  }
+
+  /**
+   * Replays the room has now counted in full: the lane is caught up, and its move is forgotten. After a drop
+   * (`again`), one the room has not counted in full goes again.
+   */
+  #replays(upTo: number, again = false): void {
+    if (!this.config.laneId) return;
+    const prefix = `handed-over:${this.config.canvasId}:`;
+    const key = `share-worktrees:${this.config.canvasId}:${this.config.laneId}`;
+    for (const [metaKey] of this.#store.metaPrefixed(prefix)) {
+      const laneId = metaKey.slice(prefix.length), moved = this.handoverOf(laneId)!;
+      if (moved.replayed === undefined) continue;
+      if (moved.replayed <= upTo) {
+        let known: string[] = [];
+        try { known = JSON.parse(this.#store.meta(key) ?? '[]') as string[]; } catch { known = []; }
+        if (!known.includes(laneId)) this.#store.setMeta(key, JSON.stringify([...known, laneId]));
+        this.#setHandover(laneId, undefined);
+      } else if (again) { const { replayed: _replayed, ...rest } = moved; this.#setHandover(laneId, rest); }
+    }
+  }
+  /** How a lane moving over to this link from one of its own to this canvas stands (server.ts `settleMoves`). */
+  handoverOf(laneId: string): Handover | undefined {
+    const raw = this.#store.meta(`handed-over:${this.config.canvasId}:${laneId}`);
+    if (raw === undefined) return undefined;
+    try { return JSON.parse(raw) as Handover; } catch { return { s: 'due', since: Date.now() }; }
+  }
+  #setHandover(laneId: string, handover: Handover | undefined): void {
+    const key = `handed-over:${this.config.canvasId}:${laneId}`;
+    if (handover) this.#store.setMeta(key, JSON.stringify(handover)); else this.#store.deleteMeta(key);
+    this.#movingNow.delete(laneId);
+  }
+  /** Whether a lane is still moving over to this link: nothing of it goes up until the room has taken it. */
+  #moving(laneId: string): boolean {
+    const cached = this.#movingNow.get(laneId);
+    if (cached && Date.now() - cached.at < 5_000) return cached.is;
+    // Its old link still being closed (`moving:`, a project promoted from a lane too), or not yet taken by the room.
+    const handover = this.handoverOf(laneId);
+    const is = this.#store.meta(`moving:${laneId}`) !== undefined || (!!handover && handover.s !== 'done');
+    this.#movingNow.set(laneId, { is, at: Date.now() });
+    return is;
+  }
+  #movingNow = new Map<string, { is: boolean; at: number }>();
+  /** Waits between tries of a handover the room turned down: doubling from this, up to `handoverMaxMs`. */
+  handoverRetryMs = 30_000;
+  handoverMaxMs = 3_600_000;
+  /** Turned down for this long, a move is parked with its reason until its owner tries again. */
+  handoverParkMs = 86_400_000;
+  #handoverTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * Hands each lane moving over to this link to it: the lane's record, as a new entry of this log, goes up now (made
+   * once, and sent again under a new number when the room turned it down or its answer was lost). Only a lane this
+   * share carries (one off its project's history waits); a lane retired meanwhile goes too, so its leaving shows.
+   * Answered in `#handovers`.
+   */
+  async #handOver(ws: WebSocket): Promise<boolean> {
+    const project = this.config.laneId;
+    if (!project) return true;
+    const prefix = `handed-over:${this.config.canvasId}:`;
+    for (const [key] of this.#store.metaPrefixed(prefix)) {
+      const laneId = key.slice(prefix.length);
+      const handover = this.handoverOf(laneId)!;
+      if (handover.s === 'done' || handover.s === 'parked') continue;
+      if (laneId !== project && !this.#member(laneId)) continue;
+      const lane = own(this.#store.state.lanes, laneId);
+      if (!lane) { this.#setHandover(laneId, undefined); continue; }
+      // Never ahead of what is still to go or unanswered: a record numbered past entries the room has not counted
+      // (sent again after a drop, or a replay's) would move its count past them, and it would skip them without a word.
+      // It goes once the pass has caught up and the room has answered for all it was sent.
+      if ((this.#store.lastOut(this.config.canvasId, this.config.host) ?? 0) > this.#sent || this.#outSent > this.#acked) { this.#recordWaits = true; continue; }
+      const local = handover.local !== undefined ? this.#store.since(handover.local - 1, 1)[0] : undefined;
+      const sent = handover.s === 'sent' && !!local && local.seq === handover.local && this.#store.outHad(this.config.canvasId, local.seq, this.config.host) !== undefined;
+      if (sent) continue;
+      if (handover.next && handover.next > Date.now()) {
+        if (!this.#handoverTimer) this.#handoverTimer = setTimeout(() => { this.#handoverTimer = undefined; void this.#pump(); }, handover.next - Date.now() + 10);
+        this.#handoverTimer.unref?.();
+        continue;
+      }
+      // One record per move, sent again under a new number: never a new entry each try. Made anew only when it is
+      // not there (a crash before it was written) or the lane changed since (retired, renamed).
+      const current = local?.seq === handover.local && local?.op.type === 'lane.registered' && local.op.lane.id === laneId && JSON.stringify(local.op.lane) === JSON.stringify(lane) ? local : undefined;
+      const record = current ?? this.#store.append({ kind: 'system' }, { type: 'lane.registered', lane });
+      const shared = onItsCanvas(forShare(record), project);
+      if (this.#stopped || this.#ws !== ws || ws.readyState !== WebSocket.OPEN || !shared) return false;
+      const out = this.#store.renumberOut(this.config.canvasId, record.seq, this.config.host);
+      this.#setHandover(laneId, { ...handover, s: 'sent', local: record.seq });
+      ws.send(JSON.stringify({ t: 'forward', entries: [{ ...shared, seq: out }] } satisfies ClientMessage));
+    }
+    return true;
+  }
+  /**
+   * What the room's answer says of the handover records in flight: taken (its count is past one and it did not turn it
+   * down): the lane is on this link now and catches up; turned down: tried again later, doubling, and parked with the
+   * room's reason after a day; unknown (a welcome after the line dropped): sent again.
+   */
+  #handovers(upTo: number, refused: Map<number, string>, afterDrop = false): void {
+    const prefix = `handed-over:${this.config.canvasId}:`;
+    let changed = false;
+    for (const [key] of this.#store.metaPrefixed(prefix)) {
+      const laneId = key.slice(prefix.length);
+      const handover = this.handoverOf(laneId)!;
+      if (handover.s !== 'sent' || handover.local === undefined) continue;
+      const out = this.#store.outHad(this.config.canvasId, handover.local, this.config.host);
+      if (out === undefined) continue;
+      if (afterDrop) { this.#setHandover(laneId, { ...handover, s: 'due' }); changed = true; continue; }
+      if (out > upTo) continue;
+      const reason = refused.get(out);
+      if (reason === undefined) this.#setHandover(laneId, { s: 'done', since: handover.since, ...(handover.from !== undefined ? { from: handover.from } : {}) });
+      else {
+        const tries = (handover.tries ?? 0) + 1;
+        const parked = Date.now() - handover.since >= this.handoverParkMs;
+        console.error(`${new Date().toISOString()} the room did not take ${own(this.#store.state.lanes, laneId)?.title ?? laneId} over to this link: ${reason}${parked ? '; parked until its owner tries again' : ''}`);
+        this.#setHandover(laneId, { ...handover, s: parked ? 'parked' : 'due', tries, reason, next: Date.now() + Math.min(this.handoverRetryMs * 2 ** (tries - 1), this.handoverMaxMs) });
+      }
+      this.#members.delete(laneId);
+      changed = true;
+    }
+    if (changed && !afterDrop) void this.#pump();
+  }
+  /** Tries a parked move again, from now. */
+  retryHandover(laneId: string): void {
+    const handover = this.handoverOf(laneId);
+    if (handover && handover.s !== 'done') this.#setHandover(laneId, { s: 'due', since: Date.now(), ...(handover.local !== undefined ? { local: handover.local } : {}), ...(handover.from !== undefined ? { from: handover.from } : {}) });
+    this.refresh();
+  }
+
+  /**
+   * A still compared with one the room never got (an earlier version shared elsewhere, or before its lane was
+   * carried) goes up without that comparison: the canvas shows no before/after with nothing before.
+   */
+  #comparedThere(entry: Omit<LogEntry, 'seq'> & { seq: number } | undefined): typeof entry {
+    if (!entry || (entry.op.type !== 'frames.captured' && entry.op.type !== 'frame.captured')) return entry;
+    const op = entry.op;
+    const ids = framesOf(op).map((f) => f.id).filter((id): id is string => !!id);
+    const known = (from: string | undefined) => !from || ids.includes(from) || this.#onTheWay.has(from) || this.#store.stillUp(this.config.canvasId, from);
+    const strip = <T extends { change?: { fromFrameId: string } }>(f: T): T => { if (known(f.change?.fromFrameId)) return f; const { change: _change, ...rest } = f; return rest as T; };
+    if (op.type === 'frame.captured') return { ...entry, op: { ...op, frame: strip(op.frame) } };
+    return { ...entry, op: { ...op, common: strip(op.common), frames: op.frames.map(strip) } };
   }
 
   /**
@@ -821,4 +1153,14 @@ function ownVersion(): string | undefined {
     const install = thisInstall();
     return install.kind === 'release' && install.version !== '0.0.0' ? avecVersion(install.version) : undefined;
   } catch { return undefined; }
+}
+
+/**
+ * The lane a share is for is the project of its canvas: it goes up as a project there even when this Mac now has it as
+ * a lane of another project (a worktree an older Avec took for a project, `foldDuplicates`), so its canvas keeps it.
+ */
+export function onItsCanvas(entry: LogEntry | undefined, laneId: string | undefined): LogEntry | undefined {
+  if (!entry || !laneId || entry.op.type !== 'lane.registered' || entry.op.lane.id !== laneId || !entry.op.lane.project) return entry;
+  const { project: _project, ...lane } = entry.op.lane;
+  return { ...entry, op: { ...entry.op, lane } };
 }

@@ -99,9 +99,10 @@ export function buildPhaseFiles(root: string, paths: string[] = filesIn(root).ma
  * submodules. Compared as trees in Avec's own repository (git.ts), so nothing the checkout's git settings say (an
  * index entry marked unchanged, an exclude list, another ignore file) hides a change. Fails closed.
  */
-export function sameBuildInputs(root: string, base: string, map: ScreenMap | undefined, projectRoot?: string): boolean {
+export function sameBuildInputs(root: string, base: string, map: ScreenMap | undefined, projectRoot?: string, read?: string): boolean {
   try {
-    const tree = snapshot(root);
+    // `read`: the checkout's tree read just now, off the event loop (lanes.ts `readFirst`, `prepare`).
+    const tree = read ?? snapshot(root);
     const files = filesIn(root, tree);
     const paths = files.map((f) => f.path);
     const show = (at: string, path: string) => { try { return avecGit(root, ['cat-file', 'blob', `${at}:${path}`]); } catch { return undefined; } };

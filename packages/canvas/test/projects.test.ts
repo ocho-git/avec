@@ -100,3 +100,13 @@ test('the switcher lists each project and its branches, so every branch on a can
   assert.deepEqual(switcherProjects(lanes, name).map((o) => o.label), ['Coin · Mira · main', 'Coin · Mira · send-redesign', 'Coin · Mira · activity-list', 'Coin · Teo', 'Garden']);
   assert.equal(barTitle(lanes.l2!, lanes, name), 'Coin · Mira');
 });
+
+test('a lane shared by itself stays a project on its own canvas, whatever project it has on its Mac', () => {
+  const lane = (id: string, extra: Partial<Lane> = {}): Lane => ({ id, title: id, platform: 'web', platforms: ['web'], repoRoot: id, branch: 'main', owner: 'p_a', agent: 'claude', createdAt: 1, ...extra }) as Lane;
+  // Its own canvas: the folded duplicate came up with a project this canvas does not hold.
+  const own = { dup: lane('dup', { project: 'autoiq' }) };
+  assert.deepEqual(roomProjects(own).map((l) => l.id), ['dup']);
+  // The project's canvas, which holds the project: the lane shows under it, not beside it.
+  const both = { autoiq: lane('autoiq'), dup: lane('dup', { project: 'autoiq' }) };
+  assert.deepEqual(roomProjects(both).map((l) => l.id), ['autoiq']);
+});

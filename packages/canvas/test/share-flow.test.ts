@@ -60,3 +60,12 @@ test('an existing canvas is never the default for a project it may not belong to
   // To a canvas of its own: new, whatever else fits.
   assert.equal(destination(mine, 'Zwaailicht', undefined, { c_app: 'same', c_other: 'open' }, true).pick, 'new');
 });
+
+test('a Mac whose repository a canvas already holds gets that canvas preselected, one it is a member of too', () => {
+  const canvases = [{ id: 'mine', name: 'Scratch', role: 'owner' }, { id: 'team', name: 'AutoIQ', role: 'member' }];
+  const chosen = destination(canvases, 'AutoIQ-wt', undefined, { mine: 'open', team: 'same' });
+  assert.equal(chosen.pick, 'team', 'not “A new project”');
+  // A canvas that holds another repository still cannot be picked, and a project sent to its own canvas still goes new.
+  assert.equal(destination(canvases, 'AutoIQ', undefined, { mine: 'other', team: 'other' }).pick, 'new');
+  assert.equal(destination(canvases, 'AutoIQ', undefined, { mine: 'open', team: 'same' }, true).pick, 'new');
+});

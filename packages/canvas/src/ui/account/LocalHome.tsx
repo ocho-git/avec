@@ -8,6 +8,7 @@ import { localProjects } from '../../model/projects.ts';
 import { localProjectCard, type ProjectCard, type SharedProjects } from '../../model/project-cards.ts';
 import { Home } from './Home.tsx';
 import { TrustedBrowsers } from './TrustedBrowsers.tsx';
+import { DuplicateShares } from './DuplicateShares.tsx';
 
 /** Same homepage as avec.dev. The daemon only reveals its linked room, never browser session credentials. */
 export function LocalHome({ state, imageBase, note, store }: { state: CanvasState; imageBase: string; note?: string | undefined; store?: CanvasStore }) {
@@ -63,7 +64,7 @@ export function LocalHome({ state, imageBase, note, store }: { state: CanvasStat
     // Local stills already mirrored to this linked room work without cross-site image cookies.
     ...(cover ? { cover } : {}),
   }));
-  return <Home local={{ projects: [...projects, ...linked], sharedHome: shared.home, ...(note ? { note } : {}), ...(waiting ? { waiting } : {}), ...(ownerPage ? { side: <TrustedBrowsers state={state} imageBase={imageBase} /> } : {}) }} />;
+  return <Home local={{ projects: [...projects, ...linked], sharedHome: shared.home, ...(note ? { note } : {}), ...(waiting ? { waiting } : {}), ...(ownerPage ? { side: <><DuplicateShares imageBase={imageBase} /><TrustedBrowsers state={state} imageBase={imageBase} /></> } : {}) }} />;
 }
 
 const LOCAL_ME = 'p_local';
