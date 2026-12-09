@@ -14,6 +14,7 @@
     "e2e:claude": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs packages/daemon/e2e/claude-live.ts",
     "launchd:round-trip": "node scripts/launchd-round-trip.mjs",
     "e2e:upgrade": "node --import ./scripts/test-guard.mjs packages/daemon/e2e/upgrade.mjs",
+    "bench:writers": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs packages/daemon/e2e/bench-writers.ts",
     "e2e:two": "AVEC_NO_UPDATE_CHECK=1 node --import ./scripts/test-guard.mjs packages/daemon/e2e/two-macs.ts",
     "codex:types": "node packages/daemon/scripts/codex-types.mjs",
     "release:key": "node scripts/make-release-key.mjs",

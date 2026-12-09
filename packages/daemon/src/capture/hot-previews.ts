@@ -11,6 +11,7 @@ import { statusBarPoints } from './diff.ts';
 import { joinStatusBar } from './exact.ts';
 import type { ScreenCapture, Simulator } from './simulator.ts';
 import { drawSizes, otherSizes, ownSize, type TallKind } from './sizes.ts';
+import { step } from '../timings.ts';
 
 export const OVERTAKEN = 'A newer version is waiting, and its round builds the app. The previous screens remain visible.';
 export const RELOAD_WAITS = 'This change waits for its owner’s yes on the canvas before it runs.';
@@ -35,7 +36,7 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
   // The engine compiles the files as they are on disk, and the checks before it read the version's tree: the two must be
   // the same before the reload and after it, or the pictures would be of code that is not this version's.
   await assertTree();
-  const result = await sim.queue.run(() => hot.reload(lane, sim, tree));
+  const result = await sim.queue.run(() => step('reload', () => hot.reload(lane, sim, tree)));
   if (result.kind === 'waits') throw new Error(RELOAD_WAITS);
   if (result.kind !== 'rebuild') {
     try { await assertTree(); } catch (error) {
@@ -82,7 +83,7 @@ export async function reloadPreviews(hot: HotHosts, store: Store, lane: Lane, ma
   // when chosen, `catchUp`).
   const chosen = hot.chosen(lane.id);
   const others = otherSizes(ownAt, mapSizes(map)).filter((s) => chosen.has(s.name));
-  const drawn = await sim.queue.run(() => drawSizes(hot, store, lane, map, sim, versionId, [ownAt, ...others], ownAt));
+  const drawn = await sim.queue.run(() => step('previews', () => drawSizes(hot, store, lane, map, sim, versionId, [ownAt, ...others], ownAt)));
   hot.drew(lane.id, { versionId, map, tree, sizes: new Set(others.map((s) => s.name)) });
   if (!(await sim.queue.run(() => hot.alive(lane.id, sim)))) return crashed();
   const kinds = (kind: TallKind) => [...drawn.tall].filter(([, k]) => k === kind).map(([state]) => state);
@@ -258,7 +259,7 @@ export async function buildPreviews(hot: HotHosts, store: Store, lane: Lane, map
   });
   await assertTree();
   // Coverage names files as the build saw them: in the folder it built (the private copy, while guarded).
-  const shot = await capturePreviews(store, built ? { ...lane, repoRoot: built.root } : lane, map, sim, built && { records: coverage.records, app: built.app }, undefined, versionId);
+  const shot = await step('previews', () => capturePreviews(store, built ? { ...lane, repoRoot: built.root } : lane, map, sim, built && { records: coverage.records, app: built.app }, undefined, versionId));
   return { ...shot, ready: !!hotBuilt, ...(hotBuilt ? { app: hotBuilt.app } : {}) };
 }
 

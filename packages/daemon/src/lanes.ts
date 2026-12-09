@@ -1,5 +1,6 @@
 // Lanes and their attached agent sessions: turn snapshots in, comments out.
 // Consolidates spikes 1 and 2 (docs/spikes/1-turn-snapshot.md, 2-comment-wake.md).
+import type { Timings } from './timings.ts';
 import { closeSync, existsSync, realpathSync, rmSync, fstatSync, statSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
@@ -153,6 +154,8 @@ export interface RoomIdentity { host: string; owner: { id: string; name: string;
 
 export class Lanes {
   readonly store: Store;
+  /** Counts what Avec says to a thread that makes it wait or retry (timings.ts); set by the daemon. */
+  timings?: Timings;
   /** How long one long poll is held before answering "nothing yet". */
   holdMs = 25_000;
   #sessions = new Map<string, Session>();
@@ -1191,10 +1194,12 @@ export class Lanes {
             // A blocked Stop continues the same native turn without another UserPromptSubmit hook.
             session.baseTree = this.snap(lane);
             this.store.append(actor, { type: 'turn.started', turnId: newId('turn'), laneId: lane.id, sessionId: e.session_id });
+            if (problems.length) this.timings?.tell('stop-blocked');
             return r({ decision: 'block', reason: [waiting, ...problems].filter(Boolean).join('\n') }, offer && !!waiting);
           }
         }
         if (!problems.length) return r(undefined);
+        this.timings?.tell('stop-blocked');
         return r({ decision: 'block', reason: `The screen map at .avec/map.json has problems. Fix them:\n- ${problems.join('\n- ')}` });
       }
       default:

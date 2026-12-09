@@ -8,6 +8,7 @@ import { readMap } from './flows.ts';
 import { coverageSettings } from './coverage.ts';
 import type { Simulator } from './simulator.ts';
 import { isRoundCopy, roundDerived } from '../round-copy.ts';
+import { step } from '../timings.ts';
 
 const run = promisify(execFile);
 
@@ -103,7 +104,7 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
         build = { project: read.map.app.project, scheme: inner.scheme };
         wanted = inner.bundleId;
       }
-      return inGroup('xcodebuild', ['build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, keep);
+      return step('build', () => inGroup('xcodebuild', ['build', '-project', join(at, build.project), '-scheme', build.scheme, '-configuration', 'Debug', '-destination', `id=${sim.udid}`, '-derivedDataPath', derived, '-quiet', ...coverageSettings, ...settings], { maxBuffer: 50_000_000, timeout: 20 * 60_000, signal: abort.signal }, keep));
     });
   } catch (error) {
     if (abort.signal.aborted) throw new Error('The build was stopped: the project is guarded.');
@@ -123,7 +124,7 @@ export async function buildAndInstall(home: string, lane: Lane, map: ScreenMap, 
     if (!wanted || stdout.trim() === wanted) { app = join(products, name); break; }
   }
   if (!app) throw new Error(`The build finished but no app${wanted ? ` with bundle id ${wanted}` : ''} was found.`);
-  await sim.install(app);
+  await step('install', () => sim.install(app));
   return { seconds: Math.round((Date.now() - started) / 1000), app, derived, root };
 }
 

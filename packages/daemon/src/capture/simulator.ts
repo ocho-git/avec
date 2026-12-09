@@ -13,6 +13,7 @@ import { WebSocket } from 'ws';
 import type { ElementRegion, Rect } from '@avec/protocol';
 import { promptAnswers, systemAlert, systemInFront, type PromptShape } from './alerts.ts';
 import { fingerprint, namedElements, regionsWithin, type AxNode } from './regions.ts';
+import { addStep } from '../timings.ts';
 
 const run = promisify(execFile);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -44,17 +45,23 @@ function freePort(): Promise<number> {
   });
 }
 
-/** Runs jobs one after another. */
+/** Runs jobs one after another. The time a job waits its turn is a step of the job it runs for (timings.ts). */
 export class Queue {
   #tail: Promise<unknown> = Promise.resolve();
   #waiting = 0;
+  readonly name: string;
+  constructor(name = 'queue') {
+    this.name = name;
+  }
   /** True while a job is running or queued. */
   get busy(): boolean {
     return this.#waiting > 0;
   }
   run<T>(job: () => Promise<T>): Promise<T> {
     this.#waiting++;
-    const next = this.#tail.then(job, job).finally(() => void this.#waiting--);
+    const asked = performance.now();
+    const start = () => { addStep(`${this.name}-wait`, performance.now() - asked); return job(); };
+    const next = this.#tail.then(start, start).finally(() => void this.#waiting--);
     this.#tail = next.catch(() => undefined);
     return next;
   }
@@ -155,7 +162,7 @@ export class Simulator {
    * only a wish: when a server already runs for the device, serve-sim reuses it and reports that one's port.
    */
   port: number;
-  readonly queue = new Queue();
+  readonly queue = new Queue('simulator');
   #input: WebSocket | undefined;
   #touches: Promise<void> = Promise.resolve();
   /** The screen's size in points, once it has been read. It does not change for a simulator. */

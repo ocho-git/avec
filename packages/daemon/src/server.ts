@@ -63,6 +63,7 @@ import { guarded } from './guard.ts';
 import { launchLabel } from './launch-label.ts';
 import { ownerBrowser, TrustAsks } from './trust-asks.ts';
 import { webDone } from './web-done.ts';
+import { addStep, currentJob, step, Timings, type JobKind } from './timings.ts';
 
 export { admit } from '@avec/protocol';
 
@@ -90,6 +91,8 @@ export interface Daemon {
   viewKey: string;
   /** The projects' web previews. */
   web: WebProjects;
+  /** How long rounds, tool calls and their steps take (timings.ts). */
+  timings: Timings;
   close(): Promise<void>;
 }
 
@@ -171,6 +174,8 @@ export function readSettings(file: string): Settings {
 
 /** Said to an agent that asks to build or capture a worktree lane its owner has not run yet. */
 /** Said to an agent whose build or capture meets a new project's gate: what waits, and what to do instead. */
+/** A build an agent asked for that should be asked for again (timings.ts counts these). */
+class Retry extends Error {}
 const NEW_CHECKOUT = 'This project is new to Avec on this Mac, so its first build waits for its owner’s yes on the canvas. Finish the change and reply without building.';
 /** Said to the owner wherever they meet the gate (the CLI, /avec, web start): one line, the same everywhere. */
 export const FIRST_BUILD_WAITS = 'Its first build waits for your yes on the canvas, in your own browser.';
@@ -210,6 +215,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   // folder of its own process, so daemons sharing one process never move them.
   if (!options.home) useGitHome(join(store.dir, 'git'));
   const lanes = new Lanes(store);
+  const timings = new Timings();
+  lanes.timings = timings;
   const webCaptureAbort = new AbortController();
   /** Web lanes with hot reload: the pages in view, kept open between versions (capture/web-warm.ts). */
   const warmPages = newWarmPages();
@@ -229,7 +236,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const deviceJobs = new Map<string, Queue>();
   const deviceQueue = (udid: string) => {
     let queue = deviceJobs.get(udid);
-    if (!queue) { queue = new Queue(); deviceJobs.set(udid, queue); }
+    if (!queue) { queue = new Queue('device'); deviceJobs.set(udid, queue); }
     return queue;
   };
   const makeSimulator = (udid: string) => {
@@ -329,8 +336,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   }
 
   /** Builds the lane's app, walks the map's flows in the simulator, and logs one still per step. */
-  function capture(lane: Lane, udid: string | undefined, files?: ChangedFile[], subjects?: ReadonlySet<string>): Promise<{ frames: number; problems: string[]; notes?: string[]; buildSeconds?: number; seconds: number }> {
-    return lanes.serial(lane.id, async () => {
+  function capture(lane: Lane, udid: string | undefined, files?: ChangedFile[], subjects?: ReadonlySet<string>, kind: JobKind = udid ? 'round' : 'web'): Promise<{ frames: number; problems: string[]; notes?: string[]; buildSeconds?: number; seconds: number }> {
+    const asked = performance.now();
+    return timings.job(kind, lane.id, store.state.laneVersions[lane.id]?.at(-1), () => lanes.serial(lane.id, async () => {
+      addStep('lane-wait', performance.now() - asked);
       lanes.syncMap(lane);
       // The one gate (runs.ts): every capture builds or snapshots the project's code, whoever asked for it. A web
       // capture reads the preview that runs, so it never stops it: it reads the tree that started, which was approved.
@@ -363,6 +372,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       } catch (error) {
         // Overtaken by a newer version that builds: not a failure. Its round follows at once.
         if (error instanceof Error && error.message === OVERTAKEN) {
+          const job = currentJob();
+          if (job) job.outcome = 'overtaken';
           store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'ready', note: 'Skipped for a newer version.' });
           console.log(`${new Date().toISOString()} ${lane.title}: skipped for a newer version`);
           return { frames: 0, problems: [], seconds: 0 };
@@ -373,7 +384,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         store.append({ kind: 'system' }, { type: 'capture.updated', laneId: lane.id, versionId, phase: 'failed', note: said instanceof Error ? said.message.slice(0, 500) : 'Screen refresh failed.' });
         throw said;
       }
-    });
+    }), (result) => (result.problems.length ? 'problems' : 'ok'));
   }
   async function captureCheckout(lane: Lane, udid: string, files?: ChangedFile[]): Promise<{ frames: number; problems: string[]; notes?: string[]; buildSeconds?: number; seconds: number }> {
     const capturedVersion = store.state.laneVersions[lane.id]?.at(-1);
@@ -385,7 +396,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (!runs.guarded(lane)) {
       if (!capturedTree) throw new Error('No version to capture.');
       await gateSoon(lane);
-      roundRoot = await rounds.at(lane, capturedTree);
+      roundRoot = await step('copy', () => rounds.at(lane, capturedTree));
     }
     // Said once: the copy reached its cap on ignored files.
     const copyNote = roundRoot ? rounds.note(lane.id) : undefined;
@@ -417,7 +428,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     simulators.set(udid, sim);
     if (!read.map.screens.length && !read.map.flows.length) return { frames: 0, problems: [], seconds: 0, ...(copyNote ? { notes: [copyNote] } : {}) };
     const started = Date.now();
-    await sim.queue.run(() => sim.ready()); // Boot it first: installing into a simulator that is shut down fails.
+    await sim.queue.run(() => step('ready', () => sim.ready())); // Boot it first: installing into a simulator that is shut down fails.
     await gateSoon(lane);
     const host = read.map.app.previewHost;
     const was = showing.get(udid);
@@ -435,7 +446,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       }));
       // Nobody watching live: the exact stills of what is in view come next, straight from the host, before the app
       // is built for the flows (they wait behind it in the simulator's queue). With a live view they follow it.
-      if (exact && !was) { void exact().catch(() => undefined); exact = undefined; }
+      if (exact && !was) { const pass = exact; void timings.job('exact', lane.id, capturedVersion, () => pass()).catch(() => undefined); exact = undefined; }
     }
     let built: { seconds: number; app: string; root: string } | undefined;
     let flows: { frames: string[]; problems: string[] } = { frames: [], problems: [] };
@@ -446,7 +457,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     else if (read.map.flows.length || (was && 'app' in was)) {
       built = await sim.queue.run(async () => { await gateSoon(lane); await assertTree(); return buildAndInstall(store.dir, lane, read.map, sim, undefined, undefined, hot.buildExec); });
       await assertTree();
-      flows = await captureFlows(store, built ? { ...lane, repoRoot: built.root } : lane, read.map, sim, built && { records, app: built.app }, capturedVersion, newerWaits);
+      flows = await step('flows', () => captureFlows(store, built ? { ...lane, repoRoot: built.root } : lane, read.map, sim, built && { records, app: built.app }, capturedVersion, newerWaits));
       // The app was in front for the flows: the host behind it is suspended and is brought forward when next asked.
       hot.behind(lane.id);
       // Others on a shared canvas can pull this build and run it in their own simulator.
@@ -467,7 +478,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     if (was) await openLive(lane, sim, was).catch(() => showing.delete(udid));
     // The previews are on the canvas; the exact stills of the project's own size follow behind, then the screen is
     // given back to whoever looks at it live.
-    if (exact) void exact().then(() => { const now = showing.get(udid); if (now) return openLive(lane, sim, now).then(() => undefined); }).catch(() => showing.delete(udid));
+    if (exact) { const pass = exact; void timings.job('exact', lane.id, capturedVersion, () => pass()).then(() => { const now = showing.get(udid); if (now) return openLive(lane, sim, now).then(() => undefined); }).catch(() => showing.delete(udid)); }
     return {
       frames: previews.frames.length + flows.frames.length, problems: [...previews.problems, ...flows.problems], ...(copyNote ? { notes: [copyNote] } : {}),
       ...(built ? { buildSeconds: built.seconds } : {}), seconds: Math.round((Date.now() - started) / 1000),
@@ -912,7 +923,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   }
 
   /** The lane's app, built as after a turn. Says what failed, briefly, so the agent can fix it. */
-  async function buildForAgent(lane: Lane, runtime?: 'ios' | 'web'): Promise<{ ok: boolean; seconds?: number; errors?: string; waits?: boolean }> {
+  async function buildForAgent(lane: Lane, runtime?: 'ios' | 'web'): Promise<{ ok: boolean; seconds?: number; errors?: string; waits?: boolean; retry?: boolean }> {
     const wait = await runs.mayRunNow(lane);
     if (wait?.kind === 'first') return { ok: false, waits: true, errors: NEW_CHECKOUT };
     if (wait) return { ok: false, errors: agentWaitLine(wait) };
@@ -932,13 +943,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           // Asked again as it starts, behind whatever held the simulator: it may be held by now, or changed.
           const again = await runs.mayRunNow(lane, false, true);
           if (again) throw new Error(again.kind === 'first' ? NEW_CHECKOUT : agentWaitLine(again));
-          if (store.state.laneVersions[lane.id]?.at(-1) !== pinned) throw new Error('The project changed while its build waited its turn. Build again.');
+          if (store.state.laneVersions[lane.id]?.at(-1) !== pinned) throw new Retry('The project changed while its build waited its turn. Build again.');
           return buildAndInstall(store.dir, lane, read.map, sim, undefined, undefined, execIn);
         });
       });
       return built ? { ok: true, seconds: built.seconds } : { ok: false, errors: 'The screen map names no project and scheme to build.' };
     } catch (error) {
-      return { ok: false, errors: error instanceof Error ? error.message : String(error) };
+      return { ok: false, errors: error instanceof Error ? error.message : String(error), ...(error instanceof Retry ? { retry: true } : {}) };
     }
   }
 
@@ -951,6 +962,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const times = (failedBuilds.get(lane.id) ?? 0) + 1;
     failedBuilds.set(lane.id, times);
     if (times > 2) return;
+    timings.tell('build-failed-note');
     lanes.tell(lane.id, `The build after your last turn failed. Fix it, then check with the avec tool build_app.\n${message}`, agent);
   }
 
@@ -1018,7 +1030,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     try {
       // Unauthenticated, so only whether a newer version exists, and which.
       const newer = update.status();
-      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(keptAlive ? { keptAlive } : {}), ...(newer ? { update: { available: newer.available, latest: newer.latest, ...(newer.notHere ? { notHere: true, arch: newer.arch } : {}) } } : {}), ...(anyShare() ? { share: openStatus(anyShare()!.status) } : {}), ...(shares.size ? { shares: [...shares.values()].map(({ share, broadcast }) => ({ ...openStatus(share.status), stream: broadcast.status })) } : {}) });
+      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, pid: process.pid, timings: timings.summary(), seq: store.state.seq, lanes: Object.keys(store.state.lanes).length, listening: lanes.listening().length, ...(keptAlive ? { keptAlive } : {}), ...(newer ? { update: { available: newer.available, latest: newer.latest, ...(newer.notHere ? { notHere: true, arch: newer.arch } : {}) } } : {}), ...(anyShare() ? { share: openStatus(anyShare()!.status) } : {}), ...(shares.size ? { shares: [...shares.values()].map(({ share, broadcast }) => ({ ...openStatus(share.status), stream: broadcast.status })) } : {}) });
       // The owner's browser gets its cookie here, from the link `avec open` prints. The link carries a code that
       // works once, for a minute, which the CLI asks for with the key; the key itself is never in a link.
       if (req.method === 'POST' && url.pathname === '/open/code') {
@@ -1396,7 +1408,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         // Any build request from a chat counts as it being seen there, before anything else is checked.
         runs.carry(askerSession(req, body), lane);
         if (!askerOwnsLane(req, body, lane.id)) return json(res, 403, { error: unnamedCodex(req, body) ?? 'A build acts only on the project of the chat that asks.' });
-        return json(res, 200, await buildForAgent(lane, body.runtime === 'web' ? 'web' : body.runtime === 'ios' ? 'ios' : undefined));
+        const answer = await timings.job('build_app', lane.id, store.state.laneVersions[lane.id]?.at(-1), () => buildForAgent(lane, body.runtime === 'web' ? 'web' : body.runtime === 'ios' ? 'ios' : undefined), (built) => {
+          if (built.ok) return 'ok';
+          if (built.waits) { timings.tell('wait'); return 'wait'; }
+          if (built.retry) { timings.tell('retry'); return 'retry'; }
+          return 'failed';
+        });
+        const { retry: _retry, ...said } = answer;
+        return json(res, 200, said);
       }
 
       // Try again on a card Avec could not read, from the owner's own page (the owner check above): read again, never built.
@@ -1488,13 +1507,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         // A web capture starts the preview, which reloads every later edit: the gate asks as a preview start does.
         const serve = lane.platform === 'web' || body.runtime === 'web';
         const wait = await runs.mayRunNow(lane, serve);
+        if (wait) timings.tell('wait');
         if (wait?.kind === 'first') return json(res, 200, { ok: false, waits: true, errors: NEW_CHECKOUT });
         if (wait) return json(res, 200, { ok: false, errors: agentWaitLine(wait) });
-        if (serve) { await web.start(lane); return json(res, 200, await capture(lane, undefined)); }
+        if (serve) { await web.start(lane); return json(res, 200, await capture(lane, undefined, undefined, undefined, 'capture_screens')); }
         const udid = settings.devices[lane.id];
         if (!udid) return json(res, 409, { error: 'This lane has no simulator yet. Its owner sets one with avec capture.' });
         lanes.syncVersion(lane);
-        return json(res, 200, await capture(lane, udid));
+        return json(res, 200, await capture(lane, udid, undefined, undefined, 'capture_screens'));
       }
 
       // The owner's side: registering a checkout as a lane.
@@ -1953,7 +1973,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     });
   };
 
-  return { port, store, lanes, runs, iterations, web, me, ownerKey: key, viewKey: viewSecret, agentKey: agentSecret, hot, get share() { return anyShare(); }, shareOf, close };
+  return { port, store, lanes, runs, iterations, web, me, ownerKey: key, viewKey: viewSecret, agentKey: agentSecret, hot, timings, get share() { return anyShare(); }, shareOf, close };
 }
 
 /**
