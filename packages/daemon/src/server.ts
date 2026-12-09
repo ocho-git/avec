@@ -162,6 +162,10 @@ export interface Settings {
   devices: Record<string, string>;
   /** Avec's own simulator of each project (own-simulators.ts), made by Avec and kept across restarts. */
   ownDevices?: Record<string, string>;
+  /** Projects whose own simulator is empty, to be cloned from the person's once it is shut down. */
+  ownFresh?: string[];
+  /** The person's simulators whose status bar Avec has put back since 0.6 (an Avec before it fixed the clock there). */
+  statusBarCleared?: string[];
   /** Hot reload per project, by lane id; a project not named uses `HOT_RELOAD_DEFAULT` (capture/hot.ts). */
   hotReload?: Record<string, boolean>;
   trusted?: string[]; keepStillsDays?: number; takeAgent?: TakeAgent; takeModel?: string }
@@ -220,6 +224,9 @@ function guardStrayRejections(): void {
     console.error(`${new Date().toISOString()} an error nobody handled: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}`);
   });
 }
+
+/** Said beside the stills while a project's own simulator is not yet a copy of the person's. */
+export const EMPTY_OWN_SIMULATOR = 'Avec’s simulator for this project starts empty. Shut down yours and Avec copies it, with your logins and permissions (or run avec capture --refresh).';
 
 export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> {
   // libvips works inside this process, so it cannot be put in the background (priority.ts): its threads are capped to
@@ -309,6 +316,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const ownSims = new OwnSimulators({
     simctl: (...args) => (options.simulator?.('') ?? new Simulator('')).simctl(...args),
     kept: () => settings.ownDevices ?? {},
+    fresh: () => settings.ownFresh ?? [],
+    setFresh: (laneId, fresh) => {
+      const now = new Set(settings.ownFresh ?? []);
+      if (fresh === now.has(laneId)) return;
+      if (fresh) now.add(laneId); else now.delete(laneId);
+      settings.ownFresh = [...now];
+      writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
+    },
     keep: (laneId, udid) => {
       const kept = { ...(settings.ownDevices ?? {}) };
       if (udid) kept[laneId] = udid; else delete kept[laneId];
@@ -320,10 +335,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   const ownOn = options.ownSimulators ?? !options.simulator;
   const deviceOf = (lane: Lane): string | undefined => (!settings.devices[lane.id] ? undefined : ownOn ? ownSims.udid(lane.id) : settings.devices[lane.id]);
   /** The same, made now if needed (from the simulator the person gave the project, as a model). */
-  const ensureDevice = (lane: Lane): Promise<string | undefined> => {
+  const ensureDevice = async (lane: Lane): Promise<string | undefined> => {
     const model = settings.devices[lane.id];
-    if (!model || !ownOn) return Promise.resolve(model);
-    return ownSims.ensure(lane, model);
+    if (!model || !ownOn) return model;
+    try {
+      return await ownSims.ensure(lane, model);
+    } catch (error) {
+      // Said on the canvas, with what to do: never a silent fall back to the person's own simulator.
+      const versionId = store.state.laneVersions[lane.id]?.at(-1);
+      const note = `Avec could not make its own simulator for this project: ${error instanceof Error ? error.message : String(error)}`;
+      if (versionId) captureUpdated({ type: 'capture.updated', laneId: lane.id, versionId, phase: 'failed', note: note.slice(0, 500) });
+      throw error;
+    }
   };
 
   // Stills from before the tile store move into it, in the background; then old ones go, if the owner said so
@@ -433,6 +456,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         }, subjects, warm).finally(() => { if (webCaptures.get(lane.id)?.abort === abort) webCaptures.delete(lane.id); if (!hot.reloads(lane)) warmPages.dropLane(lane.id); }) : await deviceQueue(udid).run(() => captureCheckout(lane, udid, files));
         // A note (ignored files the round's copy left out) is said beside the stills; it does not make the round a failure.
         const notes: string[] = 'notes' in result && Array.isArray(result.notes) ? result.notes : [];
+        // While Avec's own simulator is empty, say so beside the stills, with how to bring the person's logins over.
+        if (ownOn && udid && ownSims.owns(udid) && ownSims.isFresh(lane.id)) notes.push(EMPTY_OWN_SIMULATOR);
         const said = [...result.problems, ...notes].join('; ').slice(0, 500);
         captureUpdated({ type: 'capture.updated', laneId: lane.id, versionId, phase: result.problems.length ? 'failed' : 'ready', ...(said ? { note: said } : {}) });
         return result;
@@ -653,17 +678,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       // A build of it already running stops too, and so does a capture of its web preview, and a host with hot reload:
       // the next build starts it again.
       // Its simulator, made if this Avec has not used it yet: what an Avec before a restart launched there runs too.
-      // Avec's own simulator, and the one the person gave the project: an Avec before 0.6 ran the project there.
-      const own = deviceOf(lane);
-      const udid = own ?? settings.devices[lane.id];
+      // Avec's own simulator only: the person's own simulators are never touched, not even to end the project there.
+      const udid = ownOn ? deviceOf(lane) : settings.devices[lane.id];
       const sim = udid ? simulators.get(udid) ?? makeSimulator(udid) : undefined;
       if (udid && sim) simulators.set(udid, sim);
       void hot.stop(lane.id, sim);
       // The project's app and its preview host, however they were started (the live view, a capture, the flows), are its
       // code running on the simulator: they end now, and once more behind whatever was using the simulator (a launch on
       // its way is asked again as it lands, `Simulator.simctlWith`). They start again only as built from the copy.
-      const legacy = own && settings.devices[lane.id] !== own ? settings.devices[lane.id] : undefined;
-      if (legacy) { const old = simulators.get(legacy) ?? makeSimulator(legacy); void Promise.all([...bundlesOf(lane)].map((bundleId) => old.simctl('terminate', legacy, bundleId).catch(() => undefined))); }
       if (sim) {
         const end = () => Promise.all([...bundlesOf(lane)].map((bundleId) => sim.simctl('terminate', sim.udid, bundleId).catch(() => undefined)));
         void end();
@@ -753,6 +775,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (before.has(udid) && !(await simulatorUp(udid))) hot.forget(laneId);
     }
     for (const lane of localLanes()) if (settings.devices[lane.id] && !deviceOf(lane)) await ensureDevice(lane).catch((error) => console.error(`${new Date().toISOString()} ${lane.title}: Avec could not make its own simulator: ${error instanceof Error ? error.message : error}`));
+    // An empty one becomes a clone, with the person's logins and permissions, the first time their simulator is off.
+    const booted = (await (options.simulator?.('') ?? new Simulator('')).simctl('list', 'devices', 'booted').catch(() => ({ stdout: '' }))).stdout;
+    for (const lane of localLanes()) {
+      const model = settings.devices[lane.id], own = deviceOf(lane);
+      if (!model || !own || !ownSims.isFresh(lane.id) || booted.includes(model) || simulatorBusy(own)) continue;
+      await ownSims.refresh(lane, model, simulatorBusy).then(() => hot.forget(lane.id), () => undefined);
+    }
+    // An Avec before 0.6 fixed the clock and bars on the person's own simulator: put back once, while it runs.
+    for (const model of new Set(Object.values(settings.devices))) {
+      if ((settings.statusBarCleared ?? []).includes(model) || !booted.includes(model)) continue;
+      await (options.simulator?.('') ?? new Simulator('')).simctl('status_bar', model, 'clear').catch(() => undefined);
+      settings.statusBarCleared = [...(settings.statusBarCleared ?? []), model];
+      writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
+    }
   };
   const simulatorUp = async (udid: string) => (await (options.simulator?.('') ?? new Simulator('')).simctl('list', 'devices', 'booted').catch(() => ({ stdout: '' }))).stdout.includes(udid);
   const ownIdle = setInterval(guarded('Avec’s own simulators', () => void tendOwnSimulators().catch(() => undefined)), 60_000);
@@ -1690,6 +1726,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to use as "device": its UDID.');
         // The simulator named is the model for Avec's own one: the same device and iOS version, made once.
         if (settings.devices[lane.id] !== udid) { settings.devices[lane.id] = udid; writeFileSync(settingsFile, JSON.stringify(settings, null, 2)); }
+        // --refresh: a new copy of the person's simulator, with what they set up there since (it must be shut down).
+        if (body.refresh === true && ownOn) await ownSims.refresh(lane, udid, simulatorBusy);
         const ownUdid = await ensureDevice(lane);
         lanes.syncVersion(lane); // Commits and hand edits since the last version become a version of their own first.
         return json(res, 200, await capture(lane, ownUdid));
@@ -1718,8 +1756,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (!lanes.isLocal(lane) && body.trust !== build.versionId) {
           return json(res, 403, { error: pullWarning(lane), needsTrust: true, versionId: build.versionId });
         }
-        const udid = String(body.device ?? Object.values(settings.devices)[0] ?? '');
-        if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Give the simulator to run it in as "device": its UDID.');
+        // Only in the simulator the person names: someone else's build is never put into one of theirs by default.
+        const udid = String(body.device ?? '');
+        if (!/^[0-9A-F-]{36}$/.test(udid)) throw new Error('Name the simulator to run it in: avec pull <project> <simulator UDID> (xcrun simctl list devices shows them).');
         const sim = simulators.get(udid) ?? makeSimulator(udid);
         simulators.set(udid, sim);
         const started = Date.now();

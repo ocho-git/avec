@@ -17,6 +17,13 @@ function fakeSimctl(devices: { udid: string; name: string; state: string; device
       devices.push({ udid, name: args[1]!, state: 'Shutdown', deviceTypeIdentifier: args[2] });
       return { stdout: `${udid}\n` };
     }
+    if (args[0] === 'clone') {
+      const udid = `C000000${++made}-0000-0000-0000-000000000000`;
+      const from = devices.find((d) => d.udid === args[1])!;
+      if (from.state !== 'Shutdown') throw new Error('Unable to clone device in current state: Booted');
+      devices.push({ udid, name: args[2]!, state: 'Shutdown', deviceTypeIdentifier: from.deviceTypeIdentifier });
+      return { stdout: `${udid}\n` };
+    }
     if (args[0] === 'shutdown') { const d = devices.find((x) => x.udid === args[1]); if (d) d.state = 'Shutdown'; }
     if (args[0] === 'delete') devices.splice(devices.findIndex((x) => x.udid === args[1]), 1);
     return { stdout: '' };
@@ -29,9 +36,10 @@ const MINE = 'AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA';
 function setup(devices = [{ udid: MINE, name: 'iPhone 17 Pro', state: 'Booted', deviceTypeIdentifier: TYPE }]) {
   const fake = fakeSimctl(devices);
   const kept: Record<string, string> = {};
+  const fresh = new Set<string>();
   let now = 0;
-  const own = new OwnSimulators({ simctl: fake.simctl, kept: () => kept, keep: (lane, udid) => { if (udid) kept[lane] = udid; else delete kept[lane]; }, now: () => now });
-  return { ...fake, kept, own, at: (ms: number) => { now = ms; } };
+  const own = new OwnSimulators({ simctl: fake.simctl, kept: () => kept, keep: (lane, udid) => { if (udid) kept[lane] = udid; else delete kept[lane]; }, fresh: () => [...fresh], setFresh: (lane, f) => { if (f) fresh.add(lane); else fresh.delete(lane); }, now: () => now });
+  return { ...fake, kept, fresh, own, at: (ms: number) => { now = ms; } };
 }
 
 const touches = (calls: string[][], udid: string) => calls.filter((c) => c[0] !== 'list' && c.includes(udid));
@@ -109,6 +117,43 @@ test('one left unused is shut down; one whose project went is deleted', async ()
   assert.equal(s.kept.l1, undefined);
   assert.ok(!s.devices.some((d) => d.udid === udid));
   assert.deepEqual(touches(s.calls, MINE), []);
+});
+
+test('a model that is shut down is cloned, with its state; one in use gives an empty one, cloned once it is off', async () => {
+  const s = setup([{ udid: MINE, name: 'iPhone 17 Pro', state: 'Shutdown', deviceTypeIdentifier: TYPE }]);
+  const cloned = await s.own.ensure({ id: 'l1', title: 'App' }, MINE);
+  assert.deepEqual(s.calls.find((c) => c[0] === 'clone'), ['clone', MINE, 'Avec · App']);
+  assert.ok(!s.own.isFresh('l1'));
+
+  const t = setup();
+  const empty = await t.own.ensure({ id: 'l1', title: 'App' }, MINE);
+  assert.ok(t.own.isFresh('l1'), 'empty, to be cloned later');
+  // Refused while the person's runs: Avec never shuts it down.
+  await assert.rejects(t.own.refresh({ id: 'l1', title: 'App' }, MINE), /Shut down iPhone 17 Pro first/);
+  assert.deepEqual(touches(t.calls, MINE), []);
+  t.devices.find((d) => d.udid === MINE)!.state = 'Shutdown';
+  const clone = await t.own.refresh({ id: 'l1', title: 'App' }, MINE);
+  assert.notEqual(clone, empty);
+  assert.equal(t.kept.l1, clone);
+  assert.ok(!t.own.isFresh('l1'));
+  assert.ok(!t.devices.some((d) => d.udid === empty), 'the empty one is deleted');
+  assert.ok(cloned);
+});
+
+test('a refresh waits while Avec uses the project’s simulator', async () => {
+  const s = setup([{ udid: MINE, name: 'iPhone 17 Pro', state: 'Shutdown', deviceTypeIdentifier: TYPE }]);
+  const udid = await s.own.ensure({ id: 'l1', title: 'App' }, MINE);
+  await assert.rejects(s.own.refresh({ id: 'l1', title: 'App' }, MINE, (u) => u === udid), /using this project’s simulator/);
+  assert.equal(s.kept.l1, udid);
+});
+
+test('an unavailable own simulator is deleted, not left taking disk', async () => {
+  const s = setup();
+  const udid = await s.own.ensure({ id: 'l1', title: 'App' }, MINE);
+  (s.devices.find((d) => d.udid === udid) as { isAvailable?: boolean }).isAvailable = false;
+  const next = await s.own.ensure({ id: 'l1', title: 'App' }, MINE);
+  assert.notEqual(next, udid);
+  assert.ok(s.calls.some((c) => c[0] === 'delete' && c[1] === udid));
 });
 
 test('the name says it is Avec’s, and stays plain', () => {

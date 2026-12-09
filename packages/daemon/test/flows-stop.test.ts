@@ -24,6 +24,7 @@ function sim() {
     async capture() { return { png: Buffer.alloc(0), screen: { width: 400, height: 800 }, regions: [region(screen === 'home' ? 'go' : screen === 'next' ? 'on' : 'done')] }; },
     async tap() { taps.push(screen); screen = screen === 'home' ? 'next' : 'last'; },
     async repairInput() { return false; },
+    mine: () => true,
     async ready() {},
   } as unknown as Simulator;
   return { s, taps };
@@ -51,7 +52,7 @@ test('a flow stopped for a newer version files none of its steps: a row never mi
     udid: 'fake', queue: { run: async (fn: () => Promise<unknown>) => fn() }, ready: async () => {},
     simctl: async () => ({ stdout: 'light', stderr: '' }), launch: async () => { screen = 'home'; },
     capture: async () => { const regions = [region(screen === 'home' ? 'go' : 'on')]; return { png, screen: { width: 100, height: 200 }, regions, elements: regions }; },
-    tap: async () => { screen = screen === 'home' ? 'next' : 'last'; }, repairInput: async () => false,
+    tap: async () => { screen = screen === 'home' ? 'next' : 'last'; }, repairInput: async () => false, mine: () => true,
   };
   const lane = { id: 'lane_f', title: 'F', platform: 'ios' as const, repoRoot: home, branch: 'main', owner: 'p_local', createdAt: 0 };
   store.append({ kind: 'system' }, { type: 'lane.registered', lane });

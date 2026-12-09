@@ -89,7 +89,7 @@ async function walk(sim: Simulator, map: ScreenMap, flow: MapFlow, coverage: { a
         await sim.type(step.type);
       }
       let next = await sim.capture();
-      if (fingerprint(next.regions) === before && (await sim.repairInput())) {
+      if (fingerprint(next.regions) === before && sim.mine() && (await sim.repairInput())) {
         // The tap changed nothing because the Device Hub had cut input since the boot: repaired, so serve-sim is attached
         // again (the repair stopped it) and the flow is replayed up to here.
         await sim.ready();

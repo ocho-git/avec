@@ -459,11 +459,13 @@ try {
     }
     case 'capture': {
       // avec capture <simulator UDID>: build this lane's app, walk the map's flows, add the stills to the canvas.
+      // --refresh: Avec's own simulator for the project is copied again from that one (shut it down first), with the
+      // logins and permissions set up there since.
       await ensureDaemon();
       const given = process.argv.slice(3).find((a) => !a.startsWith('--')) ?? process.env.AVEC_SIMULATOR;
       const device = process.argv.includes('--web') ? '' : given ?? await chosenSimulator();
       // A capture of a whole app takes minutes, and `fetch` gives up on an answer after five. So: a plain request.
-      const sent = JSON.stringify({ cwd: process.cwd(), device, ...(process.argv.includes('--web') ? { runtime: 'web' } : {}) });
+      const sent = JSON.stringify({ cwd: process.cwd(), device, ...(process.argv.includes('--web') ? { runtime: 'web' } : {}), ...(process.argv.includes('--refresh') ? { refresh: true } : {}) });
       const { status, text } = await new Promise<{ status: number; text: string }>((resolve, reject) => {
         const req = request(`${base}/capture`, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(sent), ...ownerHeaders() } }, (res) => {
           let text = '';
