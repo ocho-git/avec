@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { resendId, type Pending } from '../model/resend.ts';
 import { Avatar, useDirectory } from './People.tsx';
 import { actorName } from '../model/people.ts';
@@ -15,6 +15,7 @@ import { requestLine } from '../model/asks.ts';
 import { Composer } from './Composer.tsx';
 import { CheckCircleFilledIcon, CheckCircleIcon, ChevronLeft, CloseIcon, CompareIcon, LinkIcon, MoonIcon, MoreDotsLightIcon, SunIcon } from './icons.tsx';
 import { Tooltip } from './Tooltip.tsx';
+import { Menu } from './Menu.tsx';
 import { AgentMark } from './AgentFace.tsx';
 
 /** Stills arrive about 20 s after a turn ends. Until this long after the version, say they are coming. */
@@ -356,35 +357,12 @@ function IconAction({ label, shortcut, onClick, pressed, className, children }: 
   );
 }
 
-/** More of the thread's actions, behind one button: a small menu under it that Escape or a click elsewhere closes. */
+/** More of the thread's actions, behind one button: the shared menu (ui/Menu.tsx). */
 function MoreMenu({ children }: { children: (close: () => void) => ReactNode }) {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const id = useId();
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
-    addEventListener('pointerdown', away, true);
-    root.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus({ preventScroll: true });
-    return () => removeEventListener('pointerdown', away, true);
-  }, [open]);
-  const close = () => {
-    setOpen(false);
-    root.current?.querySelector<HTMLElement>('.thread-more')?.focus({ preventScroll: true });
-  };
   return (
-    <div className="thread-more-wrap" ref={root} onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); e.preventDefault(); close(); } }}>
-      <Tooltip tip="More">
-        <button type="button" className="icon-button thread-icon thread-more" aria-label="More" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen((o) => !o)}>
-          <MoreDotsLightIcon />
-        </button>
-      </Tooltip>
-      {open && (
-        <div className="thread-menu" role="menu" id={id} aria-label="More">
-          {children(close)}
-        </div>
-      )}
-    </div>
+    <Menu wrapClass="thread-more-wrap" buttonClass="icon-button thread-icon thread-more" buttonLabel="More" tip="More" label="More" button={<MoreDotsLightIcon />}>
+      {children}
+    </Menu>
   );
 }
 

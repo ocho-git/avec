@@ -17,8 +17,8 @@ type Child = ReactElement<{
   'aria-describedby'?: string;
 }>;
 
-/** Wraps one element. `tip` is what the label says: a few words, or a short sentence. */
-export function Tooltip({ tip, children, wide = false }: { tip: ReactNode; children: Child; wide?: boolean }) {
+/** Wraps one element. `tip` is what the label says: a few words, or a short sentence. `off`: shown never, for now. */
+export function Tooltip({ tip, children, wide = false, off = false }: { tip: ReactNode; children: Child; wide?: boolean; off?: boolean }) {
   const id = useId();
   const [at, setAt] = useState<{ x: number; y: number; below: boolean } | null>(null);
   const anchor = useRef<HTMLElement | null>(null);
@@ -33,11 +33,12 @@ export function Tooltip({ tip, children, wide = false }: { tip: ReactNode; child
     setAt({ x: r.left + r.width / 2, y: below ? r.bottom + GAP : r.top - GAP, below });
   }, []);
   const show = useCallback((el: HTMLElement, now: boolean) => {
+    if (off) return;
     anchor.current = el;
     clearTimeout(timer.current);
     if (now) place();
     else timer.current = setTimeout(place, DELAY_MS);
-  }, [place]);
+  }, [place, off]);
   const hide = useCallback(() => {
     clearTimeout(timer.current);
     setAt(null);

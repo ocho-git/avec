@@ -47,6 +47,9 @@ export interface Member {
   role: 'owner' | 'member';
   username?: string;
   avatar?: string;
+  /** As Firebase checked it, and only where the room lets this viewer see it: the owner sees everyone's, anyone else
+   *  their own and the owner's. Absent when unknown. */
+  email?: string;
 }
 /** What the owner also sees of a canvas's people: invites not used yet, who was taken off, and the join link. */
 export interface Roster {
@@ -66,6 +69,8 @@ export interface Me {
   hosts: { id: string; name: string; canvas: string }[];
   /** Whether the room knows this person's email as Firebase checked it. Absent from an older room. */
   emailChecked?: boolean;
+  /** Their own email as Firebase checked it, when known. Absent from an older room. */
+  email?: string;
 }
 
 /** `said`: the answer came from the API itself (JSON), not from something else at that address. */

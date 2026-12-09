@@ -448,3 +448,29 @@ test('a Mac closes its own link with its own secret, and nothing else; a failed 
   assert.equal(await unlink(second), 200, 'asked again, it closes');
   assert.equal(closed.length, 3);
 });
+
+test('emails on a canvas: the owner sees everyone’s, a member only their own and the owner’s, nobody else none', async () => {
+  const w = await world();
+  const jip = w.browser(), anna = w.browser(), bo = w.browser(), stranger = w.browser(), out = w.browser();
+  await jip('POST', '/api/session', { idToken: await w.token('uid-jip', 'jip@example.com') });
+  const canvas = (await jip('POST', '/api/canvases', { name: 'zwaailicht' })).body;
+  const code = (await jip('GET', `/api/c/${canvas.id}/members`)).body.joinLink.split('/').at(-1);
+  for (const [who, uid, email] of [[anna, 'uid-anna', 'anna@example.com'], [bo, 'uid-bo', 'bo@example.com']] as const) {
+    await who('POST', '/api/session', { idToken: await w.token(uid, email) });
+    assert.equal((await who('POST', '/api/invites/accept', { code, idToken: await w.token(uid, email) })).body.joined, canvas.id);
+  }
+  await stranger('POST', '/api/session', { idToken: await w.token('uid-x', 'x@example.com') });
+  const emails = async (who: typeof jip) => Object.fromEntries((await who('GET', `/api/c/${canvas.id}/members`)).body.members.map((m: { name: string; email?: string }) => [m.name, m.email ?? null]));
+
+  assert.deepEqual(await emails(jip), { jip: 'jip@example.com', anna: 'anna@example.com', bo: 'bo@example.com' });
+  assert.deepEqual(await emails(anna), { jip: 'jip@example.com', anna: 'anna@example.com', bo: null }, 'another member’s email never reaches a member');
+  assert.deepEqual(await emails(bo), { jip: 'jip@example.com', anna: null, bo: 'bo@example.com' });
+  const raw = JSON.stringify((await anna('GET', `/api/c/${canvas.id}/members`)).body);
+  assert.ok(!raw.includes('bo@example.com'), 'not in the answer at all');
+  assert.equal((await stranger('GET', `/api/c/${canvas.id}/members`)).status, 404);
+  assert.equal((await out('GET', `/api/c/${canvas.id}/members`)).status, 401);
+
+  // Each person's own checked email comes with /api/me, to them alone.
+  assert.equal((await anna('GET', '/api/me')).body.email, 'anna@example.com');
+  assert.ok(!JSON.stringify((await anna('GET', '/api/me')).body).includes('jip@example.com'));
+});
