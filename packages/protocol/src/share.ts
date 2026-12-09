@@ -52,25 +52,31 @@ const PANE_OPS = new Set<string | undefined>(['thread.opened', 'comment.added', 
  * Returns the entry to append (the room gives it its own number), or why it is refused.
  * `canvasOwner`: the Mac's owner owns the canvas too.
  */
+/** At most this many lanes are looked up for a handover in one batch: the rest wait for the next. */
+export const MAX_CLAIMS = 8;
 /**
- * A lane another Mac registered here that this one now registers by the same id: a candidate for `handOver`. The room
- * decides from its own records which of them move (cloud core.ts `mayHandOver`); nothing on the wire does.
+ * Lanes another Mac registered here that this one now registers by the same id, in entries the room has not looked at
+ * yet (after `mark`), held for this Mac's person: candidates for `handOver`, with the Mac they would move from. The
+ * room decides from its own records which of them move (cloud core.ts `mayHandOver`); nothing on the wire does.
  */
-export function laneClaims(entries: readonly LogEntry[], state: CanvasState, host: Id): { laneId: Id; from: Id }[] {
+export function laneClaims(entries: readonly LogEntry[], state: CanvasState, host: Id, owner: Id, mark = 0): { laneId: Id; from: Id }[] {
   const claims: { laneId: Id; from: Id }[] = [];
   for (const entry of entries) {
-    if (entry.op.type !== 'lane.registered') continue;
+    if (entry.seq <= mark || entry.op.type !== 'lane.registered') continue;
     const known = state.lanes[entry.op.lane.id];
-    if (known?.host !== undefined && known.host !== host && !claims.some((c) => c.laneId === known.id)) claims.push({ laneId: known.id, from: known.host });
+    if (known?.host === undefined || known.host === host || known.owner !== owner || claims.some((c) => c.laneId === known.id)) continue;
+    claims.push({ laneId: known.id, from: known.host });
+    if (claims.length >= MAX_CLAIMS) break;
   }
   return claims;
 }
 
 /**
- * `handOver`: lanes the room let this Mac take over from another Mac of the same person on this canvas whose link was
- * revoked (cloud core.ts `mayHandOver`). Only the person the room holds the lane for may take it.
+ * `handOver`: lanes the room let this Mac take over, each from the Mac of the same person on this canvas whose link
+ * was revoked (cloud core.ts `mayHandOver`). Taken only while the room still holds the lane under that very Mac, and
+ * for the person it holds it for: a lane that moved to a live Mac meanwhile stays where it is.
  */
-export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: Person, now: number = entry.at, canvasOwner = false, canvasId?: string, handOver?: ReadonlySet<Id>): Omit<LogEntry, 'seq'> | string {
+export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: Person, now: number = entry.at, canvasOwner = false, canvasId?: string, handOver?: ReadonlyMap<Id, Id>): Omit<LogEntry, 'seq'> | string {
   // A take's id stands in for a lane id: it is this Mac's when its iteration's lane is.
   const mine = (laneId: Id | undefined): boolean => laneId !== undefined && (state.lanes[laneId] ?? state.lanes[laneOfTake(state, laneId) ?? ''])?.host === host;
   const iterationMine = (id: Id): boolean => mine(state.iterations[id]?.laneId);
@@ -129,7 +135,7 @@ export function fromHost(entry: LogEntry, state: CanvasState, host: Id, owner: P
   switch (op.type) {
     case 'lane.registered': {
       const known = state.lanes[op.lane.id];
-      if (known && known.host !== host && !(handOver?.has(known.id) && known.owner === owner.id)) return 'That lane belongs to another Mac.';
+      if (known && known.host !== host && !(known.host !== undefined && handOver?.get(known.id) === known.host && known.owner === owner.id)) return 'That lane belongs to another Mac.';
       // A take's id stands in for a lane id: a lane may not take one.
       if (state.takeOf[op.lane.id]) return 'That id is a take’s.';
       if (!known && idHeld(state, op.lane.id, false)) return 'Bad or reused id.';

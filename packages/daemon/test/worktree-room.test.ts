@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 import { levelOn, type Lane, type LogEntry } from '@avec/protocol';
 import { newId } from '../src/ids.ts';
@@ -47,6 +48,28 @@ test('one log numbered for two names in one room: each resumes from its own entr
   assert.equal(store.localFor('c', 2, 'h_b'), 50);
   assert.equal(store.localFor('c', 1, 'h_a'), 40);
   assert.equal(store.localFor('c', 4, 'h_b'), 50);
+});
+
+test('rows from before names were kept: resumed only from one provably its own, else from the start; the step runs again safely', () => {
+  const dir = temp('store');
+  let store = new Store(dir);
+  store.outFor('c', 40, 'h_a'); store.outFor('c', 50, 'h_b'); store.outFor('c', 41, 'h_a');
+  store.close?.();
+  const db = new DatabaseSync(join(dir, 'canvas.sqlite'));
+  db.exec("drop index outgoing_host_local; update outgoing set host = ''; create unique index outgoing_local on outgoing (canvas, local)");
+  db.close();
+  store = new Store(dir);
+  assert.equal(store.localFor('c', 3, 'h_a'), 41, 'the room’s own number for it: that row is its own');
+  assert.equal(store.localFor('c', 2, 'h_b'), 50);
+  assert.equal(store.localFor('c', 1, 'h_a'), 40);
+  store.close?.();
+  // Opened again (and after an older Avec made its index again): the same, and nothing breaks.
+  const again = new DatabaseSync(join(dir, 'canvas.sqlite'));
+  again.exec('create unique index if not exists outgoing_local on outgoing (canvas, local)');
+  again.close();
+  store = new Store(dir);
+  assert.equal(store.outFor('c', 41, 'h_b'), 4, 'a number of its own through the other name');
+  assert.equal(store.localFor('c', 2, 'h_b'), 50);
 });
 
 test('two shares on one canvas carry their own worktrees, keep their own places, and send nothing twice', async () => {
@@ -105,13 +128,19 @@ test('a worktree’s own older link to its project’s canvas: closed, the room 
     // Under that name the owner had lowered Anna to 1; under the project's, she has 3.
     d.store.append(jip, { type: 'grant.changed', host: 'host_wwww', person: 'p_anna', level: 1 });
     d.store.append(jip, { type: 'grant.changed', host: 'host_pppp', person: 'p_anna', level: 3 });
+    // Bob was never given more than the default under the worktree's name: he keeps that, not the project's 2.
+    d.store.append(jip, { type: 'grant.changed', host: 'host_pppp', person: 'p_bob', level: 2 });
   } finally { await d.close(); }
+  // As 0.5.4 wrote it: what went up through a link, with no name kept beside it, and its one-name index.
+  const asBefore = () => { const db = new DatabaseSync(join(home, 'canvas.sqlite')); db.exec("drop index if exists outgoing_host_local; update outgoing set host = ''; create unique index outgoing_local on outgoing (canvas, local)"); db.close(); };
+  asBefore();
   link(home, project.id, room.url, 't_p', 'host_pppp');
   room.state.unlinkFails = true;
   d = await startDaemon({ port: 0, home, tidyStills: false });
   try {
     assert.equal(existsSync(join(home, `share-${lane.id}.json`)), false, 'its own link forgotten, kept to close');
     assert.equal(d.store.state.grants.host_pppp?.p_anna?.level, 1, 'the lower of her two levels');
+    assert.equal(d.store.state.grants.host_pppp?.p_bob?.level, 1, 'no grant under the old name counts as its default');
     await wait('the project on the canvas', () => !!room.room.state.lanes[project.id]);
     // Until the room has closed the old link, the lane is moving: not carried, and the pane says so.
     await pause(300);

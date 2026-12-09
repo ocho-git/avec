@@ -2197,7 +2197,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     deactivateShare(key);
     const share = new Share(store, lanes, config, me.id, chats, conversations);
     share.heldBack = (laneId) => heldBackOf(laneId, config.canvasId);
-    share.handedOver = (laneId) => store.meta(`handed-over:${config.canvasId}:${laneId}`) !== undefined;
+    share.handover = (laneId) => store.meta(`handed-over:${config.canvasId}:${laneId}`);
+    share.onHandover = (laneId, done) => { if (done) store.setMeta(`handed-over:${config.canvasId}:${laneId}`, 'done'); else setTimeout(() => handOverRecord(laneId), share.handoverRetryMs).unref(); };
     // Someone on the shared canvas: what they have in view, and the sizes they chose. Only an order and a wish for this
     // Mac's own drawing; the Duo is never booted for it.
     share.onInView = (laneId, from, keys) => { hot.inView(laneId, hintKeys(own(store.state.maps, laneId), keys.filter((k) => k.length <= 300)), `room:${from}`); wanted(laneId); };
@@ -2257,8 +2258,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const project = saved.find((c) => c.laneId === lane.project && c.canvasId === config.canvasId);
       if (!project) continue;
       if (config.token !== project.token) {
-        store.setMeta(`moving:${lane.id}`, JSON.stringify({ canvas: config.canvasId, token: config.token, host: config.host }));
-        keepUnlink(store.dir, config);
+        // Its name there, never its token: that stays only in the list of links to close (share-link.ts).
+        store.setMeta(`moving:${lane.id}`, JSON.stringify({ canvas: config.canvasId, host: config.host }));
+        keepUnlink(store.dir, config, true);
       }
       for (const key of [`identity:${config.canvasId}`, ...(store.meta('canvasId') === config.canvasId ? ['identity'] : [])]) {
         try { const you = JSON.parse(store.meta(key) ?? 'null') as { host?: string } | null; if (you?.host === config.host) store.setMeta(key, JSON.stringify({ ...you, host: project.host })); } catch { /* Not readable: the next welcome writes it. */ }
@@ -2268,7 +2270,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       if (shares.has(lane.id)) deactivateShare(lane.id);
       if (made?.laneId === lane.id) made.cancel();
       forgetShareConfig(store.dir, lane.id);
-      if (config.token === project.token) store.setMeta(`handed-over:${config.canvasId}:${lane.id}`, '1');
+      if (config.token === project.token) store.setMeta(`handed-over:${config.canvasId}:${lane.id}`, 'done');
       console.log(`${new Date().toISOString()} ${lane.title}: its own link to the canvas its project shares to is being closed; the project's link is this Mac's one name there`);
     }
     lanes.loadHere(me.id);
@@ -2282,29 +2284,41 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const owner = lanes.macOwner();
     if (!owner || from === to) return;
     const counts = (grant: { by: string } | undefined) => !!grant && (grant.by === owner || !!lanes.here.owners?.has(grant.by));
-    for (const [person, grant] of Object.entries(store.state.grants[from] ?? {})) {
-      const there = store.state.grants[to]?.[person];
-      if (!counts(grant)) continue;
-      const level = counts(there) ? there!.level : 1;
-      if (grant.level < level) store.append({ kind: 'person', id: owner, name: store.meta('macOwnerName') ?? me.name }, { type: 'grant.changed', host: to, person, level: grant.level });
+    // What a person may do under a name: the owner's grant there, or the default (1) with none.
+    const effective = (host: string, person: string) => { const grant = store.state.grants[host]?.[person]; return counts(grant) ? grant!.level : 1; };
+    for (const person of new Set([...Object.keys(store.state.grants[from] ?? {}), ...Object.keys(store.state.grants[to] ?? {})])) {
+      if (person === owner || lanes.here.owners?.has(person)) continue;
+      const level = Math.min(effective(from, person), effective(to, person)) as 1 | 2 | 3;
+      if (level < effective(to, person)) store.append({ kind: 'person', id: owner, name: store.meta('macOwnerName') ?? me.name }, { type: 'grant.changed', host: to, person, level });
     }
   };
   /**
-   * Moves whose old link the room has closed: the lane is handed to the project's link (its record goes up through it,
-   * share.ts `handedOver`). Asked again until the room has closed each one.
+   * Moves whose old link the room has closed: the lane is handed to the project's link by a record of it made now (a
+   * new entry, with a number the room has never seen from either name, share.ts `handover`), which the project's link
+   * sends. Asked again until the room has closed each one; a move's link is never given up (share-link.ts `move`).
    */
   const settleMoves = (): void => {
-    let settled = false;
+    const settled: string[] = [];
     for (const [key, value] of store.metaPrefixed('moving:')) {
-      let move: { canvas?: string; token?: string } = {};
-      try { move = JSON.parse(value) as typeof move; } catch { /* Unreadable: settled as closed. */ }
-      if (move.token && unlinkPending(store.dir, move.token)) continue;
+      let move: { canvas?: string; host?: string } = {};
+      try { move = JSON.parse(value) as typeof move; } catch { /* Unreadable: held, and said in the log. */ }
+      if (!move.host || !move.canvas) { console.error(`${new Date().toISOString()} ${key}: unreadable, the lane stays held`); continue; }
+      if (unlinkPending(store.dir, move.host)) continue;
       const laneId = key.slice('moving:'.length);
-      if (move.canvas) store.setMeta(`handed-over:${move.canvas}:${laneId}`, '1');
       store.deleteMeta(key);
-      settled = true;
+      store.setMeta(`handed-over:${move.canvas}:${laneId}`, 'due');
+      settled.push(laneId);
     }
-    if (settled) for (const { share } of shares.values()) share.refresh();
+    if (!settled.length) return;
+    for (const { share } of shares.values()) share.refresh();
+    for (const laneId of settled) handOverRecord(laneId);
+  };
+  /** The record that hands a lane over: the lane as it is, as a new entry of this log. Made again when refused. */
+  const handOverRecord = (laneId: string): void => {
+    const lane = own(store.state.lanes, laneId);
+    if (!lane || lane.retiredAt) return;
+    const entry = store.append({ kind: 'system' }, { type: 'lane.registered', lane });
+    for (const [key, value] of store.metaPrefixed('handed-over:')) if (key.endsWith(`:${laneId}`) && value !== 'done') store.setMeta(key, `sent:${entry.seq}`);
   };
   /**
    * A shared project retired with lanes under it (a bare layout's), its eldest lane the project now (lanes.ts
@@ -2316,6 +2330,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const old = own(store.state.lanes, config.laneId ?? '');
       const next = old?.retiredAt ? own(store.state.lanes, store.meta(`promoted:${old.id}`) ?? '') : undefined;
       if (!old || !next || next.retiredAt || next.project) continue;
+      // The new project had a link of its own: closed in its room, never written over. To this canvas, the room
+      // hands its lane to this link once that one is closed (`settleMoves`).
+      const ownLink = projectShare(store.dir, next.id);
+      if (ownLink && ownLink.token !== config.token) {
+        if (ownLink.canvasId === config.canvasId) store.setMeta(`moving:${next.id}`, JSON.stringify({ canvas: ownLink.canvasId, host: ownLink.host }));
+        keepUnlink(store.dir, ownLink, ownLink.canvasId === config.canvasId);
+        if (shares.has(next.id)) deactivateShare(next.id);
+      }
       const moved: ShareConfig = { ...config, laneId: next.id, formerly: [...new Set([...(config.formerly ?? []), old.id])], ...(config.worktrees ? { worktrees: config.worktrees.filter((id) => id !== next.id) } : {}) };
       saveShareConfig(store.dir, moved);
       const live = shares.has(old.id);

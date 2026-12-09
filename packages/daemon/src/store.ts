@@ -92,11 +92,14 @@ export class Store {
     this.#db.exec('create table if not exists outgoing (canvas text not null, out integer not null, local integer not null, primary key (canvas, out))');
     // `host`: which of this Mac's names in that room sent it. Two shares to one room (a second clone joined its canvas)
     // each resume from their own; rows from before it was kept ('') count for each.
-    if (!(this.#db.prepare('pragma table_info(outgoing)').all() as { name: string }[]).some((column) => column.name === 'host')) {
-      this.#db.exec("alter table outgoing add column host text not null default ''");
+    // In one step, and every start: an older Avec run in between makes its one-name index again.
+    this.#db.exec('begin immediate');
+    try {
+      if (!(this.#db.prepare('pragma table_info(outgoing)').all() as { name: string }[]).some((column) => column.name === 'host')) this.#db.exec("alter table outgoing add column host text not null default ''");
       this.#db.exec('drop index if exists outgoing_local');
-    }
-    this.#db.exec('create unique index if not exists outgoing_host_local on outgoing (canvas, host, local)');
+      this.#db.exec('create unique index if not exists outgoing_host_local on outgoing (canvas, host, local)');
+      this.#db.exec('commit');
+    } catch (error) { this.#db.exec('rollback'); throw error; }
     // Browsers the owner trusts, decided on this Mac. Never filled from the room.
     this.#db.exec('create table if not exists devices (id text primary key, person text not null, name text not null, key text not null, trusted_at integer not null)');
     // `room`: set on entries that were born in a shared room and copied down, to the room's number for them.
@@ -174,13 +177,20 @@ export class Store {
    * room that counted by this log's own numbers (before rooms were counted apart) comes after the last it holds.
    */
   outFor(canvas: string, local: number, host = ''): number {
-    const had = this.#db.prepare("select out from outgoing where canvas = ? and local = ? and host in (?, '') order by host desc limit 1").get(canvas, local, host) as { out: number } | undefined;
+    // Only a number this very name sent it under. A row from before names were kept may be another name's, and an
+    // entry sent again under a number the room already counted for this name would be skipped without a word.
+    const had = this.#db.prepare('select out from outgoing where canvas = ? and local = ? and host = ?').get(canvas, local, host) as { out: number } | undefined;
     if (had) return had.out;
     // One count per room, whichever name sends: each name's own numbers still only grow, which is all the room needs.
     const top = this.#db.prepare('select max(out) as out from outgoing where canvas = ?').get(canvas) as { out: number | null };
     const out = (top.out ?? Number(this.meta(`out-base:${canvas}`) ?? 0)) + 1;
     this.#db.prepare('insert into outgoing (canvas, out, local, host) values (?, ?, ?, ?)').run(canvas, out, local, host);
     return out;
+  }
+
+  /** The number an entry went up to a canvas's room under through this name, if it went up. */
+  outHad(canvas: string, local: number, host = ''): number | undefined {
+    return (this.#db.prepare('select out from outgoing where canvas = ? and local = ? and host = ?').get(canvas, local, host) as { out: number } | undefined)?.out;
   }
 
   /**
@@ -190,10 +200,15 @@ export class Store {
    */
   localFor(canvas: string, out: number, host = ''): number {
     if (out <= 0) return 0;
-    // The furthest this name's entries got (entries sent again later, a worktree lane catching up in share.ts, carry
-    // older numbers), never another name's: what another share sent says nothing of what this one did.
-    const row = this.#db.prepare("select max(local) as local from outgoing where canvas = ? and host in (?, '') and out <= ?").get(canvas, host, out) as { local: number | null } | undefined;
-    if (row && row.local !== null) return row.local;
+    // The furthest this name's own entries got (entries sent again later, a worktree lane catching up in share.ts,
+    // carry older numbers), never another name's: what another share sent says nothing of what this one did.
+    const own = (this.#db.prepare('select max(local) as local from outgoing where canvas = ? and host = ? and out <= ?').get(canvas, host, out) as { local: number | null }).local;
+    // Rows from before names were kept (''): two shares on one canvas wrote them alike. The room's number for this name
+    // is one this name sent, so the row with exactly that number is provably its own; nothing else there is.
+    const exact = (this.#db.prepare("select local from outgoing where canvas = ? and host = '' and out = ?").get(canvas, out) as { local: number } | undefined)?.local;
+    if (own !== null || exact !== undefined) return Math.max(own ?? 0, exact ?? 0);
+    // Older rows, none provably its own: offered again from the start; the room drops what it holds.
+    if (this.#db.prepare("select 1 from outgoing where canvas = ? and host = '' and out <= ? limit 1").get(canvas, out)) return 0;
     const base = Number(this.meta(`out-base:${canvas}`) ?? 0);
     if (!base && !(this.#db.prepare('select 1 from outgoing where canvas = ? limit 1').get(canvas))) this.setMeta(`out-base:${canvas}`, String(out));
     return Math.min(out, base || out);

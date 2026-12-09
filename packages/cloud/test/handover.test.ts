@@ -14,7 +14,7 @@ function world(records: Record<string, HostRecord>) {
   const kept: LogEntry[] = [];
   const room = new Room('c_kitchen', { load: () => kept, append: (e) => void kept.push(e), logId: () => 'log' });
   const send = (host: string, who: Person, entries: LogEntry[]) => {
-    const handOver = new Set(laneClaims(entries, room.state, host).filter((c) => mayHandOver(room.state.lanes[c.laneId], records[c.from], who, 'c_kitchen')).map((c) => c.laneId));
+    const handOver = new Map(laneClaims(entries, room.state, host, who.id, room.markOf(host)).filter((c) => mayHandOver(room.state.lanes[c.laneId], records[c.from], who, 'c_kitchen')).map((c) => [c.laneId, c.from] as const));
     return room.forward(host, who, entries, Date.now(), false, handOver);
   };
   return { room, send };
@@ -42,7 +42,7 @@ test('refused: another person’s Mac, an old link still live, an old link of an
     const { room, send } = world({ host_old: { ...record, revoked: false } });
     assert.deepEqual(send('host_old', held, [entry(1)]).refused, [], what);
     const records = { host_old: record };
-    const handOver = new Set(laneClaims([entry(1)], room.state, 'host_new').filter((c) => mayHandOver(room.state.lanes[c.laneId], records[c.from as 'host_old'], who, 'c_kitchen')).map((c) => c.laneId));
+    const handOver = new Map(laneClaims([entry(1)], room.state, 'host_new', held.id).filter((c) => mayHandOver(room.state.lanes[c.laneId], records[c.from as 'host_old'], who, 'c_kitchen')).map((c) => [c.laneId, c.from] as const));
     const result = room.forward('host_new', who, [entry(1, { ...lane, branch: 'mine' })], Date.now(), false, handOver);
     assert.match(result.refused[0]?.reason ?? '', /another Mac/, what);
     assert.equal(room.state.lanes[lane.id]!.host, 'host_old', what);
@@ -50,7 +50,25 @@ test('refused: another person’s Mac, an old link still live, an old link of an
   // Told to hand over all the same, the room still holds the lane for its person only.
   const { room, send } = world({});
   send('host_old', anna, [entry(1)]);
-  const result = room.forward('host_new', jip, [entry(1)], Date.now(), false, new Set([lane.id]));
+  const result = room.forward('host_new', jip, [entry(1)], Date.now(), false, new Map([[lane.id, 'host_old']]));
   assert.match(result.refused[0]?.reason ?? '', /another Mac/);
   assert.equal(room.state.lanes[lane.id]!.host, 'host_old');
+});
+
+test('a handover names the Mac it moves from: a lane that went to a live Mac meanwhile is not taken', () => {
+  const records: Record<string, HostRecord> = { host_old: { person: 'p_jip', canvas: 'c_kitchen', revoked: true }, host_live: { person: 'p_jip', canvas: 'c_kitchen', revoked: false } };
+  const { room, send } = world(records);
+  records.host_old!.revoked = false;
+  send('host_old', jip, [entry(1)]);
+  records.host_old!.revoked = true;
+  // Looked up while the lane was under the revoked Mac; then the live Mac took it over before this batch applied.
+  const handOver = new Map(laneClaims([entry(1)], room.state, 'host_new', jip.id).filter((c) => mayHandOver(room.state.lanes[c.laneId], records[c.from], jip, 'c_kitchen')).map((c) => [c.laneId, c.from] as const));
+  assert.deepEqual(send('host_live', jip, [entry(1, { ...lane, branch: 'live' })]).refused, []);
+  assert.equal(room.state.lanes[lane.id]!.host, 'host_live');
+  const result = room.forward('host_new', jip, [entry(1, { ...lane, branch: 'taken' })], Date.now(), false, handOver);
+  assert.match(result.refused[0]?.reason ?? '', /another Mac/);
+  assert.equal(room.state.lanes[lane.id]!.host, 'host_live');
+  // Claims are read only from entries the room has not looked at, and only for lanes it holds for that person.
+  assert.deepEqual(laneClaims([entry(1)], room.state, 'host_new', jip.id, 1), []);
+  assert.deepEqual(laneClaims([entry(2)], room.state, 'host_new', 'p_anna'), []);
 });

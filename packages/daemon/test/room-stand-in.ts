@@ -38,7 +38,7 @@ export async function standInRoom(canvasId: string, links: Record<string, Link>)
         const message = JSON.parse(String(raw)) as { t: string; have?: number; entries?: LogEntry[]; lanes?: string[] };
         if (message.t === 'host') for (const answer of room.hostHello(link.host, message.have ?? 0, link.person)) ws.send(JSON.stringify(answer));
         else if (message.t === 'forward') {
-          const handOver = new Set(laneClaims(message.entries!, room.state, link.host).filter((c) => mayHandOver(room.state.lanes[c.laneId], record(c.from), link.person, canvasId)).map((c) => c.laneId));
+          const handOver = new Map(laneClaims(message.entries!, room.state, link.host, link.person.id, room.markOf(link.host)).filter((c) => mayHandOver(room.state.lanes[c.laneId], record(c.from), link.person, canvasId)).map((c) => [c.laneId, c.from] as const));
           const result = room.forward(link.host, link.person, message.entries!, Date.now(), false, handOver);
           for (const no of result.refused) refused.push({ host: link.host, ...no });
           ws.send(JSON.stringify(result.reply));

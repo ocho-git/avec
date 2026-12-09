@@ -528,6 +528,8 @@ export class Share {
         this.#workStatus = message.workStatus === true;
         // Where to carry on: the entry of this log the room's count for this Mac stands for.
         this.#sent = this.#store.localFor(canvasId, message.yours ?? 0, this.config.host);
+        // A handover record sent before the line dropped, its answer never seen: made again, to be sure.
+        this.#handovers(message.yours ?? 0, new Set(), true);
         this.#setWelcomed(true);
         this.#watchHead();
         this.#retry = 1000;
@@ -536,6 +538,7 @@ export class Share {
         this.#sayProgress();
         void this.#pump();
       } else if (message.t === 'forwarded') {
+        this.#handovers(message.upTo, new Set((message.refused ?? []).map((r) => r.seq)));
         // The room turned something of ours down: said in the log here, with why, and kept for the status.
         for (const no of message.refused ?? []) {
           // By the room's count for this Mac: said here by this log's own number.
@@ -689,7 +692,9 @@ export class Share {
   #carries(entry: LogEntry): boolean {
     if (this.config.laneId) {
       const project = this.config.laneId;
-      return projectOp(entry.op, (id) => id === project || this.#member(id) || !!this.config.formerly?.includes(id), this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId));
+      // A lane handed over goes up from its handover record on: the room holds it under the old name until then.
+      const handedFrom = (id: string) => { const h = this.handover(id); return h === undefined || h === 'done' || (h.startsWith('sent:') && entry.seq >= Number(h.slice(5))); };
+      return projectOp(entry.op, (id) => id === project || (this.#member(id) && handedFrom(id)) || !!this.config.formerly?.includes(id), this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId));
     }
     // An older share that names no lane: everything but worktree lanes, which the owner shares one by one.
     return !this.#worktreeOp(entry.op);
@@ -727,17 +732,61 @@ export class Share {
     const kept = known.filter((id) => members.includes(id));
     if (!fresh.length) { if (kept.length !== known.length) this.#store.setMeta(key, JSON.stringify(kept)); return true; }
     for (const laneId of fresh) {
-      for (const entry of this.#store.currentOf(laneId, this.#sent, this.handedOver(laneId))) {
+      // Moved over from a link of its own to this canvas: the room has all of it, and the record that hands it over
+      // goes up as a new entry (server.ts `handOverRecord`). Caught up once the room has taken that record.
+      const handover = this.handover(laneId);
+      if (handover !== undefined) {
+        if (handover === 'done') { kept.push(laneId); this.#store.setMeta(key, JSON.stringify(kept)); }
+        continue;
+      }
+      // Stills compared with ones the room never got (an earlier version, shared elsewhere or not at all) go up
+      // without that comparison, so the canvas shows no before/after with nothing before.
+      const there = (id: string) => { const lane = own(this.#store.state.frames, id)?.laneId; return lane === this.config.laneId || (!!lane && kept.includes(lane)); };
+      const sent = new Set<string>();
+      for (const entry of this.#store.currentOf(laneId, this.#sent)) {
         if (!this.#carries(entry)) continue;
-        if (!await this.#send(entry, ws)) return false;
+        const op = entry.op;
+        const fitted = op.type !== 'frames.captured' ? entry : (() => {
+          const ids = op.frames.map((f) => f.id ?? '').filter(Boolean);
+          const known = (from: string | undefined) => !from || sent.has(from) || ids.includes(from) || there(from);
+          const strip = <T extends { change?: { fromFrameId: string } }>(f: T): T => { if (known(f.change?.fromFrameId)) return f; const { change: _change, ...rest } = f; return rest as T; };
+          for (const id of ids) sent.add(id);
+          return { ...entry, op: { ...op, common: strip(op.common), frames: op.frames.map(strip) } };
+        })();
+        if (!await this.#send(fitted, ws)) return false;
       }
       kept.push(laneId);
       this.#store.setMeta(key, JSON.stringify(kept));
     }
     return true;
   }
-  /** Set by the daemon: whether the room has this lane already, from a link of its own to this canvas now closed. */
-  handedOver: (laneId: string) => boolean = () => false;
+  /**
+   * Set by the daemon: how a lane moving over from a link of its own to this canvas stands (server.ts `settleMoves`):
+   * `due` (its record not made yet), `sent:<entry>` (made, waiting for the room), `done`. None: it never moved.
+   */
+  handover: (laneId: string) => string | undefined = () => undefined;
+  /** Told when the room took a lane's handover record (`done`), or turned it down or may not have got it (made again). */
+  onHandover: (laneId: string, done: boolean) => void = () => undefined;
+  handoverRetryMs = 30_000;
+  #handoverAsked = new Set<string>();
+  /**
+   * What the room's answer says of the handover records in flight: taken (its count is past one and it did not turn it
+   * down), or turned down or unknown after a reconnect (made again). `yours`: a welcome's count, after a drop.
+   */
+  #handovers(upTo: number, refused: Set<number>, afterDrop = false): void {
+    if (!this.config.laneId) return;
+    for (const laneId of [this.config.laneId, ...this.members(), ...(this.config.formerly ?? [])]) {
+      const state = this.handover(laneId);
+      if (!state?.startsWith('sent:')) continue;
+      const out = this.#store.outHad(this.config.canvasId, Number(state.slice(5)), this.config.host);
+      if (out === undefined || out > upTo) continue;
+      const key = `${laneId}:${state}`;
+      if (this.#handoverAsked.has(key)) continue;
+      this.#handoverAsked.add(key);
+      this.onHandover(laneId, !refused.has(out) && !afterDrop);
+      this.#members.delete(laneId);
+    }
+  }
 
   /**
    * Before an entry that names a picture goes up, the picture does: nobody is told about a still they cannot load.

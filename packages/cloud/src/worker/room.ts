@@ -681,8 +681,8 @@ export class CanvasRoom extends DurableObject<Env> {
       // A lane another Mac of this person registered here, whose link was revoked, moves to this one (core.ts
       // `mayHandOver`), as the directory has both links. Looked up only when a batch claims one: then this Mac's
       // forwards wait for each other, so a later batch never overtakes this one while it waits.
-      const claims = laneClaims(message.entries, room.state, who.host);
-      let handOver: Set<string> | undefined, chain: Promise<void> | undefined;
+      const claims = laneClaims(message.entries, room.state, who.host, who.owner.id, room.markOf(who.host));
+      let handOver: Map<string, string> | undefined, chain: Promise<void> | undefined;
       if (claims.length) {
         const before = this.#forwarding.get(who.host) ?? Promise.resolve();
         let done!: () => void;
@@ -691,8 +691,14 @@ export class CanvasRoom extends DurableObject<Env> {
         await before;
         try {
           const dir = directory(this.env);
-          handOver = new Set<string>();
-          for (const claim of claims) if (mayHandOver(room.state.lanes[claim.laneId], await dir.hostRecord(claim.from).catch(() => undefined), who.owner, attached.canvasId)) handOver.add(claim.laneId);
+          handOver = new Map<string, string>();
+          // One lookup per Mac moved from, however many lanes it held.
+          const records = new Map<string, Awaited<ReturnType<typeof dir.hostRecord>>>();
+          for (const claim of claims) {
+            if (!records.has(claim.from)) records.set(claim.from, await dir.hostRecord(claim.from).catch(() => undefined));
+            // Checked again as it applies (protocol `fromHost`): the lane must still be under that Mac then.
+            if (mayHandOver(room.state.lanes[claim.laneId], records.get(claim.from), who.owner, attached.canvasId)) handOver.set(claim.laneId, claim.from);
+          }
         } finally { done(); }
       } else {
         const pending = this.#forwarding.get(who.host);

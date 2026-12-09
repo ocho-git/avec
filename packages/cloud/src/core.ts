@@ -121,6 +121,8 @@ export function mayHandOver(lane: Lane | undefined, from: HostRecord | undefined
 }
 
 export class Room {
+  /** How far a host's entries were looked at here: claims are read only after it (protocol `laneClaims`). */
+  markOf(host: Id): number { return this.#marks.get(host) ?? 0; }
   /** When each lane was dated lately (`#dateLanes`), in memory: a room that wakes starts again. */
   #datings = new Map<Id, number[]>();
   /** When each lane that kept its date (held back) was first seen off a default branch, in memory as `#datings` is. */
@@ -387,7 +389,7 @@ export class Room {
    * One it may not send is refused and skipped; the rest still go in, since a host's later entries do not
    * depend on our view of an earlier one.
    */
-  forward(host: Id, owner: Person, entries: LogEntry[], now: number = Date.now(), canvasOwner = false, handOver?: ReadonlySet<Id>): { reply: ServerMessage; appended: LogEntry[]; refused: { seq: number; reason: string }[]; retry?: true } {
+  forward(host: Id, owner: Person, entries: LogEntry[], now: number = Date.now(), canvasOwner = false, handOver?: ReadonlyMap<Id, Id>): { reply: ServerMessage; appended: LogEntry[]; refused: { seq: number; reason: string }[]; retry?: true } {
     const appended: LogEntry[] = [], refused: { seq: number; reason: string }[] = [];
     let upTo = this.#marks.get(host) ?? 0;
     for (const entry of [...entries].sort((a, b) => a.seq - b.seq)) {
