@@ -692,9 +692,10 @@ export class Share {
   #carries(entry: LogEntry): boolean {
     if (this.config.laneId) {
       const project = this.config.laneId;
-      // A lane handed over goes up from its handover record on: the room holds it under the old name until then.
+      // A lane handed over (a worktree, or a lane promoted to the project) goes up from its handover record on: the
+      // room holds it under the old name until then.
       const handedFrom = (id: string) => { const h = this.handover(id); return h === undefined || h === 'done' || (h.startsWith('sent:') && entry.seq >= Number(h.slice(5))); };
-      return projectOp(entry.op, (id) => id === project || (this.#member(id) && handedFrom(id)) || !!this.config.formerly?.includes(id), this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId));
+      return projectOp(entry.op, (id) => (id === project || this.#member(id)) && handedFrom(id) || !!this.config.formerly?.includes(id), this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId));
     }
     // An older share that names no lane: everything but worktree lanes, which the owner shares one by one.
     return !this.#worktreeOp(entry.op);

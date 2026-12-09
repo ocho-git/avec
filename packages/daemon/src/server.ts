@@ -2284,12 +2284,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const owner = lanes.macOwner();
     if (!owner || from === to) return;
     const counts = (grant: { by: string } | undefined) => !!grant && (grant.by === owner || !!lanes.here.owners?.has(grant.by));
-    // What a person may do under a name: the owner's grant there, or the default (1) with none.
-    const effective = (host: string, person: string) => { const grant = store.state.grants[host]?.[person]; return counts(grant) ? grant!.level : 1; };
-    for (const person of new Set([...Object.keys(store.state.grants[from] ?? {}), ...Object.keys(store.state.grants[to] ?? {})])) {
-      if (person === owner || lanes.here.owners?.has(person)) continue;
-      const level = Math.min(effective(from, person), effective(to, person)) as 1 | 2 | 3;
-      if (level < effective(to, person)) store.append({ kind: 'person', id: owner, name: store.meta('macOwnerName') ?? me.name }, { type: 'grant.changed', host: to, person, level });
+    // Only a level the owner set under the old name, lower than what the project's gives: no grant there changes
+    // nothing, as every carried worktree takes its project's levels by design.
+    for (const [person, grant] of Object.entries(store.state.grants[from] ?? {})) {
+      if (person === owner || lanes.here.owners?.has(person) || !counts(grant)) continue;
+      const there = store.state.grants[to]?.[person];
+      const level = counts(there) ? there!.level : 1;
+      if (grant.level < level) store.append({ kind: 'person', id: owner, name: store.meta('macOwnerName') ?? me.name }, { type: 'grant.changed', host: to, person, level: grant.level });
     }
   };
   /**

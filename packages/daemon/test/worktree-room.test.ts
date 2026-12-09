@@ -4,7 +4,8 @@
 // another canvas before joins only when added, from then on.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -13,7 +14,7 @@ import { levelOn, type Lane, type LogEntry } from '@avec/protocol';
 import { newId } from '../src/ids.ts';
 import { startDaemon } from '../src/server.ts';
 import { Store } from '../src/store.ts';
-import { standInRoom } from './room-stand-in.ts';
+import { standInRoom, type Link } from './room-stand-in.ts';
 
 const dirs: string[] = [];
 const temp = (n: string) => { const d = realpathSync(mkdtempSync(join(tmpdir(), `avec-wtroom-${n}-`))); dirs.push(d); return d; };
@@ -128,7 +129,7 @@ test('a worktree’s own older link to its project’s canvas: closed, the room 
     // Under that name the owner had lowered Anna to 1; under the project's, she has 3.
     d.store.append(jip, { type: 'grant.changed', host: 'host_wwww', person: 'p_anna', level: 1 });
     d.store.append(jip, { type: 'grant.changed', host: 'host_pppp', person: 'p_anna', level: 3 });
-    // Bob was never given more than the default under the worktree's name: he keeps that, not the project's 2.
+    // Bob has no grant under the worktree's old name: that changes nothing, he keeps the project's 2.
     d.store.append(jip, { type: 'grant.changed', host: 'host_pppp', person: 'p_bob', level: 2 });
   } finally { await d.close(); }
   // As 0.5.4 wrote it: what went up through a link, with no name kept beside it, and its one-name index.
@@ -140,7 +141,7 @@ test('a worktree’s own older link to its project’s canvas: closed, the room 
   try {
     assert.equal(existsSync(join(home, `share-${lane.id}.json`)), false, 'its own link forgotten, kept to close');
     assert.equal(d.store.state.grants.host_pppp?.p_anna?.level, 1, 'the lower of her two levels');
-    assert.equal(d.store.state.grants.host_pppp?.p_bob?.level, 1, 'no grant under the old name counts as its default');
+    assert.equal(d.store.state.grants.host_pppp?.p_bob?.level, 2, 'no grant under the old name changes nothing');
     await wait('the project on the canvas', () => !!room.room.state.lanes[project.id]);
     // Until the room has closed the old link, the lane is moving: not carried, and the pane says so.
     await pause(300);
@@ -181,6 +182,10 @@ test('a lane shared to a canvas of its own before joins its project’s canvas o
     first = (v1.op as { version: { id: string } }).version.id;
     second = newId('v');
     d.store.append({ kind: 'system' }, { ...(v1.op as object), version: { ...(v1.op as { version: object }).version, id: second, n: 2 } } as LogEntry['op']);
+    // Stills: one of the first version, then two of the second, compared with the first's and with each other.
+    const still = (id: string, versionId: string, from?: string) => ({ id, laneId: lane.id, versionId, subject: { screenId: 'home' }, source: 'web', title: 'Home', image: { hash: createHash('sha256').update(id).digest('hex').slice(0, 32), width: 10, height: 10, scale: 1 }, regions: [], capturedAt: 1, ...(from ? { change: { fromFrameId: from, boxes: [], ratio: 0.1 } } : {}) });
+    d.store.append({ kind: 'system' }, { type: 'frames.captured', common: {}, frames: [still('f_old0001', first)] } as never);
+    d.store.append({ kind: 'system' }, { type: 'frames.captured', common: {}, frames: [still('f_new0001', second, 'f_old0001'), still('f_new0002', second, 'f_new0001')] } as never);
     link(home, project.id, room.url, 't_p', 'host_pppp');
     link(home, lane.id, room.url, 't_old', 'host_oldd', 'c_other', { paused: true });
   } finally { await d.close(); }
@@ -198,6 +203,11 @@ test('a lane shared to a canvas of its own before joins its project’s canvas o
     const versions = room.kept.filter((e) => e.op.type === 'version.created' && e.op.version.laneId === lane.id).map((e) => (e.op as { version: { id: string } }).version.id);
     assert.deepEqual(versions, [second], 'what it is now, nothing from before');
     assert.ok(!versions.includes(first));
+    // Its stills of now, with no before/after against a still the canvas never got; within them it stays.
+    const stills = room.room.state.frames;
+    assert.equal(stills.f_old0001, undefined);
+    assert.equal(stills.f_new0001?.change, undefined, 'compared with a still never sent: shown plainly');
+    assert.equal(stills.f_new0002?.change?.fromFrameId, 'f_new0001');
   } finally { await d.close(); room.close(); }
 });
 
@@ -254,5 +264,37 @@ test('a worktree on another history (an orphan branch) is held, that lane alone,
     sh(pagesDir, 'git', 'checkout', '-q', '-b', 'back', 'main');
     await lanesAt(d, pagesDir);
     await wait('back on the project’s history, it joins', () => room.room.state.lanes[pages.id]?.project === project.id);
+  } finally { await d.close(); room.close(); }
+});
+
+test('promoted to project, a lane with a link of its own to the same canvas: that link is closed, not written over, and the room hands it over', async () => {
+  const bare = join(temp('bare'), 'Cafe.git'), home = temp('home');
+  sh(temp('x'), 'git', 'clone', '-q', '--bare', repo('Cafe'), bare);
+  const wts = temp('cafe');
+  const add = (name: string) => { const dir = join(wts, name); sh(bare, 'git', 'worktree', 'add', '-q', '-b', name, dir); return dir; };
+  const links: Record<string, Link> = { t_p: { host: 'host_pppp', person: jip }, t_two: { host: 'host_twoo', person: jip } };
+  const room = await standInRoom('c_kitchen', links);
+  let d = await startDaemon({ port: 0, home, tidyStills: false });
+  let one: Lane, two: Lane;
+  try {
+    owned(d);
+    one = await lanesAt(d, add('one'));
+    two = await lanesAt(d, add('two'));
+    // An older Avec's: the second lane linked to the canvas under a name of its own.
+    link(home, two.id, room.url, 't_two', 'host_twoo');
+  } finally { await d.close(); }
+  d = await startDaemon({ port: 0, home, tidyStills: false });
+  try { await wait('the lane under its own name', () => room.room.state.lanes[two.id]?.host === 'host_twoo'); } finally { await d.close(); }
+  // Then the project is shared, and goes away while this Mac is off.
+  link(home, one.id, room.url, 't_p', 'host_pppp');
+  sh(bare, 'git', 'worktree', 'remove', '--force', one.repoRoot);
+  d = await startDaemon({ port: 0, home, tidyStills: false });
+  try {
+    const lanes = () => room.room.state.lanes;
+    await wait('the old link closed, the promoted lane handed to the project’s link', () => !!links.t_two!.revoked && lanes()[two.id]?.host === 'host_pppp' && lanes()[two.id]?.project === undefined, 15_000);
+    const kept = JSON.parse(readFileSync(join(home, `share-${two.id}.json`), 'utf8')) as { token: string };
+    assert.equal(kept.token, 't_p', 'the project’s link goes on with it');
+    assert.equal(existsSync(join(home, `share-${one.id}.json`)), false);
+    assert.deepEqual(room.refused.filter((r) => r.host === 'host_pppp'), []);
   } finally { await d.close(); room.close(); }
 });
