@@ -71,7 +71,7 @@ interface SurfaceProps {
    * The overview's move: a stack opening fans its stills out from where it was (a rect in page pixels), and closing
    * settles back into it. A new `seq` cancels the one before; none under reduced motion.
    */
-  motion?: { kind: 'open' | 'close'; key: string; rect?: Rect | undefined; seq: number } | null;
+  motion?: { kind: 'open' | 'close'; key: string; rect?: Rect | undefined; /** The stack's sheets on the page, front to back. */ sheets?: Rect[] | undefined; seq: number } | null;
   /** The frames on the page now (and a margin round it), each time that changes. */
   onVisible?(frames: readonly Frame[]): void;
   pins: readonly PinView[];
@@ -403,10 +403,12 @@ export function Surface(props: SurfaceProps) {
         const box = host.getBoundingClientRect();
         const frames = [...layer.querySelectorAll<HTMLElement>('.frame[data-key]')];
         if (motion.kind === 'open' && motion.rect) {
-          const from = motion.rect;
           frames.forEach((el, i) => {
             const r = el.getBoundingClientRect();
             if (!r.width) return;
+            // The first still from the card, the next ones from the sheets behind it, the rest from the last sheet.
+            const sheets = motion.sheets ?? [];
+            const from = i === 0 || sheets.length === 0 ? motion.rect! : sheets[Math.min(i, sheets.length) - 1]!;
             const s = from.width / r.width;
             const dx = (from.x - (r.left - box.left)) / k, dy = (from.y - (r.top - box.top)) / k;
             moving.current.push(el.animate(
