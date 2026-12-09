@@ -149,6 +149,9 @@ export async function launchTracked(launch: () => Promise<Browser>): Promise<Bro
   return browser;
 }
 
+/** A browser's own processes, as recorded at launch (empty when it was not launched through `launchTracked`). */
+export function browserProcesses(browser: Browser): number[] { return browserPids.get(browser) ?? []; }
+
 /** Closes a browser, at most `ms`; then its own processes (as recorded at launch) are killed. */
 export async function closeBrowser(browser: Browser, ms = BROWSER_CLOSE_MS): Promise<void> {
   let timer: NodeJS.Timeout | undefined;

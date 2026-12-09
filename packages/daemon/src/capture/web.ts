@@ -13,8 +13,8 @@ import type { Store } from '../store.ts';
 import { assertCaptureTree } from '../refresh.ts';
 import { webSubjectKey, currentWebCapture, WEB_CAPTURE_SCALE, WEB_CAPTURE_CHROME_VERSION } from './web-budget.ts';
 import { imageFile } from '../image-files.ts';
-import { bounded, changedFiles, closeBrowser, launchTracked, CHECK_MS, landed, relevant, untrusted, watchModules, WarmPages as WarmPagesClass, type Warm, type WarmPages } from './web-warm.ts';
-import { currentPriority, lowerChildren } from '../priority.ts';
+import { bounded, browserProcesses, changedFiles, closeBrowser, launchTracked, CHECK_MS, landed, relevant, untrusted, watchModules, WarmPages as WarmPagesClass, type Warm, type WarmPages } from './web-warm.ts';
+import { currentPriority, liftTree, lowerChildren, lowerTree } from '../priority.ts';
 const appearanceScript = readFileSync(new URL('../web-appearance.js', import.meta.url), 'utf8');
 let installing: Promise<void> | undefined;
 // One snapshot browser across projects. Live frames use the viewer's browser independently.
@@ -125,11 +125,18 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
       } else if (hot && warm) warm.pages.drop(lane.id, key, hot);
       // In view with hot reload on: opened in the warm browser and kept open for the next version.
       const keep = !!warm?.keep.has(key) && warm.pages.mayKeep(lane.id, key);
-      let kept = false;
-      const context = await (keep ? await warm!.pages.browser() : browser).newContext({ viewport: recipe.viewport, deviceScaleFactor: WEB_CAPTURE_SCALE, reducedMotion: 'reduce', colorScheme: appearance });
+      const used = keep ? await warm!.pages.browser() : browser;
+      // Chromium runs lowered for a round (priority.ts). A page that misses its own deadline that way is taken once
+      // more with its browser lifted, then lowered again: a missed still costs more than seconds of CPU, and a page
+      // that really hangs costs at most two deadlines (stretching them instead would hold every hung page longer).
+      let lifted = false;
+      try {
+      for (let attempt = 0; ; attempt++) {
+      let kept = false, late = false;
+      const context = await used.newContext({ viewport: recipe.viewport, deviceScaleFactor: WEB_CAPTURE_SCALE, reducedMotion: 'reduce', colorScheme: appearance });
       // A hung font, script or navigation must not block the rest of the catalog indefinitely.
       const timeout = recipe.timeoutMs ?? 30_000;
-      const deadline = setTimeout(() => { void context.close().catch(() => {}); }, timeout);
+      const deadline = setTimeout(() => { late = true; void context.close().catch(() => {}); }, timeout);
       try {
         await context.addInitScript({ content: `window.name=${JSON.stringify('avec:')} + ${JSON.stringify(appearance)}; window.__avecThemeConfig=${JSON.stringify(JSON.stringify(read.map.app.web.theme ?? {}))};` + appearanceScript + quietScript });
         const page = await context.newPage(); page.setDefaultTimeout(Math.min(15_000,timeout));
@@ -161,10 +168,18 @@ async function captureWebNow(store: Store, lane: Lane, origin: string, versionId
         delete failures[webSubjectKey(screen.id,state.id,appearance)]; saveFailures();
       } catch (error) {
         signal?.throwIfAborted(); await assertCaptureTree(lane.repoRoot, tree);
+        if (attempt === 0 && currentPriority() === 'background' && (late || (error instanceof Error && error.name === 'TimeoutError'))) {
+          lifted = true;
+          for (const pid of browserProcesses(used)) await liftTree(pid);
+          continue;
+        }
         failures[webSubjectKey(screen.id,state.id,appearance)] = {title:`${screen.title} / ${state.title}`,path:recipe.path,message:String(error instanceof Error ? error.message : error).slice(0,500)};
         saveFailures();
       }
-      finally { clearTimeout(deadline); if (!kept) await context.close(); }
+      finally { clearTimeout(deadline); if (!kept) await context.close().catch(() => {}); }
+      break;
+      }
+      } finally { if (lifted) for (const pid of browserProcesses(used)) await lowerTree(pid).catch(() => 0); }
       signal?.throwIfAborted();
       await assertCaptureTree(lane.repoRoot, tree);
       progress?.(++done, total);
