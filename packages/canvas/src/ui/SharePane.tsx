@@ -23,7 +23,9 @@ function Who({ label, p }: { label: string; p: MacPerson }) {
   );
 }
 
-type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; ownerWaiting?: true; repoOther?: true; repoHeld?: true; oldLinkOpen?: true; project?: string; commit?: string[] };
+type ShareState = { phase: 'idle' | 'starting' | 'waiting' | 'linked' | 'shared' | 'error' | 'other'; url?: string; connected?: boolean; resume?: boolean; pictures?: number; syncing?: boolean; problem?: string; ownerConflict?: { current?: MacPerson; named: MacPerson }; ownerWaiting?: true; repoOther?: true; repoHeld?: true; oldLinkOpen?: true; project?: string; commit?: string[];
+  /** A worktree lane: the project it is a lane of, and that project's canvas when it is shared. */
+  of?: { id: string; title: string; url?: string } };
 
 export function SharePane({ base, laneId, name }: { base: string; laneId: string; name: string }) {
   const [state, setState] = useState<ShareState | null>(null);
@@ -54,7 +56,7 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     return () => { abort.abort(); clearInterval(timer); popup.current?.close(); popup.current = null; };
   }, [endpoint, name]);
 
-  const command = async (action: 'start' | 'cancel' | 'stop', own = false) => {
+  const command = async (action: 'start' | 'cancel' | 'stop', own = false, target = endpoint) => {
     setBusy(true); setError('');
     if (action !== 'start') { popup.current?.close(); popup.current = null; }
     if (action === 'start' && (own || !state?.resume)) {
@@ -63,7 +65,7 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       if (popup.current) popup.current.opener = null;
     }
     try {
-      const response = await fetch(`${endpoint}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: own ? '{"own":true}' : '{}' });
+      const response = await fetch(`${target}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: own ? '{"own":true}' : '{}' });
       const result = await response.json();
       if (!response.ok) throw Error(result.error || 'Sharing could not be updated.');
       setState({ phase: action === 'start' ? 'starting' : 'idle' });
@@ -97,11 +99,17 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
     catch { setError('Could not copy. Open the shared project to copy its address.'); }
   };
   const waiting = state?.phase === 'waiting' || state?.phase === 'starting';
+  const of = state?.of;
+  // A worktree whose project is not shared yet: the project is shared first, from here, in one click.
+  const needsProject = !!of && !of.url && !!state && ['idle', 'error'].includes(state.phase) && !state.resume;
   const home = (() => { try { return state?.url ? new URL(state.url).origin : 'https://avec.dev'; } catch { return 'https://avec.dev'; } })();
   return <div className="dock-pane share-pane" aria-label="Share"><div className="dock-body share-body">
     <h3>Share {name}</h3>
-    <p>Only this project’s screens, comments and updates are shared. Your other local projects stay private.</p>
-    {state && ['idle', 'error'].includes(state.phase) && !state.resume && <p>Sharing sends this project’s name and this Mac’s name to avec.dev, where you approve this Mac once.</p>}
+    {of
+      ? <p>This worktree is a lane of {of.title}. Shared, it shows on {of.title}’s canvas beside the project; stopping it there leaves the project shared.</p>
+      : <p>Only this project’s screens, comments and updates are shared. Your other local projects stay private.</p>}
+    {state && ['idle', 'error'].includes(state.phase) && !state.resume && !of && <p>Sharing sends this project’s name and this Mac’s name to avec.dev, where you approve this Mac once.</p>}
+    {needsProject && <p>Share {of!.title} first: this worktree joins its canvas.</p>}
     <div aria-live="polite" role="status">
       {!state && <p>Checking sharing…</p>}
       {state?.phase === 'starting' && <p>Preparing your sharing link…</p>}
@@ -110,10 +118,10 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
       {state?.phase === 'other' && <p>{state.project} is already sharing from this local server. Open that project and stop sharing before connecting this one.</p>}
     </div>
     {(error || (state?.problem && !state.ownerWaiting && !state.repoHeld)) && <p role="alert">{error || state?.problem}</p>}
-    {state?.repoOther && <div className="share-actions">
+    {state?.repoOther && !of && <div className="share-actions">
       <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', true)}>Share this project to its own canvas</button>
     </div>}
-    {state?.repoOther && <p>What it already sent to that canvas stays there, and nothing is deleted.</p>}
+    {state?.repoOther && !of && <p>What it already sent to that canvas stays there, and nothing is deleted.</p>}
     {ownerStep(state).kind === 'elsewhere' && <p>
       Only this Mac’s owner can confirm who owns it, in their own browser: open <a href={location.origin} target="_blank" rel="noopener noreferrer">{location.origin}</a> there, or run <code>avec open</code> in Terminal.
     </p>}
@@ -143,7 +151,8 @@ export function SharePane({ base, laneId, name }: { base: string; laneId: string
         <button type="button" className="text-button" disabled={busy} onClick={() => void command('stop')}>Stop sharing</button>
       </div>
     </>)(state.ownerConflict)}
-    {state && ['idle', 'error'].includes(state.phase) && <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start')}>{busy ? 'Starting…' : state.resume ? 'Resume sharing' : 'Share on avec.dev'}</button>}
+    {needsProject && <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start', false, `${base}/projects/${encodeURIComponent(of!.id)}/share`)}>{busy ? 'Starting…' : `Share ${of!.title}`}</button>}
+    {state && ['idle', 'error'].includes(state.phase) && !needsProject && <button type="button" className="share-primary" disabled={busy} onClick={() => void command('start')}>{busy ? 'Starting…' : state.resume ? 'Resume sharing' : of ? `Add to ${of.title}’s canvas` : 'Share on avec.dev'}</button>}
     {waiting && <button type="button" className="text-button" disabled={busy} onClick={() => void command('cancel')}>Cancel</button>}
     {state?.phase === 'shared' && !state.ownerConflict && <button type="button" className="text-button" disabled={busy} onClick={() => void command('stop')}>Stop sharing</button>}
   </div></div>;

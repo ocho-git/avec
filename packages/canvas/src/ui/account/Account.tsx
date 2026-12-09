@@ -193,6 +193,9 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
   const [cameFrom] = useState(() => document.referrer);
   // Sent by the Mac when this project goes to a canvas of its own (its repository is not the one its canvas holds).
   const [own] = useState(() => new URLSearchParams(location.search).get('new') === '1');
+  // Sent by the Mac for a worktree joining its project's canvas: that canvas only, never another or a new one. The Mac
+  // keeps the link only if it went there (share-link.ts `only`).
+  const [laneOnly] = useState(() => new URLSearchParams(location.search).get('lane') === '1' && !!suggestedCanvas(location.search));
   // How the asking project fits each canvas, as the room says it; the room refuses a misfit whatever is picked here.
   const [fit, setFit] = useState<Record<string, Fit> | undefined>(undefined);
   const [claim, setClaim] = useState<'roots' | 'none' | 'shallow' | 'unknown' | 'old' | undefined>(undefined);
@@ -241,8 +244,8 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
     e.preventDefault();
     setBusy(true);
     setProblem(null);
-    let canvas = me.canvases.find((c) => c.id === pick);
-    if (pick === 'new') {
+    let canvas = me.canvases.find((c) => c.id === (laneOnly ? wanted : pick));
+    if (!laneOnly && pick === 'new') {
       const made = await api.createCanvas(name.trim());
       if (!made.ok) {
         setBusy(false);
@@ -261,7 +264,8 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
     else setProblem(answer.reason);
   };
 
-  const picked = pick === 'new' ? name.trim() || 'the new project' : (me.canvases.find((c) => c.id === pick)?.name ?? 'the project you pick');
+  const only = laneOnly ? me.canvases.find((c) => c.id === wanted) : undefined;
+  const picked = laneOnly ? (only?.name ?? 'its project') : pick === 'new' ? name.trim() || 'the new project' : (me.canvases.find((c) => c.id === pick)?.name ?? 'the project you pick');
 
   if (done) {
     return (
@@ -293,8 +297,12 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
             A Mac that calls itself “{host.name}” asked {host.createdAt ? ago(host.createdAt) : 'in the last few minutes'}. Once approved, it acts as you on {picked}: it posts and asks agents as you. If someone else sent you this link, do not approve it.
           </p>
           <p className="account-quiet">Everyone on that project sees what the Mac sends. You can unlink it later.</p>
-          {first.notOn && <p className="account-quiet">This project already shares to a project you’re not on. Ask whoever shared it for an invite, or choose one of yours.</p>}
-          {!choose ? (
+          {first.notOn && !laneOnly && <p className="account-quiet">This project already shares to a project you’re not on. Ask whoever shared it for an invite, or choose one of yours.</p>}
+          {laneOnly ? (
+            only
+              ? <p className="account-label">Adds this worktree to {only.name}, as a lane of its project.</p>
+              : <p className="account-problem" role="alert">This worktree joins its project’s canvas, and you are not on it. Ask whoever shares that project for an invite.</p>
+          ) : !choose ? (
             pick === 'new' ? (
               <label className="account-label">
                 Creates a new project named
@@ -337,7 +345,7 @@ function LinkMac({ api, me, code, onSignedIn }: { api: RoomApi; me: Me | null; c
             </div>
           )}
           <div className="account-row">
-            <button type="submit" className="account-button" disabled={busy || (pick === 'new' && !name.trim())}>
+            <button type="submit" className="account-button" disabled={busy || (laneOnly ? !only : pick === 'new' && !name.trim())}>
               {busy ? 'Approving' : replacing && pick === replacing ? 'Replace its repository and approve' : 'Approve this Mac'}
             </button>
           </div>

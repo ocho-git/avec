@@ -598,7 +598,7 @@ export class Share {
             if (this.config.laneId && !projectOp(entry.op, this.config.laneId, this.#store.state, this.#removed, this.config.host, (deviceId) => this.#store.offeredOn(deviceId, this.config.canvasId))) continue;
             // An older share that names no lane: everything but worktree lanes, which the owner shares one by one.
             if (!this.config.laneId && this.#worktreeOp(entry.op)) continue;
-            const shared = forShare(entry);
+            const shared = onItsCanvas(forShare(entry), this.config.laneId);
             if (!shared) continue;
             await this.#pictures_of(shared);
             if (this.#stopped || this.#ws !== ws || ws.readyState !== WebSocket.OPEN) return;
@@ -821,4 +821,14 @@ function ownVersion(): string | undefined {
     const install = thisInstall();
     return install.kind === 'release' && install.version !== '0.0.0' ? avecVersion(install.version) : undefined;
   } catch { return undefined; }
+}
+
+/**
+ * The lane a share is for is the project of its canvas: it goes up as a project there even when this Mac now has it as
+ * a lane of another project (a worktree an older Avec took for a project, `foldDuplicates`), so its canvas keeps it.
+ */
+export function onItsCanvas(entry: LogEntry | undefined, laneId: string | undefined): LogEntry | undefined {
+  if (!entry || !laneId || entry.op.type !== 'lane.registered' || entry.op.lane.id !== laneId || !entry.op.lane.project) return entry;
+  const { project: _project, ...lane } = entry.op.lane;
+  return { ...entry, op: { ...entry.op, lane } };
 }

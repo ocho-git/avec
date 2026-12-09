@@ -19,6 +19,8 @@ export class ShareLink {
   #canvas: string | undefined;
   #repoRoot: string | undefined;
   #own = false;
+  /** A worktree joining its project's canvas: the link is kept only if it went to that canvas. */
+  #only: string | undefined;
   private home: string; private rooms: string; private activate: (config: ShareConfig) => void;
   private request: typeof fetch; private interval: number;
   constructor(home: string, rooms: string, activate: (config: ShareConfig) => void, request: typeof fetch = fetch, interval = 2000) {
@@ -54,7 +56,7 @@ export class ShareLink {
    * `old`: the link `own` replaces, closed in the room before the new one is asked for (kept to close later if the
    * room cannot be reached, so its token is never simply dropped while the room still honours it).
    */
-  start(laneId: string, canvas?: string, repoRoot?: string, own = false, old?: ShareConfig): void {
+  start(laneId: string, canvas?: string, repoRoot?: string, own = false, old?: ShareConfig, only?: string): void {
     if (old) keepUnlink(this.home, old);
     void this.#closeOld();
     // Already asking for this project: asked again the same way, it goes on; asked for its own canvas, it asks anew.
@@ -64,6 +66,8 @@ export class ShareLink {
     this.#canvas = own ? undefined : canvas;
     this.#repoRoot = repoRoot;
     this.#own = own;
+    this.#only = own ? undefined : only;
+    if (this.#only) this.#canvas = this.#only;
     const abort = this.#abort = new AbortController();
     this.state = { phase: 'starting' };
     void this.#run(abort).catch(error => {
@@ -87,6 +91,7 @@ export class ShareLink {
     const url = new URL(link.url);
     if (this.#canvas) url.searchParams.set('canvas', this.#canvas);
     if (this.#own) url.searchParams.set('new', '1');
+    if (this.#only) url.searchParams.set('lane', '1');
     this.state = { phase: 'waiting', url: url.href, expires: link.expires, ...(this.#oldLinkOpen && readUnlinks(this.home).length ? { oldLinkOpen: true as const } : {}) };
     while (Date.now() < link.expires) {
       await new Promise<void>(resolve => {
@@ -102,6 +107,12 @@ export class ShareLink {
       if (![linked.host, linked.token, linked.canvas].every(v => typeof v === 'string' && v.length > 0)) throw Error('The sharing service returned an incomplete connection.');
       if (abort.signal.aborted) return;
       const config = { laneId: this.laneId!, url: origin, canvasId: linked.canvas, host: linked.host, token: linked.token };
+      // Approved to another canvas than the project's: not kept, and closed in the room with its own token.
+      if (this.#only && linked.canvas !== this.#only) {
+        keepUnlink(this.home, config);
+        void this.#closeOld();
+        throw Error('It was approved to another project than its own. Nothing was kept: share it again and approve it to its project.');
+      }
       saveShareConfig(this.home, config);
       this.activate(config);
       this.state = { phase: 'linked' };
