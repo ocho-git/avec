@@ -11280,11 +11280,6 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   margin: -4px 0;
 }
 
-.signed-in-as .account-menu-inline-email::before {
-  content: '·';
-  margin-right: 8px;
-}
-
 /* On a page's foot the menu opens upward: the page ends there. */
 .account-foot .account-menu {
   top: auto;
@@ -11326,20 +11321,12 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   font-size: 12px;
 }
 
-/* In "Signed in as", the words never wrap and the name keeps its room: the email is what gives way. */
+/* In "Signed in as", the words never wrap. */
 .signed-in-as > span:first-child {
   flex: 0 0 auto;
   white-space: nowrap;
 }
 
-.signed-in-as .account-menu-name {
-  flex: 0 0 auto;
-  max-width: 60%;
-}
-
-.signed-in-as .account-menu-inline-email {
-  flex: 0 1 auto;
-}
 
 /* The menu's head says the name in the text colour, wherever the menu sits. */
 .account-menu-who {
@@ -11474,4 +11461,50 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* The account in "Signed in as": name and full email side by side where they fit; where they do not, the email moves
+   to its own line under the name, and is cut only when even that line is too short for it. */
+/* With an email too long for the line beside "Signed in as", the account takes the next line, all of its width. */
+.signed-in-as {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.signed-in-as .account-menu-wrap {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.signed-in-as .account-menu-button {
+  max-width: none;
+  min-width: 0;
+}
+
+.signed-in-who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  min-width: 0;
+}
+
+.signed-in-who > span {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+/* A linked Mac behind the newest release: said plainly, above what comes next. */
+.start-behind {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--stage);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.start-behind code {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 12px;
 }

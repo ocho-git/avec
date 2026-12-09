@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  apply, capReply, commentsOf, currentFrames, emptyState, LogGapError, matchesElement, mayPropose, parseClientMessage, parseServerMessage,
+  apply, avecVersion, capReply, commentsOf, currentFrames, emptyState, LogGapError, matchesElement, mayPropose, parseClientMessage, parseServerMessage,
   parseMentions, replay, replyLimit, subjectKey, taggedAgents, validateMap,
   type Actor, type Frame, type LogEntry, type Op, type ScreenMap,
 } from '../src/index.ts';
@@ -155,4 +155,12 @@ test('a stopped simulator is said to the owner’s pages in a checked message', 
   assert.deepEqual(parseServerMessage(JSON.stringify({ t: 'simulatorStopped', laneId: 'l_1', stopped: false })), { t: 'simulatorStopped', laneId: 'l_1', stopped: false });
   assert.equal(parseServerMessage(JSON.stringify({ t: 'simulatorStopped', laneId: 'l_1', stopped: 'yes' })), null);
   assert.equal(parseServerMessage(JSON.stringify({ t: 'simulatorStopped', laneId: 'x'.repeat(201), stopped: true })), null);
+});
+
+test('a Mac’s hello may say its Avec version; one the room cannot read is left out, the Mac still welcome', () => {
+  assert.deepEqual(parseClientMessage(JSON.stringify({ t: 'host', canvasId: 'c', have: 3, version: '0.5.3' })), { t: 'host', canvasId: 'c', have: 3, version: '0.5.3' });
+  assert.deepEqual(parseClientMessage(JSON.stringify({ t: 'host', canvasId: 'c', have: 3 })), { t: 'host', canvasId: 'c', have: 3 }, 'an older Mac says none');
+  for (const version of ['<b>1.0.0</b>', '1.0', 'x'.repeat(41), 5, '1.2.3-' + 'a'.repeat(30)])
+    assert.deepEqual(parseClientMessage(JSON.stringify({ t: 'host', canvasId: 'c', have: 0, version })), { t: 'host', canvasId: 'c', have: 0 });
+  assert.equal(avecVersion('0.6.0-beta.1'), '0.6.0-beta.1');
 });

@@ -2,7 +2,7 @@
 // invited can look and comment right away; someone with nothing linked starts by installing; someone with a Mac linked
 // sees what comes after. Short steps, each one line; the detail sits behind a quiet disclosure.
 import type { Me } from '../../auth/api.ts';
-import { macsLine, startState } from '../../model/start-guide.ts';
+import { behindLine, macsLine, startState } from '../../model/start-guide.ts';
 import { releaseNotes, VERSION } from '../../release.ts';
 import { INSTALL } from './Landing.tsx';
 import { Command } from './Home.tsx';
@@ -12,8 +12,8 @@ const canvasPath = (id: string) => `/c/${encodeURIComponent(id)}`;
 const SETUP_PROMPT = 'Set up Avec for this app: follow docs/SETUP.md in the ocho-git/avec repository.';
 
 export function StartGuide({ me }: { me: Me }) {
-  const state = startState(me);
-  if (state.kind === 'linked') return <Linked macs={state.macs} />;
+  const state = startState(me, VERSION);
+  if (state.kind === 'linked') return <Linked macs={state.macs} behind={state.behind} />;
   if (state.kind === 'invited') {
     return (
       <section className="start" aria-labelledby="start-title">
@@ -75,10 +75,16 @@ function Install() {
   );
 }
 
-function Linked({ macs }: { macs: string[] }) {
+function Linked({ macs, behind }: { macs: string[]; behind: { name: string; version: string }[] }) {
   return (
     <section className="start" aria-labelledby="start-title">
       <h2 id="start-title" className="start-title">{macsLine(macs)} {macs.length > 1 ? 'are' : 'is'} linked</h2>
+      {behind.length > 0 && (
+        <p className="start-behind" role="status">
+          {behind.map(behindLine).join(' ')} The newest is{' '}
+          <a href={releaseNotes(VERSION)} target="_blank" rel="noopener noreferrer">{VERSION}</a>: run <code>avec update</code>.
+        </p>
+      )}
       <p className="start-text">What you can do next:</p>
       <ul className="start-steps start-next">
         <li>
@@ -94,12 +100,14 @@ function Linked({ macs }: { macs: string[] }) {
             To open a project on your Mac itself, where you approve its builds and tools: <code>avec open</code> in its folder.
           </span>
         </li>
-        <li>
-          <span className="start-step">
-            Avec updates itself when nothing is running. To update now: <code>avec update</code>. The newest is{' '}
-            <a href={releaseNotes(VERSION)} target="_blank" rel="noopener noreferrer">{VERSION}</a>.
-          </span>
-        </li>
+        {behind.length === 0 && (
+          <li>
+            <span className="start-step">
+              Avec updates itself when nothing is running. To update now: <code>avec update</code>. The newest is{' '}
+              <a href={releaseNotes(VERSION)} target="_blank" rel="noopener noreferrer">{VERSION}</a>.
+            </span>
+          </li>
+        )}
       </ul>
     </section>
   );

@@ -8,7 +8,7 @@ import { Directory, type Sql } from '../src/directory.ts';
 function directory(clock = { now: 1_800_000_000_000 }, migrations = 8) {
   const db = new DatabaseSync(':memory:');
   db.exec('pragma foreign_keys = on');
-  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql', '0009_repository.sql'].slice(0, migrations)) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  for (const file of ['0001_people.sql', '0002_notifications.sql', '0003_huddle.sql', '0004_profiles.sql', '0005_sharing.sql', '0006_glance.sql', '0007_sessions.sql', '0008_verified_email.sql', '0009_repository.sql', '0010_host_version.sql'].slice(0, migrations)) db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   const sql: Sql = {
     run: async (text, ...params) => void db.prepare(text).run(...params),
     // Rows as plain objects, which is how D1 gives them.
@@ -197,4 +197,35 @@ test('before the checked-email column exists, the members list simply has no ema
   const me = await dir.signIn({ uid: 'u1', email: 'a@example.com', emailVerified: true, name: 'Anna' });
   const canvas = await dir.createCanvas(me, 'c');
   assert.deepEqual((await dir.membersFor(canvas.id, me.id)).map((m) => m.email), [undefined]);
+});
+
+test('a linked Mac’s Avec version: kept as it says it, only when readable, and only on a Mac still linked', async () => {
+  const { dir } = directory(undefined, 10);
+  const jip = await dir.signIn(jipIn);
+  const canvas = await dir.createCanvas(jip, 'zwaailicht');
+  const link = await dir.startLink("Jip's MacBook");
+  await dir.approveLink(link.user, jip.id, canvas.id);
+  const linked = await dir.collectLink(link.device);
+  assert.ok(typeof linked === 'object');
+  assert.deepEqual(await dir.hostsOf(jip.id), [{ id: linked.host, name: "Jip's MacBook", canvas: canvas.id }], 'unknown until it says');
+  await dir.setHostVersion(linked.host, '0.5.3');
+  assert.equal((await dir.hostsOf(jip.id))[0]?.version, '0.5.3');
+  await dir.setHostVersion(linked.host, '<b>9.9.9</b>');
+  await dir.setHostVersion(linked.host, '1.2.3'.repeat(20));
+  assert.equal((await dir.hostsOf(jip.id))[0]?.version, '0.5.3', 'what cannot be read is not kept');
+  await dir.revokeHost(linked.host, jip.id);
+  await dir.setHostVersion(linked.host, '0.5.4');
+  assert.deepEqual(await dir.hostsOf(jip.id), [], 'an unlinked Mac is not listed, nor changed');
+});
+
+test('a Worker that goes out before migration 0010 lists Macs without versions and keeps none', async () => {
+  const { dir } = directory(undefined, 9);
+  const jip = await dir.signIn(jipIn);
+  const canvas = await dir.createCanvas(jip, 'zwaailicht');
+  const link = await dir.startLink('Mac');
+  await dir.approveLink(link.user, jip.id, canvas.id);
+  const linked = await dir.collectLink(link.device);
+  assert.ok(typeof linked === 'object');
+  await dir.setHostVersion(linked.host, '0.5.3');
+  assert.deepEqual(await dir.hostsOf(jip.id), [{ id: linked.host, name: 'Mac', canvas: canvas.id }]);
 });

@@ -11,7 +11,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Sharp } from 'sharp';
 import { WebSocket } from 'ws';
-import { forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, repoHeader, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
+import { avecVersion, forShare, framesOf, maySeeChat, own, parseServerMessage, progressOf, repoHeader, thumbnailWidths, type ClientMessage, type LogEntry } from '@avec/protocol';
+import { thisInstall } from './update.ts';
 import { projectOp } from './share-scope.ts';
 import { headCommit, repoAllClaim, repoClaim } from './git.ts';
 import { OWNER_CONFLICT, OWNER_FIRST, ownerProblem, type Lanes, type MacPerson, type OwnerConflict } from './lanes.ts';
@@ -421,7 +422,9 @@ export class Share {
     // Between a hello and its welcome, entries are left alone: the catch-up after the welcome holds every one the
     // room had when it answered, and copying one down early would move this Mac's place past the rest.
     let hello = false;
-    const sayHello = (have: number) => { hello = true; ws.send(JSON.stringify({ t: 'host', canvasId, have } satisfies ClientMessage)); };
+    // With this Mac's Avec version, so its person's page can say when it is behind the newest release.
+    const version = ownVersion();
+    const sayHello = (have: number) => { hello = true; ws.send(JSON.stringify({ t: 'host', canvasId, have, ...(version ? { version } : {}) } satisfies ClientMessage)); };
     ws.on('open', () => sayHello(this.#store.roomHeadOf(canvasId)));
     ws.on('message', guarded('a message from the room', (raw) => {
       alive = true;
@@ -807,4 +810,15 @@ export async function checkZipEntries(zip: string): Promise<void> {
   });
   const through = names.find((name) => links.some((link) => name.startsWith(`${link}/`)));
   if (through) throw new Error(`The build that came down unpacks through a link (${through.slice(0, 120)}). Nothing was installed.`);
+}
+
+/**
+ * This Mac's Avec version, as the room reads one. Only an installed release says it: a source checkout is not
+ * updated with `avec update`, so the page has nothing to tell it. Undefined when unknown.
+ */
+function ownVersion(): string | undefined {
+  try {
+    const install = thisInstall();
+    return install.kind === 'release' && install.version !== '0.0.0' ? avecVersion(install.version) : undefined;
+  } catch { return undefined; }
 }
