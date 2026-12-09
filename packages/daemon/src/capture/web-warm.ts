@@ -175,20 +175,38 @@ let launching: Promise<unknown> = Promise.resolve();
  * cannot be told (ps failed, or more than one candidate): the browser works, it just cannot be ended by force.
  */
 export function launchTracked(launch: () => Promise<Browser>): Promise<Browser> {
-  const run = launching.catch(() => {}).then(async () => {
-    const browser = await launch();
-    const rows = await processes();
-    const found = (rows ?? []).filter((p) => p.ppid === process.pid && p.pgid === p.pid && isChromium(p.comm) && !leaders.has(p.pid)).map((p) => p.pid);
-    if (found.length === 1) {
-      const [leader] = found as [number];
-      browserPids.set(browser, [leader]);
-      leaders.add(leader);
-      browser.on('disconnected', () => { void killBrowser(browser).finally(() => leaders.delete(leader)); });
-    } else console.log(`${new Date().toISOString()} Chromium's processes could not be told (${rows ? `${found.length} candidates` : 'ps failed'}): a hung close cannot be ended by force.`);
-    return browser;
-  });
+  return serially(async () => record(await launch()));
+}
+
+/**
+ * Records the process group of a browser launched some other way (warm pages are given a launcher, which may already
+ * track). Only the listing runs one at a time: a launcher that itself goes through `launchTracked` never waits on it.
+ */
+export async function adoptBrowser(browser: Browser): Promise<Browser> {
+  if (browserPids.has(browser)) return browser;
+  return serially(() => record(browser));
+}
+
+function serially<T>(work: () => Promise<T>): Promise<T> {
+  const run = launching.catch(() => {}).then(work);
   launching = run;
   return run;
+}
+
+async function record(browser: Browser): Promise<Browser> {
+  if (browserPids.has(browser)) return browser;
+  const rows = await processes();
+  const found = (rows ?? []).filter((p) => p.ppid === process.pid && p.pgid === p.pid && isChromium(p.comm) && !leaders.has(p.pid)).map((p) => p.pid);
+  if (found.length === 1) {
+    const [leader] = found as [number];
+    browserPids.set(browser, [leader]);
+    leaders.add(leader);
+    browser.on('disconnected', () => { void killBrowser(browser).finally(() => leaders.delete(leader)); });
+  } else {
+    browserPids.set(browser, []);
+    console.log(`${new Date().toISOString()} Chromium's processes could not be told (${rows ? `${found.length} candidates` : 'ps failed'}): a hung close cannot be ended by force.`);
+  }
+  return browser;
 }
 
 /** A browser's own process group, by its leader, as recorded at launch (empty when it could not be told). */
@@ -253,7 +271,7 @@ export class WarmPages {
   /** The one browser warm pages live in, started when first needed. */
   browser(): Promise<Browser> {
     if (this.#closed) return Promise.reject(new Error('Warm pages are closed.'));
-    this.#browser ??= launchTracked(this.#launch).then((browser) => { browser.on('disconnected', () => { this.#browser = undefined; this.#stopAll(); }); return browser; }, (error) => { this.#browser = undefined; throw error; });
+    this.#browser ??= this.#launch().then(adoptBrowser).then((browser) => { browser.on('disconnected', () => { this.#browser = undefined; this.#stopAll(); }); return browser; }, (error) => { this.#browser = undefined; throw error; });
     return this.#browser;
   }
 
