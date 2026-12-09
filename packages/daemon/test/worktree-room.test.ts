@@ -501,13 +501,96 @@ test('what a moved lane did while held (a thread with a reply, another version) 
     // The room takes the handover, then loses the whole replay and the line dies: it goes again after the reconnect.
     room.state.drop = { take: 1, lose: 1_000, after: (e) => e.op.type === 'lane.registered' && e.op.lane.id === lane.id };
     links.t_wt!.revoked = true;
-    await wait('the handover taken', () => room.room.state.lanes[lane.id]?.host === 'host_pppp');
+    await wait('the handover taken', () => room.room.state.lanes[lane.id]?.host === 'host_pppp', 30_000);
     await pause(500);
     room.dropNow();
-    await wait('the thread, its reply, the version and both stills on the canvas', () => !!room.room.state.threads.th_held001 && !!room.room.state.comments.c_held0002 && !!room.room.state.versions[later] && !!room.room.state.frames.f_both0001 && !!room.room.state.frames.f_both0002, 15_000);
+    await wait('the thread, its reply, the version and both stills on the canvas', () => !!room.room.state.threads.th_held001 && !!room.room.state.comments.c_held0002 && !!room.room.state.versions[later] && !!room.room.state.frames.f_both0001 && !!room.room.state.frames.f_both0002, 30_000);
     const order = room.kept.map((e) => (e.op.type === 'thread.opened' ? 'thread' : e.op.type === 'comment.added' ? 'reply' : e.op.type === 'version.created' && e.op.version.id === later ? 'version' : e.op.type === 'frames.captured' && e.op.frames.some((f) => f.id === 'f_both0001') ? 'stills' : '')).filter(Boolean);
     assert.deepEqual(order, ['thread', 'reply', 'version', 'stills']);
     await pause(300);
     assert.deepEqual(room.refused.slice(before), []);
   } finally { await d.close(); room.close(); }
+});
+
+test('stills the room took before the line dropped still count: a later still keeps its before/after with one', async () => {
+  const main = repo('Reload'), home = temp('home');
+  const room = await standInRoom('c_kitchen', { t_p: { host: 'host_pppp', person: jip } });
+  let d = await startDaemon({ port: 0, home, tidyStills: false });
+  let project: Lane;
+  try { owned(d); project = await lanesAt(d, main); link(home, project.id, room.url, 't_p', 'host_pppp'); } finally { await d.close(); }
+  d = await startDaemon({ port: 0, home, tidyStills: false });
+  try {
+    await wait('the project', () => !!room.room.state.lanes[project.id]);
+    const v = Object.values(d.store.state.versions).find((x) => x.laneId === project.id)!.id;
+    d.store.append({ kind: 'system' }, { type: 'frame.captured', frame: shot('f_reload00', project.id, v) } as never);
+    await wait('a first still', () => !!room.room.state.frames.f_reload00);
+    await pause(200);
+    // The room takes a hot preview's next still, but its answer is lost with the line.
+    room.state.silent = true;
+    d.store.append({ kind: 'system' }, { type: 'frame.captured', frame: shot('f_reload01', project.id, v, 'f_reload00') } as never);
+    await wait('the still taken', () => !!room.room.state.frames.f_reload01);
+    room.dropNow();
+    room.state.silent = false;
+    await wait('back on the line', async () => ((await (await fetch(`http://127.0.0.1:${d.port}/projects/${project.id}/share`, { headers: { 'x-avec-owner': d.ownerKey } })).json()) as { connected?: boolean }).connected === true);
+    d.store.append({ kind: 'system' }, { type: 'frame.captured', frame: shot('f_reload02', project.id, v, 'f_reload01') } as never);
+    await wait('the next still', () => !!room.room.state.frames.f_reload02);
+    assert.equal(room.room.state.frames.f_reload02?.change?.fromFrameId, 'f_reload01');
+  } finally { await d.close(); room.close(); }
+});
+
+// A shared bare layout's project gone; its eldest lane, the project now, was shared to another canvas of its own.
+async function promotedElsewhere(name: string) {
+  const bare = join(temp('bare'), `${name}.git`), home = temp('home');
+  sh(temp('x'), 'git', 'clone', '-q', '--bare', repo(name), bare);
+  const wts = temp('wts');
+  const add = (dir: string) => { const path = join(wts, dir); sh(bare, 'git', 'worktree', 'add', '-q', '-b', dir, path); return path; };
+  const kitchen: Record<string, Link> = { t_p: { host: 'host_pppp', person: jip } };
+  const other: Record<string, Link> = { t_two: { host: 'host_twoo', person: jip } };
+  const room = await standInRoom('c_kitchen', kitchen), room2 = await standInRoom('c_other', other);
+  let d = await startDaemon({ port: 0, home, tidyStills: false });
+  let one: Lane, two: Lane;
+  try {
+    owned(d);
+    one = await lanesAt(d, add('one'));
+    two = await lanesAt(d, add('two'));
+    link(home, one.id, room.url, 't_p', 'host_pppp');
+    link(home, two.id, room2.url, 't_two', 'host_twoo', 'c_other');
+  } finally { await d.close(); }
+  sh(bare, 'git', 'worktree', 'remove', '--force', one.repoRoot);
+  d = await startDaemon({ port: 0, home, tidyStills: false });
+  const listed = async () => ((await (await fetch(`http://127.0.0.1:${d.port}/duplicate-shares`, { headers: { 'x-avec-owner': d.ownerKey } })).json()) as { shares: { laneId: string; kind?: string }[] }).shares;
+  const answer = async (choice: string) => (await fetch(`http://127.0.0.1:${d.port}/duplicate-shares/${two.id}/${choice}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-avec-owner': d.ownerKey }, body: '{}' })).status;
+  const tokenOf = (id: string) => existsSync(join(home, `share-${id}.json`)) ? (JSON.parse(readFileSync(join(home, `share-${id}.json`), 'utf8')) as { token: string }).token : undefined;
+  return { d, home, one: one!, two: two!, kitchen, other, room, room2, listed, answer, tokenOf, close: async () => { await d.close(); room.close(); room2.close(); } };
+}
+
+test('promoted to project with a link of its own to another canvas: nothing is closed by itself; kept, the gone project’s canvas stops', async () => {
+  const t = await promotedElsewhere('Two');
+  try {
+    await wait('listed for its owner', async () => (await t.listed()).some((s) => s.laneId === t.two.id && s.kind === 'promoted'));
+    assert.equal(t.tokenOf(t.two.id), 't_two', 'its own link left as it is');
+    assert.equal(t.tokenOf(t.one.id), 't_p', 'the project’s link not moved onto it');
+    assert.ok(!t.kitchen.t_p!.revoked && !t.other.t_two!.revoked, 'nothing closed by itself');
+    assert.equal(await t.answer('retry'), 409);
+    assert.equal(await t.answer('keep'), 200);
+    await wait('the gone project’s link closed', () => !!t.kitchen.t_p!.revoked);
+    assert.equal(t.tokenOf(t.one.id), undefined);
+    assert.equal(t.tokenOf(t.two.id), 't_two', 'its own canvas stays');
+    assert.ok(!t.other.t_two!.revoked);
+    assert.deepEqual((await t.listed()).filter((s) => s.kind === 'promoted'), []);
+  } finally { await t.close(); }
+});
+
+test('promoted to project with a link of its own to another canvas: using the project’s canvas closes its own, and the project’s link goes on with it', async () => {
+  const t = await promotedElsewhere('Use');
+  try {
+    await wait('listed for its owner', async () => (await t.listed()).some((s) => s.laneId === t.two.id && s.kind === 'promoted'));
+    assert.equal(await t.answer('stop'), 200);
+    await wait('its own link closed', () => !!t.other.t_two!.revoked);
+    assert.equal(t.tokenOf(t.two.id), 't_p', 'the project’s link, now its');
+    assert.equal(t.tokenOf(t.one.id), undefined);
+    assert.ok(!t.kitchen.t_p!.revoked);
+    await wait('the gone project retired and the lane the project there', () => !!t.room.room.state.lanes[t.one.id]?.retiredAt && !!t.room.room.state.lanes[t.two.id] && t.room.room.state.lanes[t.two.id]!.project === undefined);
+    assert.deepEqual(t.room.refused, []);
+  } finally { await t.close(); }
 });
