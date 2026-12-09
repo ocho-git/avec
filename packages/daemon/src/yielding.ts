@@ -3,23 +3,33 @@
 // (`build_app`, a screen opened live, play), or while the Mac is hot. A build already running is never stopped or
 // paused: it runs at background priority (priority.ts), which already keeps it off the person's way.
 //
-// Giving way has limits: a person who builds without a pause, or chats that never stop editing, would otherwise never
-// see a picture. After `maxYieldMs` of giving way to builds and waiters, a round goes ahead for at least `minRunMs`;
-// and no round waits more than `maxWaitMs` in all, whatever the reason.
+// Giving way is a courtesy, kept short now that rounds run at background priority anyway: a round waits for an
+// explicit build of the person's, not for whatever Xcode compiles by itself after an edit. After `maxYieldMs` of
+// giving way to builds and waiters, a round goes ahead for at least `minRunMs`; and no round waits more than
+// `maxWaitMs` in all, whatever the reason.
 import { execFile } from 'node:child_process';
 
+/** A process: `comm` is its program's full path (spaces and all), `args` its command line. */
 export interface ProcessRow { pid: number; ppid: number; comm: string; args?: string }
 export interface Power { battery: boolean; lowPower: boolean; thermal: 'nominal' | 'serious' }
 
 /**
- * What counts as someone building: an `xcodebuild`, or a compiler or linker at work, that Avec did not start and that no
- * agent's chat runs (its own builds are its turn, not the person's). Xcode's build service alone does not count: it
- * stays alive whenever a workspace is open. Indexing (`-index-file`, `-fsyntax-only`) does not count either.
+ * What counts as the person building, when Avec did not start it and no agent's chat runs it (its builds are its turn):
+ * - an explicit build: `xcodebuild` or `swift-build`;
+ * - Xcode building: a compiler or linker below Xcode's build service, kept up for `SERVICE_MS` (Xcode also compiles
+ *   by itself for a moment after an edit, for previews and diagnostics: that alone is not someone building).
+ * Indexing (`-index-file`, `-fsyntax-only`) never counts, nor Xcode's build service on its own: it stays alive whenever
+ * a workspace is open.
  */
-const BUILDING = /(^|\/)(xcodebuild|swift-frontend|swift-driver|swiftc|clang|clang\+\+|ld|ibtool|actool)$/;
+const EXPLICIT = /(^|\/)(xcodebuild|swift-build)$/;
+const COMPILING = /(^|\/)(swift-frontend|swift-driver|swiftc|clang|clang\+\+|ld|ibtool|actool)$/;
+const SERVICE = /(^|\/)(SWBBuildService|XCBBuildService)$/;
 const INDEXING = / -index-file\b| -fsyntax-only\b/;
-/** A chat's agent: whatever runs below it is that chat's work. */
+/** A chat's agent, by its program or the script node runs: whatever runs below it is that chat's work. */
 const AGENT = /(^|\/)(claude|codex)$/;
+const AGENT_SCRIPT = /^\S*node\S* \S*\/(claude|codex)(\s|$)/;
+/** How long Xcode's own compiling must last to count as the person building. */
+export const SERVICE_MS = 5000;
 
 export interface YieldOptions {
   /** The daemon's process: whatever runs below it is Avec's own. */
@@ -35,17 +45,19 @@ export interface YieldOptions {
 /** The pause after a project's last version before its round starts: a burst of saves makes one round. */
 export const QUIET_MS = 3000;
 /** The same, on battery or in Low Power Mode. */
-export const QUIET_ON_BATTERY_MS = 20_000;
+export const QUIET_ON_BATTERY_MS = 8000;
 
 export function psRows(): Promise<ProcessRow[]> {
-  return new Promise((resolve) => execFile('/bin/ps', ['-A', '-o', 'pid=,ppid=,args='], { maxBuffer: 50_000_000, timeout: 5000 }, (error, stdout) => {
-    if (error) return resolve([]);
-    resolve(stdout.trim().split('\n').flatMap((line) => {
+  // Two listings, each with its free-text column last, so a path with spaces (Xcode at "/Applications/Xcode 26.app")
+  // is read whole.
+  const ps = (columns: string) => new Promise<string>((resolve) => execFile('/bin/ps', ['-A', '-o', columns], { maxBuffer: 50_000_000, timeout: 5000 }, (error, stdout) => resolve(error ? '' : stdout)));
+  return Promise.all([ps('pid=,ppid=,comm='), ps('pid=,args=')]).then(([comms, argv]) => {
+    const args = new Map(argv.trim().split('\n').flatMap((line) => { const m = line.trim().match(/^(\d+)\s+(.*)$/); return m ? [[Number(m[1]), m[2]!] as const] : []; }));
+    return comms.trim().split('\n').flatMap((line) => {
       const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/);
-      // The program is the first word (Xcode's tools live in paths without spaces).
-      return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), comm: m[3]!.split(' ')[0]!, args: m[3]! }] : [];
-    }));
-  }));
+      return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), comm: m[3]!, args: args.get(Number(m[1])) ?? m[3]! }] : [];
+    });
+  });
 }
 
 /** `pmset`: on battery, Low Power Mode, a thermal warning. Unknown reads as plugged in and cool. */
@@ -68,7 +80,7 @@ export function parsePower(batt: string, all: string, therm: string): Power {
 export class Yielding {
   readonly #o: Required<YieldOptions>;
   /** How long a round gives way to builds and waiters before it goes ahead anyway. */
-  maxYieldMs = 45_000;
+  maxYieldMs = 15_000;
   /** How long it then runs before it gives way again. */
   minRunMs = 15_000;
   /** The most a round waits for any reason, the project still changing included. */
@@ -82,6 +94,8 @@ export class Yielding {
   /** Until when rounds go ahead without giving way (after `maxYieldMs`). */
   #goingAheadUntil = 0;
   #yieldingSince: number | undefined;
+  /** Since when Xcode's build service has had a compiler at work, without a break. */
+  #serviceSince: number | undefined;
 
   constructor(options: YieldOptions) {
     this.#o = {
@@ -126,18 +140,17 @@ export class Yielding {
     return value;
   }
 
-  /** Whether the person is building something now (`BUILDING`, not Avec's, not a chat's, not indexing). */
+  /** Whether the person is building something now (`EXPLICIT`, or `COMPILING` below Xcode's build service). */
   async userBuilding(): Promise<boolean> {
     const rows = await this.#processes();
     const byPid = new Map(rows.map((r) => [r.pid, r]));
-    const ownedBy = (pid: number) => {
-      for (let p = byPid.get(pid)?.ppid ?? 0, i = 0; p > 1 && i < 64; p = byPid.get(p)?.ppid ?? 0, i++) {
-        if (p === this.#o.self) return 'avec';
-        if (AGENT.test(byPid.get(p)?.comm ?? '')) return 'agent';
-      }
-      return undefined;
-    };
-    return rows.some((r) => BUILDING.test(r.comm) && !INDEXING.test(r.args ?? '') && r.pid !== this.#o.self && !ownedBy(r.pid));
+    const above = (pid: number) => { const out: ProcessRow[] = []; for (let p = byPid.get(pid)?.ppid ?? 0, i = 0; p > 1 && i < 64; p = byPid.get(p)?.ppid ?? 0, i++) { const r = byPid.get(p); if (r) out.push(r); } return out; };
+    const others = (r: ProcessRow) => r.pid !== this.#o.self && !above(r.pid).some((a) => a.pid === this.#o.self || AGENT.test(a.comm) || AGENT_SCRIPT.test(a.args ?? ''));
+    if (rows.some((r) => EXPLICIT.test(r.comm) && others(r))) return true;
+    const xcode = rows.some((r) => COMPILING.test(r.comm) && !INDEXING.test(r.args ?? '') && above(r.pid).some((a) => SERVICE.test(a.comm)) && others(r));
+    if (!xcode) { this.#serviceSince = undefined; return false; }
+    this.#serviceSince ??= this.#o.now();
+    return this.#o.now() - this.#serviceSince >= SERVICE_MS;
   }
 
   /** Off with AVEC_YIELD=off (the test guard sets it): rounds start at once. */

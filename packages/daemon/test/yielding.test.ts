@@ -2,7 +2,7 @@
 // and giving way has limits. Nothing is ever paused.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parsePower, treeOf, Yielding, type Power, type ProcessRow, QUIET_MS, QUIET_ON_BATTERY_MS } from '../src/yielding.ts';
+import { parsePower, treeOf, Yielding, type Power, type ProcessRow, QUIET_MS, QUIET_ON_BATTERY_MS, SERVICE_MS } from '../src/yielding.ts';
 import { nearlyDone, overtakeBuilds, OVERTAKEN } from '../src/capture/build.ts';
 
 function rig(rows: ProcessRow[] = [], power: Power = { battery: false, lowPower: false, thermal: 'nominal' }) {
@@ -71,7 +71,7 @@ test('giving way has a limit: after it, rounds go ahead for a while', async () =
   const r = rig(rows);
   const turn = await r.y.turn('lane');
   assert.ok(turn.waitedMs >= r.y.maxYieldMs && turn.waitedMs < r.y.maxYieldMs + 1000, `waited ${turn.waitedMs}`);
-  assert.match(turn.why!, /waiting for your build to finish; went ahead after 45 s/);
+  assert.match(turn.why!, /waiting for your build to finish; went ahead after 15 s/);
   assert.equal(await r.y.reason('lane'), undefined, 'going ahead for a while');
   r.advance(r.y.minRunMs + 1);
   assert.equal(await r.y.reason('lane'), 'waiting for your build to finish', 'then gives way again');
@@ -89,10 +89,32 @@ test('Xcode’s build service alone, an agent’s build, and indexing are not th
   ];
   const r = rig(rows);
   assert.equal(await r.y.userBuilding(), false);
-  // Xcode compiling for real: a compiler below its build service.
+  // Xcode compiling for real: a compiler below its build service. A moment of it is Xcode's own (after an edit, for
+  // previews and diagnostics); kept up, it is someone building.
   rows.push({ pid: 403, ppid: 401, comm: '/Applications/Xcode.app/.../swift-frontend', args: '/Applications/Xcode.app/.../swift-frontend -frontend -c b.swift -primary-file b.swift' });
   r.advance(2000);
-  assert.equal(await r.y.userBuilding(), true);
+  assert.equal(await r.y.userBuilding(), false, 'a moment of Xcode compiling');
+  r.advance(SERVICE_MS);
+  assert.equal(await r.y.userBuilding(), true, 'kept up');
+  // It stops: the next burst starts counting again.
+  rows.pop();
+  r.advance(2000);
+  assert.equal(await r.y.userBuilding(), false);
+  rows.push({ pid: 404, ppid: 401, comm: '/Applications/Xcode.app/.../swift-frontend', args: 'swift-frontend -c c.swift' });
+  r.advance(2000);
+  assert.equal(await r.y.userBuilding(), false);
+});
+
+test('an agent run by node, and Xcode at a path with spaces, are read right', async () => {
+  const rows: ProcessRow[] = [
+    { pid: 600, ppid: 1, comm: '/opt/homebrew/bin/node', args: 'node /Users/me/.npm-global/bin/claude --resume' },
+    { pid: 601, ppid: 600, comm: '/Applications/Xcode 26.app/Contents/Developer/usr/bin/xcodebuild', args: '/Applications/Xcode 26.app/Contents/Developer/usr/bin/xcodebuild build' },
+  ];
+  const r = rig(rows);
+  assert.equal(await r.y.userBuilding(), false, 'the chat’s own build');
+  rows.push({ pid: 700, ppid: 1, comm: '/Applications/Xcode 26.app/Contents/Developer/usr/bin/xcodebuild', args: '/Applications/Xcode 26.app/Contents/Developer/usr/bin/xcodebuild build' });
+  r.advance(2000);
+  assert.equal(await r.y.userBuilding(), true, 'the person’s, from Xcode at a path with spaces');
 });
 
 test('no round waits more than the hard cap, even while chats keep editing', async () => {
