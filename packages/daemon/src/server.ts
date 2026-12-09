@@ -1102,7 +1102,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const wait = await runs.mayRunNow(lane);
     if (wait?.kind === 'first') return { ok: false, waits: true, errors: NEW_CHECKOUT };
     if (wait) return { ok: false, errors: agentWaitLine(wait) };
-    if ((runtime ?? lane.platform) === 'web') { const tree = await snapshotAsync(lane.repoRoot); started(tree); const built = await web.build(lane); return { ...built, ...(built.errors ? { errors: forAgent(`The web build failed.\n${built.errors}`) } : {}), tree }; }
+    if ((runtime ?? lane.platform) === 'web') { const tree = await snapshotAsync(lane.repoRoot, true); started(tree); const built = await web.build(lane); return { ...built, ...(built.errors ? { errors: forAgent(`The web build failed.\n${built.errors}`) } : {}), tree }; }
     const udid = await ensureDevice(lane);
     const read = readMap(lane.repoRoot);
     if (!udid) return { ok: false, errors: 'This lane has no simulator yet. Its owner sets one with avec capture.' };
@@ -1118,7 +1118,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           if (again) throw new Error(again.kind === 'first' ? NEW_CHECKOUT : agentWaitLine(again));
           // The tree as it is now: if it changed while this waited (another chat's edit, say), the build is of that one
           // and says so. Never "build again": the gate above was asked of it just now.
-          const tree = await snapshotAsync(lane.repoRoot);
+          const tree = await snapshotAsync(lane.repoRoot, true);
           started(tree);
           return { built: await buildAndInstall(store.dir, lane, read.map, sim, undefined, undefined, execIn), tree };
         });
@@ -1134,7 +1134,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
    */
   const agentBuilds = new OncePerTree<AgentBuild>();
   const buildOnce = async (lane: Lane, runtime?: 'ios' | 'web') => {
-    const { tree: _tree, ...said } = await agentBuilds.run(`${lane.id}:${runtime ?? ''}`, await snapshotAsync(lane.repoRoot), (started) => buildForAgent(lane, runtime, started));
+    const { tree: _tree, ...said } = await agentBuilds.run(`${lane.id}:${runtime ?? ''}`, await snapshotAsync(lane.repoRoot, true), (started) => buildForAgent(lane, runtime, started));
     return said;
   };
 
@@ -1698,7 +1698,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
         if (serve) { await web.start(lane); return json(res, 200, await capture(lane, undefined, undefined, undefined, 'capture_screens')); }
         const udid = await ensureDevice(lane);
         if (!udid) return json(res, 409, { error: 'This lane has no simulator yet. Its owner sets one with avec capture.' });
-        const tree = await snapshotAsync(lane.repoRoot);
+        const tree = await snapshotAsync(lane.repoRoot, true);
         lanes.syncVersion(lane);
         // Every screen again only when asked for in so many words: a whole map is minutes of the person's Mac.
         if (body.all === true) return json(res, 200, await capture(lane, udid, undefined, undefined, 'capture_screens'));

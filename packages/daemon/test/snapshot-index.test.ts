@@ -306,3 +306,18 @@ test('odd names: a project path with a colon, and files named with a carriage re
   assert.equal(avecGit(root, ['cat-file', 'blob', `${tree}:twin\r`]), 'with a carriage return\n');
   assert.equal(keptSnapshot(root, true), tree, 'the hint too');
 });
+
+test('a tool’s snapshot with the hint is the same tree as one hashing every file, and sees each edit, same size too', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'avec-snap-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  sh(root, 'init', '-q', '-b', 'main');
+  const old = new Date(Date.now() - 60_000);
+  for (let i = 0; i < 50; i++) { writeFileSync(join(root, `f${i}.swift`), `let x = ${i}\n`); utimesSync(join(root, `f${i}.swift`), old, old); }
+  const first = await snapshotAsync(root, true);
+  assert.equal(first, await snapshotAsync(root));
+  assert.equal(await snapshotAsync(root, true), first, 'from the hint');
+  writeFileSync(join(root, 'f1.swift'), 'let x = 9\n'); // the same size as before
+  const edited = await snapshotAsync(root, true);
+  assert.notEqual(edited, first);
+  assert.equal(edited, await snapshotAsync(root));
+});
