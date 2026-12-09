@@ -11086,3 +11086,29 @@ a.talk-wake { display: inline-flex; align-items: center; text-decoration: none; 
 .canvas-connection small {
   color: var(--dim);
 }
+
+/* Above the phone, once per project: where Avec takes its screens, and one action. */
+.own-sim-note {
+  margin: 10px 12px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--press);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
+.own-sim-note p {
+  margin: 0 0 8px;
+}
+
+.own-sim-said {
+  color: var(--text);
+}
+
+.own-sim-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 -10px -4px;
+}

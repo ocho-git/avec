@@ -161,3 +161,32 @@ test('the name says it is Avec’s, and stays plain', () => {
   assert.equal(ownName('a/b"c'), 'Avec · abc');
   assert.equal(ownName(''), 'Avec · project');
 });
+
+test('an empty own simulator gets the app’s data copied from the person’s, which is only read', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const s = setup();
+  const own = await s.own.ensure({ id: 'l1', title: 'App' }, MINE);
+  const theirs = mkdtempSync(join(tmpdir(), 'avec-data-theirs-')), ours = mkdtempSync(join(tmpdir(), 'avec-data-ours-'));
+  try {
+    mkdirSync(join(theirs, 'Library', 'Preferences'), { recursive: true });
+    writeFileSync(join(theirs, 'Library', 'Preferences', 'app.plist'), 'signed in');
+    writeFileSync(join(theirs, 'db.sqlite'), 'rows');
+    const before = statSync(join(theirs, 'db.sqlite')).mtimeMs;
+    const simctl = s.simctl;
+    const own2 = new OwnSimulators({
+      simctl: async (...args: string[]) => (args[0] === 'get_app_container' ? { stdout: `${args[1] === MINE ? theirs : ours}\n` } : simctl(...args)),
+      kept: () => s.kept, keep: () => undefined, fresh: () => ['l1'], setFresh: () => undefined,
+    });
+    assert.equal(await own2.copyAppData(MINE, own, 'com.example.app'), true);
+    assert.equal(readFileSync(join(ours, 'Library', 'Preferences', 'app.plist'), 'utf8'), 'signed in');
+    assert.equal(readFileSync(join(ours, 'db.sqlite'), 'utf8'), 'rows');
+    // The person's side: the same files, unchanged, and its app never stopped.
+    assert.deepEqual(readdirSync(theirs).sort(), ['Library', 'db.sqlite']);
+    assert.equal(statSync(join(theirs, 'db.sqlite')).mtimeMs, before);
+    assert.deepEqual(touches(s.calls, MINE).filter((c) => c[0] !== 'get_app_container'), []);
+    // Never into a simulator that is not Avec's own.
+    assert.equal(await own2.copyAppData(own, MINE, 'com.example.app'), false);
+  } finally { rmSync(theirs, { recursive: true, force: true }); rmSync(ours, { recursive: true, force: true }); }
+});

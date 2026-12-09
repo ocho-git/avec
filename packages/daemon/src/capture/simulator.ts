@@ -246,6 +246,8 @@ export class Simulator {
   /** Boots the simulator if needed and makes sure serve-sim is attached to it. */
   /** Asked before the simulator is booted or used for a round (server.ts: Avec's own simulators, own-simulators.ts). */
   beforeReady?: () => Promise<void>;
+  /** Called once an app is installed on one of Avec's own simulators (the daemon copies the person's app data in). */
+  afterInstall?: (bundleId: string) => Promise<void>;
   /**
    * Whether this simulator is Avec's to set up: its input repaired (which closes its apps), its status bar fixed and its
    * text size set. False for a simulator the person uses (server.ts: own-simulators.ts); then it is only booted.
@@ -474,6 +476,7 @@ export class Simulator {
     if (bundleId) installed.delete(`${this.udid}|${bundleId}`);
     await this.simctl('install', this.udid, appPath);
     if (bundleId) { markEnded(this.udid, bundleId); installed.set(`${this.udid}|${bundleId}`, appPath); }
+    if (bundleId && this.mine()) await this.afterInstall?.(bundleId).catch(() => undefined);
   }
 
   /**

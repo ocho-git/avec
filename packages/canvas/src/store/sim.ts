@@ -3,11 +3,26 @@
 import type { SimMessage } from '../model/sim.ts';
 
 export type SimInfo =
-  | { kind: 'live'; lane: string; busy: boolean; screen: { width: number; height: number } }
+  | { kind: 'live'; lane: string; busy: boolean; screen: { width: number; height: number }; own?: OwnSimulator }
   /** No simulator for the lane yet; the daemon's reason says what to do. */
   | { kind: 'none'; reason: string }
   /** The daemon did not answer. */
   | { kind: 'down' };
+
+/** Where the project's stills are taken: Avec's own simulator (empty until it is a copy of the person's), or theirs. */
+export interface OwnSimulator { inMine: boolean; empty: boolean }
+
+/** Asks Avec to copy the person's simulator into its own now, or to take stills in theirs, or in its own again. */
+export async function ownSimulator(base: string, action: 'copy' | 'use-mine' | 'use-avec'): Promise<{ ok: true } | { ok: false; reason: string }> {
+  try {
+    const res = await fetch(`${base}/sim/own`, { method: 'POST', body: JSON.stringify({ action }) });
+    if (res.ok) return { ok: true };
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, reason: body.error ?? 'That did not work.' };
+  } catch {
+    return { ok: false, reason: 'The daemon is not answering.' };
+  }
+}
 
 export function streamUrl(base: string): string {
   return `${base}/sim/stream.mjpeg`;
@@ -16,10 +31,11 @@ export function streamUrl(base: string): string {
 export async function simInfo(base: string, signal?: AbortSignal): Promise<SimInfo> {
   try {
     const res = await fetch(`${base}/sim`, { signal: signal ?? null, cache: 'no-store' });
-    const body = (await res.json().catch(() => ({}))) as { lane?: string; busy?: boolean; screen?: { width?: number; height?: number }; error?: string };
+    const body = (await res.json().catch(() => ({}))) as { lane?: string; busy?: boolean; screen?: { width?: number; height?: number }; own?: { inMine?: unknown; empty?: unknown }; error?: string };
     if (res.status === 404) return { kind: 'none', reason: body.error ?? 'No simulator yet.' };
     if (!res.ok || !body.screen?.width || !body.screen.height) return { kind: 'down' };
-    return { kind: 'live', lane: body.lane ?? '', busy: body.busy === true, screen: { width: body.screen.width, height: body.screen.height } };
+    const own = body.own ? { own: { inMine: body.own.inMine === true, empty: body.own.empty === true } } : {};
+    return { kind: 'live', lane: body.lane ?? '', busy: body.busy === true, screen: { width: body.screen.width, height: body.screen.height }, ...own };
   } catch {
     return { kind: 'down' };
   }

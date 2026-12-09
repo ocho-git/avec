@@ -164,6 +164,10 @@ export interface Settings {
   ownDevices?: Record<string, string>;
   /** Projects whose own simulator is empty, to be cloned from the person's once it is shut down. */
   ownFresh?: string[];
+  /** Projects and apps whose data was copied once from the person's simulator into an empty own one ("lane|bundle"). */
+  appDataCopied?: string[];
+  /** Projects that capture in the person's own simulator, as before 0.6, by their choice. */
+  captureInMine?: string[];
   /** The person's simulators whose status bar Avec has put back since 0.6 (an Avec before it fixed the clock there). */
   statusBarCleared?: string[];
   /** Hot reload per project, by lane id; a project not named uses `HOT_RELOAD_DEFAULT` (capture/hot.ts). */
@@ -277,7 +281,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     // Avec's own simulators: no more of them booted than the cap, the one used longest ago shut down first.
     sim.beforeReady = () => ownSims.use(udid, simulatorBusy);
     // Only Avec's own (and the Duo, which Avec made too) are set up for stills; the person's is only booted.
-    sim.mine = () => !ownOn || ownSims.owns(udid) || duo.owns(udid);
+    sim.mine = () => !ownOn || ownSims.owns(udid) || duo.owns(udid) || capturesInModel(udid);
+    // An empty own simulator gets the app's data from the person's, once per app, right after the first install.
+    sim.afterInstall = async (bundleId) => {
+      if (!ownOn || !ownSims.owns(udid)) return;
+      const laneId = Object.entries(settings.ownDevices ?? {}).find(([, u]) => u === udid)?.[0];
+      const model = laneId ? settings.devices[laneId] : undefined;
+      if (!laneId || !model || !ownSims.isFresh(laneId) || (settings.appDataCopied ?? []).includes(`${laneId}|${bundleId}`)) return;
+      const copied = await inBackground(() => ownSims.copyAppData(model, udid, bundleId));
+      settings.appDataCopied = [...(settings.appDataCopied ?? []), `${laneId}|${bundleId}`];
+      writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
+      console.log(`${new Date().toISOString()} ${bundleId}: ${copied ? 'the app’s data was copied from your simulator into Avec’s (not its keychain)' : 'no app data to copy from your simulator'}`);
+    };
     return sim;
   };
   /** A simulator something is using or about to use, or someone looks at live: never shut down for being idle. */
@@ -333,11 +348,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
   });
   /** The project's own simulator, when it is an iOS project Avec captures and has made one already. */
   const ownOn = options.ownSimulators ?? !options.simulator;
-  const deviceOf = (lane: Lane): string | undefined => (!settings.devices[lane.id] ? undefined : ownOn ? ownSims.udid(lane.id) : settings.devices[lane.id]);
+  /** Whether a project captures in the person's own simulator, by their choice (as before 0.6). */
+  const inMine = (laneId: string) => (settings.captureInMine ?? []).includes(laneId);
+  /** Whether a simulator is the person's own, given to a project that captures there by their choice. */
+  const capturesInModel = (udid: string) => Object.entries(settings.devices).some(([laneId, u]) => u === udid && inMine(laneId));
+  const deviceOf = (lane: Lane): string | undefined => (!settings.devices[lane.id] ? undefined : ownOn && !inMine(lane.id) ? ownSims.udid(lane.id) : settings.devices[lane.id]);
   /** The same, made now if needed (from the simulator the person gave the project, as a model). */
   const ensureDevice = async (lane: Lane): Promise<string | undefined> => {
     const model = settings.devices[lane.id];
-    if (!model || !ownOn) return model;
+    if (!model || !ownOn || inMine(lane.id)) return model;
     try {
       return await ownSims.ensure(lane, model);
     } catch (error) {
@@ -779,7 +798,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
     const booted = (await (options.simulator?.('') ?? new Simulator('')).simctl('list', 'devices', 'booted').catch(() => ({ stdout: '' }))).stdout;
     for (const lane of localLanes()) {
       const model = settings.devices[lane.id], own = deviceOf(lane);
-      if (!model || !own || !ownSims.isFresh(lane.id) || booted.includes(model) || simulatorBusy(own)) continue;
+      if (!model || !own || inMine(lane.id) || !ownSims.isFresh(lane.id) || booted.includes(model) || simulatorBusy(own)) continue;
       await ownSims.refresh(lane, model, simulatorBusy).then(() => hot.forget(lane.id), () => undefined);
     }
     // An Avec before 0.6 fixed the clock and bars on the person's own simulator: put back once, while it runs, and only
@@ -1783,6 +1802,33 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
       const requestedProject = simRoute ? simRoute[1]! : undefined;
       if (simRoute) url.pathname = simRoute[2]!;
       // The lane's simulator, live in the canvas. It is the one captures run in, so while a capture runs it is busy.
+      // Where the project's stills are taken: Avec's own simulator (copied from the person's again on request), or the
+      // person's own, by their choice. The owner's only.
+      if (req.method === 'POST' && url.pathname === '/sim/own') {
+        if (!isOwner(req)) return json(res, 403, { error: 'Only this Mac’s owner may do that.' });
+        const locals = Object.values(store.state.lanes).filter((l) => lanes.isLocal(l));
+        const lane = requestedProject ? locals.find((l) => l.id === requestedProject) : locals.length === 1 ? locals[0] : undefined;
+        const model = lane ? settings.devices[lane.id] : undefined;
+        if (!lane || !model) return json(res, 404, { error: 'This project has no simulator yet. Run `avec capture <simulator UDID>` in it.' });
+        const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
+        const keep = (on: boolean) => {
+          const now = new Set(settings.captureInMine ?? []);
+          if (on) now.add(lane.id); else now.delete(lane.id);
+          settings.captureInMine = [...now];
+          writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
+          hot.forget(lane.id);
+        };
+        if (body.action === 'use-mine') { keep(true); return json(res, 200, { ok: true }); }
+        if (body.action === 'use-avec') { keep(false); return json(res, 200, { ok: true }); }
+        if (body.action !== 'copy' || !ownOn) return json(res, 400, { error: 'Say copy, use-mine or use-avec.' });
+        try {
+          await ownSims.refresh(lane, model, simulatorBusy);
+          hot.forget(lane.id);
+          return json(res, 200, { ok: true });
+        } catch (error) {
+          return json(res, 409, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
       if (url.pathname === '/sim' || url.pathname.startsWith('/sim/')) {
         const live = liveSimulator(requestedProject);
         if (!live) return json(res, 404, { error: 'Choose a project with its own simulator. Run `avec capture <simulator UDID>` in that project; simultaneous live projects need different simulators.' });
@@ -1791,7 +1837,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
           await sim.ready();
           // Reading the tree takes most of a second, so the size is read once and kept.
           const screen = sim.screen ?? (await sim.tree()).screen;
-          return json(res, 200, { lane: lane.id, busy: sim.queue.busy || deviceQueue(sim.udid).busy, screen, showing: showing.get(sim.udid) ?? null });
+          // Whose simulator it is, for the panel's note: Avec's own (empty until it is a copy of the person's) or theirs.
+          const own = ownOn ? { inMine: inMine(lane.id), empty: !inMine(lane.id) && ownSims.isFresh(lane.id) } : undefined;
+          return json(res, 200, { lane: lane.id, busy: sim.queue.busy || deviceQueue(sim.udid).busy, screen, showing: showing.get(sim.udid) ?? null, ...(own ? { own } : {}) });
         }
         if (req.method === 'GET' && url.pathname === '/sim/stream.mjpeg') {
           await sim.ready();

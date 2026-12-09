@@ -8,7 +8,10 @@
 // is shut down (`fresh`). The person can ask for a new clone at any time (`refresh`). It is kept across restarts
 // (`ownDevices` in settings.json), booted headless when a round needs it (nothing here opens Simulator.app), and
 // deleted when its project goes. At most `maxBooted` of them run at once; one idle for `idleMs` is shut down.
+import { execFile } from 'node:child_process';
+import { lstatSync, readdirSync } from 'node:fs';
 import type { Simulator } from './capture/simulator.ts';
+import { lowered } from './priority.ts';
 
 export interface OwnDevice { udid: string; name: string; state: string; isAvailable?: boolean; deviceTypeIdentifier?: string }
 
@@ -149,6 +152,28 @@ export class OwnSimulators {
   }
 
   /** The project went: its own simulator is shut down and deleted. */
+  /**
+   * Best effort, for an own simulator that is still empty: the app's data (its documents, preferences, caches,
+   * databases) copied from the person's simulator into Avec's, right after the app is installed there, so the first
+   * stills are not of an app logged out or in onboarding. Read only on the person's side: their simulator is never
+   * written to, nor its app stopped; a database caught mid-write is copied as it is (SQLite replays its journal).
+   * Not carried: the keychain (a login kept there is not), app group containers and permissions. Returns whether
+   * anything was copied.
+   */
+  async copyAppData(model: string, own: string, bundleId: string): Promise<boolean> {
+    if (model === own || !this.owns(own)) return false;
+    const container = async (udid: string) => (await this.#o.simctl('get_app_container', udid, bundleId, 'data').catch(() => ({ stdout: '' }))).stdout.trim();
+    const from = await container(model), to = await container(own);
+    if (!from.startsWith('/') || !to.startsWith('/') || from === to) return false;
+    let names: string[];
+    try { if (!lstatSync(from).isDirectory()) return false; names = readdirSync(from); } catch { return false; }
+    if (!names.length) return false;
+    // Avec's copy of the app is not running while its data is replaced.
+    await this.#o.simctl('terminate', own, bundleId).catch(() => undefined);
+    const [file, args] = lowered('/bin/cp', ['-c', '-R', '-p', '--', ...names.map((n) => `${from}/${n}`), `${to}/`]);
+    return new Promise((resolve) => execFile(file, args, { timeout: 120_000, maxBuffer: 1_000_000 }, (error) => resolve(!error)));
+  }
+
   async forget(laneId: string): Promise<void> {
     const udid = this.udid(laneId);
     if (!udid) return;
