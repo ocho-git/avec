@@ -87,3 +87,12 @@ test('/health carries the summary', async () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('the summary /health gives says nothing of lanes, paths or versions', async () => {
+  const timings = new Timings();
+  timings.log = () => undefined;
+  await timings.job('round', 'lane-secret-id', 'version-secret-id', async () => { addStep('build', 5); addStep('/Users/someone/Project', 3); });
+  const text = JSON.stringify(timings.summary());
+  assert.ok(!/secret|Users|someone/.test(text), text);
+  assert.ok(text.includes('"build"'));
+});

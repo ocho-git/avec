@@ -97,11 +97,16 @@ export class Timings {
   }
 
   /** What /health says: per kind of job, how many, their median and slowest time, the median of each step. */
+  /**
+   * Counts and times by kind of job and step, for `/health`, which anyone on this Mac may read: never a lane, path or
+   * version, and only names of the fixed shape Avec gives its jobs and steps.
+   */
   summary(): { jobs: Record<string, { count: number; medianMs?: number; maxMs?: number; steps: Record<string, number> }>; told: Record<Told, number> } {
     const jobs: Record<string, { count: number; medianMs?: number; maxMs?: number; steps: Record<string, number> }> = {};
-    for (const kind of new Set(this.jobs.map((j) => j.kind))) {
+    const plain = (name: string) => /^[a-z][a-z_-]{0,31}$/.test(name);
+    for (const kind of new Set(this.jobs.map((j) => j.kind).filter(plain))) {
       const mine = this.jobs.filter((j) => j.kind === kind);
-      const names = new Set(mine.flatMap((j) => Object.keys(j.steps)));
+      const names = new Set(mine.flatMap((j) => Object.keys(j.steps)).filter(plain));
       const steps: Record<string, number> = {};
       for (const name of names) steps[name] = median(mine.map((j) => j.steps[name] ?? 0))!;
       jobs[kind] = { count: mine.length, medianMs: median(mine.map((j) => j.ms!)), maxMs: Math.max(...mine.map((j) => j.ms!)), steps };
