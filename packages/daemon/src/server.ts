@@ -1307,6 +1307,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<Daemon> 
             const closing = dupRoute[2] === 'keep' ? projectLink : ownLink;
             if (closing) { if (shares.has(closing.laneId ?? '')) deactivateShare(closing.laneId!); keepUnlink(store.dir, closing); forgetShareConfig(store.dir, closing.laneId!); }
             followPromotions();
+            // Closed in its room now, not at the next start.
+            void link.retryClose();
             return json(res, 200, { ok: true });
           }
           store.setMeta(`duplicate-share-kept:${laneId}`, dupRoute[2]!);

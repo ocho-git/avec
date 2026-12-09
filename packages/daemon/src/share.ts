@@ -430,6 +430,7 @@ export class Share {
     this.#setWelcomed(false);
     for (const off of this.#unsubscribe) off();
     for (const timer of this.#timers) clearTimeout(timer);
+    clearTimeout(this.#handoverTimer); this.#handoverTimer = undefined;
     for (const stop of this.#chatStops.values()) stop();
     this.#chatStops.clear();
     for (const off of this.#conversationStops) off();
@@ -860,6 +861,7 @@ export class Share {
   /** Turned down for this long, a move is parked with its reason until its owner tries again. */
   handoverParkMs = 86_400_000;
   #handoverTimer: ReturnType<typeof setTimeout> | undefined;
+  #handoverAt = 0;
   /**
    * Hands each lane moving over to this link to it: the lane's record, as a new entry of this log, goes up now (made
    * once, and sent again under a new number when the room turned it down or its answer was lost). Only a lane this
@@ -885,8 +887,13 @@ export class Share {
       const sent = handover.s === 'sent' && !!local && local.seq === handover.local && this.#store.outHad(this.config.canvasId, local.seq, this.config.host) !== undefined;
       if (sent) continue;
       if (handover.next && handover.next > Date.now()) {
-        if (!this.#handoverTimer) this.#handoverTimer = setTimeout(() => { this.#handoverTimer = undefined; void this.#pump(); }, handover.next - Date.now() + 10);
-        this.#handoverTimer.unref?.();
+        // The soonest try of all: one lane's long wait never holds back another's short one.
+        if (!this.#handoverTimer || handover.next < this.#handoverAt) {
+          clearTimeout(this.#handoverTimer);
+          this.#handoverAt = handover.next;
+          this.#handoverTimer = setTimeout(() => { this.#handoverTimer = undefined; void this.#pump(); }, handover.next - Date.now() + 10);
+          this.#handoverTimer.unref?.();
+        }
         continue;
       }
       // One record per move, sent again under a new number: never a new entry each try. Made anew only when it is
@@ -928,7 +935,9 @@ export class Share {
       this.#members.delete(laneId);
       changed = true;
     }
-    if (changed && !afterDrop) void this.#pump();
+    // A move due now (tried again by its owner, or settled meanwhile) goes at once, not at the next entry.
+    const dueNow = () => this.#store.metaPrefixed(prefix).some(([key]) => { const h = this.handoverOf(key.slice(prefix.length)); return h?.s === 'due' && (h.next ?? 0) <= Date.now(); });
+    if ((changed || dueNow()) && !afterDrop) void this.#pump();
   }
   /** Tries a parked move again, from now. */
   retryHandover(laneId: string): void {
